@@ -35,7 +35,7 @@ import Data.Text qualified as T
 import Data.Word (Word32)
 import Haskoin (BlockHeight, Network, XPubKey, addrToText, deriveXPubKey, makeXPrvKey, xPubExport)
 import Haskoin.Node (Logger)
-import Haskoin.Store (StoreConfig (..), withStore)
+import Haskoin.Store (StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, tokens, varied)
 import Haskoin.Store.Common (childKey, deriveFunction)
@@ -118,7 +118,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
             (config (dir </> "boot-store") "redis-boot")
               { db = settings.dbDir,
                 blocks = settings.blocksDir,
-                settled = Just settings.indexDir
+                settled = Just (settledConfig settings.indexDir)
               }
           synced = config (dir </> "p2p-store") "redis-p2p"
       serving logger booted $ \fromBoot -> serving logger synced $ \fromP2P -> do

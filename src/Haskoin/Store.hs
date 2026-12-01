@@ -100,6 +100,9 @@ module Haskoin.Store
   ( -- * Store
     Store (..),
     StoreConfig (..),
+    SettledConfig (..),
+    settledConfig,
+    minimumFoldDepth,
     StoreEvent (..),
     withStore,
     module Haskoin.Store.BlockStore,

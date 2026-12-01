@@ -13,6 +13,7 @@ import Data.Default (Default (..))
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
+import Data.Word (Word32)
 import Data.String.Conversions (cs)
 import Data.Text qualified as T
 import GHC.Conc (getNumProcessors)
@@ -34,6 +35,7 @@ import Haskoin.Node
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
+    SettledConfig (..),
     ValidationConfig (..),
     defaultValidationConfig,
     WebConfig (..),
@@ -138,6 +140,8 @@ data Config = Config
     xpubHorizon :: !Int,
     xpubQueue :: !Int,
     blockWindow :: !Int,
+    foldDepth :: !Word32,
+    foldEvery :: !Word32,
     peerTimeout :: !Int,
     blockStall :: !Int,
     blockPing :: !Int,
@@ -229,6 +233,10 @@ defConfig = do
     env "XPUB_QUEUE" 1000 readMaybe
   blockWindow <-
     env "BLOCK_WINDOW" 64 readMaybe
+  foldDepth <-
+    env "FOLD_DEPTH" 144 readMaybe
+  foldEvery <-
+    env "FOLD_EVERY" 6 readMaybe
   mempoolTimeout <-
     env "MEMPOOL_TIMEOUT" 14 readMaybe
   peerTimeout <-
@@ -696,6 +704,20 @@ config c = do
         <> helpEnv "BLOCK_WINDOW" "Blocks to request from the syncing peer at a time"
         <> showDefault
         <> value c.blockWindow
+  foldDepth <-
+    option auto $
+      metavar "BLOCKS"
+        <> long "fold-depth"
+        <> helpEnv "FOLD_DEPTH" "Blocks the tip layer keeps above the settled files, 100 at least"
+        <> showDefault
+        <> value c.foldDepth
+  foldEvery <-
+    option auto $
+      metavar "BLOCKS"
+        <> long "fold-every"
+        <> helpEnv "FOLD_EVERY" "Blocks that each fold moves into the settled files"
+        <> showDefault
+        <> value c.foldEvery
   mempoolTimeout <-
     option auto $
       metavar "DAYS"
@@ -1021,7 +1043,7 @@ run cfg =
             db = dir </> "db",
             blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
             -- where haskoin-store-bootstrap leaves the settled files
-            settled = Just (dir </> "settled"),
+            settled = Just SettledConfig {folder = dir </> "settled", depth = cfg.foldDepth, every = cfg.foldEvery},
             net = net,
             redis = Just cfg.redisURL,
             gap = cfg.webLimits.xpubGap,

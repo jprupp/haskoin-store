@@ -41,7 +41,7 @@ lists the rest.
 | **delta** | The difference that the tip blocks make to a balance. |
 | **fold** | Moving the oldest tip blocks into the settled files. |
 | **generation** | One state of the settled files: a number, a fold height and the files that hold the history up to it. Each fold makes the next one. |
-| **fold depth** | How many blocks the tip layer always keeps: 1,000 (`D`). |
+| **fold depth** | How many blocks the tip layer always keeps: 144 by default, 100 at least (`D`). |
 | **view** | The database as it was at one block ([concurrency.md](concurrency.md)). |
 
 ## Starting from a bootstrap
@@ -219,22 +219,67 @@ How it is known: tested.
   105 blocks, with 289 payments, has `blocks.dat`, `txs.dat` and
   `spenders.dat` byte for byte as a bootstrap to the new fold height,
   the same ids, and for each address a record that joins to the base
-  record of that bootstrap (`TipLayer.FoldSpec`, Bitcoin only).
+  record of that bootstrap (`TipLayer.FoldSpec`).
+- On the files of Bitcoin Core and of Bitcoin Cash Node, two folds one
+  on the other give the files of bootstraps to the two heights, the
+  second with the recent files of the first merged in. After the second,
+  the spenders that it wrote in place in the first generation's part of
+  `spenders.dat` read as none for a reader of the first (the same spec).
 - A fold stopped after each of its six steps leaves, after the clean-up
-  of a start, the files of before, and folds again to the same result
-  (the same spec). A stop between the batch and the deletion of the
-  journal is **not tested**.
+  of a start, the files of before, and folds again to the same result.
+  A fold stopped after its batch and before the deletion of the journal
+  leaves, after a start, the files of the new generation (the same
+  spec).
 - A running store folds while it follows Bitcoin Core and Bitcoin Cash
   Node over 1,200 blocks, and its coins are still the node's
   (`TipLayer.StartSpec`).
 
-**Not measured**: a fold of 144 blocks of a main network. Its batch and
-its facts are held in memory.
+**Measured** on a made-up chain (`bootstrap-chain FOLDER 450 3000`, then
+`bootstrap-chain fold-prepare` and `bootstrap-chain fold STORE 144`, in
+`bench-bootstrap/`): a fold of 144 blocks of 3,000 transactions each,
+432,000 transactions, 864,000 inputs and 1.3 million outputs, each to an
+address of its own, took 197 seconds with a release build, on the
+development machine under a load of other builds. The process peaked at
+4.3 GB resident; the heap of Haskell at 1.45 GB live and 3.1 GB in use,
+and 35% of its time was the collector. The batch and the facts of the
+fold are held in memory whole.
 
-A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
-1,000 and `N` = 144. It moves the blocks `F+1 .. F+N`. So the tip layer
-holds between 1,000 and 1,144 blocks, and a view that a request can hold
-is never of a block that a fold moves.
+**Extrapolated, not measured**: a fold of 144 blocks of mainnet Bitcoin
+has about as many transactions, inputs and outputs, and fewer addresses,
+so about three to four minutes and 4 GB, plus the reads of a database
+that does not fit in memory, which this chain's did. A store on a machine
+of 8 GB has little room left: writing the batch in parts, or the facts as
+they are made, is the next step if that is a problem.
+
+A fold is due when `min(own best, fleet tip) - F >= D + N`. It moves
+the blocks `F+1 .. F+N`. So the tip layer holds between `D` and `D + N - 1`
+blocks, and a view that a request can hold is never of a block that a
+fold moves.
+
+Both are options of the store (`SettledConfig`, `settledConfig`):
+
+| Option | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--fold-depth` | `FOLD_DEPTH` | 144 | `D`: the deepest reorganisation that the store follows. 100 at least: a store refuses to start with less. |
+| `--fold-every` | `FOLD_EVERY` | 6 | `N`: the blocks that one fold moves, so a fold about every hour. 1 at least. |
+
+Why 144 and 6: a reorganisation of more than a day of Bitcoin is an
+event that warrants stopping the store and making a new bootstrap; a
+small tip layer is a small database, and a fold of 6 blocks is short.
+Why 100 at least: a reorganisation of 100 blocks must be followed.
+How this is known: tested (`TipLayer.FoldSpec` for the check of the
+options; `TipLayer.StartSpec` for a reorganisation of `D` blocks
+followed and one of `D + 1` refused, with `D` = 100 and `N` = 10).
+
+**The block store does not wait for a fold.** Steps 1 to 5, and the
+plan of the batch of step 6 (`planFold`), run in a thread of their own
+(`prepareFold`): they read only blocks a fold depth below the tip, which
+no import and no revert changes. The block store goes on importing
+blocks, and requests go on being answered from their views. When that
+thread is done, the block store writes the batch at its next block or
+clock tick (`finishFold`, which reads each balance as it is then), and
+steps 6 and 7 take a few seconds of its loop. A generation above the
+current one is never retired while its files are being made.
 
 In this order, from generation `G` to `G+1`:
 
@@ -314,12 +359,12 @@ holds for a read that sees a write half done: the four bytes were
 
 | Depth | What happens | State |
 | --- | --- | --- |
-| up to the tip layer (1,000 blocks at least) | each block is reverted as above, and the new blocks imported | written |
+| up to the tip layer (`D` blocks at least) | each block is reverted as above, and the new blocks imported | written |
 | deeper: the chain leaves the block at `F` | refused: the store follows no block and goes on answering from its own chain | written |
 
 A fold leaves the fold depth of blocks above the new fold height: it is
 due only when `min(own best, fleet tip)` is `D + N` above `F` (`foldDue`).
-So a reorganisation of up to 1,000 blocks never reaches a settled block.
+So a reorganisation of up to `D` blocks never reaches a settled block.
 
 A deeper one would need the settled files carried back. The store does
 not do it. The block store asks, before it reverts or asks for a block,
@@ -339,10 +384,11 @@ again. The same test makes a store that took over wait for the headers
 of its block.
 
 How this is known: tested against both nodes (`TipLayer.StartSpec`). A
-store that folded follows a reorganisation of two blocks after the fold.
-Then the node leaves the block at `F` for a longer chain, and the store,
-started again, logs the refusal and keeps its best block, its fold
-height and the hash of its coins.
+store with `D` = 100 folds until its tip layer holds 100 blocks exactly.
+The node then leaves the block at `F`, a reorganisation of 101 blocks:
+the store logs the refusal and keeps its best block, its fold height and
+the hash of its coins. The node comes back to the store's chain, and the
+store follows it again. Then a reorganisation of 100 blocks is followed.
 
 The revert of the block at `F` is still refused in
 `Haskoin.Store.Logic` (`BelowFold`), as a second guard.

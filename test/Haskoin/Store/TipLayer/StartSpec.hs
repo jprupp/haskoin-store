@@ -52,7 +52,9 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           to <- getNewAddress node
           void (sendTo node to 250000)
           void (generateTo node 2 miner)
-          (final, folded) <- withStore (config net node out) $ \store -> do
+          lines' <- newIORef []
+          let logged = Logger {level = LevelError, source = "", push = \l -> modifyIORef' lines' (fromLogStr l :)}
+          final <- withStore (configWith logged net node out) $ \store -> do
             first <- hashOf =<< bestBlockHash node
             waitBest store first
             Q.getSettled store.db
@@ -71,28 +73,58 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             top <- hashOf (last right)
             waitBest store top
             carried net node store
-            -- enough blocks for a fold: the oldest blocks of the tip
-            -- layer go to the settled files, and the store goes on
-            mined <- concat <$> mapM (\_ -> generateTo node 300 miner) [1 .. 4 :: Int]
-            void (sendTo node to 550000)
-            last1 <- generateTo node 1 miner
-            end <- hashOf (last (mined <> last1))
+            -- enough blocks for several folds, of 'every' blocks each,
+            -- which keep 'depth' blocks in the tip layer
+            mined <- generateTo node 300 miner
+            end <- hashOf (last mined)
             waitBest store end
             carried net node store
-            folded <- Q.getSettled store.db >>= maybe (fail "no settled files") return
-            (folded.generation >= 1, folded.height >= handOver.height + 144) `shouldBe` (True, True)
+            -- the folds run beside the block store, which writes each
+            -- batch once its files are made
+            settledAt <- waitSettled node store
+            (settledAt.generation >= 2, settledAt.height >= handOver.height + 2 * every) `shouldBe` (True, True)
             -- the records of the folded blocks left the database
-            Q.getBlocksAtHeight store.db (folded.height - 1) `shouldReturn` []
-            -- a reorganisation after the fold, inside the tip layer
-            left2 <- generateTo node 2 miner
-            waitBest store =<< hashOf (last left2)
-            forM_ (take 1 left2) (\h -> rpc node "invalidateblock" [String h])
+            Q.getBlocksAtHeight store.db (settledAt.height - 1) `shouldReturn` []
+            -- the blocks up to the next fold: then the tip layer holds
+            -- 'depth' blocks exactly
+            tipHeight <- blockHeight node end
+            atFold <- generateTo node (fromIntegral (settledAt.height + depth + every - tipHeight)) miner
+            waitBest store =<< hashOf (last atFold)
+            folded <- waitSettled node store
+            topHeight <- blockHeight node =<< hashOf (last atFold)
+            (folded.height, topHeight - folded.height) `shouldBe` (settledAt.height + every, depth)
+            -- a reorganisation of depth + 1 blocks leaves the block of the
+            -- fold height: refused, and the store keeps its state
+            below <- rpc node "getblockhash" [Number (fromIntegral folded.height)]
+            void (rpc node "invalidateblock" [below])
+            -- a payment, so that the first block is not the one invalidated
+            void (sendTo node to 750000)
+            void (generateTo node (fromIntegral depth + 2) miner)
+            waitLine lines' "new bootstrap"
+            threadDelay 2000000
+            kept <- hashOf (last atFold)
+            Q.getBestBlock store.db `shouldReturn` Just kept
+            Q.getSettled store.db `shouldReturn` Just folded
+            fmap fst <$> getCoinHash store.db `shouldReturn` Just kept
+            -- the node comes back to the chain of the store, which follows
+            -- it again
+            void (rpc node "reconsiderblock" [below])
+            other <- rpc node "getblockhash" [Number (fromIntegral folded.height)]
+            void (rpc node "invalidateblock" [other])
+            back <- generateTo node 2 miner
+            waitBest store =<< hashOf (last back)
+            carried net node store
+            -- a reorganisation of depth blocks: followed
+            backHeight <- blockHeight node =<< hashOf (last back)
+            leaving <- rpc node "getblockhash" [Number (fromIntegral (backHeight - depth + 1))]
+            void (rpc node "invalidateblock" [leaving])
             void (sendTo node to 650000)
-            right2 <- generateTo node 3 miner
+            right2 <- generateTo node (fromIntegral depth + 1) miner
             top2 <- hashOf (last right2)
             waitBest store top2
             carried net node store
-            return (top2, folded)
+            Q.getSettled store.db `shouldReturn` Just folded
+            return top2
           -- the coins of the database, with the store closed: those of
           -- the node, by their commitment
           inDb <- coinsOfDb net (out </> "db")
@@ -100,25 +132,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           height <- blockHeight node final
           theirs <- maybe (fail "no question") (\ask -> ask height final) (asked net node)
           Right (commitmentOf net coins) `shouldBe` theirs
-          -- the node leaves the block of the fold height for a longer
-          -- chain: the store, started again, refuses to follow it
-          below <- rpc node "getblockhash" [Number (fromIntegral folded.height)]
-          void (rpc node "invalidateblock" [below])
-          -- a payment, so that the first block is not the one invalidated
-          void (sendTo node to 750000)
-          forM_ (chunks (fromIntegral (height - folded.height) + 2)) (\n -> generateTo node n miner)
-          lines' <- newIORef []
-          let logged = Logger {level = LevelError, source = "", push = \l -> modifyIORef' lines' (fromLogStr l :)}
-          withStore (configWith logged net node out) $ \store -> do
-            waitLine lines' "new bootstrap"
-            threadDelay 2000000
-            -- it answers from its own chain, as it was
-            Q.getBestBlock store.db `shouldReturn` Just final
-            Q.getSettled store.db `shouldReturn` Just folded
-            carried' <- fmap fst <$> getCoinHash store.db
-            carried' `shouldBe` Just final
   where
-    chunks n = [min 300 (n - k) | k <- [0, 300 .. n - 1]]
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
 
@@ -139,6 +153,26 @@ blockHeight node h =
   rpc node "getblockheader" [String (blockHashToHex h)] >>= \v -> case field "height" v of
     Just (Number n) -> return (round n)
     _ -> fail "no height"
+
+-- | The fold depth and the interval of the folds of the store of the
+-- test: small, so that a few hundred blocks make several folds.
+depth, every :: BlockHeight
+depth = 100
+every = 10
+
+-- | Waits until the store has the node's best block and no fold is due,
+-- nor running, and gives what its database names then.
+waitSettled :: Node -> Store -> IO SettledVal
+waitSettled node store = go (240 :: Int)
+  where
+    go n = do
+      top <- blockHeight node =<< hashOf =<< bestBlockHash node
+      Q.getSettled store.db >>= \case
+        Just s | s.height + depth + every > top -> return s
+        _ -> do
+          when (n <= 0) $ expectationFailure "Gave up waiting for the store to fold"
+          threadDelay 250000
+          go (n - 1)
 
 -- | Waits until a line of the log holds a text.
 waitLine :: IORef [B.ByteString] -> B.ByteString -> IO ()
@@ -166,10 +200,6 @@ waitBest store h = go (240 * 4 :: Int)
 
 -- | A store on the folders that a bootstrap filled, whose one peer is the
 -- node, with no Redis: it carries the hash of its coins.
-config :: Network -> Node -> FilePath -> StoreConfig
-config = configWith Logger {level = LevelError, source = "", push = \_ -> return ()}
-
--- | The same, with a logger.
 configWith :: Logger -> Network -> Node -> FilePath -> StoreConfig
 configWith logger net node out =
   StoreConfig
@@ -181,7 +211,7 @@ configWith logger net node out =
       discover = False,
       db = out </> "db",
       blocks = out </> "blocks",
-      settled = Just (out </> "settled"),
+      settled = Just SettledConfig {folder = out </> "settled", depth, every},
       net = net,
       redis = Nothing,
       gap = 32,
