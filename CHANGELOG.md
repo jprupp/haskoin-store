@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.
+- The API over the settled files (`docs/settled-api.md`): the readers of the
+  settled files (`Haskoin.Store.Settled.Read`, from haskoin-indexer), and the
+  queries that join them with the tip layer and the pool
+  (`Haskoin.Store.Database.Query.Settled`), which requests and the cache of
+  xpubs now read through. The REST API does not change.
 
 ## [3.0.0] - Unreleased
 

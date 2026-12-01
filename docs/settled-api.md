@@ -218,12 +218,27 @@ The files they read were taken by the bootstrap
 store's own block files, which have the format of the node's: the
 readers open them as haskoin-indexer opens a node's.
 
+## How it is known
+
+| Claim | How |
+| --- | --- |
+| The readers give what a naive index of the chain gives | tested on the regtest chain of the test data, every block, transaction, output and address, and sampled for 100 random pages of 1 to 3 addresses (`Haskoin.Store.Settled.ReadSpec`, 5 seconds) |
+| Every route of a bootstrapped store answers as a store synced over P2P | tested against both nodes, with three blocks in the tip layer (`Haskoin.Store.SettledApiSpec`, 36 seconds for both): 2,941 routes on Bitcoin Core, no difference; 2,407 routes on Bitcoin Cash Node, 4 different, all of them `/token/{category}/...`, as expected |
+| A shared record is answered as the rule says | tested, see "Two scripts with one key" |
+
+The routes compared are those of the blocks, transactions and addresses
+of the chain of the node (every one of each), with pages that cross the
+fold height, and the routes of Blockchain.info, of the mempool and of the
+token categories. Not compared: the xpub routes (the chain has no wallet
+of an xpub), `/events`, `/peers`, `/health`, `/dbstats` (not answers of
+the chain), and `POST` routes.
+
 ## What is not written
 
-- The merged reader needs the keys `SettledKey` and `SpentKey` of the
-  tip layer, and a store that keeps its generations open. Until then a
-  store answers from RocksDB alone, as before.
+- A store opens generation 0 only: the fold, which makes the others, is
+  not written (`Haskoin.Store.Settled.Generations`).
 - The short ids of Blockchain.info over the settled files.
-- Token files.
-- The test that compares every route of a bootstrapped store with a store
-  synced over P2P: see `Haskoin.Store.SettledApiSpec`.
+- Token files: the routes of a token category differ (above).
+- The readers outside of a request (`chainRead`, used by the block store
+  and by the web server before it has a view of the fleet tip) read the
+  database alone.
