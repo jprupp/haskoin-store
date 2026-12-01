@@ -94,11 +94,16 @@ compareStores kind = do
                   show (length differing),
                   "different,",
                   show (length unexpected),
-                  "not expected"
+                  "not expected,",
+                  show (length [() | (_, a, b) <- results, fst a == 200, fst b == 200]),
+                  "answered 200 by both"
                 ]
             forM_ (take 10 differing) $ \(path, a, b) ->
               hPutStrLn stderr ("  " <> path <> ": " <> show (fst a, fst b) <> " " <> difference "" (snd a) (snd b))
             when (null paths) $ expectationFailure "no route was compared"
+            -- a route that both stores refuse compares nothing
+            forM_ [path | (path, a, b) <- results, fst a /= 200, fst a == fst b] $ \path ->
+              hPutStrLn stderr ("  not 200 on either: " <> path)
             case unexpected of
               [] -> pure ()
               _ ->
@@ -150,6 +155,25 @@ routesOf node = do
             tx <- arr (field' "tx" b),
             out <- arr (field' "vout" tx),
             String a <- [field' "address" (field' "scriptPubKey" out)]
+          ]
+      -- the categories of the tokens of Bitcoin Cash
+      categories =
+        nubOrd
+          [ cat
+          | (_, _, b) <- blocks,
+            tx <- arr (field' "tx" b),
+            out <- arr (field' "vout" tx),
+            String cat <- [field' "category" (field' "tokenData" out)]
+          ]
+      tokenRoutes =
+        concat
+          [ [ "/token/" <> cat' <> "/holders",
+              "/token/" <> cat' <> "/unspent",
+              "/token/" <> cat' <> "/transactions",
+              "/token/" <> cat' <> "/transactions?limit=1"
+            ]
+          | cat <- categories,
+            let cat' = T.unpack cat
           ]
       times = [t | (_, _, b) <- blocks, Just t <- [toBoundedInteger' (field' "time" b)]]
       heights = [h | (h, _, _) <- blocks]
@@ -229,7 +253,7 @@ routesOf node = do
           "/blockchain/q/bcperblock",
           "/blockchain/unconfirmed-transactions"
         ]
-  pure (blockRoutes <> txRoutes <> addressRoutes <> otherRoutes)
+  pure (blockRoutes <> txRoutes <> addressRoutes <> tokenRoutes <> otherRoutes)
   where
     groupsOf n xs = case splitAt n xs of
       ([], _) -> []
