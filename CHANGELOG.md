@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   its best block and the tip of its fleet move from the database to the
   settled files (`Haskoin.Store.Settled.Fold`, from haskoin-indexer;
   `foldStore`), as a new generation of them.
+- A reorganisation that leaves the block of the fold height is refused:
+  the block store logs it with what an operator must do (a new
+  bootstrap), follows no block, and goes on answering from its chain.
+  It no longer dies with `BelowFold`.
 - `haskoin-store-bootstrap` leaves the running hash of the coins in
   `settled/coinhash`, for a store that carries it.
 - The API over the settled files (`docs/settled-api.md`): the readers of the
