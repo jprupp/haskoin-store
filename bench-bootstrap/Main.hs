@@ -80,7 +80,11 @@ import Haskoin.Store.Settled.Node.BlocksFolder
     surveyFolder,
     withNodeFile,
   )
-import Haskoin.Store.TipLayer.Fold (foldStore)
+import Haskoin.Store.Settled.Generations (closeGenerations, generationAt, newGenerations)
+import Haskoin.Store.Settled.Join (baseBytes, recentBytes)
+import Haskoin.Store.Settled.Read (Generation (..))
+import Haskoin.Store.Settled.Read.Index (Index (..))
+import Haskoin.Store.TipLayer.Fold (finishJoin, foldStore, prepareJoin)
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
@@ -128,11 +132,13 @@ main =
     [path, blockCount, perBlock] | Just n <- readMaybe blockCount, Just t <- readMaybe perBlock -> run path n t
     ["fold-prepare", store, node] -> foldPrepare store node
     ["fold", store, blockCount] | Just n <- readMaybe blockCount -> foldMeasure store n
+    ["join", store] -> joinMeasure store
     _ ->
       die . unlines $
         [ "usage: bootstrap-chain FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
           "       bootstrap-chain fold-prepare STORE-FOLDER NODE-BLOCKS-FOLDER",
-          "       bootstrap-chain fold STORE-FOLDER BLOCKS"
+          "       bootstrap-chain fold STORE-FOLDER BLOCKS",
+          "       bootstrap-chain join STORE-FOLDER"
         ]
 
 -- | The database of a bootstrapped store (the folder of its network, with
@@ -169,6 +175,31 @@ foldPrepare store node = do
     done <- getMonotonicTime
     hPutStrLn stderr (printf "imported the blocks above %d in %.1f s" taken.height (done - started))
 
+-- | The peak of the resident set of the process, as the system says it.
+peakMemory :: IO String
+peakMemory = do
+  status <- readFile "/proc/self/status"
+  pure (unwords [line | line <- lines status, "VmHWM" `isPrefixOf` line])
+
+-- | Joins the recent settled files into a new base, and prints the
+-- seconds of the join, the bytes joined and the most memory of the
+-- process.
+joinMeasure :: FilePath -> IO ()
+joinMeasure store = withStore store $ \db -> do
+  now <- Q.getSettled db >>= maybe (die "no settled files") pure
+  gens <- newGenerations btcRegTest (store </> "settled") (store </> "blocks")
+  generation <- generationAt gens now.generation
+  let manifest = generation.index.manifest
+  started <- getMonotonicTime
+  names <- prepareJoin (store </> "settled") now generation.index
+  new <- finishJoin btcRegTest db quiet names
+  done <- getMonotonicTime
+  closeGenerations gens
+  peak <- peakMemory
+  hPutStrLn stderr $
+    printf "joined %d bytes of base and %d of recent (generation %d) in %.1f s; %s"
+      (baseBytes manifest) (recentBytes manifest) new.generation (done - started) peak
+
 -- | Folds so many blocks of the tip layer, and prints the seconds of the
 -- fold and the most memory of the process (its resident set, which
 -- counts RocksDB too).
@@ -178,8 +209,7 @@ foldMeasure store count = withStore store $ \db -> do
   started <- getMonotonicTime
   new <- foldStore btcRegTest db quiet (store </> "settled") (now.height + count) (\_ -> pure ())
   done <- getMonotonicTime
-  status <- readFile "/proc/self/status"
-  let peak = unwords [line | line <- lines status, "VmHWM" `isPrefixOf` line]
+  peak <- peakMemory
   hPutStrLn stderr $
     printf "folded %d blocks, from %d to %d (generation %d), in %.1f s; %s" count now.height new.height new.generation
       (done - started) peak

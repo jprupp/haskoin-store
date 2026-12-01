@@ -244,6 +244,22 @@ development machine under a load of other builds. The process peaked at
 and 35% of its time was the collector. The batch and the facts of the
 fold are held in memory whole.
 
+Folds of 6 blocks in a row (`bootstrap-chain fold STORE 6`, one process
+each, on the same chain from the same fold height): 5.5 to 10.4 seconds
+each, 0.36 to 0.45 GB resident at the peak. The recent files grew by
+2 MB a fold, to 27 MB after twelve, with no growth in the time that the
+noise of the machine shows: the cost of a fold is in its blocks, about
+1.3 seconds a block of 3,000 transactions, as for 144. A join of 63 MB
+of base and 27 MB of recent files (`bootstrap-chain join STORE`) took
+2.9 seconds and 0.73 GB; the folds after it took as long as before.
+
+**Extrapolated, not measured**: a fold of 6 blocks of mainnet Bitcoin
+takes about 8 to 10 seconds and half a gigabyte, beside the block store,
+plus the writing of up to 256 MiB of recent files. A join on mainnet
+reads and writes the 67 GB of base files; haskoin-indexer measured one to
+two minutes for the same code, and this store has not measured it at
+that size.
+
 **Extrapolated, not measured**: a fold of 144 blocks of mainnet Bitcoin
 has about as many transactions, inputs and outputs, and fewer addresses,
 so about three to four minutes and 4 GB, plus the reads of a database
