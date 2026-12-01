@@ -150,7 +150,7 @@ import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
-    Chain (..),
+    ChainFamily (..),
     Network (..),
     OutPoint (..),
     TokenData (..),

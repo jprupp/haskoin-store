@@ -37,11 +37,11 @@ extra-deps:
   # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
   # released.
   - git: /home/jprupp/Source/haskoin-core
-    commit: adbe987377358cda8bc0446a7ee67df4b5d75314
+    commit: 9f3b45ec1e85c72d615be17e6f87e942626b6c23
   - git: /home/jprupp/Source/haskoin-node
-    commit: 098eab2a316f8992555c8087ad3199912f6802de
+    commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
   - git: /home/jprupp/Source/haskoin-store-data
-    commit: ee78739c9633a78310d730205f20455e453b2d55
+    commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every
