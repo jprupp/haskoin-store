@@ -180,7 +180,8 @@ import Haskoin.Store.Data
     scriptTokens,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart, pooledRead)
+import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart)
+import Haskoin.Store.Database.Query.Settled (layeredRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), txCF, withSnapshotReader)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, heldViews, keepViews, newViews, takeView, withViewAt)
@@ -1534,7 +1535,9 @@ answeringWith m tip action = case decode tip of
 answeringCached :: Member -> ByteString -> (StoreRead -> Session -> IO () -> IO a) -> IO (Maybe a)
 answeringCached m tip action = answeringWith m tip $ \r pool found confirm -> do
   sess <- fleetSession m tip r pool found
-  action (pooledRead r pool) sess confirm
+  -- settled-api: the settled files under the view, when it names them
+  query <- layeredRead r pool
+  action query sess confirm
 
 -------------------------------------------------------------------------------
 -- The cache of extended public keys

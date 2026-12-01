@@ -75,6 +75,7 @@ module Haskoin.Store.Database.Reader
 
     -- * Snapshots
     snapshotReader,
+    withGenerations,
     withSnapshotReader,
   )
 where
@@ -521,6 +522,11 @@ catTxCF db = columnFamilies db !! 13
 -- | Column family of the unspent outputs of each category ('CatOutKey').
 catOutCF :: DB -> ColumnFamily
 catOutCF db = columnFamilies db !! 14
+
+-- | A reader that reads the settled files of these generations where a
+-- snapshot names them ("Haskoin.Store.Database.Query.Settled").
+withGenerations :: Generations -> DatabaseReader -> DatabaseReader
+withGenerations gens r = r {settled = Just gens}
 
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.
