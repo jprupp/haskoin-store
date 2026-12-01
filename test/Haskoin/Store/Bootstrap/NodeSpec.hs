@@ -8,6 +8,7 @@ module Haskoin.Store.Bootstrap.NodeSpec
     -- * For the end-to-end test and the store that takes over
     withNode,
     varied,
+    tokens,
     copyBlocks,
     asked,
     settingsIn,
