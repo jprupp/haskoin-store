@@ -59,7 +59,9 @@
 -- rules of the tip layer and of a store that waits for headers. The block
 -- download of haskoin-node ("Haskoin.Node.Download") is not run: it would
 -- fetch the same blocks a second time. Blocks from the peers that connect
--- come through 'acceptBlock', into the same import.
+-- come through 'acceptBlock', into the same import; so do, most often, the
+-- blocks that the block store asked for, which the protocol machine of the
+-- connection offers as it sees them, and which the block store then has.
 module Haskoin.Store.Peer
   ( -- * Settings
     Peering (..),

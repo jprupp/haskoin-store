@@ -888,7 +888,7 @@ processOffer self block =
                   logError self $ "Error importing block " <> blockHashToHex h <> " offered by the node: " <> cs (show e)
                   return NotNow
                 Right (Right ()) -> do
-                  logInfo self $ "Best block: " <> blockText node (Just block) <> " from a peer that connected"
+                  logInfo self $ "Best block: " <> blockText node (Just block) <> " offered by the node"
                   isInSync self >>= \case
                     False -> syncMe self
                     True -> return ()

@@ -70,9 +70,32 @@ block of the chain it follows, is answered as one that it already has. That
 is no fault of the peer. The store fetches the block in its turn, from the
 peers it connected to, if the block is on its chain.
 
-The store still fetches blocks itself from its outbound peers, one peer at
-a time, as before (`Haskoin.Store.BlockStore`). The parallel block download
-of haskoin-node is not used: running both would fetch every block twice.
+The store still asks for blocks itself from its outbound peers, one peer
+at a time, as before (`Haskoin.Store.BlockStore`). The parallel block
+download of haskoin-node is not used: running both would fetch every block
+twice. When such a block arrives, the protocol machine of the connection
+sees it too and offers it, so it usually enters through the same
+`blockStoreOffer`; the block store then finds that it has it. Either way
+there is one import, and each block is validated once.
+
+## What the real nodes did
+
+`Haskoin.Store.ServeSpec` runs a store between two real nodes in Podman,
+on each chain: a source that the store syncs from, and a follower with an
+empty chain whose one peer is the store, connected inbound. The follower
+does not whitelist the store. Run once each on 2026-12-01 (tested):
+
+| | Bitcoin Core 32.1 | Bitcoin Cash Node 29.2.0 |
+| --- | --- | --- |
+| The store synced 121 blocks from the source | yes | yes |
+| The follower synced them from the store: headers, then 120 `block` messages from the block files | yes | yes |
+| A new block reached the follower, with `cmpctblock` messages | yes, 5 sent | yes, 3 sent |
+| A transaction of the source reached the follower's mempool through the store | yes | yes |
+| Nothing banned, the store still connected, no misbehaviour in the follower's log | yes | yes |
+| Time | 18 s | 10 s |
+
+An invalid block from a peer is refused and marked in the header chain of
+the node in `Haskoin.Store.ValidationSpec`, against a scripted peer.
 
 ## How to run it as a peer
 

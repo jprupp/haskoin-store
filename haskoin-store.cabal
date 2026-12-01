@@ -547,6 +547,7 @@ test-suite spec
       Haskoin.Store.PeerSpec
       Haskoin.Store.Records
       Haskoin.Store.Scripted
+      Haskoin.Store.ServeSpec
       Haskoin.Store.Settled.Build.AddressesFilesSpec
       Haskoin.Store.Settled.Build.AddressesPlanSpec
       Haskoin.Store.Settled.Build.AddressesSpec
