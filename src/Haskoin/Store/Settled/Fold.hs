@@ -69,6 +69,7 @@ module Haskoin.Store.Settled.Fold
     foldDone,
     settleStart,
     removeGeneration,
+    generationsOnDrive,
   )
 where
 
@@ -412,6 +413,17 @@ removeGeneration folder generation = do
   forM_ (sequence left) (removeUnnamed folder)
   where
     isManifest name = name == "manifest" || "manifest-" `isPrefixOf` name
+
+-- | The generations that have a manifest in the folder.
+generationsOnDrive :: FilePath -> IO [Word64]
+generationsOnDrive folder = do
+  names <- listDirectory folder
+  pure (sort ([0 | "manifest" `elem` names] <> [n | name <- names, Just n <- [numbered name]]))
+  where
+    numbered name = case splitAt (length prefix) name of
+      (start, digits@(_ : _)) | start == prefix, all (`elem` ['0' .. '9']) digits -> Just (read digits)
+      _ -> Nothing
+    prefix = "manifest-" :: String
 
 -- | Deletes the sorted files that none of these manifests names: the
 -- recent files of generations that are gone, and what a fold that

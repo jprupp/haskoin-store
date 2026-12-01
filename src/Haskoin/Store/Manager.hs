@@ -96,7 +96,9 @@ import Haskoin.Store.Common
   ( StoreEvent (..),
     loopForever,
   )
-import Haskoin.Store.Data (DatabaseHealth)
+import Data.Set qualified as Set
+import Haskoin.Store.Data (BlockData (..), DatabaseHealth)
+import Haskoin.Store.Database.Views (retiredGenerations)
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
@@ -115,6 +117,7 @@ import Haskoin.Store.Fleet.Member
     memberLoop,
     newMember,
     noteBest,
+    memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Ingest (defaultConfig)
@@ -576,6 +579,19 @@ blockStoreCfg cfg node pub db member ingest validation =
       stats = cfg.stats,
       validation,
       settled = cfg.settled,
+      -- the tip of the fleet, by its record in the database; a tip that
+      -- the store does not have counts as the lowest, and holds a fold
+      fleetHeight = case member of
+        Nothing -> return Nothing
+        Just m ->
+          memberTip m >>= \case
+            Nothing -> return Nothing
+            Just tip -> case decode tip of
+              Left _ -> return (Just 0)
+              Right h -> Just . maybe 0 (.height) <$> Q.getBlock db h,
+      retired = \current files -> case member of
+        Nothing -> return (Set.delete current files)
+        Just m -> retiredGenerations m.views current files,
       logger = withSource "BlockStore" cfg.logger
     }
 
