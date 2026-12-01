@@ -1471,6 +1471,10 @@ handlePaths st cfg =
     need = paramRequired st
     dflt :: (Default a, Param a) => Req -> IO a
     dflt = paramDef st
+    -- the type of address of an xpub, which does nothing on a network
+    -- without SegWit ('readDerive')
+    derive :: Req -> IO DeriveType
+    derive r = paramOr r (readDerive net) "derive" DeriveNormal
     opt :: (Param a) => Req -> IO (Maybe a)
     opt = paramOptional st
     lim = parseLimits st
@@ -1517,25 +1521,25 @@ handlePaths st cfg =
     -- clients that still send it are not refused
     cached = pure (NoCache False)
     xpubRoutes =
-      [ long (plain ["derive", "nocache"] (\r -> GetXPub <$> cap r <*> dflt r <*> cached) (handleXPub st)),
+      [ long (plain ["derive", "nocache"] (\r -> GetXPub <$> cap r <*> derive r <*> cached) (handleXPub st)),
         plainList
           ("derive" : "nocache" : limits)
-          (\r -> GetXPubTxs <$> cap r <*> dflt r <*> lim r <*> cached)
+          (\r -> GetXPubTxs <$> cap r <*> derive r <*> lim r <*> cached)
           (handleXPubTxs st),
         marshalledPieces
           (.xpubTxFull)
           ("derive" : "nocache" : limits)
-          (\r -> GetXPubTxsFull <$> cap r <*> dflt r <*> lim r <*> cached)
+          (\r -> GetXPubTxsFull <$> cap r <*> derive r <*> lim r <*> cached)
           (handleXPubTxsFull st),
         marshalledList
           ["derive", "nocache"]
-          (\r -> GetXPubBalances <$> cap r <*> dflt r <*> cached)
+          (\r -> GetXPubBalances <$> cap r <*> derive r <*> cached)
           (handleXPubBalances st),
         marshalledList
           ("derive" : "nocache" : limits)
-          (\r -> GetXPubUnspent <$> cap r <*> dflt r <*> lim r <*> cached)
+          (\r -> GetXPubUnspent <$> cap r <*> derive r <*> lim r <*> cached)
           (handleXPubUnspent st),
-        plain ["derive"] (\r -> DelCachedXPub <$> cap r <*> dflt r) (handleDelXPub st)
+        plain ["derive"] (\r -> DelCachedXPub <$> cap r <*> derive r) (handleDelXPub st)
       ]
     -- the routes of Blockchain.info take their parameters themselves
     binfoRoutes =
@@ -2216,7 +2220,7 @@ webSocketEvents s =
       case read' of
         Nothing -> refuse c "Could not read the command"
         Just cmd ->
-          try (try (command gap (watching s) watch cmd)) >>= \case
+          try (try (command net gap (watching s) watch cmd)) >>= \case
             Right (Right (Right ())) -> hear c watch
             Right (Right (Left why)) -> refuse c why
             Right (Left (_ :: Except)) -> refuse c "Could not do the command"
@@ -2314,7 +2318,7 @@ eventsOpen st asked =
         watch <- newTVarIO everything
         let run [] = return (Right (start, watch))
             run (cmd : rest) =
-              command st.query.maxGap (watching st) watch cmd >>= \case
+              command own.net st.query.maxGap (watching st) watch cmd >>= \case
                 Left why -> return (Left (UserError why))
                 Right () -> run rest
         run cmds
@@ -2323,7 +2327,7 @@ eventsOpen st asked =
     commands = do
       quiet <- maybe (Right False) (need "quiet" . readBool) (asked "quiet")
       addresses <- mapM (need "addresses" . textToAddr own.net) (listed "addresses")
-      derivs <- mapM (need "derive" . textToDeriveType) (listed "derive")
+      derivs <- mapM (need "derive" . readDerive own.net) (listed "derive")
       keys <- mapM (need "xpub" . xPubImport own.net) (maybe [] pure (asked "xpub"))
       filters <- case asked "filter" of
         Nothing -> Right []
@@ -2342,7 +2346,7 @@ eventsOpen st asked =
                   ]
           pure <$> need "filter" (parseMaybe (unmarshalValue own.net) json)
       when (null keys && not (null derivs)) (Left "Parameter derive needs xpub")
-      let types = if null derivs then [DeriveNormal] else derivs
+      let types = if null derivs then [DeriveNormal] else nub derivs
       return $
         [EventNone | quiet]
           <> [EventWatch addresses | not (null addresses)]
@@ -2594,7 +2598,7 @@ checkDerive st xs bals =
     usedAs d = do
       let addrs =
             map snd . take (fromIntegral st.query.initialGap) $
-              maybe [] (\external -> deriveAddresses (deriveFunction d) external 0) $
+              maybe [] (\external -> deriveAddresses (deriveFunction net d) external 0) $
                 childKey xs.key 0
       any (\b -> b.txs > 0) <$> st.query.getBalances addrs
 
@@ -2726,7 +2730,7 @@ getBinfoActive st req = do
   active <- getBinfoAddrsParam st req "active"
   p2sh <- getBinfoAddrsParam st req "activeP2SH"
   bech32 <- getBinfoAddrsParam st req "activeBech32"
-  let xspec d b = (`XPubSpec` d) <$> xpub b
+  let xspec d b = (`XPubSpec` networkDerive st.config.store.net d) <$> xpub b
       xspecs =
         HashSet.fromList $
           concat
@@ -2743,12 +2747,16 @@ getBinfoActive st req = do
     xpub (BinfoAddr _) = Nothing
 
 -- | A kind of address to derive, as in the @derive@ parameter of the xpub
--- endpoints: SegWit kinds only on networks with SegWit.
+-- endpoints, of the endpoints of Blockchain.info and of @\/events@: any of
+-- the names of haskoin-store-data, normalised for the network
+-- ('networkDerive'). On a network without SegWit every name gives the
+-- legacy type, so the parameter does nothing there; a name that is none
+-- of them is refused on every network.
+--
+-- The parser of haskoin-store-data refuses the SegWit types on such a
+-- network, which is why the routes read the parameter with this one.
 readDerive :: Network -> Text -> Maybe DeriveType
-readDerive net t = do
-  d <- textToDeriveType t
-  guard (net.segWit || d == DeriveNormal)
-  return d
+readDerive net t = networkDerive net <$> textToDeriveType t
 
 -- | Whether to identify transactions by short number, unless @txidindex@ is false.
 getNumTxId :: Req -> IO Bool

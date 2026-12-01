@@ -206,6 +206,9 @@ of the kind you asked for, but some of another kind, gets a 400 whose message
 names the right one, instead of an empty wallet that looks like a zero
 balance.
 
+On Bitcoin Cash, which has no SegWit, `derive` does nothing: every value
+gives the legacy addresses of the key, as if the parameter were not there.
+
 The store derives each address two levels below the key, chain then index,
 and BIP 32 stops at depth 255. A key at depth 254 or 255 has no addresses,
 so a request for one gets a 400 that says so, and so does an `/events`
@@ -1120,6 +1123,12 @@ wallet derives, so a request names it with `derive`.
   that is easy to miss.
 - The extra reads happen only for wallets that look empty, and never on
   networks without SegWit, which have one kind of address.
+- On a network without SegWit, such as Bitcoin Cash, `derive` is taken and
+  ignored everywhere it is accepted: the `/xpub` endpoints, `rawaddr`,
+  `activeP2SH` and `activeBech32` of the Blockchain.info endpoints, and the
+  keys of `/events`. Every kind is the legacy one before it is used, so the
+  cache keeps one entry for a key, and no SegWit address is ever derived
+  there.
 
 ### The cache of a fleet
 

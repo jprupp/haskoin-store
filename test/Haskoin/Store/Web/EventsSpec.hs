@@ -1,5 +1,6 @@
 module Haskoin.Store.Web.EventsSpec (spec) where
 
+import Control.Monad (forM_)
 import Control.Concurrent.STM (atomically, newTVarIO, orElse, readTVarIO, stateTVar)
 import Data.ByteString qualified as B
 import Data.Bytes.Put (runPutS)
@@ -34,7 +35,7 @@ key deriv = XPubSpec {key = deriveXPubKey (either error id (makeXPrvKey (B.repli
 
 keyAddress :: XPubSpec -> Word32 -> Word32 -> Address
 keyAddress x chain i =
-  maybe (error "No child") (deriveFunction x.deriv) (childKey x.key chain >>= (`childKey` i))
+  maybe (error "No child") (deriveFunction btc x.deriv) (childKey x.key chain >>= (`childKey` i))
 
 -- | A balance of a key's address that has been paid to.
 used :: XPubSpec -> Word32 -> Word32 -> XPubBal
@@ -121,17 +122,17 @@ spec = do
     it "is everything until the client chooses, and again when it says so" $ do
       var <- newTVarIO everything
       told var (Just (paying 1 [address 1])) `shouldReturn` True
-      command gap unused var (EventWatch [address 2]) `shouldReturn` Right ()
+      command btc gap unused var (EventWatch [address 2]) `shouldReturn` Right ()
       told var (Just (paying 1 [address 1])) `shouldReturn` False
       told var (Just (paying 2 [address 1, address 2])) `shouldReturn` True
       -- what the server does not know is told
       told var Nothing `shouldReturn` True
-      command gap unused var (EventUnwatch [address 2]) `shouldReturn` Right ()
+      command btc gap unused var (EventUnwatch [address 2]) `shouldReturn` Right ()
       told var (Just (paying 2 [address 1, address 2])) `shouldReturn` False
-      command gap unused var EventAll `shouldReturn` Right ()
+      command btc gap unused var EventAll `shouldReturn` Right ()
       readTVarIO var `shouldReturn` everything
       -- blocks alone, which are events without a transaction
-      command gap unused var EventNone `shouldReturn` Right ()
+      command btc gap unused var EventNone `shouldReturn` Right ()
       told var (Just (paying 1 [address 1])) `shouldReturn` False
       told var Nothing `shouldReturn` True
     it "watches a key up to its gap, which moves on with its payments" $ do
@@ -139,7 +140,7 @@ spec = do
       let x = key DeriveNormal
           pay chain i = Just (paying (chain * 1000 + i) [keyAddress x chain i])
       -- used up to the second address of the external chain
-      command gap (\_ -> return [used x 0 1]) var (EventWatchXPub x) `shouldReturn` Right ()
+      command btc gap (\_ -> return [used x 0 1]) var (EventWatchXPub x) `shouldReturn` Right ()
       w <- readTVarIO var
       HashMap.lookup x w.keys `shouldBe` Just (5, 3)
       HashMap.size w.derived `shouldBe` 8
@@ -155,11 +156,27 @@ spec = do
       let y = key DeriveP2WPKH
           other = Just (paying 77 [keyAddress y 0 0])
       told var other `shouldReturn` False
-      command gap unused var (EventWatchXPub y) `shouldReturn` Right ()
+      command btc gap unused var (EventWatchXPub y) `shouldReturn` Right ()
       told var other `shouldReturn` True
-      command gap unused var (EventUnwatchXPub x) `shouldReturn` Right ()
+      command btc gap unused var (EventUnwatchXPub x) `shouldReturn` Right ()
       told var (pay 0 0) `shouldReturn` False
       told var other `shouldReturn` True
+    it "watches the three types of a key as one key of legacy addresses on Bitcoin Cash" $ do
+      var <- newTVarIO everything
+      let legacy = key DeriveNormal
+          toldBch seen = atomically (stateTVar var (relevant bch gap seen))
+          pay x i = Just (paying (500 + i) [keyAddress x 0 i])
+      forM_ [DeriveP2SH, DeriveP2WPKH, DeriveNormal] $ \d ->
+        command bch gap unused var (EventWatchXPub (key d)) `shouldReturn` Right ()
+      w <- readTVarIO var
+      HashMap.keys w.keys `shouldBe` [legacy]
+      toldBch (pay legacy 1) `shouldReturn` True
+      -- no SegWit address of the key is watched, nested or native
+      toldBch (pay (key DeriveP2WPKH) 2) `shouldReturn` False
+      toldBch (pay (key DeriveP2SH) 2) `shouldReturn` False
+      -- and unwatching it with any type unwatches it
+      command bch gap unused var (EventUnwatchXPub (key DeriveP2SH)) `shouldReturn` Right ()
+      HashMap.null . (.keys) <$> readTVarIO var `shouldReturn` True
     it "matches a Bloom filter as a node does, next to the addresses" $ do
       var <- newTVarIO everything
       let element = \case
@@ -169,18 +186,18 @@ spec = do
           one = paying 1 [address 1]
           two = paying 2 [address 2]
           three = paying 3 [address 3]
-      command gap unused var (EventFilterAdd "x") `shouldReturn` Left "No filter to add to"
-      command gap unused var (EventFilterLoad filter') `shouldReturn` Right ()
-      command gap unused var (EventWatch [address 3]) `shouldReturn` Right ()
+      command btc gap unused var (EventFilterAdd "x") `shouldReturn` Left "No filter to add to"
+      command btc gap unused var (EventFilterLoad filter') `shouldReturn` Right ()
+      command btc gap unused var (EventWatch [address 3]) `shouldReturn` Right ()
       told var (Just one) `shouldReturn` True
       told var (Just two) `shouldReturn` False
       told var (Just three) `shouldReturn` True
       -- the server does not add to the filter by itself
       (.bloom) <$> readTVarIO var `shouldReturn` Just filter'
       -- by the hash of the transaction, and by what the client adds
-      command gap unused var (EventFilterAdd (runPutS (serialize (txHash two.tx)))) `shouldReturn` Right ()
+      command btc gap unused var (EventFilterAdd (runPutS (serialize (txHash two.tx)))) `shouldReturn` Right ()
       told var (Just two) `shouldReturn` True
-      command gap unused var EventFilterClear `shouldReturn` Right ()
+      command btc gap unused var EventFilterClear `shouldReturn` Right ()
       told var (Just one) `shouldReturn` False
       told var (Just three) `shouldReturn` True
     it "refuses a key too deep to derive its addresses, and changes nothing" $ do
@@ -188,15 +205,15 @@ spec = do
       let k = (key DeriveNormal).key
           deeper d = XPubKey {depth = d, parent = k.parent, index = k.index, chain = k.chain, key = k.key}
           deep d = XPubSpec {key = deeper d, deriv = DeriveNormal}
-      command gap unused var (EventWatchXPub (deep 254)) >>= (`shouldSatisfy` isLeft)
-      command gap unused var (EventWatchXPub (deep 255)) >>= (`shouldSatisfy` isLeft)
+      command btc gap unused var (EventWatchXPub (deep 254)) >>= (`shouldSatisfy` isLeft)
+      command btc gap unused var (EventWatchXPub (deep 255)) >>= (`shouldSatisfy` isLeft)
       readTVarIO var `shouldReturn` everything
-      command gap unused var (EventWatchXPub (deep 253)) `shouldReturn` Right ()
+      command btc gap unused var (EventWatchXPub (deep 253)) `shouldReturn` Right ()
     it "refuses more addresses or keys than a client may name" $ do
       var <- newTVarIO everything
       let numbered n = PubKeyAddress (addressHash (runPutS (serialize n)))
           many = map numbered [1 .. fromIntegral maxWatchAddresses :: Word32]
-      command gap unused var (EventWatch many) `shouldReturn` Right ()
-      command gap unused var (EventWatch [address 1]) `shouldReturn` Left "Too many addresses"
+      command btc gap unused var (EventWatch many) `shouldReturn` Right ()
+      command btc gap unused var (EventWatch [address 1]) `shouldReturn` Left "Too many addresses"
       -- a refused command changes nothing
       HashSet.size . (.plain) <$> readTVarIO var `shouldReturn` maxWatchAddresses

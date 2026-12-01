@@ -264,6 +264,9 @@ chainSpec kind = do
   when (kind == BitcoinCore) $ do
     it "derives native and nested SegWit addresses" segwitTest
     it "refuses the wrong kind of address for an xpub" deriveTest
+    it "answers each kind of address of an xpub apart" derivationsApartTest
+  when (kind == BitcoinCashNode) $
+    it "takes the kind of address of an xpub and ignores it, with one entry in the cache" deriveIgnoredTest
   it "refuses unknown parameters and values it cannot read" strictTest
   it "answers an error in JSON, whatever was asked for" errorFormatTest
   it "answers the Haskell client of haskoin-store-data" clientTest
@@ -1462,6 +1465,57 @@ deriveTest env = do
     (code, v) <- getJSON env.plain ("/xpub/" <> fresh.text <> q)
     code `shouldBe` 200
     num "confirmed" (v ! "balance") `shouldBe` 0
+
+-- | On Bitcoin the three kinds of address of one key are three wallets:
+-- each answers with the payments to its own addresses.
+derivationsApartTest :: Env -> IO ()
+derivationsApartTest env = do
+  let kinds = [(DeriveNormal, 310000), (DeriveP2SH, 320000), (DeriveP2WPKH, 330000)]
+  forM_ kinds $ \(d, amount) -> do
+    ref <- newLedger
+    void $ pay env (newXPub env "apart" d) ref [([0, 0], amount)]
+  void $ mine env 1
+  waitSynced env
+  forM_ kinds $ \(d, amount) -> do
+    let x = newXPub env "apart" d
+        p = "/xpub/" <> x.text <> "?derive=" <> deriveParam x
+    sameAnswers env [p]
+    v <- plainJSON env p
+    num "confirmed" (v ! "balance") `shouldBe` amount
+
+-- | On Bitcoin Cash the parameter @derive@ does nothing: every kind of
+-- address of a key is its legacy addresses, so every endpoint that takes
+-- an xpub gives one answer whatever the parameter says, the cache holds
+-- one entry for the key, and no SegWit address, nested or native, is ever
+-- derived.
+deriveIgnoredTest :: Env -> IO ()
+deriveIgnoredTest env = do
+  let x = newXPub env "ignored" DeriveNormal
+      kinds = ["", "?derive=legacy", "?derive=normal", "?derive=compat", "?derive=segwit"]
+  ref <- newLedger
+  void $ pay env x ref [([0, 0], 410000), ([1, 2], 420000)]
+  void $ mine env 1
+  waitSynced env
+  checkXPub env x ref
+  let ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
+      xpubPaths = [["/xpub/" <> x.text <> e <> q | q <- kinds] | e <- ends]
+      rawaddr = ["/blockchain/rawaddr/" <> x.text <> q | q <- kinds]
+      binfo =
+        [ ["/blockchain/" <> e <> "?" <> p <> "=" <> x.text | p <- ["active", "activeP2SH", "activeBech32"]]
+        | e <- ["multiaddr", "balance", "unspent"]
+        ]
+      groups = xpubPaths <> [rawaddr] <> binfo
+  forM_ groups $ \paths -> do
+    sameAnswers env paths
+    answers@(first : _) <- mapM (plainJSON env) paths
+    forM_ (zip paths answers) $ \(p, a) -> (p, a) `shouldBe` (p, first)
+  -- one entry, that of the legacy addresses
+  isCached env x `shouldReturn` True
+  forM_ [DeriveP2SH, DeriveP2WPKH] $ \d ->
+    isCached env (newXPub env "ignored" d) `shouldReturn` False
+  -- a name that is no kind of address is still refused
+  (code, _) <- getJSON env.plain ("/xpub/" <> x.text <> "?derive=nested")
+  code `shouldBe` 400
 
 -- | A transaction confirmed in a block that a reorganisation removes, and
 -- double-spent in the new chain, must disappear from the store and from the

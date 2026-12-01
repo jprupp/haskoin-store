@@ -47,6 +47,8 @@ module Haskoin.Store.Common
     xPubSummary,
     deriveAddresses,
     deriveFunction,
+    networkDerive,
+    networkXPubSpec,
     childKey,
     xPubDerivable,
     scanXPubBals,
@@ -81,9 +83,6 @@ import Conduit
 import Control.Monad (when)
 import Control.Monad.Trans (lift)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (Serial, serialize)
 import Data.Default (Default (..))
 import Data.Functor ((<&>))
 import Data.Graph qualified as G
@@ -374,30 +373,44 @@ xPubDerivable key = mapM_ chain [idx 0, idx 1]
       when (c.depth == maxBound) $
         Left "The extended public key is too deep to derive addresses: depth 254 at most"
 
--- | The address of each type of a key: legacy pay-to-public-key hash,
--- pay-to-witness-public-key-hash nested in pay-to-script-hash, or native
--- pay-to-witness-public-key-hash.
+-- | The address of each type of a key on a network: legacy
+-- pay-to-public-key hash, pay-to-witness-public-key-hash nested in
+-- pay-to-script-hash, or native pay-to-witness-public-key-hash, after the
+-- type is made one that the network has ('networkDerive').
 --
--- The nested address is made on every network, Bitcoin Cash too, as the
--- store always has: haskoin-core 4 gives none on a network without SegWit
--- ('xPubCompatWitnessAddr'), but a wallet that asked for those addresses
--- on Bitcoin Cash still gets their balances, which are those of ordinary
--- pay-to-script-hash addresses there.
-deriveFunction :: DeriveType -> DeriveAddr
-deriveFunction DeriveNormal = xPubAddr
-deriveFunction DeriveP2SH = compatAddr
-deriveFunction DeriveP2WPKH = xPubWitnessAddr
+-- = Bitcoin Cash: the type is ignored
+--
+-- A network without SegWit has no SegWit address, nested or native, so on
+-- it every type derives the legacy addresses: the parameter @derive@ is
+-- taken and does nothing there. Until version 3.0.0 the store made the
+-- nested address by hand on such a network, as the pay-to-script-hash
+-- address of a witness program that the network does not know: an address
+-- that no wallet of the network derives, and whose coins no rule of the
+-- network protects as SegWit. haskoin-core 4 makes none, and the store
+-- follows it.
+deriveFunction :: Network -> DeriveType -> DeriveAddr
+deriveFunction net d = case networkDerive net d of
+  DeriveNormal -> xPubAddr
+  -- always an address: a network with SegWit has the nested form, and
+  -- 'networkDerive' gives no other type on a network without it
+  DeriveP2SH -> \k -> fromMaybe (xPubAddr k) (xPubCompatWitnessAddr net k)
+  DeriveP2WPKH -> xPubWitnessAddr
 
--- | The pay-to-script-hash address of the pay-to-witness-public-key-hash
--- script of a key, whatever the network: a push of version 0 and of the 20
--- bytes of the hash of the compressed key.
-compatAddr :: XPubKey -> Address
-compatAddr key =
-  p2shAddr . addressHash $ B.pack [0x00, 0x14] <> bytes keyHash
-  where
-    bytes :: (Serial a) => a -> ByteString
-    bytes = runPutS . serialize
-    keyHash = addressHash (bytes (wrapPubKey True key.key))
+-- | The type of address that a network derives for a type asked: the same
+-- on a network with SegWit, and the legacy type on one without, where
+-- @derive@ does nothing ('deriveFunction'). Every request normalises the
+-- type with this before anything uses it, so that the three types of one
+-- key are one key on such a network: one entry of the cache, one watch of
+-- the events, the same answer.
+networkDerive :: Network -> DeriveType -> DeriveType
+networkDerive net d
+  | net.segWit = d
+  | otherwise = DeriveNormal
+
+-- | An extended public key with its type normalised for the network
+-- ('networkDerive').
+networkXPubSpec :: Network -> XPubSpec -> XPubSpec
+networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 
 -- | Balances of the addresses of an extended public key, derived up to the
 -- gap: every address of each chain up to the last used one, followed by

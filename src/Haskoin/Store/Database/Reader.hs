@@ -141,7 +141,7 @@ derivedAddrs r xpub = do
       -- requests refuse first ('xPubDerivable')
       fresh =
         let addrs m =
-              maybe [] (\c -> deriveAddresses (deriveFunction xpub.deriv) c 0) $
+              maybe [] (\c -> deriveAddresses (deriveFunction r.net xpub.deriv) c 0) $
                 childKey xpub.key m
          in Derived (addrs 0) (addrs 1)
   atomicModifyIORef' ref $ \c ->

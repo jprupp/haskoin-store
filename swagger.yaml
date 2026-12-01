@@ -217,6 +217,12 @@ info:
     of any kind is new, and gets an empty answer. The check only runs for
     wallets that look empty, so it costs nothing for wallets in use.
 
+    On a network without SegWit, such as Bitcoin Cash, there is one kind of
+    address, and `derive` is taken and ignored: `legacy`, `compat` and
+    `segwit` all give the legacy addresses of the key, the same answer as
+    without the parameter. No SegWit address, nested or native, is derived
+    there. A value that is no kind of address is refused on every network.
+
     Servers keep wallets ready in a cache, in the Redis that the servers of
     a fleet share. A wallet that is not in the cache is read
     into it first, once, by one server: the queries that come meanwhile, to
@@ -2526,7 +2532,9 @@ paths:
           required: false
           description: |
             Types of the addresses of `xpub`: `legacy`, `compat` or `segwit`,
-            one or several separated by commas. `legacy` when left out.
+            one or several separated by commas. `legacy` when left out. On a
+            network without SegWit, such as Bitcoin Cash, every type is the
+            legacy one, and the key is watched once.
           schema:
             type: string
           example: legacy,segwit
@@ -2635,7 +2643,8 @@ paths:
         `quiet=true`, or, for the HTTP stream, in the form of a `POST`.
 
         - **Keys.** `derive` is `legacy`, `compat` or `segwit`, as on the
-          `/xpub` endpoints, and `legacy` when left out. To watch one key under
+          `/xpub` endpoints, and `legacy` when left out; ignored on a network
+          without SegWit, where every type is `legacy`. To watch one key under
           several types of address, send a message for each. The server
           watches the addresses in use and the gap of unused ones after them,
           and moves the gap on as payments come. At most 100 keys.
@@ -8060,6 +8069,13 @@ components:
         transactions with this kind but has some with another, the request
         fails with 400 and a message that names the right kind, rather than
         answering with an empty wallet.
+
+        On a network without SegWit, such as BCH, the parameter is taken and
+        ignored: `compat` and `segwit` give the legacy addresses, the same
+        answer as `legacy` or no parameter, from the same entry of the cache.
+        Up to version 3.0.0 the `/xpub` endpoints refused them there, and the
+        events and the Blockchain.info endpoints derived SegWit addresses that
+        the network does not have.
       required: false
       schema:
         type: string
@@ -8093,7 +8109,8 @@ components:
       in: query
       description: |
         Extended public keys that derive SegWit addresses nested in
-        pay-to-script-hash (P2SH-P2WPKH), separated by `|` or `,`.
+        pay-to-script-hash (P2SH-P2WPKH), separated by `|` or `,`. On a
+        network without SegWit, such as BCH, the same as `active`.
       required: false
       schema:
         type: string
@@ -8103,7 +8120,8 @@ components:
       in: query
       description: |
         Extended public keys that derive native SegWit (P2WPKH) addresses, separated
-        by `|` or `,`.
+        by `|` or `,`. On a network without SegWit, such as BCH, the same as
+        `active`.
       required: false
       schema:
         type: string

@@ -6,6 +6,34 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+- **On Bitcoin Cash, `derive` is taken and ignored: an intended change of
+  the API.** A network without SegWit has one kind of address, so every
+  value of `derive` (`legacy`, `compat`, `segwit`) gives the legacy (P2PKH)
+  addresses of the key, the same answer as without the parameter, and no
+  SegWit address, nested or native, is derived there any more, as
+  haskoin-core 4 derives none. What a client of a Bitcoin Cash store sees:
+  - `/xpub/:xpub`, `/xpub/:xpub/{transactions,transactions/full,balances,unspent}`
+    and `DELETE /xpub/:xpub` with `derive=compat` or `derive=segwit`
+    answered 400 (`Invalid value for parameter derive`); they now answer
+    for the legacy addresses.
+  - `/blockchain/rawaddr/:xpub` with `derive=compat` or `derive=segwit`
+    answered 400; it now answers for the legacy addresses.
+  - `activeP2SH` and `activeBech32` of `/blockchain/multiaddr`,
+    `/blockchain/balance` and `/blockchain/unspent` derived the nested and
+    the native SegWit addresses of a key, which hold nothing on the
+    network: they now count as `active`.
+  - `/events` with `derive=compat` or `derive=segwit`, and the watch and
+    unwatch messages with those types, watched those SegWit addresses: they
+    now watch the legacy addresses, and the three types of a key are one
+    key.
+  A value that is no kind of address is refused as before. The cache of a
+  fleet keeps one entry for a key whatever its type on such a network.
+  Bitcoin and its test networks answer as before.
+- Library: `deriveFunction` takes the network, and `networkDerive` and
+  `networkXPubSpec` give the type of address that a network derives for one
+  asked; `command` of `Haskoin.Store.Web.Events` takes the network.
+
 ## [3.0.0] - Unreleased
 
 The store on haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0,
@@ -46,10 +74,9 @@ otherwise.
   told it by other fields: whether a transaction can be replaced by fee
   (`replaceByFee` is gone from haskoin-core), and whether the migration to
   version 24 indexes tokens. Both answer as before on every network.
-- The nested SegWit address of an xpub (`derive=compat`) is made on every
-  network, as before. haskoin-core 4 gives none on a network without SegWit,
-  but a wallet that asks for those addresses on Bitcoin Cash still gets
-  their balances.
+- The nested SegWit address of an xpub (`derive=compat`) was made on every
+  network in this port, as before; that is undone under Unreleased: on
+  Bitcoin Cash `derive` is now ignored.
 - Library: `DeriveAddr` is the address of a key, `XPubKey -> Address`, and
   the derivation is apart: `childKey :: XPubKey -> Word32 -> Maybe XPubKey`
   gives `Nothing` where haskoin-core 3 threw, and `deriveAddresses` leaves

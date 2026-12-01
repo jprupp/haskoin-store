@@ -126,7 +126,7 @@ import Haskoin
     bloomRelevantUpdate,
     scriptToAddressBS,
   )
-import Haskoin.Store.Common (childKey, deriveFunction, xPubDerivable)
+import Haskoin.Store.Common (childKey, deriveFunction, networkXPubSpec, xPubDerivable)
 import Haskoin.Store.Data
   ( Event (..),
     EventCommand (..),
@@ -318,12 +318,12 @@ relevant net gap (Just s) w
     named = any (`HashSet.member` w.plain) touched
     hits = mapMaybe (`HashMap.lookup` w.derived) touched
     matched = maybe False (\f -> isJust (bloomRelevantUpdate net f s.tx)) w.bloom
-    moved now (spec, chain, index) = extend spec chain (index + 1 + gap) now
+    moved now (spec, chain, index) = extend net spec chain (index + 1 + gap) now
 
 -- | Derive the addresses of a watched key on one chain up to a number of
 -- them, if there are fewer.
-extend :: XPubSpec -> Word32 -> Word32 -> Watch -> Watch
-extend spec chain upto w = case HashMap.lookup spec w.keys of
+extend :: Network -> XPubSpec -> Word32 -> Word32 -> Watch -> Watch
+extend net spec chain upto w = case HashMap.lookup spec w.keys of
   Just (external, change)
     | upto > have ->
         w
@@ -336,15 +336,29 @@ extend spec chain upto w = case HashMap.lookup spec w.keys of
       -- no address where BIP 32 calls the child invalid, as in
       -- 'deriveAddresses', nor for a key that cannot derive any, which the
       -- request refused ('xPubDerivable')
-      derive i = deriveFunction spec.deriv <$> (childKey spec.key chain >>= (`childKey` i))
+      derive i = deriveFunction net spec.deriv <$> (childKey spec.key chain >>= (`childKey` i))
   _ -> w
 
 -- | Do what a client asked with a command, and say why not when it cannot
 -- be done, in which case the connection is to be closed. The function
 -- reads the balances of an extended public key from the database, after it
 -- refuses a key whose addresses cannot be derived ('xPubDerivable').
-command :: Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
-command gap balances var = \case
+--
+-- The type of address of a key is normalised for the network first
+-- ('networkXPubSpec'): on Bitcoin Cash the three types of a key are one
+-- key, watched once, with its legacy addresses.
+command :: Network -> Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
+command net gap balances var = run . normal
+  where
+    normal = \case
+      EventWatchXPub spec -> EventWatchXPub (networkXPubSpec net spec)
+      EventUnwatchXPub spec -> EventUnwatchXPub (networkXPubSpec net spec)
+      other -> other
+    run = commandOn net gap balances var
+
+-- | 'command', for a command whose key is normalised.
+commandOn :: Network -> Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
+commandOn net gap balances var = \case
   EventWatch as -> change $ \w ->
     let plain = foldl' (flip HashSet.insert) w.plain as
      in if HashSet.size plain > maxWatchAddresses
@@ -364,7 +378,7 @@ command gap balances var = \case
         | HashMap.size w.keys >= maxWatchXPubs -> Left "Too many extended public keys"
         | otherwise ->
             let named = (chosen w) {keys = HashMap.insert spec (0, 0) w.keys}
-             in Right (extend spec 1 (upto 1) (extend spec 0 (upto 0) named))
+             in Right (extend net spec 1 (upto 1) (extend net spec 0 (upto 0) named))
   EventUnwatchXPub spec -> change $ \w ->
     Right
       (chosen w)
