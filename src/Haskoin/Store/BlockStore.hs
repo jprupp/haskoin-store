@@ -105,18 +105,19 @@ module Haskoin.Store.BlockStore
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (link, withAsync)
+import Control.Concurrent.Async (Async, async, cancel, link, poll, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TVar,
     atomically,
     swapTVar,
+    writeTVar,
     modifyTVar',
     newTVarIO,
     readTVarIO,
     stateTVar,
   )
-import Control.Exception (Exception, SomeException, throwIO, try)
+import Control.Exception (Exception, SomeException, finally, throwIO, try)
 import Data.Serialize (decode)
 import Control.Monad
   ( filterM,
@@ -232,7 +233,7 @@ import Haskoin.Store.Database.Writer
   )
 import Haskoin.Store.Database.Writer qualified as W
 import Haskoin.Store.Settled.Fold (generationsOnDrive, removeGeneration, settleStart)
-import Haskoin.Store.TipLayer.Fold (FoldFailed (..), foldDepth, foldDue, foldEvery, foldStore)
+import Haskoin.Store.TipLayer.Fold (FoldFailed (..), FoldPlan (..), finishFold, foldDepth, foldDue, foldEvery, prepareFold)
 import Haskoin.Store.Settled.Generations (forgetGeneration)
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic
@@ -309,7 +310,10 @@ data BlockStore = BlockStore
     -- | tip layer: whether the chain that is followed left the block of
     -- the fold height, a reorganisation that the store refuses
     -- ('awaitsHeaders'), so that it is told once
-    belowFold :: !(TVar Bool)
+    belowFold :: !(TVar Bool),
+    -- | tip layer: the part of a fold that runs beside the block store,
+    -- if one runs ('foldIfDue')
+    folding :: !(TVar (Maybe (Async FoldPlan)))
   }
 
 -- | The blocks that a peer said it has. A peer is asked for a block only
@@ -580,6 +584,7 @@ withBlockStore cfg action = do
   owner <- (newOwner "block store")
   knows <- newTVarIO HashMap.empty
   belowFold <- newTVarIO False
+  folding <- newTVarIO Nothing
   let r =
         BlockStore
           { mailbox = inboxToMailbox inbox,
@@ -588,11 +593,14 @@ withBlockStore cfg action = do
             metrics = metrics,
             knows = knows,
             owner = owner,
-            belowFold = belowFold
+            belowFold = belowFold,
+            folding = folding
           }
   withAsync ((go r inbox)) $ \a -> do
     link a
-    action r
+    -- a fold that runs beside the block store stops with it: the next
+    -- start undoes what its files got
+    action r `finally` (readTVarIO folding >>= mapM_ cancel)
   where
     go self inbox = do
       ini
@@ -687,34 +695,59 @@ settleFiles self =
           throwIO (FilesFailed why))
 
 -- | Tip layer: fold the oldest blocks of the tip layer into the settled
--- files when a fold is due ('foldDue'), after a block was connected and
--- before the next one, since the block store is the one that writes to
--- the database. Then delete the files of the generations that no view
--- names any more. A fold that fails is logged, and tried again after the
+-- files when a fold is due ('foldDue'), checked after each block that the
+-- block store connects. Then delete the files of the generations that no
+-- view names any more.
+--
+-- A fold takes minutes on a main network, so the block store does not
+-- wait for it. The files of the next generation and the plan of the
+-- batch are made in a thread of their own ('prepareFold'): they read only
+-- blocks a fold depth below the tip, which no import or revert changes.
+-- The block store goes on importing and answering. After a later block,
+-- when that thread is done, the block store writes the batch, which reads
+-- the balances as they are then ('finishFold'): it is the one that writes
+-- to the database. A fold that fails is logged, and tried again after the
 -- next block: the database is on the generation of before.
 foldIfDue :: BlockStore -> IO ()
 foldIfDue self =
   forM_ self.config.settled $ \folder ->
     Q.getSettled self.config.db >>= mapM_ (\now -> do
-      own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
-      fleet <- self.config.fleetHeight
-      let ownHeight = maybe 0 (.height) own
-      current <- case foldDue foldDepth foldEvery now.height ownHeight (fromMaybe ownHeight fleet) of
-        Nothing -> return now
-        Just newFold -> do
-          logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
-          try (foldStore self.config.net self.config.db self.config.logger folder newFold (\_ -> return ())) >>= \case
-            Right new -> return new
-            Left (e :: SomeException) -> do
-              logError self $ "The fold failed: " <> cs (show e)
-              return now
-      onDrive <- Set.fromList <$> generationsOnDrive folder
+      current <-
+        readTVarIO self.folding >>= \case
+          Just running ->
+            poll running >>= \case
+              Nothing -> return now
+              Just done -> do
+                atomically (writeTVar self.folding Nothing)
+                case done of
+                  Left e -> failed e >> return now
+                  Right plan ->
+                    try (finishFold self.config.net self.config.db self.config.logger folder plan) >>= \case
+                      Right new -> do
+                        logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
+                        return new
+                      Left e -> failed e >> return now
+          Nothing -> do
+            own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
+            fleet <- self.config.fleetHeight
+            let ownHeight = maybe 0 (.height) own
+            forM_ (foldDue foldDepth foldEvery now.height ownHeight (fromMaybe ownHeight fleet)) $ \newFold -> do
+              logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
+              let cfg = self.config
+              running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
+              atomically (writeTVar self.folding (Just running))
+            return now
+      -- a generation above the current one is that of a fold whose files
+      -- are being made: it is not retired, it is not named yet
+      onDrive <- Set.fromList . filter (<= current.generation) <$> generationsOnDrive folder
       gone <- self.config.retired current.generation onDrive
       -- the generations that requests opened are closed first: no view
       -- names them, so no request reads them
       forM_ (Set.toList gone) $ \g -> do
         forM_ self.config.db.settled (`forgetGeneration` g)
         removeGeneration folder g)
+  where
+    failed (e :: SomeException) = logError self $ "The fold failed: " <> cs (show e)
 
 -- | The metrics of the validation of the block that was just connected.
 noteValidation :: BlockStore -> IO ()
@@ -1352,6 +1385,9 @@ processBlockStoreMessage self (BlockPing r) = do
   setPeersConnected self
   trySyncing self
   checkTime self
+  -- tip layer: the batch of a fold whose files are made, without waiting
+  -- for the next block
+  readTVarIO self.folding >>= mapM_ (\_ -> foldIfDue self)
   atomically (r ())
 
 -- | Send a clock tick to the block store every 0.1 to 1 second, waiting for each to be handled.

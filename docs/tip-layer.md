@@ -256,6 +256,16 @@ A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
 holds between 1,000 and 1,144 blocks, and a view that a request can hold
 is never of a block that a fold moves.
 
+**The block store does not wait for a fold.** Steps 1 to 5, and the
+plan of the batch of step 6 (`planFold`), run in a thread of their own
+(`prepareFold`): they read only blocks a fold depth below the tip, which
+no import and no revert changes. The block store goes on importing
+blocks, and requests go on being answered from their views. When that
+thread is done, the block store writes the batch at its next block or
+clock tick (`finishFold`, which reads each balance as it is then), and
+steps 6 and 7 take a few seconds of its loop. A generation above the
+current one is never retired while its files are being made.
+
 In this order, from generation `G` to `G+1`:
 
 1. Write a journal: `G+1`, and the settled outputs whose spender step 3

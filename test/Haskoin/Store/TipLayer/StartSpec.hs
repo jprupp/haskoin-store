@@ -79,7 +79,9 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             end <- hashOf (last (mined <> last1))
             waitBest store end
             carried net node store
-            folded <- Q.getSettled store.db >>= maybe (fail "no settled files") return
+            -- the fold runs beside the block store, which writes its
+            -- batch once its files are made
+            folded <- waitFold store
             (folded.generation >= 1, folded.height >= handOver.height + 144) `shouldBe` (True, True)
             -- the records of the folded blocks left the database
             Q.getBlocksAtHeight store.db (folded.height - 1) `shouldReturn` []
@@ -139,6 +141,19 @@ blockHeight node h =
   rpc node "getblockheader" [String (blockHashToHex h)] >>= \v -> case field "height" v of
     Just (Number n) -> return (round n)
     _ -> fail "no height"
+
+-- | Waits until the store has folded once, and gives what its database
+-- names then.
+waitFold :: Store -> IO SettledVal
+waitFold store = go (240 :: Int)
+  where
+    go n =
+      Q.getSettled store.db >>= \case
+        Just s | s.generation >= 1 -> return s
+        _ -> do
+          when (n <= 0) $ expectationFailure "Gave up waiting for the store to fold"
+          threadDelay 250000
+          go (n - 1)
 
 -- | Waits until a line of the log holds a text.
 waitLine :: IORef [B.ByteString] -> B.ByteString -> IO ()

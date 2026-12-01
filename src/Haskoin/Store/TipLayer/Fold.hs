@@ -52,9 +52,15 @@ module Haskoin.Store.TipLayer.Fold
     foldDue,
     foldedBlocks,
     foldDatabase,
+    FoldPlan (..),
+    FoldTx (..),
+    planFold,
+    applyFold,
 
     -- * With the files
     foldFacts,
+    prepareFold,
+    finishFold,
     foldStore,
   )
 where
@@ -75,6 +81,7 @@ import Data.Set qualified as Set
 import Database.RocksDB.Query (deleteOpCF, insertOp)
 import Haskoin
   ( Address,
+    TxHash,
     Block (..),
     BlockHeight,
     Network (..),
@@ -168,13 +175,47 @@ foldedBlocks wr newFold = do
       [bd] -> return bd
       _ -> throwIO (TipRecordMissing h)
 
+-- | What the batch of a fold writes, worked out from the blocks that it
+-- moves alone: see 'planFold' and 'applyFold'.
+data FoldPlan = FoldPlan
+  { -- | what the database names before the fold, and after it
+    old :: !SettledVal,
+    new :: !SettledVal,
+    -- | the transactions of the folded blocks, lowest block first
+    txs :: ![FoldTx],
+    -- | what the folded blocks added to the balance of each address
+    added :: !(Map.Map Address Delta)
+  }
+
+-- | The keys of the tip layer that one transaction of a fold has.
+data FoldTx = FoldTx
+  { txid :: !TxHash,
+    block :: !BlockRef,
+    -- | the addresses that it spends from or pays to
+    touched :: ![Address],
+    -- | its outputs that have an address
+    made :: ![(Address, Unspent)],
+    -- | the outputs that it spends
+    spent :: ![OutPoint]
+  }
+
 -- | The batch of a fold to the block of a height, which becomes the last
 -- block of the settled files of the generation after the current one:
 -- see the head of the module. The files of that generation must be on
 -- the drive, whole, before the batch is written. Gives what the database
--- names from then on.
+-- names from then on. It is 'planFold' then 'applyFold', in one batch.
 foldDatabase :: Writer -> BlockHeight -> IO SettledVal
-foldDatabase wr newFold = do
+foldDatabase wr newFold = planFold wr newFold >>= applyFold wr
+
+-- | What the batch of a fold writes, from the records of the folded
+-- blocks and of their transactions. It reads nothing that the import of
+-- a new block or the revert of one changes: the folded blocks are a
+-- fold depth below the tip ('foldDue'), and no revert reaches them. So
+-- it can run beside the block store, on a batch that writes nothing,
+-- while the block store goes on; only 'applyFold' must be in the batch
+-- of the block store.
+planFold :: Writer -> BlockHeight -> IO FoldPlan
+planFold wr newFold = do
   let r = writerReader wr
       net = writerNet wr
       -- a fold reads each record once: nothing of it is worth keeping
@@ -185,7 +226,7 @@ foldDatabase wr newFold = do
   top <- maybe (throwIO (TipRecordMissing newFold)) return (lastOf blocks)
   added <- newIORef (Map.empty :: Map.Map Address Delta)
   let add a d = modifyIORef' added (Map.insertWith addBalVal a d)
-  forM_ blocks $ \bd -> forM_ bd.txs $ \h -> do
+  txs <- forM blocks $ \bd -> forM bd.txs $ \h -> do
     td <- getTxData once h >>= maybe (throwIO (TipRecordMissing bd.height)) return
     when td.deleted (throwIO (TipRecordMissing bd.height))
     let prevs = IntMap.elems td.prevs
@@ -193,40 +234,57 @@ foldDatabase wr newFold = do
           Set.toList . Set.fromList $
             [a | pv <- prevs, Just a <- [addressOf pv.script]]
               <> [a | o <- td.tx.outputs, Just a <- [addressOf o.script]]
-    deleteTxData wr h
-    forM_ touched $ \a -> do
-      deleteAddrTx wr a TxRef {block = td.block, txid = h}
-      add a BalVal {confirmed = 0, unconfirmed = 0, utxo = 0, txs = 1, received = 0}
-    forM_ (zip [0 ..] td.tx.outputs) $ \(i, o) -> forM_ (addressOf o.script) $ \a -> do
-      let u = Unspent {block = td.block, outpoint = OutPoint h i, value = o.value, script = o.script, address = Just a}
-      -- still there unless a tip block spent the output
-      deleteAddrUnspent wr a u
-      add a BalVal {confirmed = o.value, unconfirmed = 0, utxo = 1, txs = 0, received = o.value}
-    forM_ (zip [0 ..] (filter (/= nullOutPoint) (map (.outpoint) td.tx.inputs))) $ \(i, p) -> do
-      -- the settled files have the spender from now on
-      deleteSpender wr p
-      deleteSpent wr p
+        made =
+          [ (a, Unspent {block = td.block, outpoint = OutPoint h i, value = o.value, script = o.script, address = Just a})
+          | (i, o) <- zip [0 ..] td.tx.outputs,
+            Just a <- [addressOf o.script]
+          ]
+        spent = filter (/= nullOutPoint) (map (.outpoint) td.tx.inputs)
+    forM_ touched $ \a -> add a BalVal {confirmed = 0, unconfirmed = 0, utxo = 0, txs = 1, received = 0}
+    forM_ made $ \(a, u) -> add a BalVal {confirmed = u.value, unconfirmed = 0, utxo = 1, txs = 0, received = u.value}
+    forM_ (zip [0 ..] spent) $ \(i, _) ->
       forM_ (IntMap.lookup i td.prevs) $ \pv -> forM_ (addressOf pv.script) $ \a ->
         add a BalVal {confirmed = negate pv.value, unconfirmed = 0, utxo = negate 1, txs = 0, received = 0}
+    return FoldTx {txid = h, block = td.block, touched, made, spent}
+  deltas <- readIORef added
+  let new = SettledVal {generation = old.generation + 1, height = newFold, hash = headerHash top.header}
+  return FoldPlan {old, new, txs = concat txs, added = deltas}
+  where
+    lastOf xs = case reverse xs of
+      x : _ -> Just x
+      [] -> Nothing
+
+-- | The writes of a fold that 'planFold' worked out, in the batch of the
+-- one that writes to the database: the keys of the folded blocks go, each
+-- balance is read and less what they added, and t'SettledKey' names the
+-- next generation. Throws t'FoldFailed' if the database no longer names
+-- the generation of the plan.
+applyFold :: Writer -> FoldPlan -> IO SettledVal
+applyFold wr plan = do
+  let r = writerReader wr
+      once = withoutReadCache wr
+  now <- Q.getSettled r
+  unless (now == Just plan.old) $ throwIO (FoldHeightWrong plan.old.height plan.new.height)
+  forM_ plan.txs $ \t -> do
+    deleteTxData wr t.txid
+    forM_ t.touched $ \a -> deleteAddrTx wr a TxRef {block = t.block, txid = t.txid}
+    -- still there unless a tip block spent the output
+    forM_ t.made $ \(a, u) -> deleteAddrUnspent wr a u
+    -- the settled files have the spender from now on
+    forM_ t.spent $ \p -> deleteSpender wr p >> deleteSpent wr p
   -- each balance less what the folded blocks added: a difference since
   -- the new fold height
-  deltas <- readIORef added
-  forM_ (Map.toList deltas) $ \(a, d) -> do
+  forM_ (Map.toList plan.added) $ \(a, d) -> do
     current <- maybe def balanceToVal <$> getBalance once a
     let after = addBalVal current (negateDelta d)
     if isNoDelta after then deleteBalance wr a else setBalance wr (valToBalance a after)
   -- the records of the blocks below the new fold height, with those that
   -- a reorganisation left at their heights
-  forM_ [old.height .. newFold - 1] $ \h -> do
+  forM_ [plan.old.height .. plan.new.height - 1] $ \h -> do
     getBlocksAtHeight wr h >>= mapM_ (deleteBlock wr)
     writeRaw wr (deleteOpCF (heightCF r.db) (HeightKey h))
-  let new = SettledVal {generation = old.generation + 1, height = newFold, hash = headerHash top.header}
-  writeRaw wr (insertOp SettledKey new)
-  return new
-  where
-    lastOf xs = case reverse xs of
-      x : _ -> Just x
-      [] -> Nothing
+  writeRaw wr (insertOp SettledKey plan.new)
+  return plan.new
 
 -- | Where the transactions of a block of a fold are in the settled files
 -- of the next generation: the number of its first transaction, the number
@@ -342,23 +400,18 @@ foldFacts wr folder manifest blocks = do
             return (firstTx + position, first + index, firstOutput)
       _ -> missing at
 
--- | A fold of the store, to the block of a height: the files of the next
--- generation ('foldFiles'), then the batch of the database
--- ('foldDatabase'), then the journal of the fold goes
--- (@docs\/tip-layer.md@, "The fold"). The caller is the one that writes
--- to the database, between two blocks. The action is told each step of
--- the files when it is done.
---
--- The files are written inside the batch, before any of its writes: a
--- fold that fails, or a store that stops, before the batch is written
--- leaves the database on the current generation, and the next start or
--- the next fold undoes what the files got
--- ('Haskoin.Store.Settled.Fold.settleStart'). The database is flushed
--- before the journal is deleted, so that a journal is there for as long
--- as the batch may still be lost.
-foldStore :: Network -> DatabaseReader -> Logger -> FilePath -> BlockHeight -> (FoldStep -> IO ()) -> IO SettledVal
-foldStore net r logger folder newFold tell = do
-  new <- runWriter net r logger $ \wr -> do
+-- | The part of a fold that can run while the block store imports: the
+-- files of the next generation ('foldFiles'), and the plan of its batch
+-- ('planFold'), from the database and the block files as they are. It
+-- writes nothing to the database. The block store then writes the plan
+-- in its own batch ('finishFold'). A fold that fails, or a store that
+-- stops, before that batch leaves the database on the current generation,
+-- and the next start or the next fold undoes what the files got
+-- ('Haskoin.Store.Settled.Fold.settleStart'). The action is told each
+-- step of the files when it is done.
+prepareFold :: Network -> DatabaseReader -> Logger -> FilePath -> BlockHeight -> (FoldStep -> IO ()) -> IO FoldPlan
+prepareFold net r logger folder newFold tell =
+  runWriter net r logger $ \wr -> do
     old <- Q.getSettled r >>= maybe (throwIO NoSettledFiles) return
     manifest <-
       readDecoded decodeManifest (manifestOf folder old.generation)
@@ -366,7 +419,23 @@ foldStore net r logger folder newFold tell = do
     blocks <- foldedBlocks wr newFold
     facts <- foldFacts wr folder manifest blocks
     _ <- foldFiles folder old.generation manifest facts tell >>= either (throwIO . FilesFailed) return
-    foldDatabase wr newFold
+    planFold wr newFold
+
+-- | The end of a fold, in the batch of the block store: the plan of
+-- 'prepareFold' is written ('applyFold'), the database is flushed, and
+-- the journal of the fold goes ('foldDone'). The database is flushed
+-- before the journal is deleted, so that a journal is there for as long
+-- as the batch may still be lost.
+finishFold :: Network -> DatabaseReader -> Logger -> FilePath -> FoldPlan -> IO SettledVal
+finishFold net r logger folder plan = do
+  new <- runWriter net r logger (`applyFold` plan)
   flush r.db Nothing
   foldDone folder
   return new
+
+-- | A whole fold of the store, to the block of a height: 'prepareFold',
+-- then 'finishFold' (@docs\/tip-layer.md@, "The fold"). The caller is the
+-- one that writes to the database, between two blocks.
+foldStore :: Network -> DatabaseReader -> Logger -> FilePath -> BlockHeight -> (FoldStep -> IO ()) -> IO SettledVal
+foldStore net r logger folder newFold tell =
+  prepareFold net r logger folder newFold tell >>= finishFold net r logger folder
