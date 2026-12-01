@@ -340,10 +340,11 @@ enum haskoin_store_scan_address_kinds {
  * "Has an address" is what haskoin-core answers (scriptToAddressBS): the
  * script is one of the kinds above, byte for byte, with its hash or
  * program pushed by a direct push. A script that pays to a bare public
- * key has none, nor has a multisig or a data output. One case of
- * haskoin-core is not here: on Bitcoin Cash, an output that holds tokens
+ * key has none, nor has a multisig or a data output. On Bitcoin Cash
+ * (the kind HASKOIN_STORE_SCAN_SCRIPT32), an output that holds tokens
  * starts with a token prefix (the byte ef), and its address is the one of
- * the script after the prefix. Such a script has no key here.
+ * the script after the prefix, as in haskoin-core; a field that starts
+ * with ef and has no valid prefix has no address.
  *
  * "script" may be NULL when "size" is 0.
  */

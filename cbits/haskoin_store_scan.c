@@ -288,9 +288,75 @@ static void key_of(const uint8_t *script, size_t size, uint8_t key[ADDRESS_KEY])
     memcpy(key, digest, ADDRESS_KEY);
 }
 
+/* A compact size of a token prefix, in any of its forms: writes the
+ * number and gives the count of its bytes, or 0 when the bytes end
+ * first. */
+static size_t token_number(const uint8_t *at, size_t left, uint64_t *number)
+{
+    size_t width;
+    if (left < 1)
+        return 0;
+    if (at[0] < 0xfd) {
+        *number = at[0];
+        return 1;
+    }
+    width = at[0] == 0xfd ? 2 : at[0] == 0xfe ? 4 : 8;
+    if (left < 1 + width)
+        return 0;
+    *number = 0;
+    for (size_t i = 0; i < width; i++)
+        *number |= (uint64_t)at[1 + i] << (8 * i);
+    return 1 + width;
+}
+
+/* The count of the bytes of the token prefix that starts a script field
+ * of Bitcoin Cash (CashTokens: the byte ef, a category of 32 bytes, a byte
+ * of flags, then a commitment and an amount when the flags say so), or 0
+ * when the bytes do not start with a valid one. It refuses what
+ * haskoin-core refuses (Haskoin.Script.CashToken): a reserved bit, no
+ * token at all, a capability above 2, a capability or a commitment
+ * without a non-fungible token, an empty commitment, an amount of 0 or
+ * above the largest signed number of 64 bits. */
+static size_t token_prefix(const uint8_t *script, size_t size)
+{
+    size_t at = 34, read;
+    uint64_t number;
+    uint8_t flags;
+    if (size < 34 || script[0] != 0xef)
+        return 0;
+    flags = script[33];
+    if ((flags & 0x80) || !(flags & 0x30) || (flags & 0x0f) > 2)
+        return 0;
+    if (!(flags & 0x20) && ((flags & 0x0f) || (flags & 0x40)))
+        return 0;
+    if (flags & 0x40) {
+        read = token_number(script + at, size - at, &number);
+        if (read == 0 || number == 0 || number > size - at - read)
+            return 0;
+        at += read + (size_t)number;
+    }
+    if (flags & 0x10) {
+        read = token_number(script + at, size - at, &number);
+        if (read == 0 || number == 0 || number > UINT64_C(0x7fffffffffffffff))
+            return 0;
+        at += read;
+    }
+    return at;
+}
+
 int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
                                      uint32_t kinds, uint8_t key[ADDRESS_KEY])
 {
+    /* On Bitcoin Cash, the address of an output that holds tokens is the
+     * one of the script after its token prefix. A field that starts with
+     * ef and has no valid prefix has no address. */
+    if ((kinds & HASKOIN_STORE_SCAN_SCRIPT32) && size > 0 && script[0] == 0xef) {
+        size_t prefix = token_prefix(script, size);
+        if (prefix == 0)
+            return 0;
+        script += prefix;
+        size -= prefix;
+    }
     if (!has_address(script, size, kinds))
         return 0;
     key_of(script, size, key);
