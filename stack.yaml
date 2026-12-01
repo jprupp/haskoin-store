@@ -26,8 +26,17 @@ extra-deps:
   - base16-2.0
   - hashtables-1.4.2
   - statsd-rupp-0.6.0
-  - secp256k1-haskell-3.0.0
-  - rocksdb-haskell-jprupp-2.8.0
+  # the branch ellswift of secp256k1-haskell, which haskoin-core 4 needs for
+  # BIP 324: it must become its Hackage release before this package is
+  # released
+  - git: /home/jprupp/Source/secp256k1-haskell
+    commit: 9d34172c3fec1804f295e68609a340853d440099
+  # rocksdb-haskell-jprupp 2.8.1, not on Hackage yet (branch sst-ingest):
+  # table files written apart and ingested, for the load of the bootstrap
+  # build. It must become its Hackage release before this package is
+  # released.
+  - git: /home/jprupp/Source/rocksdb-haskell
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
@@ -37,7 +46,7 @@ extra-deps:
   # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
   # released.
   - git: /home/jprupp/Source/haskoin-core
-    commit: 9f3b45ec1e85c72d615be17e6f87e942626b6c23
+    commit: b2d6e64c93f76fe3782063bfb9b14e11aace3097
   - git: /home/jprupp/Source/haskoin-node
     commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
   - git: /home/jprupp/Source/haskoin-store-data

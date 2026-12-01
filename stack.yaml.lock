@@ -26,19 +26,27 @@ packages:
   original:
     hackage: statsd-rupp-0.6.0
 - completed:
-    hackage: secp256k1-haskell-3.0.0@sha256:69aed507a49e22a66f1bf6f17c281800211a48c4982f7ae9a654112117c3ad67,3269
+    commit: 9d34172c3fec1804f295e68609a340853d440099
+    git: /home/jprupp/Source/secp256k1-haskell
+    name: secp256k1-haskell
     pantry-tree:
-      sha256: a1d8bbb555422a440732ef48e6c2cf9fa29ff63cbf797a3cbed56f2de85108e7
-      size: 1475
+      sha256: 100eac1de77169d263124e05e1dfbedb49c7c1409d4a782adf0472beb23317eb
+      size: 2415
+    version: 3.1.0
   original:
-    hackage: secp256k1-haskell-3.0.0
+    commit: 9d34172c3fec1804f295e68609a340853d440099
+    git: /home/jprupp/Source/secp256k1-haskell
 - completed:
-    hackage: rocksdb-haskell-jprupp-2.8.0@sha256:3b864483e8c3b343e52c379f102d89b1bd99e75c34c689889624d0e10ef6eee2,2475
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
+    git: /home/jprupp/Source/rocksdb-haskell
+    name: rocksdb-haskell-jprupp
     pantry-tree:
-      sha256: 4abd30edc4fcbde8255664e9a4a26f6e343b88457013cc0af59c259e153719b1
-      size: 1021
+      sha256: 8d54e2d7a4fb45069a7c40ed8b67c93f5c3d9cddf539f40824c1f14bc6fcddb9
+      size: 1497
+    version: 2.8.1
   original:
-    hackage: rocksdb-haskell-jprupp-2.8.0
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
+    git: /home/jprupp/Source/rocksdb-haskell
 - completed:
     hackage: rocksdb-query-0.7.0@sha256:e5240d85206d4a466ef98db6d205f4e3e5aba530dd09d4f2e5b371a92fdce2b2,1496
     pantry-tree:
@@ -61,15 +69,15 @@ packages:
   original:
     hackage: podman-test-0.1.0
 - completed:
-    commit: 9f3b45ec1e85c72d615be17e6f87e942626b6c23
+    commit: b2d6e64c93f76fe3782063bfb9b14e11aace3097
     git: /home/jprupp/Source/haskoin-core
     name: haskoin-core
     pantry-tree:
-      sha256: c098104c03355a81665b71a0f7e2bb746378aa24bb8b25627a96c4275fc606e6
-      size: 24684
+      sha256: 1fd001cb4b5adb1dadeebc357a2bf056214ef5ad7ac38ee54f71bfd92b1091cd
+      size: 32883
     version: 4.0.0
   original:
-    commit: 9f3b45ec1e85c72d615be17e6f87e942626b6c23
+    commit: b2d6e64c93f76fe3782063bfb9b14e11aace3097
     git: /home/jprupp/Source/haskoin-core
 - completed:
     commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc

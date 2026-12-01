@@ -45,7 +45,7 @@ spec = do
     it "plans the tasks of a step from its memory, one at least" $ do
       map (extractAtOnce 24) [0, 512 * 1024 * 1024, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024]
         `shouldBe` [1, 1, 12, 24]
-      map (loadAtOnce 24) [0, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024] `shouldBe` [1, 8, 8]
+      map (loadAtOnce 24) [0, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024] `shouldBe` [1, 12, 24]
   describe "isCoin" $ do
     it "leaves out what can never be spent, as the nodes do" $ do
       isCoin btcRegTest "\x6a\x04test" `shouldBe` False

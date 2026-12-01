@@ -58,10 +58,14 @@
 -- and the position (4 bytes each), the amount (8), the length of the script
 -- (4), all with the most significant byte first, and the script.
 --
--- 'loadCoins' reads a bucket whole, sorts it by key and writes it to the
--- database in batches of sorted keys, several buckets at once. Loading is
--- separate from extracting so that nothing is written to the database
--- before the hash is known to be right.
+-- 'loadCoins' reads a bucket whole, sorts it by key and writes it as one
+-- table file of RocksDB, several buckets at once, each from start to end.
+-- The database then takes the files in as they are: the buckets are in the
+-- order of the keys and share none, so each file goes to the last level,
+-- with no log, no memtable and no compaction. Written through batches
+-- instead, the same coins went through all three, on one thread of the
+-- database. Loading is separate from extracting so that nothing is
+-- written to the database before the hash is known to be right.
 module Haskoin.Store.Bootstrap.Coins
   ( -- * Extracting
     Extracted (..),
@@ -88,7 +92,7 @@ where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (Exception, evaluate, throwIO)
-import Control.Monad (foldM, forM_)
+import Control.Monad (foldM, forM_, unless)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -105,8 +109,7 @@ import Data.List (sortOn)
 import Data.Serialize qualified as S
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
-import Database.RocksDB (DB)
-import Database.RocksDB.Query (insertOpCF, writeBatch)
+import Database.RocksDB (DB, ingestFilesCF, sstPut, withSstFile)
 import Haskoin
   ( BlockHash,
     BlockHeight,
@@ -122,7 +125,7 @@ import Haskoin
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Reader (unspentCF)
-import Haskoin.Store.Database.Types (UnspentKey (..), UnspentVal (..))
+import Haskoin.Store.Database.Types (UnspentVal (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
@@ -227,11 +230,11 @@ bucketsFor unspent = max 1 (min 4096 (unspent `div` 400000 + 1))
 extractAtOnce :: Int -> Int -> Int
 extractAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
 
--- | How many buckets 'loadCoins' sorts at once in this many bytes: a
--- bucket of 40 MB of records is ten times that as values. 512 MiB each,
--- and no more than 8, as the database writes through one log.
+-- | How many buckets 'loadCoins' sorts and writes at once in this many
+-- bytes, on this many cores: a bucket of 40 MB of records is ten times
+-- that as values. 512 MiB each.
 loadAtOnce :: Int -> Int -> Int
-loadAtOnce cores memory = max 1 (minimum [cores, 8, memory `div` (512 * 1024 * 1024)])
+loadAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
 
 -- | Whether an output of this script is a coin of the set of a node: one
 -- that can be spent. On Bitcoin Cash the script is looked at after its
@@ -477,9 +480,11 @@ blockHashOf :: BlockEntry -> BlockHash
 blockHashOf entry = headerHash entry.header
 
 -- | Loads the bucket files into the column family of the unspent outputs
--- of a database, several buckets at once, each sorted by key and written
--- in batches. It can run again over what an earlier run wrote: the keys
--- and the values are the same. The action is told how many buckets are
+-- of a database: several buckets at once, each sorted by key into a table
+-- file, and the files taken in together, all or none. The key and the
+-- value of a coin are the bytes that the store writes for an
+-- @UnspentKey@ and an t'UnspentVal'. It can run again over what an
+-- earlier run wrote: the keys and the values are the same. The action is told how many buckets are
 -- done, of how many. Gives the count of coins written. Throws a
 -- 'CoinsError', or the 'IOError' of a file.
 loadCoins ::
@@ -493,33 +498,32 @@ loadCoins ::
   (Int -> Int -> IO ()) ->
   IO Int
 loadCoins atOnce db build buckets report = do
+  createDirectoryIfMissing True tables
   done <- newIORef (0 :: Int)
-  counts <- pooled atOnce [0 .. buckets - 1] $ \bucket -> do
+  written <- pooled atOnce [0 .. buckets - 1] $ \bucket -> do
     there <- doesFileExist (bucketPath build bucket)
     bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
     records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins bytes)
     let sorted = sortOn (.key) records
-    -- The writes of a batch are made for that batch alone: those of a
-    -- whole bucket at once were 2 kB a coin
-    forM_ (chunks 20000 sorted) $ \some ->
-      either (const (throwIO (BadBucket bucket))) (writeBatch db) (mapM op some)
+        path = tables </> printf "%04d.sst" bucket
+    removePathForcibly path
+    -- A table file holds one pair at least: a bucket with no coin has none
+    unless (null sorted) . withSstFile path $ \table ->
+      forM_ sorted (\c -> sstPut table (B.cons 0x09 c.key) (S.encode (valueOf c)))
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count buckets
     -- Counted now: a count left for later keeps the whole bucket
-    evaluate (length sorted)
-  pure (sum counts)
+    !coins <- evaluate (length sorted)
+    pure (coins, [path | coins > 0])
+  -- The buckets are in the order of the keys and share none: every file
+  -- goes to the last level of the column family, as it is
+  ingestFilesCF db (unspentCF db) True (concatMap snd written)
+  pure (sum (map fst written))
   where
-    op c = (\outpoint -> insertOpCF (unspentCF db) (UnspentKey outpoint) (valueOf c)) <$> outpointOf c.key
+    tables = coinsFolder build </> "tables"
     valueOf c =
       UnspentVal
         { block = BlockRef {height = c.height, position = c.position},
           value = c.value,
           script = c.script
         }
-    chunks n xs = case splitAt n xs of
-      ([], _) -> []
-      (some, rest) -> some : chunks n rest
-
--- | The outpoint of the 36 bytes of a key.
-outpointOf :: ByteString -> Either String OutPoint
-outpointOf = S.runGet ((OutPoint <$> S.get) <*> S.get)
