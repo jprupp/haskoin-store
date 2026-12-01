@@ -12,9 +12,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   headers, blocks from its block files, compact blocks and its mempool, and
   takes the blocks (through the one import of the block store,
   `blockStoreOffer`) and transactions (through the pool admission) that
-  peers send. `--listen`, `--max-inbound` and `--v2-transport` let other
-  nodes connect. All off by default (`noPeering`, the new `peering` of
-  `StoreConfig`).
+  peers send, and it listens on the port of the reference node of its
+  network (`--listen`, `--max-inbound`), with BIP 324 on Bitcoin. All on by
+  default in the program (`--no-serve`, `--no-listen`,
+  `--no-v2-transport` turn them off); in the library `noPeering`, for the
+  new `peering` of `StoreConfig`, keeps the store of before.
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.

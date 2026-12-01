@@ -128,6 +128,7 @@ data Config = Config
     foreignPeers :: !Bool,
     serve :: !Bool,
     listen :: ![String],
+    noListen :: !Bool,
     maxInbound :: !Int,
     v2Transport :: !Bool,
     utxoCommitment :: !Bool,
@@ -209,13 +210,15 @@ defConfig = do
   foreignPeers <-
     env "FOREIGN_PEERS" False parseBool
   serve <-
-    env "SERVE" False parseBool
+    env "SERVE" True parseBool
   listen <-
     env "LISTEN" [] (pure . words)
+  noListen <-
+    env "NO_LISTEN" False parseBool
   maxInbound <-
     env "MAX_INBOUND" 114 readMaybe
   v2Transport <-
-    env "V2_TRANSPORT" False parseBool
+    env "V2_TRANSPORT" True parseBool
   utxoCommitment <-
     env "UTXO_COMMITMENT" False parseBool
   scriptCache <-
@@ -492,14 +495,14 @@ config c = do
                 "and that the store cannot verify is not taken"
               ]
           )
-  serve <-
-    flag c.serve True $
-      long "serve"
+  noServe <-
+    switch $
+      long "no-serve"
         <> helpEnv
-          "SERVE"
+          "SERVE=false"
           ( unwords
-              [ "Serve blocks, headers and the mempool to peers, and take the blocks and transactions",
-                "that they send, as a full node; implied by --listen"
+              [ "Serve nothing to peers, and accept no connection: the store then takes blocks and",
+                "transactions only from the peers that it connects to. It serves as a full node by default"
               ]
           )
   listen <-
@@ -512,9 +515,13 @@ config c = do
               "LISTEN"
               ( unwords
                   [ "Accept connections from other nodes here (as many as required), or on a Unix socket",
-                    "written unix:PATH; none by default"
+                    "written unix:PATH; 0.0.0.0 on the port of the reference node of the network by default"
                   ]
               )
+  noListen <-
+    flag c.noListen True $
+      long "no-listen"
+        <> helpEnv "NO_LISTEN" "Accept no connection from other nodes; still serve those that the store connects to"
   maxInbound <-
     option auto $
       metavar "COUNT"
@@ -522,10 +529,10 @@ config c = do
         <> helpEnv "MAX_INBOUND" "The most peers that may be connected to the store at a time, with --listen"
         <> showDefault
         <> value c.maxInbound
-  v2Transport <-
-    flag c.v2Transport True $
-      long "v2-transport"
-        <> helpEnv "V2_TRANSPORT" "On Bitcoin, the encrypted transport of BIP 324, both ways"
+  noV2Transport <-
+    switch $
+      long "no-v2-transport"
+        <> helpEnv "V2_TRANSPORT=false" "On Bitcoin, no encrypted transport (BIP 324), which is on by default, both ways"
   utxoCommitment <-
     flag c.utxoCommitment True $
       long "utxo-commitment"
@@ -969,7 +976,13 @@ config c = do
           )
         <> showDefault
         <> value c.blockCacheMB
-  pure Config {bloom = c.bloom && not noBloom, ..}
+  pure
+    Config
+      { bloom = c.bloom && not noBloom,
+        serve = c.serve && not noServe,
+        v2Transport = c.v2Transport && not noV2Transport,
+        ..
+      }
 
 -- | Network by name.
 networkReader :: String -> Either String Network
@@ -1057,13 +1070,17 @@ run cfg =
     -- each address of --listen as haskoin-node reads a peer: a host and
     -- a port, or unix:PATH; one that names nothing stops the store
     peeringOf net = do
-      places <- forM cfg.listen $ \a ->
+      let wanted
+            | not cfg.serve || cfg.noListen = []
+            | null cfg.listen = ["0.0.0.0:" <> show net.defaultPort]
+            | otherwise = cfg.listen
+      places <- forM wanted $ \a ->
         toSockAddr net a >>= \case
           [] -> throwIO (StartupError ("--listen names no address: " <> T.pack a))
           sa : _ -> return sa
       return
         Peering
-          { serve = cfg.serve || not (null places),
+          { serve = cfg.serve,
             listen = map listenOn places,
             maxInbound = cfg.maxInbound,
             v2Transport = cfg.v2Transport

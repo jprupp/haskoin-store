@@ -354,16 +354,18 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 
 ### Serving peers
 
-Off by default: a store of before serves nothing and accepts no
-connection, and these keep it so until you ask. `docs/full-node.md` says
-what a store serves and how to run it as a peer.
+On by default: a store is a full participant of the network. It serves the
+peers it connects to and the peers that connect to it, and listens where the
+reference node of its network listens. `docs/full-node.md` says what a store
+serves and how to run it as a peer.
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--serve` | `SERVE` | off | Serve headers, blocks (from the block files), compact blocks and the mempool to peers, and take the blocks and transactions that they send through the store's validation, as a full node. The store says `NODE_NETWORK`, and `NODE_WITNESS` on Bitcoin, only when it holds every block (no settled files) |
-| `--listen` | `LISTEN` | none | Accept connections from other nodes on `HOST:PORT`, or on the Unix socket `unix:PATH`; repeat for more, space-separated in `LISTEN`. Implies `--serve` |
+| `--no-serve` | `SERVE=false` | serves | Serve nothing and accept no connection. By default the store serves headers, blocks (from the block files), compact blocks and the mempool, and takes the blocks and transactions that peers send through its validation. It says `NODE_NETWORK`, and `NODE_WITNESS` on Bitcoin, only when it holds every block (no settled files) |
+| `--listen` | `LISTEN` | `0.0.0.0` on the port of the network's reference node: 8333 (`btc`, `bch`), 18333 (`btctest`, `bchtest3`), 48333 (`btctest4`), 28333 (`bchtest4`), 18444 (regtest) | Accept connections from other nodes on `HOST:PORT`, or on the Unix socket `unix:PATH`; repeat for more, space-separated in `LISTEN` |
+| `--no-listen` | `NO_LISTEN` | off | Accept no connection; still serve the peers that the store connects to |
 | `--max-inbound` | `MAX_INBOUND` | `114` | The most peers that may be connected to the store at a time, beside those it connects to; past it, one is evicted as the reference node chooses |
-| `--v2-transport` | `V2_TRANSPORT` | off | On Bitcoin, the encrypted transport of BIP 324, both ways; needs a libsecp256k1 with ElligatorSwift |
+| `--no-v2-transport` | `V2_TRANSPORT=false` | on | On Bitcoin, no encrypted transport (BIP 324). It is on by default, both ways, as in Bitcoin Core, and needs a libsecp256k1 with ElligatorSwift |
 
 ### Validation
 
