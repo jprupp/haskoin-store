@@ -78,7 +78,6 @@ where
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
-import Control.Monad.Trans.Class (lift)
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as BSS
 import Data.IntMap.Strict qualified as IntMap
@@ -86,6 +85,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
+import Haskoin.Store.Attempt qualified as Attempt
 import Haskoin.Store.Settled.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
 import Haskoin.Store.Settled.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, newest, spentOutputs, unspentOutputs)
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), Output (..), Start (..))
@@ -117,7 +117,7 @@ findRecords index key = do
   recent <- maybe (pure Nothing) (findIn Recent) index.addresses.recent
   pure Records {base, recent}
   where
-    findIn kind sorted = orDefect AddressFile =<< lift (findAddress kind sorted.keys sorted.file key)
+    findIn kind sorted = orDefect AddressFile =<< Attempt.io (findAddress kind sorted.keys sorted.file key)
 
 -- | The totals of an address in the settled blocks: all zero for an
 -- address that none pays.
@@ -135,7 +135,7 @@ settledHistory index records = newestOfBoth (pageIn index.addresses.recent recor
   where
     pageIn file found page = case (,) <$> file <*> found of
       Nothing -> pure []
-      Just (sorted, record) -> orDefect AddressFile =<< lift (historyNumbers sorted.file record page)
+      Just (sorted, record) -> orDefect AddressFile =<< Attempt.io (historyNumbers sorted.file record page)
 
 -- | Transactions by their numbers, each by its id and its place in the
 -- chain, in the order of the numbers.
@@ -152,7 +152,7 @@ checkedTxRefs confirmed owner = inParallel confirmed.index refOf
     refOf number = do
       tx <- readTx confirmed AddressFile number
       let shared = maybe False (\(key, address) -> any (foreignOutput confirmed.index.network key address) tx.tx.outputs) owner
-      lift (evaluate (force (TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, shared)))
+      Attempt.io (evaluate (force (TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, shared)))
 
 -- | Whether an output has the key of an address and pays another address:
 -- the two scripts share their first 12 bytes of SHA-256 ("Two scripts with one key", above).
@@ -173,7 +173,7 @@ settledUnspent index records from atLeast = do
     Nothing -> pure ([], [])
     Just (sorted, found) -> do
       newer <- newestIn sorted.file found from found.start.unspentCount
-      spent <- orDefect AddressFile =<< lift (spentOutputs sorted.file found)
+      spent <- orDefect AddressFile =<< Attempt.io (spentOutputs sorted.file found)
       pure (newer, spent)
   newestOutputs newer spent older atLeast
   where
@@ -233,7 +233,7 @@ newestIn file found from atLeast = case from of
   Nothing -> grow (if atLeast >= count then count else atLeast + 1)
   where
     count = found.start.unspentCount
-    outputs page = orDefect AddressFile =<< lift (unspentOutputs file found page)
+    outputs page = orDefect AddressFile =<< Attempt.io (unspentOutputs file found page)
     wanted whole got = maybe (grow (min count (2 * length got))) pure (wholeGroups atLeast whole got)
     grow size = wanted (size >= count) =<< outputs (newest size)
 
@@ -310,5 +310,5 @@ unspentTxs confirmed key address outputs = do
           else do
             -- Every field evaluated: the bytes of the transaction are not kept
             let !script = BSS.toShort txOut.script
-            unspent <- lift (evaluate UnspentOutput {txid = found.txid, height = found.height, position = found.position, index = at, value = txOut.value, script})
+            unspent <- Attempt.io (evaluate UnspentOutput {txid = found.txid, height = found.height, position = found.position, index = at, value = txOut.value, script})
             pure ((output.tx, output.position), Just unspent)
