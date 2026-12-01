@@ -14,11 +14,11 @@
 -- = What the database keeps
 --
 -- * for each block written, the places of its block record and of its
---   undo record (t'BlockFileKey', t'BlockFileVal'), in the column family
+--   undo record, keys t'BlockFileKey' with values t'BlockFileVal', in the column family
 --   of the blocks, beside its t'Haskoin.Store.Data.BlockData';
 -- * for each pair of files, its sizes and the heights and times of its
---   blocks (t'FileInfoKey'), and the number of the last file
---   (t'LastFileKey'), in the default column family.
+--   blocks, keys t'FileInfoKey', and the number of the last file, key
+--   t'LastFileKey', in the default column family.
 --
 -- They are written in the batch of the import of a block
 -- ('Haskoin.Store.Logic.importBlock'), after the files are synced: the

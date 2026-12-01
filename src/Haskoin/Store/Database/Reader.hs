@@ -34,9 +34,8 @@
 --
 -- Two column families, @mempool@ and @mempool-addr@, held the mempool of
 -- the store until version 1.16.0. The mempool is now the pool that the
--- fleet shares in Redis, and nothing reads or writes them, but for the
--- migration of a database of version 20 ("Haskoin.Store.Database.Migrate"),
--- which reads the list of its mempool there. They are still opened:
+-- fleet shares in Redis, and nothing reads or writes them. They are still
+-- opened:
 -- RocksDB opens a database only with all of its column families, and
 -- keeping them lets an older store open the database again.
 --
@@ -216,8 +215,9 @@ createDataMetrics s = do
 --
 -- It neither checks nor sets the version of the database:
 -- 'Haskoin.Store.Database.Migrate.upgradeDatabase' does, and has to be
--- called before anything reads the database. The store opens its database
--- with the two.
+-- called before anything reads the database. Nor does it open the block
+-- files: "Haskoin.Store.Database.BlockIndex" does, after the version.
+-- The store opens its database with the three ("Haskoin.Store.Manager").
 --
 -- Opening a database this way adds the column families of the layout to
 -- it. RocksDB only opens a database when given all its column families, so

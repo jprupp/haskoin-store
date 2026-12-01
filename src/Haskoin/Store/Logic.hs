@@ -23,6 +23,11 @@
 -- them from its view of the database at the old tip, and gives them back to
 -- the pool ("Haskoin.Store.Fleet.Member").
 --
+-- The import of a block also writes the block and its undo data to the
+-- block files of the store, and syncs them, before its batch names them
+-- (@keepBlock@, "Haskoin.Store.BlockFiles"). A revert leaves the files as
+-- they are: the records of a reverted block stay, as in the nodes.
+--
 -- = Importing a block in stages
 --
 -- 'importBlock' works in four stages, so that a full block takes a second

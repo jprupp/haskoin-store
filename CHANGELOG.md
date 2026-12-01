@@ -6,7 +6,37 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+- **Block files of the store** (`docs/block-files.md`). The store writes
+  every block that it imports, and the coins that the block spent, to
+  `blk*.dat` and `rev*.dat` of its own, byte for byte the records of
+  Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 (with an `xor.dat` key of
+  its own on Bitcoin), syncs them, and writes where they are in the batch
+  of the block. The files roll at 128 MiB as the nodes' do, and a restart
+  repairs what a crash left. Bitcoin Core can `-reindex` from a copy of the
+  folder. The store needs no node's files.
+- `--blocks-dir` (`BLOCKS_DIR`): the folder of the block files, `blocks`
+  in the folder of the network by default.
+- `haskoin-store-bench rawblock`: the raw block of a full block from the
+  files and from the database, and the import with and without the files.
+- Library: `Haskoin.Store.BlockFiles`, `Haskoin.Store.Database.BlockIndex`,
+  the field `blocks` of `StoreConfig`, `blockFiles` of `DatabaseReader`,
+  `getBlockBytes` of `StoreRead`, and the keys `BlockFileKey`,
+  `FileInfoKey` and `LastFileKey`.
+
 ### Changed
+- **Database version 25, and no migration.** A store refuses a database of
+  an older version when it starts, with a message, and leaves it as it
+  was: start with an empty database folder and an empty folder of block
+  files, and the store syncs the chain again. The migrations from versions
+  18 to 24 are gone (`migrateLayered`, `migrateRecords`,
+  `Haskoin.Store.Database.Migrate.Tokens`); `upgradeDatabase` gives
+  nothing back, and `MigrationError` has one case.
+- **Raw blocks are read from the block files**: one read of the bytes that
+  the peer sent, where the block was made again from its transactions.
+  The answers are the same bytes. A block that the files do not hold is
+  made the old way.
+- The import of a block syncs two files to the disk before its batch.
 - **On Bitcoin Cash, `derive` is taken and ignored: an intended change of
   the API.** A network without SegWit has one kind of address, so every
   value of `derive` (`legacy`, `compat`, `segwit`) gives the legacy (P2PKH)

@@ -387,7 +387,11 @@ config c = do
         <> long "blocks-dir"
         <> helpEnv
           "BLOCKS_DIR"
-          "Folder of the block files of the store, in the format of the nodes (default: blocks in the folder of the network)"
+          ( unwords
+              [ "Folder of the block files of the store, in the format of the nodes",
+                "(default: blocks in the folder of the network)"
+              ]
+          )
         <> value c.blocksDir
   host <-
     strOption $

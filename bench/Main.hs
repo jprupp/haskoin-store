@@ -6,14 +6,16 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Five other things are measured without a server: @haskoin-store-bench
+-- Six other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench import@ the import of full blocks ("Import"),
 -- @haskoin-store-bench merge@ what the merge records of those blocks cost
 -- the readers of the database ("Merge"), @haskoin-store-bench
 -- admission@ how the limit on long requests behaves under load
--- ("Admission"), and @haskoin-store-bench decide@ what the move of the
--- fleet tip over a block costs to decide ("Decide").
+-- ("Admission"), @haskoin-store-bench decide@ what the move of the
+-- fleet tip over a block costs to decide ("Decide"), and
+-- @haskoin-store-bench rawblock@ a raw block from the block files and from
+-- the database ("RawBlock").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store, such as to see why it
 -- does not sync.
@@ -75,6 +77,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Import (importBench)
 import Merge (mergeBench)
+import RawBlock (rawBlockBench)
 import NQE
 import Network.Socket (SockAddr (..))
 import System.Environment (getArgs, lookupEnv)
@@ -90,6 +93,7 @@ main = do
     "merge" : more -> mergeBench more
     "admission" : more -> admissionBench more
     "decide" : more -> decideBench more
+    "rawblock" : more -> rawBlockBench more
     _ -> server args
 
 server :: [String] -> IO ()
@@ -204,6 +208,7 @@ storeConfig net dir redis blocks mock logger cache buffer =
       foreignPeers = False,
       discover = False,
       db = dir,
+      blocks = dir <> "/blocks",
       net = net,
       redis = redis,
       gap = 32,

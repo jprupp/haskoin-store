@@ -164,7 +164,8 @@ spec = describe "the block files" $ do
               -- chunks, of zeros that are not masked
               B.length blk `mod` cfg.blockChunk `shouldBe` 0
               B.length rev `mod` cfg.undoChunk `shouldBe` 0
-              bw.end `shouldBe` (if B.length blk > fromIntegral info.size then Reserved (fromIntegral info.size) else FileEnd)
+              let used = fromIntegral info.size
+              bw.end `shouldBe` (if B.length blk > used then Reserved used else FileEnd)
           -- the reader of haskoin-core reads each block
           forM_ (zip mine' [b | ((b, _), (pb, _, _)) <- zip blocks stored, pb.file == n]) $ \((pb, _), b) ->
             either (const False) ((== headerHash b.header) . headerHash . (.header))
