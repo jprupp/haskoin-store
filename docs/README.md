@@ -27,7 +27,7 @@ Read these three, in this order. Together they are the whole design.
 | [node-peer.md](node-peer.md) | How can a store take everything from my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection? |
 | [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
-| [coverage.md](coverage.md) | What must never happen in each part of the store, and is it proved, tested or neither? (`scripts/liquid.sh`, `scripts/coverage.sh`) |
+| [coverage.md](coverage.md) | What must never happen in each part of the store, and is it held by a type, by a property, or neither? (`scripts/coverage.sh`) |
 | [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered fast? |
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
 | [block-files.md](block-files.md) | Where does the store keep its blocks, why in the files of a node, and what survives a crash? |
@@ -67,7 +67,7 @@ weakest. They are never mixed up.
 | Word | What was done |
 | --- | --- |
 | **by construction** | The code cannot be written any other way: the types, or the one function that everything goes through, leave no other possibility. |
-| **proved** | A tool (Liquid Haskell) checked it for every possible state and input. |
+| **proved** | A tool checked it for every possible state and input. Nothing in the store is proved this way any more: what Liquid Haskell proved is now held by a type (by construction) or sampled by a property. |
 | **checked** | A program went through every possible order of events in a small example. |
 | **sampled** | Random cases were tried, hundreds or thousands of them. The page says how many. |
 | **tested** | Particular cases were tried, often against a real node or a real Redis. |

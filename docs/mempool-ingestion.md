@@ -11,7 +11,7 @@ store that misses one announcement lacks that transaction until a block
 confirms it. The store therefore asks a node for its whole mempool, and
 asks again whenever it may have missed something. Every decision on the
 way is made by one pure function (`step` in `Haskoin.Store.Ingest`), so
-that it can be proved, checked and tested. The promise: once the node's
+that it can be checked and tested. The promise: once the node's
 mempool stops changing, the pool comes to hold all of it, whatever state
 the store was in. The cost: whole mempools are read again, every thirty
 seconds while transactions come.
@@ -534,38 +534,33 @@ and what is not done yet is said.
   which gives the machine five functions and nothing else to change it
   with.
 
-### Proved for every state and every input
+### By construction, and sampled
 
-By Liquid Haskell (`proofs/`, run by `scripts/liquid.sh`, under three
-minutes and 1.6 GiB of memory at most with every module of the proofs).
-CI runs it at every push, as the job "Liquid Haskell".
-[coverage.md](coverage.md) lists every proof of the store.
+[coverage.md](coverage.md) lists every invariant of the store and what
+holds it.
 
-- **Nothing leaves in silence (T1).** Of the five functions of the
-  ledger, four keep every id in its place. The fifth, `leave`, takes one
-  id away and puts the output that says so at the head of the outputs,
-  in the same call. So whatever the machine does with them, an id that
-  it had and no longer has was said to be gone.
+- **Nothing leaves in silence (T1).** The ledger is an abstract type:
+  the machine can change it only through its five functions. Four keep
+  every id in its place. The fifth, `leave`, takes one id away and puts
+  the output that says so at the head of the outputs, in the same call.
+  By construction, and sampled by a property of
+  `Haskoin.Store.Ingest.LedgerSpec` over random calls of all five.
 - **The two bounds on memory (T2).** A ledger never has more ids than
   its room, and never counts more transactions held than its room for
-  those. `put` is the one function that adds, and it refuses when there
-  is no room.
-- **`step` is total and always ends.** It has an answer for every input
-  in every state, well formed or not, and no loop of it depends on the
-  indexes being right. Its loops are folds over a snapshot: the first
-  version had three that would have spun for ever with a wrong index.
-- **Four planted bugs** in the ledger, one for each of its claims, are
-  each rejected.
+  those; the count of transactions held is the number of places that
+  hold one. `put` is the one function that adds, and it refuses when
+  there is no room. Sampled by a property of the same spec.
+- **`step` handles every input and ends.** Every function of the
+  machine covers every case, which GHC checks (`-Wall`, and the package
+  has no warning). No function of the machine calls itself: its loops
+  are folds over a snapshot of finite maps and lists. The first version
+  had three loops that would have spun for ever with a wrong index.
+- **Two planted bugs** in the ledger, `put` without its check of the
+  room and `leave` without its word, each make a property fail.
 
-What those proofs assume: seven facts about `Data.Map`, written as
-`assume` lines in the ledger module, such as that an insert adds its key
-and at most one to the size.
-
-**Not proved, and resting on the level below, the checks:** that the
-count of transactions held is the number of places that hold one; that
-the other indexes say what the map says; the windows (T4); and
-convergence (T3), which is a property of the machine in a world and not
-of a function.
+**Resting on the level below, the checks:** that the other indexes say
+what the map says; the windows (T4); and convergence (T3), which is a
+property of the machine in a world and not of a function.
 
 ### Checked for every order of events, in small worlds
 
