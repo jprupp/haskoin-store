@@ -62,6 +62,7 @@ module Haskoin.Store.Fleet.Keeper
     Judged (..),
     keeperOffer,
     keeperSubmit,
+    keeperProofs,
 
     -- * Pieces
     Path (..),
@@ -121,13 +122,16 @@ import Haskoin.Store.Keeper
     Verdict (..),
     Took (..),
     Why (Replaced),
+    PackageAdmission (..),
     admit,
+    admitPackage,
     connect,
     newKeeper,
     reorganise,
     whyText,
   )
 import Haskoin.Store.Keeper qualified as K
+import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof)
 import Haskoin.Store.Validate
   ( ChainFacts (..),
     TxClass (..),
@@ -171,7 +175,14 @@ data Holding = Holding
     -- | transactions that the view may have and the mempool has not
     owedOut :: ![TxHash],
     -- | the view must be compared with the whole mempool
-    dirty :: !Bool
+    dirty :: !Bool,
+    -- | transactions refused lately for their fee alone, which a child
+    -- may pay for (the filter of reconsiderable refusals of Bitcoin
+    -- Core), by id: a thousand at most
+    lowFee :: !(HashMap.HashMap TxHash Tx),
+    -- | children that lack one parent and nothing else, by that parent:
+    -- a thousand at most
+    waiting :: !(HashMap.HashMap TxHash Tx)
   }
 
 -- | The keeper of a store: the mempool while the store keeps the pool.
@@ -457,7 +468,7 @@ load env tip = do
         "transactions of the pool in Redis, at",
         blockHashToHex tip
       ]
-  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True}
+  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True, lowFee = HashMap.empty, waiting = HashMap.empty}
   where
     entered td = case td.block of
       MemRef t -> fromIntegral t
@@ -506,6 +517,12 @@ keeperOffer h wayTo tip tx =
 keeperSubmit :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Tx -> IO (Maybe (Maybe Verdict))
 keeperSubmit h wayTo tip tx = fmap (fmap (.verdict)) <$> judge h wayTo tip FromClient tx
 
+-- | The double-spend proofs of the mempool, each with the transaction
+-- that it is attached to, while this store keeps the pool: none on
+-- Bitcoin.
+keeperProofs :: KeeperH -> IO [(DoubleSpendProof, TxHash)]
+keeperProofs h = maybe [] (K.proofs . (.keeper)) <$> readMVar h.holding
+
 -- | Judge a transaction with the mempool, and write to the view what it
 -- changed.
 judge :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Origin -> Tx -> IO (Maybe (Maybe Admission))
@@ -525,32 +542,77 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
         chainFor env tip hd.keeper [tx] now >>= \case
           Nothing -> return (Just hd, Just Nothing)
           Just chain -> do
-            let (adm, k) = admit chain origin tx hd.keeper
-            case adm.verdict of
-              Entered t -> poolAccepted env.validation tx t.sigChecks
-              Refused {} -> poolRefused env.validation
-              _ -> return ()
-            hd' <- written now adm hd {keeper = k}
-            unless (null adm.departed) . env.note LevelDebug $
-              T.unwords
-                ( txHashToHex (txHash tx)
-                    : "made leave the pool:"
-                    : [txHashToHex d.txid <> " (" <> whyText d.why <> ")" | d <- adm.departed]
-                )
-            forM_ adm.madeProofs $ \(_, on) ->
-              env.note LevelInfo ("A double-spend proof of " <> txHashToHex on <> " was made or claimed")
-            return (Just hd', Just (Just adm))
+            let (adm0, k) = admit chain origin tx hd.keeper
+            counted tx adm0
+            hd1 <- remember adm0 <$> written now tx adm0 hd {keeper = k}
+            (adm, hd2) <- case pairOf adm0 hd1 of
+              Just (parent, child) | origin == FromPeer -> package now parent child adm0 hd1
+              _ -> return (adm0, hd1)
+            return (Just hd2, Just (Just adm))
   where
     env = h.env
-    written now adm hd = do
+    counted t adm = case adm.verdict of
+      Entered took -> poolAccepted env.validation t took.sigChecks
+      Refused {} -> poolRefused env.validation
+      _ -> return ()
+    -- what Bitcoin Core keeps to try a package of one parent and one
+    -- child: a parent refused for its fee alone, a child that lacks one
+    -- parent
+    remember adm hd = case adm.verdict of
+      Refused r _ | r.reason `elem` feeReasons -> hd {lowFee = bounded (txHash tx) tx hd.lowFee}
+      Missing [p] _ -> hd {waiting = bounded p tx hd.waiting}
+      _ -> hd
+    bounded key v m
+      | HashMap.size m >= 1000 = HashMap.singleton key v
+      | otherwise = HashMap.insert key v m
+    feeReasons = ["min relay fee not met", "mempool min fee not met"]
+    pairOf adm hd = case adm.verdict of
+      Refused r _ | r.reason `elem` feeReasons -> (tx,) <$> HashMap.lookup (txHash tx) hd.waiting
+      Missing [p] _ -> (,tx) <$> HashMap.lookup p hd.lowFee
+      _ -> Nothing
+    -- the parent and the child judged together, at the fee rate of both;
+    -- the verdict on the transaction that came is the one of the package
+    -- if the child entered
+    package now parent child adm0 hd =
+      chainFor env tip hd.keeper [parent, child] now >>= \case
+        Nothing -> return (adm0, hd)
+        Just chain -> do
+          let (pkg, k) = admitPackage chain [parent, child] hd.keeper
+              verdictOf t = lookup (txHash t) pkg.results
+              cleared =
+                hd
+                  { keeper = k,
+                    lowFee = HashMap.delete (txHash parent) hd.lowFee,
+                    waiting = HashMap.delete (txHash parent) hd.waiting
+                  }
+          case verdictOf child of
+            Just (Entered _) -> do
+              env.note LevelDebug ("A package of " <> txHashToHex (txHash parent) <> " and its child entered the pool")
+              hd' <- foldM (\acc t -> maybe (return acc) (writeOne now t acc) (verdictOf t)) cleared [parent, child]
+              out <- withdrawSome env tip [d.txid | d <- pkg.departed, d.why /= Replaced]
+              forM_ [(t, v) | t <- [parent, child], Just v <- [verdictOf t]] (uncurry countedV)
+              let v = fromMaybe adm0.verdict (verdictOf tx)
+              return (Admission {verdict = v, departed = pkg.departed, madeProofs = []}, hd' {owedOut = out <> hd'.owedOut})
+            _ -> return (adm0, hd {keeper = k})
+    countedV t v = counted t Admission {verdict = v, departed = [], madeProofs = []}
+    writeOne now t hd = \case
+      Entered Took {replaced} ->
+        offerOne env tip hd.keeper t now replaced <&> \case
+          Written -> hd
+          Owed -> hd {owedIn = txHash t : hd.owedIn}
+          Differs -> hd {dirty = True}
+      _ -> return hd
+    written now t adm hd = do
       let others = [d.txid | d <- adm.departed, d.why /= Replaced || notEntered adm]
-      hd1 <- case adm.verdict of
-        Entered Took {replaced} ->
-          offerOne env tip hd.keeper tx now replaced <&> \case
-            Written -> hd
-            Owed -> hd {owedIn = txHash tx : hd.owedIn}
-            Differs -> hd {dirty = True}
-        _ -> return hd
+      unless (null adm.departed) . env.note LevelDebug $
+        T.unwords
+          ( txHashToHex (txHash t)
+              : "made leave the pool:"
+              : [txHashToHex d.txid <> " (" <> whyText d.why <> ")" | d <- adm.departed]
+          )
+      forM_ adm.madeProofs $ \(_, on) ->
+        env.note LevelInfo ("A double-spend proof of " <> txHashToHex on <> " was made or claimed")
+      hd1 <- writeOne now t hd adm.verdict
       out <- withdrawSome env tip others
       return hd1 {owedOut = out <> hd1.owedOut}
     notEntered adm = case adm.verdict of
