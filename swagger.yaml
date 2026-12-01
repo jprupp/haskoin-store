@@ -6960,7 +6960,7 @@ components:
               type: string
         invalid-blocks:
           type: integer
-          description: Blocks marked as failed, which are never followed again.
+          description: Tips of the tree of headers on a branch marked as failed, which is never followed again.
         commitment:
           type: boolean
           description: Whether the server carries the running hash of its coin set.

@@ -55,13 +55,16 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Database.RocksDB.Query (matchingAsListCF)
+import Database.RocksDB.Query (insertOp, matchingAsListCF, retrieve, writeBatch)
 import Haskoin
 import Haskoin.Node (LogLevel (..), Logger (..), chainGetBlock, withConnection)
+import Haskoin.Node qualified as N
+import NQE (withPublisher)
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
     defaultXPubConfig,
+    noPeering,
     withStore,
   )
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
@@ -129,7 +132,7 @@ spec = do
       it "works out the state of a database that kept none from the sizes of its blocks" (recovers net)
       it "does not run again the scripts of a transaction that the mempool validated" (cached net)
     describe ("The chain that a store follows, on " <> name) $
-      it "is the best one with no block that failed, of the tips that the store knows" (follows net)
+      it "is the best header of the node, which keeps the marks; the marks of the store are dropped" (follows net)
   describe "The pieces of validation" $ do
     it "an unspent output is a coin with its height, and a coinbase at position 0" coinsOfOutputs
     it "an output that nothing can spend, and one of the genesis block, is no coin" notCoins
@@ -658,53 +661,46 @@ cached net = withRig net defaultValidationConfig $ \rig -> do
 follows :: Network -> IO ()
 follows net = withRig net defaultValidationConfig $ \rig -> do
   -- a tree of headers: a trunk of 5, a branch A of 3 on it and a branch B
-  -- of 4, each header with the work of its height
+  -- of 4, the second of B with a coinbase of its own so that it is
+  -- another block than the first of A
   let trunk = grow net 5 []
       a = grow net 3 trunk
       b = grow net 3 (trunk <> [mineWith net trunk [coinbasePaying net 6 1] id])
-      nodes chain = [BlockNode blk.header h (fromIntegral h) blk.header.prev | (h, blk) <- zip [1 ..] chain]
-      table = Map.fromList [(headerHash n.header, n) | n <- nodes a <> nodes b]
-      at chain n = fromMaybe (error "no such block") (Map.lookup (hashAt chain n) table)
       hashAt chain n = headerHash (chain !! (n - 1)).header
-  top <- newIORef (at b 9)
-  let walk height n
-        | n.height == height = return (Just n)
-        | n.height < height = return Nothing
-        | otherwise = maybe (return Nothing) (walk height) (Map.lookup n.header.prev table)
-      reads' = HeaderReads {best = readIORef top, node = \h -> return (Map.lookup h table), ancestor = walk}
+      headerAt ch chain n = chainGetBlock ch (hashAt chain n) >>= maybe (fail "no such header") return
       followed vc = headerHash . (.header) <$> validBest vc
-  vc <- newValidChain reads' rig.db
-  -- no block failed: the best header of the node
-  followed vc `shouldReturn` hashAt b 9
-  -- the third block of B fails: what is left is what is below it
-  markInvalid vc (at b 8) "bad-cb-amount"
-  followed vc `shouldReturn` hashAt b 7
-  onValidChain vc (hashAt b 9) `shouldReturn` False
-  onValidChain vc (hashAt b 7) `shouldReturn` True
-  -- a peer announces A, which has more work than what is left of B
-  hint vc (at a 8)
-  followed vc `shouldReturn` hashAt a 8
-  -- the mark is in the database, and a store that starts again knows it;
-  -- what the peers announced it does not
-  again <- newValidChain reads' rig.db
-  invalidBlocks again `shouldReturn` 1
-  fmap (.reason) <$> getInvalid rig.db (hashAt b 8) `shouldReturn` Just "bad-cb-amount"
-  followed again `shouldReturn` hashAt b 7
-  -- the store was on A when it left for B: it goes back to it
-  rememberTip again (hashAt a 8)
-  followed again `shouldReturn` hashAt a 8
-  -- of two tips with as much work, the one that the store was on wins
-  markInvalid again (at a 8) "bad-cb-amount"
-  followed again `shouldReturn` hashAt a 7
-  -- the tips left behind are kept while the best header of the node is
-  -- on a branch that failed
-  forgetTips again
-  followed again `shouldReturn` hashAt a 7
-  -- and forgotten once it is not
-  writeIORef top (at a 7)
-  forgetTips again
-  writeIORef top (at b 9)
-  followed again `shouldReturn` hashAt b 7
+  -- marks that the store kept itself, before the node kept them
+  now <- round <$> getPOSIXTime
+  writeBatch
+    rig.db.db
+    [ insertOp (InvalidKey (hashAt b 8)) InvalidVal {height = 8, reason = "bad-cb-amount", time = now},
+      insertOp FormerTipsKey [hashAt a 8]
+    ]
+  withPublisher $ \pub ->
+    N.withChain N.ChainConfig {db = rig.db.db, cf = Nothing, net, pub, timeout = 60, logger = quiet} $ \ch -> do
+      vc <- newValidChain ch rig.db
+      -- they are gone: the node keeps the marks now
+      listInvalid rig.db `shouldReturn` []
+      retrieve rig.db.db FormerTipsKey `shouldReturn` (Nothing :: Maybe [BlockHash])
+      forM_ [map (.header) a, map (.header) (drop 5 b)] $ \hs -> do
+        chk <- N.chainCheckHeaders ch hs
+        N.chainCommitHeaders ch chk
+      -- no block failed: the best header of the node
+      followed vc `shouldReturn` hashAt b 9
+      invalidBlocks vc `shouldReturn` 0
+      -- the third block of B fails: the node goes to the best tip that no
+      -- mark covers, A, which has more work than what is left of B
+      headerAt ch b 8 >>= markInvalid vc
+      followed vc `shouldReturn` hashAt a 8
+      onValidChain vc (hashAt b 9) `shouldReturn` False
+      onValidChain vc (hashAt a 7) `shouldReturn` True
+      -- a block on a marked block is invalid too
+      isInvalid vc (hashAt b 9) `shouldReturn` True
+      isInvalid vc (hashAt b 7) `shouldReturn` False
+      invalidBlocks vc `shouldReturn` 1
+      -- the genesis block is never marked
+      markInvalid vc (genesisNode net)
+      invalidBlocks vc `shouldReturn` 1
 
 --------------------------------------------------------------------------------
 -- A store and a scripted peer
@@ -742,6 +738,7 @@ withScriptedStore net s go =
           nodePeerRpc = Nothing,
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
+          peering = noPeering,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,
@@ -816,15 +813,17 @@ reorgTest net = do
     Q.getBlock store.db (headerHash onBad.header) `shouldReturn` Nothing
     -- a block that is offered on that branch once the bad one is known
     -- is never asked for
+    -- (its header is refused by the node, as the reference node refuses a
+    -- header on a block marked invalid)
     let further = grow net 1 new
     announce s further
-    waitUntil 60 "the store to hear of a block" $
-      isJust <$> chainGetBlock store.chain (headerHash (last further).header)
-    threadDelay 2000000
+    threadDelay 3000000
+    chainGetBlock store.chain (headerHash (last further).header) `shouldReturn` Nothing
     askedFor s (headerHash (last further).header) `shouldReturn` False
     bestOf store.db `shouldReturn` Just (headerHash (last old).header)
     invalidBlocks vc `shouldReturn` 1
-    fmap (.reason) <$> getInvalid store.db (headerHash bad.header) `shouldReturn` Just reason
+    -- marked in the header chain of the node, with the block on it
+    isInvalid vc (headerHash bad.header) `shouldReturn` True
     -- the blocks of the old branch came back from the block files, and
     -- were validated again
     totals <- readTotals v
@@ -892,11 +891,13 @@ oracleTest kind = withOracle kind $ \n -> do
       -- a block that breaks a rule is marked; one that is not what its
       -- header commits to is not, as it may come whole from another peer
       isInvalid vc (headerHash bad.header) `shouldReturn` not mutated
-      -- a block that builds on it is offered, and never asked for
+      -- a block that builds on it is offered, and never asked for: the
+      -- node refuses its header, as the reference node refuses a header
+      -- on a block marked invalid
       unless mutated $ do
         announce s (base <> [bad, child])
-        heard store child
-        threadDelay 2000000
+        threadDelay 3000000
+        chainGetBlock store.chain (headerHash child.header) `shouldReturn` Nothing
         askedFor s (headerHash child.header) `shouldReturn` False
         bestOf store.db `shouldReturn` Just (headerHash (last base).header)
     -- the rule of hybrid validation, against the node. A bad script
@@ -983,6 +984,7 @@ syncTest kind = withOracle kind $ \n -> do
           nodePeerRpc = Nothing,
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
+          peering = noPeering,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,
@@ -1031,6 +1033,10 @@ mempoolTest kind = withBed kind $ \bed -> do
         ]
   withMember bed $ \store _ -> do
     member <- maybe (fail "the store is no member of a fleet") return store.fleet
+    -- the coins are in the block just mined: a store that offers before
+    -- it has the block, and before its node has the header, takes itself
+    -- for in sync and finds no coin
+    waitUntil 120 "the store to have the block of the coins" ((== Just confirming) <$> Q.getBestBlock store.db)
     -- offered while the fleet tip was below that block, the good
     -- transaction was an orphan, now and then on Bitcoin Cash: the path
     -- into the pool would offer it again once the tip moved, but this

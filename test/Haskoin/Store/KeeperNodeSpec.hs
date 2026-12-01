@@ -40,7 +40,7 @@ import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import Haskoin
-import Haskoin.Store
+import Haskoin.Store hiding (Refused)
 import Haskoin.Store.Fleet.Keeper (isKeeper, keeperProofs)
 import Haskoin.Store.Fleet.Member (Member (..), memberSettled, memberSubmit)
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
