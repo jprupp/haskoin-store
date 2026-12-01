@@ -76,6 +76,7 @@ source-repository head
 library
   exposed-modules:
       Haskoin.Store
+      Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
       Haskoin.Store.BlockStore
       Haskoin.Store.BlockStore.Sync
@@ -496,6 +497,7 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockStore.SyncSpec
       Haskoin.Store.Bootstrap.CoinsSpec
@@ -512,6 +514,7 @@ test-suite spec
       Haskoin.Store.Database.WriterSpec
       Haskoin.Store.DownloadSpec
       Haskoin.Store.ExceptionSpec
+      Haskoin.Store.Explicit
       Haskoin.Store.Fleet.Atomic.CellsSpec
       Haskoin.Store.Fleet.AtomicSpec
       Haskoin.Store.Fleet.CacheSpec

@@ -230,7 +230,8 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 - **Monad transformers**, except conduit's. `Atomic` of
   `Haskoin.Store.Fleet.Atomic` is a plain function from the backend and
   the state of the pass to the result and the state (the same semantics:
-  the state survives a stop); its API is unchanged.
+  the state survives a stop); its API is unchanged. Steps that may fail
+  in `IO` are `Attempt` of `Haskoin.Store.Attempt`, a plain `IO (Either e a)`.
 
 ### Fixed
 - **An offset or a limit of 2^32 or more is no longer taken for a small
