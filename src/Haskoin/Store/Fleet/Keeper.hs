@@ -471,7 +471,18 @@ load env tip = do
         "transactions of the pool in Redis, at",
         blockHashToHex tip
       ]
-  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True, lowFee = HashMap.empty, waiting = HashMap.empty, failed = HashSet.empty}
+  resync
+    env
+    Holding
+      { keeper = k,
+        at = tip,
+        owedIn = [],
+        owedOut = [],
+        dirty = True,
+        lowFee = HashMap.empty,
+        waiting = HashMap.empty,
+        failed = HashSet.empty
+      }
   where
     entered td = case td.block of
       MemRef t -> fromIntegral t
@@ -561,7 +572,7 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
             (adm, hd2) <- case pairOf adm0 hd1 of
               Just (parent, child)
                 | origin == FromPeer && HashSet.member (txHash child) hd1.failed ->
-                    return (Admission {verdict = packageRefused, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd1)
+                    return (adm0 `saying` packageRefused, hd1)
                 | origin == FromPeer -> package now parent child adm0 hd1
               _ -> return (adm0, hd1)
             return (Just hd2, Just (Just adm))
@@ -608,7 +619,8 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
               out <- withdrawSome env tip [d.txid | d <- pkg.departed, d.why /= Replaced]
               forM_ [(t, v) | t <- [parent, child], Just v <- [verdictOf t]] (uncurry countedV)
               let v = fromMaybe adm0.verdict (verdictOf tx)
-              return (Admission {verdict = v, departed = pkg.departed, madeProofs = []}, hd' {owedOut = out <> hd'.owedOut})
+              let adm = Admission {verdict = v, departed = pkg.departed, madeProofs = []}
+              return (adm, hd' {owedOut = out <> hd'.owedOut})
             childSaid -> do
               let failed
                     | HashSet.size hd.failed >= 1000 = HashSet.singleton (txHash child)
@@ -618,7 +630,8 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
                         Just r@(Refused {}) -> r
                         _ -> packageRefused
                     | otherwise = adm0.verdict
-              return (Admission {verdict = v, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd {keeper = k, failed})
+              return (adm0 `saying` v, hd {keeper = k, failed})
+    saying adm v = Admission {verdict = v, departed = adm.departed, madeProofs = adm.madeProofs}
     packageRefused =
       Refused
         TxRefusal {kind = TxNotRelayed, reason = "package-not-accepted", punish = False}

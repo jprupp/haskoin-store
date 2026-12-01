@@ -86,7 +86,10 @@ spec = do
         _ -> False
       size k `shouldBe` 0
     it "refuses for a client what a block has, and a fee over the highest" $ do
-      let inChain = (chainOf 10) {coins = \op -> if op.hash == txHash a then Just (Utxo (TxOut 1 "") 1 False) else Nothing}
+      let made op
+            | op.hash == txHash a = Just (Utxo (TxOut 1 "") 1 False)
+            | otherwise = Nothing
+          inChain = (chainOf 10) {coins = made}
       (fst (admit inChain FromClient a k0)).verdict `shouldBe` Confirmed
       let greedy = spendOf net testKey [coin 1] [1000]
       said (fst (admit (chainOf 10) FromClient greedy k0)) `shouldBe` Left (TxNotRelayed, "max-fee-exceeded")

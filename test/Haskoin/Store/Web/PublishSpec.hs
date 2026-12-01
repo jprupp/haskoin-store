@@ -126,7 +126,8 @@ spec = do
     it "sends what the mempool of the fleet took, without its own checks" $
       desk 2 taking $ \p sent _ -> do
         let base = spending [output 1] 900
-            unjudged = Tx base.version [TxIn (output 1) (saying "script") maxBound] base.outputs base.witness base.locktime
+            scripted = [TxIn (output 1) (saying "script") maxBound]
+            unjudged = Tx base.version scripted base.outputs base.witness base.locktime
         publish p {pool = \_ -> return PoolTook} unjudged `shouldReturn` ToPeers 2
         sent `shouldReturn` [1, 1]
     it "refuses a transaction larger than nodes relay" $

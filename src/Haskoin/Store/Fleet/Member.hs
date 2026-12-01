@@ -430,7 +430,10 @@ newMember config redis db = do
           keys = fleetKeys config.prefix 32,
           name = config.name,
           lease = config.lease,
-          config = defaultKeeperConfig {K.expiry = if config.expiry > 0 then Just (fromIntegral config.expiry) else Nothing},
+          config =
+            defaultKeeperConfig
+              { K.expiry = if config.expiry > 0 then Just (fromIntegral config.expiry) else Nothing
+              },
           db,
           views,
           validation = v,
