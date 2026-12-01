@@ -128,7 +128,15 @@ import Haskoin.Store.Keeper
     whyText,
   )
 import Haskoin.Store.Keeper qualified as K
-import Haskoin.Store.Validate (ChainFacts (..), TxClass (..), TxRefusal (..), Validation (..), storeCoin)
+import Haskoin.Store.Validate
+  ( ChainFacts (..),
+    TxClass (..),
+    TxRefusal (..),
+    Validation (..),
+    poolAccepted,
+    poolRefused,
+    storeCoin,
+  )
 import Haskoin.Validation (Utxo (..), lockTimeHeights)
 
 -- | What the keeper needs of its store.
@@ -203,6 +211,13 @@ holdLease env =
     R.runRedis env.redis (evalScript leaseScript [keeperKey env.keys] [env.name, C.pack (show env.lease)]) <&> \case
       Right (1 :: Integer) -> True
       _ -> False
+
+-- | The store that keeps the pool, as Redis says. 'Nothing' if none does,
+-- or Redis does not answer.
+keeperOf :: KeeperEnv -> IO (Maybe ByteString)
+keeperOf env =
+  handleAny (\_ -> return Nothing) $
+    R.runRedis env.redis (R.get (keeperKey env.keys)) <&> either (const Nothing) id
 
 -- | The way from the tip that the mempool is on to the fleet tip, as the
 -- store's database has it.
@@ -495,7 +510,12 @@ keeperSubmit h wayTo tip tx = fmap (fmap (.verdict)) <$> judge h wayTo tip FromC
 -- changed.
 judge :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Origin -> Tx -> IO (Maybe (Maybe Admission))
 judge h wayTo tip origin tx = modifyMVar h.holding $ \case
-  Nothing -> return (Nothing, Nothing)
+  Nothing ->
+    -- no store keeps the pool yet, or this one is about to: ask again,
+    -- so that nothing enters the pool unjudged
+    keeperOf env <&> \case
+      Just other | other /= env.name -> (Nothing, Nothing)
+      _ -> (Nothing, Just Nothing)
   Just hd0 -> do
     hd <- catchUp env wayTo tip hd0
     if hd.at /= tip
@@ -506,6 +526,10 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
           Nothing -> return (Just hd, Just Nothing)
           Just chain -> do
             let (adm, k) = admit chain origin tx hd.keeper
+            case adm.verdict of
+              Entered t -> poolAccepted env.validation tx t.sigChecks
+              Refused {} -> poolRefused env.validation
+              _ -> return ()
             hd' <- written now adm hd {keeper = k}
             unless (null adm.departed) . env.note LevelDebug $
               T.unwords

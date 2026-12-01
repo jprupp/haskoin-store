@@ -328,7 +328,10 @@ data Verdict
 data Took = Took
   { replaced :: ![TxHash],
     fee :: !Int64,
-    vsize :: !Int64
+    vsize :: !Int64,
+    -- | the signature checks of its scripts, which Bitcoin Cash counts
+    -- against the limit of a block: 0 on Bitcoin
+    sigChecks :: !Int
   }
   deriving (Eq, Show)
 
@@ -400,7 +403,7 @@ admitCore policy chain origin tx p0 d k
 coreVerdict :: Chain -> (TxHash -> Bool) -> Tx -> CoreAccept.MempoolAcceptResult -> Verdict
 coreVerdict chain inPool tx = \case
   CoreAccept.Accepted {replaced, vsize, baseFee} ->
-    Entered Took {replaced = map txHash replaced, fee = baseFee, vsize}
+    Entered Took {replaced = map txHash replaced, fee = baseFee, vsize, sigChecks = 0}
   CoreAccept.InMempool {} -> Present
   CoreAccept.DifferentWitness {} -> Present
   CoreAccept.Rejected {failure} -> coreRefusal chain inPool tx failure
@@ -484,7 +487,7 @@ admitCash policy chain origin tx p0 d k
           gone = [Departure e.txid (cashWhy r) | (e, r) <- res.removed]
           made = [(i, CashTx.txId t) | CashAccept.ProofAttached i t <- res.events]
           v = case res.outcome of
-            Right a -> Entered Took {replaced = [], fee = a.baseFee, vsize = fromIntegral a.virtualSize}
+            Right a -> Entered Took {replaced = [], fee = a.baseFee, vsize = fromIntegral a.virtualSize, sigChecks = a.sigChecks}
             Left rej -> cashRefusal chain origin (`Cash.member` p0) tx rej
           entered = case v of Entered _ -> [(h, chain.now)]; _ -> []
           k' = (track k entered gone) {pool = OnBitcoinCash policy res.pool d}
