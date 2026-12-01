@@ -69,6 +69,10 @@
 module Haskoin.Store.Bootstrap.Coins
   ( -- * Extracting
     Extracted (..),
+    CoinHash,
+    coinCommitment,
+    coinHashBytes,
+    coinRecordBytes,
     Words (..),
     sumsVector,
     coinsFolder,
@@ -100,21 +104,21 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, shortByteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.ByteString.Short (ShortByteString, toShort)
+import Data.ByteString.Short (ShortByteString, fromShort, toShort)
+import Data.Text (Text)
 import Data.ByteString.Unsafe (unsafeIndex)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Serialize qualified as S
 import Data.Vector.Unboxed qualified as VU
-import Data.Word (Word32, Word64)
+import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB (DB, ingestFilesCF, sstPut, withSstFile)
 import Haskoin
   ( BlockHash,
     BlockHeight,
     ChainFamily (..),
     Network (..),
-    OutPoint (..),
     TxHash (..),
     TxOut (..),
     doubleSHA256,
@@ -131,13 +135,10 @@ import Haskoin.Store.Settled.Kernel.Scan (unmask)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
 import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.UtxoHash
-  ( UtxoHash,
-    addRawCoin,
-    emptyUtxoHash,
-    isBip30Unspendable,
-    unionUtxoHash,
-  )
+import Haskoin.Crypto.EcMultiset qualified as Ecmh
+import Haskoin.Crypto.Hash (Hash256 (..))
+import Haskoin.Crypto.MuHash qualified as MuHash
+import Haskoin.Validation.UtxoHash (UtxoCommitment (..), commitmentToHex, isBip30Unspendable)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
@@ -151,8 +152,6 @@ data CoinsError
     -- not decode from where @txs.dat@ says it is: the files of the index
     -- are not those of these block files
     TxUndecoded !BlockHeight !Int !String
-  | -- | the hashes of two tasks are of two kinds: never, for one network
-    MixedHashes
   | -- | a bucket file does not hold whole records
     BadBucket !Int
   deriving (Eq, Show)
@@ -278,10 +277,96 @@ coinsFolder build = build </> "coins"
 bucketPath :: FilePath -> Int -> FilePath
 bucketPath build = (coinsFolder build </>) . printf "%04d"
 
+-- | The hash of a set of coins: MuHash3072 on Bitcoin, the EC multiset
+-- hash on Bitcoin Cash, as "Haskoin.Validation.UtxoHash" of haskoin-core
+-- keeps it, and the same value for the same coins.
+--
+-- It is kept here, and fed with bytes that 'coinHashBytes' builds, for one
+-- reason: haskoin-core writes the bytes of each coin through a builder,
+-- whose first buffer of 4 kB the runtime allocates as a large object,
+-- under one lock for all cores. With a hundred million coins and a task
+-- on every core, the cores waited for each other there: the step did not
+-- get faster past four of them.
+data CoinHash
+  = MuCoins !MuHash.MuHash
+  | EcCoins !Ecmh.EcMultiset
+
+-- | The hash of no coin, for the chain of a network.
+emptyCoinHash :: Network -> CoinHash
+emptyCoinHash net = case net.chain of
+  Bitcoin -> MuCoins MuHash.emptyMuHash
+  BitcoinCash -> EcCoins Ecmh.emptyEcMultiset
+
+-- | The hash of two sets together. Two hashes of two kinds, which one
+-- network never has, give the first.
+joinCoinHash :: CoinHash -> CoinHash -> CoinHash
+joinCoinHash (MuCoins a) (MuCoins b) = MuCoins (a <> b)
+joinCoinHash (EcCoins a) (EcCoins b) = EcCoins (a <> b)
+joinCoinHash a _ = a
+
+-- | A hash with these coins more, each as 'coinHashBytes' gives it. On
+-- Bitcoin Cash the points of the coins are added in one call of
+-- libsecp256k1.
+addCoinBytes :: [ByteString] -> CoinHash -> CoinHash
+addCoinBytes [] h = h
+addCoinBytes items (MuCoins m) = MuCoins (foldl' (flip MuHash.insert) m items)
+addCoinBytes items (EcCoins m) = EcCoins (m <> Ecmh.changeItems items [])
+
+-- | The commitment of a hash, as the node prints it.
+coinCommitment :: CoinHash -> Text
+coinCommitment h = commitmentToHex . UtxoCommitment $ case h of
+  MuCoins m -> MuHash.finalize m
+  EcCoins m -> Ecmh.finalize m
+
+-- | The bytes of a coin that its hash is made of, as
+-- 'Haskoin.Validation.UtxoHash.rawCoinHashBytes' of haskoin-core writes
+-- them, from the 32 bytes of the id of its transaction: for MuHash3072
+-- the id, the index in 4 bytes, the height times two plus the coinbase
+-- bit in 4 bytes, the amount in 8 bytes, and the script with its length;
+-- for the EC multiset hash the id, the index as a compact size, the same
+-- 4 bytes, the amount as a compact size, and the script with its length.
+-- Every number has its least significant byte first.
+coinHashBytes :: ChainFamily -> ByteString -> Word32 -> Word64 -> ByteString -> BlockHeight -> Bool -> ByteString
+coinHashBytes chain txid index value script height coinbase = case chain of
+  Bitcoin -> B.concat [txid, little 4 index, code, little 8 value, size, script]
+  BitcoinCash -> B.concat [txid, compactSize (fromIntegral index), code, compactSize value, size, script]
+  where
+    size = compactSize (fromIntegral (B.length script))
+    code = little 4 ((height `shiftL` 1) .|. (if coinbase then 1 else 0))
+
+-- | So many bytes of a number, least significant first.
+little :: (Integral a) => Int -> a -> ByteString
+little width = B.pack . littleBytes width
+
+-- | The bytes of 'little', as a list. Through a 'Word64', which every
+-- number here fits in, so that no 'Integer' is made for each byte.
+littleBytes :: (Integral a) => Int -> a -> [Word8]
+littleBytes width n = [fromIntegral (w `shiftR` (8 * i)) | i <- [0 .. width - 1]]
+  where
+    w = fromIntegral n :: Word64
+
+-- | So many bytes of a number, most significant first.
+big :: (Integral a) => Int -> a -> ByteString
+big width = B.reverse . little width
+
+-- | A number as a compact size of Bitcoin.
+compactSize :: Word64 -> ByteString
+compactSize n
+  | n < 0xfd = B.singleton (fromIntegral n)
+  | n <= 0xffff = B.pack (0xfd : littleBytes 2 n)
+  | n <= 0xffffffff = B.pack (0xfe : littleBytes 4 n)
+  | otherwise = B.pack (0xff : littleBytes 8 n)
+
+-- | The bytes of a coin in a bucket file, as 'encodeCoin' writes them,
+-- with no builder.
+coinRecordBytes :: CoinRecord -> ByteString
+coinRecordBytes c =
+  B.concat [c.key, big 4 c.height, big 4 c.position, big 8 c.value, big 4 (B.length c.script), c.script]
+
 -- | What an extraction found.
 data Extracted = Extracted
   { -- | the hash of all the coins
-    hash :: !UtxoHash,
+    hash :: !CoinHash,
     coins :: !Int,
     -- | the sum of their amounts, in satoshis
     amount :: !Integer,
@@ -347,8 +432,7 @@ extractCoins atOnce node blocks txsPath bits build buckets sums report = do
     report count (length byFile)
     pure part
   let merge a b = do
-        joined <- maybe (throwIO MixedHashes) pure (unionUtxoHash a.hash b.hash)
-        hash <- evaluate joined
+        hash <- evaluate (joinCoinHash a.hash b.hash)
         pure
           Extracted
             { hash,
@@ -358,7 +442,7 @@ extractCoins atOnce node blocks txsPath bits build buckets sums report = do
               readBytes = a.readBytes + b.readBytes,
               unspentSums = IntMap.unionWith addWords a.unspentSums b.unspentSums
             }
-  foldM merge (Extracted (emptyUtxoHash node.network) 0 0 0 0 IntMap.empty) parts
+  foldM merge (Extracted (emptyCoinHash node.network) 0 0 0 0 IntMap.empty) parts
   where
     entryAt :: Int -> IO (BlockHeight, BlockEntry)
     entryAt h =
@@ -367,7 +451,9 @@ extractCoins atOnce node blocks txsPath bits build buckets sums report = do
 
 -- | What a task keeps while it reads a file.
 data Part = Part
-  { hash :: !UtxoHash,
+  { hash :: !CoinHash,
+    -- | the bytes of the coins of the block being read, not hashed yet
+    fresh :: ![ByteString],
     coins :: !Int,
     amount :: !Integer,
     -- | the records of each bucket, the last first
@@ -398,7 +484,7 @@ fileCoins node txsPath bits build buckets sums locks file entries = do
           places <- B.hGet txs (8 * fromIntegral entry.txCount)
           let raw = B.take entry.block.size (B.drop entry.block.offset bytes)
           either throwIO evaluate (blockCoins node.network bits buckets sums height entry places raw acc)
-     in foldM block (Part (emptyUtxoHash node.network) 0 0 IntMap.empty IntMap.empty) entries
+     in foldM block (Part (emptyCoinHash node.network) [] 0 0 IntMap.empty IntMap.empty) entries
   written <- foldM (flush part.pending) 0 (IntMap.toList part.pending)
   -- Evaluated now: a result left for later keeps the bytes of the whole
   -- block file, through their count, until every file is read
@@ -435,8 +521,10 @@ blockCoins ::
   ByteString ->
   Part ->
   Either CoinsError Part
-blockCoins net bits buckets sums height entry places raw start = foldM tx start [0 .. count - 1]
+blockCoins net bits buckets sums height entry places raw start = hashed <$> foldM tx start [0 .. count - 1]
   where
+    -- the coins of the block into the hash, together
+    hashed part = part {hash = addCoinBytes part.fresh part.hash, fresh = []}
     count = fromIntegral entry.txCount :: Int
     replaced = isBip30Unspendable height (blockHashOf entry)
     le32 :: Int -> Int
@@ -448,12 +536,12 @@ blockCoins net bits buckets sums height entry places raw start = foldM tx start 
       | not (any unspent [first .. next - 1]) = Right acc
       | otherwise = case rawTx (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
           Nothing -> Left (TxUndecoded height i "the bytes are no transaction")
-          Just (txid, outputs) -> Right $! foldl' (coin txid) acc (zip [0 ..] outputs)
+          Just (txid, outputs) -> Right $! foldl' (coin (fromShort txid.get.get)) acc (zip [0 ..] outputs)
       where
         first = firstOf i
         next = firstOf (i + 1)
         unspent position = isUnspent bits (entry.firstOutput + fromIntegral position)
-        coin :: TxHash -> Part -> (Word32, TxOut) -> Part
+        coin :: ByteString -> Part -> (Word32, TxOut) -> Part
         -- An unspent output counts in the digests whatever it is. It is a
         -- coin when it can be spent, is not of the first block, whose
         -- coinbase no node holds, and is not of a coinbase that a later
@@ -466,34 +554,35 @@ blockCoins net bits buckets sums height entry places raw start = foldM tx start 
             digested = case sums of
               Nothing -> part
               Just s ->
-                let (a, b) = outputDigest s.key (S.encode txid <> word32LE index) out.value (i == 0) out.script
+                let (a, b) = outputDigest s.key (txid <> little 4 index) out.value (i == 0) out.script
                  in part {unspent = IntMap.insertWith addWords (rangeOf s height) (Words a b) part.unspent}
             held = emit txid index out
-        emit :: TxHash -> Word32 -> TxOut -> Part -> Part
+        emit :: ByteString -> Word32 -> TxOut -> Part -> Part
         emit txid index out part =
-              let key = S.encode txid <> S.encode index
-                  record =
-                    CoinRecord
-                      { key,
-                        height,
-                        position = fromIntegral i,
-                        value = out.value,
-                        script = out.script
-                      }
-                  hashed = addRawCoin (OutPoint txid index) out.value out.script height (i == 0) part.hash
-                  -- The bytes now: a builder left for later keeps the whole
-                  -- transaction alive. And as bytes that the collector can
-                  -- move: a small 'ByteString' is pinned, and each one kept
-                  -- holds 4 kB of the heap, 4 GB for a million coins.
-                  !bytes = toShort (BL.toStrict (toLazyByteString (encodeCoin record)))
-               in hashed `seq`
-                    Part
-                      { hash = hashed,
-                        coins = part.coins + 1,
-                        amount = part.amount + toInteger out.value,
-                        pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] part.pending,
-                        unspent = part.unspent
-                      }
+          let key = txid <> big 4 index
+              record =
+                CoinRecord
+                  { key,
+                    height,
+                    position = fromIntegral i,
+                    value = out.value,
+                    script = out.script
+                  }
+              -- The bytes now, so that the transaction is not kept alive;
+              -- with no builder, whose first buffer is a large object for
+              -- the runtime, allocated under a lock that every core
+              -- shares; and as bytes that the collector can move, since a
+              -- small 'ByteString' that is kept pins 4 kB of the heap.
+              !bytes = toShort (coinRecordBytes record)
+              !item = coinHashBytes net.chain txid index out.value out.script height (i == 0)
+           in Part
+                { hash = part.hash,
+                  fresh = item : part.fresh,
+                  coins = part.coins + 1,
+                  amount = part.amount + toInteger out.value,
+                  pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] part.pending,
+                  unspent = part.unspent
+                }
 
 -- | The id and the outputs of a transaction from its bytes in a block,
 -- or 'Nothing' for bytes that are no transaction.
@@ -537,13 +626,13 @@ rawTx raw = do
     else Just (TxHash (doubleSHA256 hashed), outputs)
   where
     byte at = fromIntegral <$> raw B.!? at :: Maybe Int
-    little at width = foldr (more at) (Just 0) [0 .. width - 1]
+    readLE at width = foldr (more at) (Just 0) [0 .. width - 1]
     more at i rest = (\b n -> n `shiftL` 8 .|. b) <$> byte (at + i) <*> rest
     compact at =
       byte at >>= \case
-        0xfd -> (,at + 3) <$> little (at + 1) 2
-        0xfe -> (,at + 5) <$> little (at + 1) 4
-        0xff -> (,at + 9) <$> little (at + 1) 8
+        0xfd -> (,at + 3) <$> readLE (at + 1) 2
+        0xfe -> (,at + 5) <$> readLE (at + 1) 4
+        0xff -> (,at + 9) <$> readLE (at + 1) 8
         n -> Just (n, at + 1)
     times :: Int -> (Int -> Maybe Int) -> Int -> Maybe Int
     times n step at
@@ -561,15 +650,11 @@ rawTx raw = do
       | n < 0 = Nothing
       | n == 0 = Just (reverse found, at)
       | otherwise = do
-          value <- little at 8
+          value <- readLE at 8
           (size, script) <- compact (at + 8)
           if size < 0 || script + size > B.length raw
             then Nothing
             else collect (n - 1) (script + size) (TxOut (fromIntegral value) (B.take size (B.drop script raw)) : found)
-
--- | Four bytes of a number, least significant first, as in an outpoint.
-word32LE :: Word32 -> ByteString
-word32LE n = B.pack [fromIntegral (n `shiftR` (8 * i)) | i <- [0 .. 3]]
 
 -- | The hash of the block of a record of the table.
 blockHashOf :: BlockEntry -> BlockHash

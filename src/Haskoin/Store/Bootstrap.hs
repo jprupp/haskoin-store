@@ -169,7 +169,6 @@ import Haskoin.Validation.NodeFiles
     undoRecords,
   )
 import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
-import Haskoin.Validation.UtxoHash (utxoCommitment)
 import System.Directory
   ( createDirectoryIfMissing,
     doesFileExist,
@@ -749,7 +748,7 @@ coinsOf settings cores ours manifest tell = do
       (extracted, buckets) <- checkedCoins settings cores ours manifest.height progress
       let found =
             Found
-              { commitment = commitmentToHex (utxoCommitment extracted.hash),
+              { commitment = coinCommitment extracted.hash,
                 coins = extracted.coins,
                 amount = extracted.amount,
                 buckets
