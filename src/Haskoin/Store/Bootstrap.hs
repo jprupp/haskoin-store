@@ -83,7 +83,6 @@ where
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (IOException, SomeException, displayException, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
-import Control.Monad.State.Strict (runState)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -113,6 +112,7 @@ import Haskoin
     headerHash,
     hexToBlockHash,
     initialChain,
+    runHeaderMemory,
   )
 import Haskoin.Store.BlockFiles (FileInfo (..))
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, runAttempt)
@@ -585,7 +585,7 @@ headersOf settings manifest = do
   blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral manifest.height + 1) table))
   now <- Attempt.io (round <$> getPOSIXTime)
   let headers = [entry.header | height <- [1 .. manifest.height], Just entry <- [blockAt blocks height]]
-      connect memory batch = case runState (connectBlocks settings.net now batch) memory of
+      connect memory batch = case runHeaderMemory (connectBlocks settings.net now batch) memory of
         (Left e, _) -> Left (HeadersRefused e)
         (Right _, next) -> Right next
   unless (length headers == fromIntegral manifest.height) (failWith (StepFilesDiffer "the table of blocks is cut"))

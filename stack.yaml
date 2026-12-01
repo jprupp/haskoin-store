@@ -26,7 +26,10 @@ extra-deps:
   - base16-2.0
   - hashtables-1.4.2
   - statsd-rupp-0.6.0
-  - secp256k1-haskell-3.0.0
+  # secp256k1-haskell 3.1.0, with ElligatorSwift for BIP 324, as haskoin-core
+  # takes it: this must become the Hackage release secp256k1-haskell-3.1.0
+  - git: /home/jprupp/Source/secp256k1-haskell
+    commit: 9d34172c3fec1804f295e68609a340853d440099
   - rocksdb-haskell-jprupp-2.8.0
   - rocksdb-query-0.7.0
   - nqe-0.7.0
@@ -37,7 +40,7 @@ extra-deps:
   # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
   # released.
   - git: /home/jprupp/Source/haskoin-core
-    commit: 4158443e69f415b51397f45d63a5018c96c5302c
+    commit: 728737cabe2f88c9e88513c3ca8354cdb0bfef99
   - git: /home/jprupp/Source/haskoin-node
     commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
   - git: /home/jprupp/Source/haskoin-store-data

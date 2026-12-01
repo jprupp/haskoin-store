@@ -61,7 +61,6 @@ dependencies:
   - hashable ^>= 1.5.1.0
   - hashtables ^>= 1.4.2
   - haskoin-store-data ^>= 5.0.0
-  - mtl ^>= 2.3.2
   - haskoin-core ^>= 4.0.0
   - haskoin-node ^>= 2.8.0
   - nqe ^>= 0.7.0

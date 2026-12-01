@@ -144,7 +144,9 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 - `Haskoin.Store.Logic.importBlock` does not validate, as before, and is
   now only for tools and tests that make their own blocks: the block
   store calls `acceptBlock`.
-- Pins: haskoin-core `4158443e` (its type `Chain` is `ChainFamily`; it
+- Pins: haskoin-core `728737ca` (no monad transformers: `runHeaderMemory`
+  replaces its `StateT` instance, and `mtl` is no longer a dependency of
+  the store; BIP 324, with secp256k1-haskell 3.1.0 from git) (its type `Chain` is `ChainFamily`; it
   adds the mempools of both nodes and the address manager, which the store
   does not use yet), haskoin-node `92dc594c`, haskoin-store-data
   `7c864e3d`.
