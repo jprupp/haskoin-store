@@ -170,7 +170,6 @@ import Haskoin.Validation.NodeFiles
     undoRecords,
   )
 import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
-import Haskoin.Validation.UtxoHash (utxoCommitment)
 import System.Directory
   ( createDirectoryIfMissing,
     doesFileExist,
@@ -759,13 +758,13 @@ coinsOf settings cores ours manifest tell = do
       (extracted, buckets) <- checkedCoins settings cores ours manifest.height progress
       let found =
             Found
-              { commitment = commitmentToHex (utxoCommitment extracted.hash),
+              { commitment = coinCommitment extracted.hash,
                 coins = extracted.coins,
                 amount = extracted.amount,
                 buckets
               }
       -- tip layer: the running hash, for the store that takes over
-      guarded FileFailed (writeDurably (coinHashPath settings.indexDir) (S.encode extracted.hash))
+      guarded FileFailed (writeDurably (coinHashPath settings.indexDir) (encodeCoinHash extracted.hash))
       guarded FileFailed (writeDurably marker (encodeMarker found))
       pure found
   Attempt.io (tell (Hashed found.commitment found.coins))

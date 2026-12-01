@@ -8,14 +8,28 @@ import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
+import Data.Serialize qualified as S
 import Data.Text (Text)
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
-import Haskoin (Tx (..), bch, bchRegTest, btc, btcRegTest, txHash)
+import Data.Word (Word64)
+import Haskoin
+  ( ChainFamily (..),
+    OutPoint (..),
+    Tx (..),
+    bch,
+    bchRegTest,
+    btc,
+    btcRegTest,
+    txHash,
+  )
 import Haskoin.Util.Arbitrary (arbitraryTx)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
+import Haskoin.Store.Data (BlockRef (..))
+import Haskoin.Store.Database.Types (UnspentVal (..))
+import Haskoin.Validation.UtxoHash (UtxoHashKind (..), rawCoinHashBytes)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
@@ -50,6 +64,30 @@ spec = do
       map (extractAtOnce 24) [0, 512 * 1024 * 1024, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024]
         `shouldBe` [1, 1, 12, 24]
       map (loadAtOnce 24) [0, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024] `shouldBe` [1, 12, 24]
+  describe "the bytes of a coin, written with no builder" $ do
+    prop "are those of encodeCoin in a bucket file" $
+      forAll coin $ \c -> coinRecordBytes c === encoded [c]
+    prop "are those of the value of the coin in the database" $
+      forAll coin $ \c ->
+        unspentValBytes c
+          === S.encode
+            UnspentVal
+              { block = BlockRef {height = c.height, position = c.position},
+                value = c.value,
+                script = c.script
+              }
+    prop "are those that haskoin-core hashes, for each chain" $
+      forAll (B.pack <$> vectorOf 32 arbitrary) $ \txid ->
+        forAll (B.pack <$> (oneof [choose (0, 300), choose (65530, 65540)] >>= (`vectorOf` arbitrary))) $ \script ->
+          forAll (oneof [arbitrary, arbitraryBoundedIntegral, elements [0xfc, 0xfd, 0xffff, 0x10000]]) $
+            \(value :: Word64) -> property $ \index height coinbase ->
+              let ours chain = coinHashBytes chain txid index value script height coinbase
+                  theirs op kind = rawCoinHashBytes kind op value script height coinbase
+               in case S.decode txid of
+                    Left e -> counterexample e False
+                    Right hash ->
+                      let op = OutPoint hash index
+                       in conjoin [ours Bitcoin === theirs op UtxoMuHash, ours BitcoinCash === theirs op UtxoEcmh]
   describe "rawTx" $ do
     prop "gives the id and the outputs that haskoin-core decodes, with a witness or without" $
       forAll (oneof [arbitraryTx btc, arbitraryTx bch]) $ \tx ->
