@@ -85,6 +85,7 @@ module Haskoin.Store.Bootstrap.Coins
     CoinRecord (..),
     encodeCoin,
     decodeCoins,
+    coinPlaces,
     bucketOf,
     isCoin,
     rawTx,
@@ -104,7 +105,6 @@ import Data.ByteString.Unsafe (unsafeIndex)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
 import Data.Serialize qualified as S
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
@@ -128,6 +128,7 @@ import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
+import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
 import Haskoin.Validation.NodeFiles (Place (..))
 import Haskoin.Validation.UtxoHash
@@ -206,6 +207,31 @@ decodeCoins = go []
         size = fromIntegral (be32 52)
         be32 :: Int -> Word32
         be32 at = foldl (\n i -> n `shiftL` 8 .|. fromIntegral (unsafeIndex bytes (at + i))) 0 [0 .. 3]
+
+-- | Where each record of the bytes of a bucket file starts, or 'Nothing'
+-- when the bytes end inside a record.
+coinPlaces :: ByteString -> Maybe [Int]
+coinPlaces bytes = go [] 0
+  where
+    go found at
+      | at == B.length bytes = Just (reverse found)
+      | at + 56 > B.length bytes = Nothing
+      | at + 56 + size > B.length bytes = Nothing
+      | otherwise = go (at : found) (at + 56 + size)
+      where
+        size = fromIntegral (be32At bytes (at + 52))
+
+-- | The bytes of the record that starts at a place of a bucket file.
+recordAt :: ByteString -> Int -> ByteString
+recordAt bytes place
+  | place + 56 > B.length bytes = B.empty
+  | otherwise = B.take (56 + fromIntegral (be32At bytes (place + 52))) (B.drop place bytes)
+
+-- | Four bytes as a number, most significant first; 0 past the end.
+be32At :: ByteString -> Int -> Word32
+be32At bytes at
+  | at < 0 || at + 4 > B.length bytes = 0
+  | otherwise = foldl (\n i -> n `shiftL` 8 .|. fromIntegral (unsafeIndex bytes (at + i))) 0 [0 .. 3]
 
 -- | The bucket of a key among so many: by its first two bytes, so that the
 -- buckets are in the order of the keys.
@@ -573,23 +599,31 @@ loadCoins atOnce db build buckets report = do
   written <- pooled atOnce [0 .. buckets - 1] $ \bucket -> do
     there <- doesFileExist (bucketPath build bucket)
     bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
-    records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins bytes)
-    let sorted = sortOn (.key) records
+    -- The key of each coin with the place of its record, sorted by the
+    -- sort kernel: a list of the coins sorted in Haskell was most of the
+    -- time of the load
+    places <- maybe (throwIO (BadBucket bucket)) pure (coinPlaces bytes)
+    let entries = BL.toStrict (toLazyByteString (foldMap (entry bytes) places))
         path = tables </> printf "%04d.sst" bucket
+    sorted <- either (const (throwIO (BadBucket bucket))) pure (sortRecords (Layout 40 0 36) entries)
     removePathForcibly path
     -- A table file holds one pair at least: a bucket with no coin has none
-    unless (null sorted) . withSstFile path $ \table ->
-      forM_ sorted (\c -> sstPut table (B.cons 0x09 c.key) (S.encode (valueOf c)))
+    unless (null places) . withSstFile path $ \table ->
+      forM_ [0, 40 .. B.length sorted - 40] $ \at -> do
+        let place = fromIntegral (be32At sorted (at + 36))
+        records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins (recordAt bytes place))
+        forM_ records (\c -> sstPut table (B.cons 0x09 c.key) (S.encode (valueOf c)))
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count buckets
     -- Counted now: a count left for later keeps the whole bucket
-    !coins <- evaluate (length sorted)
+    !coins <- evaluate (length places)
     pure (coins, [path | coins > 0])
   -- The buckets are in the order of the keys and share none: every file
   -- goes to the last level of the column family, as it is
   ingestFilesCF db (unspentCF db) True (concatMap snd written)
   pure (sum (map fst written))
   where
+    entry bytes place = byteString (B.take 36 (B.drop place bytes)) <> word32BE (fromIntegral place)
     tables = coinsFolder build </> "tables"
     valueOf c =
       UnspentVal
