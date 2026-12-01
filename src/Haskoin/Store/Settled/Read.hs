@@ -77,11 +77,13 @@ module Haskoin.Store.Settled.Read
     Generation (..),
     openGeneration,
     withGeneration,
+    generationOf,
     settledTop,
 
     -- * Blocks
     TxList (..),
     blockAtHeight,
+    settledHash,
     blockByHash,
     blockTransactions,
     rawBlock,
@@ -140,7 +142,8 @@ import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder, openBlocksFolder)
 import Haskoin.Store.Settled.Read.Addresses
-  ( Records (..),
+  ( KeyOf,
+    Records (..),
     UnspentOutput (..),
     checkedTxRefs,
     findRecords,
@@ -168,7 +171,7 @@ import Haskoin.Store.Settled.Read.Index
     settingsFor,
   )
 import Haskoin.Store.Settled.Read.Txs (SettledTx (..), findTx, fullTx, prevsOf, readTx, spendersFrom)
-import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, scriptKey)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxOut (..))
 import Haskoin.Util (eitherToMaybe)
@@ -179,7 +182,11 @@ data Generation = Generation
   { -- | the files, open
     index :: !Index,
     -- | the facts of the settled chain, from the files alone
-    chain :: !Confirmed
+    chain :: !Confirmed,
+    -- | The address key of an output script: 'addressKey' of the
+    -- network, as the build computed it. A test gives another, to make
+    -- two scripts share a key.
+    keyOf :: KeyOf
   }
 
 -- | Opens the settled files of a folder, on the block files of the store
@@ -189,7 +196,7 @@ data Generation = Generation
 openGeneration :: Network -> FilePath -> FilePath -> IO (Either OpenFailure (Generation, IO ()))
 openGeneration network settled blocks = do
   folder <- openBlocksFolder network blocks
-  fmap (\(index, close) -> (Generation {index, chain = settledOnly index}, close)) <$> openIndex (settingsFor settled) folder
+  fmap (\(index, close) -> (generationOf index, close)) <$> openIndex (settingsFor settled) folder
 
 -- | Opens the settled files of a folder on a folder of block files that is
 -- open already, runs an action, and closes the settled files. The action
@@ -198,7 +205,11 @@ withGeneration :: FilePath -> BlocksFolder -> (Generation -> IO a) -> IO (Either
 withGeneration settled folder action =
   openIndex (settingsFor settled) folder >>= \case
     Left failure -> pure (Left failure)
-    Right (index, close) -> Right <$> (action Generation {index, chain = settledOnly index} <* close)
+    Right (index, close) -> Right <$> (action (generationOf index) <* close)
+
+-- | The generation of an index that is open.
+generationOf :: Index -> Generation
+generationOf index = Generation {index, chain = settledOnly index, keyOf = addressKey index.network}
 
 -- | The last settled block: its height and its hash.
 settledTop :: Generation -> (BlockHeight, BlockHash)
@@ -211,6 +222,11 @@ settledTop generation = (generation.index.manifest.height, generation.index.mani
 -- | The settled block at a height, or 'Nothing' above the last one.
 blockAtHeight :: Generation -> TxList -> BlockHeight -> IO (Either Failure (Maybe BlockData))
 blockAtHeight generation list height = runLookup (blockData generation.chain list height)
+
+-- | The hash of the settled block at a height, from the table of blocks in
+-- memory, with no read.
+settledHash :: Generation -> BlockHeight -> Maybe BlockHash
+settledHash generation height = headerHash . (\entry -> entry.header) <$> generation.chain.entryAt height
 
 -- | The settled block of a hash, or 'Nothing' for a block that is not a
 -- settled block of the main chain.
@@ -252,12 +268,14 @@ txData generation txid = runLookup (findTx generation.chain txid >>= traverse (f
 -- | Settled transactions, in the order of the ids, read several at once.
 txDataMany :: Generation -> [TxHash] -> IO (Either Failure [Maybe TxData])
 txDataMany generation txids =
-  runLookup (inParallel generation.index (\txid -> findTx generation.chain txid >>= traverse (fullTx generation.chain)) txids)
+  runLookup (inParallel generation.index
+        (\txid -> findTx generation.chain txid >>= traverse (fullTx generation.chain)) txids)
 
 -- | Where a settled transaction is, or 'Nothing': for the start of a page.
 txRef :: Generation -> TxHash -> IO (Either Failure (Maybe BlockRef))
 txRef generation txid =
-  runLookup (fmap (\found -> BlockRef {height = found.height, position = found.position}) <$> findTx generation.chain txid)
+  runLookup (fmap (\found -> BlockRef {height = found.height, position = found.position}) <$> findTx generation.chain
+        txid)
 
 -- | A settled transaction as the bytes of the network, as its block holds
 -- them, or 'Nothing'.
@@ -271,7 +289,8 @@ spenderOf generation outpoint = runLookup $ do
   found <- findTx generation.chain outpoint.hash
   case found of
     Just tx | fromIntegral outpoint.index < length tx.tx.outputs -> do
-      numbers <- generation.chain.spenders (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
+      numbers <- generation.chain.spenders
+            (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
       case numbers of
         [Just number] -> fmap headMaybe (spendersFrom generation.chain (const Nothing) [(outpoint, number)])
         _ -> pure Nothing
@@ -288,7 +307,8 @@ unspentAt generation outpoint = runLookup $ do
   found <- findTx generation.chain outpoint.hash
   case found of
     Just tx | output : _ <- drop (fromIntegral outpoint.index) tx.tx.outputs -> do
-      numbers <- generation.chain.spenders (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
+      numbers <- generation.chain.spenders
+            (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
       pure $ case numbers of
         [Nothing] ->
           Just
@@ -336,15 +356,15 @@ numberAt chain = \case
 
 -- | The key of an address in the address files: none for an address with
 -- no script.
-keyOf :: Address -> Maybe AddressKey
-keyOf address = scriptKey <$> addressToScriptBS address
+keyOf :: Generation -> Address -> Maybe AddressKey
+keyOf generation address = addressToScriptBS address >>= generation.keyOf
 
 -- | The balance of an address in the settled blocks, or 'Nothing' for an
 -- address that no settled block pays: the start of its record, with one
 -- read of each address file. See the head of the module for an address
 -- that shares its record.
 balance :: Generation -> Address -> IO (Either Failure (Maybe Balance))
-balance generation address = runLookup $ case keyOf address of
+balance generation address = runLookup $ case keyOf generation address of
   Nothing -> pure Nothing
   Just key -> do
     records <- findRecords generation.index key
@@ -371,14 +391,15 @@ addressTxs generation addresses want = runLookup $ case numberAt generation.chai
   Just Nothing -> pure []
   bound -> do
     let from = maybe Nothing id bound
-    lists <- inParallel generation.index (txsOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
+    lists <- inParallel generation.index (txsOf from)
+          (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
     pure (take want.count (nubOrdOn (\ref -> ref.txid) (sortBy (comparing (Down . refKey)) (concat lists))))
   where
     refKey ref = (ref.block, Down ref.txid)
     txsOf from (key, address) = do
       records <- findRecords generation.index key
       numbers <- settledHistory generation.index records Page {from, skip = 0, limit = want.count}
-      refs <- checkedTxRefs generation.chain (Just (key, address)) numbers
+      refs <- checkedTxRefs generation.chain generation.keyOf (Just (key, address)) numbers
       if any snd refs
         then do
           exact <- exactAddress generation key address
@@ -394,14 +415,15 @@ addressUnspents generation addresses want = runLookup $ case numberAt generation
   Just Nothing -> pure []
   bound -> do
     let from = maybe Nothing id bound
-    lists <- inParallel generation.index (unspentsOf from) (nubOrdOn fst [(key, address) | address <- addresses, Just key <- [keyOf address]])
+    lists <- inParallel generation.index (unspentsOf from)
+          (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
     pure (sortBy unspentOrder (concat lists))
   where
     network = generation.index.network
     unspentsOf from (key, address) = do
       records <- findRecords generation.index key
       outputs <- settledUnspent generation.index records from want.count
-      (found, shared) <- unspentTxs generation.chain key address outputs
+      (found, shared) <- unspentTxs generation.chain generation.keyOf key address outputs
       if shared
         then do
           exact <- exactAddress generation key address
@@ -434,7 +456,8 @@ unspentOf network numbered =
 -- an output are least significant first, so output 256 of a transaction
 -- comes before output 1. From @unspentOrder@ of haskoin-indexer.
 unspentOrder :: Unspent -> Unspent -> Ordering
-unspentOrder = comparing (\unspent -> Down (unspent.block, Down (unspent.outpoint.hash, byteSwap32 unspent.outpoint.index)))
+unspentOrder = comparing
+      (\unspent -> Down (unspent.block, Down (unspent.outpoint.hash, byteSwap32 unspent.outpoint.index)))
 
 -- | What the settled blocks say of one address of a shared record, read
 -- whole: see the head of the module.
@@ -459,7 +482,7 @@ exactAddress generation key address = do
   numbers <- settledHistory generation.index records Page {from = Nothing, skip = 0, limit = maxBound}
   kept <- catMaybes <$> inParallel generation.index keep numbers
   outputs <- settledUnspent generation.index records Nothing maxBound
-  (found, _) <- unspentTxs generation.chain key address outputs
+  (found, _) <- unspentTxs generation.chain generation.keyOf key address outputs
   let unspent = [Numbered {number, output} | (number, output) <- found]
   pure
     Exact
@@ -485,5 +508,6 @@ exactAddress generation key address = do
           mine = any (\output -> pays output.script) tx.tx.outputs || any (\prev -> pays prev.script) prevs
       pure $
         if mine
-          then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, paid :: Word64)
+          then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid},
+                paid :: Word64)
           else Nothing

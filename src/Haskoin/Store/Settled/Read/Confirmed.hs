@@ -49,9 +49,9 @@ module Haskoin.Store.Settled.Read.Confirmed
   )
 where
 
+import Haskoin.Store.Attempt qualified as Attempt
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Store.Attempt qualified as Attempt
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockAt, heightOfHash, heightOfTx)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
 import Haskoin.Store.Settled.Files.Spenders (readSpenders)
@@ -101,7 +101,8 @@ settledOnly index =
       heightOfHash = heightOfHash index.blocks,
       heightOfTx = heightOfTx index.blocks,
       txPlaces = \first count -> orDefect TxsFile =<< Attempt.io (readTxPlaces index.txs index.manifest.txCount first count),
-      spenders = \first count -> orDefect SpendersFile =<< Attempt.io (readSpenders index.spenders index.manifest.txCount first count),
+      spenders = \first count -> orDefect SpendersFile =<< Attempt.io
+            (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index
     }
 

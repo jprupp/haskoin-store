@@ -99,12 +99,14 @@ import Haskoin.Store.Common
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     createDataMetrics,
     withLayeredReader,
+    withGenerations,
   )
 import Haskoin.Store.Database.Stalls (noStall, watchStalls)
 import Haskoin.Store.Fleet.Member
@@ -540,8 +542,17 @@ connectDB cfg f = do
     stats
     $ \db -> do
       upgradeDatabase (logAt LevelInfo (withSource "Database" cfg.logger)) db
-      withBlockFiles db f
+      withBlockFiles db (withSettled f)
   where
+    -- settled-api: the generations of the settled files, opened when a
+    -- request first names one ("Haskoin.Store.Settled.Generations")
+    withSettled g db = case cfg.settled of
+      Nothing -> g db
+      Just folder ->
+        bracket
+          (newGenerations cfg.net folder cfg.blocks)
+          closeGenerations
+          (\gens -> g (withGenerations gens db))
     withBlockFiles db g = do
       let report = logAt LevelWarn (withSource "Database" cfg.logger)
       bracket

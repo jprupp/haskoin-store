@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   of a fold is `Haskoin.Store.TipLayer.Fold.foldDatabase`.
 - `haskoin-store-bootstrap` leaves the running hash of the coins in
   `settled/coinhash`, for a store that carries it.
+- The API over the settled files (`docs/settled-api.md`): the readers of the
+  settled files (`Haskoin.Store.Settled.Read`, from haskoin-indexer), and the
+  queries that join them with the tip layer and the pool
+  (`Haskoin.Store.Database.Query.Settled`), which requests and the cache of
+  xpubs now read through. The REST API does not change.
 
 ### Changed
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns

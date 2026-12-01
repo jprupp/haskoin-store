@@ -1,0 +1,338 @@
+-- |
+-- Module      : Haskoin.Store.Database.Query.Settled
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The queries of a store whose history is in settled files: the settled
+-- files up to the fold height, the tip layer of the database above it,
+-- and the pool over both, behind the same t'StoreRead' as the queries of
+-- "Haskoin.Store.Database.Query.Pooled" (@docs\/settled-api.md@).
+--
+-- == The problem
+--
+-- After a bootstrap the database holds the blocks above the fold height
+-- only, the tip layer (@docs\/tip-layer.md@). The queries of
+-- "Haskoin.Store.Database.Query.Pooled" read the database and the pool:
+-- below the fold height they find nothing. The web server is not to know
+-- where an answer comes from, and the JSON of the API does not change.
+--
+-- == The design
+--
+-- 'layeredRead' reads, from the view of the request, which generation of
+-- the settled files goes with it ('Haskoin.Store.Database.Types.SettledKey',
+-- rule 1 of @docs\/tip-layer.md@). Without one, the database holds the
+-- whole chain, and the queries are those of 'pooledRead'. With one,
+-- 'settledRead' takes each query of 'pooledRead', which answers for the
+-- pool and the tip layer, and adds what the settled files say, by the
+-- rules of "Haskoin.Store.TipLayer.Rules":
+--
+-- * a block, a transaction, a raw transaction, a spender: from the pool
+--   and the tip layer first, then from the settled files; the spenders of
+--   a settled transaction are those of the tip layer, then those of
+--   @spenders.dat@, then those of the pool ('mergedSpender', rule 2);
+-- * a balance: the settled balance plus the delta of the tip layer
+--   ('mergedBalance', rule 3), then the pool;
+-- * a list of an address: the pool and the tip layer first, then the
+--   settled files, without the settled outputs that the tip layer or the
+--   pool spends ('mergedUnspent', 'mergedHistory', rules 4 and 5).
+--
+-- A page is cut once, after the join: the pool and the tip layer are
+-- asked for as many entries as the offset and the limit together, the
+-- settled files as many again, and the offset and the limit are applied
+-- to the joined list. Every entry of the tip layer is above every settled
+-- one, so the joined list is in the order of the store, and a page that
+-- starts in the tip layer and ends in the settled files is exact.
+--
+-- == What it does not answer from the settled files
+--
+-- The tokens of Bitcoin Cash, the short ids of Blockchain.info and the
+-- blocks of other branches below the fold height: see
+-- @docs\/settled-api.md@, "What the settled files cannot answer".
+module Haskoin.Store.Database.Query.Settled
+  ( layeredRead,
+    settledRead,
+    SettledFailure (..),
+  )
+where
+
+import Control.Exception (Exception, throwIO)
+import Control.Monad (forM)
+import Data.Containers.ListUtils (nubOrd)
+import Data.HashMap.Strict qualified as HashMap
+import Data.IntMap.Strict qualified as IntMap
+import Data.List (sortBy)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isNothing)
+import Data.Set qualified as Set
+import Data.Word (Word32)
+import Haskoin (Address, BlockHeight)
+import Haskoin.Store.Common
+  ( Limits (..),
+    Start (..),
+    StoreRead (..),
+    applyLimits,
+    deOffset,
+    scanXPubBals,
+  )
+import Haskoin.Store.Data
+  ( Balance (..),
+    BlockRef (..),
+    Spender,
+    TxData (..),
+    TxRef (..),
+    Unspent (..),
+    XPubBal (..),
+    XPubUnspent (..),
+    zeroBalance,
+  )
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), applySummary, pooledRead, withSpenders)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
+import Haskoin.Store.Database.Types (BalVal (..), SettledVal (..))
+import Haskoin.Store.Settled.Generations (generationAt)
+import Haskoin.Store.Settled.Read
+  ( Failure,
+    Generation,
+    TxList (..),
+    Want (..),
+    describeFailure,
+    unspentOrder,
+  )
+import Haskoin.Store.Settled.Read qualified as S
+import Haskoin.Store.TipLayer.Rules (mergedBalance, mergedHistory, mergedSpender, mergedUnspent)
+
+-- | Why a query of the settled files gives no answer: a file holds what
+-- cannot be right, or the database names settled files that the store
+-- does not have. The request fails; it does not answer from part of the
+-- chain.
+data SettledFailure
+  = -- | a lookup in the settled files failed, with its reason
+    SettledDefect !String
+  | -- | the database names settled files, and the store opened none
+    NoSettledFiles
+  deriving (Eq, Show)
+
+instance Exception SettledFailure
+
+-- | The answer of a lookup in the settled files, or its failure thrown.
+settled :: IO (Either Failure a) -> IO a
+settled lookup' = lookup' >>= either (throwIO . SettledDefect . describeFailure) pure
+
+-- | The queries of a request, from its view of the database and the pool:
+-- see the head of the module. The view names the generation of the
+-- settled files that it goes with, if any.
+layeredRead :: DatabaseReader -> PoolReads -> IO StoreRead
+layeredRead r pool =
+  Q.getSettled r >>= \case
+    Nothing -> pure (pooledRead r pool)
+    Just named -> case r.settled of
+      Nothing -> throwIO NoSettledFiles
+      Just gens -> do
+        generation <- generationAt gens named.generation
+        pure (settledRead generation named.height r pool)
+
+-- | The queries of a view whose history up to a fold height is in a
+-- generation of settled files, with a pool on top.
+settledRead :: Generation -> BlockHeight -> DatabaseReader -> PoolReads -> StoreRead
+settledRead g fold r pool =
+  base
+    { getBlocksAtHeight = blocksAtHeight,
+      getBlock = block,
+      getTxData = \h -> only <$> manyTxData [h],
+      getManyTxData = manyTxData,
+      getManyTxBytes = manyTxBytes,
+      getBlockBytes = \h -> base.getBlockBytes h >>= maybe (settled (S.rawBlock g h)) (pure . Just),
+      getSpender = spender,
+      getBalance = balance,
+      getBalances = balances,
+      getAddressesTxs = addressesTxs,
+      getAddressesUnspents = addressesUnspents,
+      getAddressTxs = \a -> addressesTxs [a],
+      getAddressUnspents = \a -> addressesUnspents [a],
+      xPubBals = \xpub -> do
+        Derived ext chg <- derivedAddrs r xpub
+        scanXPubBals balances r.initGap r.maxGap ext chg,
+      xPubUnspents = \_ -> xPubUnspents,
+      xPubTxs = \_ xbals -> addressesTxs (Q.usedAddresses xbals),
+      xPubTxCount = \_ xbals -> addressesTxCount (Q.usedAddresses xbals),
+      getAddressesTxCount = addressesTxCount
+    }
+  where
+    base = pooledRead r pool
+    only = \case
+      [found] -> found
+      _ -> Nothing
+
+    -- Blocks: the tip layer has the blocks from the fold height up, and the
+    -- settled files those up to it, of the main chain only
+    blocksAtHeight height
+      | height < fold = pure (maybe [] pure (S.settledHash g height))
+      | otherwise = base.getBlocksAtHeight height
+    block hash =
+      base.getBlock hash >>= \case
+        Just found -> pure (Just found)
+        Nothing -> settled (S.blockByHash g EveryTx hash)
+
+    -- Transactions: the pool and the tip layer first, then the settled
+    -- files, with the spenders of the tip layer first (rule 2), then those
+    -- of the settled files, then those of the pool
+    manyTxData hs = do
+      found <- base.getManyTxData hs
+      let missing = [h | (h, Nothing) <- zip hs found]
+      fromFiles <- case missing of
+        [] -> pure Map.empty
+        _ -> do
+          datas <- settled (S.txDataMany g missing)
+          overlaid <- forM [(h, td) | (h, Just td) <- zip missing datas] $ \(h, td) -> do
+            atTip <- Q.getChainSpenders r h
+            pooled <- pool.bodies [h]
+            let fromPool = HashMap.fromList [(h, s) | (_, s) <- pooled, not (IntMap.null s)]
+            pure (h, withSpenders fromPool h (withChainSpenders td (mergeSpenders atTip td.spenders)))
+          pure (Map.fromList overlaid)
+      pure (zipWith (\h f -> maybe (Map.lookup h fromFiles) Just f) hs found)
+    mergeSpenders atTip inFiles =
+      IntMap.fromList
+        [ (i, s)
+        | i <- IntMap.keys (IntMap.union atTip inFiles),
+          Just s <- [mergedSpender (IntMap.lookup i atTip) (IntMap.lookup i inFiles)]
+        ]
+    manyTxBytes hs = do
+      found <- base.getManyTxBytes hs
+      forM (zip hs found) $ \case
+        (_, Just bytes) -> pure (Just bytes)
+        (h, Nothing) -> settled (S.rawTx g h)
+    spender p =
+      base.getSpender p >>= \case
+        Just s -> pure (Just s)
+        Nothing -> settled (S.spenderOf g p)
+
+    -- Balances: the settled balance plus the delta of the tip layer (rule
+    -- 3), then the pool
+    chainBalance a = do
+      inFiles <- settled (S.balance g a)
+      delta <- Q.getBalance r a
+      pure $ case (inFiles, delta) of
+        (Nothing, Nothing) -> Nothing
+        _ -> Just (joined a (fromMaybe (zeroBalance a) inFiles) (fromMaybe (zeroBalance a) delta))
+    balance a = do
+      chain <- chainBalance a
+      summary <- only' <$> pool.summaries [a]
+      pure $ case (chain, summary) of
+        (_, Nothing) -> chain
+        (_, Just s) -> Just (applySummary (fromMaybe (zeroBalance a) chain) s)
+    balances [] = pure []
+    balances as = do
+      chains <- mapM chainBalance as
+      summaries <- pool.summaries as
+      pure (zipWith3 (\a c s -> maybe id (flip applySummary) s (fromMaybe (zeroBalance a) c)) as chains summaries)
+    only' = \case
+      [s] -> s
+      _ -> Nothing
+
+    -- Where a page starts in the settled files, or 'Nothing' for a page
+    -- that starts at a transaction that no layer has
+    settledStart :: Maybe Start -> IO (Maybe (Maybe BlockRef, Bool))
+    settledStart = \case
+      Nothing -> pure (Just (Nothing, True))
+      Just (AtBlock height) -> pure (Just (Just (BlockRef height maxBound), True))
+      Just (AtTx h) ->
+        base.getTxData h >>= \case
+          Just td -> pure (Just (chainRef td.block, True))
+          Nothing -> fmap (\ref -> (Just ref, False)) <$> settled (S.txRef g h)
+    chainRef = \case
+      ref@BlockRef {} -> Just ref
+      _ -> Nothing
+    wanted limits = case limits.limit of
+      0 -> maxBound
+      n -> fromIntegral (n + limits.offset)
+
+    -- History (rule 5): the pool and the tip layer, then the settled files
+    addressesTxs [] _ = pure []
+    addressesTxs as limits =
+      settledStart limits.start >>= \case
+        Nothing -> pure []
+        Just (from, upper) -> do
+          -- a page that starts at a settled transaction has nothing of the
+          -- pool or of the tip layer
+          upperPart <- if upper then base.getAddressesTxs as (deOffset limits) else pure []
+          lower <- settled (S.addressTxs g as Want {from, count = wanted limits})
+          pure (applyLimits limits (mergedHistory upperPart lower))
+
+    -- Unspent outputs (rule 4): the pool and the tip layer, then the
+    -- settled outputs that the tip layer and the pool do not spend
+    addressesUnspents [] _ = pure []
+    addressesUnspents as limits =
+      settledStart limits.start >>= \case
+        Nothing -> pure []
+        Just (from, upper) -> do
+          upperPart <- if upper then base.getAddressesUnspents as (deOffset limits) else pure []
+          lower <- settledUnspents as from (wanted limits)
+          pure (applyLimits limits (upperPart <> lower))
+    -- so many settled outputs at least that neither the tip layer nor the
+    -- pool spends, asking for twice as many each time that too few are left
+    settledUnspents as from want = go want
+      where
+        go count = do
+          outputs <- settled (S.addressUnspents g as Want {from, count})
+          kept <- unspentStill outputs
+          if length kept >= want || length outputs < count || count == maxBound
+            then pure (sortBy unspentOrder kept)
+            else go (if count > maxBound `div` 2 then maxBound else 2 * count)
+    unspentStill outputs = do
+      -- spent at the tip: no longer under UnspentKey, which holds every
+      -- unspent output of the chain
+      atTip <- forM outputs $ \u -> isNothing <$> Q.getUnspent r u.outpoint
+      let left = [u | (u, False) <- zip outputs atTip]
+          byAddress = Map.fromListWith (<>) [(a, [u.outpoint]) | u <- left, Just a <- [u.address]]
+      spentInPool <- fmap (Set.fromList . concat) . forM (Map.toList byAddress) $ \(a, ps) ->
+        map fst . filter snd . zip ps <$> pool.spentOutputs a ps
+      pure (mergedUnspent (\u -> u.outpoint `Set.member` spentInPool) [] left)
+
+    xPubUnspents xbals limits = do
+      let funded = filter ((> 0) . (.balance.utxo)) xbals
+          paths = Map.fromList [(b.balance.address, b.path) | b <- funded]
+      found <- addressesUnspents (map (.balance.address) funded) limits
+      pure [XPubUnspent {unspent = u, path} | u <- found, Just a <- [u.address], Just path <- [Map.lookup a paths]]
+
+    -- The distinct transactions of addresses: those of the pool and of the
+    -- tip layer, counted by the database, and those of the settled files,
+    -- which share none with them
+    addressesTxCount [] = pure 0
+    addressesTxCount as = do
+      upper <- base.getAddressesTxCount as
+      lower <- settled (S.addressTxs g as Want {from = Nothing, count = maxBound})
+      pure (upper + fromIntegral (length (nubOrd (map (.txid) lower))) :: Word32)
+
+-- | A transaction with other spenders of its outputs in the chain.
+withChainSpenders :: TxData -> IntMap.IntMap Spender -> TxData
+withChainSpenders td spenders =
+  TxData
+    { block = td.block,
+      tx = td.tx,
+      prevs = td.prevs,
+      deleted = td.deleted,
+      rbf = td.rbf,
+      timestamp = td.timestamp,
+      spenders
+    }
+
+-- | A settled balance with the delta of the tip layer added, each number
+-- modulo 2^64 ('mergedBalance', rule 3 of @docs\/tip-layer.md@).
+joined :: Address -> Balance -> Balance -> Balance
+joined a inFiles delta =
+  Balance
+    { address = a,
+      confirmed = sum'.confirmed,
+      unconfirmed = sum'.unconfirmed,
+      utxo = sum'.utxo,
+      txs = sum'.txs,
+      received = sum'.received
+    }
+  where
+    sum' = mergedBalance (balVal inFiles) (balVal delta)
+    balVal b = BalVal
+          {confirmed = b.confirmed, unconfirmed = b.unconfirmed, utxo = b.utxo, txs = b.txs, received = b.received}
+

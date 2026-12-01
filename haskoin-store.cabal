@@ -92,6 +92,7 @@ library
       Haskoin.Store.Database.Migrate
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
+      Haskoin.Store.Database.Query.Settled
       Haskoin.Store.Database.Reader
       Haskoin.Store.Database.Slices
       Haskoin.Store.Database.Stalls
@@ -165,6 +166,7 @@ library
       Haskoin.Store.Settled.Files.Txids
       Haskoin.Store.Settled.Files.Txs
       Haskoin.Store.Settled.Files.Vlq
+      Haskoin.Store.Settled.Generations
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
@@ -594,6 +596,8 @@ test-suite spec
       Haskoin.Store.Settled.Kernel.Sha256Spec
       Haskoin.Store.Settled.Kernel.SortSpec
       Haskoin.Store.Settled.Kernel.SpendSpec
+      Haskoin.Store.Settled.ReadModel
+      Haskoin.Store.Settled.ReadSpec
       Haskoin.Store.Settled.RegtestAddresses
       Haskoin.Store.Settled.RegtestData
       Haskoin.Store.Settled.RegtestReads
@@ -606,6 +610,7 @@ test-suite spec
       Haskoin.Store.Settled.Scan.RecordCases
       Haskoin.Store.Settled.Scan.ReferenceSpec
       Haskoin.Store.Settled.Scan.TotalsSpec
+      Haskoin.Store.SettledApiSpec
       Haskoin.Store.TestBlocks
       Haskoin.Store.TipLayer.LogicSpec
       Haskoin.Store.TipLayer.RulesSpec
