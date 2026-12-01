@@ -65,7 +65,19 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             top <- hashOf (last right)
             waitBest store top
             carried net node store
-            return top
+            -- enough blocks for a fold: the oldest blocks of the tip
+            -- layer go to the settled files, and the store goes on
+            mined <- concat <$> mapM (\_ -> generateTo node 300 miner) [1 .. 4 :: Int]
+            void (sendTo node to 550000)
+            last1 <- generateTo node 1 miner
+            end <- hashOf (last (mined <> last1))
+            waitBest store end
+            carried net node store
+            folded <- Q.getSettled store.db >>= maybe (fail "no settled files") return
+            (folded.generation >= 1, folded.height >= handOver.height + 144) `shouldBe` (True, True)
+            -- the records of the folded blocks left the database
+            Q.getBlocksAtHeight store.db (folded.height - 1) `shouldReturn` []
+            return end
           -- the coins of the database, with the store closed: those of
           -- the node, by their commitment
           inDb <- coinsOfDb net (out </> "db")
