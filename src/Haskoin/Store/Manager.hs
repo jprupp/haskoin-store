@@ -129,6 +129,7 @@ import Haskoin.Store.Fleet.Member
     memberCacheLoop,
     memberEvents,
     memberLoop,
+    memberKeeperLoop,
     newMember,
     noteBest,
     memberTip,
@@ -499,7 +500,8 @@ withStoreFleet Nothing _ action = action
 withStoreFleet (Just member) ingest action =
   withAsync (memberLoop member) $ \a ->
     withAsync (memberCacheLoop member) $ \b ->
-      withAsync (emptied 0) $ \c -> link a >> link b >> link c >> action
+      withAsync (emptied 0) $ \c ->
+        withAsync (memberKeeperLoop member) $ \d -> link a >> link b >> link c >> link d >> action
   where
     -- each time the member finds that the pool lost what it had, the path
     -- into the pool is told, and reads its sources again

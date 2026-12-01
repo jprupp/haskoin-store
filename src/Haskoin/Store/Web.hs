@@ -254,10 +254,12 @@ import Haskoin.Store.Fleet.Member
     memberEvents,
     memberNewest,
     memberPoolBody,
+    memberSubmit,
     memberTip,
     setHealthy,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
+import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest (Standing (..))
 import Haskoin.Store.Ingest.Run (IngestState (..), ingestNamedSTM, ingestState)
 import Haskoin.Store.Manager
@@ -2021,6 +2023,7 @@ handlePostTx st (PostTx tx) =
             if n == 1 then "peer." else "peers.",
             "The network decides whether to take it."
           ]
+      Publish.NotPooled why -> raise st (UserError (T.unpack why))
       Publish.Invalid why -> raise st (UserError (show why))
       Publish.Refused why ->
         raise st (UserError ("A node refused the transaction: " <> T.unpack why))
@@ -2145,6 +2148,7 @@ publishing st =
       direct = maybe (\_ -> return Publish.Unavailable) (sendNode st) st.config.nodeRpc,
       holds = fmap heldOf . st.query.getTxData,
       coin = Publish.coinOf st.query,
+      pool = poolSays,
       peers = map (.address) . filter (maybe False (.relay) . (.version)) <$> getPeers own.peerMgr,
       courier =
         Publish.deliver
@@ -2159,6 +2163,16 @@ publishing st =
     }
   where
     own = st.config.store
+    poolSays tx = case own.fleet of
+      Nothing -> return Publish.PoolCannot
+      Just m ->
+        memberSubmit m tx <&> \case
+          Just (K.Entered _) -> Publish.PoolTook
+          Just K.Present -> Publish.PoolTook
+          Just K.Confirmed -> Publish.PoolInBlock
+          Just (K.Refused _ why) -> Publish.PoolRefused why
+          Just (K.Missing _ why) -> Publish.PoolRefused why
+          Nothing -> Publish.PoolCannot
     heldOf = \case
       Just td
         | td.deleted -> Publish.Absent

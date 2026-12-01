@@ -309,28 +309,17 @@ Tested, on a database: the transaction is refused for the mempool with
 the words of the node and does not enter the script cache, and a block
 with it in the place of the good one writes nothing.
 
-### What is still not validated: the policy of the mempool
+### The policy of the mempool
 
-The rules that need a mempool are not in the store: replacement by fee,
-the limits on chains of unconfirmed transactions, packages, the smallest
-fee of a full pool, and on Bitcoin Cash double-spend proofs. They are
-being ported in haskoin-core.
-
-They plug in at one place: `PoolPolicy` of `Haskoin.Store.Validate`. It
-is a function that is given each transaction that passed, with its fee,
-its coins and its sizes, and may refuse it with a reject string.
-`noPoolPolicy`, which refuses nothing, is what runs today.
-
-Until then the pool in Redis decides alone
-([fleet-mempool.md](fleet-mempool.md)):
-
-- a transaction that spends what a transaction of the pool spends takes
-  its place, whatever the fees;
-- nothing limits a chain, or the size of the pool, but the age at which
-  a transaction is dropped.
-
-So the pool of a store may hold a transaction that the mempool of its
-node refused for a rule of that kind, and the other way round.
+The rules that need a mempool (replacement by fee, the limits on chains
+of unconfirmed transactions, packages, the smallest fee of a full pool,
+and on Bitcoin Cash double-spend proofs) are applied by the mempool of
+the node that one store of the fleet keeps ([mempool.md](mempool.md)).
+That store judges every transaction with it, with the relay rules and
+the scripts above; `checkTransaction` judges only when no store keeps
+the pool. `PoolPolicy` of `Haskoin.Store.Validate`, the seam that was
+left for these rules, is not used by the keeper, and `noPoolPolicy`
+still refuses nothing.
 
 ## The running commitment
 

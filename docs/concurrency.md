@@ -474,6 +474,26 @@ timers through it, and holds that a well store leaves nothing waiting. A
 turn offers no transaction. The path into the pool does, each as it
 comes (`memberOffer`).
 
+### The keeper of the mempool
+
+One store of the fleet holds the mempool of the node and decides what the
+pool holds ([mempool.md](mempool.md)). What runs at once, and why it
+holds:
+
+| State | Owner | Rule |
+| --- | --- | --- |
+| `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Keeper`): set if absent or held by the caller, for ten seconds |
+| the mempool of the keeper | the keeper alone | one `MVar` (`holding`): a judgement, a turn and a load each take it whole, so the mempool, the tip that it is on and what the view is owed change together |
+| the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdraw`, which give way to the floor and to what a move left marked; what they do not write stays owed |
+
+Two keepers at once can happen only if one stalls past its lease and
+goes on: the old one can then write once more. Its write is a decision
+of the pool like any other, so it breaks no invariant of the pool (I1
+to I6); it can only leave the view holding a transaction that the new
+keeper's mempool lacks, until the new keeper compares the two again.
+Not checked by the model checker: `LeavingModel` does not know the
+keeper, which writes only with decisions that it already tries.
+
 ### After the move: the pool lets go
 
 A move over new blocks alone does not take out of the pool what the

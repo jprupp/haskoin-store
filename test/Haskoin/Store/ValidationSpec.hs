@@ -40,6 +40,7 @@
 module Haskoin.Store.ValidationSpec (spec) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson (Value (..))
@@ -71,7 +72,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayeredReader)
 import Haskoin.Store.Database.Types (BlockFileVal (..), UnspentKey (..), UnspentVal)
 import Haskoin.Store.Database.Writer (runWriter)
-import Haskoin.Store.Fleet.Member (memberOfferJudged, memberSettled)
+import Haskoin.Store.Fleet.Member (Member (..), memberOfferJudged, memberSettled)
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Integration.Node qualified as Node
@@ -1010,7 +1011,9 @@ mempoolTest kind = withBed kind $ \bed -> do
     case index of
       [i] -> return (OutPoint hash i)
       _ -> fail "the wallet did not pay the key once"
-  _ <- generateTo bed.node 1 bed.miner
+  -- the block that confirms the coins: the store judges a transaction
+  -- at the fleet tip, and a coin of a block above it is not there yet
+  confirming <- generateTo bed.node 1 bed.miner >>= \hs -> maybe (fail "no block") return (hexToBlockHash (last hs))
   let sign key coin outs v' =
         let paid = PayPKHash (pubKeyHash (derivePublicKey (wrapSecKey True key)))
             unsigned = Tx v' [TxIn coin "" maxBound] outs [] 0
@@ -1028,6 +1031,11 @@ mempoolTest kind = withBed kind $ \bed -> do
         ]
   withMember bed $ \store _ -> do
     member <- maybe (fail "the store is no member of a fleet") return store.fleet
+    -- offered while the fleet tip was below that block, the good
+    -- transaction was an orphan, now and then on Bitcoin Cash: the path
+    -- into the pool would offer it again once the tip moved, but this
+    -- test offers it once
+    waitUntil 120 "the fleet tip to reach the block of the coins" ((== Just confirming) <$> readTVarIO member.tip)
     now <- round <$> getPOSIXTime
     let offer tx = go (120 :: Int)
           where

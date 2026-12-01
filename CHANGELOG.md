@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- The pool of the fleet is kept with the mempool of the node: Bitcoin
+  Core 32.1's on Bitcoin and Bitcoin Cash Node 29.2.0's on Bitcoin Cash,
+  from haskoin-core (`Haskoin.Store.Keeper`). One store of the fleet, the
+  keeper (lease `fleet:keeper` in Redis), holds it in memory, judges every
+  transaction with it (replacement by fee, cluster limits, a full pool,
+  double-spend proofs), follows the fleet tip through blocks and
+  reorganisations, and makes the pool in Redis its view
+  (`Haskoin.Store.Fleet.Keeper`). A store that takes the keeping judges
+  the pool in Redis again, as a node loads `mempool.dat`.
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.

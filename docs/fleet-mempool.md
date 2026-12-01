@@ -141,7 +141,9 @@ Whatever leaves takes along everything that spends from it, since those
 would spend outputs that no longer exist. A confirmed transaction leaves
 alone: what spends from it now spends a confirmed output.
 
-A store has no mempool of its own, so there is nothing for it to withdraw.
+A store withdraws only what the mempool of the keeper let go: evicted
+from a full pool, expired, or no longer valid after a reorganisation
+([mempool.md](mempool.md)).
 What it holds and has not offered yet is in the machine
 (`Haskoin.Store.Ingest`), with the orphans. An orphan is let go 20 minutes
 after the store had it, as Bitcoin Core lets go of its own: a parent that

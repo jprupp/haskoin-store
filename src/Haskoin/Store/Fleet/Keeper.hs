@@ -1,0 +1,649 @@
+-- |
+-- Module      : Haskoin.Store.Fleet.Keeper
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The store of a fleet that keeps the pool: it holds the mempool of the
+-- node ("Haskoin.Store.Keeper") in memory, judges every transaction with
+-- it, follows the fleet tip block by block, and makes the pool in Redis
+-- say what it holds. @docs\/mempool.md@ says why, in plain words.
+--
+-- = One keeper for a fleet
+--
+-- Two mempools that judge separately can each take one of two
+-- transactions that spend the same coin. So one store of the fleet keeps
+-- the mempool, the __keeper__, and the pool in Redis is its view. The
+-- keeper is the store that holds the key @fleet:keeper@ in Redis, a lease
+-- of as long as the leases of the reports ('holdLease'). It is renewed at
+-- every turn of the store's member; a store that stops renewing it loses
+-- it, and the next store to ask takes it.
+--
+-- A store that takes the keeping, at its start or from another, starts
+-- from the pool in Redis, which is the last keeper's view: it judges
+-- every transaction of it again, the oldest first, at the time it entered
+-- ('load'), as Bitcoin Core judges the transactions of its file
+-- @mempool.dat@ when it starts, and takes out of Redis what it refuses.
+-- So Redis is the file of the mempool of the fleet.
+--
+-- = Following the tip
+--
+-- Any live store moves the fleet tip ("Haskoin.Store.Fleet.Member"), and
+-- the move already takes out of Redis what the blocks confirmed and what
+-- conflicts with them, and gives back what a reorganisation abandoned.
+-- The keeper follows: before it judges anything, it brings its mempool
+-- to the fleet tip ('catchUp'), with the blocks between the tip it was at
+-- and the new one, read from its database. A move up is
+-- 'Haskoin.Store.Keeper.connect', and takes out of the mempool what the
+-- move took out of Redis. A reorganisation is
+-- 'Haskoin.Store.Keeper.reorganise', and then the pool in Redis is made
+-- equal to the mempool ('resync'): the node gives back less than Redis
+-- does, as it judges again what comes back.
+--
+-- = Writing the view
+--
+-- What a judgement changed is written with the decisions of the pool
+-- ('Haskoin.Store.Fleet.Redis.poolOffer' with what the transaction
+-- replaced, 'Haskoin.Store.Fleet.Redis.poolWithdraw' for what was evicted
+-- or expired). A decision may refuse to write now, while a store moves
+-- the tip: what was not written is kept, and written at the next turn
+-- ('flush').
+module Haskoin.Store.Fleet.Keeper
+  ( -- * The keeper of a store
+    KeeperEnv (..),
+    KeeperH,
+    newKeeperH,
+    isKeeper,
+    keeperTurn,
+
+    -- * Judging
+    Judged (..),
+    keeperOffer,
+    keeperSubmit,
+    keeperProofs,
+
+    -- * Pieces
+    Path (..),
+    holdLease,
+    keeperKey,
+  )
+where
+
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
+import Control.Monad (foldM, forM, forM_, unless)
+import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as C
+import Data.Functor ((<&>))
+import Data.HashMap.Strict qualified as HashMap
+import Data.HashSet qualified as HashSet
+import Data.Int (Int64)
+import Data.IntMap.Strict qualified as IntMap
+import Data.List (sortOn)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Serialize (decode, encode)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+import Database.Redis qualified as R
+import Haskoin
+  ( BlockHash,
+    Network (..),
+    OutPoint (..),
+    Tx (..),
+    TxHash,
+    TxIn (..),
+    TxOut (..),
+    blockHashToHex,
+    nullOutPoint,
+    txHash,
+    txHashToHex,
+  )
+import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..), Unspent (..))
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
+import Haskoin.Store.Database.Reader (DatabaseReader)
+import Haskoin.Store.Database.Views (Views, withViewAt)
+import Haskoin.Store.Exception (handleAny)
+import Haskoin.Store.Fleet.Pool.Types (Offered (..), PoolTx)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolOffer, poolWithdraw)
+import Haskoin.Store.Fleet.Script (Script, evalScript, script)
+import Haskoin.Store.Ingest qualified as I
+import Haskoin.Store.Keeper
+  ( Admission (..),
+    Chain (..),
+    Departure (..),
+    Keeper,
+    KeeperConfig,
+    Origin (..),
+    Verdict (..),
+    Took (..),
+    Why (Replaced),
+    PackageAdmission (..),
+    admit,
+    admitPackage,
+    connect,
+    newKeeper,
+    reorganise,
+    whyText,
+  )
+import Haskoin.Store.Keeper qualified as K
+import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof)
+import Haskoin.Store.Validate
+  ( ChainFacts (..),
+    TxClass (..),
+    TxRefusal (..),
+    Validation (..),
+    poolAccepted,
+    poolRefused,
+    storeCoin,
+  )
+import Haskoin.Validation (Utxo (..), lockTimeHeights)
+
+-- | What the keeper needs of its store.
+data KeeperEnv = KeeperEnv
+  { net :: !Network,
+    redis :: !R.Connection,
+    keys :: !FleetKeys,
+    -- | the name of the store in the fleet
+    name :: !ByteString,
+    -- | how long the keeping lasts without a renewal, in milliseconds
+    lease :: !Word64,
+    config :: !KeeperConfig,
+    db :: !DatabaseReader,
+    views :: !(Views BlockHash),
+    -- | the validation of the store: what tells where the chain stands
+    validation :: !Validation,
+    -- | the pool in Redis as it is at a tip ('Haskoin.Store.Fleet.Member.redisPool')
+    poolAt :: !(ByteString -> PoolReads),
+    -- | a transaction as the pool in Redis keeps it
+    -- ('Haskoin.Store.Fleet.Member.poolTx')
+    poolTxOf :: !(TxData -> PoolTx),
+    note :: !(LogLevel -> Text -> IO ())
+  }
+
+-- | The mempool that a keeper holds, and what it owes the view.
+data Holding = Holding
+  { keeper :: !Keeper,
+    -- | the fleet tip that the mempool is on
+    at :: !BlockHash,
+    -- | transactions of the mempool that the view may lack
+    owedIn :: ![TxHash],
+    -- | transactions that the view may have and the mempool has not
+    owedOut :: ![TxHash],
+    -- | the view must be compared with the whole mempool
+    dirty :: !Bool,
+    -- | transactions refused lately for their fee alone, which a child
+    -- may pay for (the filter of reconsiderable refusals of Bitcoin
+    -- Core), by id: a thousand at most
+    lowFee :: !(HashMap.HashMap TxHash Tx),
+    -- | children that lack one parent and nothing else, by that parent:
+    -- a thousand at most
+    waiting :: !(HashMap.HashMap TxHash Tx),
+    -- | children whose package with a parent refused for its fee was
+    -- refused too: they are not tried again
+    failed :: !(HashSet.HashSet TxHash)
+  }
+
+-- | The keeper of a store: the mempool while the store keeps the pool.
+data KeeperH = KeeperH
+  { env :: !KeeperEnv,
+    holding :: !(MVar (Maybe Holding))
+  }
+
+-- | A store that does not keep the pool yet.
+newKeeperH :: KeeperEnv -> IO KeeperH
+newKeeperH env = KeeperH env <$> newMVar Nothing
+
+-- | Whether the store keeps the pool now.
+isKeeper :: KeeperH -> IO Bool
+isKeeper h = isJust <$> readMVar h.holding
+
+-- | The key of the keeping in Redis.
+keeperKey :: FleetKeys -> ByteString
+keeperKey keys = keys.prefix <> "fleet:keeper"
+
+-- | Take the keeping, or renew it, in one call: it is taken if nobody has
+-- it, and renewed if this store has it.
+leaseScript :: Script
+leaseScript =
+  script
+    "local h = redis.call('GET', KEYS[1]) \
+    \if h == false or h == ARGV[1] then \
+    \redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end \
+    \return 0"
+
+
+-- | Whether this store keeps the pool for the next lease, having asked.
+-- 'False' if Redis does not answer.
+holdLease :: KeeperEnv -> IO Bool
+holdLease env =
+  handleAny (\_ -> return False) $
+    R.runRedis env.redis (evalScript leaseScript [keeperKey env.keys] [env.name, C.pack (show env.lease)]) <&> \case
+      Right (1 :: Integer) -> True
+      _ -> False
+
+-- | The store that keeps the pool, as Redis says. 'Nothing' if none does,
+-- or Redis does not answer.
+keeperOf :: KeeperEnv -> IO (Maybe ByteString)
+keeperOf env =
+  handleAny (\_ -> return Nothing) $
+    R.runRedis env.redis (R.get (keeperKey env.keys)) <&> either (const Nothing) id
+
+-- | The way from the tip that the mempool is on to the fleet tip, as the
+-- store's database has it.
+data Path
+  = -- | the transactions of the blocks taken off, in their order, and those
+    -- of the blocks of the new chain, in their order
+    Path ![Tx] ![Tx]
+  | -- | not now: the store cannot read the way yet, and may later
+    NotYet
+  | -- | never: the pool in Redis was started again
+    Lost
+
+-- | One turn of the keeper of a store, given the fleet tip: take or renew
+-- the keeping, or let it go; start from the pool in Redis when it was
+-- just taken; follow the tip; write what the view is owed.
+keeperTurn :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> Maybe BlockHash -> IO ()
+keeperTurn h wayTo tip = do
+  mine <- holdLease h.env
+  modifyMVar_' h.holding $ \cur -> case (mine, cur, tip) of
+    (False, Just _, _) -> do
+      h.env.note LevelInfo "This store no longer keeps the pool"
+      return Nothing
+    (False, Nothing, _) -> return Nothing
+    (True, Nothing, Just t) -> do
+      h.env.note LevelInfo ("This store keeps the pool now, at " <> blockHashToHex t)
+      Just <$> load h.env t
+    (True, Just hd, Just t) -> Just <$> (catchUp h.env wayTo t hd >>= flush h.env)
+    (True, held, Nothing) -> return held
+  where
+    -- a turn that fails changes nothing, and the next one tries again
+    modifyMVar_' v f = modifyMVar v $ \cur -> do
+      new <- handleAny (\e -> cur <$ h.env.note LevelWarn ("The keeper of the pool: " <> T.pack (show e))) (f cur)
+      return (new, ())
+
+-- | Bring the mempool to the fleet tip.
+catchUp :: KeeperEnv -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Holding -> IO Holding
+catchUp env wayTo tip hd
+  | hd.at == tip = return hd
+  | otherwise =
+      wayTo hd.at tip >>= \case
+        NotYet -> return hd
+        Lost -> do
+          env.note LevelInfo "The pool started again: the keeper starts from it"
+          load env tip
+        Path [] on -> do
+          now <- seconds
+          let (_, k) = connect now [on] hd.keeper
+          -- the move of the tip took out of Redis what left the mempool
+          return hd {keeper = k, at = tip}
+        Path off on -> do
+          now <- seconds
+          chainFor env tip hd.keeper (off <> on <> map fst (K.transactions hd.keeper)) now >>= \case
+            Nothing -> return hd
+            Just chain -> do
+              let (gone, back, k) = reorganise chain [off] [on] hd.keeper
+              env.note LevelInfo $
+                T.unwords
+                  [ "A reorganisation gave back",
+                    T.pack (show (length back)),
+                    "transactions to the pool, and took",
+                    T.pack (show (length gone)),
+                    "out"
+                  ]
+              return hd {keeper = k, at = tip, dirty = True}
+
+-- | What the rules read of the chain at a tip, for some transactions
+-- judged on top of a mempool: the coins that they spend and their own
+-- outputs, the next block, and the hashes of the blocks of the coins.
+-- 'Nothing' if the store has no view of the tip, or its headers cannot
+-- say where the chain stands.
+chainFor :: KeeperEnv -> BlockHash -> Keeper -> [Tx] -> Int64 -> IO (Maybe Chain)
+chainFor env tip k txs now = fmap join' . withViewAt env.views tip $ \at ->
+  Q.getBlock at tip >>= \case
+    Nothing -> return Nothing
+    Just bd -> do
+      let height = bd.height
+          ins = HashSet.toList (HashSet.fromList [i.outpoint | t <- txs, i <- t.inputs, i.outpoint /= nullOutPoint])
+          outs = [OutPoint (txHash t) n | t <- txs, n <- [0 .. fromIntegral (length t.outputs) - 1]]
+      found <- forM (ins <> outs) $ \op -> (op,) . (>>= storeCoin env.net) <$> Q.getUnspent at op
+      let table = HashMap.fromList [(op, c) | (op, Just c) <- found]
+          chainView op = HashMap.lookup op table
+          batch = HashMap.fromList [(txHash t, t) | t <- txs]
+          poolOut op = do
+            t <- maybe (HashMap.lookup op.hash batch) Just (K.lookupTx op.hash k)
+            o <- case drop (fromIntegral op.index) t.outputs of
+              o : _ -> Just o
+              [] -> Nothing
+            Just Utxo {output = o, height = height + 1, coinbase = False}
+          lockView op = maybe (poolOut op) Just (chainView op)
+          heights = HashSet.toList (HashSet.fromList [c.height | c <- HashMap.elems table])
+      hashes <- fmap catMaybes . forM heights $ \hh -> do
+        main <- filterMain at =<< Q.getBlocksAtHeight at hh
+        return ((fromIntegral hh,) <$> main)
+      env.validation.headers.contextAfter tip (lockTimeHeights (height + 1) lockView txs) <&> \case
+        Left _ -> Nothing
+        Right next -> Just Chain {next, coins = chainView, hashes = IntMap.fromList hashes, now}
+  where
+    join' = fromMaybe Nothing
+    filterMain at hs = do
+      bds <- forM hs (Q.getBlock at)
+      return $ case [b | (b, Just bd) <- zip hs bds, bd.main] of
+        b : _ -> Just b
+        [] -> Nothing
+
+-- | The time, in seconds.
+seconds :: IO Int64
+seconds = round <$> getPOSIXTime
+
+-- | What came of writing one transaction to the view.
+data Written
+  = -- | the view has it
+    Written
+  | -- | not now: written at the next turn
+    Owed
+  | -- | the view and the mempool differ more than the transaction says
+    Differs
+
+-- | Write a transaction of the mempool to the view, at a time, with what
+-- it replaced. A transaction of the view that spends what it spends and
+-- that the mempool does not have leaves the view: the view follows the
+-- mempool, whatever made the two differ.
+offerOne :: KeeperEnv -> BlockHash -> Keeper -> Tx -> Int64 -> [TxHash] -> IO Written
+offerOne env tip k tx time replaced = fmap (fromMaybe Owed) . withViewAt env.views tip $ \at -> do
+  prevs <- forM (zip [0 :: Int ..] tx.inputs) $ \(n, i) ->
+    if i.outpoint == nullOutPoint
+      then return Nothing
+      else
+        Q.getUnspent at i.outpoint <&> \case
+          Just u -> Just (n, Prev u.script u.value)
+          Nothing -> do
+            parent <- K.lookupTx i.outpoint.hash k
+            o <- case drop (fromIntegral i.outpoint.index) parent.outputs of
+              o : _ -> Just o
+              [] -> Nothing
+            Just (n, Prev o.script o.value)
+  unspent <- forM [i.outpoint | i <- tx.inputs, i.outpoint /= nullOutPoint] $ \p -> isJust <$> Q.getUnspent at p
+  let stamp = fromIntegral (max 1 time)
+      td =
+        TxData
+          { block = MemRef stamp,
+            tx,
+            prevs = IntMap.fromList (catMaybes prevs),
+            deleted = False,
+            rbf = False,
+            timestamp = stamp,
+            spenders = IntMap.empty
+          }
+      go second rs =
+        poolOffer env.redis env.keys 32 (Just (encode tip)) (env.poolTxOf td) unspent (map encode rs) >>= \case
+          Taken -> return Written
+          Known -> return Written
+          Late -> return Owed
+          Conflict rivals
+            | not second -> go True (rs <> [r | Right r <- map decode rivals, not (K.member r k)])
+            | otherwise -> return Differs
+          Orphan _ -> return Differs
+  go False replaced
+
+-- | Take transactions out of the view, with what spends them. Those that
+-- are still in the view after are owed: a decision does not write while
+-- a store moves the tip.
+withdrawSome :: KeeperEnv -> BlockHash -> [TxHash] -> IO [TxHash]
+withdrawSome _ _ [] = return []
+withdrawSome env tip ts = do
+  forM_ (chunks ts) $ \c -> poolWithdraw env.redis env.keys 32 (map encode c)
+  stays <- concat <$> forM (chunks ts) (\c -> (env.poolAt (encode tip)).bodies c)
+  return [t | (t, (Just _, _)) <- zip ts stays]
+
+-- | Pieces of a thousand.
+chunks :: [a] -> [[a]]
+chunks [] = []
+chunks xs = let (a, b) = splitAt 1000 xs in a : chunks b
+
+-- | Write to the view what it is owed: the whole mempool if the two may
+-- differ in more than what is noted, else what was not written.
+flush :: KeeperEnv -> Holding -> IO Holding
+flush env hd
+  | hd.dirty = resync env hd
+  | null hd.owedIn && null hd.owedOut = return hd
+  | otherwise = do
+      out <- withdrawSome env hd.at [t | t <- hd.owedOut, not (K.member t hd.keeper)]
+      let owed = HashSet.fromList hd.owedIn
+          ins = [(t, time) | (t, time) <- K.transactions hd.keeper, HashSet.member (txHash t) owed]
+      written <- forM ins $ \(t, time) -> (txHash t,) <$> offerOne env hd.at hd.keeper t time []
+      return
+        hd
+          { owedIn = [t | (t, Owed) <- written],
+            owedOut = out,
+            dirty = or [True | (_, Differs) <- written]
+          }
+
+-- | Make the view equal to the mempool: what the view has and the
+-- mempool has not leaves it, and what the mempool has and the view has
+-- not enters it, parents first.
+resync :: KeeperEnv -> Holding -> IO Holding
+resync env hd = do
+  inView <- map snd <$> (env.poolAt (encode hd.at)).page 0 0
+  let mine = K.transactions hd.keeper
+      mineSet = HashSet.fromList (map (txHash . fst) mine)
+      viewSet = HashSet.fromList inView
+      extra = [t | t <- inView, not (HashSet.member t mineSet)]
+      lacking = [(t, time) | (t, time) <- mine, not (HashSet.member (txHash t) viewSet)]
+  out <- withdrawSome env hd.at extra
+  written <- forM lacking $ \(t, time) -> (txHash t,) <$> offerOne env hd.at hd.keeper t time []
+  unless (null extra && null lacking) . env.note LevelInfo $
+    T.unwords
+      [ "The pool in Redis followed the mempool of the keeper:",
+        T.pack (show (length extra)),
+        "out,",
+        T.pack (show (length lacking)),
+        "in"
+      ]
+  return
+    hd
+      { owedIn = [t | (t, Owed) <- written],
+        owedOut = out,
+        dirty = or [True | (_, Differs) <- written]
+      }
+
+-- | Start keeping the pool at a tip, from what the pool in Redis holds:
+-- every transaction of it is judged again, the oldest first, at the time
+-- it entered, and what is refused leaves Redis.
+load :: KeeperEnv -> BlockHash -> IO Holding
+load env tip = do
+  now <- seconds
+  let pool = env.poolAt (encode tip)
+  ids <- map snd <$> pool.page 0 0
+  found <- concat <$> mapM pool.bodies (chunks ids)
+  let held = sortOn fst [(entered td, td.tx) | (Just td, _) <- found]
+  k <- passes (newKeeper env.net env.config now) held
+  env.note LevelInfo $
+    T.unwords
+      [ "The keeper took",
+        T.pack (show (K.size k)),
+        "of the",
+        T.pack (show (length held)),
+        "transactions of the pool in Redis, at",
+        blockHashToHex tip
+      ]
+  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True, lowFee = HashMap.empty, waiting = HashMap.empty, failed = HashSet.empty}
+  where
+    entered td = case td.block of
+      MemRef t -> fromIntegral t
+      BlockRef {} -> fromIntegral td.timestamp :: Int64
+    -- a child that came before its parent is judged again after it, as
+    -- long as each pass takes one more
+    passes k [] = return k
+    passes k todo = do
+      (k', missing) <- foldM one (k, []) todo
+      if null missing || length missing == length todo
+        then return k'
+        else passes k' (reverse missing)
+    one (k, missing) (time, tx) =
+      chainFor env tip k [tx] time >>= \case
+        Nothing -> return (k, missing)
+        Just chain -> case admit chain FromPeer tx k of
+          (Admission {verdict = Missing _ _}, k') -> return (k', (time, tx) : missing)
+          (_, k') -> return (k', missing)
+
+-- | What the keeper said of a transaction that a peer sent, for the path
+-- into the pool, with the refusal if it refused it.
+data Judged = Judged
+  { verdict :: !(I.Verdict TxHash),
+    refusal :: !(Maybe TxRefusal)
+  }
+
+-- | Judge a transaction that a peer sent, if this store keeps the pool:
+-- 'Nothing' if it does not. The mempool is brought to the tip first.
+keeperOffer :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Tx -> IO (Maybe Judged)
+keeperOffer h wayTo tip tx =
+  judge h wayTo tip FromPeer tx <&> fmap (\case
+    Nothing -> Judged {verdict = I.Again, refusal = Nothing}
+    Just adm -> case adm.verdict of
+      Entered _ -> Judged I.Settled Nothing
+      Present -> Judged I.Settled Nothing
+      Confirmed -> Judged I.Settled Nothing
+      Refused refusal _
+        | refusal.kind == TxNotJudged -> Judged I.Again (Just refusal)
+        -- refused for its fee alone: the path into the pool is told that
+        -- it is settled, so that it offers the children that wait for it,
+        -- which may pay for it as a package (the reconsiderable refusals
+        -- of Bitcoin Core)
+        | refusal.reason `elem` feeOnly -> Judged I.Settled (Just refusal)
+        | otherwise -> Judged I.Forged (Just refusal)
+      Missing parents _ -> Judged (I.Orphan parents) Nothing)
+
+-- | The reasons of a refusal for the fee alone, which a child that pays
+-- for the transaction can lift.
+feeOnly :: [Text]
+feeOnly = ["min relay fee not met", "mempool min fee not met"]
+
+-- | Judge a transaction that a client of the web server submits, if this
+-- store keeps the pool: the verdict of @sendrawtransaction@. 'Nothing'
+-- if this store does not keep the pool, and @Just Nothing@ if it could
+-- not judge now.
+keeperSubmit :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Tx -> IO (Maybe (Maybe Verdict))
+keeperSubmit h wayTo tip tx = fmap (fmap (.verdict)) <$> judge h wayTo tip FromClient tx
+
+-- | The double-spend proofs of the mempool, each with the transaction
+-- that it is attached to, while this store keeps the pool: none on
+-- Bitcoin.
+keeperProofs :: KeeperH -> IO [(DoubleSpendProof, TxHash)]
+keeperProofs h = maybe [] (K.proofs . (.keeper)) <$> readMVar h.holding
+
+-- | Judge a transaction with the mempool, and write to the view what it
+-- changed.
+judge :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Origin -> Tx -> IO (Maybe (Maybe Admission))
+judge h wayTo tip origin tx = modifyMVar h.holding $ \case
+  Nothing ->
+    -- no store keeps the pool yet, or this one is about to: ask again,
+    -- so that nothing enters the pool unjudged
+    keeperOf env <&> \case
+      Just other | other /= env.name -> (Nothing, Nothing)
+      _ -> (Nothing, Just Nothing)
+  Just hd0 -> do
+    hd <- catchUp env wayTo tip hd0
+    if hd.at /= tip
+      then return (Just hd, Just Nothing)
+      else do
+        now <- seconds
+        chainFor env tip hd.keeper [tx] now >>= \case
+          Nothing -> return (Just hd, Just Nothing)
+          Just chain -> do
+            let (adm0, k) = admit chain origin tx hd.keeper
+            counted tx adm0
+            hd1 <- remember adm0 <$> written now tx adm0 hd {keeper = k}
+            (adm, hd2) <- case pairOf adm0 hd1 of
+              Just (parent, child)
+                | origin == FromPeer && HashSet.member (txHash child) hd1.failed ->
+                    return (Admission {verdict = packageRefused, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd1)
+                | origin == FromPeer -> package now parent child adm0 hd1
+              _ -> return (adm0, hd1)
+            return (Just hd2, Just (Just adm))
+  where
+    env = h.env
+    counted t adm = case adm.verdict of
+      Entered took -> poolAccepted env.validation t took.sigChecks
+      Refused {} -> poolRefused env.validation
+      _ -> return ()
+    -- what Bitcoin Core keeps to try a package of one parent and one
+    -- child: a parent refused for its fee alone, a child that lacks one
+    -- parent
+    remember adm hd = case adm.verdict of
+      Refused r _ | r.reason `elem` feeReasons -> hd {lowFee = bounded (txHash tx) tx hd.lowFee}
+      Missing [p] _ -> hd {waiting = bounded p tx hd.waiting}
+      _ -> hd
+    bounded key v m
+      | HashMap.size m >= 1000 = HashMap.singleton key v
+      | otherwise = HashMap.insert key v m
+    feeReasons = feeOnly
+    pairOf adm hd = case adm.verdict of
+      Refused r _ | r.reason `elem` feeReasons -> (tx,) <$> HashMap.lookup (txHash tx) hd.waiting
+      Missing [p] _ -> (,tx) <$> HashMap.lookup p hd.lowFee
+      _ -> Nothing
+    -- the parent and the child judged together, at the fee rate of both;
+    -- the verdict on the transaction that came is the one of the package
+    -- if the child entered
+    package now parent child adm0 hd =
+      chainFor env tip hd.keeper [parent, child] now >>= \case
+        Nothing -> return (adm0, hd)
+        Just chain -> do
+          let (pkg, k) = admitPackage chain [parent, child] hd.keeper
+              verdictOf t = lookup (txHash t) pkg.results
+              cleared =
+                hd
+                  { keeper = k,
+                    lowFee = HashMap.delete (txHash parent) hd.lowFee,
+                    waiting = HashMap.delete (txHash parent) hd.waiting
+                  }
+          case verdictOf child of
+            Just (Entered _) -> do
+              env.note LevelDebug ("A package of " <> txHashToHex (txHash parent) <> " and its child entered the pool")
+              hd' <- foldM (\acc t -> maybe (return acc) (writeOne now t acc) (verdictOf t)) cleared [parent, child]
+              out <- withdrawSome env tip [d.txid | d <- pkg.departed, d.why /= Replaced]
+              forM_ [(t, v) | t <- [parent, child], Just v <- [verdictOf t]] (uncurry countedV)
+              let v = fromMaybe adm0.verdict (verdictOf tx)
+              return (Admission {verdict = v, departed = pkg.departed, madeProofs = []}, hd' {owedOut = out <> hd'.owedOut})
+            childSaid -> do
+              let failed
+                    | HashSet.size hd.failed >= 1000 = HashSet.singleton (txHash child)
+                    | otherwise = HashSet.insert (txHash child) hd.failed
+                  v
+                    | txHash tx == txHash child = case childSaid of
+                        Just r@(Refused {}) -> r
+                        _ -> packageRefused
+                    | otherwise = adm0.verdict
+              return (Admission {verdict = v, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd {keeper = k, failed})
+    packageRefused =
+      Refused
+        TxRefusal {kind = TxNotRelayed, reason = "package-not-accepted", punish = False}
+        "the package of this transaction and its parent was refused"
+    countedV t v = counted t Admission {verdict = v, departed = [], madeProofs = []}
+    writeOne now t hd = \case
+      Entered Took {replaced} ->
+        offerOne env tip hd.keeper t now replaced <&> \case
+          Written -> hd
+          Owed -> hd {owedIn = txHash t : hd.owedIn}
+          Differs -> hd {dirty = True}
+      _ -> return hd
+    written now t adm hd = do
+      let others = [d.txid | d <- adm.departed, d.why /= Replaced || notEntered adm]
+      unless (null adm.departed) . env.note LevelDebug $
+        T.unwords
+          ( txHashToHex (txHash t)
+              : "made leave the pool:"
+              : [txHashToHex d.txid <> " (" <> whyText d.why <> ")" | d <- adm.departed]
+          )
+      forM_ adm.madeProofs $ \(_, on) ->
+        env.note LevelInfo ("A double-spend proof of " <> txHashToHex on <> " was made or claimed")
+      hd1 <- writeOne now t hd adm.verdict
+      out <- withdrawSome env tip others
+      return hd1 {owedOut = out <> hd1.owedOut}
+    notEntered adm = case adm.verdict of
+      Entered _ -> False
+      _ -> True

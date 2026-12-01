@@ -91,6 +91,8 @@ module Haskoin.Store.Validate
     relayPolicy,
     PoolPolicy (..),
     noPoolPolicy,
+    poolAccepted,
+    poolRefused,
 
     -- * What a store says of its validation
     Totals (..),
@@ -629,6 +631,16 @@ checkTransaction v ctx view tx =
     refused r = do
       atomicModifyIORef' v.totals (\t -> (t {txsRefused = t.txsRefused + 1}, ()))
       return (TxRefused r)
+
+-- | A transaction that the mempool of the keeper took
+-- ("Haskoin.Store.Fleet.Keeper"), with its signature checks: it enters
+-- the script cache, as one that 'checkTransaction' passes does.
+poolAccepted :: Validation -> Tx -> Int -> IO ()
+poolAccepted v = remember v.cache
+
+-- | Count a transaction that the mempool of the keeper refused.
+poolRefused :: Validation -> IO ()
+poolRefused v = atomicModifyIORef' v.totals (\t -> (t {txsRefused = t.txsRefused + 1}, ()))
 
 -- | Count a block that was connected, and take its transactions out of
 -- the script cache, as the nodes erase the entries that a block used: for

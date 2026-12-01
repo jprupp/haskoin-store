@@ -2086,7 +2086,17 @@ paths:
         has it from then on, usually within a second, and seconds with
         nodes that do not whitelist this server.
 
-        The server checks what it can by itself: that the inputs exist and
+        A server that validates gives the transaction first to the mempool
+        of the fleet, which judges it as `sendrawtransaction` of the node of
+        the network does: every relay rule and script, replacement by fee,
+        the limits of chains of unconfirmed transactions and of a full
+        mempool. A transaction that it refuses is answered 400 with the
+        message of the node, such as `insufficient fee, rejecting
+        replacement ...` or `txn-mempool-conflict (code 18)`, and is not
+        sent. One that it takes enters the pool at once, and is handed over
+        as below without the checks of the next paragraph.
+
+        Otherwise the server checks what it can by itself: that the inputs exist and
         are not spent, the amounts, the lock time, the version, that the
         input scripts only push data in its shortest form, the tokens of
         Bitcoin Cash, the size and dust rules of relay, and the signature of
@@ -2145,6 +2155,8 @@ paths:
             The transaction was refused, and `message` says why:
 
             * The body is not one transaction in hexadecimal.
+            * The mempool of the fleet refused it, with the message of
+              `sendrawtransaction` of the node.
             * It spends an output that this server does not know, or that a
               confirmed transaction has spent, or a coinbase that is not a
               hundred blocks old. The output of a transaction that was handed
