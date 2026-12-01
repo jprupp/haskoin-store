@@ -2179,6 +2179,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            `no-keeper`: this server validates, and no store of its fleet
+            judged the transaction: none keeps the mempool now, or the one
+            that does did not answer within ten seconds. Nothing was sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           description: |
             `request-too-large`: the body is longer than a transaction of the

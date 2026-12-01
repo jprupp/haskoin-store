@@ -981,7 +981,8 @@ validates it too. `docs/validation.md` has all of it; in short:
   fails, it goes back to it, from its own block files.
 - **The rules that need a mempool** are those of the mempool of the node
   that the keeper holds (`docs/mempool.md`). A store that is not the
-  keeper offers to the pool without them while another store keeps it.
+  keeper sends every transaction to it through an inbox in Redis, and
+  answers with its verdict.
 - **`/health` says what was validated**, in `validation`: the anchor,
   from which height this database validated its chain at each level, the
   tip, and the blocks that it refused. A database that an older store

@@ -195,13 +195,18 @@ import Haskoin.Store.Fleet.Keeper
     KeeperEnv (..),
     KeeperH,
     Path (..),
+    Unjudged (..),
+    drainInbox,
+    forward,
+    isKeeper,
+    judgedOf,
     keeperOffer,
     keeperSubmit,
     keeperTurn,
     newKeeperH,
   )
 import Haskoin.Store.Fleet.XPub
-import Haskoin.Store.Keeper (defaultKeeperConfig)
+import Haskoin.Store.Keeper (Origin (..), defaultKeeperConfig)
 import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Outage (Outage, attempt, newOutage)
@@ -538,33 +543,51 @@ memberTick m = do
 -- pool in Redis what it is owed ("Haskoin.Store.Fleet.Keeper"). A thread
 -- of its own: the first turn of a store that takes the keeping judges
 -- the whole pool again, which must not hold up its reports.
+--
+-- Between turns, the keeper judges what the other stores of the fleet
+-- send to its inbox ('Haskoin.Store.Fleet.Keeper.drainInbox').
 memberKeeperLoop :: Member -> IO a
-memberKeeperLoop m = loopForever $ do
-  forM_ m.keeper $ \h -> do
-    well <- readTVarIO m.healthy
-    tip <- readTVarIO m.tip
-    when well $
-      void (attempt m.outage m.config.note "keep the pool" (keeperTurn h (wayFor m) tip))
-  threadDelay 1000000
+memberKeeperLoop m = case m.keeper of
+  Nothing -> loopForever (threadDelay 60000000)
+  Just h -> go h 0
+  where
+    go h before = do
+      now <- getMonotonicTimeNSec
+      when (now - before >= 1000000000) $ do
+        well <- readTVarIO m.healthy
+        tip <- readTVarIO m.tip
+        when well $
+          void (attempt m.outage m.config.note "keep the pool" (keeperTurn h (wayFor m) tip))
+      keeping <- isKeeper h
+      if keeping
+        then do
+          tip <- readTVarIO m.tip
+          void (attempt m.outage m.config.note "judge for the fleet" (drainInbox h (wayFor m) tip))
+        else threadDelay 1000000
+      go h (if now - before >= 1000000000 then now else before)
 
 -- | Judge a transaction that a client of the web server submits with the
 -- mempool of the fleet, as @sendrawtransaction@ of the node does, and put
--- it in the pool if the node would. 'Nothing' if this store does not keep
--- the pool, or could not judge it within five seconds, as while it starts
--- keeping it.
-memberSubmit :: Member -> Tx -> IO (Maybe K.Verdict)
+-- it in the pool if the node would: here if this store keeps the pool,
+-- through the inbox of the keeper if another store keeps it
+-- ('Haskoin.Store.Fleet.Keeper.forward'). 'Nothing' for a store that does
+-- not validate; why there is no verdict if no keeper gave one within some
+-- seconds.
+memberSubmit :: Member -> Tx -> IO (Maybe (Either Unjudged K.Verdict))
 memberSubmit m tx = case m.keeper of
   Nothing -> return Nothing
-  Just h -> go h (10 :: Int)
+  Just h -> Just <$> go h (10 :: Int)
   where
     go h tries =
       readTVarIO m.tip >>= \case
-        Nothing -> return Nothing
+        Nothing -> return (Left NoAnswer)
         Just tip ->
           keeperSubmit h (wayFor m) tip tx >>= \case
-            Just (Just v) -> return (Just v)
-            Just Nothing | tries > 0 -> threadDelay 500000 >> go h (tries - 1)
-            _ -> return Nothing
+            Just (Just v) -> return (Right v)
+            Just Nothing
+              | tries > 0 -> threadDelay 500000 >> go h (tries - 1)
+              | otherwise -> return (Left NoAnswer)
+            Nothing -> forward h FromClient tx
 
 -- | The way between two tips for the keeper of the pool, from
 -- 'wayBetween'.
@@ -1413,13 +1436,16 @@ memberOffer'' timed refuse m vouched time tx =
           -- the store that keeps the pool judges with the mempool of the
           -- node; another store offers as before
           judged <- timed (\d -> mempty {decided = d}) (keeperOffer h' (wayFor m) tip tx)
-          case judged of
-            Just j -> do
-              mapM_ refuse j.refusal
-              return j.verdict
-            Nothing -> plainOffer at tip
+          -- another store keeps the pool: it judges, through the inbox
+          j <- maybe (forwarded h') return judged
+          mapM_ refuse j.refusal
+          return j.verdict
         _ -> plainOffer at tip
   where
+    forwarded h' =
+      timed (\d -> mempty {decided = d}) (forward h' FromPeer tx) <&> \case
+        Right v -> judgedOf v
+        Left _ -> Judged I.Again Nothing
     plainOffer at tip = do
           let pool = redisPool m.db.net m.redis m.keys (encode tip) (return ())
           found <- forM (zip [0 :: Int ..] tx.inputs) (spent at pool)

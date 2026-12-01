@@ -10,6 +10,7 @@ import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin
+import Haskoin.Store.Fleet.Keeper (decodeVerdict, encodeVerdict)
 import Haskoin.Store.Keeper
 import Haskoin.Store.Scripted (otherKey, payScript, testKey)
 import Haskoin.Store.Validate (TxClass (..), TxRefusal (..))
@@ -113,6 +114,20 @@ spec = do
       size k `shouldBe` 0
       back `shouldBe` [txHash b]
       member (txHash b) k' `shouldBe` True
+
+  describe "The answers of the keeper in its inbox" $
+    it "say the class and the words of each verdict" $ do
+      let refusal = TxRefusal {kind = TxBreaksRules, reason = "bad-txns-in-belowout", punish = True}
+          parents = [TxHash (sha256 (B.singleton n)) | n <- [1, 2]]
+          verdicts =
+            [ Present,
+              Confirmed,
+              Refused refusal "bad-txns-in-belowout, value in (0.01) < value out (0.02)",
+              Missing parents "Missing inputs"
+            ]
+      map (decodeVerdict . encodeVerdict) verdicts `shouldBe` map Just verdicts
+      fmap isEntered (decodeVerdict (encodeVerdict (Entered (Took [] 1 1 0)))) `shouldBe` Just True
+      decodeVerdict "A" `shouldBe` Nothing
 
   describe "The mempool of Bitcoin Cash Node" $ do
     let net = bchRegTest

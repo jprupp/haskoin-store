@@ -59,14 +59,28 @@ The shared words (store, node, fleet, the pool, the tip, view) are in
 
 A store that does not keep the pool reads the view, as before: every
 answer of the API comes from Redis at the tip. It still fetches the
-transactions that its own node names. While no store keeps the pool, an
-offer of one is answered "ask again", so that nothing enters unjudged.
-While another store keeps it, the store offers to the view directly, as
-before the keeper existed. **This is a weak point, not yet closed**: in
-a fleet of several stores, a transaction that only a store that is not
-the keeper hears of enters the view without the rules of the node, until
-the next keeper loads it. A fleet of one has no such gap. The fix is an
-inbox in Redis that the keeper drains; it is not written.
+transactions that its own node names, and those that a client submits
+to it. It judges none of them: it sends each to the keeper, through the
+**inbox**, and gives the keeper's verdict as its own (`forward`):
+
+1. it asks Redis who keeps the pool. If nobody does, it answers at once:
+   the path into the pool is told to ask again, and a client gets 503
+   with `no-keeper`, "no store of the fleet keeps the mempool now";
+2. it puts the transaction at the end of the list `fleet:inbox`, with a
+   number of its own, and waits up to ten seconds on the list
+   `fleet:answer:<number>`;
+3. the keeper takes up to a hundred requests at a time from the inbox
+   (`drainInbox`), judges each as if a peer or a client had given it to
+   the keeper itself, and answers each in its list, which expires after
+   half a minute;
+4. with no answer in ten seconds, the path asks again, and a client gets
+   503, "the store that keeps the mempool did not answer in time".
+
+The inbox keeps the newest 100,000 requests. A request that nobody
+answers in time is still judged when a keeper takes it; its answer
+expires unread. Before the inbox, such a store judged alone: it ran the
+relay rules and the scripts, and let a conflicting transaction replace
+an older one whatever the fee.
 
 ### When the keeper restarts
 
@@ -185,8 +199,8 @@ follow `getdsproof`.
 
 ## Weak points
 
-- A store that is not the keeper offers to the view without the rules
-  (above).
+- A store that is not the keeper waits for the keeper: ten seconds at
+  most for each transaction, one at a time from its path into the pool.
 - A transaction that the mempool refused is fetched again when a node
   names it again: the store keeps no filter of recent refusals, where
   the nodes do.
