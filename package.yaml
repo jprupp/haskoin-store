@@ -176,6 +176,23 @@ executables:
       - filepath ^>= 1.5.5.0
       - optparse-applicative ^>= 0.19.0.0
       - unix ^>= 2.8.8.0
+  # The bootstrap build of a store from the blocks of a node
+  # (docs/bootstrap.md). A program of its own because it has one arena of
+  # malloc (cbits/haskoin_store_one_arena.c), which the server must not have.
+  haskoin-store-bootstrap:
+    main: Main.hs
+    source-dirs: app-bootstrap
+    c-sources:
+      - cbits/haskoin_store_one_arena.c
+    cc-options: -Wall -Wextra -O2
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - '"-with-rtsopts=-N -T -A64m"'
+    dependencies:
+      - haskoin-store
+      - filepath ^>= 1.5.5.0
+      - optparse-applicative ^>= 0.19.0.0
 tests:
   spec:
     main: Spec.hs
