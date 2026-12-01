@@ -231,7 +231,9 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   `Haskoin.Store.Fleet.Atomic` is a plain function from the backend and
   the state of the pass to the result and the state (the same semantics:
   the state survives a stop); its API is unchanged. Steps that may fail
-  in `IO` are `Attempt` of `Haskoin.Store.Attempt`, a plain `IO (Either e a)`.
+  in `IO` are `Attempt` of `Haskoin.Store.Attempt`, a plain `IO (Either e a)`. `transformers` and `monad-control` are no
+  longer dependencies; `mtl` stays for one `runState` of the header memory
+  of haskoin-core, until haskoin-core drops its `StateT` instance.
 
 ### Fixed
 - **An offset or a limit of 2^32 or more is no longer taken for a small

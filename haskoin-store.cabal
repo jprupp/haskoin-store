@@ -253,7 +253,6 @@ library
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -266,7 +265,6 @@ library
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -324,7 +322,6 @@ library integration
     , http-client
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -340,7 +337,6 @@ library integration
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -394,7 +390,6 @@ executable haskoin-store
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -408,7 +403,6 @@ executable haskoin-store
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -465,7 +459,6 @@ executable haskoin-store-bootstrap
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -479,7 +472,6 @@ executable haskoin-store-bootstrap
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -658,7 +650,6 @@ test-suite spec
     , http-types >=0.12.6 && <0.13
     , integration
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -674,7 +665,6 @@ test-suite spec
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -730,7 +720,6 @@ benchmark bootstrap-chain
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -743,7 +732,6 @@ benchmark bootstrap-chain
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -805,7 +793,6 @@ benchmark haskoin-store-bench
     , http-types >=0.12.6 && <0.13
     , integration
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -818,7 +805,6 @@ benchmark haskoin-store-bench
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
