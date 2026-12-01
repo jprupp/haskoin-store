@@ -57,17 +57,21 @@ module Haskoin.Store.Settled.Scan.Plan
     undoEnd,
     recordCapacity,
     recordsPeak,
+
+    -- * The end of a chain
+    chainEnd,
   )
 where
 
 import Data.Maybe (mapMaybe)
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (sizeOf)
-import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), recordCount)
 import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), Capacity, UndoPlace (..), capacityBytes, roomFor)
 import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock, chainBlocks, chainByFile)
+import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock, chainBlocks, chainByFile, chainTip)
 import Haskoin.Store.Settled.Node.BlocksFolder (checksumSize)
 import Haskoin.Store.Settled.Scan.Record (TxRecord)
 
@@ -225,3 +229,11 @@ recordsPeak blocks =
     + undoEnd blocks
     + capacityBytes (recordCapacity blocks)
     + 1024 * VU.length blocks.heights
+
+-- | The height and the hash of the last block of a chain. A map of
+-- haskoin-core always holds the first block of its network, so a chain
+-- with no block does not exist: for one, the answer is that first block.
+chainEnd :: Network -> ChainMap -> (BlockHeight, BlockHash)
+chainEnd network chain = case chainTip chain of
+  Just tip -> (tip.block.height, tip.block.hash)
+  Nothing -> (0, headerHash network.genesisHeader)

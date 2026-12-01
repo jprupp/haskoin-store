@@ -147,7 +147,7 @@ import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, Doubt (
 import Haskoin.Store.Settled.Node.BlocksFolder (checksumSize)
 import Haskoin.Validation.NodeFiles (decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
-import Haskoin.Store.Settled.Scan.Plan (FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
+import Haskoin.Store.Settled.Scan.Plan (chainEnd, FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
 import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
 import System.Directory (removePathForcibly)
 import System.FilePath ((</>))
@@ -298,13 +298,13 @@ scanWithPlan :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> (I
 scanWithPlan plan folders node chain doubts report = do
   found <- readMarker folders
   case found of
-    Just marker | marker.tipHeight == tip.height && marker.tipHash == tip.hash -> pure (Right (Scanned marker Nothing))
+    Just marker | (marker.tipHeight, marker.tipHash) == tip -> pure (Right (Scanned marker Nothing))
     _ -> try $ do
       startOver folders ScanStep
       (marker, cost) <- scanFromNothing plan folders node chain doubts (filesOfChain chain) (writeDurably (markerFile folders) . encodeMarker) report
       pure (Scanned marker (Just cost))
   where
-    tip = (chainTip chain).block
+    tip = chainEnd node.network chain
 
 -- | Step 2 for some of the block files of a chain, from nothing: for a
 -- measure on a part of a chain, which no later step can use. The files
@@ -628,7 +628,7 @@ settleByChain :: Run -> Loaded -> BlockJob -> [UndoPlace] -> IO (Maybe UndoPlace
 settleByChain run loaded job places = case decode (slice job.block.offset job.block.size loaded.blockBytes) of
   Left _ -> pure Nothing
   Right block -> do
-    let claimed = [(place, made) | place <- places, Right undo <- [decodeUndo (slice place.offset place.size loaded.undoBytes)], Just made <- [claims block undo]]
+    let claimed = [(place, made) | place <- places, Right undo <- [decodeUndo run.node.network (slice place.offset place.size loaded.undoBytes)], Just made <- [claims block undo]]
     held <- filterM (holds . snd) claimed
     pure $ case held of
       (place, made) : others | all ((== made) . snd) others -> Just place
@@ -672,8 +672,8 @@ finish run transactions = do
   mapM_ syncFolder (run.folders.index : scanFolder run.folders : map (kindFolder run.folders) kinds)
   pure
     Marker
-      { tipHeight = tip.height,
-        tipHash = tip.hash,
+      { tipHeight,
+        tipHash,
         places = chainPlaces run.chain,
         transactions,
         inputs = summed (.inputCount),
@@ -686,7 +686,7 @@ finish run transactions = do
         released = []
       }
   where
-    tip = (chainTip run.chain).block
+    (tipHeight, tipHash) = chainEnd run.node.network run.chain
     path = totalsFile run.folders
     -- The records of each file of a kind, from the sizes of the files
     counts (kind, files) = do

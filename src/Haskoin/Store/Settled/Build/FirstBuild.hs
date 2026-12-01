@@ -137,10 +137,10 @@ import Haskoin.Store.Settled.Build.TxidsPlan (Plan (..), planTxids)
 import Haskoin.Store.Settled.Files.Blocks (entrySize)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileName, manifestPath)
 import Haskoin.Store.Settled.Files.Txids (txidSize)
-import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder, Survey (..), SurveyError, describeSurveyError, surveyFolder)
-import Haskoin.Validation.NodeFiles.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTip, chainTo, describeMapError)
+import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Survey (..), SurveyError, describeSurveyError, surveyFolder)
+import Haskoin.Validation.NodeFiles.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing (..), chainTo, describeMapError)
 import Haskoin.Store.Settled.Scan.BuildRecord (TxPlace)
-import Haskoin.Store.Settled.Scan.Plan (filesOfChain)
+import Haskoin.Store.Settled.Scan.Plan (chainEnd, filesOfChain)
 import System.Directory (createDirectoryIfMissing, removeDirectory, removePathForcibly)
 import System.FilePath (equalFilePath, takeFileName, (</>))
 import Text.Printf (printf)
@@ -325,7 +325,7 @@ fromMarkers settings node tell = do
   forM_ settings.memory $ \setting -> when (setting <= mapped) (throwE (MemoryTaken setting mapped))
   machine <- lift (readMachine settings.processors settings.memory mapped)
   lift (tell (MachineRead machine))
-  let tip = (chainTip chain).block.hash
+  let tip = snd (chainEnd node.network chain)
       run = Run {settings, node, survey, chain, step = Step.Settings {folders, machine}, resident, tell}
   unless (recorded == Just tip) . lift $ do
     createDirectoryIfMissing True folders.build
