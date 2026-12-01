@@ -69,6 +69,7 @@ module Haskoin.Store.Bootstrap
     HandOver (..),
     Confirmed (..),
     handOverPath,
+    coinHashPath,
     readHandOver,
     encodeHandOver,
     decodeHandOver,
@@ -302,6 +303,15 @@ data HandOver = HandOver
 -- | The file of the hand-over, in the folder of the index.
 handOverPath :: FilePath -> FilePath
 handOverPath index = index </> "handover"
+
+-- | Tip layer: the file, in the folder of the index, of the running hash
+-- of the coins after the end height, serialised as the store keeps it
+-- ('Haskoin.Store.Validate.State.coinHashOp'). The commitment of the
+-- hand-over is what that hash comes to, which cannot be carried on to
+-- the next block; this can, by a store that carries the hash
+-- ("Haskoin.Store.TipLayer.Start").
+coinHashPath :: FilePath -> FilePath
+coinHashPath index = index </> "coinhash"
 
 handOverMagic :: B.ByteString
 handOverMagic = "haskoin-store handover 1"
@@ -718,6 +728,8 @@ coinsOf settings cores ours manifest tell = do
                 amount = extracted.amount,
                 buckets
               }
+      -- tip layer: the running hash, for the store that takes over
+      guarded FileFailed (writeDurably (coinHashPath settings.indexDir) (S.encode extracted.hash))
       guarded FileFailed (writeDurably marker (encodeMarker found))
       pure found
   Attempt.io (tell (Hashed found.commitment found.coins))

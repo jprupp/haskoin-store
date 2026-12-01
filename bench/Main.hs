@@ -214,6 +214,7 @@ storeConfig net dir redis blocks mock logger cache buffer =
       discover = False,
       db = dir,
       blocks = dir <> "/blocks",
+      settled = Nothing,
       net = net,
       redis = redis,
       gap = 32,

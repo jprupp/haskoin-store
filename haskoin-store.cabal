@@ -182,6 +182,8 @@ library
       Haskoin.Store.Settled.Scan.Reference
       Haskoin.Store.Settled.Scan.Totals
       Haskoin.Store.Startup
+      Haskoin.Store.TipLayer.Rules
+      Haskoin.Store.TipLayer.Start
       Haskoin.Store.Validate
       Haskoin.Store.Validate.Chain
       Haskoin.Store.Validate.Coins
@@ -598,6 +600,7 @@ test-suite spec
       Haskoin.Store.Settled.Scan.ReferenceSpec
       Haskoin.Store.Settled.Scan.TotalsSpec
       Haskoin.Store.TestBlocks
+      Haskoin.Store.TipLayer.RulesSpec
       Haskoin.Store.ValidationSpec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.CongestionSpec

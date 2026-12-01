@@ -227,6 +227,7 @@ import Haskoin.Store.Database.Writer
     runWriterReport,
   )
 import Haskoin.Store.Database.Writer qualified as W
+import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic
   ( ImportException (..),
     acceptBlock,
@@ -476,6 +477,10 @@ data BlockStoreConfig = BlockStoreConfig
     -- 'Nothing' imports whatever a peer sends, without a check: for a
     -- benchmark or a test on a chain of made-up blocks, never for a store
     validation :: !(Maybe (Validation, ValidChain)),
+    -- | the folder of the settled files, for a store that has them: a
+    -- database that a bootstrap filled is taken over from its hand-over
+    -- there ("Haskoin.Store.TipLayer.Start")
+    settled :: !(Maybe FilePath),
     -- | log messages here
     logger :: !Logger
   }
@@ -573,7 +578,9 @@ withBlockStore cfg action = do
       where
         ini = do
           net <- getNetwork self
-          runImport self net initBest >>= \case
+          -- tip layer: a database that a bootstrap filled is taken over at
+          -- its end height, in place of the import of the genesis block
+          runImport self net (\wr -> forM_ cfg.settled (takeOver wr) >> initBest wr) >>= \case
             Left e -> do
               logError self $
                 "Could not initialize: " <> cs (show e)
