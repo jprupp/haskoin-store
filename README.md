@@ -393,6 +393,7 @@ The store validates every block and every transaction for the mempool
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--mempool-timeout` | `MEMPOOL_TIMEOUT` | `14` | Days after which unconfirmed transactions are deleted (0 = never) |
+| `--max-mempool` | `MAX_MEMPOOL` | `0` | Megabytes of memory of the mempool, as `-maxmempool` of the node (0 = its default: 300 on Bitcoin, 320 on Bitcoin Cash) |
 
 ### Web server and limits
 

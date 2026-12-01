@@ -45,7 +45,10 @@ import Haskoin.Store.Fleet.Keeper (isKeeper, keeperProofs)
 import Haskoin.Store.Fleet.Member (Member (..), memberSettled, memberSubmit)
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Keeper (Verdict (..))
-import Haskoin.Store.MempoolSpec (Bed (..), withBed, withMember)
+import Haskoin.Store.MempoolSpec (Bed (..), withBed, withBedOf, withMember, withMemberOf)
+import Haskoin.Store.Integration.Node qualified as Node
+import Haskoin.Store.Integration.Temp (withRamDir)
+import Test.Podman (ContainerSpec (..))
 import Haskoin.Store.Scripted (payScript, testKey)
 import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof (..), DspId (..))
 import Test.Hspec
@@ -62,6 +65,8 @@ spec = do
     packaged
   real "A reorganisation, a store that keeps the pool, on Bitcoin Core" BitcoinCore reorganised
   real "A double spend, a store that keeps the pool, on Bitcoin Cash Node" BitcoinCashNode doubleSpend
+  real "A full mempool, a store that keeps the pool, on Bitcoin Core" BitcoinCore fullPool
+  real "A full mempool, a store that keeps the pool, on Bitcoin Cash Node" BitcoinCashNode fullPool
   real "A fleet of two stores, the one that does not keep the pool, on Bitcoin Core" BitcoinCore fleetOfTwo
   real "A fleet of two stores, the one that does not keep the pool, on Bitcoin Cash Node" BitcoinCashNode fleetOfTwo
 
@@ -280,3 +285,52 @@ fleetOfTwo kind = withBed kind $ \bed -> do
     waitUntil 60 "the pool to have what the node took" ((== [True]) <$> pooled follower [other])
   where
     forM_' xs f = mapM_ f xs
+
+-- | A node and a store with a small mempool, given the same transactions
+-- in the same order, the store first, each paying another fee rate: the
+-- node and the store refuse the same transactions with the same words,
+-- once the pool is full, and evict the same, so that they end with the
+-- same mempool. Bitcoin Core has 5 MB of mempool, Bitcoin Cash Node 1 MB.
+fullPool :: NodeKind -> IO ()
+fullPool kind = withBedOf small kind $ \bed -> do
+  -- one coin of the key of the tests, split into many: each transaction
+  -- of the test spends one of them, so that none depends on another
+  (cs, _) <- fund bed 10
+  let per = count `div` 10
+      piece = coin `div` fromIntegral per - 1000
+      splits = [spending bed.net [(c, coin)] (replicate per piece) | c <- cs]
+      pieces = [OutPoint (txHash t) (fromIntegral i) | t <- splits, i <- [0 .. per - 1]]
+  forM_' splits $ \t -> sendRaw bed.node t `shouldReturn` Right (txHashToHex (txHash t))
+  block <- generateTo bed.node 1 bed.miner >>= \hs -> maybe (fail "no block") return (hexToBlockHash (last hs))
+  let txs =
+        [ spending bed.net [(op, piece)] (replicate outs ((piece - fee) `div` fromIntegral outs))
+        | (i, op) <- zip [0 :: Int ..] pieces,
+          let rate = 1 + fromIntegral ((i * 7919) `mod` 20) :: Word64
+              fee = rate * fromIntegral (outs * 34 + 160)
+        ]
+  withRamDir $ \dir ->
+    withMemberOf (\cfg -> cfg {maxMempool = megabytes}) bed dir $ \store _ -> do
+      member <- maybe (fail "the store is no member of a fleet") return store.fleet
+      keeper <- maybe (fail "the store does not validate") return member.keeper
+      waitUntil 120 "the store to keep the pool" (isKeeper keeper)
+      waitUntil 120 "the fleet tip to reach the block of the coins" ((== Just block) <$> readTVarIO member.tip)
+      answers <- forM txs $ \tx -> do
+        mine <- submitted member tx
+        theirs <- sendRaw bed.node tx
+        return (either Left (const (Right ())) mine, either Left (const (Right ())) theirs)
+      -- every answer the same, and some refused for a full pool
+      take 5 [(i, mine, theirs) | (i, (mine, theirs)) <- zip [0 :: Int ..] answers, mine /= theirs] `shouldBe` []
+      length [() | (Left _, _) <- answers] `shouldSatisfy` (> 0)
+      -- the same mempool at the end: the same transactions were evicted
+      inNode <- rawMempool bed.node
+      let nodeHas = [txHashToHex (txHash t) `elem` inNode | t <- txs]
+      length (filter not nodeHas) `shouldSatisfy` (> 0)
+      waitUntil 30 "the pool to have what the node has" ((== nodeHas) <$> pooled member txs)
+  where
+    forM_' xs f = mapM_ f xs
+    (count, outs, megabytes) = case kind of
+      BitcoinCore -> (600, 250, 5 :: Int)
+      BitcoinCashNode -> (300, 80, 1)
+    small =
+      let c = Node.nodeContainer kind
+       in c {name = c.name <> "-small", command = c.command <> ["-maxmempool=" <> show megabytes]}

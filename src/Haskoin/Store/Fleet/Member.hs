@@ -267,6 +267,9 @@ data MemberConfig = MemberConfig
     -- | seconds after which a transaction leaves the pool unconfirmed, or 0
     -- for never
     expiry :: !Word64,
+    -- | the most memory of the mempool of the keeper, in megabytes, or 0
+    -- for the default of the node ("Haskoin.Store.Keeper")
+    maxMempool :: !Int,
     -- | how many extended public keys the fleet's cache of them may hold
     -- ("Haskoin.Store.Fleet.XPub"), evicted by GreedyDual: at least 1, as
     -- the cache cannot be turned off
@@ -437,7 +440,8 @@ newMember config redis db = do
           lease = config.lease,
           config =
             defaultKeeperConfig
-              { K.expiry = if config.expiry > 0 then Just (fromIntegral config.expiry) else Nothing
+              { K.expiry = if config.expiry > 0 then Just (fromIntegral config.expiry) else Nothing,
+                K.maxBytes = if config.maxMempool > 0 then Just (fromIntegral config.maxMempool * 1000000) else Nothing
               },
           db,
           views,

@@ -519,6 +519,7 @@ storeConfig net logger dir redisURL peer granted =
       xpubs = defaultXPubConfig {indexer = defaultXPubConfig.indexer {wait = 3000000}},
       blockWindow = 64,
       mempoolTimeout = 14,
+      maxMempool = 0,
       peerTimeout = 120,
       blockStall = 10,
       blockPing = 5,

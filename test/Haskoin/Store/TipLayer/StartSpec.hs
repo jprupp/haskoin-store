@@ -231,6 +231,7 @@ configWith logger net node out =
       xpubs = defaultXPubConfig,
       blockWindow = 64,
       mempoolTimeout = 14,
+      maxMempool = 0,
       peerTimeout = 60,
       blockStall = 10,
       blockPing = 5,

@@ -267,6 +267,10 @@ data StoreConfig = StoreConfig
     blockWindow :: !Int,
     -- | delete mempool transactions older than this number of days
     mempoolTimeout :: !Int,
+    -- | the most memory of the mempool of the keeper, in megabytes, as
+    -- @-maxmempool@ of the node; 0 for the default of the node of the
+    -- network: 300 on Bitcoin, 320 on Bitcoin Cash ("Haskoin.Store.Keeper")
+    maxMempool :: !Int,
     -- | disconnect peer if message not received for this many seconds
     peerTimeout :: !NominalDiffTime,
     -- | the longest that the syncing peer may deliver nothing before another
@@ -477,6 +481,7 @@ storeMember cfg redis db validation = case redis of
             lease = 10000,
             depth = 6,
             expiry = fromIntegral cfg.mempoolTimeout * 24 * 3600,
+            maxMempool = cfg.maxMempool,
             cacheMax = max 1 cfg.redisMaxXPubs,
             indexer = cfg.xpubs.indexer,
             stats = cfg.stats,

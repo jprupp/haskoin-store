@@ -611,6 +611,7 @@ withBedOn net (conn, fresh) go = do
           depth = 10,
           expiry = 0,
           cacheMax = 100,
+          maxMempool = 0,
           indexer = defaultSettings {workers = 2},
           stats = Nothing,
           note = \_ _ -> return (),
