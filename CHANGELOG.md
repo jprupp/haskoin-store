@@ -78,10 +78,12 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   compared with the node's `gettxoutsetinfo` and with a commitment pinned
   by haskoin-core, and loaded into the database with the place of every
   block. Every step ends with a marker and a start goes on from the last.
-  The headers go through the header chain of haskoin-core. No script is
+  The headers go through the header chain of haskoin-core. What an undo
+  record says of each spent output (amount, script, coinbase flag) is
+  checked against the output, and a false record is named. No script is
   run. `haskoin-store` does not read the settled files yet. Not written
   yet, as the document says: the bootstrap from the REST interface of a
-  node, the check of each spent output against the output it spends, the
+  node, the
   token files of Bitcoin Cash, and the rules of a block that run no script.
 - Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins` and `.Node`,
   and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)

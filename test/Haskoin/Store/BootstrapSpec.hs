@@ -4,9 +4,12 @@ import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM, forM_, when)
 import Data.ByteString qualified as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (sort)
+import Data.Bits (xor)
+import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
-import Haskoin (Block (..), btcRegTest, headerHash)
+import Haskoin (Block (..), TxOut (..), btcRegTest, headerHash)
+import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
+import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
@@ -60,8 +63,8 @@ spec = describe "bootstrap from the folder of a node" $ do
       -- the storage module opens the folder with the key of the node, and
       -- serves every block of the files, those above the end height too
       opened settings.dbDir $ \reader -> do
-        opened <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
-        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock opened (headerHash block.header)
+        withFiles <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
+        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock withFiles (headerHash block.header)
         length (filter (== Nothing) served) `shouldBe` 0
       -- a second start does nothing
       again <- bootstrap settings (\_ -> modifyIORef' events (+ 1000000))
@@ -90,6 +93,21 @@ spec = describe "bootstrap from the folder of a node" $ do
       changeByte (node </> "blk00002.dat") 5000
       result <- bootstrap (settingsIn node out 100) (\_ -> pure ())
       either (const True) (const False) result `shouldBe` True
+  describe "a false undo record with a right checksum" $
+    forM_ lies $ \(name, lie, digests) ->
+      it ("is caught and named when it gives " <> name) $
+        withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+          (height, spender) <- plantUndo btcRegTest node 140 lie
+          result <- bootstrap (settingsIn node out 100) (\_ -> pure ())
+          case result of
+            Right _ -> expectationFailure "the false record was taken"
+            Left failure@(SpentDiffers _ found) -> do
+              digests `shouldBe` True
+              map (\m -> (m.height, m.tx, m.input)) found `shouldBe` [(height, spender, 0)]
+              describeFailure failure `shouldSatisfy` isInfixOf (show spender)
+            -- a wrong height is refused earlier, by the join
+            Left failure -> (digests, describeFailure failure) `shouldBe` (False, describeFailure failure)
+          doesDirectoryExist (out </> "db") `shouldReturn` False
   it "gives the same coins and the same files when it is stopped at any step and started again" $
     withFolderOf regtestFiles $ \node -> do
       blocks <- chainOf btcRegTest node
@@ -119,6 +137,17 @@ spec = describe "bootstrap from the folder of a node" $ do
     settledBytes dir = do
       names <- sort <$> listDirectory dir
       forM names (\name -> (,) name <$> B.readFile (dir </> name))
+    lies :: [(String, Utxo -> Utxo, Bool)]
+    lies =
+      [ ("another amount", \(Utxo (TxOut v s) h c) -> Utxo (TxOut (v + 1) s) h c, True),
+        ("another script", \(Utxo (TxOut v s) h c) -> Utxo (TxOut v (flipped s)) h c, True),
+        ("the other coinbase flag", \(Utxo o h c) -> Utxo o h (not c), True),
+        ("another height", \(Utxo o h c) -> Utxo o (h - 1) c, False)
+      ]
+    -- the same kind of script, with one bit of its hash changed
+    flipped script = case B.splitAt 5 script of
+      (start, rest) | Just (byte, end) <- B.uncons rest -> start <> B.cons (byte `xor` 1) end
+      _ -> script
     stops :: [(String, Event -> Bool)]
     stops =
       [ ("the end of the take", \case StepDone TakeStep _ -> True; _ -> False),

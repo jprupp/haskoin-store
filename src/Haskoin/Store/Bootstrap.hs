@@ -94,6 +94,7 @@ import Data.Serialize qualified as S
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Vector.Unboxed qualified as VU
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.RocksDB.Query (insertOp, insertOpCF, writeBatch)
@@ -116,6 +117,7 @@ import Haskoin.Store.BlockFiles (FileInfo (..))
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, runAttempt)
 import Haskoin.Store.Attempt qualified as Attempt
 import Haskoin.Store.Bootstrap.Coins
+import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Take
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
@@ -129,11 +131,19 @@ import Haskoin.Store.Settled.Build.Drive (removeIfThere, timed, writeDurably)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
 import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine, residentBytes)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
+import Haskoin.Store.Settled.Build.Scan qualified as Scan
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..), txsFile)
-import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, unspentFile)
+import Haskoin.Store.Settled.Build.SpendersFiles
+  ( SpendersMarker (..),
+    blocksFile,
+    readSpendersMarker,
+    spendersFile,
+    unspentFile,
+  )
 import Haskoin.Store.Settled.Build.Step (Step (..))
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
+import Haskoin.Store.Settled.Kernel.Digest (Sums (..), decodeSums, differing, rangeHeights)
 import Haskoin.Store.Settled.Node.BlocksFolder
   ( BlocksFolder (..),
     Kind (..),
@@ -359,6 +369,11 @@ data Failure
     HeadersRefused !String
   | -- | the coins could not be read
     CoinsFailed !CoinsError
+  | -- | Undo records do not describe the outputs that their blocks
+    -- spend: the first height of each range of heights whose outputs
+    -- differ, and the spends that were found there (those of the first
+    -- four ranges).
+    SpentDiffers ![BlockHeight] ![Mismatch]
   | -- | The block that haskoin-core pins at the end height is another
     -- block than the one of the files: the height, the pinned block, the
     -- block of the files.
@@ -382,6 +397,19 @@ describeFailure = \case
   StepFilesDiffer e -> "The files of a step that was complete are not what they must be: " <> e
   HeadersRefused e -> "The headers of the block files do not make a valid chain of this network: " <> e
   CoinsFailed e -> "The coins could not be read from the block files: " <> show e
+  SpentDiffers heights [] ->
+    unwords
+      [ "The undo records of the block files do not describe the outputs that their blocks spend,",
+        "among the outputs made from block",
+        unwords (map show (take 8 heights)),
+        "on: the files are damaged. The spend was not found. The temporary files are kept."
+      ]
+  SpentDiffers _ found ->
+    unwords
+      ( "An undo record of the block files does not describe the output that its block spends:"
+          : map describeMismatch (take 3 found)
+          <> ["The files are damaged, or are not the node's. The temporary files are kept."]
+      )
   PinnedBlockDiffers h pinned ours ->
     unwords
       [ "The block of height",
@@ -572,11 +600,31 @@ foldersOf settings = ScanFolders {index = settings.indexDir, build = settings.bu
 bitsPath :: Settings -> FilePath
 bitsPath settings = settings.buildDir </> "unspent"
 
+-- | The sums of the digests of the outputs that the scan left, kept as
+-- the bits are.
+digestsPath :: Settings -> FilePath
+digestsPath settings = settings.buildDir </> "digests"
+
 -- | Step 2: the settled files, with the cost of each of their steps.
 settledFiles :: Settings -> BlocksFolder -> (Event -> IO ()) -> Attempt Failure Manifest
 settledFiles settings ours tell = do
   started <- Attempt.io (newIORef Nothing)
-  mapFailure BuildFailed . attempt $ Build.firstBuild buildSettings ours (hook started)
+  Attempt.io (Build.firstBuild buildSettings ours (hook started)) >>= \case
+    Right manifest -> pure manifest
+    Left failure -> do
+      -- A later step can stumble on what a false undo record said, with
+      -- no word of the spend: when the join is complete, look for it
+      joined <- Attempt.io (readSpendersMarker folders)
+      forM_ joined $ \marker -> do
+        cores <- Attempt.io (maybe getNumCapabilities pure settings.processors)
+        budget <- Attempt.io ((.memory) <$> readMachine settings.processors settings.memory 0)
+        let quiet _ _ = pure ()
+            atOnce = extractAtOnce cores budget
+        outcome <- Attempt.io (runAttempt (checkedCoins settings atOnce ours marker.tipHeight quiet))
+        case outcome of
+          Left found@(SpentDiffers _ _) -> failWith found
+          _ -> pure ()
+      failWith (BuildFailed failure)
   where
     folders = foldersOf settings
     buildSettings =
@@ -597,6 +645,10 @@ settledFiles settings ours tell = do
           when (step == SpendersStep) $ do
             removeIfThere (bitsPath settings)
             createLink (unspentFile folders) (bitsPath settings)
+          -- and so do the sums of the digests of the scan
+          when (step == ScanStep) $ do
+            removeIfThere (digestsPath settings)
+            createLink (Scan.digestsFile folders) (digestsPath settings)
           before <- readIORef started
           cost <- forM before (`costSince` seconds)
           tell (StepDone (BuildStep step) cost)
@@ -613,6 +665,44 @@ data Found = Found
 coinsMagic :: B.ByteString
 coinsMagic = "haskoin-store coins 1"
 
+-- | The unspent outputs of the chain up to a height, read from the block
+-- files into their bucket files and hashed, once what the undo records
+-- said of every spent output is checked against the outputs themselves
+-- ("Haskoin.Store.Settled.Kernel.Digest"): a record that lies stops the
+-- bootstrap here, with the spend that it lies about. It needs the files
+-- of the scan and of the join only.
+checkedCoins ::
+  Settings ->
+  Int ->
+  BlocksFolder ->
+  BlockHeight ->
+  (Int -> Int -> IO ()) ->
+  Attempt Failure (Extracted, Int)
+checkedCoins settings cores ours height progress = do
+  table <- guarded FileFailed (B.readFile (blocksFile folders))
+  blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral height + 1) table))
+  bits <- guarded FileFailed (B.readFile (bitsPath settings))
+  sums <-
+    guarded FileFailed (B.readFile (digestsPath settings))
+      >>= mapFailure StepFilesDiffer . orFail . decodeSums
+  let unspent = B.foldl' (\n byte -> n + popCount byte) 0 bits
+      buckets = bucketsFor unspent
+      run = extractCoins cores ours blocks (txsFile folders) bits settings.buildDir buckets (Just sums) progress
+  extracted <-
+    Attempt.io (try (try run)) >>= \case
+      Left e -> failWith (FileFailed (displayException (e :: IOException)))
+      Right (Left e) -> failWith (CoinsFailed e)
+      Right (Right extracted) -> pure extracted
+  let ranges = VU.length sums.made `div` 2
+  case differing sums (sumsVector ranges extracted.unspentSums) of
+    [] -> pure (extracted, buckets)
+    wrong -> do
+      let search range = findMismatches ours blocks (spendersFile folders) (rangeHeights sums range)
+      found <- guarded FileFailed (concat <$> mapM search (take 4 wrong))
+      failWith (SpentDiffers [fst (rangeHeights sums range) | range <- wrong] found)
+  where
+    folders = foldersOf settings
+
 -- | Step 3: the coins, from their marker or from the block files.
 coinsOf :: Settings -> Int -> BlocksFolder -> Manifest -> (Event -> IO ()) -> Attempt Failure Found
 coinsOf settings cores ours manifest tell = do
@@ -620,17 +710,7 @@ coinsOf settings cores ours manifest tell = do
   found <- case marked of
     Just found -> found <$ Attempt.io (tell (StepDone CoinsStep Nothing))
     Nothing -> measured tell CoinsStep $ do
-      table <- guarded FileFailed (B.readFile (blocksFile folders))
-      blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral manifest.height + 1) table))
-      bits <- guarded FileFailed (B.readFile (bitsPath settings))
-      let unspent = B.foldl' (\n byte -> n + popCount byte) 0 bits
-          buckets = bucketsFor unspent
-          run = extractCoins cores ours blocks (txsFile folders) bits settings.buildDir buckets progress
-      extracted <-
-        Attempt.io (try (try run)) >>= \case
-          Left e -> failWith (FileFailed (displayException (e :: IOException)))
-          Right (Left e) -> failWith (CoinsFailed e)
-          Right (Right extracted) -> pure extracted
+      (extracted, buckets) <- checkedCoins settings cores ours manifest.height progress
       let found =
             Found
               { commitment = commitmentToHex (utxoCommitment extracted.hash),
@@ -643,7 +723,6 @@ coinsOf settings cores ours manifest tell = do
   Attempt.io (tell (Hashed found.commitment found.coins))
   pure found
   where
-    folders = foldersOf settings
     marker = settings.buildDir </> "coins-complete"
     progress done total = tell (Progress CoinsStep done total)
     encodeMarker found =

@@ -282,15 +282,19 @@ How each claim is known, with the words of [README.md](README.md).
 | Every input spends an output that exists, once, made no later than its block | checked for every input | the join; tested on the regtest chains |
 | An undo record is the one of its block | checked for every block | its checksum covers the hash of the block before; tested with a changed byte, against both nodes |
 | The coins are the node's coins at that height | checked when the node is asked or a commitment is pinned | the commitment; tested against Bitcoin Core and Bitcoin Cash Node, and against a replay in order |
-| The amount and the script of each **spent** output are those of the output | **trusted** | see "Not written yet" |
+| The amount, the script and the coinbase flag of each **spent** output are those of the output | checked for every input | a keyed digest of every output made, spent and left, summed by range of height (`Settled.Kernel.Digest`); a planted false record is named, tested on both nodes |
 | The scripts of the blocks up to the end height are valid | **not checked, by decision** | the hybrid rule: no script under more than 100 blocks of work |
 | The rules that run no script (sizes, amounts and fees, lock times, the limits of a block) | **not checked** up to the end height | see "Not written yet" |
 
-The node is trusted for one thing that nothing else covers: the amounts
-and scripts of the outputs that are spent before the end height. They are
-not in the set of coins, so the commitment says nothing of them. They
-decide the fees and the history of an address that the store serves, not
-which coins exist.
+The undo records are not trusted. The scan adds a keyed digest of each
+output that a block makes, and of each output that an undo record
+describes, to a sum for the range of heights where the output was made.
+The coins step adds the outputs that nothing spends. For each range the
+first sum must be the two others. When one is not, the spenders of the
+outputs of that range are read again, and the bootstrap stops with the
+transaction and the input whose record is false, and what it said. A
+script that pays to a public key of 65 bytes is compared by the x of the
+key and the parity of its y: that is all the undo data stores of it.
 
 ## The files
 
@@ -546,15 +550,6 @@ Each of these is designed, and is not in the code.
    spent outputs at all, the peer-to-peer network, needs the same pass to
    carry the amount and the script too: that is the larger join, with a
    record for each of four billion outputs.
-2. **The check of each spent output against the output it spends.** The
-   design: the scanner adds a short digest of each output it steps over
-   (amount and script, the script in the form that the undo record stores)
-   to a sum for the height of its block, and a digest of each spent output
-   of an undo record to a sum for the height that the record names. The
-   coins step adds the unspent outputs. For each height the first sum must
-   be the two others together. A height that differs is searched for the
-   spend. This costs two short hashes for each output and no temporary
-   file.
 3. **The token files of Bitcoin Cash**: the history of a category, the
    unspent outputs of a category, the balances of an address in tokens and
    the holders of a category. The design: two more kinds of record from

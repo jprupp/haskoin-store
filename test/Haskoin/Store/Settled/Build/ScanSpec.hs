@@ -282,12 +282,16 @@ doubtSpec = describe "a block of a doubt" $ do
         unchanged <- scanInto plainOut inOrder blocksFolder
         fmap (.marker) changed `shouldBe` fmap (.marker) unchanged
         written <- writtenFiles out
-        map fst written `shouldBe` ["build/scan/complete", "build/scan/fundings/00000.dat", "build/scan/histories/00000.dat", "build/scan/settled.dat", "build/scan/spends/00000.dat", "build/scan/totals.dat", "build/scan/txids.dat", "index/txs.dat"]
+        map fst written `shouldBe` ["build/scan/complete", "build/scan/digests", "build/scan/fundings/00000.dat", "build/scan/histories/00000.dat", "build/scan/settled.dat", "build/scan/spends/00000.dat", "build/scan/totals.dat", "build/scan/txids.dat", "index/txs.dat"]
         -- One file more than the plain folder, which has no doubt: it
         -- names the record of block 210, height d2, at offset 10,049 =
         -- 2741, of 27 = 1b bytes
         lookup "build/scan/settled.dat" written `shouldBe` Just ("haskoin-store settled 1\n" <> hex "d2000000" <> hex "41270000" <> hex "1b000000")
-        writtenFiles plainOut `shouldReturn` filter ((/= "build/scan/settled.dat") . fst) written
+        -- but for the digests, which each run keys at random
+        plain <- writtenFiles plainOut
+        let same = (`notElem` ["build/scan/settled.dat", "build/scan/digests"]) . fst
+        (map fst (filter same plain), filter same plain == filter same written)
+          `shouldBe` (map fst (filter same written), True)
 
 -- | What the node and the reference say of each of the 241 blocks of the
 -- main chain, by height.
