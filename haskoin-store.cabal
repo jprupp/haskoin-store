@@ -515,6 +515,7 @@ test-suite spec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec
       Haskoin.Store.DownloadSpec
+      Haskoin.Store.EndToEndSpec
       Haskoin.Store.ExceptionSpec
       Haskoin.Store.Explicit
       Haskoin.Store.Fleet.Atomic.CellsSpec
