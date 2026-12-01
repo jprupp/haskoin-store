@@ -25,7 +25,7 @@
 -- = What is done here
 --
 -- The numbers are compared as numbers of any size ('Integer'), and
--- converted to 32 bits only once they are known to fit ('narrow'). An
+-- converted to 32 bits only once they are known to fit (@narrow@). An
 -- offset that is past the maximum, or that cannot be held, is refused,
 -- and the client is told the largest one it may ask for. A limit is cut
 -- down to the maximum, as it always was.

@@ -68,7 +68,7 @@ newViews reader = Views reader <$> newTVarIO Map.empty
 -- and its next write, so that the view is of that block and nothing else.
 -- A view that the block already has is kept, and is no longer to be
 -- released: a block that comes back after a reorganisation is the same
--- block ('R.took').
+-- block ('Haskoin.Store.Database.Views.Readers.took').
 takeView :: (Ord b) => Views b -> b -> IO ()
 takeView views block = mask_ $ do
   fresh <- createSnapshot views.reader.db
@@ -81,7 +81,7 @@ heldViews views = R.held <$> readTVarIO views.held
 
 -- | Let go of every view but those of the blocks that a transaction gives.
 -- A view that is being read is released when its last reader is done, and
--- counts as gone from now on ('R.letGo').
+-- counts as gone from now on ('Haskoin.Store.Database.Views.Readers.letGo').
 --
 -- The blocks to keep are read in the same transaction that lets the others
 -- go, so that two threads that prune at once cannot let go of a view on
@@ -98,7 +98,7 @@ keepViews views keep = mask_ $ do
 -- | Run an action with the database as it was at a block, if there is a
 -- view of it: a reader whose every read goes through the snapshot. The
 -- reader must not be used after the action returns. The count of readers
--- is 'R.enter' and 'R.leave'.
+-- is 'Haskoin.Store.Database.Views.Readers.enter' and 'Haskoin.Store.Database.Views.Readers.leave'.
 withViewAt :: (Ord b) => Views b -> b -> (DatabaseReader -> IO a) -> IO (Maybe a)
 withViewAt views block action = bracket enter leave (mapM run)
   where
