@@ -232,16 +232,22 @@ import Haskoin.Store.Database.Writer
     runWriterReport,
   )
 import Haskoin.Store.Database.Writer qualified as W
-import Haskoin.Store.Settled.Fold (generationsOnDrive, removeGeneration, settleStart)
+import Haskoin.Store.Settled.Fold (generationsOnDrive, manifestOf, removeGeneration, settleStart)
 import Haskoin.Store.TipLayer.Fold
   ( FoldFailed (..),
     FoldPlan (..),
     finishFold,
+    finishJoin,
+    joinDue,
+    prepareJoin,
     SettledConfig (..),
     foldDue,
     prepareFold,
   )
-import Haskoin.Store.Settled.Generations (forgetGeneration)
+import Haskoin.Store.Settled.Build.Drive (readDecoded)
+import Haskoin.Store.Settled.Files.Manifest (decodeManifest)
+import Haskoin.Store.Settled.Generations (forgetGeneration, generationAt)
+import Haskoin.Store.Settled.Read (Generation (..))
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic
   ( ImportException (..),
@@ -318,10 +324,23 @@ data BlockStore = BlockStore
     -- the fold height, a reorganisation that the store refuses
     -- ('awaitsHeaders'), so that it is told once
     belowFold :: !(TVar Bool),
-    -- | tip layer: the part of a fold that runs beside the block store,
-    -- if one runs ('foldIfDue')
-    folding :: !(TVar (Maybe (Async FoldPlan)))
+    -- | tip layer: the part of a fold or of a join that runs beside the
+    -- block store, if one runs ('foldIfDue')
+    folding :: !(TVar (Maybe Pending))
   }
+
+-- | Tip layer: what runs beside the block store and makes the next
+-- generation of the settled files: the files and the plan of a fold, or
+-- the new base of a join. One at a time: both make the next generation.
+data Pending
+  = Folding !(Async FoldPlan)
+  | Joining !(Async (SettledVal, SettledVal))
+
+-- | The thread of what runs beside the block store.
+pendingThread :: Pending -> Async ()
+pendingThread = \case
+  Folding a -> void a
+  Joining a -> void a
 
 -- | The blocks that a peer said it has. A peer is asked for a block only
 -- if it has announced it, or a block that comes after it: one that is
@@ -608,7 +627,7 @@ withBlockStore cfg action = do
     link a
     -- a fold that runs beside the block store stops with it: the next
     -- start undoes what its files got
-    action r `finally` (readTVarIO folding >>= mapM_ cancel)
+    action r `finally` (readTVarIO folding >>= mapM_ (cancel . pendingThread))
   where
     go self inbox = do
       ini
@@ -719,44 +738,64 @@ settleFiles self =
 foldIfDue :: BlockStore -> IO ()
 foldIfDue self =
   forM_ self.config.settled $ \settled -> do
-   let folder = settled.folder
-   Q.getSettled self.config.db >>= mapM_ (\now -> do
+    let folder = settled.folder
+        cfg = self.config
+    Q.getSettled cfg.db >>= mapM_ (\now -> do
       current <-
         readTVarIO self.folding >>= \case
-          Just running ->
+          Just (Folding running) ->
             poll running >>= \case
               Nothing -> return now
               Just done -> do
                 atomically (writeTVar self.folding Nothing)
-                case done of
-                  Left e -> failed e >> return now
-                  Right plan ->
-                    try (finishFold self.config.net self.config.db self.config.logger folder plan) >>= \case
-                      Right new -> do
-                        logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
-                        return new
-                      Left e -> failed e >> return now
+                finished now done $ \plan -> do
+                  new <- finishFold cfg.net cfg.db cfg.logger folder plan
+                  logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
+                  return new
+          Just (Joining running) ->
+            poll running >>= \case
+              Nothing -> return now
+              Just done -> do
+                atomically (writeTVar self.folding Nothing)
+                finished now done $ \names -> do
+                  new <- finishJoin cfg.net cfg.db cfg.logger names
+                  logInfo self $
+                    "Joined the recent settled files into a new base, generation " <> cs (show new.generation)
+                  return new
           Nothing -> do
+            manifest <- readDecoded decodeManifest (manifestOf folder now.generation)
             own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
-            fleet <- self.config.fleetHeight
+            fleet <- cfg.fleetHeight
             let ownHeight = maybe 0 (.height) own
-            forM_ (foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)) $ \newFold -> do
-              logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
-              let cfg = self.config
-              running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
-              atomically (writeTVar self.folding (Just running))
+            case (manifest, cfg.db.settled) of
+              -- the join first: it makes the next fold small
+              (Just m, Just gens) | joinDue settled m -> do
+                logInfo self "Joining the recent settled files into a new base"
+                running <- async (generationAt gens now.generation >>= prepareJoin folder now . (.index))
+                atomically (writeTVar self.folding (Just (Joining running)))
+              _ -> do
+                let due = foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)
+                forM_ due $ \newFold -> do
+                  logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
+                  running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
+                  atomically (writeTVar self.folding (Just (Folding running)))
             return now
-      -- a generation above the current one is that of a fold whose files
-      -- are being made: it is not retired, it is not named yet
+      -- a generation above the current one is that of a fold or a join
+      -- whose files are being made: it is not retired, it is not named yet
       onDrive <- Set.fromList . filter (<= current.generation) <$> generationsOnDrive folder
-      gone <- self.config.retired current.generation onDrive
+      gone <- cfg.retired current.generation onDrive
       -- the generations that requests opened are closed first: no view
       -- names them, so no request reads them
       forM_ (Set.toList gone) $ \g -> do
-        forM_ self.config.db.settled (`forgetGeneration` g)
+        forM_ cfg.db.settled (`forgetGeneration` g)
         removeGeneration folder g)
   where
-    failed (e :: SomeException) = logError self $ "The fold failed: " <> cs (show e)
+    -- the end of what ran beside the block store, in its batch
+    finished :: SettledVal -> Either SomeException x -> (x -> IO SettledVal) -> IO SettledVal
+    finished now done finish = case done of
+      Left e -> failed e >> return now
+      Right x -> try (finish x) >>= either (\e -> failed e >> return now) return
+    failed (e :: SomeException) = logError self $ "The fold or the join failed: " <> cs (show e)
 
 -- | The metrics of the validation of the block that was just connected.
 noteValidation :: BlockStore -> IO ()

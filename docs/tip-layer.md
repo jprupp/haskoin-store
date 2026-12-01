@@ -315,6 +315,37 @@ step 6 is one atomic write.
 
 The journal is deleted only after the write of step 6 is on the drive.
 
+## The join
+
+Each fold writes the recent files again whole: the ids and the address
+records of every block folded since the base. With a fold every hour,
+that would grow all day and every day. The join writes the base and the
+recent files into a new base, and the recent files are empty again
+(`Haskoin.Store.Settled.Join`, from haskoin-indexer).
+
+- It is due when the recent files of the current generation hold
+  `joinAt` bytes: 256 MiB by default (`SettledConfig.joinAt`). On
+  mainnet they grow by about 22 MB a day, so a join comes every week or
+  two, and a fold writes at most 256 MiB of recent files.
+- It runs beside the block store, as the files of a fold do, and never
+  at the same time as a fold: both make the next generation.
+- Its files are the base files that a bootstrap to the same height
+  writes, byte for byte, under names of the new generation
+  (`txids-base-gG`, `addresses-base-gG`), and the manifest of that
+  generation names them and no recent file.
+- The block store then names the new generation, at the same fold
+  height, in one batch (`finishJoin`). The files of the generation
+  before, its base and recent files, go when no view names it, as after
+  a fold.
+- A stop before the batch leaves the files that the database names; the
+  next start deletes the others.
+
+How this is known: tested. A store folds five times in a row, then
+joins: the base files are those of a bootstrap to the same height, byte
+for byte, and once the generations before are retired, their files are
+gone and the new one opens (`TipLayer.FoldSpec`). A running store with
+a small `joinAt` joins while it follows the node (`TipLayer.StartSpec`).
+
 ## Generations and views
 
 A view is a snapshot of the database at a block. It names one generation:
@@ -405,13 +436,22 @@ fold height `B` in one batch; import the new chain from `B+1`.
 
 - The partial rebuild. A store whose chain leaves the settled blocks
   refuses the new chain and needs a new bootstrap.
-- The join of base and recent files of haskoin-indexer: the recent
-  files grow with each fold, and each fold writes them again.
-- Tokens after a bootstrap. The bootstrap writes no token key, so a
-  store that took over has the token indexes of the tip blocks only, and
-  token balances that are differences, as the balances are. Nothing
-  reads the tokens of settled blocks.
+- The batch of a fold is held in memory whole (see "The fold").
 
-See also the status of each part above. The web layer does not read the
-settled files yet: that is another branch (`settled-api`), which follows
-"The five rules of a reader".
+## Tokens
+
+The bootstrap fills the four token indexes (`cat-tx`, `cat-out`,
+`tok-bal`, `holder`) with what the import of every block would have left
+(`Haskoin.Store.Bootstrap.Tokens`). They are database keys, for settled
+blocks and tip blocks alike, and **no fold touches them**: `planFold`
+and `applyFold` delete only the keys of the tables above, and a join
+writes no key but `SettledKey`. So the tokens are whole in the database
+forever, and the frequency of the folds changes nothing for them. A
+revert takes a tip block's tokens out as before.
+
+How this is known: tested end to end on Bitcoin Cash Node
+(`EndToEndSpec`): a store on a bootstrap answers every token route, for
+categories made below and above the end height, as a store synced over
+P2P.
+
+See also the status of each part above.

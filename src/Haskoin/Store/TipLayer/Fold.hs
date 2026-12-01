@@ -49,6 +49,7 @@ module Haskoin.Store.TipLayer.Fold
   ( FoldFailed (..),
     SettledConfig (..),
     settledConfig,
+    defaultJoinAt,
     minimumFoldDepth,
     checkSettledConfig,
     foldDue,
@@ -64,6 +65,11 @@ module Haskoin.Store.TipLayer.Fold
     prepareFold,
     finishFold,
     foldStore,
+
+    -- * The join of base and recent
+    joinDue,
+    prepareJoin,
+    finishJoin,
   )
 where
 
@@ -120,6 +126,8 @@ import Haskoin.Store.Settled.Files.Manifest (Manifest (..), decodeManifest, file
 import Haskoin.Store.Settled.Files.Txids (encodeTxid, idPrefix)
 import Haskoin.Store.Settled.Files.Txs (decodeTxPlace, txPlaceOffset, txPlaceSize)
 import Haskoin.Store.Settled.Fold (Facts (..), FoldStep, FoldedBlock (..), foldDone, foldFiles, manifestOf)
+import Haskoin.Store.Settled.Join (DriveRoom (..), joinFiles, partBytes, recentBytes, roomMargin)
+import Haskoin.Store.Settled.Read.Index (Index)
 import Haskoin.Store.Settled.Scan.AddressKey (addressKey)
 import Haskoin.Store.Settled.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Store.TipLayer.Rules (Delta, isNoDelta, negateDelta)
@@ -158,7 +166,11 @@ data SettledConfig = SettledConfig
     -- 'minimumFoldDepth'.
     depth :: !BlockHeight,
     -- | how many blocks a fold moves, and so how often a fold is made
-    every :: !BlockHeight
+    every :: !BlockHeight,
+    -- | the bytes of the recent files at which they are joined into a
+    -- new base ("Haskoin.Store.Settled.Join"): each fold writes them
+    -- again whole, so this bounds what a fold writes
+    joinAt :: !Int
   }
   deriving (Eq, Show)
 
@@ -170,9 +182,17 @@ data SettledConfig = SettledConfig
 -- layer need not keep more; a small tip layer is a small database, and
 -- a fold of a few blocks is short. A fold every block would write the
 -- recent files as often as blocks come; every 6 blocks, about an hour,
--- they are written 24 times a day.
+-- they are written 24 times a day. The recent files are joined into a
+-- new base when they reach 256 MiB, which bounds what a fold writes: on
+-- mainnet they grow by about 22 MB a day, so a join comes every week or
+-- two, and reads and writes the base files once (67 GB).
 settledConfig :: FilePath -> SettledConfig
-settledConfig folder = SettledConfig {folder, depth = 144, every = 6}
+settledConfig folder = SettledConfig {folder, depth = 144, every = 6, joinAt = defaultJoinAt}
+
+-- | The bytes of recent files at which they are joined, by default:
+-- 256 MiB (see 'settledConfig').
+defaultJoinAt :: Int
+defaultJoinAt = 256 * 1024 * 1024
 
 -- | The smallest fold depth: 100 blocks. The rules of a store that
 -- validates trust a block that deep less than the tip, and the owner's
@@ -187,6 +207,7 @@ checkSettledConfig cfg
   | cfg.depth < minimumFoldDepth =
       Left ("the fold depth is " <> show cfg.depth <> " blocks, below the least, " <> show minimumFoldDepth)
   | cfg.every < 1 = Left "a fold must move at least one block"
+  | cfg.joinAt < 1 = Left "a join must wait for some bytes of recent files"
   | otherwise = Right cfg
 
 -- | The new fold height, when a fold is due: when the lower of the best
@@ -430,7 +451,13 @@ foldFacts wr folder manifest blocks = do
     -- the output among those of its block, and the number of the first
     -- output of that block
     placeOf ::
-      Blocks -> Handle -> Map.Map BlockHeight Numbered -> BlockHeight -> BlockRef -> Word32 -> IO (Word32, Word32, Word64)
+      Blocks ->
+      Handle ->
+      Map.Map BlockHeight Numbered ->
+      BlockHeight ->
+      BlockRef ->
+      Word32 ->
+      IO (Word32, Word32, Word64)
     placeOf settled txs numbered at made index = case made of
       BlockRef {height, position}
         | height <= manifest.height -> do
@@ -483,3 +510,36 @@ finishFold net r logger folder plan = do
 foldStore :: Network -> DatabaseReader -> Logger -> FilePath -> BlockHeight -> (FoldStep -> IO ()) -> IO SettledVal
 foldStore net r logger folder newFold tell =
   prepareFold net r logger folder newFold tell >>= finishFold net r logger folder
+
+-- | Whether the recent files of the current generation are due to be
+-- joined into a new base: they hold the bytes of the configuration.
+joinDue :: SettledConfig -> Manifest -> Bool
+joinDue cfg manifest = recentBytes manifest >= cfg.joinAt
+
+-- | The part of a join that runs beside the block store: the base files
+-- and the manifest of the next generation, from the open index of the
+-- current one ('joinFiles'). It writes nothing to the database. Gives
+-- what the database names before the join and after it; the block store
+-- then names the new generation in its own batch ('finishJoin'). Throws
+-- t'FoldFailed' when the join cannot be made, with what it wrote deleted.
+prepareJoin :: FilePath -> SettledVal -> Index -> IO (SettledVal, SettledVal)
+prepareJoin folder old index =
+  joinFiles folder old.generation index partBytes roomMargin (\_ -> pure ()) >>= \case
+    Left why -> throwIO (FilesFailed ("the join: " <> why))
+    Right (Left room) ->
+      throwIO . FilesFailed $
+        "the join needs " <> show room.needed <> " bytes of the drive, and " <> show room.free <> " are free"
+    Right (Right _) -> pure (old, old {generation = old.generation + 1})
+
+-- | The end of a join, in the batch of the block store: the database
+-- names the next generation, at the same fold height. Throws
+-- t'FoldFailed' if the database no longer names the generation of the
+-- join.
+finishJoin :: Network -> DatabaseReader -> Logger -> (SettledVal, SettledVal) -> IO SettledVal
+finishJoin net r logger (old, new) = do
+  _ <- runWriter net r logger $ \wr -> do
+    now <- Q.getSettled r
+    unless (now == Just old) $ throwIO (FoldHeightWrong old.height new.height)
+    writeRaw wr (insertOp SettledKey new)
+  flush r.db Nothing
+  return new

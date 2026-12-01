@@ -14,6 +14,7 @@ import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (decode)
 import Data.Text (Text)
@@ -30,6 +31,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Validate.State (getCoinHash)
 import Haskoin.Validation.UtxoHash (UtxoHash, utxoCommitment)
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
@@ -85,6 +87,10 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             (settledAt.generation >= 2, settledAt.height >= handOver.height + 2 * every) `shouldBe` (True, True)
             -- the records of the folded blocks left the database
             Q.getBlocksAtHeight store.db (settledAt.height - 1) `shouldReturn` []
+            -- the recent files were joined into a new base on the way, and
+            -- the base of the bootstrap is gone with its generation
+            names <- listDirectory (out </> "settled")
+            (any ("txids-base-g" `isPrefixOf`) names, "txids" `elem` names) `shouldBe` (True, False)
             -- the blocks up to the next fold: then the tip layer holds
             -- 'depth' blocks exactly
             tipHeight <- blockHeight node end
@@ -160,6 +166,11 @@ depth, every :: BlockHeight
 depth = 100
 every = 10
 
+-- | The bytes of recent files that a join of the store of the test waits
+-- for: few, so that the folds of the test make joins too.
+joinAt :: Int
+joinAt = 4 * 1024
+
 -- | Waits until the store has the node's best block and no fold is due,
 -- nor running, and gives what its database names then.
 waitSettled :: Node -> Store -> IO SettledVal
@@ -211,7 +222,7 @@ configWith logger net node out =
       discover = False,
       db = out </> "db",
       blocks = out </> "blocks",
-      settled = Just SettledConfig {folder = out </> "settled", depth, every},
+      settled = Just SettledConfig {folder = out </> "settled", depth, every, joinAt},
       net = net,
       redis = Nothing,
       gap = 32,

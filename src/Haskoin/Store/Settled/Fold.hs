@@ -70,6 +70,7 @@ module Haskoin.Store.Settled.Fold
     settleStart,
     removeGeneration,
     generationsOnDrive,
+    removeUnnamed,
   )
 where
 
@@ -426,8 +427,9 @@ generationsOnDrive folder = do
     prefix = "manifest-" :: String
 
 -- | Deletes the sorted files that none of these manifests names: the
--- recent files of generations that are gone, and what a fold that
--- stopped left. With no manifest, nothing is deleted.
+-- recent files of generations that are gone, the base files that a join
+-- replaced ("Haskoin.Store.Settled.Join"), and what a fold or a join
+-- that stopped left. With no manifest, nothing is deleted.
 removeUnnamed :: FilePath -> [Manifest] -> IO ()
 removeUnnamed folder manifests = unless (null manifests) $ do
   names <- listDirectory folder
@@ -441,6 +443,7 @@ removeUnnamed folder manifests = unless (null manifests) $ do
         file <- files.base : maybe [] pure files.recent,
         name <- [file.records, file.keys]
       ]
-    -- The names that a manifest gives a recent file, and the temporary
-    -- names of their writes
-    sortedFile name = any (\kind -> (kind <> "-recent-") `isPrefixOf` name) ["txids", "addresses"]
+    -- The names that a manifest gives a sorted file, base or recent,
+    -- with its table, and the temporary names of their writes: a base
+    -- that a join replaced goes when no manifest names it
+    sortedFile name = any (`isPrefixOf` name) ["txids", "addresses"]

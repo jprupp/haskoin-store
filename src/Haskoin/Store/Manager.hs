@@ -20,6 +20,7 @@ module Haskoin.Store.Manager
   ( StoreConfig (..),
     SettledConfig (..),
     settledConfig,
+    defaultJoinAt,
     minimumFoldDepth,
     cachePrefix,
     Store (..),
@@ -109,6 +110,7 @@ import Haskoin.Store.TipLayer.Fold
   ( FoldFailed (..),
     SettledConfig (..),
     checkSettledConfig,
+    defaultJoinAt,
     minimumFoldDepth,
     settledConfig,
   )

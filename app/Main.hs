@@ -36,6 +36,7 @@ import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
     SettledConfig (..),
+    defaultJoinAt,
     ValidationConfig (..),
     defaultValidationConfig,
     WebConfig (..),
@@ -1043,7 +1044,14 @@ run cfg =
             db = dir </> "db",
             blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
             -- where haskoin-store-bootstrap leaves the settled files
-            settled = Just SettledConfig {folder = dir </> "settled", depth = cfg.foldDepth, every = cfg.foldEvery},
+            settled =
+              Just
+                SettledConfig
+                  { folder = dir </> "settled",
+                    depth = cfg.foldDepth,
+                    every = cfg.foldEvery,
+                    joinAt = defaultJoinAt
+                  },
             net = net,
             redis = Just cfg.redisURL,
             gap = cfg.webLimits.xpubGap,

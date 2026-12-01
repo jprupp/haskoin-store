@@ -169,6 +169,7 @@ library
       Haskoin.Store.Settled.Files.Vlq
       Haskoin.Store.Settled.Fold
       Haskoin.Store.Settled.Generations
+      Haskoin.Store.Settled.Join
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
