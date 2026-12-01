@@ -297,7 +297,7 @@ withChainSpenders r tds = do
       keyed x = IntMap.unions [m | k <- keys x, Just m <- [Map.lookup k byKey]]
   forM tds $ \x@(h, td) -> do
     chain <- if narrow x then return (keyed x) else getChainSpenders r h
-    return (td :: TxData) {spenders = IntMap.union td.spenders chain}
+    return (TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders chain))
 
 -- | The number of groups of outputs above which the spenders of a
 -- transaction are read with a scan instead of by key.

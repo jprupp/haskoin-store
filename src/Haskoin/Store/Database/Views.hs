@@ -32,6 +32,15 @@
 -- below zero or leaving a doomed view with no reader
 -- ("Haskoin.Store.Database.Views.Readers").
 --
+-- = The settled files of a view
+--
+-- A view names the generation of the settled files that its snapshot
+-- holds (@docs\/tip-layer.md@): a request reads that key through its view
+-- ('Haskoin.Store.Database.Query.getSettled') and reads the files of that
+-- generation. 'takeView' notes it, and 'retiredGenerations' says which
+-- generations no view names any more, so that whoever folds deletes
+-- their files then and not before.
+--
 -- The blocks can be of any type that can be compared, as in
 -- "Haskoin.Store.Fleet".
 module Haskoin.Store.Database.Views
@@ -42,22 +51,39 @@ module Haskoin.Store.Database.Views
     heldViews,
     keepViews,
     withViewAt,
+    namedGenerations,
+    retiredGenerations,
   )
 where
 
 import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVarIO, stateTVar)
 import Control.Exception (mask_)
 import Control.Monad (forM_)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Word (Word64)
 import Database.RocksDB (DB, Snapshot, createSnapshot, releaseSnapshot)
+import Haskoin.Store.Database.Query (getSettled)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), snapshotReader)
+import Haskoin.Store.Database.Types (SettledVal (..))
+import Numeric.Natural (Natural)
 import Haskoin.Store.Database.Views.Readers qualified as R
 import Haskoin.Store.Exception (bracket)
 
 -- | The views of a database, by block.
 data Views b = Views
   { reader :: !DatabaseReader,
-    held :: !(TVar (R.Views b (DB, Snapshot)))
+    held :: !(TVar (R.Views b Held))
+  }
+
+-- | A snapshot of the database, with the generation of the settled files
+-- that it names: 'Nothing' for a database that holds the whole chain.
+data Held = Held
+  { snapshot :: !(DB, Snapshot),
+    generation :: !(Maybe Word64)
   }
 
 -- | No views yet, of a database.
@@ -72,9 +98,11 @@ newViews reader = Views reader <$> newTVarIO Map.empty
 -- block ('Haskoin.Store.Database.Views.Readers.took').
 takeView :: (Ord b) => Views b -> b -> IO ()
 takeView views block = mask_ $ do
-  fresh <- createSnapshot views.reader.db
+  snapshot <- createSnapshot views.reader.db
+  settled <- snapshotReader views.reader (fst snapshot) >>= getSettled
+  let fresh = Held {snapshot, generation = (.generation) <$> settled}
   spare <- atomically . stateTVar views.held $ R.took block fresh
-  forM_ spare releaseSnapshot
+  forM_ spare (releaseSnapshot . (.snapshot))
 
 -- | The blocks that there is a view of and that is not on its way out.
 heldViews :: Views b -> IO [b]
@@ -94,7 +122,7 @@ keepViews views keep = mask_ $ do
   free <- atomically $ do
     blocks <- keep
     stateTVar views.held $ R.letGo (`elem` blocks)
-  forM_ free releaseSnapshot
+  forM_ free (releaseSnapshot . (.snapshot))
 
 -- | Run an action with the database as it was at a block, if there is a
 -- view of it: a reader whose every read goes through the snapshot. The
@@ -104,16 +132,32 @@ withViewAt :: (Ord b) => Views b -> b -> (DatabaseReader -> IO a) -> IO (Maybe a
 withViewAt views block action = bracket enter leave (mapM run)
   where
     enter = atomically . stateTVar views.held $ \m -> case R.enter block m of
-      Just (snapshot, m') -> (Just snapshot, m')
+      Just (taken, m') -> (Just taken, m')
       Nothing -> (Nothing, m)
-    run snapshot = snapshotReader views.reader (fst snapshot) >>= action
+    run taken = snapshotReader views.reader (fst taken.snapshot) >>= action
     leave Nothing = return ()
     leave (Just _) = do
       free <- atomically . stateTVar views.held $ R.leave block
-      forM_ free releaseSnapshot
+      forM_ free (releaseSnapshot . (.snapshot))
+
+-- | How many views name each generation of the settled files: the
+-- reference count of its files ('Haskoin.Store.Database.Views.Readers.named').
+namedGenerations :: Views b -> IO (Map (Maybe Word64) Natural)
+namedGenerations views = R.named (.generation) <$> readTVarIO views.held
+
+-- | The generations whose files can be deleted now, of those that have
+-- files, given the current one: those that no view names
+-- ('Haskoin.Store.Database.Views.Readers.retire'). The caller is the one
+-- that writes to the database, as for 'takeView': a view taken after
+-- this names the current generation, which is never given.
+retiredGenerations :: Views b -> Word64 -> Set Word64 -> IO (Set Word64)
+retiredGenerations views current files = do
+  held <- readTVarIO views.held
+  let (gone, _) = R.retire (.generation) (Just current) (Set.map Just files) held
+  return (Set.fromList (catMaybes (Set.toList gone)))
 
 -- | Release every view. None may be in use.
 closeViews :: Views b -> IO ()
 closeViews views = mask_ $ do
   m <- atomically (stateTVar views.held (,Map.empty))
-  forM_ m (releaseSnapshot . R.snapshotOf)
+  forM_ m (releaseSnapshot . (.snapshot) . R.snapshotOf)

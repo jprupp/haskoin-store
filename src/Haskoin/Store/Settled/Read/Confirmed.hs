@@ -49,7 +49,7 @@ module Haskoin.Store.Settled.Read.Confirmed
   )
 where
 
-import Control.Monad.Trans.Class (lift)
+import Haskoin.Store.Attempt qualified as Attempt
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockAt, heightOfHash, heightOfTx)
@@ -100,8 +100,8 @@ settledOnly index =
       entryAt = blockAt index.blocks,
       heightOfHash = heightOfHash index.blocks,
       heightOfTx = heightOfTx index.blocks,
-      txPlaces = \first count -> orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount first count),
-      spenders = \first count -> orDefect SpendersFile =<< lift
+      txPlaces = \first count -> orDefect TxsFile =<< Attempt.io (readTxPlaces index.txs index.manifest.txCount first count),
+      spenders = \first count -> orDefect SpendersFile =<< Attempt.io
             (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index
     }
@@ -113,4 +113,4 @@ settledTxids index prefix = do
   recent <- maybe (pure []) inFile index.txids.recent
   (recent <>) <$> inFile index.txids.base
   where
-    inFile sorted = orDefect TxidsFile =<< lift (candidates sorted.keys sorted.file prefix)
+    inFile sorted = orDefect TxidsFile =<< Attempt.io (candidates sorted.keys sorted.file prefix)

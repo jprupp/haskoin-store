@@ -125,12 +125,12 @@ spec = do
       held <- evaluate (IntMap.fromList [(i, i) | i <- [1 .. 1_000_000 :: Int]])
       withProbes $ \ps -> do
         _ <- delays ps
-        before <- delays ps
-        let collect n = when (n > (0 :: Int)) (performMajorGC >> collect (n - 1))
-        collect 20
+        earlier <- delays ps
+        let collectGC n = when (n > (0 :: Int)) (performMajorGC >> collectGC (n - 1))
+        collectGC 20
         d <- delays ps
         IntMap.size held `shouldBe` 1_000_000
-        d.collected `shouldSatisfy` (> before.collected)
+        d.collected `shouldSatisfy` (> earlier.collected)
         d.raw `shouldSatisfy` (> 5000)
         d.scheduling `shouldSatisfy` (< d.raw `div` 2)
   where

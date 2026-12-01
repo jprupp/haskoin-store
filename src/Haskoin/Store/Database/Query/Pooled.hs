@@ -311,7 +311,8 @@ chainRead r =
 withSpenders :: HashMap TxHash (IntMap.IntMap Spender) -> TxHash -> TxData -> TxData
 withSpenders spent h td = case HashMap.lookup h spent of
   Nothing -> td
-  Just unconfirmed -> (td :: TxData) {spenders = IntMap.union td.spenders unconfirmed}
+  Just unconfirmed ->
+    TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders unconfirmed)
 
 -- | Data of many transactions, in the order of the hashes: those of the
 -- pool from it, the others from the chain, each with the spenders that

@@ -276,9 +276,9 @@ atTheTip bed = withRamDir $ \dir -> do
           (_, seen, _) <- readIORef worst
           unless (seen || n <= (0 :: Int)) (threadDelay 500000 >> sample >> awaited (n - 1))
     awaited 120
-    (pending, seen, lost) <- readIORef worst
+    (waiting, seen, lost) <- readIORef worst
     -- what the health check of a store allows, by default
-    pending `shouldSatisfy` (<= 10000)
+    waiting `shouldSatisfy` (<= 10000)
     (seen, lost) `shouldBe` (True, False)
   where
     number = \case
@@ -291,12 +291,12 @@ atTheTip bed = withRamDir $ \dir -> do
 away :: Bool -> Bed -> IO ()
 away block bed = withRamDir $ \dir -> do
   roots <- fund bed 40
-  let (before, after) = splitAt 10 roots
+  let (earlier, later) = splitAt 10 roots
   withMemberIn bed dir $ \_ server -> do
-    submit bed (map (chainOf 24) before)
+    submit bed (map (chainOf 24) earlier)
     converges bed server 60
   -- half of each chain while the store is away, then a block, then the rest
-  let chains = map (chainOf 24) after
+  let chains = map (chainOf 24) later
   submit bed (map (take 12) chains)
   when block . void $ generateTo bed.node 1 bed.miner
   submit bed (map (drop 12) chains)
@@ -336,15 +336,15 @@ burst bed = do
 alone :: Bed -> IO ()
 alone bed = withRamDir $ \dir -> do
   roots <- fund bed 40
-  let (before, after) = splitAt 20 roots
-  submit bed (map (chainOf 4) before)
+  let (earlier, later) = splitAt 20 roots
+  submit bed (map (chainOf 4) earlier)
   withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir $ \_ server -> do
     converges bed server 120
     (_, health) <- getJSON server "/health"
     (field "peers" health >>= field "count") `shouldBe` Just (Number 1)
     -- with both, there is nothing to put right
     field "warnings" health `shouldBe` Nothing
-    submit bed (map (chainOf 4) after)
+    submit bed (map (chainOf 4) later)
     converges bed server 30
     void (generateTo bed.node 1 bed.miner)
     converges bed server 30
@@ -409,11 +409,11 @@ staleCoinbase bed = withRamDir $ \dir -> do
 noPeerEver :: Bed -> IO ()
 noPeerEver bed = withRamDir $ \dir -> do
   roots <- fund bed 60
-  let (before, rest) = splitAt 10 roots
-      (during, after) = splitAt 40 rest
+  let (earlier, rest) = splitAt 10 roots
+      (during, later) = splitAt 40 rest
   -- 2,400 more blocks, in pieces that the RPC answers in time
   forM_ [1 :: Int .. 6] $ \_ -> void (generateTo bed.node 400 bed.miner)
-  submit bed (map (chainOf 4) before)
+  submit bed (map (chainOf 4) earlier)
   top <-
     rpc bed.node "getblockcount" [] >>= \case
       Number n -> return n
@@ -439,7 +439,7 @@ noPeerEver bed = withRamDir $ \dir -> do
     (field "peers" health >>= field "count") `shouldBe` Just (Number 1)
     standing server "synced" 120
     void (generateTo bed.node 1 bed.miner)
-    submit bed (map (chainOf 4) after)
+    submit bed (map (chainOf 4) later)
     converges bed server 30
     (_, later') <- getJSON server "/health"
     (field "peers" later' >>= field "count") `shouldBe` Just (Number 1)
@@ -517,14 +517,14 @@ polls bed = withRamDir $ \dir -> do
 nodeStops :: Bed -> IO ()
 nodeStops bed = withRamDir $ \dir -> do
   roots <- fund bed 20
-  let (before, after) = splitAt 10 roots
+  let (earlier, later) = splitAt 10 roots
       quick c = c {initPeers = [], peerTimeout = 10} :: StoreConfig
   withMemberOf quick bed dir $ \_ server -> do
-    submit bed (map (chainOf 4) before)
+    submit bed (map (chainOf 4) earlier)
     converges bed server 120
     freezeNode bed.pod 0 bed.node.kind
     peers server 0 90 `finally` thawNode bed.pod 0 bed.node.kind
-    submit bed (map (chainOf 4) after)
+    submit bed (map (chainOf 4) later)
     peers server 1 90
     converges bed server 90
   where
@@ -570,13 +570,13 @@ hears bed = withRamDir $ \dir -> do
     -- whether no reading fell in the round, and whether the store was
     -- then late
     round' server some = do
-      before <- readings
+      earlier <- readings
       submit bed (map (chainOf 1) some)
       inTime <- timeout 5000000 (awaitSame server)
-      after <- readings
+      later <- readings
       -- whatever happened, the store ends with the mempool of its node
       converges bed server 60
-      return (after == before, inTime == Nothing)
+      return (later == earlier, inTime == Nothing)
     -- until the store has its two peers
     both server seconds = do
       (_, health) <- getJSON server "/health"
@@ -635,9 +635,9 @@ cutOff bed = do
     threadDelay 15000000
     void (rpc bed.node "setnetworkactive" [Bool False])
     -- the node closes its connections a moment after it is told to
-    let alone = null . arr <$> rpc bed.node "getpeerinfo" []
+    let onlyOne = null . arr <$> rpc bed.node "getpeerinfo" []
         awaitAlone n = do
-          gone <- alone
+          gone <- onlyOne
           unless gone $
             if n > (0 :: Int) then threadDelay 100000 >> awaitAlone (n - 1) else fail "The node kept its peer"
     awaitAlone 100
@@ -703,12 +703,12 @@ letGo bed = withRamDir $ \dir -> do
 valkeyRestart :: Bed -> IO ()
 valkeyRestart bed = do
   roots <- fund bed 40
-  let (before, after) = splitAt 20 roots
+  let (earlier, later) = splitAt 20 roots
   withMember bed $ \_ server -> do
-    submit bed (map (chainOf 24) before)
+    submit bed (map (chainOf 24) earlier)
     converges bed server 60
     void (podman ["restart", "--time", "1", containerName bed.pod redisContainer.name])
-    submit bed (map (chainOf 24) after)
+    submit bed (map (chainOf 24) later)
     converges bed server 120
 
 -- | A store that was told that its peer is a node of somebody else
@@ -798,16 +798,16 @@ strangers vouched bed = withRamDir $ \dir -> do
 valkeyFlush :: Bed -> IO ()
 valkeyFlush bed = do
   roots <- fund bed 40
-  let (before, after) = splitAt 20 roots
+  let (earlier, later) = splitAt 20 roots
   withMember bed $ \_ server -> do
-    submit bed (map (chainOf 24) before)
+    submit bed (map (chainOf 24) earlier)
     converges bed server 60
     byTheClock 280
     flush bed
     converges bed server 15
     lost <- said "Redis lost its data"
     lost `shouldBe` 1
-    submit bed (map (chainOf 24) after)
+    submit bed (map (chainOf 24) later)
     converges bed server 60
   where
     -- how many lines of the log of the store, above the level of
@@ -945,7 +945,7 @@ convergesWith each bed server seconds = do
                     "that only the store has; same best block:",
                     show same <> ".",
                     "The store says of its path into the pool:",
-                    maybe "nothing" T.unpack (field "mempool" health >>= textField "text")
+                    maybe "nothing" T.unpack (fieldOf "mempool" health >>= textField "text")
                   ]
               else threadDelay 250000 >> go
   go
@@ -965,7 +965,7 @@ convergesWith each bed server seconds = do
     list = \case
       v@(Array _) -> arr v
       _ -> []
-    field name = \case
+    fieldOf name = \case
       Object o -> KeyMap.lookup name o
       _ -> Nothing
 

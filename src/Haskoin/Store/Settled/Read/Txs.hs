@@ -94,8 +94,8 @@ module Haskoin.Store.Settled.Read.Txs
   )
 where
 
+import Haskoin.Store.Attempt qualified as Attempt
 import Control.Monad (forM, unless, when)
-import Control.Monad.Trans.Class (lift)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Control.DeepSeq (force)
@@ -371,7 +371,7 @@ spendersFrom confirmed known spent = do
   where
     spenderOf (number, outpoints) = do
       spender <- maybe (readTx confirmed SpendersFile (fromIntegral number)) pure (known (fromIntegral number))
-      lift (evaluate
+      Attempt.io (evaluate
             (force (spender.txid, Map.fromList
                   [(input.outpoint, at) | (at, input) <- zip [0 ..] spender.tx.inputs, input.outpoint `Set.member`
                         outpoints])))

@@ -8,7 +8,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sort)
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
-import Database.RocksDB (putCF)
+import Database.RocksDB (columnFamilies, putCF)
 import Database.RocksDB.Query (insertOp, matchingAsList)
 import Haskoin
   ( Address,
@@ -42,6 +42,7 @@ import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Logic (ImportException (..), revertBlock)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
+import Haskoin.Store.TipLayer.Fold (foldDatabase, foldDue)
 import Haskoin.Store.TipLayer.Rules (mergedBalance)
 import Test.Hspec
 
@@ -198,3 +199,39 @@ spec = describe "the rules of the chain above a fold height" $ do
               best <- Q.getBestBlock db >>= maybe (fail "no best block") return
               run db (`revertBlock` best) >>= (`shouldBe` Left BelowFold)
               fmap (.height) <$> Q.getBlock db best >>= (`shouldBe` Just foldHeight)
+  forM_ [(s, s') | s <- [1 .. length chain - 2], s' <- [s + 1 .. length chain - 1]] $ \(s, s') ->
+    it ("leave, after a fold from height " <> show s <> " to " <> show s' <> ", the database taken over there") $
+      withSystemTempDirectory "haskoin-store-fold-whole-" $ \wholeDir ->
+        withSystemTempDirectory "haskoin-store-fold-old-" $ \oldDir ->
+          withSystemTempDirectory "haskoin-store-fold-new-" $ \newDir ->
+            openLayered btcRegTest wholeDir $ \whole ->
+              openLayered btcRegTest oldDir $ \folded ->
+                openLayered btcRegTest newDir $ \direct -> do
+                  startChain whole
+                  mapM_ (mine whole) (take s chain)
+                  takenOver whole folded
+                  forM_ (take (s' - s) (drop s chain)) $ \txs -> mine whole txs >> mine folded txs
+                  takenOver whole direct
+                  forM_ (drop s' chain) $ \txs -> mine whole txs >> mine folded txs >> mine direct txs
+                  new <- run folded (`foldDatabase` fromIntegral s') >>= either (fail . show) return
+                  (new.generation, new.height) `shouldBe` (1, fromIntegral s')
+                  -- every key of the chain, but the generation
+                  let families db = forM [0, 1, 2, 3, 4, 5, 6, 7] $ \i -> dump db (columnFamilies db.db !! i)
+                  (==) <$> families folded <*> families direct >>= (`shouldBe` True)
+                  (==)
+                    <$> (matchingAsList folded.db SpentKeyS :: IO [(SpentKey, BlockRef)])
+                    <*> matchingAsList direct.db SpentKeyS
+                    >>= (`shouldBe` True)
+                  fmap (.height) <$> Q.getSettled folded `shouldReturn` Just (fromIntegral s')
+                  -- and it goes on as that database does: a revert and
+                  -- the same block again
+                  forM_ [folded, direct] revert
+                  (==) <$> families folded <*> families direct >>= (`shouldBe` True)
+                  forM_ [folded, direct] (\db -> mine db (last chain))
+                  (==) <$> families folded <*> families direct >>= (`shouldBe` True)
+  it "say when a fold is due" $ do
+    foldDue 1000 144 500 1643 5000 `shouldBe` Nothing
+    foldDue 1000 144 500 1644 5000 `shouldBe` Just 644
+    -- the tip of the fleet holds it back
+    foldDue 1000 144 500 5000 1643 `shouldBe` Nothing
+    foldDue 1000 144 500 5000 1644 `shouldBe` Just 644

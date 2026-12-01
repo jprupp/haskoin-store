@@ -60,7 +60,7 @@
 -- mempool when asked. A peer is one when its node allows it, which Bitcoin
 -- Core does only for a peer that it whitelists. The RPC of a node always
 -- answers, so a store that has it has a source whatever its peers are: it
--- is given to the runner as a t'Feed', with 'ingestFeed'.
+-- is described by a t'Feed'.
 --
 -- To the machine a feed is one more peer that is a source: it is told that
 -- the feed came, asks it for its mempool and for transactions with the
@@ -77,7 +77,6 @@ module Haskoin.Store.Ingest.Run
 
     -- * A source that is no peer
     Feed (..),
-    ingestFeed,
 
     -- * What happens
     ingestPeerUpSTM,
@@ -90,7 +89,6 @@ module Haskoin.Store.Ingest.Run
   )
 where
 
-import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM
   ( STM,
@@ -99,7 +97,6 @@ import Control.Concurrent.STM
     atomically,
     check,
     modifyTVar',
-    newTQueue,
     newTQueueIO,
     newTVarIO,
     orElse,
@@ -136,7 +133,7 @@ import Haskoin
     txHash,
   )
 import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
-import Haskoin.Store.Exception (catchAny, onException, tryAny)
+import Haskoin.Store.Exception (catchAny)
 import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferJudged, memberSettled)
 import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)
 import Haskoin.Store.Ingest
@@ -257,16 +254,6 @@ bulk e ing = do
     then modifyTVar' ing.dropped (+ 1)
     else writeTQueue ing.events e >> writeTVar ing.waiting (n + 1)
 
--- | An event that waits until there is room for it: for a thread that
--- may wait, as that of a feed, which the reader of the node's events may
--- not.
-patient :: Event -> Ingester -> STM ()
-patient e ing = do
-  n <- readTVar ing.waiting
-  check (n < room)
-  writeTQueue ing.events e
-  writeTVar ing.waiting (n + 1)
-
 -- | A peer finished its handshake.
 ingestPeerUpSTM :: Peer -> Ingester -> STM ()
 ingestPeerUpSTM = always . PeerCame . Wire
@@ -298,69 +285,6 @@ ingestLookSTM = always Look
 -- reading of the sources brings back.
 ingestEmptiedSTM :: Ingester -> STM ()
 ingestEmptiedSTM = always PoolLost
-
--- | Give the path into the pool a source that is no peer, for as long as
--- this runs: it does not return.
---
--- The feed is told to the machine as a peer that gives its mempool. What
--- the machine then asks of that peer is asked of the feed, one thing at a
--- time, and what the feed answers goes to the machine as what a peer names
--- and sends. The machine asks within the window that it keeps for every
--- peer, which follows what the feed delivers, so nothing here says how
--- much a node is asked at once or how often.
---
--- When the feed throws, the machine is told that the peer went, which
--- makes it give up what it had asked of it, with a reason, and remember
--- that it has something to read again. The feed is tried again after a
--- second, then two, up to a minute, as a new peer each time (U1).
---
--- Its events wait for room in the queue of the runner and are never
--- dropped: this thread reads nothing else, so making it wait holds up
--- nothing.
-ingestFeed :: Ingester -> Feed -> IO a
-ingestFeed ing feed = connect 1 False
-  where
-    -- with the seconds to wait if it fails at once, and whether it failed
-    -- the last time
-    connect wait down = do
-      (me, jobs) <- atomically $ do
-        n <- readTVar ing.feeds
-        writeTVar ing.feeds (n + 1)
-        jobs <- newTQueue
-        let me = Fed n feed.label jobs
-        always (PeerCame me) ing
-        return (me, jobs)
-      let gone = atomically (always (PeerLeft me) ing)
-      (why, still) <- serve me jobs down `onException` gone
-      gone
-      let pause = if still then wait else 1
-      unless still . say LevelWarn $
-        "Could not read " <> feed.label <> ", and will try again: " <> cs (show why)
-      threadDelay (pause * 1000000)
-      connect (min 60 (pause * 2)) True
-    -- carry out what is asked until something fails: the failure, and
-    -- whether nothing worked since the last one
-    serve me jobs down = do
-      job <- atomically (readTQueue jobs)
-      tryAny (carry me job) >>= \case
-        Left e -> return (e, down)
-        Right () -> do
-          when down (say LevelInfo ("Reading " <> feed.label <> " works again"))
-          serve me jobs False
-    carry me = \case
-      ReadAll -> do
-        hs <- feed.names
-        forM_ (pieces hs) $ \some -> atomically (patient (Names me some) ing)
-      Fetch hs -> do
-        found <- feed.bodies hs
-        forM_ found . mapM_ $ \tx -> atomically (patient (Came me tx) ing)
-        let lacking = [h | (h, Nothing) <- zip hs found]
-        unless (null lacking) (atomically (patient (Lacks me lacking) ing))
-    -- as many ids to an event as a node names in a message
-    pieces hs
-      | null hs = []
-      | otherwise = take 50000 hs : pieces (drop 50000 hs)
-    say level = logAt level ing.logger
 
 -- | What the runner keeps beside the machine.
 data Run = Run
@@ -711,10 +635,10 @@ loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
           _ -> return [Offered h Again]
       Gone h end -> do
         case end of
-          Done -> forM_ metrics $ \m -> incrementCounter m.settled 1
+          Done -> forM_ metrics $ \mt -> incrementCounter mt.settled 1
           GaveUp why -> do
             modifyIORef' lostNow (Map.insertWith (+) why (1 :: Int))
-            forM_ metrics $ \m -> forM_ (Map.lookup why m.gaveUp) (`incrementCounter` 1)
+            forM_ metrics $ \mt -> forM_ (Map.lookup why mt.gaveUp) (`incrementCounter` 1)
             say LevelDebug ("Gave up " <> shown h <> ": " <> cs (reasonName why))
         return []
     asked c d = c {inChecks = c.inChecks + d, checksMade = c.checksMade + 1}

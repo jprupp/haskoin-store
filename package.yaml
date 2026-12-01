@@ -61,7 +61,6 @@ dependencies:
   - hashable ^>= 1.5.1.0
   - hashtables ^>= 1.4.2
   - haskoin-store-data ^>= 5.0.0
-  - monad-control ^>= 1.0.3.1
   - mtl ^>= 2.3.2
   - haskoin-core ^>= 4.0.0
   - haskoin-node ^>= 2.8.0
@@ -70,7 +69,6 @@ dependencies:
   - string-conversions ^>= 0.4.0.1
   - text ^>= 2.1.4
   - time ^>= 1.14
-  - transformers ^>= 0.6.3.0
   - unordered-containers ^>= 0.2.21
   - hedis ^>= 0.16.4
   - http-types ^>= 0.12.6

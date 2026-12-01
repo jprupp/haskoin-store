@@ -106,6 +106,16 @@ release of a node that changes one of them is noticed.
 connects to it a second later. The node never announces that transaction
 to the store. Only a reading finds it.
 
+**When a peer has connected**, for A1, is when the node has read its
+`verack`, not when the peer has the node's: the nodes announce nothing to
+a peer before. On a busy machine the two are apart, and a transaction
+taken in between is announced to nobody. A test peer waits for the
+answer to a `ping` after its `verack` (`withProbe` of
+`Haskoin.Store.NodeAxiomsSpec`). A store reads its sources again when a
+peer that is none connects; a reading that comes before the node has
+read the `verack` misses what the node takes in that gap, and the next
+reading, a minute at most later, has it.
+
 **What A5 is needed for.** The machine fetches and offers a chain in any
 order of arrival. So with room to spare, the order of the names does not
 matter. At the bound it does: the ids that are named first get the room.
@@ -555,8 +565,6 @@ holds it.
   has no warning). No function of the machine calls itself: its loops
   are folds over a snapshot of finite maps and lists. The first version
   had three loops that would have spun for ever with a wrong index.
-- **Two planted bugs** in the ledger, `put` without its check of the
-  room and `leave` without its word, each make a property fail.
 
 **Resting on the level below, the checks:** that the other indexes say
 what the map says; the windows (T4); and convergence (T3), which is a

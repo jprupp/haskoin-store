@@ -74,6 +74,7 @@ import Conduit
   ( ConduitT,
     await,
     dropC,
+    lift,
     mapC,
     sealConduitT,
     takeC,
@@ -81,7 +82,6 @@ import Conduit
     ($$++),
   )
 import Control.Monad (when)
-import Control.Monad.Trans (lift)
 import Data.ByteString (ByteString)
 import Data.Default (Default (..))
 import Data.Functor ((<&>))

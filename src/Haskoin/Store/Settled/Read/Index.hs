@@ -117,11 +117,11 @@ module Haskoin.Store.Settled.Read.Index
   )
 where
 
+import Haskoin.Store.Attempt qualified as Attempt
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (unless)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
+import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, runAttempt)
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -295,8 +295,8 @@ reopenIndex settings node before = openWith settings node (Just before)
 -- | Opens the index of a folder, with the tables of the base files of an
 -- index opened before, if any, when the manifest names the same files.
 openWith :: Settings -> BlocksFolder -> Maybe Index -> IO (Either OpenFailure (Index, IO ()))
-openWith settings node before = runExceptT $ do
-  manifest <- withExceptT ManifestRefused . except . decodeManifest =<< readWhole NoManifest
+openWith settings node before = runAttempt $ do
+  manifest <- mapFailure ManifestRefused . orFail . decodeManifest =<< readWhole NoManifest
         (manifestPath settings.folder)
   blocks <- loadBlocks (path manifest.blocks) manifest
   txidKeys <- tables txidKeySize manifest.txids (\index -> (index.manifest.txids, index.txids))
@@ -305,7 +305,7 @@ openWith settings node before = runExceptT $ do
   checkNode fromNode blocks
   -- Opened last, so that a failure before leaves no file open
   opened <-
-    ExceptT . openParts $
+    attempt . openParts $
       [ (path manifest.txs, AtLeast (txPlaceSize * fromIntegral manifest.txCount)),
         (path manifest.spenders, AtLeast (spenderSize * fromIntegral manifest.outputCount))
       ]
@@ -327,7 +327,7 @@ openWith settings node before = runExceptT $ do
           mapM_ closeFd (txsFd : spendersFd : map fst (drop 2 opened))
         )
     -- Never: 'openParts' opens each file that it is given, or none
-    _ -> lift (mapM_ (closeFd . fst) opened) >> throwE
+    _ -> Attempt.io (mapM_ (closeFd . fst) opened) >> failWith
           (IndexDiffers settings.folder "the files of the index were not all opened")
   where
     readsAtOnce = max 1 settings.readsAtOnce
@@ -343,7 +343,7 @@ openWith settings node before = runExceptT $ do
       pure (base, recent)
     loadTable keySize sorted = do
       bytes <- readWhole (IndexDiffers (path sorted.keys)) (path sorted.keys)
-      withExceptT (IndexDiffers (path sorted.keys)) (except (loadKeys keySize sorted.size bytes))
+      mapFailure (IndexDiffers (path sorted.keys)) (orFail (loadKeys keySize sorted.size bytes))
     -- The files of a kind, from its tables and the files opened for it,
     -- with the files that are left
     pair (base, recent) files = case (files, recent) of
@@ -358,39 +358,39 @@ tryIO = try
 
 -- | The bytes of a small file of the index, whole, or the failure that
 -- its reason makes.
-readWhole :: (String -> OpenFailure) -> FilePath -> ExceptT OpenFailure IO ByteString
-readWhole failure name = ExceptT (first (failure . show) <$> tryIO (BS.readFile name))
+readWhole :: (String -> OpenFailure) -> FilePath -> Attempt OpenFailure ByteString
+readWhole failure name = attempt (first (failure . show) <$> tryIO (BS.readFile name))
 
 -- | The table of blocks of a manifest, checked against it: its last
 -- block is the block of the manifest, and its counts are those of the
 -- manifest.
-loadBlocks :: FilePath -> Manifest -> ExceptT OpenFailure IO Blocks
+loadBlocks :: FilePath -> Manifest -> Attempt OpenFailure Blocks
 loadBlocks name manifest = do
   bytes <- readWhole (IndexDiffers name) name
-  blocks <- withExceptT (IndexDiffers name) (except (blocksTable (fromIntegral manifest.height + 1) bytes))
+  blocks <- mapFailure (IndexDiffers name) (orFail (blocksTable (fromIntegral manifest.height + 1) bytes))
   unless (heightOfHash blocks manifest.hash == Just manifest.height) $
-    throwE (IndexDiffers name "its last block is not the block of the manifest")
+    failWith (IndexDiffers name "its last block is not the block of the manifest")
   unless (settledTxCount blocks == manifest.txCount && settledOutputCount blocks == manifest.outputCount) $
-    throwE (IndexDiffers name "its counts of transactions and outputs are not those of the manifest")
+    failWith (IndexDiffers name "its counts of transactions and outputs are not those of the manifest")
   pure blocks
 
 -- | Checks that the node's files hold the last settled block, and its
 -- undo data, at the places that the table of blocks gives: see
 -- 'withIndex'.
-checkNode :: NodeReads -> Blocks -> ExceptT OpenFailure IO ()
+checkNode :: NodeReads -> Blocks -> Attempt OpenFailure ()
 checkNode fromNode blocks = case blockAt blocks (fromIntegral (blockCount blocks - 1)) of
   -- Never: a table of a manifest has a block at least
   Nothing -> pure ()
   Just entry -> do
     let header = Place {file = entry.block.file, offset = entry.block.offset, size = headerSize}
-    bytes <- ExceptT (first (NodeDiffers header . show) <$> tryIO (fromNode.block header))
+    bytes <- attempt (first (NodeDiffers header . show) <$> tryIO (fromNode.block header))
     unless (bytes == encode entry.header) $
-      throwE (NodeDiffers header "another block is at the place of the last settled block")
+      failWith (NodeDiffers header "another block is at the place of the last settled block")
     case entry.undo of
       Nothing -> pure ()
       Just undo -> do
-        record <- ExceptT (first (NodeDiffers undo . show) <$> tryIO (fromNode.undo undo))
-        withExceptT (NodeDiffers undo) (except (() <$ checkUndo entry.header.prev record))
+        record <- attempt (first (NodeDiffers undo . show) <$> tryIO (fromNode.undo undo))
+        mapFailure (NodeDiffers undo) (orFail (() <$ checkUndo entry.header.prev record))
 
 -- | How large a file of the index must be.
 data Expected
@@ -466,7 +466,7 @@ positionedFile name size (Fd descriptor) = File {size = pure size, range}
               if more == 0 then pure got else fill (got + fromIntegral more) buffer
 
 -- | A lookup in an index: reads that can end with a t'Failure'.
-type Lookup = ExceptT Failure IO
+type Lookup = Attempt Failure
 
 -- | Why a lookup gives no answer.
 data Failure
@@ -507,11 +507,11 @@ describeFailure = \case
 -- | The result of a lookup. A read that the system refused is a
 -- 'Unreadable' failure.
 runLookup :: Lookup a -> IO (Either Failure a)
-runLookup action = either (Left . Unreadable . show) id <$> tryIO (runExceptT action)
+runLookup action = either (Left . Unreadable . show) id <$> tryIO (runAttempt action)
 
 -- | Ends a lookup with a defect of a file of the index.
 defect :: IndexFile -> String -> Lookup a
-defect file = throwE . IndexDefect file
+defect file = failWith . IndexDefect file
 
 -- | The value of a decoder, or a defect of a file of the index with the
 -- reason of the decoder.
@@ -520,7 +520,7 @@ orDefect file = either (defect file) pure
 
 -- | Ends a lookup with a defect of the node's files at a place.
 nodeDefect :: Place -> String -> Lookup a
-nodeDefect place = throwE . NodeDefect place
+nodeDefect place = failWith . NodeDefect place
 
 -- | The value of a decoder of the node's files, or a defect at the
 -- place that was read, with the reason of the decoder.
@@ -530,24 +530,24 @@ orNodeDefect place = either (nodeDefect place) pure
 -- | The bytes at a place of the node's block files. A file that has
 -- fewer, or that cannot be read, is a 'NodeDefect'.
 nodeBlock :: Index -> Place -> Lookup ByteString
-nodeBlock index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index.node.block place))
+nodeBlock index place = attempt (first (NodeDefect place . show) <$> tryIO (index.node.block place))
 
 -- | The undo data at a place of the node's undo files, then its
 -- checksum. A file that has fewer, or that cannot be read, is a
 -- 'NodeDefect'.
 nodeUndo :: Index -> Place -> Lookup ByteString
-nodeUndo index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index.node.undo place))
+nodeUndo index place = attempt (first (NodeDefect place . show) <$> tryIO (index.node.undo place))
 
 -- | A lookup of each item, @readsAtOnce@ at a time, in the order of the
 -- items, or the failure of the first item that has one. The lookup of an
 -- item may run its own reads several at once too: see the head of the
 -- module.
 inParallel :: Index -> (a -> Lookup b) -> [a] -> Lookup [b]
-inParallel index action items = ExceptT
+inParallel index action items = attempt
       (sequence <$> pooled (min index.readsAtOnce (length items)) items (runLookup . action))
 
 -- | Two lookups at once, or the failure of the first that has one.
 together :: Lookup a -> Lookup b -> Lookup (a, b)
-together one other = ExceptT (both <$> concurrently (runLookup one) (runLookup other))
+together one other = attempt (both <$> concurrently (runLookup one) (runLookup other))
   where
     both (a, b) = (,) <$> a <*> b
