@@ -23,16 +23,16 @@ the same machine, and never works block by block:
 
 The node keeps running the whole time.
 
-**Status.** The bootstrap from the folder of a node runs for both chains,
-and is tested against both nodes. The bootstrap from the REST interface of
-a node, and four of the checks and files described below, are designed and
-not written: each such place says so, under "Not written yet".
+**Status.** The bootstrap runs for both chains, from the folder of a node
+and from its REST interface, and is tested against both nodes. Three
+things described below are designed and not written: each such place says
+so, under "Not written yet".
 
 ## Words used here
 
 | Word | What it means here |
 | --- | --- |
-| **source** | Where the blocks come from: the `blocks` folder of a node, or its REST interface. |
+| **source** | Where the blocks come from: the `blocks` folder of a node, or its REST interface. Both end as block and undo files of the store. |
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
 | **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. |
 | **end height** | The height where the bootstrap ends. The best block of the source when the bootstrap first starts, less a margin (100 blocks). It never moves afterwards. |
@@ -104,6 +104,31 @@ independent from then on. Elsewhere the bytes are copied.
 Undo files go first because the node writes a block before it connects it,
 and writes the undo record when it connects it. So every undo record of
 the copy has its block in the copy.
+
+**From the REST interface instead** (`--node-rest`), for a node whose
+files this machine cannot read. The node gives each block
+(`/rest/block/HASH.bin`) and what each block spends
+(`/rest/spenttxouts/HASH.bin`): the amount and the script of each spent
+output, but not the height of the block that made it, nor whether a
+coinbase made it. An undo record holds both, and a validator needs both.
+
+1. The headers of the node's best chain are fetched, 2,000 at a request,
+   and the chain is written down.
+2. The blocks are fetched on several connections, in no order, into block
+   files of the store. Each transaction leaves a small record: the start
+   of its id, its height, whether it is a coinbase. Each input leaves
+   another: the start of the id that it names, and where the input is.
+   Both go to buckets by the first bits of the id.
+3. Each bucket is joined in memory: an input finds the transaction that
+   made what it spends, and so its height.
+4. The undo file of each block file is written with those heights, through
+   the writers of haskoin-core, in the order a node writes it.
+
+The folder is then that of a node, and every step below runs unchanged:
+there is one build, whatever the source. What the node said of the amounts
+and scripts is checked as an undo record's is (step 8). A source with no
+spent outputs at all, the peer-to-peer network, needs the same join to
+carry the amount and the script: that is not written.
 
 After this step, nothing reads the files of the node again. The node can
 write, reorganise or be stopped: the bootstrap works on its own copy.
@@ -219,8 +244,10 @@ files, and nobody else agreed.
 
 The coins are in a few hundred bucket files, by the first bytes of the
 transaction id, which is the order of the keys of the database. A bucket
-is read whole, sorted, and written in batches of sorted keys, several
-buckets at once.
+is read whole, sorted, and written as one table file of RocksDB, several
+buckets at once. The database then takes the files in as they are, all or
+none. The buckets share no key, so each file goes to the last level: no
+log, no memtable, no compaction. Each coin is written once.
 
 The key and the value are those of the store before: `UnspentKey` (the
 outpoint) and `UnspentVal` (the height of the block, the position of the
@@ -245,6 +272,7 @@ With it, a start does nothing. It holds:
 | `confirmed` | who agreed: `ByNode`, `ByPin`, `ByPinAndNode` or `Unconfirmed` |
 | `coins`, `amount` | the count of the coins and the sum of their amounts |
 | `transactions`, `outputs` | the counts of the settled files |
+| `abla` | on Bitcoin Cash, the state of the adaptive block size limit after that block: its size, the control block size, the elastic buffer size |
 
 ## What the tip layer starts from
 
@@ -268,8 +296,10 @@ blocks that the files hold above the end height are the last 100: all of
 them get every rule, scripts included, unless the chain has grown
 meanwhile.
 
-On Bitcoin Cash, the tip layer also needs the state of the adaptive block
-size limit after the end height. The bootstrap does not compute it.
+On Bitcoin Cash, the rules of the next block need the state of the
+adaptive block size limit after the end height. The headers step computes
+it from the size of every block since the limit began, as the node does,
+and the hand-over holds it. It is not yet compared with what a node says.
 
 ## What is checked, and what is trusted
 
@@ -389,7 +419,8 @@ haskoin-store-bootstrap \
 | Option | Meaning |
 | --- | --- |
 | `--net` | the network of the node |
-| `--node-blocks DIR` | the `blocks` folder of the node. Without it, the block files that are already in the store's folder. |
+| `--node-blocks DIR` | the `blocks` folder of the node. Without it and without `--node-rest`, the block files that are already in the store's folder. |
+| `--node-rest URL` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
 | `--node-rpc URL` | the RPC of the node: its best block, asked first, and its commitment, asked at the check |
 | `--node-rpc-socket PATH` | a Unix socket of that RPC |
 | `--dir DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
@@ -538,34 +569,21 @@ drive during the bootstrap.
 
 Each of these is designed, and is not in the code.
 
-1. **A bootstrap from the REST interface of a node**
-   (`/rest/block/HASH.bin` and `/rest/spenttxouts/HASH.bin`). The design:
-   a fetcher writes the blocks into the store's own block files, 16
-   requests at once, and keeps the spent outputs beside them. They have
-   no height and no coinbase flag, so a first pass computes the ids alone,
-   sorts them (step 5), and joins each input with the id that it names
-   to learn the height. With the heights, the undo records are written
-   through haskoin-core's writers, and the steps above run unchanged on a
-   folder that is then complete (`OwnFiles` in the code). A source with no
-   spent outputs at all, the peer-to-peer network, needs the same pass to
-   carry the amount and the script too: that is the larger join, with a
-   record for each of four billion outputs.
-3. **The token files of Bitcoin Cash**: the history of a category, the
+1. **A bootstrap from the peer-to-peer network**, which gives no spent
+   outputs at all: the join of the REST source, carrying the amount and
+   the script of each output too.
+2. **The token files of Bitcoin Cash**: the history of a category, the
    unspent outputs of a category, the balances of an address in tokens and
    the holders of a category. The design: two more kinds of record from
    the scanner, keyed by the 32 bytes of the category, bucketed and sorted
    as the address records are.
-4. **The rules of a block that run no script**, for the blocks up to the
+3. **The rules of a block that run no script**, for the blocks up to the
    end height (`AllButScripts` of haskoin-core). They need each block
    decoded with its spent outputs and its place on the chain, which the
    scan has. The design: a task for each block file, as the coins step.
-5. **A commitment pinned below the end height.** The check compares at the
+4. **A commitment pinned below the end height.** The check compares at the
    end height only. For a lower pinned height, the coins would be carried
    back over the blocks in between.
-6. **SST files for the load.** The binding to RocksDB has neither the
-   ingestion of sorted files nor a write without the log. The load goes
-   through the log and the memtables.
-
 ## What comes from haskoin-indexer
 
 haskoin-indexer is prior work of the same authors, under the MIT licence.

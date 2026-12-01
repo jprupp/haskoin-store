@@ -85,8 +85,10 @@ module Haskoin.Store.Bootstrap.Coins
     CoinRecord (..),
     encodeCoin,
     decodeCoins,
+    coinPlaces,
     bucketOf,
     isCoin,
+    rawTx,
   )
 where
 
@@ -100,12 +102,9 @@ import Data.ByteString.Builder (Builder, byteString, shortByteString, toLazyByte
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
 import Data.ByteString.Unsafe (unsafeIndex)
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Serial (deserialize)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
 import Data.Serialize qualified as S
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
@@ -116,11 +115,10 @@ import Haskoin
     ChainFamily (..),
     Network (..),
     OutPoint (..),
-    Tx (..),
-    TxHash,
+    TxHash (..),
     TxOut (..),
+    doubleSHA256,
     headerHash,
-    txHash,
   )
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Data (BlockRef (..))
@@ -130,6 +128,7 @@ import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
+import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
 import Haskoin.Validation.NodeFiles (Place (..))
 import Haskoin.Validation.UtxoHash
@@ -208,6 +207,31 @@ decodeCoins = go []
         size = fromIntegral (be32 52)
         be32 :: Int -> Word32
         be32 at = foldl (\n i -> n `shiftL` 8 .|. fromIntegral (unsafeIndex bytes (at + i))) 0 [0 .. 3]
+
+-- | Where each record of the bytes of a bucket file starts, or 'Nothing'
+-- when the bytes end inside a record.
+coinPlaces :: ByteString -> Maybe [Int]
+coinPlaces bytes = go [] 0
+  where
+    go found at
+      | at == B.length bytes = Just (reverse found)
+      | at + 56 > B.length bytes = Nothing
+      | at + 56 + size > B.length bytes = Nothing
+      | otherwise = go (at : found) (at + 56 + size)
+      where
+        size = fromIntegral (be32At bytes (at + 52))
+
+-- | The bytes of the record that starts at a place of a bucket file.
+recordAt :: ByteString -> Int -> ByteString
+recordAt bytes place
+  | place + 56 > B.length bytes = B.empty
+  | otherwise = B.take (56 + fromIntegral (be32At bytes (place + 52))) (B.drop place bytes)
+
+-- | Four bytes as a number, most significant first; 0 past the end.
+be32At :: ByteString -> Int -> Word32
+be32At bytes at
+  | at < 0 || at + 4 > B.length bytes = 0
+  | otherwise = foldl (\n i -> n `shiftL` 8 .|. fromIntegral (unsafeIndex bytes (at + i))) 0 [0 .. 3]
 
 -- | The bucket of a key among so many: by its first two bytes, so that the
 -- buckets are in the order of the keys.
@@ -422,9 +446,9 @@ blockCoins net bits buckets sums height entry places raw start = foldM tx start 
     tx !acc i
       | B.length places < 8 * count = Left (TxUndecoded height i "the file of transactions is cut")
       | not (any unspent [first .. next - 1]) = Right acc
-      | otherwise = case runGetS deserialize (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
-          Left e -> Left (TxUndecoded height i e)
-          Right decoded -> Right $! foldl' (coin (txHash decoded)) acc (zip [0 ..] decoded.outputs)
+      | otherwise = case rawTx (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
+          Nothing -> Left (TxUndecoded height i "the bytes are no transaction")
+          Just (txid, outputs) -> Right $! foldl' (coin txid) acc (zip [0 ..] outputs)
       where
         first = firstOf i
         next = firstOf (i + 1)
@@ -471,6 +495,78 @@ blockCoins net bits buckets sums height entry places raw start = foldM tx start 
                         unspent = part.unspent
                       }
 
+-- | The id and the outputs of a transaction from its bytes in a block,
+-- or 'Nothing' for bytes that are no transaction.
+--
+-- The coins step reads a hundred million transactions for their outputs
+-- alone. The decoder of haskoin-core builds every input, script and
+-- witness of each, and its id means writing the transaction out again
+-- without its witness: that was most of what the step allocated, and the
+-- collector stops every core. This walks the bytes as the scanner kernel
+-- does (a version, a marker and flags in the extended format of BIP 144,
+-- the inputs, the outputs, the witnesses, a lock time), keeps the outputs
+-- as slices, and hashes the bytes where they are: all of them for a
+-- transaction without a witness, and the version, the inputs and outputs
+-- and the lock time for one with.
+rawTx :: ByteString -> Maybe (TxHash, [TxOut])
+rawTx raw = do
+  (inputs, afterCount) <- compact 4
+  -- a count of no input is the marker of the extended format, and the
+  -- byte after it the flags, which are not 0
+  (extended, body, count, start) <-
+    if inputs == 0
+      then do
+        flags <- raw B.!? afterCount
+        if flags == 0
+          then Nothing
+          else (\(n, at) -> (True, afterCount + 1, n, at)) <$> compact (afterCount + 1)
+      else Just (False, 4, inputs, afterCount)
+  afterInputs <- times count input start
+  (outputCount, firstOutput) <- compact afterInputs
+  (outputs, bodyEnd) <- collect outputCount firstOutput []
+  let size = B.length raw
+      slice from to = B.take (to - from) (B.drop from raw)
+      hashed
+        | extended = B.take 4 raw <> slice body bodyEnd <> B.drop (size - 4) raw
+        | otherwise = raw
+  -- the witness of each input, in the extended format, and then the lock
+  -- time, which ends the transaction
+  end <- if extended then times count witness bodyEnd else Just bodyEnd
+  if size /= end + 4
+    then Nothing
+    else Just (TxHash (doubleSHA256 hashed), outputs)
+  where
+    byte at = fromIntegral <$> raw B.!? at :: Maybe Int
+    little at width = foldr (more at) (Just 0) [0 .. width - 1]
+    more at i rest = (\b n -> n `shiftL` 8 .|. b) <$> byte (at + i) <*> rest
+    compact at =
+      byte at >>= \case
+        0xfd -> (,at + 3) <$> little (at + 1) 2
+        0xfe -> (,at + 5) <$> little (at + 1) 4
+        0xff -> (,at + 9) <$> little (at + 1) 8
+        n -> Just (n, at + 1)
+    times :: Int -> (Int -> Maybe Int) -> Int -> Maybe Int
+    times n step at
+      | n < 0 = Nothing
+      | n == 0 = Just at
+      | at > B.length raw = Nothing
+      | otherwise = step at >>= times (n - 1) step
+    -- a count of items, each with its size
+    witness at = compact at >>= \(items, first) -> times items item first
+    item at = compact at >>= \(size, bytes) -> if size < 0 then Nothing else Just (bytes + size)
+    -- an outpoint of 36 bytes, a script, a sequence number
+    input at = compact (at + 36) >>= \(size, script) -> if size < 0 then Nothing else Just (script + size + 4)
+    collect :: Int -> Int -> [TxOut] -> Maybe ([TxOut], Int)
+    collect n at found
+      | n < 0 = Nothing
+      | n == 0 = Just (reverse found, at)
+      | otherwise = do
+          value <- little at 8
+          (size, script) <- compact (at + 8)
+          if size < 0 || script + size > B.length raw
+            then Nothing
+            else collect (n - 1) (script + size) (TxOut (fromIntegral value) (B.take size (B.drop script raw)) : found)
+
 -- | Four bytes of a number, least significant first, as in an outpoint.
 word32LE :: Word32 -> ByteString
 word32LE n = B.pack [fromIntegral (n `shiftR` (8 * i)) | i <- [0 .. 3]]
@@ -503,23 +599,31 @@ loadCoins atOnce db build buckets report = do
   written <- pooled atOnce [0 .. buckets - 1] $ \bucket -> do
     there <- doesFileExist (bucketPath build bucket)
     bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
-    records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins bytes)
-    let sorted = sortOn (.key) records
+    -- The key of each coin with the place of its record, sorted by the
+    -- sort kernel: a list of the coins sorted in Haskell was most of the
+    -- time of the load
+    places <- maybe (throwIO (BadBucket bucket)) pure (coinPlaces bytes)
+    let entries = BL.toStrict (toLazyByteString (foldMap (entry bytes) places))
         path = tables </> printf "%04d.sst" bucket
+    sorted <- either (const (throwIO (BadBucket bucket))) pure (sortRecords (Layout 40 0 36) entries)
     removePathForcibly path
     -- A table file holds one pair at least: a bucket with no coin has none
-    unless (null sorted) . withSstFile path $ \table ->
-      forM_ sorted (\c -> sstPut table (B.cons 0x09 c.key) (S.encode (valueOf c)))
+    unless (null places) . withSstFile path $ \table ->
+      forM_ [0, 40 .. B.length sorted - 40] $ \at -> do
+        let place = fromIntegral (be32At sorted (at + 36))
+        records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins (recordAt bytes place))
+        forM_ records (\c -> sstPut table (B.cons 0x09 c.key) (S.encode (valueOf c)))
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count buckets
     -- Counted now: a count left for later keeps the whole bucket
-    !coins <- evaluate (length sorted)
+    !coins <- evaluate (length places)
     pure (coins, [path | coins > 0])
   -- The buckets are in the order of the keys and share none: every file
   -- goes to the last level of the column family, as it is
   ingestFilesCF db (unspentCF db) True (concatMap snd written)
   pure (sum (map fst written))
   where
+    entry bytes place = byteString (B.take 36 (B.drop place bytes)) <> word32BE (fromIntegral place)
     tables = coinsFolder build </> "tables"
     valueOf c =
       UnspentVal
