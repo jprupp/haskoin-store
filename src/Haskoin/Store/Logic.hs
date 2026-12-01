@@ -115,7 +115,7 @@ where
 
 import Control.DeepSeq (NFData, force)
 import Control.Exception (Exception, evaluate, throwIO)
-import Control.Monad (forM, forM_, guard, unless, void, when, zipWithM_)
+import Control.Monad (forM, forM_, unless, void, when, zipWithM_)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Bifunctor (first)
 import Data.ByteString qualified as B
@@ -136,6 +136,7 @@ import Haskoin
     Block (..),
     BlockHash,
     BlockHeader (..),
+    BlockHeight,
     BlockNode (..),
     Network (..),
     OutPoint (..),
@@ -201,6 +202,13 @@ data ImportException
     TxNotFound
   | -- | a transaction cannot be taken out while another one spends it
     TxSpent
+  | -- | tip layer: the block is at or below the fold height, so its records
+    -- are in the settled files, and a revert of it is a partial rebuild
+    -- of those files (@docs\/tip-layer.md@, "Reorganisations")
+    BelowFold
+  | -- | tip layer: the database does not say where an output that the block
+    -- spent was made (t'Haskoin.Store.Database.Types.SpentKey')
+    SpentNotFound
   deriving (Eq, Ord, Exception)
 
 instance Show ImportException where
@@ -210,6 +218,8 @@ instance Show ImportException where
   show BlockNotBest = "Block not best"
   show TxNotFound = "Transaction not found"
   show TxSpent = "Transaction is spent"
+  show BelowFold = "Block is at or below the fold height"
+  show SpentNotFound = "Place of a spent output not found"
 
 -------------------------------------------------------------------------------
 -- Reading
@@ -779,6 +789,11 @@ revertBlock' wr bh = do
         else do
           logError wr $ "Cannot revert non-head block: " <> blockHashToHex bh
           throwIO BlockNotBest
+  -- tip layer: a settled block is not reverted here
+  fold <- foldHeightOf wr
+  when (maybe False (bd.height <=) fold) $ do
+    logError wr $ "Cannot revert a settled block: " <> blockHashToHex bh
+    throwIO BelowFold
   tds <- mapM inChain bd.txs
   setBest wr bd.header.prev
   insertBlock wr bd {main = False}
@@ -958,8 +973,13 @@ addChainTx wr p td us = do
       -- made it is written once, when it is confirmed, and is not read
       -- here either
       mergeSpender wr o (Spender h ix)
+      -- tip layer: where the output was made, for the revert and the fold
+      insertSpent wr o u.block
+      fold <- foldHeightOf wr
       forM_ u.address $ \a -> do
-        deleteAddrUnspent wr a u
+        -- tip layer: a settled output has no entry of its address in the
+        -- database, and its entry in the settled files stays
+        when (tipMade fold u.block) (deleteAddrUnspent wr a u)
         -- taken off by adding the two's complement
         mergeBalance wr a (def :: BalVal) {confirmed = negate u.value, utxo = negate 1}
       forM_ (unspentTokens wr u) $ \t -> do
@@ -973,9 +993,13 @@ addChainTx wr p td us = do
 -- Gives the outputs that it made unspent again.
 removeChainTx :: Writer -> TxData -> IO [Unspent]
 removeChainTx wr td = do
+  -- tip layer: with settled files a balance is a difference since the
+  -- fold height, and its numbers go down modulo 2^64
+  fold <- foldHeightOf wr
+  let sub = minus fold
   forM_ (txDataAddresses wr td) $ \a -> do
     deleteAddrTx wr a TxRef {block = td.block, txid = h}
-    modifyBalance wr a $ \b -> (b :: Balance) {txs = less "count of transactions" b.txs 1}
+    modifyBalance wr a $ \b -> (b :: Balance) {txs = sub "count of transactions" b.txs 1}
   let spent = [(scriptAddress wr pv.script, t) | pv <- I.elems td.prevs, Just t <- [scriptTokens' wr pv.script]]
       made = [(scriptAddress wr o.script, t) | o <- td.tx.outputs, Just t <- [scriptTokens' wr o.script]]
   forM_ (tokenCategories spent made) $ \c -> deleteCatTx wr c TxRef {block = td.block, txid = h}
@@ -989,27 +1013,30 @@ removeChainTx wr td = do
       deleteAddrUnspent wr a u
       modifyBalance wr a $ \b ->
         (b :: Balance)
-          { confirmed = less "confirmed balance" b.confirmed o.value,
-            utxo = less "count of unspent outputs" b.utxo 1,
-            received = less "amount received" b.received o.value
+          { confirmed = sub "confirmed balance" b.confirmed o.value,
+            utxo = sub "count of unspent outputs" b.utxo 1,
+            received = sub "amount received" b.received o.value
           }
     forM_ (unspentTokens wr u) $ \t -> do
       deleteCatUnspent wr t.category u
       forM_ u.address $ \a ->
         modifyTokBal wr a t.category $ \v ->
           (takeTokens t v) {received = less "token amount received" v.received t.amount}
-  restored <- forM (prevOuts td.tx) $ \p -> do
-    parent <-
-      chainTx wr p.hash >>= \case
-        Just t -> return t
-        Nothing -> error $ "Could not find tx data: " <> show p.hash
-    let o = fromMaybe (error ("Could not find output: " <> show p)) (getTxOut p.index parent.tx)
-        u = unspentOutput wr parent.block p o
+  -- tip layer: an output that the transaction spent comes back from the
+  -- record of the transaction itself, which has its amount and its
+  -- script, and from where the import kept its place. The record of the
+  -- transaction that made it is not read: it may be settled.
+  restored <- forM (zip [0 ..] (prevOuts td.tx)) $ \(i, p) -> do
+    prev <- maybe (logError wr ("No previous output: " <> cs (show p)) >> throwIO TxNotFound) return (I.lookup i td.prevs)
+    place <- getSpent wr p >>= maybe (logError wr ("No place of spent output: " <> cs (show p)) >> throwIO SpentNotFound) return
+    let u = unspentOutput wr place p TxOut {value = prev.value, script = prev.script}
     deleteSpender wr p
+    deleteSpent wr p
     insertUnspent wr u
     forM_ u.address $ \a -> do
-      insertAddrUnspent wr a u
-      modifyBalance wr a $ \b -> (b :: Balance) {confirmed = b.confirmed + o.value, utxo = b.utxo + 1}
+      -- a settled output never lost its entry in the settled files
+      when (tipMade fold place) (insertAddrUnspent wr a u)
+      modifyBalance wr a $ \b -> (b :: Balance) {confirmed = b.confirmed + prev.value, utxo = b.utxo + 1}
     forM_ (unspentTokens wr u) $ \t -> do
       insertCatUnspent wr t.category u
       forM_ u.address $ \a -> modifyTokBal wr a t.category (addTokBalVal (tokensIn t))
@@ -1019,15 +1046,19 @@ removeChainTx wr td = do
   where
     h = txHash td.tx
 
+-- | Subtract, for a balance of the chain. A database that holds the whole
+-- chain has whole balances, and none of their numbers goes below zero
+-- ('less'). With settled files a balance of the database is a difference
+-- since the fold height, each number modulo 2^64: an address that only
+-- lost coins since then has the two's complement of what it lost
+-- ("Haskoin.Store.TipLayer.Rules").
+minus :: Maybe BlockHeight -> String -> Word64 -> Word64 -> Word64
+minus Nothing what x y = less what x y
+minus (Just _) _ x y = x - y
+
 -------------------------------------------------------------------------------
 -- Transactions
 -------------------------------------------------------------------------------
-
--- | Output of a transaction at an index, or 'Nothing' if out of range.
-getTxOut :: Word32 -> Tx -> Maybe TxOut
-getTxOut i tx = do
-  guard (fromIntegral i < length tx.outputs)
-  return $ tx.outputs !! fromIntegral i
 
 -- | Addresses that a transaction is indexed under: those of its outputs and
 -- of the outputs that it spends. An output script counts only when it has

@@ -190,6 +190,7 @@ withStoreOf nodes seen stall go =
           discover = False,
           db = dir,
           blocks = dir </> "blocks",
+          settled = Nothing,
           net = net,
           redis = Nothing,
           gap = 32,

@@ -44,6 +44,7 @@ module Haskoin.Store.Database.Query
     withChainSpenders,
     getNumTxData,
     getSpender,
+    getSettled,
 
     -- * Addresses
     getBalance,
@@ -356,6 +357,13 @@ getBalances r as = do
   where
     f a Nothing = zeroBalance a
     f a (Just v) = valToBalance a v
+
+-- | The generation and the fold height of the settled files that go with
+-- this database, or 'Nothing' for a database that holds the whole chain
+-- (t'SettledKey'). A request reads it through its view, and reads the
+-- files of that generation (@docs\/tip-layer.md@, rule 1).
+getSettled :: DatabaseReader -> IO (Maybe SettledVal)
+getSettled r = retrieve r.db SettledKey
 
 -- | Unspent output, if it exists and is unspent.
 getUnspent :: DatabaseReader -> OutPoint -> IO (Maybe Unspent)
