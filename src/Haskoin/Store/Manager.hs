@@ -27,13 +27,13 @@ where
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, retry)
 import Control.Exception (throwIO)
+import Haskoin.Store.Exception (bracket)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Serialize (Serialize, decode)
-import Data.String.Conversions (cs)
 import Data.Time.Clock (NominalDiffTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
@@ -97,7 +97,9 @@ import Haskoin.Store.Common
     loopForever,
   )
 import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.Migrate (Migration (..), upgradeDatabase)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -206,6 +208,9 @@ data StoreConfig = StoreConfig
     discover :: !Bool,
     -- | RocksDB database path
     db :: !FilePath,
+    -- | the folder of the block files of the store
+    -- ("Haskoin.Store.BlockFiles"), which it owns as it owns its database
+    blocks :: !FilePath,
     -- | network constants
     net :: !Network,
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
@@ -476,11 +481,11 @@ withFleetEvents _ _ (Just member) action =
     hash :: (Serialize x) => ByteString -> Maybe x
     hash = either (const Nothing) Just . decode
 
--- | Open the database described by the configuration, bring it to the
--- layout that the store runs on ('upgradeDatabase'), and run an action with
--- its reader. A database of version 20 has its mempool taken out here,
--- once, before anything reads it ("Haskoin.Store.Database.Migrate"); older
--- stores refuse the database from then on.
+-- | Open the database described by the configuration, check its version
+-- ('upgradeDatabase'), open the block files with what the database holds
+-- of them ("Haskoin.Store.Database.BlockIndex"), and run an action with
+-- the reader. A database of another version is refused before the folder
+-- of the block files is touched, and is left as it was.
 connectDB ::
   StoreConfig ->
   (DatabaseReader -> IO a) ->
@@ -500,16 +505,15 @@ connectDB cfg f = do
     cfg.blockCache
     stats
     $ \db -> do
-      done <- upgradeDatabase (logAt LevelInfo (withSource "Database" cfg.logger)) db
-      when (done.moved > 0) $
-        logAt LevelInfo (withSource "Database" cfg.logger) $
-          "Took "
-            <> cs (show done.moved)
-            <> " mempool transactions out of the chain; the pool gets them again from the peers"
-      when (done.rewritten > 0) $
-        logAt LevelInfo (withSource "Database" cfg.logger) $
-          "Wrote the records of " <> cs (show done.rewritten) <> " confirmed transactions again, to be written once"
-      f db
+      upgradeDatabase (logAt LevelInfo (withSource "Database" cfg.logger)) db
+      withBlockFiles db f
+  where
+    withBlockFiles db g = do
+      let report = logAt LevelWarn (withSource "Database" cfg.logger)
+      bracket
+        (openStoreBlockFiles report (blockFilesConfig cfg.net cfg.blocks) db)
+        (mapM_ closeBlockFiles . (.blockFiles))
+        g
 
 -- | Configuration of the block store, from the store configuration.
 blockStoreCfg ::

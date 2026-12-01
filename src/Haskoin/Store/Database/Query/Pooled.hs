@@ -112,6 +112,7 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.BlockIndex (getRawBlock)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     Derived (..),
@@ -201,6 +202,7 @@ pooledRead r pool =
       getTxData = \h -> only <$> getManyTxData r pool [h],
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
+      getBlockBytes = getRawBlock r,
       getSpender = getSpender r pool,
       getBalance = getBalance r pool,
       getUnspent = getUnspent r pool,
@@ -271,6 +273,7 @@ chainRead r =
       getTxData = \h -> one (\q -> q.getTxData h),
       getManyTxData = \hs -> one (\q -> q.getManyTxData hs),
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
+      getBlockBytes = \h -> one (\q -> q.getBlockBytes h),
       getSpender = \p -> one (\q -> q.getSpender p),
       getBalance = \a -> one (\q -> q.getBalance a),
       getUnspent = \p -> one (\q -> q.getUnspent p),

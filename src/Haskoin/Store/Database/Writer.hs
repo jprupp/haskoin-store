@@ -89,6 +89,7 @@ module Haskoin.Store.Database.Writer
     BatchReport (..),
     writerNet,
     writerLogger,
+    writerReader,
     withoutReadCache,
 
     -- * Reading ahead
@@ -253,6 +254,11 @@ readsAhead w = w.cached
 -- | Network of the database of a batch.
 writerNet :: Writer -> Network
 writerNet w = w.reader.net
+
+-- | The database of a batch, for reads that do not go through the batch:
+-- what the database held when the batch started.
+writerReader :: Writer -> DatabaseReader
+writerReader w = w.reader
 
 -- | Logger passed to 'runWriter'.
 writerLogger :: Writer -> Logger

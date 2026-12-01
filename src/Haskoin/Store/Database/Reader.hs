@@ -92,6 +92,7 @@ import Data.Text qualified as T
 import Data.Word (Word32)
 import Database.RocksDB hiding (withDB)
 import Haskoin
+import Haskoin.Store.BlockFiles (BlockFiles)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
@@ -111,7 +112,12 @@ data DatabaseReader = DatabaseReader
     -- | StatsD metrics, if enabled
     metrics :: !(Maybe DataMetrics),
     -- | addresses derived from recently queried xpubs
-    derived :: !(IORef DerivedCache)
+    derived :: !(IORef DerivedCache),
+    -- | the block files of the store, where the blocks that it imports are
+    -- written and raw blocks are read ("Haskoin.Store.BlockFiles"), once
+    -- they are opened ("Haskoin.Store.Database.BlockIndex"); 'Nothing'
+    -- before, and for the tests and benchmarks that do without them
+    blockFiles :: !(Maybe BlockFiles)
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -274,7 +280,8 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
               net = net,
               initGap = igap,
               metrics = stats,
-              derived = derived
+              derived = derived,
+              blockFiles = Nothing
             }
     check bdb
     m bdb

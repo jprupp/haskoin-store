@@ -45,6 +45,7 @@ import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Network.Socket (SockAddr)
 import System.Mem (performMajorGC)
+import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), pod, podmanUsable, withPod)
@@ -187,6 +188,7 @@ withStoreOf nodes seen stall go =
           foreignPeers = False,
           discover = False,
           db = dir,
+          blocks = dir </> "blocks",
           net = net,
           redis = Nothing,
           gap = 32,

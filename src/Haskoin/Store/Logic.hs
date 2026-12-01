@@ -144,9 +144,16 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Node (LogLevel (..), logAt)
+import Data.Maybe (maybeToList)
+import Data.String.Conversions (cs)
+import Haskoin.Store.BlockFiles (BlockFiles, Written (..), appendBlock, appendUndo, syncBlockFiles)
 import Haskoin.Store.Common (nub', replacedKept, sortTxs, sortTxsWith)
+import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal)
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Validation.Common (CoinChanges (..), Utxo (..))
+import Haskoin.Validation.NodeFiles (Place (..), undoFromChanges)
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Types (BalVal (..), TokBalVal (..), addTokBalVal)
+import Haskoin.Store.Database.Types (BalVal (..), BlockFileVal (..), TokBalVal (..), addTokBalVal)
 import Haskoin.Store.Database.Writer
 
 -- | Reasons why an import can fail.
@@ -261,9 +268,59 @@ importBlock wr b n = do
   checkNewBlock wr b n
   (pb, preparing) <- stopwatch (prepareBlock (writerNet wr) b)
   (kinds, reading) <- stopwatch (readAheadBlock wr pb)
-  (done, applying) <- stopwatch (applyBlock wr b n pb)
+  ((done, spent), applying) <- stopwatch (applyBlock wr b n pb)
+  forM_ (writerReader wr).blockFiles $ \bf -> keepBlock wr bf b n spent
   noteBlockTimes wr preparing reading kinds applying
   return done
+
+-- | Write a block and its undo data to the block files, sync them, and add
+-- where they are to the batch ("Haskoin.Store.Database.BlockIndex"), given
+-- the unspent outputs that the block spent, as the import read them.
+--
+-- The undo data of the nodes needs, for each coin spent, its output, the
+-- height of its block and whether a coinbase made it. The import reads
+-- every coin that a block spends from an earlier block as an unspent
+-- output of the database, which has all three: the output, and the height
+-- and position in its block, the coinbase being at position 0. The coins
+-- that the block makes and spends itself are made from the block
+-- ('undoFromChanges').
+--
+-- A block whose records are in the files already, one that a
+-- reorganisation reverted and that is imported again, is not written
+-- again, as the nodes do not write a block twice. The genesis block has no
+-- undo record, as in the nodes.
+keepBlock :: Writer -> BlockFiles -> Block -> BlockNode -> [Unspent] -> IO ()
+keepBlock wr bf b n spent = do
+  let r = writerReader wr
+      h = headerHash n.header
+  getBlockFileVal r h >>= \case
+    Just _ -> return ()
+    Nothing -> do
+      undo <-
+        if isGenesis n
+          then return Nothing
+          else case undoFromChanges n.height b (CoinChanges coins []) of
+            Right u -> return (Just u)
+            Left (k, j) -> do
+              logError wr $
+                "No coin for input "
+                  <> cs (show j)
+                  <> " of transaction "
+                  <> cs (show k)
+                  <> " of block "
+                  <> blockHashToHex h
+              throwIO Orphan
+      wb <- appendBlock bf n.height (fromIntegral n.header.timestamp) b
+      wu <- forM undo (appendUndo bf wb.place.file b.header.prev)
+      syncBlockFiles bf
+      mapM_ (writeRaw wr) $
+        blockFileOps r.db h BlockFileVal {block = wb.place, undo = (.place) <$> wu} (wb : maybeToList wu)
+  where
+    coins =
+      [ (u.outpoint, Utxo {output = TxOut u.value u.script, height, coinbase = position == 0})
+      | u <- spent,
+        BlockRef {height, position} <- [u.block]
+      ]
 
 -- | A transaction of a block with what its import needs of it, worked out
 -- once, from the transaction alone.
@@ -369,14 +426,18 @@ readAheadBlock wr pb
     outside = filter (not . (`H.member` made) . (.hash)) (concatMap (.spends) pb.txs)
 
 -- | The rules of the import of a block, given what was worked out of it.
-applyBlock :: Writer -> Block -> BlockNode -> PreparedBlock -> IO (BlockData, [TxData])
+-- Gives also the unspent outputs of earlier blocks that the block spent.
+applyBlock :: Writer -> Block -> BlockNode -> PreparedBlock -> IO ((BlockData, [TxData]), [Unspent])
 applyBlock wr b n pb = do
   let net = writerNet wr
       subsidy = computeSubsidy net n.height
   bs <- getBlocksAtHeight wr n.height
   setBlocksAtHeight wr (nub (headerHash n.header : bs)) n.height
   setBest wr (headerHash n.header)
-  tds <- importTxs wr n pb.ordered
+  imported <- importTxs wr n pb.ordered
+  let tds = map fst imported
+      made = H.fromList (map (.txid) pb.txs)
+      spent = [u | (_, us) <- imported, u <- us, not (H.member u.outpoint.hash made)]
   when (n.height >= replacedKept) $
     getReplacedAt wr (n.height - replacedKept) >>= mapM_ (deleteReplaced wr)
   let bd =
@@ -394,10 +455,11 @@ applyBlock wr b n pb = do
           }
   insertBlock wr bd
   logDebug wr $ "Finished importing block: " <> blockHashToHex (headerHash n.header)
-  return (bd, tds)
+  return ((bd, tds), spent)
 
--- | Import the transactions of a block, in dependency order.
-importTxs :: Writer -> BlockNode -> [(Word32, PreparedTx)] -> IO [TxData]
+-- | Import the transactions of a block, in dependency order, each with the
+-- unspent outputs that it spent.
+importTxs :: Writer -> BlockNode -> [(Word32, PreparedTx)] -> IO [(TxData, [Unspent])]
 importTxs wr bn = mapM (uncurry action)
   where
     br i = BlockRef {height = bn.height, position = i}
@@ -407,7 +469,7 @@ importTxs wr bn = mapM (uncurry action)
       -- the inputs of any other would be spent
       | null p.spends =
           chainTx wr p.txid >>= \case
-            Just td -> moveChainTx wr td (br i) blockTime
+            Just td -> (,[]) <$> moveChainTx wr td (br i) blockTime
             Nothing -> importChainTx wr (br i) blockTime p
       | otherwise = importChainTx wr (br i) blockTime p
 
@@ -428,7 +490,7 @@ importTxs wr bn = mapM (uncurry action)
 -- the block, and the stores of a fleet gave different answers about the
 -- same confirmed transaction. The time of first sight is what a
 -- transaction has while it is in the pool.
-importChainTx :: Writer -> BlockRef -> Word64 -> PreparedTx -> IO TxData
+importChainTx :: Writer -> BlockRef -> Word64 -> PreparedTx -> IO (TxData, [Unspent])
 importChainTx wr br time p = do
   us <- forM p.spends $ \o ->
     getUnspent wr o >>= \case
@@ -438,7 +500,7 @@ importChainTx wr br time p = do
         throwIO Orphan
   let td = prepareTxData br time p.tx us
   addChainTx wr p td us
-  return td
+  return (td, us)
 
 -- | Give a confirmed transaction a new position in the chain: a block has a
 -- transaction that is already confirmed. Only two coinbases of 2010 are, on

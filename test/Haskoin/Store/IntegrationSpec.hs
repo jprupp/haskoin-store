@@ -484,6 +484,7 @@ storeConfig net logger dir redisURL peer granted =
       foreignPeers = False,
       discover = False,
       db = dir,
+      blocks = dir </> "blocks",
       net = net,
       redis = Just redisURL,
       initGap = initGap,

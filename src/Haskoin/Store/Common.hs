@@ -198,6 +198,10 @@ data StoreRead = StoreRead
     -- 'getManyTxData' leaves them out. Nothing of them is decoded, and the
     -- spenders of their outputs are not read: this is for raw answers
     getManyTxBytes :: [TxHash] -> IO [Maybe ByteString],
+    -- | a block as the bytes of the network, as the block files of the
+    -- store hold it, if they do ("Haskoin.Store.BlockFiles"): one read,
+    -- for raw answers
+    getBlockBytes :: BlockHash -> IO (Maybe ByteString),
     -- | transaction input that spends an output, if it is spent
     getSpender :: OutPoint -> IO (Maybe Spender),
     -- | balance of an address, or 'Nothing' if it was never used

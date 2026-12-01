@@ -80,11 +80,25 @@
 -- | 0x16      | t'CatOutKey'     | t'OutVal': an unspent output of a         |
 -- |           |                  | category                                  |
 -- +-----------+------------------+-------------------------------------------+
+-- | 0x17      | t'BlockFileKey'  | t'BlockFileVal': where the records of a   |
+-- |           |                  | block are in the block files              |
+-- +-----------+------------------+-------------------------------------------+
+-- | 0x18      | t'FileInfoKey'   | t'Haskoin.Store.BlockFiles.FileInfo': a   |
+-- |           |                  | pair of block and undo files              |
+-- +-----------+------------------+-------------------------------------------+
+-- | 0x19      | t'LastFileKey'   | the number of the last block file         |
+-- +-----------+------------------+-------------------------------------------+
 --
 -- Since version 23 the values of 'BalKey' and of t'SpenderKey' can also
 -- be written as merge records, which RocksDB combines into the value:
 -- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'
 -- and t'HolderKey' too, with the operator of the balances.
+--
+-- Since version 25 the store keeps its blocks in files of its own
+-- ("Haskoin.Store.BlockFiles", @docs\/block-files.md@), and the database
+-- says where each is: t'BlockFileKey' in the column family of the blocks,
+-- t'FileInfoKey' and t'LastFileKey' in the default one, all written in the
+-- batch of the import of a block.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     AddrOutKey (..),
@@ -113,6 +127,10 @@ module Haskoin.Store.Database.Types
     decodeTxKey,
     UnspentKey (..),
     VersionKey (..),
+    BlockFileKey (..),
+    BlockFileVal (..),
+    FileInfoKey (..),
+    LastFileKey (..),
     BalVal (..),
     valToBalance,
     balanceToVal,
@@ -163,7 +181,9 @@ import Haskoin
     eitherToMaybe,
     scriptToAddressBS,
   )
+import Haskoin.Store.BlockFiles (FileInfo)
 import Haskoin.Store.Common (Replaced)
+import Haskoin.Validation.NodeFiles (Place (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData,
@@ -615,6 +635,93 @@ instance Serialize BlockKey where
 instance Key BlockKey
 
 instance KeyValue BlockKey BlockData
+
+-- | Key of the places of the records of a block in the block files
+-- ("Haskoin.Store.BlockFiles"), in the column family of the blocks.
+data BlockFileKey
+  = -- | the key of a block
+    BlockFileKey !BlockHash
+  | -- | short key that matches the keys of every block
+    BlockFileKeyS
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize BlockFileKey where
+  -- 0x17 · BlockHash
+  put (BlockFileKey h) = putWord8 0x17 >> put h
+  -- 0x17
+  put BlockFileKeyS = putWord8 0x17
+  get = do
+    guard . (== 0x17) =<< getWord8
+    BlockFileKey <$> get
+
+instance Key BlockFileKey
+
+instance KeyValue BlockFileKey BlockFileVal
+
+-- | Where the records of a block are, as @CBlockIndex@ of Bitcoin Core
+-- keeps it (@nFile@, @nDataPos@, @nUndoPos@): the place of its block
+-- record, and of its undo record if it has one, which is in the undo file
+-- of the same number. Each place starts after the frame of its record,
+-- and the size of an undo record does not count its checksum. The genesis
+-- block has no undo record.
+data BlockFileVal = BlockFileVal
+  { block :: !Place,
+    undo :: !(Maybe Place)
+  }
+  deriving stock (Show, Eq, Generic)
+
+instance Serialize BlockFileVal where
+  put v = do
+    putPlace v.block
+    case v.undo of
+      Nothing -> putWord8 0
+      Just u -> putWord8 1 >> putWord32be (fromIntegral u.offset) >> putWord32be (fromIntegral u.size)
+    where
+      putPlace p = mapM_ (putWord32be . fromIntegral) [p.file, p.offset, p.size]
+  get = do
+    file <- int
+    block <- Place file <$> int <*> int
+    getWord8 >>= \case
+      0 -> return BlockFileVal {block, undo = Nothing}
+      1 -> (\o n -> BlockFileVal {block, undo = Just (Place file o n)}) <$> int <*> int
+      _ -> fail "Not a place of an undo record"
+    where
+      int = fromIntegral <$> getWord32be
+
+-- | Key of the record of a pair of block and undo files of a number, in
+-- the default column family.
+newtype FileInfoKey = FileInfoKey Word32
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize FileInfoKey where
+  -- 0x18 · number
+  put (FileInfoKey n) = putWord8 0x18 >> putWord32be n
+  get = do
+    guard . (== 0x18) =<< getWord8
+    FileInfoKey <$> getWord32be
+
+instance Key FileInfoKey
+
+instance KeyValue FileInfoKey FileInfo
+
+-- | Key of the number of the last block file, in the default column
+-- family. A database without it has no block files yet.
+data LastFileKey = LastFileKey
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize LastFileKey where
+  -- 0x19
+  put LastFileKey = putWord8 0x19
+  get = do
+    guard . (== 0x19) =<< getWord8
+    return LastFileKey
+
+instance Key LastFileKey
+
+instance KeyValue LastFileKey Word32
 
 -- | Block height database key.
 newtype HeightKey = HeightKey BlockHeight

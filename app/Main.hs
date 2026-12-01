@@ -109,6 +109,9 @@ haskoinStoreVersion = "Unavailable"
 -- the list.
 data Config = Config
   { dir :: !FilePath,
+    -- | the folder of the block files; empty for @blocks@ in the folder
+    -- of the network in 'dir'
+    blocksDir :: !FilePath,
     host :: !String,
     port :: !Int,
     socketPath :: !FilePath,
@@ -174,6 +177,8 @@ defConfig :: IO Config
 defConfig = do
   dir <-
     getDir
+  blocksDir <-
+    env "BLOCKS_DIR" "" pure
   host <-
     env "HOST" "*" pure
   port <-
@@ -376,6 +381,14 @@ config c = do
         <> helpEnv "DIR" "Data directory"
         <> showDefault
         <> value c.dir
+  blocksDir <-
+    strOption $
+      metavar "DIRECTORY"
+        <> long "blocks-dir"
+        <> helpEnv
+          "BLOCKS_DIR"
+          "Folder of the block files of the store, in the format of the nodes (default: blocks in the folder of the network)"
+        <> value c.blocksDir
   host <-
     strOption $
       metavar "ADDRESS"
@@ -964,6 +977,7 @@ run cfg =
             foreignPeers = cfg.foreignPeers,
             discover = cfg.discover,
             db = dir </> "db",
+            blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
             net = net,
             redis = Just cfg.redisURL,
             gap = cfg.webLimits.xpubGap,

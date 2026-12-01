@@ -138,7 +138,6 @@ import Control.Monad
     forM,
     forM_,
     forever,
-    guard,
     join,
     unless,
     when,
@@ -160,6 +159,8 @@ import Data.Aeson.Encoding
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Functor ((<&>))
 import Data.ByteString.Base16 (decodeBase16, parseBase16)
 import Data.ByteString.Builder (Builder, lazyByteString)
 import Data.ByteString.Char8 qualified as C
@@ -1733,16 +1734,41 @@ handleBlockRaw st (GetBlockRaw h) = rawResult <$> getRawBlock st h
 -- with an error if not found.
 getRawBlock :: WebState -> H.BlockHash -> IO [Piece]
 getRawBlock st h =
-  st.query.getBlock h >>= maybe (raise st ThingNotFound) (return . rawBlock st.query)
+  st.query.getBlock h >>= maybe (raise st ThingNotFound) (rawBlock st.query)
 
 -- | The pieces of a block serialized as in the peer-to-peer protocol, in
--- hexadecimal: its header and the number of its transactions, then its
--- transactions as they are read. The first piece has transactions too, so
--- that a response does not begin before something of them was read.
-rawBlock :: StoreRead -> BlockData -> [Piece]
+-- hexadecimal.
+--
+-- = From the block files
+--
+-- The store keeps the record of every block that it imports in its block
+-- files ("Haskoin.Store.BlockFiles"), so the block is one read of the
+-- disk, of the bytes that the peer sent: the bytes of the answer are cut
+-- in pieces of 'rawPieceBytes', to be written as they are made. A block
+-- that the files do not hold, which the store imported before its files
+-- lost it ("Haskoin.Store.Database.BlockIndex"), or any block for a store
+-- without them, is made the old way: its header and the number of its
+-- transactions, then its transactions as the database has them, a hundred
+-- at a time. The first piece has transactions too, so that a response does
+-- not begin before something of them was read. Both give the same bytes.
+rawBlock :: StoreRead -> BlockData -> IO [Piece]
 rawBlock q b =
-  around (hexOf b.header <> hexOf (VarInt (fromIntegral (length b.txs)))) mempty $
-    map (uncurry pieceOf) (pieced pieceSize (fmap (foldMap rawHex . catMaybes) . q.getManyTxBytes) b.txs)
+  q.getBlockBytes (H.headerHash b.header) <&> \case
+    Just bytes -> case slices bytes of
+      first : more -> pieceOf (length b.txs) (return (rawHex first)) : map (piece . return . rawHex) more
+      [] -> []
+    Nothing ->
+      around (hexOf b.header <> hexOf (VarInt (fromIntegral (length b.txs)))) mempty $
+        map (uncurry pieceOf) (pieced pieceSize (fmap (foldMap rawHex . catMaybes) . q.getManyTxBytes) b.txs)
+  where
+    slices bytes
+      | B.length bytes <= rawPieceBytes = [bytes]
+      | otherwise = let (x, rest) = B.splitAt rawPieceBytes bytes in x : slices rest
+
+-- | The bytes of a raw block in each piece of an answer: 256 KiB, half a
+-- megabyte of hexadecimal.
+rawPieceBytes :: Int
+rawPieceBytes = 256 * 1024
 
 -- | The hex of bytes as stored, such as a transaction in the format of the
 -- network: read as they are, and written with the table of haskoin-core's
@@ -1854,7 +1880,7 @@ handleBlockTimeRaw :: WebState -> GetBlockTimeRaw -> IO [Piece]
 handleBlockTimeRaw st (GetBlockTimeRaw (TimeParam t)) =
   C.blockAtOrBefore st.query st.config.store.chain t >>= \case
     Nothing -> raise st ThingNotFound
-    Just b -> return (rawResult (rawBlock st.query b))
+    Just b -> rawResult <$> rawBlock st.query b
 
 -- | Handler for @GET \/block\/mtp\/:time\/raw@: the first block with a median time
 -- past at or after a time, serialized.
@@ -1862,7 +1888,7 @@ handleBlockMTPRaw :: WebState -> GetBlockMTPRaw -> IO [Piece]
 handleBlockMTPRaw st (GetBlockMTPRaw (TimeParam t)) =
   C.blockAtOrAfterMTP st.query st.config.store.chain t >>= \case
     Nothing -> raise st ThingNotFound
-    Just b -> return (rawResult (rawBlock st.query b))
+    Just b -> rawResult <$> rawBlock st.query b
 
 -- GET Transactions --
 
@@ -3607,7 +3633,7 @@ handleBinfoBlock st req = do
         BinfoBlockHash bh -> return bh
         BinfoBlockIndex i -> st.query.getBlocksAtHeight i >>= maybe (raise st ThingNotFound) return . listToMaybe
     b <- maybe (raise st ThingNotFound) return =<< st.query.getBlock bh
-    if hex then return (rawBlock st.query b) else binfoBlockPieces st numtxid b
+    if hex then rawBlock st.query b else binfoBlockPieces st numtxid b
 
 -- | Transaction by hash or short number. Fails with 'TxIndexConflict' if a short number matches several.
 getBinfoTx ::
