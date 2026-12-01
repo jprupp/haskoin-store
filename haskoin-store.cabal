@@ -188,6 +188,7 @@ library
       Haskoin.Store.Settled.Scan.Reference
       Haskoin.Store.Settled.Scan.Totals
       Haskoin.Store.Startup
+      Haskoin.Store.TipLayer.Fold
       Haskoin.Store.TipLayer.Rules
       Haskoin.Store.TipLayer.Start
       Haskoin.Store.Validate
