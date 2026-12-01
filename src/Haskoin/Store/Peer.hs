@@ -41,7 +41,7 @@
 --   if it is good. Its verdict becomes that of the node ('txVerdict').
 -- * __Transactions of the mempool__ come from the pool in Redis, by id,
 --   and from the transactions that entered the pool since the store
---   started, which it keeps in memory (t'Recent') to find one by the id of
+--   started, which it keeps in memory as a t'Recent', to find one by the id of
 --   its witness form and to rebuild compact blocks from.
 --
 -- = What it serves
