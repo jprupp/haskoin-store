@@ -83,6 +83,7 @@ library
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
       Haskoin.Store.Bootstrap.Node
+      Haskoin.Store.Bootstrap.Peers
       Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
@@ -508,6 +509,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.Model
       Haskoin.Store.Bootstrap.NodeSpec
+      Haskoin.Store.Bootstrap.PeersSpec
       Haskoin.Store.Bootstrap.RandomSpec
       Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.BootstrapSpec
