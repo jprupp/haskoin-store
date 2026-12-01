@@ -213,8 +213,12 @@ data PoolSaid
     PoolInBlock
   | -- | it refused it, with the message of the node
     PoolRefused !Text
-  | -- | no store could judge it now: the store publishes as it did before
-    -- it had the mempool of the node
+  | -- | the store validates, and no store of the fleet judged it: no
+    -- store keeps the pool, or the keeper did not answer in time. Nothing
+    -- is sent: what the mempool did not judge is not published
+    PoolDown !Text
+  | -- | the store does not validate: it publishes as it did before it had
+    -- the mempool of the node
     PoolCannot
   deriving (Eq, Show)
 
@@ -232,6 +236,8 @@ data Answer
   | -- | refused by the mempool of the fleet, with the message of
     -- @sendrawtransaction@ of the node, before anything was sent
     NotPooled !Text
+  | -- | not sent: no store of the fleet judged it, and why
+    Unjudged !Text
   | -- | refused by the store, before anything was sent
     Invalid !Refusal
   | -- | not sent: the store could not verify the signature of this input,
@@ -295,6 +301,9 @@ publish p tx =
     _ ->
       p.pool tx >>= \case
         PoolInBlock -> return InBlock
+        PoolDown why -> do
+          p.note LevelWarn ("Not published, as the mempool did not judge " <> name <> ": " <> why)
+          return (Unjudged why)
         PoolRefused why -> do
           p.note LevelInfo ("The mempool refused " <> name <> ": " <> why)
           return (NotPooled why)

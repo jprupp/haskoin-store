@@ -62,6 +62,8 @@ spec = do
     packaged
   real "A reorganisation, a store that keeps the pool, on Bitcoin Core" BitcoinCore reorganised
   real "A double spend, a store that keeps the pool, on Bitcoin Cash Node" BitcoinCashNode doubleSpend
+  real "A fleet of two stores, the one that does not keep the pool, on Bitcoin Core" BitcoinCore fleetOfTwo
+  real "A fleet of two stores, the one that does not keep the pool, on Bitcoin Cash Node" BitcoinCashNode fleetOfTwo
 
 -- | Wait for something, a quarter of a second at a time, for so many
 -- seconds at most.
@@ -138,8 +140,8 @@ pooled member txs = fromMaybe [] <$> memberSettled member (map txHash txs)
 submitted :: Member -> Tx -> IO (Either Text String)
 submitted member tx =
   memberSubmit member tx >>= \case
-    Just (Refused _ why) -> return (Left why)
-    Just (Missing _ why) -> return (Left why)
+    Just (Right (Refused _ why)) -> return (Left why)
+    Just (Right (Missing _ why)) -> return (Left why)
     other -> return (Right (show other))
 
 replacement :: NodeKind -> IO ()
@@ -155,7 +157,7 @@ replacement kind = withBed kind $ \bed -> do
     -- a client gives the store a spend that pays more: it replaces the
     -- first, as it does in the node
     memberSubmit member b >>= \case
-      Just (Entered _) -> return ()
+      Just (Right (Entered _)) -> return ()
       other -> expectationFailure ("not taken: " <> show other)
     sendRaw bed.node b `shouldReturn` Right (txHashToHex (txHash b))
     pooled member [a, b] `shouldReturn` [False, True]
@@ -232,3 +234,49 @@ doubleSpend kind = withBed kind $ \bed -> do
       Array xs -> toList xs
       _ -> []
     dspText (DspId h) = encodeHex (B.reverse (encode h))
+
+-- | Two stores of one fleet, on one node: what a client submits to the
+-- store that does not keep the pool is judged by the keeper, through its
+-- inbox, and answered with the words of the node; what the node takes
+-- reaches the pool through either.
+fleetOfTwo :: NodeKind -> IO ()
+fleetOfTwo kind = withBed kind $ \bed -> do
+  ([c, d], block) <- fund bed 2
+  let a = spending bed.net [(c, coin)] [coin - 10000]
+      b = spending bed.net [(c, coin)] [coin - 20000]
+      worse = spending bed.net [(c, coin)] [coin - 15000]
+      other = spending bed.net [(d, coin)] [coin - 10000]
+  withMember bed $ \s1 _ -> withMember bed $ \s2 _ -> do
+    m1 <- maybe (fail "no member") return s1.fleet
+    m2 <- maybe (fail "no member") return s2.fleet
+    h1 <- maybe (fail "no keeper") return m1.keeper
+    h2 <- maybe (fail "no keeper") return m2.keeper
+    waitUntil 120 "one store to keep the pool" ((||) <$> isKeeper h1 <*> isKeeper h2)
+    first <- isKeeper h1
+    let (keeper, follower) = if first then (m1, m2) else (m2, m1)
+    isKeeper (if first then h2 else h1) `shouldReturn` False
+    forM_' [keeper, follower] $ \m ->
+      waitUntil 120 "the fleet tip to reach the block of the coins" ((== Just block) <$> readTVarIO m.tip)
+    -- the store that does not keep the pool takes a client's transaction
+    -- through the keeper
+    memberSubmit follower a >>= \case
+      Just (Right (Entered _)) -> return ()
+      other' -> expectationFailure ("not taken through the keeper: " <> show other')
+    pooled keeper [a] `shouldReturn` [True]
+    sendRaw bed.node a `shouldReturn` Right (txHashToHex (txHash a))
+    -- a spend of the same coin: a replacement on Bitcoin, a double spend
+    -- on Bitcoin Cash; whatever the node says, the store says through
+    -- the keeper
+    said <- sendRaw bed.node b
+    mine <- submitted follower b
+    case said of
+      Left why -> mine `shouldBe` Left why
+      Right _ -> mine `shouldSatisfy` either (const False) (const True)
+    when (kind == BitcoinCore) $ do
+      saidWorse <- sendRaw bed.node worse
+      submitted follower worse `shouldReturn` either Left (Right . show) saidWorse
+    -- what the node takes reaches the pool, whichever store hears it
+    sendRaw bed.node other `shouldReturn` Right (txHashToHex (txHash other))
+    waitUntil 60 "the pool to have what the node took" ((== [True]) <$> pooled follower [other])
+  where
+    forM_' xs f = mapM_ f xs

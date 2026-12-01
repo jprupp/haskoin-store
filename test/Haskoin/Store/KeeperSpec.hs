@@ -10,6 +10,7 @@ import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Word (Word64)
 import Haskoin
+import Haskoin.Store.Fleet.Keeper (decodeVerdict, encodeVerdict)
 import Haskoin.Store.Keeper
 import Haskoin.Store.Scripted (otherKey, payScript, testKey)
 import Haskoin.Store.Validate (TxClass (..), TxRefusal (..))
@@ -86,7 +87,10 @@ spec = do
         _ -> False
       size k `shouldBe` 0
     it "refuses for a client what a block has, and a fee over the highest" $ do
-      let inChain = (chainOf 10) {coins = \op -> if op.hash == txHash a then Just (Utxo (TxOut 1 "") 1 False) else Nothing}
+      let made op
+            | op.hash == txHash a = Just (Utxo (TxOut 1 "") 1 False)
+            | otherwise = Nothing
+          inChain = (chainOf 10) {coins = made}
       (fst (admit inChain FromClient a k0)).verdict `shouldBe` Confirmed
       let greedy = spendOf net testKey [coin 1] [1000]
       said (fst (admit (chainOf 10) FromClient greedy k0)) `shouldBe` Left (TxNotRelayed, "max-fee-exceeded")
@@ -110,6 +114,20 @@ spec = do
       size k `shouldBe` 0
       back `shouldBe` [txHash b]
       member (txHash b) k' `shouldBe` True
+
+  describe "The answers of the keeper in its inbox" $
+    it "say the class and the words of each verdict" $ do
+      let refusal = TxRefusal {kind = TxBreaksRules, reason = "bad-txns-in-belowout", punish = True}
+          parents = [TxHash (sha256 (B.singleton n)) | n <- [1, 2]]
+          verdicts =
+            [ Present,
+              Confirmed,
+              Refused refusal "bad-txns-in-belowout, value in (0.01) < value out (0.02)",
+              Missing parents "Missing inputs"
+            ]
+      map (decodeVerdict . encodeVerdict) verdicts `shouldBe` map Just verdicts
+      fmap isEntered (decodeVerdict (encodeVerdict (Entered (Took [] 1 1 0)))) `shouldBe` Just True
+      decodeVerdict "A" `shouldBe` Nothing
 
   describe "The mempool of Bitcoin Cash Node" $ do
     let net = bchRegTest

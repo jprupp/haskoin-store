@@ -462,7 +462,9 @@ coreGone k p1 entered replaced
 -- taken out.
 track :: Keeper -> [(TxHash, Int64)] -> [Departure] -> Keeper
 track k entered gone =
-  k {known = foldl' (\m d -> HashMap.delete d.txid m) (foldl' (\m (t, at) -> HashMap.insert t at m) k.known entered) gone}
+  k {known = foldl' (\m d -> HashMap.delete d.txid m) added gone}
+  where
+    added = foldl' (\m (t, at) -> HashMap.insert t at m) k.known entered
 
 -- | A verdict with nothing that left.
 plain :: Verdict -> Admission
@@ -487,7 +489,9 @@ admitCash policy chain origin tx p0 d k
           gone = [Departure e.txid (cashWhy r) | (e, r) <- res.removed]
           made = [(i, CashTx.txId t) | CashAccept.ProofAttached i t <- res.events]
           v = case res.outcome of
-            Right a -> Entered Took {replaced = [], fee = a.baseFee, vsize = fromIntegral a.virtualSize, sigChecks = a.sigChecks}
+            Right a ->
+              Entered
+                Took {replaced = [], fee = a.baseFee, vsize = fromIntegral a.virtualSize, sigChecks = a.sigChecks}
             Left rej -> cashRefusal chain origin (`Cash.member` p0) tx rej
           entered = case v of Entered _ -> [(h, chain.now)]; _ -> []
           k' = (track k entered gone) {pool = OnBitcoinCash policy res.pool d}

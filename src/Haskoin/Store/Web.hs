@@ -259,6 +259,7 @@ import Haskoin.Store.Fleet.Member
     setHealthy,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
+import Haskoin.Store.Fleet.Keeper (Unjudged (..))
 import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest (Standing (..))
 import Haskoin.Store.Ingest.Run (IngestState (..), ingestNamedSTM, ingestState)
@@ -2024,6 +2025,8 @@ handlePostTx st (PostTx tx) =
             "The network decides whether to take it."
           ]
       Publish.NotPooled why -> raise st (UserError (T.unpack why))
+      Publish.Unjudged why ->
+        return (status503, A.pairs ("error" .= ("no-keeper" :: Text) <> "message" .= why))
       Publish.Invalid why -> raise st (UserError (show why))
       Publish.Refused why ->
         raise st (UserError ("A node refused the transaction: " <> T.unpack why))
@@ -2167,11 +2170,13 @@ publishing st =
       Nothing -> return Publish.PoolCannot
       Just m ->
         memberSubmit m tx <&> \case
-          Just (K.Entered _) -> Publish.PoolTook
-          Just K.Present -> Publish.PoolTook
-          Just K.Confirmed -> Publish.PoolInBlock
-          Just (K.Refused _ why) -> Publish.PoolRefused why
-          Just (K.Missing _ why) -> Publish.PoolRefused why
+          Just (Right (K.Entered _)) -> Publish.PoolTook
+          Just (Right K.Present) -> Publish.PoolTook
+          Just (Right K.Confirmed) -> Publish.PoolInBlock
+          Just (Right (K.Refused _ why)) -> Publish.PoolRefused why
+          Just (Right (K.Missing _ why)) -> Publish.PoolRefused why
+          Just (Left NoKeeper) -> Publish.PoolDown "no store of the fleet keeps the mempool now"
+          Just (Left NoAnswer) -> Publish.PoolDown "the store that keeps the mempool did not answer in time"
           Nothing -> Publish.PoolCannot
     heldOf = \case
       Just td

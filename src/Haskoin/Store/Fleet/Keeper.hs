@@ -63,6 +63,14 @@ module Haskoin.Store.Fleet.Keeper
     keeperOffer,
     keeperSubmit,
     keeperProofs,
+    judgedOf,
+
+    -- * The inbox of the keeper
+    Unjudged (..),
+    forward,
+    drainInbox,
+    encodeVerdict,
+    decodeVerdict,
 
     -- * Pieces
     Path (..),
@@ -72,8 +80,9 @@ module Haskoin.Store.Fleet.Keeper
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (foldM, forM, forM_, unless, void)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Functor ((<&>))
 import Data.HashMap.Strict qualified as HashMap
@@ -85,9 +94,14 @@ import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
+import Control.Concurrent (threadDelay)
 import Database.Redis qualified as R
+import GHC.Clock (getMonotonicTimeNSec)
+import System.Random (randomIO)
+import Text.Printf (printf)
 import Haskoin
   ( BlockHash,
     Network (..),
@@ -471,7 +485,18 @@ load env tip = do
         "transactions of the pool in Redis, at",
         blockHashToHex tip
       ]
-  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True, lowFee = HashMap.empty, waiting = HashMap.empty, failed = HashSet.empty}
+  resync
+    env
+    Holding
+      { keeper = k,
+        at = tip,
+        owedIn = [],
+        owedOut = [],
+        dirty = True,
+        lowFee = HashMap.empty,
+        waiting = HashMap.empty,
+        failed = HashSet.empty
+      }
   where
     entered td = case td.block of
       MemRef t -> fromIntegral t
@@ -502,21 +527,174 @@ data Judged = Judged
 -- 'Nothing' if it does not. The mempool is brought to the tip first.
 keeperOffer :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Tx -> IO (Maybe Judged)
 keeperOffer h wayTo tip tx =
-  judge h wayTo tip FromPeer tx <&> fmap (\case
-    Nothing -> Judged {verdict = I.Again, refusal = Nothing}
-    Just adm -> case adm.verdict of
-      Entered _ -> Judged I.Settled Nothing
-      Present -> Judged I.Settled Nothing
-      Confirmed -> Judged I.Settled Nothing
-      Refused refusal _
-        | refusal.kind == TxNotJudged -> Judged I.Again (Just refusal)
-        -- refused for its fee alone: the path into the pool is told that
-        -- it is settled, so that it offers the children that wait for it,
-        -- which may pay for it as a package (the reconsiderable refusals
-        -- of Bitcoin Core)
-        | refusal.reason `elem` feeOnly -> Judged I.Settled (Just refusal)
-        | otherwise -> Judged I.Forged (Just refusal)
-      Missing parents _ -> Judged (I.Orphan parents) Nothing)
+  judge h wayTo tip FromPeer tx <&> fmap (maybe (Judged I.Again Nothing) (judgedOf . (.verdict)))
+
+-- | What the path into the pool is told of a verdict of the mempool.
+judgedOf :: Verdict -> Judged
+judgedOf = \case
+  Entered _ -> Judged I.Settled Nothing
+  Present -> Judged I.Settled Nothing
+  Confirmed -> Judged I.Settled Nothing
+  Refused refusal _
+    | refusal.kind == TxNotJudged -> Judged I.Again (Just refusal)
+    -- refused for its fee alone: the path into the pool is told that it
+    -- is settled, so that it offers the children that wait for it, which
+    -- may pay for it as a package (the reconsiderable refusals of Bitcoin
+    -- Core)
+    | refusal.reason `elem` feeOnly -> Judged I.Settled (Just refusal)
+    | otherwise -> Judged I.Forged (Just refusal)
+  Missing parents _ -> Judged (I.Orphan parents) Nothing
+
+-- | Why a store that does not keep the pool has no verdict of the keeper.
+data Unjudged
+  = -- | no store of the fleet holds the lease of the keeper
+    NoKeeper
+  | -- | the keeper did not answer in time, or could not judge now
+    NoAnswer
+  deriving (Eq, Show, Enum, Bounded)
+
+-- | The list in Redis of what the stores that do not keep the pool ask the
+-- keeper to judge.
+inboxKey :: FleetKeys -> ByteString
+inboxKey keys = keys.prefix <> "fleet:inbox"
+
+-- | The list in Redis where the keeper answers one request.
+answerKey :: FleetKeys -> ByteString -> ByteString
+answerKey keys rid = keys.prefix <> "fleet:answer:" <> rid
+
+-- | The most requests that the inbox keeps: the oldest go first.
+inboxMost :: Integer
+inboxMost = 100000
+
+-- | How long a store waits for the keeper to answer, in seconds.
+answerWait :: Integer
+answerWait = 10
+
+-- | Ask the keeper to judge a transaction, from a store that does not
+-- keep the pool, and wait for its verdict: the request goes to the inbox
+-- in Redis, and the keeper answers it in a list of its own, which
+-- expires half a minute after.
+forward :: KeeperH -> Origin -> Tx -> IO (Either Unjudged Verdict)
+forward h origin tx = getMonotonicTimeNSec >>= \start -> ask (start + fromIntegral answerWait * 1000000000)
+  where
+    env = h.env
+    -- a keeper that could not judge yet, as while it follows the tip,
+    -- is asked again until the time is up
+    ask deadline =
+      keeperOf env >>= \case
+        Nothing -> return (Left NoKeeper)
+        Just _ ->
+          once deadline >>= \case
+            Just (Just v) -> return (Right v)
+            Just Nothing -> do
+              now <- getMonotonicTimeNSec
+              if now + 500000000 < deadline
+                then threadDelay 500000 >> ask deadline
+                else return (Left NoAnswer)
+            Nothing -> return (Left NoAnswer)
+    -- one request: 'Nothing' without an answer, @Just Nothing@ for a
+    -- keeper that could not judge
+    once deadline = handleAny (\_ -> return Nothing) $ do
+      now <- getMonotonicTimeNSec
+      rid <- C.pack . printf "%016x" <$> (randomIO :: IO Word64)
+      let request = B.concat [originByte origin, rid, encode tx]
+          wait = max 1 (fromIntegral ((deadline - min deadline now) `div` 1000000000))
+      _ <- R.runRedis env.redis $ do
+        _ <- R.rpush (inboxKey env.keys) (pure request)
+        R.ltrim (inboxKey env.keys) (negate inboxMost) (-1)
+      R.runRedis env.redis (R.blpop (pure (answerKey env.keys rid)) wait) <&> \case
+        Right (Just (_, answer)) -> Just (decodeVerdict answer)
+        _ -> Nothing
+
+-- | The byte of an origin in a request.
+originByte :: Origin -> ByteString
+originByte = \case
+  FromPeer -> "p"
+  FromClient -> "c"
+
+-- | Judge what the stores that do not keep the pool asked, if this store
+-- keeps it: wait a second for a request, then take a hundred at most,
+-- and answer each.
+drainInbox :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> Maybe BlockHash -> IO ()
+drainInbox h wayTo tip =
+  R.runRedis env.redis (R.blpop (pure (inboxKey env.keys)) 1) >>= \case
+    Right (Just (_, first)) -> do
+      rest <-
+        R.runRedis env.redis (R.sendRequest ["LPOP", inboxKey env.keys, "99"]) <&> \case
+          Right (R.MultiBulk (Just items)) -> [b | R.Bulk (Just b) <- items]
+          _ -> []
+      mapM_ serve (first : rest)
+    _ -> return ()
+  where
+    env = h.env
+    serve request = case parseRequest request of
+      Nothing -> return ()
+      Just (origin, rid, tx) -> do
+        said <- case tip of
+          Nothing -> return Nothing
+          Just t -> join' <$> judge h wayTo t origin tx
+        let answer = maybe "A" (encodeVerdict . (.verdict)) said
+        void . R.runRedis env.redis $ do
+          _ <- R.rpush (answerKey env.keys rid) (pure answer)
+          R.pexpire (answerKey env.keys rid) 30000
+    join' = fromMaybe Nothing
+    parseRequest request = do
+      (o, more) <- B.uncons request
+      origin <- case o of
+        112 -> Just FromPeer
+        99 -> Just FromClient
+        _ -> Nothing
+      let (rid, body) = B.splitAt 16 more
+      tx <- either (const Nothing) Just (decode body)
+      Just (origin, rid, tx)
+
+-- | A verdict as the keeper answers it in Redis. The other stores need
+-- its class and its words, not the details of what entered.
+encodeVerdict :: Verdict -> ByteString
+encodeVerdict = \case
+  Entered _ -> "E"
+  Present -> "P"
+  Confirmed -> "C"
+  Refused r message ->
+    B.concat
+      [ "R",
+        B.singleton (fromIntegral (fromEnum r.kind)),
+        if r.punish then "1" else "0",
+        TE.encodeUtf8 r.reason,
+        "\n",
+        TE.encodeUtf8 message
+      ]
+  Missing parents message ->
+    let ps = take 255 parents
+     in B.concat (["M", B.singleton (fromIntegral (length ps))] <> map encode ps <> [TE.encodeUtf8 message])
+
+-- | A verdict from its answer in Redis. 'Nothing' for the answer of a
+-- keeper that could not judge.
+decodeVerdict :: ByteString -> Maybe Verdict
+decodeVerdict answer = case B.uncons answer of
+  Just (69, _) -> Just (Entered Took {replaced = [], fee = 0, vsize = 0, sigChecks = 0})
+  Just (80, _) -> Just Present
+  Just (67, _) -> Just Confirmed
+  Just (82, more) -> do
+    (k, more') <- B.uncons more
+    (p, rest) <- B.uncons more'
+    kind <- if fromIntegral k <= fromEnum (maxBound :: TxClass) then Just (toEnum (fromIntegral k)) else Nothing
+    let (reason, message) = B.break (== 10) rest
+    Just
+      ( Refused
+          TxRefusal {kind, reason = TE.decodeUtf8Lenient reason, punish = p == 49}
+          (TE.decodeUtf8Lenient (B.drop 1 message))
+      )
+  Just (77, more) -> do
+    (n, rest) <- B.uncons more
+    let (hashes, message) = B.splitAt (32 * fromIntegral n) rest
+    parents <- mapM (either (const Nothing) Just . decode) (pieces hashes)
+    Just (Missing parents (TE.decodeUtf8Lenient message))
+  _ -> Nothing
+  where
+    pieces b
+      | B.null b = []
+      | otherwise = let (x, y) = B.splitAt 32 b in x : pieces y
 
 -- | The reasons of a refusal for the fee alone, which a child that pays
 -- for the transaction can lift.
@@ -561,7 +739,7 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
             (adm, hd2) <- case pairOf adm0 hd1 of
               Just (parent, child)
                 | origin == FromPeer && HashSet.member (txHash child) hd1.failed ->
-                    return (Admission {verdict = packageRefused, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd1)
+                    return (adm0 `saying` packageRefused, hd1)
                 | origin == FromPeer -> package now parent child adm0 hd1
               _ -> return (adm0, hd1)
             return (Just hd2, Just (Just adm))
@@ -608,7 +786,8 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
               out <- withdrawSome env tip [d.txid | d <- pkg.departed, d.why /= Replaced]
               forM_ [(t, v) | t <- [parent, child], Just v <- [verdictOf t]] (uncurry countedV)
               let v = fromMaybe adm0.verdict (verdictOf tx)
-              return (Admission {verdict = v, departed = pkg.departed, madeProofs = []}, hd' {owedOut = out <> hd'.owedOut})
+              let adm = Admission {verdict = v, departed = pkg.departed, madeProofs = []}
+              return (adm, hd' {owedOut = out <> hd'.owedOut})
             childSaid -> do
               let failed
                     | HashSet.size hd.failed >= 1000 = HashSet.singleton (txHash child)
@@ -618,7 +797,8 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
                         Just r@(Refused {}) -> r
                         _ -> packageRefused
                     | otherwise = adm0.verdict
-              return (Admission {verdict = v, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd {keeper = k, failed})
+              return (adm0 `saying` v, hd {keeper = k, failed})
+    saying adm v = Admission {verdict = v, departed = adm.departed, madeProofs = adm.madeProofs}
     packageRefused =
       Refused
         TxRefusal {kind = TxNotRelayed, reason = "package-not-accepted", punish = False}

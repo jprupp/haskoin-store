@@ -485,6 +485,8 @@ holds:
 | `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Keeper`): set if absent or held by the caller, for ten seconds |
 | the mempool of the keeper | the keeper alone | one `MVar` (`holding`): a judgement, a turn and a load each take it whole, so the mempool, the tip that it is on and what the view is owed change together |
 | the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdraw`, which give way to the floor and to what a move left marked; what they do not write stays owed |
+| `fleet:inbox` | written by the stores that do not keep the pool, read by the keeper | each request is one `RPUSH`, taken whole by one `BLPOP` or `LPOP`: a request is judged once, by whoever keeps the pool when it is taken |
+| `fleet:answer:<number>` | the keeper writes it, the one store that asked reads it | a number drawn at random for each request; the list expires after half a minute |
 
 Two keepers at once can happen only if one stalls past its lease and
 goes on: the old one can then write once more. Its write is a decision
