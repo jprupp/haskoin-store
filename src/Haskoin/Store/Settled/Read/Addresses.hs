@@ -47,12 +47,26 @@
 -- the script that the address gives: a script can name an address with
 -- pushes that are not the shortest, and haskoin-store answers with the
 -- script as it is.
+--
+-- == Two scripts with one key
+--
+-- A record is named by 12 bytes of the SHA-256 of a script. Two scripts
+-- with the same 12 bytes share one record: its totals and its lists are
+-- those of both. Nobody can find a second script for the key of a given
+-- one (2^96 attempts), but anyone can make two scripts of his own that
+-- share a key (2^48 attempts, a birthday search). Each output read is
+-- compared with the address asked by its address, not by its key: an
+-- output that has the key and pays another address is left out, and the
+-- reader says that the record is shared. "Haskoin.Store.Settled.Read"
+-- then answers from the exact path.
 module Haskoin.Store.Settled.Read.Addresses
   ( Records (..),
     findRecords,
     settledTotals,
     settledHistory,
     txRefs,
+    checkedTxRefs,
+    foreignOutput,
     settledUnspent,
     newestOutputs,
     wholeGroups,
@@ -69,7 +83,7 @@ import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as BSS
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Settled.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
@@ -83,6 +97,9 @@ import Haskoin.Store.Settled.Read.Txs (SettledTx (..), readTx)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
 import Haskoin.Transaction.Common (Tx (..), TxHash, TxOut (..))
+import Haskoin.Address (Address, scriptToAddressBS)
+import Haskoin.Network.Data (Network)
+import Haskoin.Util (eitherToMaybe)
 import Text.Printf (printf)
 
 -- | The records of an address in the two address files, each with one
@@ -123,11 +140,26 @@ settledHistory index records = newestOfBoth (pageIn index.addresses.recent recor
 -- | Transactions by their numbers, each by its id and its place in the
 -- chain, in the order of the numbers.
 txRefs :: Confirmed -> [Word32] -> Lookup [TxRef]
-txRefs confirmed = inParallel confirmed.index refOf
+txRefs confirmed = fmap (map fst) . checkedTxRefs confirmed Nothing
+
+-- | Transactions by their numbers, as 'txRefs', each with whether it
+-- shows that the record is shared ("Two scripts with one key", above): an output of the
+-- transaction has the key of the address, and pays another address. With
+-- no address, nothing is looked at, and no transaction shows it.
+checkedTxRefs :: Confirmed -> Maybe (AddressKey, Address) -> [Word32] -> Lookup [(TxRef, Bool)]
+checkedTxRefs confirmed owner = inParallel confirmed.index refOf
   where
     refOf number = do
       tx <- readTx confirmed AddressFile number
-      lift (evaluate (force TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}))
+      let shared = maybe False (\(key, address) -> any (foreignOutput confirmed.index.network key address) tx.tx.outputs) owner
+      lift (evaluate (force (TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, shared)))
+
+-- | Whether an output has the key of an address and pays another address:
+-- the two scripts share their first 12 bytes of SHA-256 ("Two scripts with one key", above).
+foreignOutput :: Network -> AddressKey -> Address -> TxOut -> Bool
+foreignOutput network key address output =
+  addressKey network output.script == Just key
+    && eitherToMaybe (scriptToAddressBS network output.script) /= Just address
 
 -- | The newest unspent outputs of an address in the settled blocks, at or
 -- below a transaction number when one is given: so many at least, or all
@@ -249,14 +281,21 @@ data UnspentOutput = UnspentOutput
 -- | The transactions of unspent outputs of an address, each read once,
 -- several at once, and each output checked against its transaction: see
 -- the head of the module. The outputs keep their order.
-unspentTxs :: Confirmed -> AddressKey -> [Output] -> Lookup [UnspentOutput]
-unspentTxs confirmed key outputs = do
+--
+-- An output whose script has the key of the address and pays another
+-- address is not a defect: the record is shared by two scripts
+-- ("Two scripts with one key", above). It is left out, and the answer says that the record is
+-- shared, so that the caller can answer from the exact path.
+unspentTxs :: Confirmed -> AddressKey -> Address -> [Output] -> Lookup ([(Word32, UnspentOutput)], Bool)
+unspentTxs confirmed key address outputs = do
   let byTx = IntMap.fromListWith (flip (<>)) [(fromIntegral output.tx, [output]) | output <- outputs]
   checked <- Map.fromList . concat <$> inParallel confirmed.index checkTx (IntMap.toList byTx)
-  forM outputs $ \output ->
+  found <- forM outputs $ \output ->
     -- Never Nothing: every output was checked
     maybe (defect AddressFile (printf "output %d of transaction %d was not read" output.position output.tx)) pure (Map.lookup (output.tx, output.position) checked)
+  pure ([(output.tx, unspent) | (output, Just unspent) <- zip outputs found], any isNothing found)
   where
+    network = confirmed.index.network
     checkTx (number, wanted) = do
       found <- readTx confirmed AddressFile (fromIntegral number)
       forM wanted $ \output -> do
@@ -264,9 +303,12 @@ unspentTxs confirmed key outputs = do
         txOut <- case drop (fromIntegral at) found.tx.outputs of
           txOut : _ | output.position >= found.firstOutput -> pure txOut
           _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)
-        unless (addressKey confirmed.index.network txOut.script == Just key && txOut.value == output.amount) $
+        unless (addressKey network txOut.script == Just key && txOut.value == output.amount) $
           defect AddressFile (printf "output %d of transaction %d does not pay the address the amount that the record gives" at output.tx)
-        -- Every field evaluated: the bytes of the transaction are not kept
-        let !script = BSS.toShort txOut.script
-        unspent <- lift (evaluate UnspentOutput {txid = found.txid, height = found.height, position = found.position, index = at, value = txOut.value, script})
-        pure ((output.tx, output.position), unspent)
+        if eitherToMaybe (scriptToAddressBS network txOut.script) /= Just address
+          then pure ((output.tx, output.position), Nothing)
+          else do
+            -- Every field evaluated: the bytes of the transaction are not kept
+            let !script = BSS.toShort txOut.script
+            unspent <- lift (evaluate UnspentOutput {txid = found.txid, height = found.height, position = found.position, index = at, value = txOut.value, script})
+            pure ((output.tx, output.position), Just unspent)
