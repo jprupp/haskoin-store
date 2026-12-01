@@ -61,15 +61,15 @@ packages:
   original:
     hackage: podman-test-0.1.0
 - completed:
-    commit: dd26fa2865e2377983a26a4241d97647465b087a
+    commit: 4158443e69f415b51397f45d63a5018c96c5302c
     git: /home/jprupp/Source/haskoin-core
     name: haskoin-core
     pantry-tree:
-      sha256: 5b854d808c1bcce266c13d0a6c9cc46862937daa8c00fa2639b38349105eadbe
-      size: 27760
+      sha256: 86090084cb8397424e7f69ca48f4b087075213310ffd7443dfbe27ba9a2018d9
+      size: 30545
     version: 4.0.0
   original:
-    commit: dd26fa2865e2377983a26a4241d97647465b087a
+    commit: 4158443e69f415b51397f45d63a5018c96c5302c
     git: /home/jprupp/Source/haskoin-core
 - completed:
     commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc

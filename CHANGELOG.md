@@ -111,8 +111,10 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 - `Haskoin.Store.Logic.importBlock` does not validate, as before, and is
   now only for tools and tests that make their own blocks: the block
   store calls `acceptBlock`.
-- Pins: haskoin-core `dd26fa28` (its type `Chain` is `ChainFamily`),
-  haskoin-node `92dc594c`, haskoin-store-data `7c864e3d`.
+- Pins: haskoin-core `4158443e` (its type `Chain` is `ChainFamily`; it
+  adds the mempools of both nodes and the address manager, which the store
+  does not use yet), haskoin-node `92dc594c`, haskoin-store-data
+  `7c864e3d`.
 - **Database version 25, and no migration.** A store refuses a database of
   an older version when it starts, with a message, and leaves it as it
   was: start with an empty database folder and an empty folder of block
