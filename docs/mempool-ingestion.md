@@ -364,7 +364,21 @@ and the store showed it, as a payment to a wallet that was never made
 or as coins spent that were not.
 
 So the machine knows which peers are nodes of the operator (`Own`), and
-which transactions those vouch for. The runner looks at any other
+which transactions those vouch for.
+
+**A store validates every transaction before it offers it**, whoever
+named it ([validation.md](validation.md)): the relay rules of the node
+and the script of every input (`memberOfferJudged`). The machine is not
+changed by this. It is told `Forged` for a transaction that validation
+refuses, and never `Unverified`, since the store now runs the scripts
+that it could not. The runner logs the reject string of the node, and on
+Bitcoin Cash disconnects a stranger whose transaction breaks a rule of
+the chain. So the table below is what a member without validation does,
+which is now only a member of the tests of the pool alone: with
+validation the first row has every transaction that passes, the second
+every one that does not, and the third is empty.
+
+Without validation, the runner looks at any other
 transaction before it offers it (`judgeRelayed` of haskoin-core, in
 `memberOfferTimed`), when the outputs that it spends are there:
 

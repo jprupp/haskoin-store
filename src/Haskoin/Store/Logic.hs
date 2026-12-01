@@ -30,8 +30,9 @@
 --
 -- = Importing a block in stages
 --
--- 'importBlock' works in four stages, so that a full block takes a second
--- or two and not eighteen, as it did on a store of mainnet whose disk and
+-- 'importBlock' works in four stages, and 'acceptBlock' in the same four
+-- with validation between the second and the third, so that a full block
+-- takes a second or two and not eighteen, as it did on a store of mainnet whose disk and
 -- cores were mostly idle. What cost the time was thirty thousand reads of
 -- the database, one after another from one thread, many of them of a key
 -- that had been read already.
@@ -55,22 +56,24 @@
 -- the values when they are read ('addChainTx',
 -- "Haskoin.Store.Database.Merge").
 --
--- = A mined block is not validated
+-- = Validation comes first
 --
--- A block that gets here was mined: it passed proof of work, and the node
--- that the store follows took it. The store takes it that its
--- transactions are valid: every output that the block spends is unspent
--- in the chain or made by a transaction of the block, and none is spent
--- twice. Checking that is the work of the node, and each check here was a
--- read of the database for every input of every block. So the import
--- reads what it needs to write the block, and nothing to check it:
+-- A store is a full node: 'acceptBlock' validates a block with the rules of
+-- the network before any change is made ("Haskoin.Store.Validate",
+-- @docs\/validation.md@), and a block that fails throws there, with a
+-- batch that has nothing in it. Then it runs the rules of this module with
+-- the coins that validation says the block spends.
+--
+-- So the rules of the indexes read what they need to write a block, and
+-- nothing to check it:
 --
 -- * __No spender of the chain is read.__ A block writes its spenders as
 --   merge records and never reads a group of them.
 --
--- * __An output that the block makes is not read from the database.__ The
---   rules find it in the changes of the batch, as each transaction is
---   applied after those that it spends ('readAheadBlock').
+-- * __An output that the block makes is not read from the database__ by
+--   these rules. They find it in the changes of the batch, as each
+--   transaction is applied after those that it spends ('readAheadBlock').
+--   Validation reads them where the node checks BIP 30.
 --
 -- * __Only a coinbase is looked up in the chain__, in case it is confirmed
 --   already. That happened to two coinbases of 2010, and it is data, not
@@ -83,15 +86,16 @@
 -- ('sortTxs', needed on Bitcoin Cash, whose blocks are in the order of the
 -- hashes).
 --
--- A block that breaks the assumption is promised one thing: it is written
--- whole or not at all, since a batch that throws writes nothing
--- ("Haskoin.Store.Database.Writer"). It is still refused when the one
--- read that stays finds nothing: an output that does not exist, that the
--- chain has as spent, or that an earlier transaction of the block spent,
--- is not there to be read, and the block is an 'Orphan'. A transaction
--- that spends one output twice stops the batch too, when it comes to
--- spend what it just spent ('addChainTx'): a look in the changes of the
--- batch, in memory.
+-- 'importBlock' is the same import without validation, for a tool or a
+-- test that makes its own blocks. A block that is not valid is promised
+-- one thing there: it is written whole or not at all, since a batch that
+-- throws writes nothing ("Haskoin.Store.Database.Writer"). It is still
+-- refused when the one read that stays finds nothing: an output that does
+-- not exist, that the chain has as spent, or that an earlier transaction
+-- of the block spent, is not there to be read, and the block is an
+-- 'Orphan'. A transaction that spends one output twice stops the batch
+-- too, when it comes to spend what it just spent ('addChainTx'): a look
+-- in the changes of the batch, in memory.
 module Haskoin.Store.Logic
   ( ImportException (..),
     initBest,
@@ -900,10 +904,10 @@ less what x y
 -- comparing them: hashing an address, as 'nub'' does, costs more than the
 -- few comparisons that a transaction needs. Each output is asked for
 -- again as it is spent, which the batch answers from memory: it is how a
--- transaction that spends an output twice is stopped. A mined block is
--- not validated, and this look is the one thing here that does nothing
--- else. It stays because it costs nothing that could be measured: the
--- benchmark took as long without it (@docs\/block-import.md@).
+-- transaction that spends an output twice is stopped in an import
+-- without validation ('importBlock'). It stays because it costs nothing
+-- that could be measured: the benchmark took as long without it
+-- (@docs\/block-import.md@).
 --
 -- = Nothing is read to be changed
 --

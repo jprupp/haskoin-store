@@ -92,8 +92,9 @@ and the files say nothing that the store needs to find a block.
    Each is an unspent output of the database with its amount, its script,
    the height of its block and its place in it; a coinbase is the first
    transaction of its block. That is all the undo data needs.
-2. Its undo data is made from those coins and the block
-   (`undoFromChanges`).
+2. The block is validated with those coins ([validation.md](validation.md)).
+   Its undo data is made from the coins that validation says it spends,
+   and the block (`undoFromChanges`).
 3. The block record goes at the end of the current block file, and the
    undo record at the end of the undo file of the same number.
 4. Both files are synced.
@@ -213,7 +214,9 @@ transactions pays the syncs alone, a few milliseconds.
 - **Transaction bodies out of RocksDB.** A transaction is then read from
   its block in the files, at a place that the index gives.
 - **Undo from the files.** A reorganisation then undoes a block with its
-  undo record, without reading the transactions that it spent.
+  undo record, without reading the transactions that it spent. Today the
+  record is read to check what the revert gives back, coin for coin
+  ([validation.md](validation.md)).
 - **Starting from a node's files.** A store copies or reflinks the folder
   of a node, checks it with the readers of haskoin-core, and imports the
   blocks with their undo records, on every core, with no lookup of a coin.

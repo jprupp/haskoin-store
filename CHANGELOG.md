@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The store is a full node** (`docs/validation.md`). Every block is
+  validated against the store's own coins before it changes the database,
+  and every transaction before it is offered to the pool, with the rules
+  of haskoin-core 4: those of Bitcoin Core 32.1 on Bitcoin and of Bitcoin
+  Cash Node 29.2.0 on Bitcoin Cash, with their reject strings.
+  - A block that fails writes nothing, is marked invalid in the database
+    with what builds on it, and is logged with the reject string of the
+    node; the peer that sent it is disconnected. The store follows the
+    best chain of headers with no block that failed, and goes back to the
+    branch that it left if the one that it left it for fails, from its own
+    block files.
+  - **Hybrid validation**: the scripts of a block below the anchor of its
+    network, or under more than 100 blocks of valid proof of work, are not
+    run. Such a block keeps every check that runs no script.
+  - The script checks of a block run on every core, and those of the
+    transactions that the store validated for the mempool are not run
+    again (the script cache, `--script-cache`, `SCRIPT_CACHE`).
+  - A reorganisation checks the coins that each reverted block gives back
+    against the undo record of the block in the block files.
+  - The state of the block size limit of Bitcoin Cash is kept for each
+    block. A database that has none works it out from the sizes of its
+    blocks: no migration, and the database version stays 25.
+  - `--utxo-commitment` (`UTXO_COMMITMENT`): carry the running hash of the
+    coin set, and check it at the heights where haskoin-core pins a value.
+    Off by default.
+  - `GET /health` has an object `validation`: the anchor, from which
+    height this database validated its chain at each level, the tip, the
+    blocks marked invalid, and what was refused since the store started.
+  - StatsD: `store.block_validate`, `store.block_scripts`,
+    `store.scripts_run`, `store.scripts_cached`, `store.blocks_refused`.
+  - `haskoin-store-bench validate`: what validation adds to the import of
+    a full block, stage by stage.
+  - Library: `Haskoin.Store.Validate` and `.Chain`, `.ScriptCache`,
+    `.State`, `.Coins`, `.Status`; `acceptBlock` and `disconnectBlock` of
+    `Haskoin.Store.Logic`; `memberOfferJudged`; the field `validation` of
+    `StoreConfig`, `Store`, `BlockStoreConfig` and `MemberConfig`. The
+    rules that need a mempool plug in at `PoolPolicy`.
 - **Block files of the store** (`docs/block-files.md`). The store writes
   every block that it imports, and the coins that the block spent, to
   `blk*.dat` and `rev*.dat` of its own, byte for byte the records of
@@ -25,6 +62,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `FileInfoKey` and `LastFileKey`.
 
 ### Changed
+- **A store no longer takes a block or a transaction on the word of a
+  node.** A block that its node sends and that fails validation is
+  refused, and so is a transaction, whoever named it. A transaction that
+  only strangers named and that spends a coin locked by a script is no
+  longer held back until a node of the operator names it: the store runs
+  the script itself, and takes the transaction or refuses it. What stays
+  of `--foreign-peers` is in the README.
+- A transaction for the pool must pass the relay rules of the reference
+  node with no option. A store whose node relays what those rules refuse
+  (`-acceptnonstdtxn`, a larger `-datacarriersize`) does not take those
+  transactions, and no longer ends with the whole mempool of that node.
+- `Haskoin.Store.Logic.importBlock` does not validate, as before, and is
+  now only for tools and tests that make their own blocks: the block
+  store calls `acceptBlock`.
+- Pins: haskoin-core `9f3b45ec` (its type `Chain` is `ChainFamily`),
+  haskoin-node `92dc594c`, haskoin-store-data `7c864e3d`.
 - **Database version 25, and no migration.** A store refuses a database of
   an older version when it starts, with a message, and leaves it as it
   was: start with an empty database folder and an empty folder of block

@@ -12,8 +12,10 @@ while its disk and half its cores sat idle. The time went into tens of
 thousands of small reads, made one at a time. Now a block goes through
 four stages: work out what the block alone tells, read what it needs
 many keys at a time, apply the rules in memory, and write every change
-at once. Balances and spenders are changed without being read, and a
-mined block is not checked again: the node did that. The cost: a balance
+at once. Balances and spenders are changed without being read. The
+rules of the network are checked in a stage of their own, before any
+change ([validation.md](validation.md)): the indexes read nothing to
+check a block. The cost: a balance
 that recent blocks changed takes a few microseconds more to read, an
 older store cannot open the database, and a block that is not valid is
 promised only that it is written whole or not at all.
@@ -153,17 +155,21 @@ are not compacted yet (`haskoin-store-bench merge` measures it), and an
 older store cannot open the database. The formats are in the Haddock of
 `Haskoin.Store.Database.Merge`.
 
-## What a mined block is not checked for
+## What the indexes do not check
 
-A block that reaches the store was mined: it passed proof of work, and
-the node took it. So the store assumes that its transactions are valid:
+A store validates each block before this page begins: a stage between
+the read ahead and the rules of the indexes runs the rules of the
+network on the block, with the coins that the read ahead brought
+([validation.md](validation.md)). A block that fails writes nothing. So
+the rules of the indexes can take it that the transactions of a block
+are valid:
 
 - every output that the block spends is unspent in the chain, or made by
   a transaction of the block itself;
 - no output is spent twice.
 
-Checking that is the work of the node. Here, each check was a read of
-the database for every input. The worst were blocks of mainnet whose
+They once checked that themselves, before the store validated, and each
+check was a read of the database for every input. The worst were blocks of mainnet whose
 inputs mostly spend outputs of the same block. Those outputs are not in
 the database, and looking for them took up to ten seconds of one block.
 So:
@@ -176,9 +182,10 @@ So:
   the place of the earlier. A transaction with an input cannot be
   confirmed twice, since its input is spent.
 
-A block that breaks the assumption is promised one thing: it is written
-whole or not at all. It is still refused whenever the import cannot read
-what it needs:
+`importBlock`, the import without validation, is kept for tools and
+tests that make their own blocks. A block that breaks the assumption
+there is promised one thing: it is written whole or not at all. It is
+still refused whenever the import cannot read what it needs:
 
 - An input that does not exist, that the chain has spent, or that an
   earlier transaction of the block spent, is not there to read. The

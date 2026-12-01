@@ -99,6 +99,8 @@ owns:
 | the reservation of the syncing peer | haskoin-node's `Lock`, by the store's own `owner` | single owner |
 | the database | the writer, one RocksDB batch per block | single owner |
 | the block files: where the next record goes, the open files to write | `Haskoin.Store.BlockFiles`, under one lock that only the import of a block takes | single owner |
+| the marks of the blocks that failed, the tips left behind, the headers that peers announced | `Haskoin.Store.Validate.Chain`; the marks and the tips also in the database | single owner writes; others read |
+| what the database says that it validated, the state of the rules after each block, the hash of the coin set | `Haskoin.Store.Validate.State`, in the batch of the block | single owner |
 
 The store asks one peer at a time for blocks, the syncing peer. A peer
 that is too slow is passed over, and the next is asked. The rules of the
@@ -112,6 +114,27 @@ machine (`Sync`), each a property of `SyncSpec`:
   `forget` is for a peer that disconnected. `finish` is for one that is
   still connected, and keeps what it owes.
 - **Once each.** A peer owes each block once, and a block is wanted once.
+
+**Validation shares two things with other threads**
+([validation.md](validation.md)), and both are one value swapped whole:
+
+- **The marks of the blocks that failed** are written by the block
+  store's thread alone, to the database first and then to a `TVar`.
+  Others read the `TVar` to know the followed tip: the path into the
+  pool, which asks whether the store is in sync, and `/health`. A reader
+  that sees the set a moment before a mark sees the tip of a moment
+  before, as with any new block.
+- **The script cache** is one `IORef` of an immutable value. The path
+  into the pool adds a transaction to it, and the block store's thread
+  reads it and takes out what a block confirmed, each with one atomic
+  swap. The import of a block takes the value once, before it validates,
+  and works with that. An entry that arrives during the block is not
+  seen by it, and the block runs those scripts: slower, never wrong. An
+  entry that the block takes out while the path adds it again stays, and
+  is true: an entry says only that the scripts of a transaction pass.
+
+The counts of what was validated are an `IORef` changed with
+`atomicModifyIORef'` from both threads.
 
 A reader of the database never sees half a block: a batch is one write,
 and the web server reads through a snapshot that the block store's

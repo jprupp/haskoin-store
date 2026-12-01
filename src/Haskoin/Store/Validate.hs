@@ -106,7 +106,6 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.Maybe (isJust)
 import Data.Text (Text)
 import GHC.Clock (getMonotonicTime)
 import GHC.Conc (par, pseq)
@@ -125,7 +124,15 @@ import Haskoin
   )
 import Haskoin.Store.Data (BlockRef (..), Unspent (..))
 import Haskoin.Store.Database.Writer (onAllCores)
-import Haskoin.Store.Validate.ScriptCache (ScriptCache, defaultLimit, forget, newScriptCache, remember, snapshot)
+import Haskoin.Store.Validate.ScriptCache
+  ( ScriptCache,
+    defaultLimit,
+    entries,
+    forget,
+    newScriptCache,
+    remember,
+    snapshot,
+  )
 import Haskoin.Validation
   ( AcceptedDetails (..),
     AcceptedTx (..),
@@ -143,6 +150,7 @@ import Haskoin.Validation
     forceScriptJob,
     invalidBlockReason,
     invalidTxReason,
+    noKnownScripts,
     prepareBlock,
     preparedJobs,
     processBlockHybrid,
@@ -368,14 +376,20 @@ checkBlock ::
   IO (Either InvalidBlock Checked)
 checkBlock v tip st ctx view block = case validationLevel v.net ctx.height tip of
   AllRules -> do
-    known <- snapshot v.cache
+    -- with nothing in the cache, as while a chain is synced, no
+    -- transaction is hashed to be looked up in it
+    held <- entries v.cache
+    known <- if held == 0 then return noKnownScripts else snapshot v.cache
     start <- getMonotonicTime
     case prepareBlock known v.net st ctx view block of
       Left e -> return (Left e)
       Right prepared -> do
         let jobs = preparedJobs prepared
-            spared = sum [length t.inputs | t <- drop 1 block.txs, isJust (known t)]
+            inputs = sum [length t.inputs | t <- drop 1 block.txs]
         count <- evaluate (length jobs)
+        -- an input has a check to run, or its transaction was in the
+        -- cache
+        let spared = max 0 (inputs - count)
         middle <- getMonotonicTime
         runJobs v.config.threads (map forceScriptJob jobs)
         verdict <- evaluate (finishPreparedBlock prepared)

@@ -191,12 +191,17 @@ info:
 
     ## What the server trusts
 
-    The server follows the chain with the most proof of work, as the network
-    reports it, and checks what it needs to keep its indices consistent: that
-    inputs exist and are not spent twice. It does not validate scripts or every
-    consensus rule, as a full node does. Its answers are what the network says;
-    for payments where a mistake would be costly, wait for confirmations, as with
-    any wallet.
+    The server is a full node. It validates every block before the block
+    changes its database, and every transaction before it enters the mempool,
+    with the rules of the reference node of its chain: Bitcoin Core 32.1 on
+    Bitcoin, Bitcoin Cash Node 29.2.0 on Bitcoin Cash. Two things are left
+    out. The scripts of a block that is under more than 100 blocks of valid
+    proof of work are not run, and neither are those of blocks older than the
+    rules of today. And the rules that need a mempool, such as replacement by
+    fee, are not checked yet. `validation` of `/health` says from which height
+    the server itself validated the chain that it answers from. For payments
+    where a mistake would be costly, wait for confirmations, as with any
+    wallet.
 
     ## Extended public keys
 
@@ -6861,6 +6866,126 @@ components:
             fails, what that may mean. Programs should read `ok` and the
             numbers: the wording may change.
 
+    ValidationStatus:
+      type: object
+      description: |
+        What the server validates, and from which height it validated the
+        chain that it holds. It is no check of the health of the server.
+
+        A block is validated at one of three levels. `scripts`: every rule
+        of the reference node of the chain, the script of every input
+        included. `rules`: every rule that runs no script, for a block that
+        was under more than `hybrid-depth` blocks of valid proof of work when
+        the server took it. `coins`: its Merkle root, and that every input
+        spends a coin that is there, for a block below the `anchor`.
+      required:
+        - enabled
+        - anchor
+        - hybrid-depth
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the server validates blocks and transactions.
+        anchor:
+          type: object
+          description: |
+            The first block that was mined under the rules of today: blocks
+            below it are taken on their proof of work and their coins alone.
+          properties:
+            height:
+              type: integer
+            hash:
+              type: string
+        hybrid-depth:
+          type: integer
+          description: |
+            How many blocks of valid proof of work on top of a block spare its
+            scripts: 100.
+        validated-from:
+          type: object
+          description: |
+            The height from which this server validated the chain that it
+            holds, up to its best block, at each level. `null` where its best
+            block did not reach the level. A database that an older server
+            wrote was not validated below the block where this one took over.
+          properties:
+            coins:
+              type: integer
+              nullable: true
+            rules:
+              type: integer
+              nullable: true
+            scripts:
+              type: integer
+              nullable: true
+        tip:
+          type: object
+          nullable: true
+          description: The best block of the database, the last that passed.
+          properties:
+            height:
+              type: integer
+            hash:
+              type: string
+        following:
+          type: object
+          description: |
+            The tip that the server syncs to: the best chain of headers with
+            no block that failed validation.
+          properties:
+            height:
+              type: integer
+            hash:
+              type: string
+        invalid-blocks:
+          type: integer
+          description: Blocks marked as failed, which are never followed again.
+        commitment:
+          type: boolean
+          description: Whether the server carries the running hash of its coin set.
+        script-cache:
+          type: integer
+          description: |
+            Transactions of the mempool whose scripts are remembered as run.
+        since-start:
+          type: object
+          description: What the server validated since it started.
+          properties:
+            blocks-full:
+              type: integer
+              description: Blocks connected with every rule, their scripts too.
+            blocks-buried:
+              type: integer
+              description: Blocks connected without their scripts.
+            blocks-refused:
+              type: integer
+            scripts-run:
+              type: integer
+            scripts-cached:
+              type: integer
+              description: Inputs of blocks whose scripts the script cache spared.
+            txs-refused:
+              type: integer
+              description: Transactions refused for the mempool.
+            refused:
+              type: array
+              description: |
+                The last blocks refused, the newest first, sixteen at most.
+              items:
+                type: object
+                properties:
+                  hash:
+                    type: string
+                  reason:
+                    type: string
+                    description: |
+                      The reject string of the reference node, such as
+                      `bad-cb-amount`.
+            last-block:
+              type: string
+              nullable: true
+              enum: [coins, rules, scripts]
+              description: The level of the last block connected.
     HealthCheck:
       type: object
       description: |
@@ -6876,7 +7001,8 @@ components:
         `sync` says in one word how it stands.
 
         `warnings`, when there are any, are not checks either: `ok` and the
-        status do not depend on them.
+        status do not depend on them. Nor is `validation`, which says what
+        the server validates.
       required:
         - blocks
         - last-block
@@ -6891,6 +7017,8 @@ components:
         - ok
         - text
       properties:
+        validation:
+          $ref: '#/components/schemas/ValidationStatus'
         blocks:
           description: |
             Whether the imported blocks have caught up with the headers.

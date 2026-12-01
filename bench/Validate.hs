@@ -6,11 +6,12 @@
 -- It makes a regtest chain of 102 blocks: block 1, whose coinbase pays TXS
 -- outputs (7,000) to one key; a hundred blocks with a coinbase alone, so
 -- that those outputs can be spent; and block 102, with TXS transactions
--- that each spend one of them with a real signature (an input script of
--- about 107 bytes) and pay two outputs. On Bitcoin that is about 1.6 MB,
--- a full block by its bytes, and the block of @haskoin-store-bench
--- rawblock@ with signatures that verify. CHAIN is @btc@ (the default) or
--- @bch@.
+-- that each spend one of them with a real signature and pay two outputs.
+-- On Bitcoin the coins are locked to the hash of a key in a witness
+-- program (P2WPKH), and the block is about 1.56 MB and 3.9 million units
+-- of weight, a full block; on Bitcoin Cash to the hash of a key (P2PKH),
+-- and the block is the 1.58 MB of @haskoin-store-bench rawblock@ with
+-- signatures that verify. CHAIN is @btc@ (the default) or @bch@.
 --
 -- The first 101 blocks are imported without validation. Block 102 is then
 -- imported into a database of its own for each of these, with the block
@@ -57,7 +58,7 @@ import Haskoin.Store.Validate
 import Haskoin.Store.Validate.ScriptCache (remember)
 import Haskoin.Validation (ChainContext (..))
 import Haskoin.Validation.BitcoinCashNode.Transaction (txIdKey)
-import Haskoin.Validation.BitcoinCore.Block (coinbaseHeightPrefix)
+import Haskoin.Validation.BitcoinCore.Block (blockWitnessMerkleRoot, coinbaseHeightPrefix)
 import System.FilePath ((</>))
 import Text.Printf (printf)
 
@@ -182,9 +183,12 @@ blocks :: Network -> Int -> [(Block, BlockNode)]
 blocks net n = funding : (empties <> [full])
   where
     key = fromMaybe (error "no key") (decodeSecKey (B.replicate 32 7))
-    public = derivePublicKey (wrapSecKey True key)
-    paid = PayPKHash (pubKeyHash public)
-    script = "\x76\xa9\x14" <> encode (pubKeyHash public) <> "\x88\xac"
+    hash = pubKeyHash (derivePublicKey (wrapSecKey True key))
+    segwit = net.chain == Bitcoin
+    paid = if segwit then PayWitnessPKHash hash else PayPKHash hash
+    script
+      | segwit = "\x00\x14" <> encode hash
+      | otherwise = "\x76\xa9\x14" <> encode hash <> "\x88\xac"
     fundingTx = coinbaseOf 1 [TxOut 5000 script | _ <- [1 .. max 1 n]]
     funding = mine net net.genesisHeader 1 fundingTx []
     empties = drop 1 (scanl next funding [2 .. 101])
@@ -199,7 +203,21 @@ blocks net n = funding : (empties <> [full])
     ordered
       | net.chain == BitcoinCash = sortOn (txIdKey . txHash) spenders
       | otherwise = spenders
-    full = mine net (fst (last empties)).header 102 (coinbaseOf 102 [TxOut 5000 script]) ordered
+    lastCoinbase
+      | segwit = committing (coinbaseOf 102 [TxOut 5000 script]) ordered
+      | otherwise = coinbaseOf 102 [TxOut 5000 script]
+    full = mine net (fst (last empties)).header 102 lastCoinbase ordered
+
+-- | A coinbase with the commitment to the witnesses of these transactions
+-- as its last output, and the 32 bytes that go with it as its witness
+-- (BIP 141).
+committing :: Tx -> [Tx] -> Tx
+committing cb txs = Tx cb.version cb.inputs (cb.outputs <> [TxOut 0 commitment]) [[reserved]] cb.locktime
+  where
+    reserved = B.replicate 32 0
+    -- the root counts the coinbase as zeros, whatever it holds
+    root = blockWitnessMerkleRoot (Block btcRegTest.genesisHeader (cb : txs))
+    commitment = B.pack [0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed] <> encode (doubleSHA256 (encode root <> reserved))
 
 -- | A coinbase at a height with these outputs: its input script starts
 -- with the height, as BIP 34 asks.
