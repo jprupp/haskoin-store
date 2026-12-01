@@ -594,6 +594,8 @@ test-suite spec
       Haskoin.Store.Settled.Kernel.Sha256Spec
       Haskoin.Store.Settled.Kernel.SortSpec
       Haskoin.Store.Settled.Kernel.SpendSpec
+      Haskoin.Store.Settled.ReadModel
+      Haskoin.Store.Settled.ReadSpec
       Haskoin.Store.Settled.RegtestAddresses
       Haskoin.Store.Settled.RegtestData
       Haskoin.Store.Settled.RegtestReads
