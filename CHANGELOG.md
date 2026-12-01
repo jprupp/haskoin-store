@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   output that can never be spent (`OP_RETURN`, a script over 10,000
   bytes) and nothing of the genesis block, as a bootstrap. A database
   of an earlier version keeps such keys; validation leaves them out.
+- Requests read the settled files of every generation, not of the first
+  one only: `Settled.Generations` opens a later one by its manifest, on
+  the tables of the base files of the one before, and the block store
+  closes a generation when no view names it, before it deletes its files.
 - `haskoin-store-bootstrap` leaves the running hash of the coins in
   `settled/coinhash`, for a store that carries it.
 - The API over the settled files (`docs/settled-api.md`): the readers of the

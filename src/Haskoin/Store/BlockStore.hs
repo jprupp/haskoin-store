@@ -233,6 +233,7 @@ import Haskoin.Store.Database.Writer
 import Haskoin.Store.Database.Writer qualified as W
 import Haskoin.Store.Settled.Fold (generationsOnDrive, removeGeneration, settleStart)
 import Haskoin.Store.TipLayer.Fold (FoldFailed (..), foldDepth, foldDue, foldEvery, foldStore)
+import Haskoin.Store.Settled.Generations (forgetGeneration)
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic
   ( ImportException (..),
@@ -709,7 +710,11 @@ foldIfDue self =
               return now
       onDrive <- Set.fromList <$> generationsOnDrive folder
       gone <- self.config.retired current.generation onDrive
-      forM_ (Set.toList gone) (removeGeneration folder))
+      -- the generations that requests opened are closed first: no view
+      -- names them, so no request reads them
+      forM_ (Set.toList gone) $ \g -> do
+        forM_ self.config.db.settled (`forgetGeneration` g)
+        removeGeneration folder g)
 
 -- | The metrics of the validation of the block that was just connected.
 noteValidation :: BlockStore -> IO ()

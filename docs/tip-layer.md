@@ -283,8 +283,19 @@ How this is known: sampled. The properties of
 retired while a request reads a view of it, none twice, never the
 current one, and once every view is gone only the current one is left.
 The block store deletes them after each block (`removeGeneration`).
-A reader that is not a view of the member, such as a query outside of
-a request, is not counted: it must hold its files open.
+
+Every reader of the settled files is a view: the queries of a request
+(`layeredRead`) are made inside `withViewAt`, the cache of xpubs builds
+its entries inside a view too, and the readers outside a request
+(`chainRead`) read the database alone, no settled file. So the count of
+views is the count of readers. The generations that requests opened are
+kept open by `Haskoin.Store.Settled.Generations`, a later one on the
+tables of the base files of the one before; the block store closes a
+generation there when it retires it (`forgetGeneration`), then deletes
+its files. How this is known: by construction for the list of readers
+(the callers of `layeredRead`); tested for the opening of generation 1
+beside generation 0, and the closing and deletion of 0
+(`TipLayer.FoldSpec`).
 
 **`spenders.dat` is shared by every generation, and written in place.**
 A reader of generation `G` that runs during or after a fold to `G+1` can

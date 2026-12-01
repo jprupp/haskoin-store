@@ -43,7 +43,15 @@ import Haskoin.Store.Settled.Files.Manifest (Manifest (..), SortedFile (..), Sor
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
 import Haskoin.Store.Settled.Files.Txids (txidSize)
 import Haskoin.Store.Settled.Files.Txs (txPlaceSize)
-import Haskoin.Store.Settled.Fold (FoldStep (..), journalPath, manifestOf, settleStart)
+import Haskoin.Store.Settled.Fold (FoldStep (..), journalPath, manifestOf, removeGeneration, settleStart)
+import Haskoin.Store.Settled.Generations
+  ( NoGeneration (..),
+    closeGenerations,
+    forgetGeneration,
+    generationAt,
+    newGenerations,
+  )
+import Haskoin.Store.Settled.Read (rawBlock, settledTop)
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
 import Haskoin.Store.TipLayer.Fold (foldStore)
 import Haskoin.Store.TipLayer.Start (takeOver)
@@ -199,6 +207,25 @@ spec = describe "the fold of a store" $ do
       built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
       differing folded built `shouldBe` []
       doesFileExist (journalPath lower.indexDir) `shouldReturn` False
+      -- requests open both generations, the later one on the tables of
+      -- the first; the first is closed when it is retired, and its files
+      -- then go
+      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      g0 <- generationAt gens 0
+      g1 <- generationAt gens 1
+      (settledTop g0, settledTop g1) `shouldBe` ((first.height, first.hash), (second.height, second.hash))
+      forgetGeneration gens 0
+      removeGeneration lower.indexDir 0
+      g1' <- generationAt gens 1
+      settledTop g1' `shouldBe` (second.height, second.hash)
+      rawBlock g1' second.hash >>= \case
+        Right (Just bytes) -> B.length bytes `shouldSatisfy` (> 80)
+        _ -> expectationFailure "the later generation does not read its last block"
+      try (generationAt gens 0) >>= \case
+        Left (Unopened 0 _) -> pure ()
+        Left e -> expectationFailure ("not the failure expected: " <> show e)
+        Right _ -> expectationFailure "a generation whose files are gone was opened"
+      closeGenerations gens
       -- a start on the new generation keeps its files, and drops the
       -- manifest of the one before
       _ <- settleStart lower.indexDir 1 >>= either fail return

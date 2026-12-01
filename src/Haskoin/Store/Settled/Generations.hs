@@ -19,15 +19,33 @@
 -- == The design
 --
 -- t'Generations' opens a generation the first time a request asks for it,
--- and keeps it open for the requests after. Generation 0 is the one of the
--- bootstrap, whose manifest is in the folder of the settled files. A fold
--- would make later ones; the fold is not written, so a later generation is
--- refused ('NoGeneration'), and the request that asked fails rather than
--- answering from the wrong files.
+-- by its manifest ('Haskoin.Store.Settled.Fold.manifestOf'), and keeps it
+-- open for the requests after. Generation 0 is the one of the bootstrap;
+-- each fold makes the next. A later generation takes the tables of the
+-- base files from the newest one open, since a fold does not change them.
+--
+-- == Who may read, and when the files go
+--
+-- Every reader of the settled files is a request inside a view of the
+-- database ('Haskoin.Store.Database.Views.withViewAt'), and reads the
+-- generation that its view names. The block store deletes the files of a
+-- generation only when no view names it
+-- ('Haskoin.Store.Database.Views.retiredGenerations'), and a view taken
+-- after a fold names the new one. So no request can open a generation
+-- whose files are gone, or read one that is closed: the block store
+-- closes a generation here ('forgetGeneration') when it retires it, which
+-- is when its last reader is done. A generation closed and named again
+-- (never, by the above) would be opened again from its files.
+--
+-- The files are read through descriptors that stay open, so a generation
+-- that is open still reads its files after they are deleted; closing it
+-- is what gives back their room on the drive, and the memory of its
+-- tables.
 module Haskoin.Store.Settled.Generations
   ( Generations,
     newGenerations,
     generationAt,
+    forgetGeneration,
     closeGenerations,
     NoGeneration (..),
   )
@@ -39,7 +57,8 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Haskoin.Network.Data (Network)
-import Haskoin.Store.Settled.Read (Generation, describeOpenFailure, openGeneration)
+import Haskoin.Store.Settled.Fold (manifestOf)
+import Haskoin.Store.Settled.Read (Generation, describeOpenFailure, openGenerationAt)
 
 -- | The generations that a store has open: see the head of the module.
 data Generations = Generations
@@ -54,9 +73,7 @@ data Generations = Generations
 
 -- | Why a request cannot have the generation that its view names.
 data NoGeneration
-  = -- | the store opens no generation but the first one yet
-    LaterGeneration !Word64
-  | -- | the files of the generation do not open, with the reason
+  = -- | the files of the generation do not open, with the reason
     Unopened !Word64 !String
   deriving (Eq, Show)
 
@@ -73,14 +90,22 @@ generationAt :: Generations -> Word64 -> IO Generation
 generationAt gens number =
   Map.lookup number <$> readMVar gens.opened >>= \case
     Just (generation, _) -> pure generation
-    Nothing
-      | number /= 0 -> throwIO (LaterGeneration number)
-      | otherwise -> modifyMVar gens.opened $ \open -> case Map.lookup number open of
-          Just (generation, _) -> pure (open, generation)
-          Nothing ->
-            openGeneration gens.network gens.folder gens.blocks >>= \case
+    Nothing -> modifyMVar gens.opened $ \open -> case Map.lookup number open of
+      Just (generation, _) -> pure (open, generation)
+      Nothing ->
+        let newest = fst . snd <$> Map.lookupMax open
+         in openGenerationAt gens.network gens.folder (manifestOf gens.folder number) gens.blocks newest >>= \case
               Left failure -> throwIO (Unopened number (describeOpenFailure failure))
               Right (generation, close) -> pure (Map.insert number (generation, close) open, generation)
+
+-- | Closes a generation that no view names any more, if it is open: see
+-- the head of the module. The block store calls it when it retires the
+-- generation, before it deletes its files.
+forgetGeneration :: Generations -> Word64 -> IO ()
+forgetGeneration gens number =
+  modifyMVar gens.opened $ \open -> case Map.lookup number open of
+    Nothing -> pure (open, ())
+    Just (_, close) -> (Map.delete number open, ()) <$ close
 
 -- | Closes every generation. No request may read one afterwards.
 closeGenerations :: Generations -> IO ()
