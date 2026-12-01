@@ -87,6 +87,7 @@ module Haskoin.Store.Bootstrap.Coins
     decodeCoins,
     bucketOf,
     isCoin,
+    rawTx,
   )
 where
 
@@ -100,8 +101,6 @@ import Data.ByteString.Builder (Builder, byteString, shortByteString, toLazyByte
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
 import Data.ByteString.Unsafe (unsafeIndex)
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Serial (deserialize)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -116,11 +115,10 @@ import Haskoin
     ChainFamily (..),
     Network (..),
     OutPoint (..),
-    Tx (..),
-    TxHash,
+    TxHash (..),
     TxOut (..),
+    doubleSHA256,
     headerHash,
-    txHash,
   )
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Data (BlockRef (..))
@@ -422,9 +420,9 @@ blockCoins net bits buckets sums height entry places raw start = foldM tx start 
     tx !acc i
       | B.length places < 8 * count = Left (TxUndecoded height i "the file of transactions is cut")
       | not (any unspent [first .. next - 1]) = Right acc
-      | otherwise = case runGetS deserialize (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
-          Left e -> Left (TxUndecoded height i e)
-          Right decoded -> Right $! foldl' (coin (txHash decoded)) acc (zip [0 ..] decoded.outputs)
+      | otherwise = case rawTx (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
+          Nothing -> Left (TxUndecoded height i "the bytes are no transaction")
+          Just (txid, outputs) -> Right $! foldl' (coin txid) acc (zip [0 ..] outputs)
       where
         first = firstOf i
         next = firstOf (i + 1)
@@ -470,6 +468,77 @@ blockCoins net bits buckets sums height entry places raw start = foldM tx start 
                         pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] part.pending,
                         unspent = part.unspent
                       }
+
+-- | The id and the outputs of a transaction from its bytes in a block,
+-- or 'Nothing' for bytes that are no transaction.
+--
+-- The coins step reads a hundred million transactions for their outputs
+-- alone. The decoder of haskoin-core builds every input, script and
+-- witness of each, and its id means writing the transaction out again
+-- without its witness: that was most of what the step allocated, and the
+-- collector stops every core. This walks the bytes as the scanner kernel
+-- does (a version, a marker and flags in the extended format of BIP 144,
+-- the inputs, the outputs, the witnesses, a lock time), keeps the outputs
+-- as slices, and hashes the bytes where they are: all of them for a
+-- transaction without a witness, and the version, the inputs and outputs
+-- and the lock time for one with.
+rawTx :: ByteString -> Maybe (TxHash, [TxOut])
+rawTx raw = do
+  (inputs, afterCount) <- compact 4
+  -- a count of no input is the marker of the extended format, and the
+  -- byte after it the flags, which are not 0
+  (extended, body, count, start) <-
+    if inputs == 0
+      then do
+        flags <- raw B.!? afterCount
+        if flags == 0
+          then Nothing
+          else (\(n, at) -> (True, afterCount + 1, n, at)) <$> compact (afterCount + 1)
+      else Just (False, 4, inputs, afterCount)
+  afterInputs <- times count input start
+  (outputCount, firstOutput) <- compact afterInputs
+  (outputs, bodyEnd) <- collect outputCount firstOutput []
+  let size = B.length raw
+      slice from to = B.take (to - from) (B.drop from raw)
+      hashed
+        | extended = B.take 4 raw <> slice body bodyEnd <> B.drop (size - 4) raw
+        | otherwise = raw
+  -- the witness of each input, in the extended format, and then the lock
+  -- time, which ends the transaction
+  end <- if extended then times count witness bodyEnd else Just bodyEnd
+  if size /= end + 4
+    then Nothing
+    else Just (TxHash (doubleSHA256 hashed), outputs)
+  where
+    byte at = fromIntegral <$> raw B.!? at :: Maybe Int
+    little at width = foldr (\i acc -> (\b n -> n `shiftL` 8 .|. b) <$> byte (at + i) <*> acc) (Just 0) [0 .. width - 1]
+    compact at =
+      byte at >>= \case
+        0xfd -> (,at + 3) <$> little (at + 1) 2
+        0xfe -> (,at + 5) <$> little (at + 1) 4
+        0xff -> (,at + 9) <$> little (at + 1) 8
+        n -> Just (n, at + 1)
+    times :: Int -> (Int -> Maybe Int) -> Int -> Maybe Int
+    times n step at
+      | n < 0 = Nothing
+      | n == 0 = Just at
+      | at > B.length raw = Nothing
+      | otherwise = step at >>= times (n - 1) step
+    -- a count of items, each with its size
+    witness at = compact at >>= \(items, first) -> times items item first
+    item at = compact at >>= \(size, bytes) -> if size < 0 then Nothing else Just (bytes + size)
+    -- an outpoint of 36 bytes, a script, a sequence number
+    input at = compact (at + 36) >>= \(size, script) -> if size < 0 then Nothing else Just (script + size + 4)
+    collect :: Int -> Int -> [TxOut] -> Maybe ([TxOut], Int)
+    collect n at found
+      | n < 0 = Nothing
+      | n == 0 = Just (reverse found, at)
+      | otherwise = do
+          value <- little at 8
+          (size, script) <- compact (at + 8)
+          if size < 0 || script + size > B.length raw
+            then Nothing
+            else collect (n - 1) (script + size) (TxOut (fromIntegral value) (B.take size (B.drop script raw)) : found)
 
 -- | Four bytes of a number, least significant first, as in an outpoint.
 word32LE :: Word32 -> ByteString

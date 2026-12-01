@@ -9,7 +9,10 @@ import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
 import Data.Text (Text)
-import Haskoin (bchRegTest, btcRegTest)
+import Data.Bytes.Put (runPutS)
+import Data.Bytes.Serial (serialize)
+import Haskoin (Tx (..), bch, bchRegTest, btc, btcRegTest, txHash)
+import Haskoin.Util.Arbitrary (arbitraryTx)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
@@ -47,6 +50,14 @@ spec = do
       map (extractAtOnce 24) [0, 512 * 1024 * 1024, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024]
         `shouldBe` [1, 1, 12, 24]
       map (loadAtOnce 24) [0, 6 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024] `shouldBe` [1, 12, 24]
+  describe "rawTx" $ do
+    prop "gives the id and the outputs that haskoin-core decodes, with a witness or without" $
+      forAll (oneof [arbitraryTx btc, arbitraryTx bch]) $ \tx ->
+        rawTx (runPutS (serialize tx)) === Just (txHash tx, tx.outputs)
+    prop "refuses a transaction that is cut, or has bytes after it" $
+      forAll (arbitraryTx btc) $ \tx ->
+        let bytes = runPutS (serialize tx)
+         in conjoin [rawTx (B.init bytes) === Nothing, rawTx (bytes <> "\0") === Nothing]
   describe "isCoin" $ do
     it "leaves out what can never be spent, as the nodes do" $ do
       isCoin btcRegTest "\x6a\x04test" `shouldBe` False
