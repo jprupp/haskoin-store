@@ -587,7 +587,8 @@ steps settings0 tell = do
         Nothing -> measured tell TakeStep . guarded FileFailed $ do
           node <- openBlocksFolder settings0.net path
           -- a copy waits for the drive: more copies than cores
-          () <$ takeNodeFolder (2 * cores) node settings0.blocksDir settings0.buildDir (\n -> tell . Progress TakeStep n)
+          let progress n = tell . Progress TakeStep n
+          () <$ takeNodeFolder (2 * cores) node settings0.blocksDir settings0.buildDir progress
       pure settings0
   ours <- guarded FileFailed (openBlocksFolder settings.net settings.blocksDir)
   -- 2. the settled files

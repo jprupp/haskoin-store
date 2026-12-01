@@ -23,18 +23,18 @@ the same machine, and never works block by block:
 
 The node keeps running the whole time.
 
-**Status.** The bootstrap runs for both chains, from the folder of a node
-and from its REST interface, and is tested against both nodes. Three
-things described below are designed and not written: each such place says
-so, under "Not written yet".
+**Status.** The bootstrap runs for both chains, from the folder of a node,
+from its REST interface and from the peer-to-peer network, and is tested
+against both nodes. Two things described below are designed and not
+written: each such place says so, under "Not written yet".
 
 ## Words used here
 
 | Word | What it means here |
 | --- | --- |
-| **source** | Where the blocks come from: the `blocks` folder of a node, or its REST interface. Both end as block and undo files of the store. |
+| **source** | Where the blocks come from: the `blocks` folder of a node, its REST interface, or the peers of the network. Each ends as block and undo files of the store. |
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
-| **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. |
+| **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. Peers give nothing of them. |
 | **end height** | The height where the bootstrap ends. The best block of the source when the bootstrap first starts, less a margin (100 blocks). It never moves afterwards. |
 | **settled files** | The flat files that hold the history up to the end height. They are not a database. |
 | **coin** | An output that nothing spends, up to the end height, and that can be spent. |
@@ -126,9 +126,56 @@ coinbase made it. An undo record holds both, and a validator needs both.
 
 The folder is then that of a node, and every step below runs unchanged:
 there is one build, whatever the source. What the node said of the amounts
-and scripts is checked as an undo record's is (step 8). A source with no
-spent outputs at all, the peer-to-peer network, needs the same join to
-carry the amount and the script: that is not written.
+and scripts is checked as an undo record's is (step 8).
+
+**From the peer-to-peer network instead** (`--peer`, `--discover`), for a
+store with no node at all (`Haskoin.Store.Bootstrap.Peers`). Peers give
+headers and blocks, and nothing of the outputs that a block spends. So the
+store makes every undo record itself.
+
+1. **Headers.** A node of haskoin-node syncs the headers from the peers,
+   and checks their work. When it has them and they stay the same for two
+   seconds, the **target** is pinned: the best header less the margin, and
+   its chain, written down. A later start keeps it. The target is the end
+   height: no margin is taken off again.
+2. **Blocks.** The parallel downloader of haskoin-node, in bulk mode, hands
+   each block of that chain over as it arrives, from every peer at once, in
+   any order. One thread appends the blocks to the store's block files.
+   Every second, or every 32 MiB, it flushes the files to the drive, then
+   appends the blocks to a **journal**, then flushes that: no block waits
+   for a sync of its own. The downloader drops a peer that withholds a
+   block, and gives its blocks to the others.
+3. **Records.** A task for each block file, on every core. Each output that
+   can be spent leaves a record: the start of its id, its index, its height
+   and place, whether a coinbase made it, its amount, its script. Each
+   input leaves another: the output that it names, and where it is. Both go
+   to 4,096 buckets by the first bits of the id.
+4. **Join.** A bucket is joined in memory. Each input finds the latest
+   output of its name made before it. The join refuses, and names the
+   input: a **missing output**, a **spend before its creation**, a **double
+   spend**, and the spend of a coinbase less than 100 blocks deep
+   (**coinbase maturity**). An output that can never be spent (`OP_RETURN`,
+   or a script over 10,000 bytes) leaves no record, so an input that names
+   one finds it missing, as in the node.
+5. **Undo files.** For each block file, the undo record of each block, in
+   height order, through the writers of haskoin-core. The same pass checks
+   the amounts: each within the range of money, what a transaction spends
+   covers what it pays, and the coinbase claims no more than the subsidy
+   and the **fees** of its block.
+
+**Starting again.** The journal says which blocks are on the drive. A start
+cuts each block file back to the end of the last block that the journal
+names, and tells the downloader that it has those blocks: they are never
+asked for again. Steps 3 to 5 read only the files, and run again from
+nothing after a stop. The headers are in a database of the temporary
+folder.
+
+**What it does not check.** The scripts below the target: the hybrid rule,
+as for the other sources. The tip layer runs every rule on the blocks above
+the target, which it takes from the network. With no `--node-rpc` and no
+commitment pinned by haskoin-core at the target, nobody confirms the
+coins: the hand-over says `Unconfirmed`, and the program prints that the
+coins are unverified.
 
 After this step, nothing reads the files of the node again. The node can
 write, reorganise or be stopped: the bootstrap works on its own copy.
@@ -445,6 +492,8 @@ haskoin-store-bootstrap \
 | `--net` | the network of the node |
 | `--node-blocks DIR` | the `blocks` folder of the node. Without it and without `--node-rest`, the block files that are already in the store's folder. |
 | `--node-rest URL` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
+| `--peer HOST:PORT` | a peer of the network to take the blocks from, instead of a node; repeat it for more |
+| `--discover` | take the blocks from peers found on the seeds of the network |
 | `--node-rpc URL` | the RPC of the node: its best block, asked first, and its commitment, asked at the check |
 | `--node-rpc-socket PATH` | a Unix socket of that RPC |
 | `--dir DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
@@ -597,14 +646,11 @@ drive during the bootstrap; the speed of the server's cores.
 
 Each of these is designed, and is not in the code.
 
-1. **A bootstrap from the peer-to-peer network**, which gives no spent
-   outputs at all: the join of the REST source, carrying the amount and
-   the script of each output too.
-2. **The rules of a block that run no script**, for the blocks up to the
+1. **The rules of a block that run no script**, for the blocks up to the
    end height (`AllButScripts` of haskoin-core). They need each block
    decoded with its spent outputs and its place on the chain, which the
    scan has. The design: a task for each block file, as the coins step.
-3. **A commitment pinned below the end height.** The check compares at the
+2. **A commitment pinned below the end height.** The check compares at the
    end height only. For a lower pinned height, the coins would be carried
    back over the blocks in between.
 ## What comes from haskoin-indexer

@@ -1132,6 +1132,14 @@ and only then writes them to the database, with the place of every block.
   folder where the files cannot be shared, about a tenth of it for the
   settled files and three tenths for temporary files (`--build-dir`).
 
+A store with no node of its own takes the blocks from the peer-to-peer
+network instead: `--peer HOST:PORT` (repeat it) or `--discover`. The
+headers come first, the blocks below the best header less `--margin` then
+come from every peer at once, in any order, and the store makes the undo
+records itself, by a join of every input with the output that it spends.
+Without `--node-rpc`, and with no commitment pinned at that height, the
+program says plainly that the coins are unverified.
+
 `docs/bootstrap.md` has every step, the formats, what is checked and what
 is trusted, what was measured, and what is not written yet.
 
@@ -1334,6 +1342,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Bootstrap.Take` | The files of a node taken as the store's, sharing their blocks where the file system can |
 | `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, hashed, and loaded into the database |
 | `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, and what its coins hash to |
+| `Haskoin.Store.Bootstrap.Peers` | The blocks of the peer-to-peer network into block files, and the undo records made by a join of every input with its output |
 | `Haskoin.Store.Settled.Build.*` | The settled files, step by step: the scan, the join of spends and outputs, the ids, the addresses |
 | `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |
 | `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |

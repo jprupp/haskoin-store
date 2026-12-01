@@ -34,7 +34,11 @@
 --    peer at once, in any order. One thread appends them to the block
 --    files of the store. Every second or 32 MiB, the files are flushed to
 --    the drive, then a __journal__ of the blocks written is, then the
---    blocks count as stored: no block waits for a sync of its own.
+--    blocks count as stored: no block waits for a sync of its own. The
+--    downloader starts with the node, before the target is known: it
+--    learns only of the peers that connect after it starts. A block that
+--    it hands over before the target is pinned waits for it, which its
+--    memory budget bounds.
 -- 3. __Records.__ Each block file is read again, a task for each file on
 --    every core. Each output that can be spent leaves a record of what it
 --    is (the start of its id, its index, its height and place, whether a
@@ -109,7 +113,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
 import Control.Concurrent.STM
   ( TBQueue,
     TVar,
@@ -122,7 +126,7 @@ import Control.Concurrent.STM
     tryReadTBQueue,
     writeTBQueue,
   )
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, finally, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
@@ -131,6 +135,7 @@ import Data.ByteString.Short (fromShort)
 import Data.Bytes.Get (runGetS)
 import Data.Bytes.Serial (deserialize)
 import Data.Default (def)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -413,8 +418,6 @@ download net source margin magic target build report = do
                 application = noApplication net
               }
       withNode cfg $ \node -> do
-        chain <- pinned node
-        let wanted = V.length chain - 1
         entries <- recover
         let have = Set.fromList (map (.hash) entries)
             heights = IntSet.fromList [fromIntegral e.height | e <- entries]
@@ -424,31 +427,40 @@ download net source margin magic target build report = do
                 { blockStatus = \h -> pure (if Set.member h have then P.HaveData else P.HeaderOnly)
                 }
         count <- newTVarIO stored
-        report stored wanted
-        unless (stored >= wanted) $ do
-          queue <- newTBQueueIO 64
-          let keep height block =
-                let h = headerHash block.header
-                 in when (height >= 1 && fromIntegral height <= wanted && chain V.! fromIntegral height == h) $
-                      let bytes = S.encode block
-                       in B.length bytes `seq` atomically (writeTBQueue queue (height, h, bytes))
-              config =
-                DownloadConfig
-                  { node,
-                    events = pub,
-                    net,
-                    application = app,
-                    store = keep,
-                    workers = 0,
-                    downloadParams = (params net) {bulk = withBudget source.budget},
-                    startMode = Bulk,
-                    logger = source.logger
-                  }
-          writing <- newWriter magic target work entries
-          withAsync (writer writing queue count) $ \w -> do
-            link w
-            withDownloader config $ \dl -> waitFor dl count wanted stored
-        pure chain
+        -- The downloader learns of the peers as they connect, not of those
+        -- connected before it starts: it starts with the node, and its
+        -- blocks wait for the target, within its budget.
+        target' <- newEmptyMVar
+        queue <- newTBQueueIO 64
+        let keep height block = do
+              chain <- readMVar target'
+              let h = headerHash block.header
+                  wanted = V.length chain - 1
+              when (height >= 1 && fromIntegral height <= wanted && chain V.! fromIntegral height == h) $ do
+                let bytes = S.encode block
+                B.length bytes `seq` atomically (writeTBQueue queue (height, h, bytes))
+            config =
+              DownloadConfig
+                { node,
+                  events = pub,
+                  net,
+                  application = app,
+                  store = keep,
+                  workers = 0,
+                  downloadParams = (params net) {bulk = withBudget source.budget},
+                  startMode = Bulk,
+                  logger = source.logger
+                }
+        writing <- newWriter magic target work entries
+        withAsync (writer writing queue count) $ \w -> do
+          link w
+          withDownloader config $ \dl -> do
+            chain <- pinned node
+            putMVar target' chain
+            let wanted = V.length chain - 1
+            report stored wanted
+            unless (stored >= wanted) (waitFor dl count wanted stored)
+            pure chain
   where
     -- the target, from its file or from the headers of the node
     pinned node =
@@ -564,21 +576,29 @@ newWriter magic target work entries = do
 
 -- | Writes the blocks of the queue, syncs every second or 32 MiB, and
 -- when the queue is empty. A block of a height already written is
--- dropped.
+-- dropped. The files are closed however it ends, as a stop does: what
+-- was not synced is cut away by the next start.
 writer :: Writer -> TBQueue (BlockHeight, BlockHash, ByteString) -> TVar Int -> IO ()
-writer w0 queue count = go w0
+writer w0 queue count = do
+  latest <- newIORef w0
+  go latest w0 `finally` (readIORef latest >>= closeAll)
   where
-    go w =
+    closeAll w = do
+      hClose w.journal
+      forM_ w.current (\(_, h, _) -> hClose h)
+    go latest w = do
+      writeIORef latest w
       atomically (tryReadTBQueue queue) >>= \case
         Nothing -> do
           w' <- if null w.pending then pure w else sync w
-          atomically (readTBQueue queue) >>= block w' >>= go
+          writeIORef latest w'
+          atomically (readTBQueue queue) >>= block w' >>= go latest
         Just item -> do
           w' <- block w item
           now <- getMonotonicTime
           if w'.pendingBytes >= 32 * 1024 * 1024 || now - w'.lastSync >= 1
-            then sync w' >>= go
-            else go w'
+            then sync w' >>= go latest
+            else go latest w'
     block w (height, hash, bytes)
       | IntSet.member (fromIntegral height) w.heights = pure w
       | otherwise = do
@@ -773,7 +793,8 @@ decodeResolved :: ByteString -> Either String [Resolved]
 decodeResolved bytes = map resolved <$> scripted 33 bytes
   where
     resolved (r, script) =
-      Resolved (be32 r 0) (be32 r 4) (be32 r 8) (be32 r 12) (be32 r 16) (byteAt r 20 == (1 :: Word8)) (be64 r 21) script
+      Resolved (be32 r 0) (be32 r 4) (be32 r 8) (be32 r 12) (be32 r 16) (byteAt r 20 == (1 :: Word8)) (be64 r 21) $
+        script
 
 -- | The shapes of a file of shapes.
 decodeShapes :: ByteString -> Either String [Shape]

@@ -14,9 +14,8 @@ import Control.Monad (forM_, replicateM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
-import Data.Either (isLeft)
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
 import Data.Word (Word32)
@@ -65,7 +64,7 @@ spec = do
 keyOf :: Word32 -> Word32 -> B.ByteString
 keyOf tx index = B.replicate 11 0 <> B.singleton (fromIntegral tx) <> B.pack (bytes index)
   where
-    bytes n = [fromIntegral (n `div` 16777216), fromIntegral (n `div` 65536), fromIntegral (n `div` 256), fromIntegral n]
+    bytes n = [fromIntegral (n `div` (256 ^ k)) | k <- [3, 2, 1, 0 :: Int]]
 
 made :: Word32 -> Word32 -> Word32 -> Bool -> Made
 made tx height position coinbase = Made (keyOf tx 0) height position coinbase 5000 "script"
@@ -156,7 +155,7 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
       first <- bootstrap (viaPeers 3000 "peers") $ \case
         Progress TakeStep n total | total > 0, 3 * n >= total -> writeIORef stoppedAt n >> throwIO StopHere
         _ -> pure ()
-      first `shouldSatisfy` isLeft
+      either describeFailure (const "taken whole") first `shouldSatisfy` isInfixOf "StopHere"
       stopped <- readIORef stoppedAt
       stopped `shouldSatisfy` (> 0)
       -- started again; at half way, the third node stops answering and
