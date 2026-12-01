@@ -1,0 +1,207 @@
+-- | The fold of a store against the first build: a store takes over from
+-- a bootstrap of the regtest chain of the tests, imports the blocks above
+-- its end height, and folds some of them. Its settled files must then say
+-- what the files of a bootstrap to the new fold height say, and a fold
+-- that stops must leave the files of before.
+module Haskoin.Store.TipLayer.FoldSpec (spec) where
+
+import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Monad (foldM_, forM, forM_, when)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.List (sort)
+import Data.Map.Strict qualified as Map
+import Haskoin (Block (..), BlockHeader (..), BlockNode (..), btcRegTest, headerHash, headerWork)
+import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.BlockFiles (blockFilesConfig)
+import Haskoin.Store.Bootstrap
+import Haskoin.Store.Bootstrap.Model (chainOf)
+import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Types (SettledVal (..))
+import Haskoin.Store.Database.Writer (runWriter)
+import Haskoin.Store.Logic (importBlock)
+import Haskoin.Store.Settled.Build.Drive (readDecoded)
+import Haskoin.Store.Settled.Files.Address.Join (joinData)
+import Haskoin.Store.Settled.Files.Address.Record (Kind (..), decodeRecord, encodeRecord, recordFrame)
+import Haskoin.Store.Settled.Files.Blocks (entrySize)
+import Haskoin.Store.Settled.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText)
+import Haskoin.Store.Settled.Files.Spenders (spenderSize)
+import Haskoin.Store.Settled.Files.Txids (txidSize)
+import Haskoin.Store.Settled.Files.Txs (txPlaceSize)
+import Haskoin.Store.Settled.Fold (FoldStep (..), journalPath, manifestOf, settleStart)
+import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
+import Haskoin.Store.TipLayer.Fold (foldStore)
+import Haskoin.Store.TipLayer.Start (takeOver)
+import System.Directory (doesFileExist, listDirectory)
+import System.FilePath ((</>))
+import Test.Hspec
+
+settingsIn :: FilePath -> FilePath -> Int -> Settings
+settingsIn node out margin =
+  Settings
+    { net = btcRegTest,
+      source = NodeFolder node,
+      blocksDir = out </> "blocks",
+      indexDir = out </> "settled",
+      buildDir = out </> "build",
+      dbDir = out </> "db",
+      processors = Just 2,
+      memory = Nothing,
+      margin,
+      bestBlock = Nothing,
+      nodeCommitment = Nothing,
+      keepTemporary = False
+    }
+
+quiet :: Logger
+quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+
+-- | A store on the folders of a bootstrap: its database, with its block
+-- files.
+withStoreOf :: Settings -> (DatabaseReader -> IO a) -> IO a
+withStoreOf settings go =
+  withLayeredReader btcRegTest 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader ->
+    openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader >>= go
+
+-- | The store takes over, and imports the blocks of the chain above its
+-- end height, without validation: each with the work of its chain, as
+-- the header chain of a store gives it.
+follow :: DatabaseReader -> FilePath -> [(a, Block)] -> IO SettledVal
+follow db settled blocks = do
+  taken <- runWriter btcRegTest db quiet (`takeOver` settled) >>= maybe (fail "nothing to take over") return
+  top <- Q.getBlock db taken.hash >>= maybe (fail "no block of the end height") return
+  let above = drop 1 (dropWhile ((/= taken.hash) . headerHash . (.header)) (map snd blocks))
+      step (height, work) block = do
+        let work' = work + headerWork block.header
+            node = BlockNode {header = block.header, height = height + 1, work = work', skip = block.header.prev}
+        _ <- runWriter btcRegTest db quiet (\w -> importBlock w block node)
+        return (height + 1, work')
+  foldM_ step (top.height, top.work) above
+  return taken
+
+-- | The settled files of a folder, as one generation names them: the flat
+-- files up to their counts, the records of the ids, and the base record
+-- of each address, joined from the base and the recent file.
+data Said = Said
+  { blocks :: !ByteString,
+    txs :: !ByteString,
+    spenders :: !ByteString,
+    txids :: ![ByteString],
+    addresses :: !(Map.Map ByteString ByteString)
+  }
+  deriving (Eq)
+
+said :: FilePath -> Manifest -> IO Said
+said folder m = do
+  let file name = B.readFile (folder </> fileNameText name)
+      sorted files = (,) <$> file files.base.records <*> maybe (pure B.empty) (file . (.records)) files.recent
+      framed bytes
+        | B.null bytes = return []
+        | otherwise = do
+            (key, size) <- either fail return (recordFrame bytes)
+            when (size <= 0) (fail "an address record of no size")
+            ((key, B.take size bytes) :) <$> framed (B.drop size bytes)
+      chunks size bytes = if B.null bytes then [] else B.take size bytes : chunks size (B.drop size bytes)
+  blocks <- B.take (entrySize * (fromIntegral m.height + 1)) <$> file m.blocks
+  txs <- B.take (txPlaceSize * fromIntegral m.txCount) <$> file m.txs
+  spenders <- B.take (spenderSize * fromIntegral m.outputCount) <$> file m.spenders
+  (idsBase, idsRecent) <- sorted m.txids
+  (addrBase, addrRecent) <- sorted m.addresses
+  base <- Map.fromList <$> framed addrBase
+  recent <- Map.fromList <$> framed addrRecent
+  both <- forM (Map.toList (Map.unionWith const (Map.map Left base) (Map.map Right recent))) $ \(key, _) ->
+    fmap (key,) . either fail return $ case (Map.lookup key base, Map.lookup key recent) of
+      (Just b, Just r) -> ofBoth b r
+      (Just b, Nothing) -> Right b
+      (Nothing, Just r) -> onlyRecent r
+      (Nothing, Nothing) -> Left "no record"
+  return Said {blocks, txs, spenders, txids = sort (chunks txidSize idsBase <> chunks txidSize idsRecent), addresses = Map.fromList both}
+
+-- | The base record of an address that only the recent file has.
+onlyRecent :: ByteString -> Either String ByteString
+onlyRecent recent = decodeRecord Recent recent >>= encodeRecord Base . fst
+
+-- | The base record that says what the two records of an address say.
+ofBoth :: ByteString -> ByteString -> Either String ByteString
+ofBoth base recent = do
+  (old, _) <- decodeRecord Base base
+  (new, _) <- decodeRecord Recent recent
+  encodeRecord Base =<< joinData old new
+
+-- | Which parts of what two folders say differ: small, for a failure.
+differing :: Said -> Said -> [String]
+differing a b =
+  ["blocks.dat" | a.blocks /= b.blocks]
+    <> ["txs.dat" | a.txs /= b.txs]
+    <> ["spenders.dat" | a.spenders /= b.spenders]
+    <> ["txids" | a.txids /= b.txids]
+    <> ["addresses" | a.addresses /= b.addresses]
+
+manifestAt :: FilePath -> Integer -> IO Manifest
+manifestAt folder generation =
+  readDecoded decodeManifest (manifestOf folder (fromInteger generation)) >>= maybe (fail "no manifest") return
+
+spec :: Spec
+spec = describe "the fold of a store" $ do
+  it "leaves settled files that say what a first build to the new fold height says" $
+    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+      chain <- chainOf btcRegTest node
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      new <- withStoreOf lower $ \db -> do
+        _ <- follow db lower.indexDir chain
+        foldStore btcRegTest db quiet lower.indexDir second.height (\_ -> pure ())
+      (new.generation, new.height, new.hash) `shouldBe` (1, second.height, second.hash)
+      (first.height + 105) `shouldBe` second.height
+      -- the folded blocks hold payments, and not coinbases alone
+      let payments = sum [length b.txs - 1 | (h, b) <- chain, h > first.height, h <= second.height]
+      payments `shouldSatisfy` (> 200)
+      folded <- manifestAt lower.indexDir 1 >>= said lower.indexDir
+      built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
+      differing folded built `shouldBe` []
+      doesFileExist (journalPath lower.indexDir) `shouldReturn` False
+      -- a start on the new generation keeps its files, and drops the
+      -- manifest of the one before
+      _ <- settleStart lower.indexDir 1 >>= either fail return
+      again <- manifestAt lower.indexDir 1 >>= said lower.indexDir
+      differing again built `shouldBe` []
+      doesFileExist (manifestOf lower.indexDir 0) `shouldReturn` False
+  forM_ [minBound .. maxBound :: FoldStep] $ \stop ->
+    it ("that stops after " <> show stop <> " leaves the files of before, and folds again") $
+      withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+        chain <- chainOf btcRegTest node
+        let lower = settingsIn node (out </> "lower") 125
+            higher = settingsIn node (out </> "higher") 20
+        _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+        second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+        earlier <- manifestAt lower.indexDir 0 >>= said lower.indexDir
+        names <- sort <$> listDirectory lower.indexDir
+        withStoreOf lower $ \db -> do
+          _ <- follow db lower.indexDir chain
+          let stopping step = when (step == stop) (throwIO (ErrorCall "stopped"))
+          stopped <- try (foldStore btcRegTest db quiet lower.indexDir second.height stopping)
+          fmap (const ()) stopped `shouldBe` Left (ErrorCall "stopped")
+          -- the database is on the generation of before
+          fmap (.generation) <$> Q.getSettled db `shouldReturn` Just 0
+          _ <- settleStart lower.indexDir 0 >>= either fail return
+          undone <- manifestAt lower.indexDir 0 >>= said lower.indexDir
+          differing undone earlier `shouldBe` []
+          sort <$> listDirectory lower.indexDir `shouldReturn` names
+          -- the whole files, not only what the manifest counts
+          forM_ ["blocks.dat", "txs.dat", "spenders.dat"] $ \name -> do
+            size <- B.length <$> B.readFile (lower.indexDir </> name)
+            let counted = case name of
+                  "blocks.dat" -> B.length earlier.blocks
+                  "txs.dat" -> B.length earlier.txs
+                  _ -> B.length earlier.spenders
+            (name, size) `shouldBe` (name, counted)
+          new <- foldStore btcRegTest db quiet lower.indexDir second.height (\_ -> pure ())
+          new.generation `shouldBe` 1
+        folded <- manifestAt lower.indexDir 1 >>= said lower.indexDir
+        built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
+        differing folded built `shouldBe` []

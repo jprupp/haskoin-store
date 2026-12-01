@@ -199,15 +199,31 @@ The revert of the block at `F` is refused (`BelowFold`): see
 
 ## The fold
 
-**Written**: the pure rule (`foldTo`), when a fold is due (`foldDue`) and
-step 6, the batch of the database (`Haskoin.Store.TipLayer.Fold`).
-**Not written**: steps 1 to 5 and 7, the files, and the call from the
-block store. So no store folds yet, and the tip layer of a store grows.
+**Written**: the pure rule (`foldTo`), the files
+(`Haskoin.Store.Settled.Fold`, adapted from haskoin-indexer), the batch
+of the database (`Haskoin.Store.TipLayer.Fold`), and the call from the
+block store after each block that it connects (`foldIfDue`).
 
-How step 6 is known: tested. For every pair of fold heights of a small
-chain, a database folded from the first to the second has the bytes, in
-every column family of the chain, of a database taken over at the second
-(`TipLayer.LogicSpec`).
+How it is known: tested.
+
+- A database folded from one height to another has the bytes, in every
+  column family of the chain, of a database taken over at the second,
+  for every pair of heights of a small chain (`TipLayer.LogicSpec`).
+- A store that took over from a bootstrap of a regtest chain and folded
+  105 blocks, with 289 payments, has `blocks.dat`, `txs.dat` and
+  `spenders.dat` byte for byte as a bootstrap to the new fold height,
+  the same ids, and for each address a record that joins to the base
+  record of that bootstrap (`TipLayer.FoldSpec`, Bitcoin only).
+- A fold stopped after each of its six steps leaves, after the clean-up
+  of a start, the files of before, and folds again to the same result
+  (the same spec). A stop between the batch and the deletion of the
+  journal is **not tested**.
+- A running store folds while it follows Bitcoin Core and Bitcoin Cash
+  Node over 1,200 blocks, and its coins are still the node's
+  (`TipLayer.StartSpec`).
+
+**Not measured**: a fold of 144 blocks of a main network. Its batch and
+its facts are held in memory.
 
 A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
 1,000 and `N` = 144. It moves the blocks `F+1 .. F+N`. So the tip layer
@@ -225,7 +241,7 @@ In this order, from generation `G` to `G+1`:
 4. Write the recent files of `G+1` (`txids`, `addresses`) under new
    names.
 5. Write the manifest of `G+1` under its own name, and sync everything.
-6. **One batch of the database**, synced: delete the tip keys of the
+6. **One batch of the database**, then a flush of the database: delete the tip keys of the
    folded blocks, write each `BalKey` less what the folded blocks added
    (or delete it), and write `SettledKey` = `G+1`.
 7. Delete the journal. The files of `G` go when no view names `G`.
@@ -260,8 +276,9 @@ How this is known: sampled. The properties of
 `Views.ReadersSpec` run random takes, reads and folds: no generation is
 retired while a request reads a view of it, none twice, never the
 current one, and once every view is gone only the current one is left.
-**Not written**: the deletion itself, which belongs to the files of the
-fold.
+The block store deletes them after each block (`removeGeneration`).
+A reader that is not a view of the member, such as a query outside of
+a request, is not counted: it must hold its files open.
 
 **`spenders.dat` is shared by every generation, and written in place.**
 A reader of generation `G` that runs during or after a fold to `G+1` can
@@ -302,10 +319,10 @@ The partial rebuild, for a chain that leaves ours at a height `B` below
 
 ## What is not written
 
-- The files of a fold, and its call from the block store.
-- The deletion of the files of a retired generation, and the clean-up of
-  a start after a fold that stopped.
-- The partial rebuild.
+- The partial rebuild. A store whose chain leaves the settled blocks
+  stops with `BelowFold`.
+- The join of base and recent files of haskoin-indexer: the recent
+  files grow with each fold, and each fold writes them again.
 - Tokens after a bootstrap. The bootstrap writes no token key, so a
   store that took over has the token indexes of the tip blocks only, and
   token balances that are differences, as the balances are. Nothing
@@ -313,8 +330,6 @@ The partial rebuild, for a chain that leaves ours at a height `B` below
 - A store imports every output of a block under `UnspentKey`, also one
   that can never be spent, where a bootstrap writes only the coins of a
   node. The hash of the coins is not affected: validation feeds it.
-- The memory of the batch of a fold is not measured on a main network:
-  it holds every key of 144 blocks.
 
 See also the status of each part above. The web layer does not read the
 settled files yet: that is another branch (`settled-api`), which follows
