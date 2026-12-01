@@ -65,11 +65,11 @@ spec = do
     it "gives back the marker that was encoded" $
       decodeMarker (encodeMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
-      decodeMarker (BS.take 146 (encodeMarker marker)) `shouldSatisfy` isLeft
+      decodeMarker (BS.take 144 (encodeMarker marker)) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeMarker (encodeMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a file of another version" $
-      decodeMarker ("haskoin-store scan 1\n" <> BS.drop 23 (encodeMarker marker))
+      decodeMarker ("haskoin-store scan 1\n" <> BS.drop 21 (encodeMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 2 of this version\nEmpty call stack\n"
     it "refuses a part of the files that is not one" $
       -- The last byte names the part: 2 is none
@@ -107,7 +107,7 @@ spec = do
       decodeSettled (encodeSettled [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5])
         `shouldBe` Right [SettledUndo 210 10049 27, SettledUndo 70000 16777216 5]
     it "is refused when a record is cut" $
-      decodeSettled (BS.take 37 (encodeSettled [SettledUndo 210 10049 27]))
+      decodeSettled (BS.take 35 (encodeSettled [SettledUndo 210 10049 27]))
         `shouldBe` Left "the file of the settled undo records is cut"
     it "is refused when it is of another version" $
       decodeSettled ("haskoin-store settled 2\n" <> hex "d2000000412700001b000000")

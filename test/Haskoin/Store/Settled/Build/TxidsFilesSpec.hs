@@ -40,7 +40,7 @@ spec = do
       decodeSameStarts "haskoin-store same starts 1\n" `shouldBe` Right []
     it "refuses a file whose last group is cut" $
       -- 30 bytes of name, then 12 and 16 bytes of groups: 58 bytes
-      decodeSameStarts (BS.take 57 (encodeSameStarts [[3, 258], [7, 8, 9]])) `shouldSatisfy` isLeft
+      decodeSameStarts (BS.take 55 (encodeSameStarts [[3, 258], [7, 8, 9]])) `shouldSatisfy` isLeft
     it "refuses a group of one transaction" $
       decodeSameStarts ("haskoin-store same starts 1\n" <> hex "01000000" <> hex "03000000") `shouldSatisfy` isLeft
     it "refuses the bytes of another file" $
@@ -65,13 +65,13 @@ spec = do
       decodeTxidsMarker (encodeTxidsMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
       -- 24 + 4 + 32 + 4 × 8 = 92 bytes
-      decodeTxidsMarker (BS.take 91 (encodeTxidsMarker marker)) `shouldSatisfy` isLeft
+      decodeTxidsMarker (BS.take 89 (encodeTxidsMarker marker)) `shouldSatisfy` isLeft
     it "refuses a marker of version 1, which has no count of the transactions that share the start of their id" $
-      decodeTxidsMarker ("haskoin-store txids 1\n" <> BS.take 60 (BS.drop 24 (encodeTxidsMarker marker))) `shouldSatisfy` isLeft
+      decodeTxidsMarker ("haskoin-store txids 1\n" <> BS.take 60 (BS.drop 22 (encodeTxidsMarker marker))) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeTxidsMarker (encodeTxidsMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses the marker of step 2" $
-      decodeTxidsMarker ("haskoin-store scan 1\n" <> BS.drop 23 (encodeTxidsMarker marker))
+      decodeTxidsMarker ("haskoin-store scan 1\n" <> BS.drop 21 (encodeTxidsMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 5 of this version\nEmpty call stack\n"
 
   describe "readTxidsMarker" $ do

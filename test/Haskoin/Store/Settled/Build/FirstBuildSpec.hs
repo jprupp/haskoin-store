@@ -64,7 +64,7 @@ indexSpec = describe "firstBuild" $ do
       -- 241 × 180 of blocks.dat, 530 × 8 of txs.dat, 1,343 × 4 of
       -- spenders.dat, 530 × 12 of txids, and the tables of first keys
       sizes (out </> "index")
-        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("manifest", 273), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240)]
+        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("manifest", 271), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240)]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
     builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]
@@ -118,7 +118,7 @@ memorySpec = describe "the memory of firstBuild" $ do
       `shouldBe` "The build may use 419430400 bytes of memory, and the map of the node's files took 555745280 bytes of them, which leaves nothing to the steps. Give the build more memory."
   it "says that block files without the first block are those of a pruned node or of another network" $
     describeBuildFailure (SurveyFailed (Unmapped NoFirstBlock))
-      `shouldBe` "The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network. The indexer needs every block, from the first."
+      `shouldBe` "The node's block files do not hold the first block of the network: the node is pruned, or the files are those of another network."
   describe "stepMemory" $ do
     it "gives a step the budget less what the process grew by since the build read the machine" $
       -- 5,000 − 1,200
@@ -211,10 +211,10 @@ chainSpec = describe "the chain of a firstBuild that starts again" $ do
         -- The first start sees block 127 as the best block of the node
         stoppedAt matches (buildSettings out) {bestBlock = Just block127} blocksFolder
         _ <- wholeBuild (buildSettings out) blocksFolder
-        BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-store-manifest 1\nheight 127"
+        BS.take 35 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-store-manifest 1\nheight 127"
   it "leaves out the last blocks of the chain of the node when it starts: 100 below block 240 is block 140" $
     builtIndex (\settings -> settings {unsettledBlocks = 100}) blocksFolder $ \out _ ->
-      BS.take 37 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-store-manifest 1\nheight 140"
+      BS.take 35 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-store-manifest 1\nheight 140"
   it "is the chain of now, and every step runs again, when the node's files do not hold the chain of the marker of step 2" $
     withFolderOf ["xor.dat", "blk00000.dat", "rev00000.dat"] $ \short ->
       withFolderOf [] $ \out -> do

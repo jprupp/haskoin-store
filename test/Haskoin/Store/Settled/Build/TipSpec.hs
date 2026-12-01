@@ -21,7 +21,9 @@ import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Node.BlocksFolder (Survey (..))
 import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), MapError (..), chainLength, chainTip)
 import Haskoin.Store.Settled.RegtestData (blocksFolder)
+import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Settled.RegtestReads (surveyOf)
+import Haskoin.Store.Settled.Scan.Plan (chainEnd)
 import Test.Hspec
 
 spec :: Spec
@@ -69,7 +71,7 @@ spec = beforeAll (surveyOf blocksFolder) $ do
     -- The count of the blocks of a chain, and the height and the hash
     -- of its last block
     ends :: ChainMap -> (Int, Int, BlockHash)
-    ends chain = (chainLength chain, fromIntegral (chainTip chain).block.height, (chainTip chain).block.hash)
+    ends chain = let (height, hash) = chainEnd btcRegTest chain in (chainLength chain, fromIntegral height, hash)
     block0 = blockHash "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
     block27 = blockHash "4720f83d1e6402e960ba85e8f5a08c12150d1327a93cc76648118854911a7fcb"
     block127 = blockHash "649d7a86f77a1b73a21e530901d1d8efe9ec64bc65bab28a5263069222f7cda1"

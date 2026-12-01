@@ -11,7 +11,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (Block (..), BlockHeader (..))
 import Haskoin.Store.Settled.Build.Doubt
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace (..))
-import Haskoin.Validation.NodeFiles (SpentOutput (..))
+import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Test.Hspec
 
@@ -39,12 +39,12 @@ spec = do
 
   describe "claims" $ do
     it "says for each input but the one of the coinbase which output the chain holds: its height, its transaction and index, its amount and its script" $
-      claims spending [[SpentOutput 7 False 4000 "\x51"]]
+      claims spending [[Utxo (TxOut 4000 "\x51") 7 False]]
         `shouldBe` Just [Claim {height = 7, coinbase = False, spent = OutPoint (txHash payment) 1, amount = 4000, script = "\x51"}]
     it "gives nothing for undo data with two outputs for a transaction of one input" $
-      claims spending [[SpentOutput 7 False 4000 "\x51", SpentOutput 7 False 1 ""]] `shouldBe` Nothing
+      claims spending [[Utxo (TxOut 4000 "\x51") 7 False, Utxo (TxOut 1 "") 7 False]] `shouldBe` Nothing
     it "gives nothing for undo data of two transactions for a block of one transaction besides the coinbase" $
-      claims spending [[SpentOutput 7 False 4000 "\x51"], []] `shouldBe` Nothing
+      claims spending [[Utxo (TxOut 4000 "\x51") 7 False], []] `shouldBe` Nothing
 
   describe "holdsClaims" $ do
     -- Block 7 of the made-up chain: a coinbase, and a payment whose

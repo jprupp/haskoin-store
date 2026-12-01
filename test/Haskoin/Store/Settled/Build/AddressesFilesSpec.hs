@@ -46,11 +46,11 @@ spec = do
       decodeAddressesMarker (encodeAddressesMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
       -- 28 + 4 + 32 + 8 × 8 = 128 bytes
-      decodeAddressesMarker (BS.take 127 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
+      decodeAddressesMarker (BS.take 125 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeAddressesMarker (encodeAddressesMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a marker of another version" $
-      decodeAddressesMarker ("haskoin-store addresses 2\n" <> BS.drop 28 (encodeAddressesMarker marker))
+      decodeAddressesMarker ("haskoin-store addresses 2\n" <> BS.drop 26 (encodeAddressesMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 4 of this version\nEmpty call stack\n"
 
   describe "readAddressesMarker" $ do

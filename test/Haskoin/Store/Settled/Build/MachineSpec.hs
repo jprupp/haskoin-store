@@ -65,20 +65,9 @@ spec = do
       -- pages, 255 of 4 KiB at least: 15.9 MiB. At least 15 MiB,
       -- 15,728,640 bytes, since the process moves meanwhile
       holding - held `shouldSatisfy` (>= 15728640)
-    it "gives back the blocks that a thread freed at the end of its memory" $ do
-      raiseLimits
-      holding <- onNewThread $ do
-        -- 16 blocks of 1 MiB, written whole, all freed: in an arena of
-        -- the thread's own, they would stay at its end
-        blocks <- replicateM 16 (mallocBytes mib)
-        mapM_ (\block -> fillBytes block 1 mib) blocks
-        holding <- residentBytes
-        mapM_ free blocks
-        pure holding
-      giveBackFreeMemory
-      held <- residentBytes
-      -- 16 MiB; at least 15 MiB, 15,728,640 bytes
-      holding - held `shouldSatisfy` (>= 15728640)
+    -- A thread that frees everything at the end of an arena of its own
+    -- keeps it: that needs the one arena of the program of the bootstrap
+    -- (cbits/haskoin_store_one_arena.c), which the tests do not link.
   where
     mib = 1024 * 1024 :: Int
     -- A block of 16 MiB, which malloc maps alone, freed: as in a build,

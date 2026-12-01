@@ -45,6 +45,7 @@ import Haskoin.Validation.NodeFiles (UndoRecord, undoRecords)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks, filesOfChain)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network (..))
 
 -- | The key of the regtest node, as the readers take it from the 8 bytes
 -- of @xor.dat@.
@@ -53,11 +54,11 @@ loadKey = either fail pure . xorKey =<< loadXorKey
 
 -- | The walk of these masked bytes as the regtest block file with this
 -- number: a test changes the bytes of a file and walks them here.
-walkBlockBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk [BlockRecord])
-walkBlockBytes fileKey number = runIdentity . blockRecords id btcRegTest fileKey number . bytesFile
+walkBlockBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk BlockRecord)
+walkBlockBytes fileKey number = runIdentity . blockRecords btcRegTest.magic fileKey number 0 . bytesFile
 
 -- | The walk of the regtest block file with this number, 0 to 4.
-walkBlockFile :: Int -> IO (Either FileError (Walk [BlockRecord]))
+walkBlockFile :: Int -> IO (Either FileError (Walk BlockRecord))
 walkBlockFile number = walkBlockBytes <$> loadKey <*> pure number <*> loadBlockFile number
 
 -- | The blocks of the regtest block file with this number, 0 to 4, as its
@@ -67,11 +68,11 @@ loadBlockRecords number = either (fail . show) (pure . (.records)) =<< walkBlock
 
 -- | The walk of these masked bytes as the regtest undo file with this
 -- number: a test changes the bytes of a file and walks them here.
-walkUndoBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk [UndoRecord])
-walkUndoBytes fileKey number = runIdentity . undoRecords id btcRegTest fileKey number . bytesFile
+walkUndoBytes :: XorKey -> Int -> ByteString -> Either FileError (Walk UndoRecord)
+walkUndoBytes fileKey number = runIdentity . undoRecords btcRegTest.magic fileKey number 0 . bytesFile
 
 -- | The walk of the regtest undo file with this number, 0 to 4.
-walkUndoFile :: Int -> IO (Either FileError (Walk [UndoRecord]))
+walkUndoFile :: Int -> IO (Either FileError (Walk UndoRecord))
 walkUndoFile number = walkUndoBytes <$> loadKey <*> pure number <*> loadUndoFile number
 
 -- | The survey of a folder of the regtest network, such as 'blocksFolder'

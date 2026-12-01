@@ -57,11 +57,11 @@ spec = do
       decodeSpendersMarker (encodeSpendersMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
       -- 27 + 4 + 32 + 3 × 8 = 87 bytes
-      decodeSpendersMarker (BS.take 86 (encodeSpendersMarker marker)) `shouldSatisfy` isLeft
+      decodeSpendersMarker (BS.take 84 (encodeSpendersMarker marker)) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeSpendersMarker (encodeSpendersMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a file of another version" $
-      decodeSpendersMarker ("haskoin-store spenders 2\n" <> BS.drop 27 (encodeSpendersMarker marker))
+      decodeSpendersMarker ("haskoin-store spenders 2\n" <> BS.drop 25 (encodeSpendersMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 3 of this version\nEmpty call stack\n"
 
   describe "readSpendersMarker" $ do
