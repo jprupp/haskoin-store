@@ -76,6 +76,7 @@ import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.IntegrationSpec (withTestLog)
 import Haskoin.Store.Logic (acceptBlock, disconnectBlock, importBlock, initBest)
 import Haskoin.Store.MempoolSpec (Bed (..), withBed, withMember)
 import Haskoin.Store.Scripted
@@ -340,9 +341,10 @@ data Wrong = Wrong
     reason :: !Text,
     -- | whether the node says more after the reason
     more :: !Bool,
-    -- | whether the node itself, and not the block store, turns it away:
-    -- haskoin-node checks the Merkle root of a block before it passes
-    -- the block on
+    -- | whether the node of the store, and not the block store, turns it
+    -- away: haskoin-node checks the Merkle root and the witness
+    -- commitment of a block before it passes the block on
+    -- ("Haskoin.Node.Block"), and disconnects the peer that sent it
     early :: !Bool,
     -- | whether the node of the chain refuses it on a regtest. Bitcoin
     -- Cash Node does not ask for the height in a coinbase there
@@ -373,7 +375,9 @@ wrongs net =
         ]
     -- last, as these are not marked invalid, and the store asks for them
     -- again for as long as nothing has more work
-    <> [ wrong "a bad witness commitment" (\c -> mineWith net c [committed c] id) "bad-witness-merkle-match"
+    <> [ (wrong "a bad witness commitment" (\c -> mineWith net c [committed c] id) "bad-witness-merkle-match")
+           { early = True
+           }
        | net.chain == Bitcoin
        ]
     <> [ (wrong "a bad Merkle root" (\c -> mineWith net c [coinbase net (next c)] badRoot) "bad-txnmrklroot")
@@ -619,7 +623,7 @@ follows net = withRig net defaultValidationConfig $ \rig -> do
 -- its blocks, which is all these tests look at.
 withScriptedStore :: Network -> Scripted -> (Store -> IO a) -> IO a
 withScriptedStore net s go =
-  withRamDir $ \dir ->
+  withRamDir $ \dir -> withTestLog $ \logger _ ->
     withStore
       StoreConfig
         { maxPeers = 2,
@@ -653,7 +657,7 @@ withScriptedStore net s go =
           maxWalSize = Just (64 * 1024 * 1024),
           backgroundJobs = Nothing,
           blockCache = Just (16 * 1024 * 1024),
-          logger = quiet
+          logger = logger
         }
       go
 
@@ -677,11 +681,11 @@ validationOf :: Store -> IO (Validation, ValidChain)
 validationOf store = maybe (fail "the store does not validate") return store.validation
 
 -- | Wait until a store has refused a block, and give the reject string.
-waitRefused :: Store -> Block -> IO Text
-waitRefused store b = do
+waitRefused :: String -> Store -> Block -> IO Text
+waitRefused what store b = do
   (v, _) <- validationOf store
   let found = lookup (headerHash b.header) . (.refusals) <$> readTotals v
-  waitUntil 60 "the store to refuse a block" (isJust <$> found)
+  waitUntil 60 ("the store to refuse a block with " <> what) (isJust <$> found)
   fromMaybe "" <$> found
 
 reorgTest :: Network -> IO ()
@@ -702,7 +706,7 @@ reorgTest net = do
     had <- utxoSet store.db
     (v, vc) <- validationOf store
     announce s new
-    reason <- waitRefused store bad
+    reason <- waitRefused "a bad script" store bad
     reason `shouldSatisfy` T.isPrefixOf (if net.chain == Bitcoin then "block-script-verify-flag-failed" else "blk-bad-inputs")
     -- back on the branch that it came from, as the nodes do
     waitBest store (last old)
@@ -786,7 +790,7 @@ oracleTest kind = withOracle kind $ \n -> do
           heard store bad
           threadDelay 3000000
         else do
-          reason <- waitRefused store bad
+          reason <- waitRefused w.what store bad
           -- the words of the node, to the letter
           (w.what, Just reason) `shouldBe` (w.what, said)
       -- the store is where it was, and has nothing of the block
@@ -808,7 +812,7 @@ oracleTest kind = withOracle kind $ \n -> do
         nearChain = grow net 100 (base <> [near])
     saidNear <- submitTo n near
     announce s nearChain
-    reason <- waitRefused store near
+    reason <- waitRefused "a bad script under 100 blocks" store near
     Just reason `shouldBe` saidNear
     bestOf store.db `shouldReturn` Just (headerHash (last base).header)
     -- A bad script under 101 blocks is ACCEPTED by the store: that is
@@ -967,5 +971,10 @@ mempoolTest kind = withBed kind $ \bed -> do
       rpc n "testmempoolaccept" [Array (pure (String (encodeHex (encode tx))))] >>= \case
         Array rs | [r] <- toList rs -> case field "allowed" r of
           Just (Bool True) -> return Nothing
-          _ -> return (textField "reject-reason" r)
+          _ -> return (bare <$> textField "reject-reason" r)
         other -> fail ("Unexpected answer to testmempoolaccept: " <> show other)
+    -- Bitcoin Cash Node writes the number of the class of a refusal in
+    -- front of its reject string, as in "16: bad-txns-in-belowout"
+    bare why = case T.breakOn ": " why of
+      (code, rest) | not (T.null rest), T.all (`elem` ['0' .. '9']) code -> T.drop 2 rest
+      _ -> why
