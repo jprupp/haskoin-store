@@ -150,38 +150,32 @@ way, with no peer to disconnect.
 
 ## The chain that the store follows
 
-haskoin-node keeps the header chain, and names as best the one with the
-most work. It cannot be told that a block is invalid. So the store keeps
-the marks itself, in its database, and chooses its tip with them
-(`Haskoin.Store.Validate.Chain`).
+haskoin-node keeps the header chain, and since 2.9.0 the marks of the
+invalid blocks too, in its own database, as the reference nodes keep
+them in their block index. When the store refuses a block for breaking a
+rule, it tells the node (`chainMarkInvalid`). From then on:
 
-The followed tip is the one with the most work among these, each cut
-below its lowest marked block:
+1. the best header of the node is the tip with the most work of the
+   branches that no mark covers, chosen from every tip of its tree of
+   headers, so no branch is missed;
+2. a header that builds on a marked block is refused, and the peer that
+   sent it is judged as the reference node judges it: Bitcoin Core
+   discourages it, Bitcoin Cash Node adds 100 to its score;
+3. the mark is kept, so a store that starts again knows it.
 
-1. the best header of the node. With no mark, this is the tip, at the
-   cost of reading an empty set;
-2. the tips that the store itself left for a branch with more work;
-3. the last sixteen headers that peers announced.
+The followed tip is simply the best header of the node
+(`Haskoin.Store.Validate.Chain`). The store keeps the reject string of
+each refused block in its totals (`since-start` of `/health`), and in
+its log.
 
-Of two with the same work, a tip that the store was on wins, where the
-nodes keep the block they had first.
+### A database of an earlier version
 
-What is lost against a node that marks its own headers: a branch that
-is none of the three is not seen, however much work it has, until it is
-the best of the node or a peer announces it again.
-
-### What haskoin-node must offer
-
-This part of the store goes when the node has it:
-
-- **mark a block invalid**, kept in its database, with every header that
-  builds on it;
-- **a best header that leaves marked blocks out**, with an event when it
-  changes because of a mark;
-- **refusing headers that build on a marked block**, and saying so to
-  the application, since the nodes hold that against a peer;
-- **the tips of its tree of headers**, or the best valid one, so that no
-  branch is missed.
+Before 2.9.0 of the node, the store kept the marks itself, in its
+database, with the tips it had left (keys `0x41` and `0x43`). The store
+deletes them when it starts. The node purges its old headers at the same
+time, so the headers they named are not there to be marked. A block that
+failed before fails again when a peer offers it, and is marked then: the
+cost is one download of it.
 
 ## Reorganisations
 
@@ -191,10 +185,10 @@ A store goes to another branch when the followed tip is on it.
    coins that come back are compared with the undo record of the block in
    the block files, coin for coin. The undo record is what validation
    said the block spent when it went in.
-2. It notes the tip that it left.
-3. It validates the blocks of the new branch one by one, like any block.
-4. If one fails, it is marked. The followed tip is then the best of
-   what is left: often the tip that the store left. The store takes the
+2. It validates the blocks of the new branch one by one, like any block.
+3. If one fails, the node marks it. The followed tip is then the best of
+   what is left: often the tip that the store left, which is still a tip
+   of the tree of headers of the node. The store takes the
    good blocks of the new branch out again, and puts its old blocks back.
    It reads them from its own block files, with no peer, and validates
    them again.
@@ -363,7 +357,7 @@ others the hash is carried and nothing is checked yet.
 | `validated-from` | From which height this database validated the chain that it holds, up to its best block, at each level: `coins`, `rules`, `scripts`. `null` where the best block did not reach the level. |
 | `tip` | The best block of the database: the last that passed. |
 | `following` | The followed tip. |
-| `invalid-blocks` | How many blocks are marked. |
+| `invalid-blocks` | How many tips of the tree of headers of the node are on a marked branch, as `getchaintips` lists them `invalid`. |
 | `commitment` | Whether the hash of the coin set is carried. |
 | `script-cache` | Transactions of the script cache. |
 | `since-start` | Blocks connected with and without their scripts, blocks and transactions refused, scripts run and spared, and the last blocks refused with their reject strings. |

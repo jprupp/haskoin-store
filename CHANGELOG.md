@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The store as a peer** (`Haskoin.Store.Peer`, `docs/full-node.md`): with
+  `--serve` the store is the `Application` of haskoin-node: it serves
+  headers, blocks from its block files, compact blocks and its mempool, and
+  takes the blocks (through the one import of the block store,
+  `blockStoreOffer`) and transactions (through the pool admission) that
+  peers send, and it listens on the port of the reference node of its
+  network (`--listen`, `--max-inbound`), with BIP 324 on Bitcoin. All on by
+  default in the program (`--no-serve`, `--no-listen`,
+  `--no-v2-transport` turn them off); in the library `noPeering`, for the
+  new `peering` of `StoreConfig`, keeps the store of before.
+  `Haskoin.Store.ServeSpec`: a real Bitcoin Core and Bitcoin Cash Node
+  connect inbound, sync the chain from the store, take a compact block and
+  a transaction through it, and flag nothing.
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.
@@ -46,6 +59,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
   -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
   ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.
+- haskoin-node 2.9.0 (the commit of its branch `node-next`, until its
+  release). Its header database is at version 2: the node purges the
+  headers of an older database when the store starts, and syncs them again
+  from its peers. The blocks and indexes of the store are kept; the store
+  waits, asking no peer for blocks and reverting none, until the headers
+  reach its best block again (`awaitsHeaders`).
+- The marks of invalid blocks are the node's (`chainMarkInvalid`): the
+  store follows the best header of the node, which avoids them and is
+  chosen from every tip of its tree, and a peer that sends a header on a
+  marked block is judged by the node as the reference node judges it. The
+  store's own marks and remembered tips (keys `0x41`, `0x43`) are deleted
+  at start; `invalid-blocks` of `/health` counts the invalid tips.
 
 ## [3.0.0] - Unreleased
 

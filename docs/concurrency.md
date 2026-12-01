@@ -99,7 +99,7 @@ owns:
 | the reservation of the syncing peer | haskoin-node's `Lock`, by the store's own `owner` | single owner |
 | the database | the writer, one RocksDB batch per block | single owner |
 | the block files: where the next record goes, the open files to write | `Haskoin.Store.BlockFiles`, under one lock that only the import of a block takes | single owner |
-| the marks of the blocks that failed, the tips left behind, the headers that peers announced | `Haskoin.Store.Validate.Chain`; the marks and the tips also in the database | single owner writes; others read |
+| the marks of the blocks that failed | the chain of haskoin-node, in its header database; the block store marks (`chainMarkInvalid`) | single owner: the chain process of the node |
 | what the database says that it validated, the state of the rules after each block, the hash of the coin set | `Haskoin.Store.Validate.State`, in the batch of the block | single owner |
 
 The store asks one peer at a time for blocks, the syncing peer. A peer

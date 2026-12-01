@@ -80,15 +80,15 @@ packages:
     commit: 728737cabe2f88c9e88513c3ca8354cdb0bfef99
     git: /home/jprupp/Source/haskoin-core
 - completed:
-    commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
+    commit: 35eaf9e83d8abe127b4d0d4727926e0a6cb7202f
     git: /home/jprupp/Source/haskoin-node
     name: haskoin-node
     pantry-tree:
-      sha256: 84bfad89c216b3e65689a538b4ed0b74c87098ffd7601c2a0de1e1bf2c425435
-      size: 3516
-    version: 2.8.0
+      sha256: 2b54cec9c53ed98d16cae6d0bd9ac991923de4a857e84e6e8482cf9d0a9391e7
+      size: 5419
+    version: 2.9.0
   original:
-    commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
+    commit: 35eaf9e83d8abe127b4d0d4727926e0a6cb7202f
     git: /home/jprupp/Source/haskoin-node
 - completed:
     commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3

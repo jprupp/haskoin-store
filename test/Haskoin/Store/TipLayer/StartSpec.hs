@@ -228,6 +228,7 @@ configWith logger net node out =
       nodePeerRpc = Nothing,
       nodePeerRpcSocket = Nothing,
       nodePeerZmq = Nothing,
+      peering = noPeering,
       stats = Nothing,
       bloom = True,
       maxOpenFiles = Just 256,
