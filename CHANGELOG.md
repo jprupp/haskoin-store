@@ -83,17 +83,15 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   the field `blocks` of `StoreConfig`, `blockFiles` of `DatabaseReader`,
   `getBlockBytes` of `StoreRead`, and the keys `BlockFileKey`,
   `FileInfoKey` and `LastFileKey`.
-- **More proofs of Liquid Haskell, and one command for all of them.**
-  `scripts/liquid.sh` runs every proof under a memory cap and lists the
-  modules proved, with the time and the peak memory. New: the limit and
-  offset of a page (`Haskoin.Store.Web.Paging`), and the count of the
-  readers of each view of the database, so that no snapshot is released
-  while it is read or left doomed with nobody to release it
-  (`Haskoin.Store.Database.Views.Readers`, now a pure machine that
-  `Haskoin.Store.Database.Views` drives). `scripts/coverage.sh` measures
-  which lines the tests run. `docs/coverage.md` says, for each module that
-  stays, what must never happen there and whether it is proved, checked,
-  tested or neither.
+- **The pure cores of paging and of the readers of a view.** The limit
+  and offset of a page are decided in `Haskoin.Store.Web.Paging`, where no
+  conversion can wrap around, and the count of the readers of each view
+  of the database in `Haskoin.Store.Database.Views.Readers`, a pure
+  machine that `Haskoin.Store.Database.Views` drives, whose types keep the
+  count from going below zero and a doomed view from having no reader to
+  release it. `scripts/coverage.sh` measures which lines the tests run.
+  `docs/coverage.md` says, for each invariant of the parts that stay,
+  whether a type holds it, a property, both, or neither.
 
 ### Changed
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
@@ -189,6 +187,23 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   ten blocks below it, which haskoin-node never lets happen; haskoin-core 3
   threw an exception there. While it searches, such a block counts as after
   the time.
+
+### Removed
+- **Liquid Haskell.** It cost more than it gave: `proofs/`,
+  `scripts/liquid.sh`, the job of CI and every refinement type are gone.
+  What it proved is now held by types or stated as QuickCheck properties
+  in the test suite: the bounds of a page (`PagingSpec`), the readers of a
+  view (`ReadersSpec`), what a write does to a cell (`CellsSpec`), the
+  order of taking transactions out of the pool (`OrderSpec`), and T1 and
+  T2 of the path into the pool (`LedgerSpec`). `docs/coverage.md` lists
+  each. `scripts/check-pool.sh` and `scripts/check-ingest.sh`, model
+  checkers in plain Haskell, stay.
+- Library: `largest` of `Haskoin.Store.Web.Paging` (`pageOffset` gives a
+  `Word32` bound); the lemmas of `Haskoin.Store.Fleet.Atomic.Cells`
+  (`step`, `cellAfterAll`, `thereAtAllSame`, `skipOthers` and the rest)
+  and `anyOrder` of `Haskoin.Store.Fleet.Pool.Order`, now properties of
+  the tests; `goneOf` of `Haskoin.Store.Ingest.Ledger`. `View` of
+  `Haskoin.Store.Database.Views.Readers` is `Live` or `Doomed`.
 
 ### Fixed
 - **An offset or a limit of 2^32 or more is no longer taken for a small
