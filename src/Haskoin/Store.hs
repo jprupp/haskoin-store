@@ -100,6 +100,10 @@ module Haskoin.Store
   ( -- * Store
     Store (..),
     StoreConfig (..),
+    SettledConfig (..),
+    settledConfig,
+    defaultJoinAt,
+    minimumFoldDepth,
     Peering (..),
     noPeering,
     StoreEvent (..),

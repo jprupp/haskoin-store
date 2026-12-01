@@ -86,6 +86,7 @@ library
       Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
+      Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.Merge
@@ -171,6 +172,7 @@ library
       Haskoin.Store.Settled.Files.Vlq
       Haskoin.Store.Settled.Fold
       Haskoin.Store.Settled.Generations
+      Haskoin.Store.Settled.Join
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
@@ -510,6 +512,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.Model
       Haskoin.Store.Bootstrap.NodeSpec
       Haskoin.Store.Bootstrap.RandomSpec
+      Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.BootstrapSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.MergeSpec

@@ -1032,8 +1032,11 @@ removeChainTx wr td = do
   -- script, and from where the import kept its place. The record of the
   -- transaction that made it is not read: it may be settled.
   restored <- forM (zip [0 ..] (prevOuts td.tx)) $ \(i, p) -> do
-    prev <- maybe (logError wr ("No previous output: " <> cs (show p)) >> throwIO TxNotFound) return (I.lookup i td.prevs)
-    place <- getSpent wr p >>= maybe (logError wr ("No place of spent output: " <> cs (show p)) >> throwIO SpentNotFound) return
+    prev <-
+      maybe (logError wr ("No previous output: " <> cs (show p)) >> throwIO TxNotFound) return (I.lookup i td.prevs)
+    place <-
+      getSpent wr p
+        >>= maybe (logError wr ("No place of spent output: " <> cs (show p)) >> throwIO SpentNotFound) return
     let u = unspentOutput wr place p TxOut {value = prev.value, script = prev.script}
     deleteSpender wr p
     deleteSpent wr p

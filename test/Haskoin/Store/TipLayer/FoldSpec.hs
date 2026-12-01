@@ -2,20 +2,24 @@
 -- a bootstrap of the regtest chain of the tests, imports the blocks above
 -- its end height, and folds some of them. Its settled files must then say
 -- what the files of a bootstrap to the new fold height say, and a fold
--- that stops must leave the files of before. The unspent outputs of such
+-- that stops must leave the files of before, or, stopped after its batch,
+-- the files of after. On the files of both nodes, two folds one on the
+-- other must say what bootstraps to their heights say. The unspent outputs of such
 -- a store are those of a store that imported the whole chain.
 module Haskoin.Store.TipLayer.FoldSpec (spec) where
 
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Control.Monad (foldM_, forM, forM_, when)
+import Control.Monad (foldM_, forM, forM_, replicateM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
+import Data.Maybe (isNothing)
 import Data.Map.Strict qualified as Map
 import Haskoin
   ( Block (..),
     BlockHeader (..),
     BlockNode (..),
+    Network,
     Tx (..),
     TxOut (..),
     btcRegTest,
@@ -27,6 +31,7 @@ import Haskoin.Node (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model (chainOf)
+import Haskoin.Store.Bootstrap.NodeSpec (copyBlocks, varied, withNode)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Query qualified as Q
@@ -34,16 +39,23 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayere
 import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer (runWriter)
 import Haskoin.Store.Histories (dump)
+import Haskoin.Store.Integration.Node (NodeKind (..), generateTo, getNewAddress, nodeNetwork, sendTo)
 import Haskoin.Store.Logic (importBlock, initBest)
 import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Files.Address.Join (joinData)
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), decodeRecord, encodeRecord, recordFrame)
 import Haskoin.Store.Settled.Files.Blocks (entrySize)
-import Haskoin.Store.Settled.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText)
-import Haskoin.Store.Settled.Files.Spenders (spenderSize)
+import Haskoin.Store.Settled.Files.Manifest
+  ( Manifest (..),
+    SortedFile (..),
+    SortedFiles (..),
+    decodeManifest,
+    fileNameText,
+  )
+import Haskoin.Store.Settled.Files.Spenders (decodeSpenders, spenderSize)
 import Haskoin.Store.Settled.Files.Txids (txidSize)
 import Haskoin.Store.Settled.Files.Txs (txPlaceSize)
-import Haskoin.Store.Settled.Fold (FoldStep (..), journalPath, manifestOf, removeGeneration, settleStart)
+import Haskoin.Store.Settled.Fold (FoldStep (..), foldFiles, journalPath, manifestOf, removeGeneration, settleStart)
 import Haskoin.Store.Settled.Generations
   ( NoGeneration (..),
     closeGenerations,
@@ -51,18 +63,31 @@ import Haskoin.Store.Settled.Generations
     generationAt,
     newGenerations,
   )
-import Haskoin.Store.Settled.Read (rawBlock, settledTop)
+import Haskoin.Store.Settled.Read (Generation (..), rawBlock, settledTop)
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
-import Haskoin.Store.TipLayer.Fold (foldStore)
+import Haskoin.Store.TipLayer.Fold
+  ( SettledConfig (..),
+    checkSettledConfig,
+    foldDatabase,
+    foldFacts,
+    foldStore,
+    finishJoin,
+    foldedBlocks,
+    prepareJoin,
+    settledConfig,
+  )
 import Haskoin.Store.TipLayer.Start (takeOver)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 
 settingsIn :: FilePath -> FilePath -> Int -> Settings
-settingsIn node out margin =
+settingsIn = settingsOn btcRegTest
+
+settingsOn :: Network -> FilePath -> FilePath -> Int -> Settings
+settingsOn net node out margin =
   Settings
-    { net = btcRegTest,
+    { net,
       source = NodeFolder node,
       blocksDir = out </> "blocks",
       indexDir = out </> "settled",
@@ -83,21 +108,21 @@ quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
 -- files.
 withStoreOf :: Settings -> (DatabaseReader -> IO a) -> IO a
 withStoreOf settings go =
-  withLayeredReader btcRegTest 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader ->
-    openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader >>= go
+  withLayeredReader settings.net 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader ->
+    openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig settings.net settings.blocksDir) reader >>= go
 
 -- | The store takes over, and imports the blocks of the chain above its
 -- end height, without validation: each with the work of its chain, as
 -- the header chain of a store gives it.
 follow :: DatabaseReader -> FilePath -> [(a, Block)] -> IO SettledVal
 follow db settled blocks = do
-  taken <- runWriter btcRegTest db quiet (`takeOver` settled) >>= maybe (fail "nothing to take over") return
+  taken <- runWriter db.net db quiet (`takeOver` settled) >>= maybe (fail "nothing to take over") return
   top <- Q.getBlock db taken.hash >>= maybe (fail "no block of the end height") return
   let above = drop 1 (dropWhile ((/= taken.hash) . headerHash . (.header)) (map snd blocks))
       step (height, work) block = do
         let work' = work + headerWork block.header
             node = BlockNode {header = block.header, height = height + 1, work = work', skip = block.header.prev}
-        _ <- runWriter btcRegTest db quiet (\w -> importBlock w block node)
+        _ <- runWriter db.net db quiet (\w -> importBlock w block node)
         return (height + 1, work')
   foldM_ step (top.height, top.work) above
   return taken
@@ -138,7 +163,8 @@ said folder m = do
       (Just b, Nothing) -> Right b
       (Nothing, Just r) -> onlyRecent r
       (Nothing, Nothing) -> Left "no record"
-  return Said {blocks, txs, spenders, txids = sort (chunks txidSize idsBase <> chunks txidSize idsRecent), addresses = Map.fromList both}
+  let txids = sort (chunks txidSize idsBase <> chunks txidSize idsRecent)
+  return Said {blocks, txs, spenders, txids, addresses = Map.fromList both}
 
 -- | The base record of an address that only the recent file has.
 onlyRecent :: ByteString -> Either String ByteString
@@ -166,13 +192,20 @@ manifestAt folder generation =
 
 spec :: Spec
 spec = describe "the fold of a store" $ do
+  it "is configured with a depth of 100 blocks at least, and a fold of one block at least" $ do
+    let cfg = settledConfig "settled"
+        accepted c = either (const False) (const True) (checkSettledConfig c)
+    (cfg.depth, cfg.every) `shouldBe` (144, 6)
+    map accepted [cfg, cfg {depth = 100}, cfg {depth = 99}, cfg {depth = 0}, cfg {every = 1}, cfg {every = 0}]
+      `shouldBe` [True, True, False, False, True, False]
   it "starts from a bootstrap with the unspent outputs, key for key, of a store that imported the whole chain" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
       let lower = settingsIn node (out </> "lower") 125
       _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
       taken <- withStoreOf lower $ \db -> follow db lower.indexDir chain >> dump db (unspentCF db.db)
-      whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True Nothing Nothing Nothing Nothing Nothing Nothing $
+      let none = Nothing
+      whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True none none none none none none $
         \db -> do
           _ <- runWriter btcRegTest db quiet initBest
           let step (height, work) block = do
@@ -266,3 +299,107 @@ spec = describe "the fold of a store" $ do
         folded <- manifestAt lower.indexDir 1 >>= said lower.indexDir
         built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
         differing folded built `shouldBe` []
+  it "folds five times in a row, then joins the recent files into the base files of a bootstrap" $
+    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+      chain <- chainOf btcRegTest node
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      joined <- withStoreOf lower $ \db -> do
+        _ <- follow db lower.indexDir chain
+        forM_ [1 .. 5 :: Int] $ \k ->
+          foldStore btcRegTest db quiet lower.indexDir (first.height + 21 * fromIntegral k) (\_ -> pure ())
+        folded <- Q.getSettled db >>= maybe (fail "no settled files") pure
+        (folded.generation, folded.height) `shouldBe` (5, second.height)
+        gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+        g5 <- generationAt gens 5
+        names <- prepareJoin lower.indexDir folded g5.index
+        new <- finishJoin btcRegTest db quiet names
+        closeGenerations gens
+        (new.generation, new.height, new.hash) `shouldBe` (6, folded.height, folded.hash)
+        pure new
+      m6 <- manifestAt lower.indexDir (toInteger joined.generation)
+      (isNothing m6.txids.recent, isNothing m6.addresses.recent) `shouldBe` (True, True)
+      -- the base files of the join are those of the bootstrap, byte for byte
+      mB <- manifestAt higher.indexDir 0
+      let base dir files = B.readFile (dir </> fileNameText files.base.records)
+      sameIds <- (==) <$> base lower.indexDir m6.txids <*> base higher.indexDir mB.txids
+      sameAddresses <- (==) <$> base lower.indexDir m6.addresses <*> base higher.indexDir mB.addresses
+      (sameIds, sameAddresses) `shouldBe` (True, True)
+      differing <$> said lower.indexDir m6 <*> said higher.indexDir mB >>= (`shouldBe` [])
+      -- once the generations before are retired, their files go, the base
+      -- of the bootstrap too, and the joined generation still opens
+      forM_ [0 .. 5] (removeGeneration lower.indexDir)
+      left <- sort <$> listDirectory lower.indexDir
+      filter (`elem` ["txids", "addresses", "manifest"]) left `shouldBe` []
+      [n | n <- left, "-recent-" `isInfixOf` n] `shouldBe` []
+      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      g6 <- generationAt gens 6
+      settledTop g6 `shouldBe` (second.height, second.hash)
+      closeGenerations gens
+  it "that stops after its batch, before its journal goes, keeps the new generation at the next start" $
+    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+      chain <- chainOf btcRegTest node
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      withStoreOf lower $ \db -> do
+        _ <- follow db lower.indexDir chain
+        -- 'foldStore' without its last step
+        manifest <- manifestAt lower.indexDir 0
+        _ <- runWriter btcRegTest db quiet $ \wr -> do
+          blocks <- foldedBlocks wr second.height
+          facts <- foldFacts wr lower.indexDir manifest blocks
+          _ <- foldFiles lower.indexDir 0 manifest facts (\_ -> pure ()) >>= either fail pure
+          foldDatabase wr second.height
+        fmap (.generation) <$> Q.getSettled db `shouldReturn` Just 1
+      doesFileExist (journalPath lower.indexDir) `shouldReturn` True
+      _ <- settleStart lower.indexDir 1 >>= either fail return
+      doesFileExist (journalPath lower.indexDir) `shouldReturn` False
+      folded <- manifestAt lower.indexDir 1 >>= said lower.indexDir
+      built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
+      differing folded built `shouldBe` []
+  forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
+    it ("on the files of " <> nameOf kind <> ", folds twice as bootstraps to the two heights say") $
+      withNode kind $ \p n -> do
+        let net = nodeNetwork kind
+        _ <- varied kind n
+        miner <- getNewAddress n
+        -- payments in the blocks of each fold, from settled coins
+        replicateM_ 3 $ do
+          to <- getNewAddress n
+          replicateM_ 3 (void (sendTo n to 120000))
+          void (generateTo n 15 miner)
+        withFolderOf [] $ \out -> do
+          copyBlocks p kind (out </> "node")
+          chain <- chainOf net (out </> "node")
+          let at margin = settingsOn net (out </> "node") (out </> show margin) margin
+              (a, b, c) = (at 40, at 25, at 8)
+              boot settings = either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
+          _ <- boot a
+          toB <- boot b
+          toC <- boot c
+          (once, first', twice) <- withStoreOf a $ \db -> do
+            _ <- follow db a.indexDir chain
+            once <- foldStore net db quiet a.indexDir toB.height (\_ -> pure ())
+            first' <- manifestAt a.indexDir 1 >>= said a.indexDir
+            twice <- foldStore net db quiet a.indexDir toC.height (\_ -> pure ())
+            pure (once, first', twice)
+          (once.generation, once.height, twice.generation, twice.height) `shouldBe` (1, toB.height, 2, toC.height)
+          m1 <- manifestAt a.indexDir 1
+          after1 <- said a.indexDir m1
+          second' <- manifestAt a.indexDir 2 >>= said a.indexDir
+          builtB <- manifestAt b.indexDir 0 >>= said b.indexDir
+          builtC <- manifestAt c.indexDir 0 >>= said c.indexDir
+          (differing first' builtB, differing second' builtC) `shouldBe` ([], [])
+          -- the second fold wrote in place the spenders of outputs of the
+          -- first generation: a reader of it reads them as none, the
+          -- count of its transactions being below them
+          let readAs bytes = decodeSpenders m1.txCount bytes
+          (readAs after1.spenders == readAs builtB.spenders) `shouldBe` True
+          (after1.spenders == builtB.spenders) `shouldBe` False
+  where
+    nameOf BitcoinCore = "Bitcoin Core"
+    nameOf BitcoinCashNode = "Bitcoin Cash Node"

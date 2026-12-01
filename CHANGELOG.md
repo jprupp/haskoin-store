@@ -37,10 +37,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   record of an earlier transaction. The database gets `SettledKey` and
   `SpentKey`; views name the generation of the settled files; the batch
   of a fold is `Haskoin.Store.TipLayer.Fold.foldDatabase`.
-- The store folds: every 144 blocks, the blocks more than 1,000 below
+- The store folds: every 6 blocks (`--fold-every`), the blocks more than
+  144 (`--fold-depth`, 100 at least) below
   its best block and the tip of its fleet move from the database to the
   settled files (`Haskoin.Store.Settled.Fold`, from haskoin-indexer;
-  `foldStore`), as a new generation of them.
+  `foldStore`), as a new generation of them. The files and the plan of
+  the batch are made beside the block store (`prepareFold`), which goes
+  on importing, and writes only the batch (`finishFold`).
+- The recent settled files are joined into a new base when they reach
+  256 MiB (`Haskoin.Store.Settled.Join`, from haskoin-indexer), beside
+  the block store, so that a fold writes little however many came
+  before.
 - A reorganisation that leaves the block of the fold height is refused:
   the block store logs it with what an operator must do (a new
   bootstrap), follows no block, and goes on answering from its chain.
@@ -160,10 +167,13 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   The coins are loaded as table files that RocksDB takes in whole.
   A bootstrap of 17.4 million coins takes 128 s inside 4 cores (389 s
   before the table files and the coins written with no builder).
+  On Bitcoin Cash the token indexes of the database (`cat-tx`, `cat-out`,
+  `tok-bal`, `holder`) are filled from the blocks with tokens, as the
+  import of those blocks would fill them.
   `haskoin-store` does not read the settled files yet. Not written yet,
-  as the document says: the
-  token files of Bitcoin Cash, and the rules of a block that run no script.
-- Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins` and `.Node`,
+  as the document says: the rules of a block that run no script.
+- Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins`, `.Node`, `.Rest`
+  and `.Tokens`,
   and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)
   with its kernels in C, on the readers of haskoin-core 4. On Bitcoin Cash
   the address of an output that holds tokens is the one of its script

@@ -1035,6 +1035,10 @@ mempoolTest kind = withBed kind $ \bed -> do
         ]
   withMember bed $ \store _ -> do
     member <- maybe (fail "the store is no member of a fleet") return store.fleet
+    -- the coins are in the block just mined: a store that offers before
+    -- it has the block, and before its node has the header, takes itself
+    -- for in sync and finds no coin
+    waitUntil 120 "the store to have the block of the coins" ((== Just confirming) <$> Q.getBestBlock store.db)
     -- offered while the fleet tip was below that block, the good
     -- transaction was an orphan, now and then on Bitcoin Cash: the path
     -- into the pool would offer it again once the tip moved, but this

@@ -24,7 +24,7 @@ import Data.List (intercalate, isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Node (LogLevel (..), Logger (..))
-import Haskoin.Store (Store, StoreConfig (..), runWebSocket, withStore)
+import Haskoin.Store (Store, StoreConfig (..), runWebSocket, settledConfig, withStore)
 import Haskoin.Store.Bootstrap (Settings (indexDir), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Integration.Node
@@ -61,7 +61,7 @@ compareStores kind = do
       node <- nodeOf kind p
       waitRpc node
       ensureWallet node
-      varied kind node
+      void (varied kind node)
       withSystemTempDirectory "haskoin-store-settled-api" $ \dir -> do
         copyBlocks p kind (dir </> "node")
         let out = dir </> "store"
@@ -74,7 +74,7 @@ compareStores kind = do
               new =
                 (storeConfig net quiet (out </> "db") (Valkey.redisURL q) node.peer granted)
                   { blocks = out </> "blocks",
-                    settled = Just (out </> "settled")
+                    settled = Just (settledConfig (out </> "settled"))
                   }
           withServed quiet old $ \oldServer -> withServed quiet new $ \newServer -> do
             best <- bestBlockHash node

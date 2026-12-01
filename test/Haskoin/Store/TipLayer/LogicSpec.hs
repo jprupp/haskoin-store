@@ -90,7 +90,8 @@ takenOver whole db = do
   either (fail . show) return r
 
 -- | The keys of a column family, decoded.
-keysOf :: (DatabaseReader -> IO [(ByteString, ByteString)]) -> DatabaseReader -> (ByteString -> Either String k) -> IO [k]
+keysOf ::
+  (DatabaseReader -> IO [(ByteString, ByteString)]) -> DatabaseReader -> (ByteString -> Either String k) -> IO [k]
 keysOf entries db get = rights . map (get . fst) <$> entries db
 
 addrTxs :: DatabaseReader -> IO [(Address, BlockRef, TxHash)]

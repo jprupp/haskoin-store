@@ -281,12 +281,16 @@ bucketPath build = (coinsFolder build </>) . printf "%04d"
 -- hash on Bitcoin Cash, as "Haskoin.Validation.UtxoHash" of haskoin-core
 -- keeps it, and the same value for the same coins.
 --
--- It is kept here, and fed with bytes that 'coinHashBytes' builds, for one
--- reason: haskoin-core writes the bytes of each coin through a builder,
+-- It is kept here, and fed with bytes that 'coinHashBytes' builds, because
+-- haskoin-core used to write the bytes of each coin through a builder,
 -- whose first buffer of 4 kB the runtime allocates as a large object,
--- under one lock for all cores. With a hundred million coins and a task
--- on every core, the cores waited for each other there: the step did not
--- get faster past four of them.
+-- under one lock for all cores: the step did not get faster past four
+-- cores. haskoin-core now writes them at their exact size too
+-- ('Haskoin.Validation.UtxoHash.rawCoinHashBytes'), and the bytes are
+-- equal (@CoinsSpec@); this one stays because it starts from the 32 bytes
+-- of the transaction id that the step has, with no @OutPoint@ to make,
+-- and adds a batch at once ('MuHash.insertMany', 'Ecmh.changeItems').
+-- Which of the two is faster has not been measured.
 data CoinHash
   = MuCoins !MuHash.MuHash
   | EcCoins !Ecmh.EcMultiset
@@ -309,7 +313,7 @@ joinCoinHash a _ = a
 -- libsecp256k1.
 addCoinBytes :: [ByteString] -> CoinHash -> CoinHash
 addCoinBytes [] h = h
-addCoinBytes items (MuCoins m) = MuCoins (foldl' (flip MuHash.insert) m items)
+addCoinBytes items (MuCoins m) = MuCoins (MuHash.insertMany items m)
 addCoinBytes items (EcCoins m) = EcCoins (m <> Ecmh.changeItems items [])
 
 -- | The bytes of a hash as haskoin-core's 'Haskoin.Validation.UtxoHash.UtxoHash'
