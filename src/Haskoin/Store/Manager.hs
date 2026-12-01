@@ -73,6 +73,7 @@ import Haskoin.Node
     WithConnection,
     chainGetBest,
     chainHasHeaders,
+    chainNewTip,
     getPeers,
     judgeMessage,
     logAt,
@@ -125,7 +126,7 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Ingest (defaultConfig)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
-import Haskoin.Store.Validate.Chain (ValidChain, chainReads, newValidChain, validBest, validHeaders)
+import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
 import Haskoin.Store.Validate.Coins (ensureCoinHash)
 import Haskoin.Store.Ingest.Run
   ( IngestConfig (..),
@@ -464,16 +465,16 @@ storeMember cfg redis db validation = case redis of
   Nothing -> return Nothing
 
 -- | The validation of a store that validates, with the chain of the blocks
--- that passed it: the header chain of the node, less the blocks that the
--- database says failed ("Haskoin.Store.Validate.Chain"). A store that
+-- that passed it: the header chain of the node, which keeps the marks of
+-- the blocks that failed ("Haskoin.Store.Validate.Chain"). A store that
 -- carries the hash of its coin set and has none for its best block works
 -- it out here, from every unspent output of the database
 -- ('Haskoin.Store.Validate.Coins.ensureCoinHash'), before any block is
 -- imported.
 storeValidation :: StoreConfig -> Node -> DatabaseReader -> IO (Maybe (Validation, ValidChain))
 storeValidation cfg node db = forM cfg.validation $ \settings -> do
-  vc <- newValidChain (chainReads node.chain) db
-  v <- newValidation cfg.net settings (validHeaders node.chain vc)
+  vc <- newValidChain node.chain db
+  v <- newValidation cfg.net settings (validHeaders vc)
   ensureCoinHash (logAt LevelInfo (withSource "Validation" cfg.logger)) db settings.commitment
   return (v, vc)
 
@@ -581,9 +582,14 @@ blockStoreCfg cfg node pub db member ingest validation =
       pub = pub,
       db = db,
       net = cfg.net,
-      -- the member takes its view of the block, and the path into the
-      -- pool looks at whether the store is in sync now
-      onBest = \h -> mapM_ (`noteBest` h) member >> atomically (ingestLookSTM ingest),
+      -- the member takes its view of the block, the path into the pool
+      -- looks at whether the store is in sync now, and the chain of the
+      -- node learns the tip that the store validated, from which the
+      -- anti-DoS threshold of its header sync counts
+      onBest = \h -> do
+        mapM_ (`noteBest` h) member
+        atomically (ingestLookSTM ingest)
+        chainNewTip node.chain h,
       blockWindow = cfg.blockWindow,
       peerTimeout = cfg.peerTimeout,
       blockStall = cfg.blockStall,

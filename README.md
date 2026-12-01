@@ -1299,7 +1299,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.BlockStore.Pending` | Transactions that peers announce, on their way to the pool |
 | `Haskoin.Store.Logic` | The rules that import and revert blocks, with validation first (`acceptBlock`) |
 | `Haskoin.Store.Validate` | The store as a full node: the coins and the context that the rules of haskoin-core ask for, the class of a refusal, the seam for the policy of the mempool |
-| `Haskoin.Store.Validate.Chain` | The best chain of headers with no block that failed, which the store follows |
+| `Haskoin.Store.Validate.Chain` | The best chain of headers with no block that failed, which the store follows: the node's, which keeps the marks |
 | `Haskoin.Store.Validate.ScriptCache` | The transactions whose scripts were run when they came to the mempool |
 | `Haskoin.Store.Validate.State` | What the database keeps for validation: the state of the rules after each block, the blocks that failed, what was validated |
 | `Haskoin.Store.Validate.Coins`, `Haskoin.Store.Validate.Status` | The hash of the coin set of a database, and what `/health` says of validation |

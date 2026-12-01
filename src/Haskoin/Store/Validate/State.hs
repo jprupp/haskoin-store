@@ -17,14 +17,14 @@
 -- | 0x40 | t'ChainStateKey' | what the rules carry from a block to its      |
 -- |      |                  | child: the state of the size limit (ABLA)     |
 -- +------+------------------+-----------------------------------------------+
--- | 0x41 | t'InvalidKey'    | t'InvalidVal': a block that failed, with the  |
--- |      |                  | reject string of the node                     |
+-- | 0x41 | t'InvalidKey'    | retired: a block that failed, before the node |
+-- |      |                  | kept the marks; deleted at start              |
 -- +------+------------------+-----------------------------------------------+
 -- | 0x42 | t'ValidatedKey'  | t'Validated': from which height this database |
 -- |      |                  | validated its chain, at each level            |
 -- +------+------------------+-----------------------------------------------+
--- | 0x43 | t'FormerTipsKey' | the tips that the store left for a branch     |
--- |      |                  | with more work, to go back to if it fails     |
+-- | 0x43 | t'FormerTipsKey' | retired: the tips that the store left for a   |
+-- |      |                  | branch with more work; deleted at start       |
 -- +------+------------------+-----------------------------------------------+
 -- | 0x44 | t'CoinHashKey'   | the running hash of the coin set at the best  |
 -- |      |                  | block, for a store that carries it            |
@@ -58,12 +58,10 @@ module Haskoin.Store.Validate.State
     chainStateOp,
     recoverChainState,
 
-    -- * Blocks that failed
+    -- * Retired: blocks that failed, as the store marked them itself
     InvalidKey (..),
     InvalidVal (..),
-    getInvalid,
     listInvalid,
-    invalidOp,
     forgetInvalidOp,
 
     -- * What this database validated
@@ -75,10 +73,9 @@ module Haskoin.Store.Validate.State
     getValidated,
     validatedOp,
 
-    -- * Tips left behind
+    -- * Retired: tips left behind
     FormerTipsKey (..),
-    getFormerTips,
-    formerTipsOp,
+    forgetFormerTipsOp,
 
     -- * The hash of the coin set
     CoinHashKey (..),
@@ -199,7 +196,9 @@ recoverChainState r top
     up st sizes =
       chainStateFromAbla (foldl (\s (h, size) -> blockAblaState net h s size) (chainStateAbla st) sizes)
 
--- | Key of a block that failed validation.
+-- | Key of a block that failed validation, as the store marked it before
+-- the node kept the marks ("Haskoin.Store.Validate.Chain"). Only read to
+-- be deleted.
 data InvalidKey
   = InvalidKey !BlockHash
   | -- | short key that matches every such block
@@ -239,21 +238,13 @@ instance Key InvalidKey
 
 instance KeyValue InvalidKey InvalidVal
 
--- | Whether a block failed validation before, and why.
-getInvalid :: DatabaseReader -> BlockHash -> IO (Maybe InvalidVal)
-getInvalid r h = retrieve r.db (InvalidKey h)
-
--- | Every block that failed validation.
+-- | Every block that the store marked itself.
 listInvalid :: DatabaseReader -> IO [(BlockHash, InvalidVal)]
 listInvalid r = do
   found <- matchingAsList r.db InvalidKeyS
   return [(h, v) | (InvalidKey h, v) <- found]
 
--- | The write that marks a block as failed.
-invalidOp :: BlockHash -> InvalidVal -> BatchOp
-invalidOp h = insertOp (InvalidKey h)
-
--- | The write that takes the mark off a block.
+-- | The write that deletes the mark of a block.
 forgetInvalidOp :: BlockHash -> BatchOp
 forgetInvalidOp h = deleteOp (InvalidKey h)
 
@@ -334,7 +325,8 @@ getValidated r = fromMaybe nothingValidated <$> retrieve r.db ValidatedKey
 validatedOp :: Validated -> BatchOp
 validatedOp = insertOp ValidatedKey
 
--- | Key of the tips that the store left for another branch.
+-- | Key of the tips that the store left for another branch, before the
+-- node listed the tips of its tree. Only deleted.
 data FormerTipsKey = FormerTipsKey
   deriving (Eq, Show)
 
@@ -349,14 +341,9 @@ instance Key FormerTipsKey
 
 instance KeyValue FormerTipsKey [BlockHash]
 
--- | The best blocks that the store had when it left their branch for one
--- with more work, oldest first.
-getFormerTips :: DatabaseReader -> IO [BlockHash]
-getFormerTips r = fromMaybe [] <$> retrieve r.db FormerTipsKey
-
--- | The write of the tips left behind.
-formerTipsOp :: [BlockHash] -> BatchOp
-formerTipsOp = insertOp FormerTipsKey
+-- | The write that deletes the tips left behind.
+forgetFormerTipsOp :: BatchOp
+forgetFormerTipsOp = deleteOp FormerTipsKey
 
 -- | Key of the running hash of the coin set.
 data CoinHashKey = CoinHashKey

@@ -49,6 +49,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   from its peers. The blocks and indexes of the store are kept; the store
   waits, asking no peer for blocks and reverting none, until the headers
   reach its best block again (`awaitsHeaders`).
+- The marks of invalid blocks are the node's (`chainMarkInvalid`): the
+  store follows the best header of the node, which avoids them and is
+  chosen from every tip of its tree, and a peer that sends a header on a
+  marked block is judged by the node as the reference node judges it. The
+  store's own marks and remembered tips (keys `0x41`, `0x43`) are deleted
+  at start; `invalid-blocks` of `/health` counts the invalid tips.
 
 ## [3.0.0] - Unreleased
 

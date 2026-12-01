@@ -35,9 +35,10 @@
 -- A store is a full node: each block is validated before it changes the
 -- database ('Haskoin.Store.Logic.acceptBlock', @docs\/validation.md@),
 -- and the chain that the block store follows is the best chain of headers
--- with no block that failed ("Haskoin.Store.Validate.Chain"), not the best
--- header of the node, which cannot be told of a bad block. A block that
--- fails writes nothing. What happens next depends on its class
+-- with no block that failed: the best header of the node, which keeps the
+-- marks of the blocks that the store refused
+-- ("Haskoin.Store.Validate.Chain", 'Haskoin.Node.chainMarkInvalid'). A
+-- block that fails writes nothing. What happens next depends on its class
 -- ('Haskoin.Store.Validate.blockRefusal'), as in the nodes:
 --
 -- * it breaks a rule: it is marked invalid for good, the peer that sent
@@ -150,11 +151,8 @@ import Haskoin.Store.Validate
   )
 import Haskoin.Store.Validate.Chain
   ( ValidChain,
-    forgetTips,
-    hint,
     markInvalid,
     onValidChain,
-    rememberTip,
     validBest,
   )
 import Haskoin.Validation (InvalidBlock (..))
@@ -634,10 +632,7 @@ isInSync self =
     Just bb -> do
       cb <- followed self
       if headerHash cb.header == bb
-        then do
-          -- on the best header of the node: no tip is left to go back to
-          forM_ self.config.validation (forgetTips . snd)
-          clearSyncingState self >> return True
+        then clearSyncingState self >> return True
         else return False
 
 -- | The tip that the block store syncs to: the best chain of headers with
@@ -750,7 +745,7 @@ blockRefused self peer node refused = do
       <> r.reason
   forM_ self.metrics $ \m -> incrementCounter m.blocksRefused 1
   let mark = forM_ self.config.validation $ \(_, vc) -> do
-        markInvalid vc node r.reason
+        markInvalid vc node
         logWarn self $ "Block " <> hexhash <> " is marked invalid: neither it nor what builds on it is followed"
       punish = forM_ peer $ \p -> do
         logWarn self $ "Disconnecting peer " <> p.label <> ": it sent a block that the store refuses"
@@ -957,8 +952,6 @@ peerHas self node p =
 processAnnounced :: BlockStore -> Peer -> [BlockHash] -> IO ()
 processAnnounced self p hs = do
   nodes <- catMaybes <$> mapM (getBlockNode self) hs
-  -- a branch that is not the best of the node may be the best valid one
-  forM_ self.config.validation $ \(_, vc) -> mapM_ (hint vc) nodes
   forM_ nodes $ \n ->
     atomically . modifyTVar' self.knows $
       HashMap.insertWith (\_ k -> raise n k) p.label (Known 0 (Just n))
@@ -1028,8 +1021,6 @@ revertToMainChain self = do
     logWarn self $
       "Reverting best block: "
         <> blockHashToHex h
-    -- a tip to come back to, should the branch that it is left for fail
-    forM_ self.config.validation $ \(_, vc) -> rememberTip vc h
     let revert wr = case self.config.validation of
           Just (v, _) -> disconnectBlock v wr h
           Nothing -> revertBlock wr h
