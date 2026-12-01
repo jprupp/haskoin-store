@@ -72,7 +72,9 @@
 -- * __Bytes after the size that the database has for a file__: a record
 --   written for a block whose batch never reached the database, whole or
 --   cut short, with or without its undo record. They name nothing; the
---   file is cut to its size ('Truncated').
+--   file is cut to its size ('Truncated'). The zeros reserved after the
+--   records of the current files are cut too, without a word, and
+--   reserved again with the next record.
 -- * __A file numbered after the last one that the database knows__: a
 --   roll whose batch never reached the database. It is removed
 --   ('Removed').
@@ -463,8 +465,10 @@ openBlockFiles cfg committed =
       if
         | len == want -> return (want, [])
         | len > want -> do
+            -- zeros reserved after the records are not a repair
+            tail' <- bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \fd -> preadBytes fd want (len - want)
             truncatePath path want
-            return (want, [Truncated kind n len want])
+            return (want, [Truncated kind n len want | B.any (/= 0) tail'])
         | otherwise -> do
             end <- wholeRecords magic key kind n path len
             when have (truncatePath path end)

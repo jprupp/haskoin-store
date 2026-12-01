@@ -58,11 +58,12 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel, forConcurrently, link, withAsync)
 import Control.Exception (throwIO, try)
 import Control.Lens ((&), (.~), (?~), (^.))
-import Control.Monad (forM_, forever, replicateM_, unless, void, when)
+import Control.Monad (forM, forM_, forever, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), eitherDecode, object, toJSON, (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytes.Put (runPutS)
@@ -74,7 +75,8 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (isInfixOf, nub, sort, sortOn)
+import Data.Char (isDigit)
+import Data.List (isInfixOf, nub, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
@@ -180,7 +182,23 @@ import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Redis (fleetKeys)
 import Haskoin.Store.Fleet.XPub (cacheHave, xpubId)
-import Haskoin.Store.Integration.Image (testImage)
+import Haskoin.Store.BlockFiles (Kind (..), fileName)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
+import Haskoin.Validation.NodeFiles
+  ( BlockRecord (..),
+    Place (..),
+    UndoRecord (..),
+    Walk (..),
+    blockRecords,
+    bytesFile,
+    diskMagic,
+    noXorKey,
+    undoRecords,
+    unmask,
+    xorKey,
+  )
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer)
@@ -199,6 +217,7 @@ import Network.WebSockets qualified as WS
 import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
+import System.Directory (doesFileExist, listDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
@@ -208,10 +227,12 @@ import Test.Hspec
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
+    Pod,
     PodSpec (..),
     PodmanError,
     address,
     container,
+    containerName,
     execWithin,
     pod,
     podmanUsable,
@@ -219,7 +240,8 @@ import Test.Podman
     socketInside,
     withPod,
   )
-import Test.Podman qualified as Podman (Address (..))
+import Test.Podman qualified as Podman (Address (..), address, exec)
+import Test.Podman.Command (podman)
 import Text.Read (readMaybe)
 
 -- | Each environment, a node, a Redis and a store of its own, is a group at
@@ -282,6 +304,8 @@ chainSpec kind = do
   it "drops a transaction double-spent in a reorganisation" reorgTest
   it "sends again a payment that the nodes forgot and the store lists" resendTest
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
+  it "writes the block and undo records of the node, which the node reindexes, and serves raw blocks from them"
+    blockFilesTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -309,7 +333,11 @@ data Env = Env
     -- | the same for a store that is a member of a fleet
     memberIn :: FilePath -> StoreConfig,
     -- | the last lines of the log of the store ('withTestLog')
-    logTail :: IO [String]
+    logTail :: IO [String],
+    -- | the pod of the node and Valkey
+    envPod :: !Pod,
+    -- | the folder of the block files of the store
+    blocksDir :: !FilePath
   }
 
 -- | Initial gap and gap of the store under test, the defaults.
@@ -377,7 +405,9 @@ withEnvAt whitelisted ago kind go = do
                         redis = conn,
                         configIn = \d -> storeConfig net logger d redisURL node.peer granted,
                         memberIn = \d -> storeConfig net logger d redisURL node.peer granted,
-                        logTail
+                        logTail,
+                        envPod = p,
+                        blocksDir = cfg.blocks
                       }
               waitSynced env
               go env
@@ -1517,6 +1547,139 @@ deriveIgnoredTest env = do
   -- a name that is no kind of address is still refused
   (code, _) <- getJSON env.plain ("/xpub/" <> x.text <> "?derive=nested")
   code `shouldBe` 400
+
+-- | The block files of the store against those of its node, after a
+-- reorganisation of the tip: every block of the main chain has the record
+-- that the node wrote for it, byte for byte, and every block but the
+-- genesis block an undo record that the node wrote too; the reverted block
+-- stays in the files, as in the node's; the raw blocks that the store
+-- serves from them are those that the node gives (@getblock HASH 0@); and
+-- a node of the same kind started on a copy of the store's folder with
+-- @-reindex@ comes to the same tip.
+blockFilesTest :: Env -> IO ()
+blockFilesTest env = do
+  -- blocks that spend coins: coinbases, and change of the same block
+  forM_ [1 .. 3 :: Int] $ \_ -> do
+    to <- getNewAddress env.node
+    forM_ [1 .. 4 :: Int] $ \_ -> void (sendTo env.node to 2000000)
+    void $ mine env 1
+  old <- bestBlockHash env.node
+  void $ rpc env.node "invalidateblock" [String old]
+  elsewhere <- getNewAddress env.node
+  void $ generateTo env.node 2 elsewhere
+  waitSynced env
+  tip <- bestBlockHash env.node
+  count <- rpc env.node "getblockcount" [] >>= \case
+    Number n -> return (round n :: Int)
+    v -> fail ("Unexpected block count: " <> show v)
+  hashes <- forM [0 .. count] $ \i -> rpc env.node "getblockhash" [Number (fromIntegral i)] >>= \case
+    String h -> return h
+    v -> fail ("Unexpected block hash: " <> show v)
+  let magic = fromMaybe (error "No disk magic") (diskMagic env.net)
+      hashOf = fromMaybe (error "Not a block hash") . hexToBlockHash
+  withSystemTempDirectory "haskoin-store-node-blocks-" $ \tmp -> do
+    let nodeDir = tmp </> "node"
+        nodeName' = containerName env.envPod (nodeContainer env.kind).name
+    -- the folder of the node is in a tmpfs, which podman cp does not read
+    -- in every version: a copy on the root file system of the container
+    _ <- Podman.exec env.envPod (nodeContainer env.kind).name ["cp", "-r", "/chain/regtest/blocks", "/tmp/blocks-out"]
+    _ <- podman ["cp", nodeName' <> ":/tmp/blocks-out", nodeDir]
+    nodeKey <- folderKey nodeDir
+    storeKey <- folderKey env.blocksDir
+    names <- listDirectory nodeDir
+    let numbers kind = sort [n | nm <- names, Just n <- [fileNumber kind nm]]
+    nodeBlocks <- fmap (Map.fromList . concat) . forM (numbers "blk") $ \n -> do
+      bytes <- B.readFile (nodeDir </> fileName BlockKind n)
+      Right w <- blockRecords magic nodeKey n 0 (bytesFile bytes)
+      return [(headerHash r.header, record nodeKey bytes r.place 0) | r <- w.records]
+    nodeUndos <- fmap (Set.fromList . concat) . forM (numbers "rev") $ \n -> do
+      bytes <- B.readFile (nodeDir </> fileName UndoKind n)
+      Right w <- undoRecords magic nodeKey n 0 (bytesFile bytes)
+      return [record nodeKey bytes r.place 32 | r <- w.records]
+    let storeRecord kind place extra = do
+          bytes <- B.readFile (env.blocksDir </> fileName kind place.file)
+          return (record storeKey bytes place extra)
+    forM_ (zip [0 :: Int ..] hashes) $ \(i, h) -> do
+      Just v <- getBlockFileVal env.store.db (hashOf h)
+      blk <- storeRecord BlockKind v.block 0
+      B.length blk `shouldBe` v.block.size + 8
+      (h, Just blk == Map.lookup (hashOf h) nodeBlocks) `shouldBe` (h, True)
+      case v.undo of
+        Nothing -> i `shouldBe` 0
+        Just u -> do
+          rev <- storeRecord UndoKind u 32
+          B.length rev `shouldBe` u.size + 40
+          (h, Set.member rev nodeUndos) `shouldBe` (h, True)
+      -- the raw block, from the files, is the node's
+      String raw <- rpc env.node "getblock" [String h, Number 0]
+      (_, answer) <- getJSON env.plain ("/block/" <> cs h <> "/raw")
+      (h, answer) `shouldBe` (h, object ["result" .= raw])
+      (_, binfo) <- getJSON env.plain ("/blockchain/rawblock/" <> cs h <> "?format=hex")
+      (h, binfo == String raw) `shouldBe` (h, True)
+    -- the block that the reorganisation reverted is in both folders
+    Just stale <- getBlockFileVal env.store.db (hashOf old)
+    staleRecord <- storeRecord BlockKind stale.block 0
+    Map.lookup (hashOf old) nodeBlocks `shouldBe` Just staleRecord
+    reindexed env tip
+  where
+    record key bytes place extra =
+      let start = place.offset - 8
+       in unmask key start (B.take (place.size + 8 + extra) (B.drop start bytes))
+    fileNumber prefix' nm = do
+      rest <- stripPrefix prefix' nm
+      let (digits, ext) = span isDigit rest
+      if ext == ".dat" then readMaybe digits else Nothing
+    folderKey dir =
+      doesFileExist (dir </> "xor.dat") >>= \case
+        True -> either fail return . xorKey =<< B.readFile (dir </> "xor.dat")
+        False -> return noXorKey
+
+-- | Start a node of the kind of the environment on a copy of the block
+-- files of the store, with @-reindex@ and no peer, and wait for it to come
+-- to a tip.
+reindexed :: Env -> Text -> IO ()
+reindexed env tip = do
+  let bin = case env.kind of
+        BitcoinCore -> coreBin
+        BitcoinCashNode -> bchnBin
+      script =
+        unwords
+          [ "until [ -e /tmp/go ]; do sleep 0.2; done;",
+            "mkdir -p /chain/regtest && cp -r /tmp/in /chain/regtest/blocks &&",
+            "exec " <> bin,
+            "-regtest -datadir=/chain -reindex -server -listen=0 -connect=0",
+            "-rpcuser=test -rpcpassword=test -rpcbind=0.0.0.0 -rpcallowip=0.0.0.0/0 -rpcport=18443",
+            if env.kind == BitcoinCashNode then "-expire=0" else ""
+          ]
+      spec' =
+        (container "reindex" testImage)
+          { entrypoint = Just "/bin/sh",
+            command = ["-c", script],
+            memory = Just "1g",
+            tmpfs = [("/chain", "512m")],
+            endpoints = [Bridged "rpc" 18443]
+          }
+  withPod (pod "reindex" [spec']) {ready = []} $ \p -> do
+    let name' = containerName p "reindex"
+    _ <- podman ["cp", env.blocksDir, name' <> ":/tmp/in"]
+    withSystemTempDirectory "haskoin-store-go-" $ \d -> do
+      writeFile (d </> "go") ""
+      void $ podman ["cp", d </> "go", name' <> ":/tmp/go"]
+    rpcSocket <- case Podman.address p "rpc" of
+      Podman.UnixSocket path -> return path
+      a -> fail ("Not a socket: " <> show a)
+    manager <- newManager (unixSocketManager rpcSocket)
+    let node = env.node {rpcSocket, manager}
+    waitRpc node
+    let go :: Int -> IO ()
+        go n = do
+          best <- tryAny (bestBlockHash node)
+          case best of
+            Right b | b == tip -> return ()
+            _
+              | n <= 0 -> expectationFailure ("The reindexed node did not come to " <> show tip <> ": " <> show best)
+              | otherwise -> threadDelay 250000 >> go (n - 1)
+    go 480
 
 -- | A transaction confirmed in a block that a reorganisation removes, and
 -- double-spent in the new chain, must disappear from the store and from the
