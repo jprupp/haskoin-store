@@ -27,6 +27,8 @@ import Haskoin.Util.Arbitrary (arbitraryTx)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
+import Haskoin.Store.Data (BlockRef (..))
+import Haskoin.Store.Database.Types (UnspentVal (..))
 import Haskoin.Validation.UtxoHash (UtxoHashKind (..), rawCoinHashBytes)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -65,6 +67,15 @@ spec = do
   describe "the bytes of a coin, written with no builder" $ do
     prop "are those of encodeCoin in a bucket file" $
       forAll coin $ \c -> coinRecordBytes c === encoded [c]
+    prop "are those of the value of the coin in the database" $
+      forAll coin $ \c ->
+        unspentValBytes c
+          === S.encode
+            UnspentVal
+              { block = BlockRef {height = c.height, position = c.position},
+                value = c.value,
+                script = c.script
+              }
     prop "are those that haskoin-core hashes, for each chain" $
       forAll (B.pack <$> vectorOf 32 arbitrary) $ \txid ->
         forAll (B.pack <$> (oneof [choose (0, 300), choose (65530, 65540)] >>= (`vectorOf` arbitrary))) $ \script ->

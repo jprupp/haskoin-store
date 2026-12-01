@@ -73,6 +73,7 @@ module Haskoin.Store.Bootstrap.Coins
     coinCommitment,
     coinHashBytes,
     coinRecordBytes,
+    unspentValBytes,
     Words (..),
     sumsVector,
     coinsFolder,
@@ -110,7 +111,6 @@ import Data.ByteString.Unsafe (unsafeIndex)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.Serialize qualified as S
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64, Word8)
 import Database.RocksDB (DB, ingestFilesCF, sstPut, withSstFile)
@@ -125,9 +125,7 @@ import Haskoin
     headerHash,
   )
 import Haskoin.Script.CashToken (splitTokenData)
-import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Reader (unspentCF)
-import Haskoin.Store.Database.Types (UnspentVal (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
@@ -362,6 +360,23 @@ compactSize n
 coinRecordBytes :: CoinRecord -> ByteString
 coinRecordBytes c =
   B.concat [c.key, big 4 c.height, big 4 c.position, big 8 c.value, big 4 (B.length c.script), c.script]
+
+-- | The value of a coin in the database: the bytes of @S.encode@ of its
+-- @UnspentVal@ ("Haskoin.Store.Database.Types"), written with no builder,
+-- for the reason of 'CoinHash'.
+-- The block reference is a tag of 1 and the height and the position each
+-- subtracted from the largest 'Word32'; then the amount in 8 bytes and the
+-- script with its length in 8 bytes, the most significant byte first.
+unspentValBytes :: CoinRecord -> ByteString
+unspentValBytes c =
+  B.concat
+    [ B.singleton 0x01,
+      big 4 (maxBound - c.height),
+      big 4 (maxBound - c.position),
+      big 8 c.value,
+      big 8 (B.length c.script),
+      c.script
+    ]
 
 -- | What an extraction found.
 data Extracted = Extracted
@@ -664,7 +679,7 @@ blockHashOf entry = headerHash entry.header
 -- of a database: several buckets at once, each sorted by key into a table
 -- file, and the files taken in together, all or none. The key and the
 -- value of a coin are the bytes that the store writes for an
--- @UnspentKey@ and an t'UnspentVal'. It can run again over what an
+-- @UnspentKey@ and an @UnspentVal@. It can run again over what an
 -- earlier run wrote: the keys and the values are the same. The action is told how many buckets are
 -- done, of how many. Gives the count of coins written. Throws a
 -- 'CoinsError', or the 'IOError' of a file.
@@ -697,7 +712,7 @@ loadCoins atOnce db build buckets report = do
       forM_ [0, 40 .. B.length sorted - 40] $ \at -> do
         let place = fromIntegral (be32At sorted (at + 36))
         records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins (recordAt bytes place))
-        forM_ records (\c -> sstPut table (B.cons 0x09 c.key) (S.encode (valueOf c)))
+        forM_ records (\c -> sstPut table (B.cons 0x09 c.key) (unspentValBytes c))
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count buckets
     -- Counted now: a count left for later keeps the whole bucket
@@ -710,9 +725,3 @@ loadCoins atOnce db build buckets report = do
   where
     entry bytes place = byteString (B.take 36 (B.drop place bytes)) <> word32BE (fromIntegral place)
     tables = coinsFolder build </> "tables"
-    valueOf c =
-      UnspentVal
-        { block = BlockRef {height = c.height, position = c.position},
-          value = c.value,
-          script = c.script
-        }

@@ -76,8 +76,8 @@ import Control.Monad (forM, forM_, replicateM, unless, when)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word8)
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Short (fromShort)
 import Data.Bytes.Get (runGetS)
 import Data.Bytes.Serial (deserialize)
 import Data.IORef (atomicModifyIORef', newIORef)
@@ -88,7 +88,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Serialize qualified as S
 import Data.Text qualified as T
-import Data.Word (Word32)
+import Data.Word (Word32, Word8)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -98,12 +98,14 @@ import Haskoin
     Network (..),
     OutPoint (..),
     Tx (..),
+    TxHash (..),
     TxIn (..),
     TxOut (..),
     blockHashToHex,
     headerHash,
     txHash,
   )
+import Haskoin.Crypto.Hash (Hash256 (..))
 import Haskoin.Store.Settled.Build.Drive (removeIfThere, syncFolder, writeDurably)
 import Haskoin.Store.Settled.Node.BlocksFolder (Kind (..), fileName, pooled)
 import Haskoin.Validation.Common (Utxo (..))
@@ -217,16 +219,31 @@ data Resolved = Resolved !Word32 !BlockHeight !Word32 !Word32 !BlockHeight !Bool
 prefixSize :: Int
 prefixSize = 12
 
-putMade :: Made -> Builder
-putMade (Made prefix height coinbase) = byteString prefix <> word32BE height <> word8 (if coinbase then 1 else 0)
+-- The records of the join are written at their exact size with 'B.pack',
+-- with no builder: the first buffer of a builder is a large object for
+-- the runtime, allocated under a lock that every core shares, and there
+-- would be one for each input.
 
-putWanted :: Wanted -> Builder
-putWanted (Wanted prefix height file tx input) =
-  byteString prefix <> word32BE height <> word32BE file <> word32BE tx <> word32BE input
+putMade :: Made -> ByteString
+putMade (Made prefix height coinbase) = prefix <> B.pack (beBytes height <> [flag coinbase])
 
-putResolved :: Resolved -> Builder
+putWanted :: Wanted -> ByteString
+putWanted (Wanted prefix height file tx input) = prefix <> B.pack (concatMap beBytes [height, file, tx, input])
+
+putResolved :: Resolved -> ByteString
 putResolved (Resolved file height tx input made coinbase) =
-  mconcat (map word32BE [file, height, tx, input, made]) <> word8 (if coinbase then 1 else 0)
+  B.pack (concatMap beBytes [file, height, tx, input, made] <> [flag coinbase])
+
+-- | The four bytes of a number, the most significant first.
+beBytes :: Word32 -> [Word8]
+beBytes n = [fromIntegral (n `shiftR` s) | s <- [24, 16, 8, 0]]
+
+flag :: Bool -> Word8
+flag coinbase = if coinbase then 1 else 0
+
+-- | The first bytes of an id, the key of the join.
+prefixOf :: TxHash -> ByteString
+prefixOf h = B.take prefixSize (fromShort h.get.get)
 
 -- | The records of so many bytes each in the bytes of a file.
 records :: Int -> ByteString -> [ByteString]
@@ -291,9 +308,6 @@ appendTo (Appends locks) path bytes = unless (B.null bytes) $ do
     Nothing -> newMVar () >>= \lock -> pure (Map.insert path lock known, lock)
   withMVar lock (\() -> B.appendFile path bytes)
 
-strict :: Builder -> ByteString
-strict = BL.toStrict . toLazyByteString
-
 -- | Fetches the best chain of a node into block and undo files of a
 -- folder, on so many connections: see the head of the module. With the
 -- marker of a complete fetch, it does nothing. The action is told how
@@ -340,9 +354,9 @@ fetchToFiles net node atOnce target build report = do
       wanted <- map getWanted . records 28 <$> readIfThere (work </> "wanted" </> show bucket)
       resolved <- either throwIO pure (resolveBucket made wanted)
       let fileOf (Resolved file _ _ _ _ _) = fromIntegral file
-          byFile = IntMap.fromListWith (flip (<>)) [(fileOf r, putResolved r) | r <- resolved]
+          byFile = IntMap.fromListWith (flip (<>)) [(fileOf r, [putResolved r]) | r <- resolved]
       forM_ (IntMap.toList byFile) $ \(file, bytes) ->
-        appendTo appends (work </> "resolved" </> show file) (strict bytes)
+        appendTo appends (work </> "resolved" </> show file) (B.concat bytes)
     -- 3. the undo file of each block file, in the order of the heights
     files <- IntMap.toList <$> withMVar placed pure
     _ <- pooled atOnce files $ \(file, blocks) -> do
@@ -396,7 +410,7 @@ fetchToFiles net node atOnce target build report = do
               (file, size, spentAt) <- case current of
                 Just now@(_, size, _) | size + B.length raw + 8 <= 128 * 1024 * 1024 -> pure now
                 _ -> (,0,0) <$> newFile
-              let frame = strict (word32BE magic) <> B.reverse (strict (word32BE (fromIntegral (B.length raw))))
+              let frame = B.pack (beBytes magic <> reverse (beBytes (fromIntegral (B.length raw))))
               B.appendFile (target </> fileName BlockFile file) (frame <> raw)
               B.appendFile (work </> "spent" </> show file) spent
               modifyMVar_ placed $
@@ -407,18 +421,18 @@ fetchToFiles net node atOnce target build report = do
     emit :: Appends -> Word32 -> BlockHeight -> Block -> IO ()
     emit appends file height block = do
       let made =
-            [ (bucketOf prefix, putMade (Made prefix height (position == (0 :: Word32))))
+            [ (bucketOf prefix, [putMade (Made prefix height (position == (0 :: Word32)))])
             | (position, tx) <- zip [0 ..] block.txs,
-              let prefix = B.take prefixSize (S.encode (txHash tx))
+              let prefix = prefixOf (txHash tx)
             ]
           wanted =
-            [ (bucketOf prefix, putWanted (Wanted prefix height file position n))
+            [ (bucketOf prefix, [putWanted (Wanted prefix height file position n)])
             | (position, tx) <- drop 1 (zip [0 ..] block.txs),
               (n, input) <- zip [0 ..] tx.inputs,
-              let prefix = B.take prefixSize (S.encode input.outpoint.hash)
+              let prefix = prefixOf input.outpoint.hash
             ]
           flush folder pairs =
             forM_ (IntMap.toList (IntMap.fromListWith (flip (<>)) pairs)) $ \(bucket, bytes) ->
-              appendTo appends (work </> folder </> show bucket) (strict bytes)
+              appendTo appends (work </> folder </> show bucket) (B.concat bytes)
       flush "made" made
       flush "wanted" wanted
