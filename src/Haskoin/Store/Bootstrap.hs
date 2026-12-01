@@ -80,7 +80,15 @@ module Haskoin.Store.Bootstrap
 where
 
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Exception
+  ( IOException,
+    SomeAsyncException,
+    SomeException,
+    displayException,
+    fromException,
+    throwIO,
+    try,
+  )
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.State.Strict (runState)
 import Control.Monad.Trans.Class (lift)

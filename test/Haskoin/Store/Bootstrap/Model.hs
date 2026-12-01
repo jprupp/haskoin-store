@@ -119,7 +119,8 @@ plantUndo net path limit change = do
         record <- readUndo folder place
         pure $ case (checkUndo block.header.prev record >>= first show . decodeUndo net, drop 1 block.txs) of
           (Right ((coin : coins) : rest), spender : _)
-            | B.length changed == place.size -> Just (h, place, changed <> S.encode (undoChecksum block.header.prev changed), txHash spender)
+            | B.length changed == place.size ->
+                Just (h, place, changed <> S.encode (undoChecksum block.header.prev changed), txHash spender)
             where
               changed = undoBytes ((change coin : coins) : rest)
           _ -> Nothing
