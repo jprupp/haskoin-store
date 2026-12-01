@@ -18,6 +18,9 @@
 -- starts them in dependency order and stops them all together.
 module Haskoin.Store.Manager
   ( StoreConfig (..),
+    SettledConfig (..),
+    settledConfig,
+    minimumFoldDepth,
     cachePrefix,
     Store (..),
     withStore,
@@ -102,6 +105,13 @@ import Haskoin.Store.Database.Views (retiredGenerations)
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
+import Haskoin.Store.TipLayer.Fold
+  ( FoldFailed (..),
+    SettledConfig (..),
+    checkSettledConfig,
+    minimumFoldDepth,
+    settledConfig,
+  )
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -222,10 +232,11 @@ data StoreConfig = StoreConfig
     -- | the folder of the block files of the store
     -- ("Haskoin.Store.BlockFiles"), which it owns as it owns its database
     blocks :: !FilePath,
-    -- | the folder of the settled files, where a bootstrap leaves its
-    -- hand-over ("Haskoin.Store.TipLayer.Start"); 'Nothing' for a store
-    -- that holds the whole chain in its database
-    settled :: !(Maybe FilePath),
+    -- | the settled files: their folder, where a bootstrap leaves its
+    -- hand-over ("Haskoin.Store.TipLayer.Start"), and the depth and the
+    -- interval of the folds ('settledConfig' has the defaults); 'Nothing'
+    -- for a store that holds the whole chain in its database
+    settled :: !(Maybe SettledConfig),
     -- | network constants
     net :: !Network,
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
@@ -530,6 +541,8 @@ connectDB ::
   (DatabaseReader -> IO a) ->
   IO a
 connectDB cfg f = do
+  -- tip layer: a fold depth below the least is refused before anything
+  forM_ cfg.settled (either (throwIO . SettledConfigWrong) (\_ -> pure ()) . checkSettledConfig)
   stats <- mapM createDataMetrics cfg.stats
   withLayeredReader
     cfg.net
@@ -551,9 +564,9 @@ connectDB cfg f = do
     -- request first names one ("Haskoin.Store.Settled.Generations")
     withSettled g db = case cfg.settled of
       Nothing -> g db
-      Just folder ->
+      Just settled ->
         bracket
-          (newGenerations cfg.net folder cfg.blocks)
+          (newGenerations cfg.net settled.folder cfg.blocks)
           closeGenerations
           (\gens -> g (withGenerations gens db))
     withBlockFiles db g = do

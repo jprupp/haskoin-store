@@ -41,7 +41,7 @@ lists the rest.
 | **delta** | The difference that the tip blocks make to a balance. |
 | **fold** | Moving the oldest tip blocks into the settled files. |
 | **generation** | One state of the settled files: a number, a fold height and the files that hold the history up to it. Each fold makes the next one. |
-| **fold depth** | How many blocks the tip layer always keeps: 1,000 (`D`). |
+| **fold depth** | How many blocks the tip layer always keeps: 144 by default, 100 at least (`D`). |
 | **view** | The database as it was at one block ([concurrency.md](concurrency.md)). |
 
 ## Starting from a bootstrap
@@ -251,10 +251,25 @@ that does not fit in memory, which this chain's did. A store on a machine
 of 8 GB has little room left: writing the batch in parts, or the facts as
 they are made, is the next step if that is a problem.
 
-A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
-1,000 and `N` = 144. It moves the blocks `F+1 .. F+N`. So the tip layer
-holds between 1,000 and 1,144 blocks, and a view that a request can hold
-is never of a block that a fold moves.
+A fold is due when `min(own best, fleet tip) - F >= D + N`. It moves
+the blocks `F+1 .. F+N`. So the tip layer holds between `D` and `D + N - 1`
+blocks, and a view that a request can hold is never of a block that a
+fold moves.
+
+Both are options of the store (`SettledConfig`, `settledConfig`):
+
+| Option | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--fold-depth` | `FOLD_DEPTH` | 144 | `D`: the deepest reorganisation that the store follows. 100 at least: a store refuses to start with less. |
+| `--fold-every` | `FOLD_EVERY` | 6 | `N`: the blocks that one fold moves, so a fold about every hour. 1 at least. |
+
+Why 144 and 6: a reorganisation of more than a day of Bitcoin is an
+event that warrants stopping the store and making a new bootstrap; a
+small tip layer is a small database, and a fold of 6 blocks is short.
+Why 100 at least: a reorganisation of 100 blocks must be followed.
+How this is known: tested (`TipLayer.FoldSpec` for the check of the
+options; `TipLayer.StartSpec` for a reorganisation of `D` blocks
+followed and one of `D + 1` refused, with `D` = 100 and `N` = 10).
 
 **The block store does not wait for a fold.** Steps 1 to 5, and the
 plan of the batch of step 6 (`planFold`), run in a thread of their own
@@ -344,12 +359,12 @@ holds for a read that sees a write half done: the four bytes were
 
 | Depth | What happens | State |
 | --- | --- | --- |
-| up to the tip layer (1,000 blocks at least) | each block is reverted as above, and the new blocks imported | written |
+| up to the tip layer (`D` blocks at least) | each block is reverted as above, and the new blocks imported | written |
 | deeper: the chain leaves the block at `F` | refused: the store follows no block and goes on answering from its own chain | written |
 
 A fold leaves the fold depth of blocks above the new fold height: it is
 due only when `min(own best, fleet tip)` is `D + N` above `F` (`foldDue`).
-So a reorganisation of up to 1,000 blocks never reaches a settled block.
+So a reorganisation of up to `D` blocks never reaches a settled block.
 
 A deeper one would need the settled files carried back. The store does
 not do it. The block store asks, before it reverts or asks for a block,
@@ -369,10 +384,11 @@ again. The same test makes a store that took over wait for the headers
 of its block.
 
 How this is known: tested against both nodes (`TipLayer.StartSpec`). A
-store that folded follows a reorganisation of two blocks after the fold.
-Then the node leaves the block at `F` for a longer chain, and the store,
-started again, logs the refusal and keeps its best block, its fold
-height and the hash of its coins.
+store with `D` = 100 folds until its tip layer holds 100 blocks exactly.
+The node then leaves the block at `F`, a reorganisation of 101 blocks:
+the store logs the refusal and keeps its best block, its fold height and
+the hash of its coins. The node comes back to the store's chain, and the
+store follows it again. Then a reorganisation of 100 blocks is followed.
 
 The revert of the block at `F` is still refused in
 `Haskoin.Store.Logic` (`BelowFold`), as a second guard.

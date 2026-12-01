@@ -237,9 +237,8 @@ import Haskoin.Store.TipLayer.Fold
   ( FoldFailed (..),
     FoldPlan (..),
     finishFold,
-    foldDepth,
+    SettledConfig (..),
     foldDue,
-    foldEvery,
     prepareFold,
   )
 import Haskoin.Store.Settled.Generations (forgetGeneration)
@@ -500,10 +499,11 @@ data BlockStoreConfig = BlockStoreConfig
     -- 'Nothing' imports whatever a peer sends, without a check: for a
     -- benchmark or a test on a chain of made-up blocks, never for a store
     validation :: !(Maybe (Validation, ValidChain)),
-    -- | the folder of the settled files, for a store that has them: a
-    -- database that a bootstrap filled is taken over from its hand-over
-    -- there ("Haskoin.Store.TipLayer.Start")
-    settled :: !(Maybe FilePath),
+    -- | the settled files, for a store that has them: a database that a
+    -- bootstrap filled is taken over from its hand-over in their folder
+    -- ("Haskoin.Store.TipLayer.Start"), and the tip layer is folded into
+    -- them by the depth and the interval of the configuration
+    settled :: !(Maybe SettledConfig),
     -- | the height of the tip of the fleet, if the store is a member of
     -- one that has a tip: a fold moves no block that a view of the fleet
     -- can be of ("Haskoin.Store.TipLayer.Fold")
@@ -618,7 +618,7 @@ withBlockStore cfg action = do
           net <- getNetwork self
           -- tip layer: a database that a bootstrap filled is taken over at
           -- its end height, in place of the import of the genesis block
-          runImport self net (\wr -> forM_ cfg.settled (takeOver wr) >> initBest wr) >>= \case
+          runImport self net (\wr -> forM_ cfg.settled (takeOver wr . (.folder)) >> initBest wr) >>= \case
             Left e -> do
               logError self $
                 "Could not initialize: " <> cs (show e)
@@ -694,7 +694,7 @@ connect self block node = do
 -- ('settleStart'). No view is taken yet.
 settleFiles :: BlockStore -> IO ()
 settleFiles self =
-  forM_ self.config.settled $ \folder ->
+  forM_ ((.folder) <$> self.config.settled) $ \folder ->
     Q.getSettled self.config.db >>= mapM_ (\now ->
       settleStart folder now.generation >>= \case
         Right _ -> return ()
@@ -718,8 +718,9 @@ settleFiles self =
 -- next block: the database is on the generation of before.
 foldIfDue :: BlockStore -> IO ()
 foldIfDue self =
-  forM_ self.config.settled $ \folder ->
-    Q.getSettled self.config.db >>= mapM_ (\now -> do
+  forM_ self.config.settled $ \settled -> do
+   let folder = settled.folder
+   Q.getSettled self.config.db >>= mapM_ (\now -> do
       current <-
         readTVarIO self.folding >>= \case
           Just running ->
@@ -739,7 +740,7 @@ foldIfDue self =
             own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
             fleet <- self.config.fleetHeight
             let ownHeight = maybe 0 (.height) own
-            forM_ (foldDue foldDepth foldEvery now.height ownHeight (fromMaybe ownHeight fleet)) $ \newFold -> do
+            forM_ (foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)) $ \newFold -> do
               logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
               let cfg = self.config
               running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))

@@ -29,13 +29,13 @@ import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (intercalate, isPrefixOf, nub, sort)
+import Data.List (intercalate, nub, sort)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
 import Haskoin (BlockHeight, Network, XPubKey, addrToText, deriveXPubKey, makeXPrvKey, xPubExport)
 import Haskoin.Node (Logger)
-import Haskoin.Store (StoreConfig (..), withStore)
+import Haskoin.Store (StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, tokens, varied)
 import Haskoin.Store.Common (childKey, deriveFunction)
@@ -118,7 +118,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
             (config (dir </> "boot-store") "redis-boot")
               { db = settings.dbDir,
                 blocks = settings.blocksDir,
-                settled = Just settings.indexDir
+                settled = Just (settledConfig settings.indexDir)
               }
           synced = config (dir </> "p2p-store") "redis-p2p"
       serving logger booted $ \fromBoot -> serving logger synced $ \fromP2P -> do
@@ -164,8 +164,9 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
             b <- getJSON fromP2P path
             pure (path, a, b)
           let differing = [r | r@(_, a, b) <- results, a /= b || fst a /= 200]
-          below <- categoriesBelow node handOver.height
-          let unexpected = [r | r@(path, _, _) <- differing, not (expected kind below path)]
+          -- every route, the tokens too: the bootstrap fills the token
+          -- keys of the categories made at or below its end height
+          let unexpected = differing
           hPutStrLn stderr $
             unwords
               [ name',
@@ -200,30 +201,6 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
     name' = show kind <> ":"
     describe' (path, (sa, a), (sb, b)) =
       path <> ": " <> show sa <> " / " <> show sb <> ": " <> take 300 (difference "" a b)
-
--- | The answers that a store on a bootstrap gives otherwise than a store
--- synced over P2P, each for its reason. The bootstrap writes no token
--- files (@docs\/settled-api.md@): a category of tokens made at or below its
--- end height is unknown to the token keys of the database, and so are the
--- tokens of the addresses that hold it.
-expected :: NodeKind -> ([String], [String]) -> String -> Bool
-expected kind (categories, holders) path =
-  kind == BitcoinCashNode
-    && ( any (\cat -> ("/token/" <> cat <> "/") `isPrefixOf` path) categories
-           || any (\a -> path == "/address/" <> a <> "/tokens") holders
-       )
-
--- | The categories of the tokens made at or below a height, and the
--- addresses that they were paid to.
-categoriesBelow :: Node -> BlockHeight -> IO ([String], [String])
-categoriesBelow node height = do
-  blocks <- blocksOf node
-  let outs = [out | (h, _, txs) <- blocks, h <= fromIntegral height, tx <- txs, out <- outputsOf tx]
-      tokened = [(cat, out) | out <- outs, Just cat <- [field "tokenData" out >>= textField "category"]]
-  pure
-    ( nub [T.unpack cat | (cat, _) <- tokened],
-      nub [T.unpack a | (_, out) <- tokened, Just a <- [field "scriptPubKey" out >>= textField "address"]]
-    )
 
 -- | The events of a store (@\/events@), followed while an action runs; the
 -- action is given the events so far, oldest first.

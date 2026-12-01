@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   record of an earlier transaction. The database gets `SettledKey` and
   `SpentKey`; views name the generation of the settled files; the batch
   of a fold is `Haskoin.Store.TipLayer.Fold.foldDatabase`.
-- The store folds: every 144 blocks, the blocks more than 1,000 below
+- The store folds: every 6 blocks (`--fold-every`), the blocks more than
+  144 (`--fold-depth`, 100 at least) below
   its best block and the tip of its fleet move from the database to the
   settled files (`Haskoin.Store.Settled.Fold`, from haskoin-indexer;
   `foldStore`), as a new generation of them. The files and the plan of

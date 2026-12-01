@@ -47,8 +47,10 @@
 -- The unspent outputs and the tokens are not touched.
 module Haskoin.Store.TipLayer.Fold
   ( FoldFailed (..),
-    foldDepth,
-    foldEvery,
+    SettledConfig (..),
+    settledConfig,
+    minimumFoldDepth,
+    checkSettledConfig,
     foldDue,
     foldedBlocks,
     foldDatabase,
@@ -138,18 +140,54 @@ data FoldFailed
   | -- | the files of the next generation could not be written, or those
     -- of the current one not read: why
     FilesFailed !String
+  | -- | the store is configured to fold as it cannot: why
+    -- ('checkSettledConfig')
+    SettledConfigWrong !String
   deriving (Eq, Show)
 
 instance Exception FoldFailed
 
--- | How many blocks the tip layer always keeps: a reorganisation up to
--- this deep is a revert of blocks of the database.
-foldDepth :: BlockHeight
-foldDepth = 1000
+-- | The settled files of a store, and how it folds into them: store
+-- options (@--fold-depth@, @--fold-every@ of the program).
+data SettledConfig = SettledConfig
+  { -- | the folder of the settled files, where a bootstrap leaves them
+    folder :: !FilePath,
+    -- | how many blocks the tip layer always keeps: a reorganisation up
+    -- to this deep is a revert of blocks of the database, and a deeper
+    -- one is refused, and needs a new bootstrap. At least
+    -- 'minimumFoldDepth'.
+    depth :: !BlockHeight,
+    -- | how many blocks a fold moves, and so how often a fold is made
+    every :: !BlockHeight
+  }
+  deriving (Eq, Show)
 
--- | How many blocks a fold moves: about a day of Bitcoin.
-foldEvery :: BlockHeight
-foldEvery = 144
+-- | The settled files of a folder, with the default fold depth, 144
+-- blocks (a day of Bitcoin), and a fold every 6 blocks (an hour).
+--
+-- Why these: a reorganisation of more than a day is an event that
+-- warrants stopping the store and making a new bootstrap, so the tip
+-- layer need not keep more; a small tip layer is a small database, and
+-- a fold of a few blocks is short. A fold every block would write the
+-- recent files as often as blocks come; every 6 blocks, about an hour,
+-- they are written 24 times a day.
+settledConfig :: FilePath -> SettledConfig
+settledConfig folder = SettledConfig {folder, depth = 144, every = 6}
+
+-- | The smallest fold depth: 100 blocks. The rules of a store that
+-- validates trust a block that deep less than the tip, and the owner's
+-- requirement is that a reorganisation of 100 blocks is followed.
+minimumFoldDepth :: BlockHeight
+minimumFoldDepth = 100
+
+-- | A configuration that a store can run with, or why not: a fold depth
+-- below 'minimumFoldDepth', or a fold of no block.
+checkSettledConfig :: SettledConfig -> Either String SettledConfig
+checkSettledConfig cfg
+  | cfg.depth < minimumFoldDepth =
+      Left ("the fold depth is " <> show cfg.depth <> " blocks, below the least, " <> show minimumFoldDepth)
+  | cfg.every < 1 = Left "a fold must move at least one block"
+  | otherwise = Right cfg
 
 -- | The new fold height, when a fold is due: when the lower of the best
 -- block of the store and the tip of its fleet is a fold depth and a fold

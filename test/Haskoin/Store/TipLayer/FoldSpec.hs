@@ -64,7 +64,15 @@ import Haskoin.Store.Settled.Generations
   )
 import Haskoin.Store.Settled.Read (rawBlock, settledTop)
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
-import Haskoin.Store.TipLayer.Fold (foldDatabase, foldFacts, foldStore, foldedBlocks)
+import Haskoin.Store.TipLayer.Fold
+  ( SettledConfig (..),
+    checkSettledConfig,
+    foldDatabase,
+    foldFacts,
+    foldStore,
+    foldedBlocks,
+    settledConfig,
+  )
 import Haskoin.Store.TipLayer.Start (takeOver)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
@@ -181,6 +189,12 @@ manifestAt folder generation =
 
 spec :: Spec
 spec = describe "the fold of a store" $ do
+  it "is configured with a depth of 100 blocks at least, and a fold of one block at least" $ do
+    let cfg = settledConfig "settled"
+        accepted c = either (const False) (const True) (checkSettledConfig c)
+    (cfg.depth, cfg.every) `shouldBe` (144, 6)
+    map accepted [cfg, cfg {depth = 100}, cfg {depth = 99}, cfg {depth = 0}, cfg {every = 1}, cfg {every = 0}]
+      `shouldBe` [True, True, False, False, True, False]
   it "starts from a bootstrap with the unspent outputs, key for key, of a store that imported the whole chain" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
@@ -309,7 +323,7 @@ spec = describe "the fold of a store" $ do
     it ("on the files of " <> nameOf kind <> ", folds twice as bootstraps to the two heights say") $
       withNode kind $ \p n -> do
         let net = nodeNetwork kind
-        varied kind n
+        _ <- varied kind n
         miner <- getNewAddress n
         -- payments in the blocks of each fold, from settled coins
         replicateM_ 3 $ do
