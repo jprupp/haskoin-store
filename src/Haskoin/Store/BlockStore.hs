@@ -33,7 +33,7 @@
 -- = Validation
 --
 -- A store is a full node: each block is validated before it changes the
--- database ('Haskoin.Store.Logic.connectBlock', @docs\/validation.md@),
+-- database ('Haskoin.Store.Logic.acceptBlock', @docs\/validation.md@),
 -- and the chain that the block store follows is the best chain of headers
 -- with no block that failed ("Haskoin.Store.Validate.Chain"), not the best
 -- header of the node, which cannot be told of a bad block. A block that
@@ -229,7 +229,7 @@ import Haskoin.Store.Database.Writer
 import Haskoin.Store.Database.Writer qualified as W
 import Haskoin.Store.Logic
   ( ImportException (..),
-    connectBlock,
+    acceptBlock,
     disconnectBlock,
     importBlock,
     initBest,
@@ -634,7 +634,7 @@ connect self block node = do
   ret <-
     try . withBlockTiming self . runImportNotify self (Just (headerHash node.header)) $ \wr ->
       case self.config.validation of
-        Just (v, _) -> void (connectBlock v wr block node)
+        Just (v, _) -> void (acceptBlock v wr block node)
         Nothing -> void (importBlock wr block node)
   case ret of
     Right (Right ()) -> noteValidation self

@@ -99,7 +99,7 @@ module Haskoin.Store.Logic
     importBlock,
 
     -- * With validation
-    connectBlock,
+    acceptBlock,
     disconnectBlock,
 
     -- * What a block needs worked out once
@@ -293,7 +293,7 @@ checkNewBlock wr b n =
 --
 -- The block is __not validated__: this is for a tool or a test that makes
 -- its own blocks, and for the genesis block. A store connects the blocks
--- of its peers with 'connectBlock'.
+-- of its peers with 'acceptBlock'.
 importBlock :: Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
 importBlock wr b n = do
   checkNewBlock wr b n
@@ -342,8 +342,8 @@ importBlock wr b n = do
 --    hash of the coin set for a store that carries it, and from which
 --    height the database validated its chain
 --    ("Haskoin.Store.Validate.State").
-connectBlock :: Validation -> Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
-connectBlock v wr b n = do
+acceptBlock :: Validation -> Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
+acceptBlock v wr b n = do
   checkNewBlock wr b n
   let net = writerNet wr
       r = writerReader wr
@@ -398,7 +398,7 @@ validateBlock v wr b n wanted = do
   tip <- v.headers.tipHeight
   checkBlock v tip st ctx view b >>= \case
     Left why -> do
-      blockFailed v
+      blockFailed v hash why
       throwIO BlockRefused {hash, height = n.height, why}
     Right checked -> return (checked, coins)
 
@@ -638,7 +638,7 @@ readAheadBlock wr pb more
 -- The function says what the unspent output of an outpoint is: the batch
 -- for a block that is not validated, and for one that is, the batch for
 -- the outputs that the block makes and the coins of validation for the
--- others ('connectBlock').
+-- others ('acceptBlock').
 applyBlock ::
   Writer ->
   Block ->

@@ -41,9 +41,9 @@
 -- * the tips that the store itself was on before it left them for a
 --   branch with more work ('rememberTip'): it goes back to one of them
 --   when the branch fails, as the nodes do;
--- * the header with the most work that a peer announced since the store
---   started ('hint'): how the store hears that a branch other than the
---   node's best has grown.
+-- * the last headers that peers announced since the store started
+--   ('hint'), sixteen at most: how the store hears that a branch other
+--   than the node's best has grown.
 --
 -- Each is cut below the lowest failed block under it. Of two with the same
 -- work the first in that order wins, where the nodes keep the one whose
@@ -77,7 +77,7 @@ import Database.RocksDB.Query (writeBatch)
 import Haskoin (BlockHash, BlockHeight, BlockNode (..), headerHash)
 import Haskoin.Node (Chain, chainGetAncestor, chainGetBest, chainGetBlock, chainRunHeaders)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Validate (Headers (..))
+import Haskoin.Store.Validate (ChainFacts (..))
 import Haskoin.Store.Validate.State
 import Haskoin.Validation (chainContextAt)
 
@@ -105,8 +105,8 @@ data ValidChain = ValidChain
     -- | the blocks that failed, with their heights: what the database
     -- holds, read once
     failed :: !(TVar (HashMap BlockHash BlockHeight)),
-    -- | the header with the most work that a peer announced
-    hinted :: !(TVar (Maybe BlockNode))
+    -- | the last headers that peers announced, the newest first
+    hinted :: !(TVar [BlockNode])
   }
 
 -- | The chain of a store, with the blocks that its database says failed.
@@ -114,7 +114,7 @@ newValidChain :: HeaderReads -> DatabaseReader -> IO ValidChain
 newValidChain headers db = do
   marked <- listInvalid db
   failed <- newTVarIO (HashMap.fromList [(h, v.height) | (h, v) <- marked])
-  hinted <- newTVarIO Nothing
+  hinted <- newTVarIO []
   return ValidChain {headers, db, failed, hinted}
 
 -- | A header cut below the lowest block of its chain that failed, and
@@ -141,9 +141,9 @@ validPart vc bad n = do
 --
 -- What is lost against a node that marks its own headers: a branch that
 -- neither the node calls best, nor the store was on, nor a peer announced
--- since the store started is not seen, however much work it has. The store
--- then stays on the best valid tip that it knows until that branch has
--- the most work of all, or a peer announces it.
+-- among the last sixteen headers is not seen, however much work it has.
+-- The store then stays on the best valid tip that it knows until that
+-- branch has the most work of all, or a peer announces it again.
 validBest :: ValidChain -> IO BlockNode
 validBest vc = do
   top <- vc.headers.best
@@ -156,7 +156,7 @@ validBest vc = do
         (cut, _) -> do
           former <- catMaybes <$> (mapM vc.headers.node =<< getFormerTips vc.db)
           hinted <- readTVarIO vc.hinted
-          others <- mapM (fmap fst . validPart vc bad) (former <> maybeToList hinted)
+          others <- mapM (fmap fst . validPart vc bad) (former <> hinted)
           return (choose top (catMaybes others <> maybeToList cut))
   where
     -- the most work, the first of two with as much; the best header of
@@ -211,19 +211,17 @@ forgetTips vc = do
     (_, cut) <- validPart vc bad top
     unless cut (writeBatch vc.db.db [formerTipsOp []])
 
--- | A peer announced a header: keep it if it has more work than the last
--- one kept.
+-- | A peer announced a header: keep it, with the fifteen announced before
+-- it.
 hint :: ValidChain -> BlockNode -> IO ()
-hint vc n = atomically . modifyTVar' vc.hinted $ \case
-  Just old | old.work >= n.work -> Just old
-  _ -> Just n
+hint vc n = atomically (modifyTVar' vc.hinted (\old -> take 16 (n : filter (/= n) old)))
 
 -- | What validation reads of the headers of a node: where the chain
 -- stands for a child of a block, and the height of the tip of the best
 -- valid chain.
-validHeaders :: Chain -> ValidChain -> Headers
+validHeaders :: Chain -> ValidChain -> ChainFacts
 validHeaders ch vc =
-  Headers
+  ChainFacts
     { contextAfter = \prev heights ->
         chainGetBlock ch prev >>= \case
           Nothing -> return (Left "The header chain does not have the parent of the block")

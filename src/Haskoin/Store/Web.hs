@@ -265,6 +265,7 @@ import Haskoin.Store.NodePeer (lacksZmq)
 import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
+import Haskoin.Store.Validate.Status (validationStatus)
 import Haskoin.Store.Web.Admission
   ( Admission,
     Aside (..),
@@ -3930,6 +3931,14 @@ getPeersInformation mgr =
 -- it requests. The response names what is missing in a @Haskoin-Degraded@
 -- header, and the body says whether Redis answers in
 -- 'Haskoin.Store.Data.redis'.
+--
+-- = What the store validates
+--
+-- The body has one field that is not of 'HealthCheck': @validation@, what
+-- the store validates and from which height this database validated its
+-- chain ('validationStatus'). The type of the body is in
+-- haskoin-store-data, and a client made with it reads the rest and passes
+-- over the field.
 pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
@@ -3938,8 +3947,14 @@ pathHealth st =
           | not (isOK h) = (status503, [("Retry-After", "5")])
           | h.redis == Just False = (status503, [("Retry-After", "5"), ("Haskoin-Degraded", "redis")])
           | otherwise = (status200, [])
+    -- what the store validates is said with its health, and decides
+    -- nothing of it ("Haskoin.Store.Validate.Status")
+    validation <- validationStatus st.config.store.net st.config.store.db st.config.store.validation
+    let body = case A.toJSON h of
+          A.Object o -> A.Object (KeyMap.insert "validation" validation o)
+          other -> other
     return $
-      responseLBS status ((hContentType, "application/json") : extra) (A.encode h)
+      responseLBS status ((hContentType, "application/json") : extra) (A.encode body)
   where
     proxy = Proxy :: Proxy GetHealth
 

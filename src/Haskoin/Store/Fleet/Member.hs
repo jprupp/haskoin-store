@@ -208,7 +208,7 @@ import Haskoin.Store.Validate
     TxRefusal (..),
     TxVerdict (..),
     Validation (..),
-    Headers (..),
+    ChainFacts (..),
     checkTransaction,
     storeCoin,
   )

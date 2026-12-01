@@ -31,6 +31,7 @@ module Haskoin.Store.MempoolSpec
     Bed (..),
     withBed,
     withBedOf,
+    withMember,
     bare,
     chainOf,
     fund,
@@ -153,7 +154,8 @@ spec = do
         on "A store whose node never stops taking transactions" $
           it "answers from each new block within seconds of it" (withBed kind unceasing)
       describe "A store whose only peer is a node of somebody else, on Bitcoin Core" $
-        it "takes of it what it can verify, and not what it cannot" (withBed BitcoinCore (strangers False))
+        it "takes of it what passes its own validation, a spend of a script too" $
+          withBed BitcoinCore (strangers False)
       -- Bitcoin Cash Node names what it takes to a peer that it
       -- whitelists as fast as it takes it
       describe "A store whose node takes transactions faster than it names them, on Bitcoin Core" $
@@ -714,15 +716,16 @@ valkeyRestart bed = do
 -- the peer only what it can verify.
 --
 -- The wallet of the node pays an output: a transaction that spends coins
--- locked to one key each, with their signatures, which the store verifies
--- and takes. A transaction then spends that output, which is locked by a
--- script, as all the chains of these tests are: the node runs the script
--- and takes it, and the store, which runs none, does not take it on the
--- word of a stranger. So the store ends with the first and without the
--- second, and says in its health that it holds one transaction.
+-- locked to one key each, with their signatures. A transaction then
+-- spends that output, which is locked by a script, as all the chains of
+-- these tests are. The store validates both itself, the script of the
+-- second too (@docs\/validation.md@), and takes both, whoever named
+-- them. Before it validated, it ran no script, and did not take the
+-- second on the word of a stranger: it held it, and said so in its
+-- health.
 --
--- The same store with the peer as a node of its operator takes both, as
--- every other test of this module has it.
+-- The same store with the peer as a node of its operator takes both too,
+-- as every other test of this module has it.
 strangers :: Bool -> Bed -> IO ()
 strangers vouched bed = withRamDir $ \dir -> do
   let foreign' c = c {foreignPeers = True} :: StoreConfig
@@ -750,15 +753,12 @@ strangers vouched bed = withRamDir $ \dir -> do
         has server spent 30
         pool server `shouldReturn` Set.fromList [paid, spent]
       else do
-        -- the store has the first within seconds, and never the second
-        threadDelay 5000000
-        -- among strangers it cannot tell how its mempool stands, also
-        -- while it holds what it cannot verify
-        standing server "unknown" 1
-        pool server `shouldReturn` Set.singleton paid
+        -- the store runs the script of the second itself, and takes it
+        has server spent 30
+        pool server `shouldReturn` Set.fromList [paid, spent]
         Set.fromList <$> rawMempool bed.node `shouldReturn` Set.fromList [paid, spent]
         (_, health) <- getJSON server "/health"
-        (field "mempool" health >>= field "held") `shouldBe` Just (Number 1)
+        (field "mempool" health >>= field "held") `shouldBe` Just (Number 0)
     return (paid, spent)
   -- the same store, told nothing of the kind: the peer is a node of its
   -- operator, and what it took is taken

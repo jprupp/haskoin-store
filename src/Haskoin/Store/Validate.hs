@@ -29,7 +29,7 @@
 -- * 'blockRefusal' and 'txRefusal' give the class of a refusal, which says
 --   what happens to the block, the transaction and the peer.
 --
--- 'Haskoin.Store.Logic.connectBlock' calls it inside the batch of a
+-- 'Haskoin.Store.Logic.acceptBlock' calls it inside the batch of a
 -- block, "Haskoin.Store.BlockStore" acts on the class of a refusal, and
 -- "Haskoin.Store.Fleet.Member" calls it for a transaction that is offered
 -- to the pool.
@@ -40,7 +40,7 @@
 -- of its network or under more than 100 blocks of valid proof of work
 -- ('Haskoin.Validation.validationLevel'). Such a block keeps every check
 -- that runs no script. The height that counts is that of the tip of the
--- best chain of headers with no block that failed ('Headers'), never a
+-- best chain of headers with no block that failed ('ChainFacts'), never a
 -- height that a peer claims.
 --
 -- = The seam for the policy of the mempool
@@ -58,8 +58,8 @@ module Haskoin.Store.Validate
     ValidationConfig (..),
     defaultValidationConfig,
     newValidation,
-    Headers (..),
-    fixedHeaders,
+    ChainFacts (..),
+    fixedFacts,
     ScriptThreads (..),
 
     -- * Coins
@@ -191,8 +191,8 @@ defaultValidationConfig = ValidationConfig {commitment = False, scriptCache = de
 
 -- | What validation reads of the chain of headers. The store gives the
 -- header chain of its node, with the blocks that failed left out; a test
--- or a benchmark gives what it likes ('fixedHeaders').
-data Headers = Headers
+-- or a benchmark gives what it likes ('fixedFacts').
+data ChainFacts = ChainFacts
   { -- | where the chain stands for a child of this block, with the
     -- median time past at these heights
     -- ('Haskoin.Validation.chainContextAt')
@@ -204,15 +204,15 @@ data Headers = Headers
 
 -- | Headers that answer the same context for every block, and one height
 -- for the tip: for a benchmark or a test that has no chain of headers.
-fixedHeaders :: ChainContext -> BlockHeight -> Headers
-fixedHeaders ctx tip = Headers {contextAfter = \_ _ -> return (Right ctx), tipHeight = return tip}
+fixedFacts :: ChainContext -> BlockHeight -> ChainFacts
+fixedFacts ctx tip = ChainFacts {contextAfter = \_ _ -> return (Right ctx), tipHeight = return tip}
 
 -- | The validation of a store: its settings, its script cache, how it
 -- reads the headers, the policy of its mempool, and its counts.
 data Validation = Validation
   { net :: !Network,
     config :: !ValidationConfig,
-    headers :: !Headers,
+    headers :: !ChainFacts,
     cache :: !ScriptCache,
     -- | the seam for the rules of the mempool: see t'PoolPolicy'
     policy :: !PoolPolicy,
@@ -220,10 +220,10 @@ data Validation = Validation
   }
 
 -- | The validation of a store on a network, with nothing validated yet.
-newValidation :: Network -> ValidationConfig -> Headers -> IO Validation
+newValidation :: Network -> ValidationConfig -> ChainFacts -> IO Validation
 newValidation net config headers = do
   cache <- newScriptCache net config.scriptCache
-  totals <- newIORef (Totals 0 0 0 0 0 0 Nothing)
+  totals <- newIORef (Totals 0 0 0 0 0 0 [] Nothing)
   return Validation {net, config, headers, cache, policy = noPoolPolicy, totals}
 
 -- | What a store validated since it started.
@@ -242,6 +242,9 @@ data Totals = Totals
     scriptsCached :: !Int,
     -- | transactions refused for the mempool
     txsRefused :: !Int,
+    -- | the last blocks refused, the newest first, sixteen at most, each
+    -- with the reject string of the node
+    refusals :: ![(BlockHash, Text)],
     -- | the work of the last block connected
     lastBlock :: !(Maybe Work)
   }
@@ -354,7 +357,7 @@ data Checked = Checked
 --
 -- Nothing is written, and the script cache is not changed: a caller that
 -- connects the block says so with 'Haskoin.Store.Validate.ScriptCache.forget'
--- (see 'Haskoin.Store.Logic.connectBlock').
+-- (see 'Haskoin.Store.Logic.acceptBlock').
 checkBlock ::
   Validation ->
   BlockHeight ->
@@ -404,7 +407,7 @@ runJobs how jobs = case how of
       else mapM_ evaluate =<< onAllCores 4 8 (mapM_ evaluate) jobs
 
 -- | A block failed validation: what
--- 'Haskoin.Store.Logic.connectBlock' throws, inside the batch of the
+-- 'Haskoin.Store.Logic.acceptBlock' throws, inside the batch of the
 -- block, so that nothing of the block is written.
 data BlockRefused = BlockRefused
   { hash :: !BlockHash,
@@ -592,7 +595,7 @@ checkTransaction v ctx view tx =
 
 -- | Count a block that was connected, and take its transactions out of
 -- the script cache, as the nodes erase the entries that a block used: for
--- 'Haskoin.Store.Logic.connectBlock', once the block is to be written.
+-- 'Haskoin.Store.Logic.acceptBlock', once the block is to be written.
 blockConnected :: Validation -> Block -> Work -> IO ()
 blockConnected v block work = do
   forget v.cache block.txs
@@ -607,6 +610,13 @@ blockConnected v block work = do
       ()
     )
 
--- | Count a block that was refused.
-blockFailed :: Validation -> IO ()
-blockFailed v = atomicModifyIORef' v.totals (\t -> (t {blocksRefused = t.blocksRefused + 1}, ()))
+-- | Count a block that was refused, and note why.
+blockFailed :: Validation -> BlockHash -> InvalidBlock -> IO ()
+blockFailed v h why =
+  atomicModifyIORef' v.totals $ \t ->
+    ( t
+        { blocksRefused = t.blocksRefused + 1,
+          refusals = take 16 ((h, (blockRefusal why).reason) : t.refusals)
+        },
+      ()
+    )

@@ -97,6 +97,7 @@ library
       Haskoin.Store.Validate.Coins
       Haskoin.Store.Validate.ScriptCache
       Haskoin.Store.Validate.State
+      Haskoin.Store.Validate.Status
       Haskoin.Store.Web
       Haskoin.Store.Web.Admission
       Haskoin.Store.Web.Congestion
@@ -354,7 +355,9 @@ test-suite spec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.NodeAxiomsSpec
       Haskoin.Store.OutageSpec
+      Haskoin.Store.Scripted
       Haskoin.Store.TestBlocks
+      Haskoin.Store.ValidationSpec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
@@ -443,6 +446,7 @@ benchmark haskoin-store-bench
       Import
       Merge
       RawBlock
+      Validate
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store

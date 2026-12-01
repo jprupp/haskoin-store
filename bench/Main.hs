@@ -78,6 +78,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Import (importBench)
 import Merge (mergeBench)
 import RawBlock (rawBlockBench)
+import Validate (validateBench)
 import NQE
 import Network.Socket (SockAddr (..))
 import System.Environment (getArgs, lookupEnv)
@@ -94,6 +95,7 @@ main = do
     "admission" : more -> admissionBench more
     "decide" : more -> decideBench more
     "rawblock" : more -> rawBlockBench more
+    "validate" : more -> validateBench more
     _ -> server args
 
 server :: [String] -> IO ()
