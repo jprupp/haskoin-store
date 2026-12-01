@@ -121,46 +121,30 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently, race, waitCatch, withAsync)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
-import Control.Monad (forM_, forever, unless, when)
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
+import Control.Monad (forM_, forever)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.List (partition)
-import Data.Maybe (isJust, listToMaybe)
-import Data.Serialize (decode, encode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Time.Clock (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
-import Data.Word (Word32, Word64, Word8)
 import Haskoin
-  ( BlockHeight,
-    InputVerdict (..),
-    Message (..),
+  ( Message (..),
     MessageCommand (..),
-    NFToken (..),
     Network (..),
     NetworkAddress (..),
     OutPoint (..),
     Ping (..),
     Pong (..),
     Reject (..),
-    Script (..),
-    TokenData (..),
     Tx (..),
     TxHash,
     TxIn (..),
-    TxOut (..),
     VarString (..),
     genesisNode,
-    isMinimalPush,
-    isPushOp,
     inetHostAddress,
-    nullOutPoint,
-    splitTokenData,
     txHash,
     txHashToHex,
   )

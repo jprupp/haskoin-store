@@ -139,7 +139,7 @@ nodeAnswers session url calls = do
       _ -> Nothing
 
 -- | The mempool of a node, read over its RPC, as a source of the path
--- into the shared mempool ('Haskoin.Store.Ingest.Run.ingestFeed'):
+-- into the shared mempool ('Haskoin.Store.Ingest.Run.Feed'):
 -- @getrawmempool@ for the ids, and @getrawtransaction@ in one batch for
 -- the transactions that the path asks for.
 --

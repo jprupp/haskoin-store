@@ -1034,7 +1034,7 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
         fmap (named h) <$> Q.getReplaced r h
       let pool =
             PoolChange
-              { returned = [poolTx r.net (td :: TxData) {block = MemRef now} | (_, Just td) <- old, not (coinbase td)],
+              { returned = [poolTx r.net (withBlock td (MemRef now)) | (_, Just td) <- old, not (coinbase td)],
                 gone = [encode h | (h, found) <- old, maybe True coinbase found],
                 confirmed = map (encode . txHash . (.tx)) new,
                 -- with what spends each output and where, for what
@@ -1370,7 +1370,7 @@ memberOffer'' timed refuse m vouched time tx =
     h = txHash tx
     -- what is wrong with a transaction that only strangers named, given
     -- the outputs that it spends, if anything is
-    stranger prevs = case judgeRelayed m.db.net tx [TxOut value script | Just (_, Prev script value, _) <- prevs] of
+    stranger prevs = case judgeRelayed m.db.net tx [TxOut value pk | Just (_, Prev pk value, _) <- prevs] of
       Left _ -> Just I.Forged
       Right (Just _) -> Just I.Unverified
       Right Nothing -> Nothing
@@ -1446,7 +1446,7 @@ expirePool :: Member -> IO ()
 expirePool m = when (m.config.expiry > 0) $ do
   (now, _) <- R.runRedis m.redis R.time >>= either (fail . show) return
   -- chosen and withdrawn in one call ('poolExpire')
-  void (poolExpire m.redis m.keys 32 (fromIntegral now - fromIntegral m.config.expiry) 1000)
+  void (poolExpire m.redis m.keys 32 (now - fromIntegral m.config.expiry) 1000)
 
 -- | Where a store stands when a request comes.
 data Standing a
@@ -1865,3 +1865,8 @@ redisPool net conn keys tip checked =
     spender t i
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decode t)
+
+-- | A transaction with another position. A function, not a record update:
+-- the name of the field is also that of other types.
+withBlock :: TxData -> BlockRef -> TxData
+withBlock td ref = TxData ref td.tx td.prevs td.deleted td.rbf td.timestamp td.spenders
