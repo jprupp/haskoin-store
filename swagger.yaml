@@ -2671,7 +2671,9 @@ paths:
                 type: tx
                 id: 3e225aa5d41b0f7560ee641f86b00728adc626102b348f9d319e0fdfd848a0db
         '400':
-          description: A parameter could not be read, or names too much to watch.
+          description: |
+            A parameter could not be read, or names too much to watch, or an
+            xpub too deep to derive addresses, at depth 254 or 255.
           content:
             application/json:
               schema:
@@ -2910,7 +2912,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3204,7 +3207,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3267,7 +3271,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3346,7 +3351,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3432,7 +3438,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3680,7 +3687,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:

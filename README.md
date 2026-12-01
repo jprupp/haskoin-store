@@ -206,6 +206,11 @@ of the kind you asked for, but some of another kind, gets a 400 whose message
 names the right one, instead of an empty wallet that looks like a zero
 balance.
 
+The store derives each address two levels below the key, chain then index,
+and BIP 32 stops at depth 255. A key at depth 254 or 255 has no addresses,
+so a request for one gets a 400 that says so, and so does an `/events`
+filter that names one.
+
 ### 3. List its transactions, page by page
 
 ```sh
@@ -279,7 +284,7 @@ transactions it cares about. It sends one or more of these, as text:
 
 From then on it hears of a transaction only when it touches one of the
 addresses, an address of the key, or matches the Bloom filter (BIP 37, as
-SPV wallets use). Blocks are always sent. A key is followed as a wallet
+SPV wallets use, matched as the node of the network matches it). Blocks are always sent. A key is followed as a wallet
 uses it: the gap of unused addresses moves on as payments come. For a key
 with several types of address, send one message for each type.
 
@@ -328,7 +333,7 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory |
 | `--discover` | `DISCOVER` | off | Discover peers through DNS seeds and relayed addresses; on regtest it finds none, so name a `--peer` |
 | `-p`, `--peer` | `PEER` | none | Connect to `HOST[:PORT]`, or to the Unix socket `unix:PATH`; repeat for more, space-separated in `PEER` |
-| `--peer-permission` | `PEER_PERMISSIONS` | none | A permission that the nodes of `--peer` grant the store with `-whitelist` or `-whitebind`, by its name there: `mempool`, `noban`, `relay`, `forcerelay`, `download`, `bloomfilter`, `addr`; repeat for more, comma- or space-separated in `PEER_PERMISSIONS`. With `mempool`, the store asks them for their mempools when it starts and when the pool fills again |
+| `--peer-permission` | `PEER_PERMISSIONS` | none | A permission that the nodes of `--peer` grant the store with `-whitelist` or `-whitebind`, by its name there: `mempool`, `noban`, `relay`, `forcerelay`, `download` (Bitcoin Core only), `bloomfilter`, `addr`; repeat for more, comma- or space-separated in `PEER_PERMISSIONS`. With `mempool`, the store asks them for their mempools when it starts and when the pool fills again |
 | `--foreign-peers` | `FOREIGN_PEERS` | off | The nodes of `--peer` are not yours. The store takes a node of yours at its word, and looks first at what only strangers name: it does not take a transaction that it cannot verify from them (see [Whose word is taken](#whose-word-is-taken)) |
 | `--max-peers` | `MAX_PEERS` | `20` | Most peers to connect to |
 | `--peer-timeout` | `PEER_TIMEOUT` | `30` | Seconds before a peer that is silent, or that owes blocks, is dropped |
@@ -995,6 +1000,12 @@ This is version 24 of the database. The store migrates an older database
 the first time it opens it. **There is no way back**: an older store
 cannot open the database afterwards, so take a copy first.
 
+**Upgrading to 3.0.0** changes nothing on disk, in Redis or in the API: the
+database stays at version 24, the keys of the fleet are the same, and the
+stores of 2.0.0 and 3.0.0 can share a fleet. The release moves the store to
+haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0 (see the
+CHANGELOG for the few answers that differ).
+
 **Upgrading to 2.0.0**, which brings the tokens of Bitcoin Cash:
 
 - **Take a copy of the database first.** The migration from version 23 is
@@ -1080,7 +1091,7 @@ What changed for clients in version 22:
 ### Tokens
 
 An output with tokens has the address of its locking script, read by
-haskoin-core 3.0 after it takes off the token prefix, so the coins of one
+haskoin-core 4.0 after it takes off the token prefix, so the coins of one
 script stay under one address with or without tokens. Importing a block
 writes what its transactions do to tokens next to what they do to coins:
 the token balance of each address and category, and for each category its

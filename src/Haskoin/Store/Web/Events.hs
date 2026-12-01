@@ -60,8 +60,9 @@
 -- given yet when it subscribed. The same key may be watched under each
 -- type of address, with a command for each.
 --
--- The Bloom filter is tested as a node tests it for an SPV client
--- ('bloomRelevantUpdate'), except that the server does not add the
+-- The Bloom filter is tested as the node of the network tests it for an
+-- SPV client ('bloomRelevantUpdate'), Bitcoin Core or Bitcoin Cash Node,
+-- which differ on tokens and multisig, except that the server does not add the
 -- outputs of a matching transaction to the filter: the filter stays as the
 -- client made it, and the client adds what it wants to follow
 -- ('EventFilterAdd'). A filter that changed behind the back of the client
@@ -327,10 +328,11 @@ extend spec chain upto w = case HashMap.lookup spec w.keys of
     | upto > have ->
         w
           { keys = HashMap.insert spec (if chain == 0 then (upto, change) else (external, upto)) w.keys,
-            derived = foldl' (\m i -> maybe m (\a -> HashMap.insert a (spec, chain, i) m) (derive i)) w.derived [have .. upto - 1]
+            derived = foldl' add w.derived [have .. upto - 1]
           }
     where
       have = if chain == 0 then external else change
+      add m i = maybe m (\a -> HashMap.insert a (spec, chain, i) m) (derive i)
       -- no address where BIP 32 calls the child invalid, as in
       -- 'deriveAddresses', nor for a key that cannot derive any, which the
       -- request refused ('xPubDerivable')

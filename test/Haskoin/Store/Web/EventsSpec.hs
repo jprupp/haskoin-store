@@ -186,7 +186,8 @@ spec = do
     it "refuses a key too deep to derive its addresses, and changes nothing" $ do
       var <- newTVarIO everything
       let k = (key DeriveNormal).key
-          deep d = XPubSpec {key = XPubKey {depth = d, parent = k.parent, index = k.index, chain = k.chain, key = k.key}, deriv = DeriveNormal}
+          deeper d = XPubKey {depth = d, parent = k.parent, index = k.index, chain = k.chain, key = k.key}
+          deep d = XPubSpec {key = deeper d, deriv = DeriveNormal}
       command gap unused var (EventWatchXPub (deep 254)) >>= (`shouldSatisfy` isLeft)
       command gap unused var (EventWatchXPub (deep 255)) >>= (`shouldSatisfy` isLeft)
       readTVarIO var `shouldReturn` everything

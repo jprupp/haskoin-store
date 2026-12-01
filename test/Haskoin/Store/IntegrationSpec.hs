@@ -100,6 +100,7 @@ import Haskoin
     TxIn (..),
     TxOut (..),
     XPrvKey,
+    XPubKey (..),
     addrToText,
     addressToScriptBS,
     blockHashToHex,
@@ -1407,6 +1408,22 @@ strictTest env = do
     (code, v) <- getJSON env.plain p
     (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
     fmap (T.isInfixOf msg) (textField "message" v) `shouldBe` Just True
+  -- a key at depth 254 has no addresses two levels below it: every request
+  -- that reads the balances of an xpub refuses it, from both servers
+  let k = x.spec.key
+      deeper = XPubKey {depth = 254, parent = k.parent, index = k.index, chain = k.chain, key = k.key}
+      deep = cs (xPubExport env.net deeper)
+      tooDeep =
+        ["/xpub/" <> deep <> e | e <- ["", "/transactions", "/transactions/full", "/balances", "/unspent"]]
+          <> [ "/blockchain/" <> e <> deep
+             | e <- ["multiaddr?active=", "balance?active=", "unspent?active=", "rawaddr/"]
+             ]
+          <> ["/events?xpub=" <> deep]
+  forM_ tooDeep $ \p ->
+    forM_ [env.plain, env.cached] $ \base -> do
+      (code, v) <- getJSON base p
+      (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
+      fmap (T.isInfixOf "too deep to derive addresses") (textField "message" v) `shouldBe` Just True
   -- refused before anything is done: the body is not even read
   (code, v) <- postForm env.plain "/transactions" [("hex", "00")]
   (code, textField "message" v) `shouldBe` (400, Just "Unknown parameter: hex")

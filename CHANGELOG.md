@@ -6,6 +6,64 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [3.0.0] - Unreleased
+
+The store on haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0,
+and so on GHC 9.10 or later. Nothing else changes: the database stays at
+version 24, the keys and scripts of the fleet are the same, and the REST
+and JSON API answers as before, but for the few cases below where a
+dependency used to stop with an exception. Until the three are on Hackage,
+`stack.yaml` takes each from a commit of its repository; the release must
+replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
+`haskoin-store-data-5.0.0`.
+
+This is a major release because the library exports types and functions
+that changed with haskoin-core 4 (below), not because a store behaves
+otherwise.
+
+### Changed
+- **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
+- **A request with an xpub too deep to derive its addresses has 400.** The
+  store derives each address two levels below the key, and BIP 32 stops at
+  depth 255, so a key at depth 254 or 255 has none. haskoin-core 3 threw an
+  exception at the first derivation, and the request failed with it; now
+  every request that reads the balances of an xpub refuses such a key
+  first (`xPubDerivable`): the endpoints of `/xpub`, those of
+  Blockchain.info, and the filters of `/events`, which refuse it as any
+  command that cannot be done.
+- **An index whose child key BIP 32 calls invalid is left out**, and the
+  list of addresses of an xpub goes on with the next index, as BIP 32 asks
+  of a wallet, where haskoin-core 3 threw an exception. It happens less than
+  once in 2^127 derivations.
+- **The Bloom filters of `/events` match as the node of the network does**,
+  since haskoin-core 4 asks the network: on Bitcoin Cash the tokens in front
+  of a locking script are not matched, and a bare multisig is told by the
+  rules of Bitcoin Cash Node.
+- **The headers sync against the anchor of validation of the network as well
+  as its checkpoints**, as haskoin-node 2.8 does: a peer whose chain lacks
+  that block is not followed. On regtest the anchor is the genesis block.
+- The chain of a network is read from its new field `chain` where the store
+  told it by other fields: whether a transaction can be replaced by fee
+  (`replaceByFee` is gone from haskoin-core), and whether the migration to
+  version 24 indexes tokens. Both answer as before on every network.
+- The nested SegWit address of an xpub (`derive=compat`) is made on every
+  network, as before. haskoin-core 4 gives none on a network without SegWit,
+  but a wallet that asks for those addresses on Bitcoin Cash still gets
+  their balances.
+- Library: `DeriveAddr` is the address of a key, `XPubKey -> Address`, and
+  the derivation is apart: `childKey :: XPubKey -> Word32 -> Maybe XPubKey`
+  gives `Nothing` where haskoin-core 3 threw, and `deriveAddresses` leaves
+  such an index out. `xPubDerivable` says whether the store can derive the
+  addresses of a key. `relevant` of `Haskoin.Store.Web.Events` takes the
+  network, for the Bloom filter. `peerPermissions` of `StoreConfig` is a
+  `Grants` of haskoin-node, a set for each kind of node: `--peer-permission
+  download`, which only Bitcoin Core has, is granted by Bitcoin Core alone.
+- `/block/mtp/:time` answers 404 where the median time past of the block it
+  found cannot be read, because the database of headers lacks one of the
+  ten blocks below it, which haskoin-node never lets happen; haskoin-core 3
+  threw an exception there. While it searches, such a block counts as after
+  the time.
+
 ## [2.0.0] - 2026-11-25
 
 This release brings the tokens of Bitcoin Cash (CashTokens,
