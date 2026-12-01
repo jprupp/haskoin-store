@@ -41,7 +41,7 @@
 --   if it is good. Its verdict becomes that of the node ('txVerdict').
 -- * __Transactions of the mempool__ come from the pool in Redis, by id,
 --   and from the transactions that entered the pool since the store
---   started, which it keeps in memory ('Recent') to find one by the id of
+--   started, which it keeps in memory (t'Recent') to find one by the id of
 --   its witness form and to rebuild compact blocks from.
 --
 -- = What it serves
@@ -57,7 +57,7 @@
 -- The block store fetches the blocks of the connections that the store
 -- opened itself, one peer at a time ("Haskoin.Store.BlockStore"), with the
 -- rules of the tip layer and of a store that waits for headers. The block
--- download of haskoin-node ("Haskoin.Node.Download") is not run: it would
+-- download of haskoin-node (@Haskoin.Node.Download@) is not run: it would
 -- fetch the same blocks a second time. Blocks from the peers that connect
 -- come through 'acceptBlock', into the same import; so do, most often, the
 -- blocks that the block store asked for, which the protocol machine of the
@@ -186,7 +186,7 @@ data Serving = Serving
   }
 
 -- | The transactions that entered the pool since the store started, by
--- id and by the id of the witness form, the oldest dropped past 'recentMax'.
+-- id and by the id of the witness form, the oldest dropped past @recentMax@ (50,000).
 data Recent = Recent
   { byId :: !(Map TxHash Tx),
     byWitness :: !(Map TxHash TxHash),
@@ -202,7 +202,7 @@ emptyRecent = Recent {byId = Map.empty, byWitness = Map.empty, order = Seq.empty
 recentMax :: Int
 recentMax = 50000
 
--- | Keep a transaction, dropping the oldest past 'recentMax'.
+-- | Keep a transaction, dropping the oldest past @recentMax@.
 addRecent :: Tx -> Recent -> Recent
 addRecent tx r
   | Map.member h r.byId = r
@@ -263,7 +263,7 @@ blockVerdict = \case
   Refused rules reason -> P.BlockInvalid rules reason
 
 -- | The verdict of the reference node on a transaction that a peer sent,
--- from what the pool of the fleet said of it. 'I.Again', the store could
+-- from what the pool of the fleet said of it. 'Haskoin.Store.Ingest.Again', the store could
 -- not say yet (it is not in sync), is as a transaction that the node has:
 -- no fault of the peer, and not asked for again soon.
 txVerdict :: Bool -> (I.Verdict TxHash, Maybe TxRefusal) -> P.TxVerdict n
@@ -411,7 +411,7 @@ txVirtualSize tx =
    in (3 * bare + whole + 3) `div` 4
 
 -- | Tell the node of every transaction that enters the pool of the fleet,
--- so that it announces them to its peers, and keep each in 'Recent'. Runs
+-- so that it announces them to its peers, and keep each in t'Recent'. Runs
 -- for as long as the store, on the events that the store tells its
 -- clients ('Haskoin.Store.Manager.withStore').
 relayPool :: Serving -> Node -> Inbox StoreEvent -> IO ()

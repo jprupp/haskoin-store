@@ -309,7 +309,7 @@ data StoreConfig = StoreConfig
     blockCache :: !(Maybe Int),
     -- | what the store does as a peer beyond the connections it opens:
     -- whether it serves, where it listens, how many may connect, the
-    -- encrypted transport ("Haskoin.Store.Peer"). 'noPeering' for the
+    -- encrypted transport ("Haskoin.Store.Peer"). 'Haskoin.Store.Peer.noPeering' for the
     -- store of before, which serves nothing and accepts no connection
     peering :: !Peering,
     -- | log messages here
@@ -670,7 +670,7 @@ ingestCfg begun cfg node db member validation =
     }
 
 -- | Serve the peers of the node while an action runs, if the store
--- serves ('Peering'): the application of the store learns the block
+-- serves (t'Haskoin.Store.Peer.Peering'): the application of the store learns the block
 -- store and the member, the node learns the tip of the store, and every
 -- transaction that enters the pool of the fleet is passed to the node to
 -- announce ('relayPool').

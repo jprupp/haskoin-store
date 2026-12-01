@@ -5,9 +5,11 @@
 [![Hackage haskoin-store-data](https://img.shields.io/hackage/v/haskoin-store-data.svg?label=haskoin-store-data)](https://hackage.haskell.org/package/haskoin-store-data)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jprupp/haskoin-store/blob/master/LICENSE)
 
-A Bitcoin (BTC) and Bitcoin Cash (BCH) block chain indexer with a REST API,
-written in Haskell. It connects to the peer-to-peer network directly, so it
-does not need a full node next to it, and keeps its indices in RocksDB.
+A Bitcoin (BTC) and Bitcoin Cash (BCH) full node and block chain indexer
+with a REST API, written in Haskell. It is a peer of the network: it
+validates every block and transaction with the rules of the reference
+nodes, serves the chain to the nodes that connect to it, and keeps its
+indices in RocksDB, so it does not need a full node next to it.
 
 - [API reference](https://github.com/jprupp/haskoin-store/blob/master/swagger.yaml)
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
@@ -77,6 +79,12 @@ Bitcoin Cash APIs such as api.haskoin.com.
   node, and its peer is disconnected. The scripts of blocks under more than
   100 blocks of work are not run, and the rules of a mempool are not there
   yet: see [Validation](#validation).
+- **Give as well as take.** The store is a peer like Bitcoin Core or
+  Bitcoin Cash Node: it listens on the port of the network, and serves
+  headers, blocks from its block files, compact blocks and transactions
+  to the nodes that connect to it, through the protocol machines of the
+  reference nodes in haskoin-node. See
+  [docs/full-node.md](docs/full-node.md).
 
 ## Features
 
@@ -92,6 +100,7 @@ Bitcoin Cash APIs such as api.haskoin.com.
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
 | Validation      | Every block and every transaction for the mempool is validated with the rules of the reference node of its chain, scripts included; `/health` says from which height |
+| Peer            | Other nodes connect to it and sync the chain from it: headers, blocks, compact blocks, transactions; honest service bits, BIP 324 on Bitcoin ([Serving peers](#serving-peers)) |
 | Operations      | Health check, StatsD metrics, RocksDB memory limits, Docker image                           |
 
 ### What is not included

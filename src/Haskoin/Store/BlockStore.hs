@@ -295,7 +295,7 @@ data Offer
   | -- | the node has no header for it
     NoHeader
   | -- | it is not the next block of the chain that the store follows, or
-    -- the store waits for headers ('awaitsHeaders'): the block download of
+    -- the store waits for headers (@awaitsHeaders@): the block download of
     -- the store fetches it in its order, if it is on that chain
     NotNow
   | -- | it failed validation, with the reject string of the node: 'True'
@@ -885,7 +885,8 @@ processOffer self block =
                   blockRefused self Nothing node refused
                   return (Refused (r.kind /= Mutated) r.reason)
                 Right (Left e) -> do
-                  logError self $ "Error importing block " <> blockHashToHex h <> " offered by the node: " <> cs (show e)
+                  logError self $
+                    "Error importing block " <> blockHashToHex h <> " offered by the node: " <> cs (show e)
                   return NotNow
                 Right (Right ()) -> do
                   logInfo self $ "Best block: " <> blockText node (Just block) <> " offered by the node"

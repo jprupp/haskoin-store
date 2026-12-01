@@ -86,7 +86,7 @@ spec =
 
 serveTest :: NodeKind -> IO ()
 serveTest kind =
-  withPod (pod "serve" [Valkey.redisContainer, nodeContainer kind, follower kind, relay]) {readyWithin = 120} $ \p -> do
+  withPod (pod "serve" containers) {readyWithin = 120} $ \p -> do
     let net = nodeNetwork kind
     source <- nodeOf kind p
     waitRpc source
@@ -125,6 +125,7 @@ serveTest kind =
         said <- map toLower <$> logs p (follower kind).name
         ("misbehav" `isInfixOf` said, "discourag" `isInfixOf` said) `shouldBe` (False, False)
   where
+    containers = [Valkey.redisContainer, nodeContainer kind, follower kind, relay]
     peersOf n = arr <$> rpc n "getpeerinfo" []
     -- the bytes of a kind of message that a node received from its peers
     received n command = do

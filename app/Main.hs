@@ -532,7 +532,9 @@ config c = do
   noV2Transport <-
     switch $
       long "no-v2-transport"
-        <> helpEnv "V2_TRANSPORT=false" "On Bitcoin, no encrypted transport (BIP 324), which is on by default, both ways"
+        <> helpEnv
+          "V2_TRANSPORT=false"
+          "On Bitcoin, no encrypted transport (BIP 324), which is on by default, both ways"
   utxoCommitment <-
     flag c.utxoCommitment True $
       long "utxo-commitment"

@@ -23,7 +23,8 @@ spec = describe "Haskoin.Store.Peer" $ do
       blockVerdict NotNow `shouldBe` (P.BlockDuplicate :: P.BlockVerdict 'P.Bchn)
       blockVerdict NoHeader `shouldBe` (P.BlockMissingParent :: P.BlockVerdict 'P.Core)
     it "blames the peer for a broken rule, not for a block that its header does not commit to" $ do
-      blockVerdict (Refused True "bad-cb-amount") `shouldBe` (P.BlockInvalid True "bad-cb-amount" :: P.BlockVerdict 'P.Core)
+      blockVerdict (Refused True "bad-cb-amount")
+        `shouldBe` (P.BlockInvalid True "bad-cb-amount" :: P.BlockVerdict 'P.Core)
       blockVerdict (Refused False "bad-txnmrklroot")
         `shouldBe` (P.BlockInvalid False "bad-txnmrklroot" :: P.BlockVerdict 'P.Bchn)
   describe "the verdict on a transaction" $ do
