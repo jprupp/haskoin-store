@@ -207,7 +207,7 @@ import Database.RocksDB
 import Haskoin.Address
 import Haskoin.Block qualified as H
 import Haskoin.Crypto.Keys
-import Haskoin.Network
+import Haskoin.Network hiding (Chain)
 import Haskoin.Node
   ( Chain,
     LogLevel (..),
@@ -2248,7 +2248,7 @@ webSocketEvents s =
         Nothing -> WebSockets.sendClose c ("Event queue full" :: Text)
         Just entries -> do
           forM_ entries $ \e -> do
-            wanted <- atomically (stateTVar watch (relevant gap e.seen))
+            wanted <- atomically (stateTVar watch (relevant net gap e.seen))
             when wanted $ sendTextData c (A.encode e.event)
           tell c watch (from + fromIntegral (length entries))
     turnAway pending e =
@@ -2277,7 +2277,7 @@ handleEvents st req = do
             Nothing -> return ()
             Just entries -> do
               forM_ entries $ \e -> do
-                wanted <- atomically (stateTVar watch (relevant st.query.maxGap e.seen))
+                wanted <- atomically (stateTVar watch (relevant st.config.store.net st.query.maxGap e.seen))
                 when wanted (write (serial e.event))
               send (from + fromIntegral (length entries))
      in withGaugeIncrease st (.events) (send start)
@@ -2543,12 +2543,23 @@ handleDelXPub st (DelCachedXPub xpub deriv) =
       Nothing -> return False
 
 -- | Balances of the addresses of an extended public key ('xPubBals'), from
--- the cache, refusing a wrong kind of address ('checkDerive').
+-- the cache, refusing a key that cannot derive its addresses
+-- ('derivableOr400') and a wrong kind of address ('checkDerive').
 xPubBalsChecked :: WebState -> XPubSpec -> IO [XPubBal]
 xPubBalsChecked st xs = do
+  derivableOr400 st xs
   bals <- st.query.xPubBals xs
   checkDerive st xs bals
   return bals
+
+-- | Answer with 400 if the store cannot derive the addresses of an extended
+-- public key, at depth 254 or 255 ('xPubDerivable'), before anything asks
+-- the cache or the indexer for it. Every request that reads the balances
+-- of an xpub checks it: those of @\/xpub@ ('xPubBalsChecked'), those of
+-- Blockchain.info ('getXBals', 'handleShortBal'), and the filters of
+-- @\/events@ ('command').
+derivableOr400 :: WebState -> XPubSpec -> IO ()
+derivableOr400 st xs = either (raise st . UserError) return (xPubDerivable xs.key)
 
 -- | Answer with an error if an extended public key has no transactions with
 -- the kind of address asked for, but has some with another kind: the request
@@ -2581,10 +2592,10 @@ checkDerive st xs bals =
     others = filter (/= xs.deriv) [DeriveNormal, DeriveP2SH, DeriveP2WPKH]
     name = T.unpack . deriveTypeToText
     usedAs d = do
-      let external = pubSubKey xs.key 0
-          addrs =
+      let addrs =
             map snd . take (fromIntegral st.query.initialGap) $
-              deriveAddresses (deriveFunction d) external 0
+              maybe [] (\external -> deriveAddresses (deriveFunction d) external 0) $
+                childKey xs.key 0
       any (\b -> b.txs > 0) <$> st.query.getBalances addrs
 
 -- | Transactions of an extended public key, from the cache.
@@ -2825,6 +2836,7 @@ getXBals ::
   HashSet XPubSpec ->
   IO (HashMap XPubSpec [XPubBal])
 getXBals st xspecs = do
+  mapM_ (derivableOr400 st) xspecs
   found <- askXPubs ((.door) <$> st.config.store.fleet) st.aside st.reading.reads (HashSet.toList xspecs)
   bals <- forM found $ \(x, cached) -> (x,) <$> maybe (st.query.xPubBals x) return cached
   return (HashMap.fromList [(x, filter (not . nullBalance . (.balance)) b) | (x, b) <- bals])
@@ -3450,6 +3462,7 @@ handleShortBal st req =
     cashaddr <- getCashAddr req
     let net = st.config.store.net
     abals <- catMaybes <$> mapM (getabal net cashaddr) (HashSet.toList addrs)
+    mapM_ (derivableOr400 st) xspecs
     found <- askXPubs ((.door) <$> st.config.store.fleet) st.aside st.reading.reads (HashSet.toList xspecs)
     xbals <- mapM (getxbal net) found
     let res = HashMap.fromList (abals <> xbals)

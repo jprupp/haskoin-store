@@ -150,6 +150,7 @@ import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
+    Chain (..),
     Network (..),
     OutPoint (..),
     TokenData (..),
@@ -1755,7 +1756,7 @@ redisPool net conn keys tip checked =
     -- and kept that right as parents were confirmed and came back.
     body bytes
       | B.null bytes = Nothing
-      | otherwise = either (const Nothing) (\td -> Just (td :: TxData) {rbf = net.replaceByFee}) (decode bytes)
+      | otherwise = either (const Nothing) (\td -> Just (td :: TxData) {rbf = net.chain == Bitcoin}) (decode bytes)
     spender t i
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decode t)

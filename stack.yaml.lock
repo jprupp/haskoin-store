@@ -54,13 +54,6 @@ packages:
   original:
     hackage: nqe-0.7.0
 - completed:
-    hackage: haskoin-core-3.0.0@sha256:23985edfb8c6a32d56dd51318e9b8e9ae6ac252a83669ad2d4525f850ec1e154,8578
-    pantry-tree:
-      sha256: 5ed1fc327915f0eed87b85d25426c3941c421ca51d606205c7c5377893b91342
-      size: 10514
-  original:
-    hackage: haskoin-core-3.0.0
-- completed:
     hackage: podman-test-0.1.0@sha256:7924870e8ee773a6546f11abaca9c36c59a44e02164385548fa4c48e7df170b6,2801
     pantry-tree:
       sha256: 6094e4afcdb3026ecf81b23f8e919c69035a78229897c557df43144a840a2ccb
@@ -68,19 +61,38 @@ packages:
   original:
     hackage: podman-test-0.1.0
 - completed:
-    hackage: haskoin-node-2.7.0@sha256:297dc1f6542b0c322e10152e51e8f087718686c11fbb66f6e20a7ccb19ee2af9,4163
+    commit: a13d949028af0133051d3cc4dd26b4d4912fc371
+    git: /home/jprupp/Source/haskoin-core
+    name: haskoin-core
     pantry-tree:
-      sha256: 51c30f3a985e5d7145dee6ddbe47ffba002e7777ef47ddb23ffe1bbeee3a421d
-      size: 3010
+      sha256: e7481bb339f7c5563151da8084d3a4806106bf71a13c9efbee4c8be53646faf0
+      size: 22070
+    version: 4.0.0
   original:
-    hackage: haskoin-node-2.7.0
+    commit: a13d949028af0133051d3cc4dd26b4d4912fc371
+    git: /home/jprupp/Source/haskoin-core
 - completed:
-    hackage: haskoin-store-data-4.0.0@sha256:c37036222594dc7f48760324dbe3db8e58fc1d38c700e7278c0be5351910aabb,3930
+    commit: 098eab2a316f8992555c8087ad3199912f6802de
+    git: /home/jprupp/Source/haskoin-node
+    name: haskoin-node
     pantry-tree:
-      sha256: 215dbff017a351314425ca36705ed217403c3e2e21e9eaeefd63478fe44291bc
-      size: 838
+      sha256: 28a3947d1fd48c901983eed19a5474f2a45c0f59cf025e91e0a48bf010258bcf
+      size: 3516
+    version: 2.8.0
   original:
-    hackage: haskoin-store-data-4.0.0
+    commit: 098eab2a316f8992555c8087ad3199912f6802de
+    git: /home/jprupp/Source/haskoin-node
+- completed:
+    commit: ee78739c9633a78310d730205f20455e453b2d55
+    git: /home/jprupp/Source/haskoin-store-data
+    name: haskoin-store-data
+    pantry-tree:
+      sha256: e38e8540e258abd8c173809387c01cd4dd929fe575b615dcf931af9360a6bc6a
+      size: 1263
+    version: 5.0.0
+  original:
+    commit: ee78739c9633a78310d730205f20455e453b2d55
+    git: /home/jprupp/Source/haskoin-store-data
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
     pantry-tree:

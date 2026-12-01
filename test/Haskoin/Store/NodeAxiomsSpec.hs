@@ -52,8 +52,8 @@ import Haskoin
     doubleSHA256,
     encodeHex,
     getMessage,
+    inetHostAddress,
     putMessage,
-    sockToHostAddress,
     txHash,
     txHashToHex,
   )
@@ -62,7 +62,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, submit, withBed, withBedOf)
 import Haskoin.Store.NodeRpc (RpcFailure (..), nodeFeed, nodeSession)
 import Haskoin.Store.NodeZmq (ZmqMessage (..), parseZmqAddress, zmqSubscribe)
-import Network.Socket (SockAddr (..), Socket, close)
+import Network.Socket (Socket, close)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -338,7 +338,7 @@ withProbe bed f = bracket (connectTo (address bed.pod "p2p")) close $ \sock -> d
   shake p False False
   f p
   where
-    nobody = NetworkAddress 0 (sockToHostAddress (SockAddrInet 0 0))
+    nobody = NetworkAddress 0 (inetHostAddress 0 0)
     version now =
       Version
         { version = 70015,

@@ -47,6 +47,8 @@ module Haskoin.Store.Common
     xPubSummary,
     deriveAddresses,
     deriveFunction,
+    childKey,
+    xPubDerivable,
     scanXPubBals,
     txRefKey,
     unspentKey,
@@ -76,8 +78,12 @@ import Conduit
     yield,
     ($$++),
   )
+import Control.Monad (when)
 import Control.Monad.Trans (lift)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Bytes.Put (runPutS)
+import Data.Bytes.Serial (Serial, serialize)
 import Data.Default (Default (..))
 import Data.Functor ((<&>))
 import Data.Graph qualified as G
@@ -96,7 +102,7 @@ import Data.Time.Clock.System
   )
 import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
-import Haskoin
+import Haskoin hiding (Chain)
 import Haskoin.Node (Chain, Peer, chainRunHeaders)
 import Haskoin.Store.Data
   ( Balance (..),
@@ -120,8 +126,10 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 
--- | Function to derive the address at an index of an extended public key.
-type DeriveAddr = XPubKey -> KeyIndex -> Address
+-- | The address of one kind of an extended public key: of its own public
+-- key, which is the key of a child when the child is derived first
+-- ('childKey'). It cannot fail: the derivation, which can, is apart.
+type DeriveAddr = XPubKey -> Address
 
 -- | Number of items to skip.
 type Offset = Word32
@@ -322,18 +330,74 @@ getActiveTxData r th =
 getDefaultBalance :: StoreRead -> Address -> IO Balance
 getDefaultBalance r a = fromMaybe (zeroBalance a) <$> r.getBalance a
 
--- | Infinite list of the addresses of an extended public key, with their
--- indices, from the given index on.
-deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
-deriveAddresses derive xpub start = map (\i -> (i, derive xpub i)) [start ..]
+-- | The child of an extended public key at an index, or 'Nothing' where
+-- it has none: the index is 2^31 or more, which would be a hardened child,
+-- the key is at depth 255, or BIP 32 calls the child invalid, less than once
+-- in 2^127 derivations. haskoin-core 3 threw an exception in each case.
+childKey :: XPubKey -> Word32 -> Maybe XPubKey
+childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 
--- | Address derivation function for a type of address: legacy pay-to-public-key
--- hash, pay-to-witness-public-key-hash nested in pay-to-script-hash, or native
+-- | The addresses of an extended public key, with their indices, from the
+-- given index on, up to the last index of a child that is not hardened,
+-- 2^31 - 1: a list that no query reads to the end.
+--
+-- An index whose child BIP 32 calls invalid is left out, and the list goes on
+-- with the next one, as BIP 32 asks of a wallet; with haskoin-core 3 the
+-- derivation threw an exception there. A key at depth 255 has no child, and
+-- so an empty list: the requests refuse such a key before they read it
+-- ('xPubDerivable'), and the test of the depth keeps the list from trying
+-- two billion indices in vain.
+deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
+deriveAddresses derive xpub start
+  | xpub.depth == maxBound = []
+  | otherwise =
+      [ (i, derive child)
+      | i <- [start .. 0x7fffffff],
+        Just child <- [childKey xpub i]
+      ]
+
+-- | Whether the store can derive the addresses of an extended public key,
+-- and why not when it cannot. The store derives an address two levels below
+-- the key, chain then index (@m\/0\/i@ and @m\/1\/i@), so each of the two
+-- chains must have a key, below depth 255. A key at depth 254 or 255 does
+-- not; nor does one of the keys for which BIP 32 calls a chain invalid, too
+-- rare to meet.
+--
+-- haskoin-core 3 threw an exception when the store first derived from such
+-- a key, and the request failed with it. The requests that take an xpub
+-- now refuse it as they refuse any key that they cannot read, with 400.
+xPubDerivable :: XPubKey -> Either String ()
+xPubDerivable key = mapM_ chain [idx 0, idx 1]
+  where
+    chain m = do
+      c <- pubSubKey key m
+      when (c.depth == maxBound) $
+        Left "The extended public key is too deep to derive addresses: depth 254 at most"
+
+-- | The address of each type of a key: legacy pay-to-public-key hash,
+-- pay-to-witness-public-key-hash nested in pay-to-script-hash, or native
 -- pay-to-witness-public-key-hash.
+--
+-- The nested address is made on every network, Bitcoin Cash too, as the
+-- store always has: haskoin-core 4 gives none on a network without SegWit
+-- ('xPubCompatWitnessAddr'), but a wallet that asked for those addresses
+-- on Bitcoin Cash still gets their balances, which are those of ordinary
+-- pay-to-script-hash addresses there.
 deriveFunction :: DeriveType -> DeriveAddr
-deriveFunction DeriveNormal i = fst . deriveAddr i
-deriveFunction DeriveP2SH i = fst . deriveCompatWitnessAddr i
-deriveFunction DeriveP2WPKH i = fst . deriveWitnessAddr i
+deriveFunction DeriveNormal = xPubAddr
+deriveFunction DeriveP2SH = compatAddr
+deriveFunction DeriveP2WPKH = xPubWitnessAddr
+
+-- | The pay-to-script-hash address of the pay-to-witness-public-key-hash
+-- script of a key, whatever the network: a push of version 0 and of the 20
+-- bytes of the hash of the compressed key.
+compatAddr :: XPubKey -> Address
+compatAddr key =
+  p2shAddr . addressHash $ B.pack [0x00, 0x14] <> bytes keyHash
+  where
+    bytes :: (Serial a) => a -> ByteString
+    bytes = runPutS . serialize
+    keyHash = addressHash (bytes (wrapPubKey True key.key))
 
 -- | Balances of the addresses of an extended public key, derived up to the
 -- gap: every address of each chain up to the last used one, followed by
@@ -467,16 +531,26 @@ blockAtOrBefore r ch q =
 
 -- | First block in the main chain whose median time past is at or after the given
 -- time, or 'Nothing' if there is none.
+--
+-- The median time past of a block is read from the ten blocks below it, and
+-- haskoin-core 4 gives an error value where the database of headers lacks
+-- one of them, which haskoin-node, its only writer, never lets happen. Such
+-- a block counts as after the time, and an answer whose own median time
+-- cannot be read is 'Nothing', as the search of haskoin-core gives when the
+-- database lacks a block that it reads.
 blockAtOrAfterMTP :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
 blockAtOrAfterMTP r ch q =
-  chainRunHeaders ch (firstGreaterOrEqual r.net f) >>= \case
+  chainRunHeaders ch search >>= \case
     Nothing -> return Nothing
     Just x -> r.getBlock (headerHash x.header)
   where
+    search :: (BlockHeaders n) => n (Maybe BlockNode)
+    search =
+      firstGreaterOrEqual r.net f >>= \case
+        Just x -> either (const Nothing) (const (Just x)) <$> mtp x
+        Nothing -> return Nothing
     f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x = do
-      t <- fromIntegral <$> mtp x
-      return $ t `compare` q
+    f x = either (const GT) (\t -> fromIntegral t `compare` q) <$> mtp x
 
 -- | Events that the store can generate.
 data StoreEvent

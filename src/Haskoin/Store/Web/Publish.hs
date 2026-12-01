@@ -158,8 +158,8 @@ import Haskoin
     genesisNode,
     isMinimalPush,
     isPushOp,
+    inetHostAddress,
     nullOutPoint,
-    sockToHostAddress,
     splitTokenData,
     txHash,
     txHashToHex,
@@ -473,7 +473,7 @@ deliver c sa tx =
               bestBlock = return (genesisNode c.net),
               remote = newRemote c.net mempty addrNet local opened seed
             }
-        nowhere = NetworkAddress 0 (sockToHostAddress (SockAddrInet 0 0))
+        nowhere = NetworkAddress 0 (inetHostAddress 0 0)
         -- the zero address for a peer on a Unix socket, which has none
         there = NetworkAddress 0 (peerHostAddress sa)
         version = buildVersion c.net nonce 0 nowhere there (floor (utcTimeToPOSIXSeconds now))

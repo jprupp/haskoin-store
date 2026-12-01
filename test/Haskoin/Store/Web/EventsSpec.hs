@@ -7,10 +7,11 @@ import Data.Bytes.Serial (serialize)
 import Data.Foldable (toList)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
+import Data.Either (isLeft)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word8)
 import Haskoin
-import Haskoin.Store.Common (deriveFunction)
+import Haskoin.Store.Common (childKey, deriveFunction)
 import Haskoin.Store.Data
 import Haskoin.Store.Web.Events
 import Test.Hspec
@@ -29,10 +30,11 @@ paying n to =
 
 -- | A key, and its address at a place on a chain.
 key :: DeriveType -> XPubSpec
-key deriv = XPubSpec {key = deriveXPubKey (makeXPrvKey (B.replicate 32 7)), deriv}
+key deriv = XPubSpec {key = deriveXPubKey (either error id (makeXPrvKey (B.replicate 32 7))), deriv}
 
 keyAddress :: XPubSpec -> Word32 -> Word32 -> Address
-keyAddress x chain = deriveFunction x.deriv (pubSubKey x.key chain)
+keyAddress x chain i =
+  maybe (error "No child") (deriveFunction x.deriv) (childKey x.key chain >>= (`childKey` i))
 
 -- | A balance of a key's address that has been paid to.
 used :: XPubSpec -> Word32 -> Word32 -> XPubBal
@@ -115,7 +117,7 @@ spec = do
   describe "choice of a client" $ do
     let gap = 3 :: Word32
         unused _ = return [] :: IO [XPubBal]
-        told var seen = atomically (stateTVar var (relevant gap seen))
+        told var seen = atomically (stateTVar var (relevant btc gap seen))
     it "is everything until the client chooses, and again when it says so" $ do
       var <- newTVarIO everything
       told var (Just (paying 1 [address 1])) `shouldReturn` True
@@ -181,6 +183,14 @@ spec = do
       command gap unused var EventFilterClear `shouldReturn` Right ()
       told var (Just one) `shouldReturn` False
       told var (Just three) `shouldReturn` True
+    it "refuses a key too deep to derive its addresses, and changes nothing" $ do
+      var <- newTVarIO everything
+      let k = (key DeriveNormal).key
+          deep d = XPubSpec {key = XPubKey {depth = d, parent = k.parent, index = k.index, chain = k.chain, key = k.key}, deriv = DeriveNormal}
+      command gap unused var (EventWatchXPub (deep 254)) >>= (`shouldSatisfy` isLeft)
+      command gap unused var (EventWatchXPub (deep 255)) >>= (`shouldSatisfy` isLeft)
+      readTVarIO var `shouldReturn` everything
+      command gap unused var (EventWatchXPub (deep 253)) `shouldReturn` Right ()
     it "refuses more addresses or keys than a client may name" $ do
       var <- newTVarIO everything
       let numbered n = PubKeyAddress (addressHash (runPutS (serialize n)))

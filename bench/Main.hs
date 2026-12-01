@@ -66,7 +66,7 @@ import Data.Vector qualified as V
 import Data.Word (Word32)
 import Decide (decideBench)
 import GHC.Clock (getMonotonicTimeNSec)
-import Haskoin
+import Haskoin hiding (Chain)
 import Haskoin.Node
 import Haskoin.Node.Address (peerHostAddress)
 import Haskoin.Store
@@ -229,7 +229,7 @@ storeConfig net dir redis blocks mock logger cache buffer =
       logger = logger
     }
   where
-    ad = NetworkAddress nodeNetwork (sockToHostAddress (SockAddrInet 0 0))
+    ad = NetworkAddress nodeNetwork (inetHostAddress 0 0)
 
 quiet :: Logger
 quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
@@ -264,10 +264,10 @@ webConfig store port =
 ---------------------
 
 benchXPub :: XPubKey
-benchXPub = deriveXPubKey (makeXPrvKey "haskoin-store benchmark seed")
+benchXPub = deriveXPubKey (either error id (makeXPrvKey "haskoin-store benchmark seed"))
 
-xpubAddr :: KeyIndex -> KeyIndex -> Address
-xpubAddr m i = fst (deriveAddr (pubSubKey benchXPub m) i)
+xpubAddr :: Word32 -> Word32 -> Address
+xpubAddr m i = maybe (error "No child key") xPubAddr (childKey benchXPub m >>= (`childKey` i))
 
 hotAddr :: Address
 hotAddr = pubKeyAddr (derivePublicKey (wrapSecKey True key))

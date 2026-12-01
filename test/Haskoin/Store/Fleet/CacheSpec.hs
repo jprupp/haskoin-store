@@ -617,7 +617,7 @@ withBedOn net (conn, fresh) go = do
 
 -- | A key of the tests.
 xpub :: Word8 -> XPubSpec
-xpub n = XPubSpec {key = deriveXPubKey (makeXPrvKey (B.replicate 32 n)), deriv = DeriveNormal}
+xpub n = XPubSpec {key = deriveXPubKey (either error id (makeXPrvKey (B.replicate 32 n))), deriv = DeriveNormal}
 
 -- | The best block of the database.
 best :: Bed -> IO BlockHash

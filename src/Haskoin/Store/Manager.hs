@@ -54,11 +54,12 @@ import Haskoin
     TxHash (..),
     VarString (..),
     headerHash,
-    sockToHostAddress,
+    inetHostAddress,
   )
 import Haskoin.Node
   ( Chain,
     ChainEvent (..),
+    Grants,
     Judgement (..),
     LogLevel (..),
     Logger,
@@ -69,7 +70,6 @@ import Haskoin.Node
     Peer,
     PeerEvent (..),
     PeerMgr,
-    Permissions,
     WithConnection,
     chainGetBest,
     chainHasHeaders,
@@ -192,8 +192,10 @@ data StoreConfig = StoreConfig
     initPeers :: ![String],
     -- | the permissions that the nodes of 'initPeers' grant the store with
     -- @-whitelist@ or @-whitebind@, such as 'Haskoin.Node.PermMempool', which lets the
-    -- store ask them for their mempools ('Haskoin.Node.NodeConfig')
-    peerPermissions :: !Permissions,
+    -- store ask them for their mempools ('Haskoin.Node.NodeConfig'): a set
+    -- for each kind of node, since Bitcoin Core has a permission that
+    -- Bitcoin Cash Node does not
+    peerPermissions :: !Grants,
     -- | whether the nodes of 'initPeers' are nodes of somebody else. They
     -- are taken for nodes of the operator otherwise, and the store takes
     -- what such a node took: a transaction that only strangers named is
@@ -592,7 +594,7 @@ nodeCfg cfg db pub =
       address =
         NetworkAddress
           0
-          (sockToHostAddress (SockAddrInet 0 0)),
+          (inetHostAddress 0 0),
       net = cfg.net,
       timeout = cfg.peerTimeout,
       maxPeerLife = cfg.maxPeerLife,

@@ -155,6 +155,7 @@ import Database.RocksDB.Query
 import Haskoin
   ( Address,
     BlockHeader (..),
+    Chain (..),
     Network (..),
     OutPoint (..),
     Tx (..),
@@ -349,7 +350,7 @@ upgradeDatabase report r = do
       | v >= currentVersion -> throwIO (UnknownVersion version)
       | v == mergesVersion && marker == Nothing -> tokens nothing
       -- the tokens were being indexed when the store last stopped
-      | v == mergesVersion && isJust r.net.cashAddrPrefix -> tokens nothing
+      | v == mergesVersion && r.net.chain == BitcoinCash -> tokens nothing
       | v == mergesVersion -> throwIO (UnknownVersion version)
       | v == recordsVersion && marker == Nothing -> merges nothing >>= tokens
       -- the times were being set when the store last stopped
@@ -382,7 +383,7 @@ upgradeDatabase report r = do
     -- one of Bitcoin Cash indexes them, or carries that on
     -- ("Haskoin.Store.Database.Migrate.Tokens")
     tokens done
-      | isJust r.net.cashAddrPrefix = do
+      | r.net.chain == BitcoinCash = do
           marker <- retrieve r.db MigrationKey :: IO (Maybe Word32)
           start <- maybe (tokenActivation r) return marker
           _ <- migrateTokens report start r

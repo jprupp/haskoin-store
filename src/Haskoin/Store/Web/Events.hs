@@ -123,10 +123,9 @@ import Haskoin
     TxOut (..),
     bloomInsert,
     bloomRelevantUpdate,
-    pubSubKey,
     scriptToAddressBS,
   )
-import Haskoin.Store.Common (deriveFunction)
+import Haskoin.Store.Common (childKey, deriveFunction, xPubDerivable)
 import Haskoin.Store.Data
   ( Event (..),
     EventCommand (..),
@@ -306,17 +305,18 @@ maxWatchXPubs = 100
 -- unused addresses to watch after the last one used.
 --
 -- A client that has not chosen is told of everything, and every client is
--- told of a block and of a transaction that the server does not know.
-relevant :: Word32 -> Maybe Seen -> Watch -> (Bool, Watch)
-relevant _ Nothing w = (True, w)
-relevant gap (Just s) w
+-- told of a block and of a transaction that the server does not know. The
+-- network says how the Bloom filter matches, which differs on Bitcoin Cash.
+relevant :: Network -> Word32 -> Maybe Seen -> Watch -> (Bool, Watch)
+relevant _ _ Nothing w = (True, w)
+relevant net gap (Just s) w
   | not w.filtered = (True, w)
   | otherwise = (named || not (null hits) || matched, foldl' moved w hits)
   where
     touched = HashSet.toList s.addresses
     named = any (`HashSet.member` w.plain) touched
     hits = mapMaybe (`HashMap.lookup` w.derived) touched
-    matched = maybe False (\f -> isJust (bloomRelevantUpdate f s.tx)) w.bloom
+    matched = maybe False (\f -> isJust (bloomRelevantUpdate net f s.tx)) w.bloom
     moved now (spec, chain, index) = extend spec chain (index + 1 + gap) now
 
 -- | Derive the addresses of a watched key on one chain up to a number of
@@ -327,16 +327,20 @@ extend spec chain upto w = case HashMap.lookup spec w.keys of
     | upto > have ->
         w
           { keys = HashMap.insert spec (if chain == 0 then (upto, change) else (external, upto)) w.keys,
-            derived = foldl' (\m i -> HashMap.insert (derive i) (spec, chain, i) m) w.derived [have .. upto - 1]
+            derived = foldl' (\m i -> maybe m (\a -> HashMap.insert a (spec, chain, i) m) (derive i)) w.derived [have .. upto - 1]
           }
     where
       have = if chain == 0 then external else change
-      derive = deriveFunction spec.deriv (pubSubKey spec.key chain)
+      -- no address where BIP 32 calls the child invalid, as in
+      -- 'deriveAddresses', nor for a key that cannot derive any, which the
+      -- request refused ('xPubDerivable')
+      derive i = deriveFunction spec.deriv <$> (childKey spec.key chain >>= (`childKey` i))
   _ -> w
 
 -- | Do what a client asked with a command, and say why not when it cannot
 -- be done, in which case the connection is to be closed. The function
--- reads the balances of an extended public key from the database.
+-- reads the balances of an extended public key from the database, after it
+-- refuses a key whose addresses cannot be derived ('xPubDerivable').
 command :: Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
 command gap balances var = \case
   EventWatch as -> change $ \w ->
@@ -345,6 +349,8 @@ command gap balances var = \case
           then Left "Too many addresses"
           else Right (chosen w) {plain}
   EventUnwatch as -> change $ \w -> Right (chosen w) {plain = foldl' (flip HashSet.delete) w.plain as}
+  EventWatchXPub spec
+    | Left why <- xPubDerivable spec.key -> return (Left why)
   EventWatchXPub spec -> do
     -- read before the choice changes: nothing is held while the database
     -- is read

@@ -113,6 +113,7 @@ import Haskoin
     hexToTxHash,
     makeXPrvKey,
     marshalJSON,
+    pathIndex,
     prvSubKey,
     pubSubKey,
     sha256,
@@ -126,7 +127,16 @@ import Haskoin
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
-import Haskoin.Node (LogLevel (..), Logger (..), Permission (..), Permissions, getPeers, withConnection, withLogger)
+import Haskoin.Node
+  ( Grants (..),
+    LogLevel (..),
+    Logger (..),
+    Permission (..),
+    getPeers,
+    grants,
+    withConnection,
+    withLogger,
+  )
 import Haskoin.Store
   ( DeriveType (..),
     Store (..),
@@ -449,11 +459,11 @@ withTestLog f = do
 -- @-whitelist@ gives @noban@, @mempool@ and @relay@ ('nodeContainer'), and
 -- the node that does not whitelist the store gives Bitcoin Core's
 -- @mempool@ alone ('strangerContainer').
-grantedBy :: Bool -> NodeKind -> Permissions
+grantedBy :: Bool -> NodeKind -> Grants
 grantedBy whitelisted kind
-  | whitelisted = Set.fromList [PermNoBan, PermMempool, PermRelay]
-  | kind == BitcoinCore = Set.singleton PermMempool
-  | otherwise = Set.empty
+  | whitelisted = grants (Set.fromList [PermNoBan, PermMempool, PermRelay])
+  | kind == BitcoinCore = Grants {core = Set.singleton PermMempool, bchn = Set.empty}
+  | otherwise = mempty
 
 -- | How many of the last lines of the log of a store a test keeps.
 tailLines :: Int
@@ -461,7 +471,7 @@ tailLines = 400
 
 -- | Store with the default gaps, caching every used xpub, with small RocksDB
 -- buffers and caches.
-storeConfig :: Network -> Logger -> FilePath -> String -> String -> Permissions -> StoreConfig
+storeConfig :: Network -> Logger -> FilePath -> String -> String -> Grants -> StoreConfig
 storeConfig net logger dir redisURL peer granted =
   StoreConfig
     { maxPeers = 1,
@@ -696,18 +706,20 @@ newXPub env seed deriv =
           ]
     }
   where
-    prv = makeXPrvKey (C8.pack ("haskoin-store integration " <> show env.kind <> " " <> seed))
+    prv = either error id (makeXPrvKey (C8.pack ("haskoin-store integration " <> show env.kind <> " " <> seed)))
     pub = deriveXPubKey prv
     xspec = XPubSpec {key = pub, deriv = deriv}
     x = XPub {prv = prv, spec = xspec, text = "", scripts = Map.empty}
 
 -- | Address at a derivation path, computed with haskoin-core, not the store.
 addrOf :: XPub -> [Word32] -> Address
-addrOf x [m, i] = f (pubSubKey (pubSubKey x.spec.key m) i)
+addrOf x [m, i] = f (child (child x.spec.key m) i)
   where
+    child k n = either error id (pubSubKey k (fromMaybe (error "Hardened index") (pathIndex n)))
     f = case x.spec.deriv of
       DeriveNormal -> xPubAddr
-      DeriveP2SH -> xPubCompatWitnessAddr
+      -- the address is the same on every network that has it
+      DeriveP2SH -> fromMaybe (error "No nested SegWit address") . xPubCompatWitnessAddr H.btc
       DeriveP2WPKH -> xPubWitnessAddr
 addrOf _ p = error ("Bad path: " <> show p)
 
@@ -724,7 +736,9 @@ scriptHex a =
 
 -- | Private key of the address at a path, as WIF.
 wifOf :: Env -> XPub -> [Word32] -> Text
-wifOf env x [m, i] = xPrvWif env.net (prvSubKey (prvSubKey x.prv m) i)
+wifOf env x [m, i] = xPrvWif env.net (child (child x.prv m) i)
+  where
+    child k n = either error id (prvSubKey k (fromMaybe (error "Hardened index") (pathIndex n)))
 wifOf _ _ p = error ("Bad path: " <> show p)
 
 -- | Parameter that selects the derivation of an xpub.
@@ -1290,7 +1304,7 @@ endpointsTest env = do
   field "rbf" tx `shouldBe` Just (Bool False)
   waitFor "the second payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs t2))
   unconfirmed <- plainJSON env ("/transaction/" <> cs t2)
-  field "rbf" unconfirmed `shouldBe` Just (Bool env.net.replaceByFee)
+  field "rbf" unconfirmed `shouldBe` Just (Bool (env.net.chain == H.Bitcoin))
   rawNode <- rpc env.node "getrawtransaction" [String t1, Bool False]
   raw <- plainJSON env ("/transaction/" <> cs t1 <> "/raw")
   field "result" raw `shouldBe` Just rawNode
@@ -2092,7 +2106,7 @@ cashSchnorr k h = case [sig | Just sig <- map attempt [1 ..]] of
   where
     n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141 :: Integer
     p = 2 ^ (256 :: Int) - 2 ^ (32 :: Int) - 977 :: Integer
-    word256 i = let b = H.integerToBS i in C8.replicate (32 - C8.length b) '\0' <> b
+    word256 i = let b = H.integerToBS (fromInteger i) in C8.replicate (32 - C8.length b) '\0' <> b
     public = H.exportPubKey True (H.derivePubKey k)
     attempt nonce = do
       r <- H.derivePubKey <$> H.secKey (word256 nonce)

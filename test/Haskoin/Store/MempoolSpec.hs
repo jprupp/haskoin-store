@@ -72,7 +72,7 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Node (Logger, Permissions)
+import Haskoin.Node (Grants, Logger)
 import Haskoin.Store (Store (..), StoreConfig (..), WebConfig (..), cachePrefix, runWebSocket, withStore)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -183,7 +183,7 @@ spec = do
     withBlock block = if block then ", and a block while it is away" else ""
     withZmq zmq = if zmq then " and its ZeroMQ socket" else " alone"
     -- the node grants the store nothing, and the store has its RPC
-    rpcOnly bed = bed {granted = Set.empty, viaRpc = True}
+    rpcOnly bed = bed {granted = mempty, viaRpc = True}
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -1065,7 +1065,7 @@ data Bed = Bed
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
     redisURL :: !String,
-    granted :: !Permissions,
+    granted :: !Grants,
     -- | whether the stores of the bed are given the RPC of the node
     viaRpc :: !Bool,
     -- | and hears what the node publishes over ZeroMQ

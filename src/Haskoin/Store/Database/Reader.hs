@@ -137,12 +137,12 @@ derivedCacheSize = 512
 derivedAddrs :: DatabaseReader -> XPubSpec -> IO Derived
 derivedAddrs r xpub = do
   let ref = r.derived
+      -- none for a key that cannot derive its addresses, which the
+      -- requests refuse first ('xPubDerivable')
       fresh =
         let addrs m =
-              deriveAddresses
-                (deriveFunction xpub.deriv)
-                (pubSubKey xpub.key m)
-                0
+              maybe [] (\c -> deriveAddresses (deriveFunction xpub.deriv) c 0) $
+                childKey xpub.key m
          in Derived (addrs 0) (addrs 1)
   atomicModifyIORef' ref $ \c ->
     case HashMap.lookup xpub c.newer of

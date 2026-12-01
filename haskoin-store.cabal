@@ -5,7 +5,7 @@ cabal-version: 2.0
 -- see: https://github.com/sol/hpack
 
 name:           haskoin-store
-version:        2.0.0
+version:        3.0.0
 synopsis:       Storage and index for Bitcoin and Bitcoin Cash
 description:    An indexer for Bitcoin and Bitcoin Cash. It downloads blocks and mempool
                 transactions from the peer-to-peer network, indexes the chain in RocksDB and
@@ -139,9 +139,9 @@ library
     , file-embed >=0.0.16.0 && <0.1
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=3.0.0 && <3.1
-    , haskoin-node >=2.7.0 && <2.8
-    , haskoin-store-data >=4.0.0 && <4.1
+    , haskoin-core >=4.0.0 && <4.1
+    , haskoin-node >=2.8.0 && <2.9
+    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -207,10 +207,10 @@ library integration
     , file-embed >=0.0.16.0 && <0.1
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=3.0.0 && <3.1
-    , haskoin-node >=2.7.0 && <2.8
+    , haskoin-core >=4.0.0 && <4.1
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
-    , haskoin-store-data >=4.0.0 && <4.1
+    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client
     , http-types >=0.12.6 && <0.13
@@ -276,10 +276,10 @@ executable haskoin-store
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=3.0.0 && <3.1
-    , haskoin-node >=2.7.0 && <2.8
+    , haskoin-core >=4.0.0 && <4.1
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
-    , haskoin-store-data >=4.0.0 && <4.1
+    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -386,10 +386,10 @@ test-suite spec
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=3.0.0 && <3.1
-    , haskoin-node >=2.7.0 && <2.8
+    , haskoin-core >=4.0.0 && <4.1
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
-    , haskoin-store-data >=4.0.0 && <4.1
+    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , hspec >=2.11.18 && <2.12
     , http-client >=0.7.19 && <0.8
@@ -462,10 +462,10 @@ benchmark haskoin-store-bench
     , filepath >=1.5.5.0 && <1.6
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=3.0.0 && <3.1
-    , haskoin-node >=2.7.0 && <2.8
+    , haskoin-core >=4.0.0 && <4.1
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
-    , haskoin-store-data >=4.0.0 && <4.1
+    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13

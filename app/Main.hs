@@ -22,8 +22,10 @@ import Haskoin
     netByName,
   )
 import Haskoin.Node
-  ( LogLevel (..),
+  ( Grants (..),
+    LogLevel (..),
     Permission (..),
+    grants,
     logInfo,
     withConnection,
     withLogger,
@@ -114,7 +116,7 @@ data Config = Config
     net :: !String,
     discover :: !Bool,
     peers :: ![String],
-    peerPermissions :: ![Permission],
+    peerPermissions :: ![Grants],
     foreignPeers :: !Bool,
     version :: !Bool,
     debug :: !Bool,
@@ -343,16 +345,18 @@ parseBool str = case map toLower str of
   _ -> Nothing
 
 -- | A permission that a node grants with @-whitelist@ or @-whitebind@, by
--- the name that Bitcoin Core and Bitcoin Cash Node give it there.
-parsePermission :: String -> Maybe Permission
+-- the name that Bitcoin Core and Bitcoin Cash Node give it there. The store
+-- does not know yet which node its peers run, so it is granted by both,
+-- except @download@, which only Bitcoin Core has.
+parsePermission :: String -> Maybe Grants
 parsePermission str = case map toLower str of
-  "bloomfilter" -> Just PermBloomFilter
-  "relay" -> Just PermRelay
-  "forcerelay" -> Just PermForceRelay
-  "download" -> Just PermDownload
-  "noban" -> Just PermNoBan
-  "mempool" -> Just PermMempool
-  "addr" -> Just PermAddr
+  "bloomfilter" -> Just (grants (Set.singleton PermBloomFilter))
+  "relay" -> Just (grants (Set.singleton PermRelay))
+  "forcerelay" -> Just (grants (Set.singleton PermForceRelay))
+  "download" -> Just Grants {core = Set.singleton PermDownload, bchn = mempty}
+  "noban" -> Just (grants (Set.singleton PermNoBan))
+  "mempool" -> Just (grants (Set.singleton PermMempool))
+  "addr" -> Just (grants (Set.singleton PermAddr))
   _ -> Nothing
 
 -- | The help of an option, with the environment variable that sets its
@@ -956,7 +960,7 @@ run cfg =
         StoreConfig
           { maxPeers = cfg.maxPeers,
             initPeers = cfg.peers,
-            peerPermissions = Set.fromList cfg.peerPermissions,
+            peerPermissions = mconcat cfg.peerPermissions,
             foreignPeers = cfg.foreignPeers,
             discover = cfg.discover,
             db = dir </> "db",
