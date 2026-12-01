@@ -125,7 +125,7 @@ import Data.Functor ((<&>))
 import Data.HashSet qualified as H
 import Data.IntMap.Strict qualified as I
 import Data.List (nub, zip4)
-import Data.Maybe (catMaybes, fromMaybe, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Serialize (decode, encode)
 import Data.Set qualified as S
 import Data.Text (Text)
@@ -950,7 +950,12 @@ addChainTx wr p td us = do
   forM_ (tokenHolders spent made) $ \(a, c) -> mergeTokBal wr a c (def :: TokBalVal) {count = 1}
   forM_ (zip4 [0 ..] td.tx.outputs p.paid p.tokens) $ \(i, o, address, tokens) -> do
     let u = Unspent {block = td.block, outpoint = OutPoint h i, value = o.value, script = o.script, address}
-    insertUnspent wr u
+    -- tip layer: only a coin of the nodes goes under UnspentKey, as a
+    -- bootstrap writes them, so that the set is the same whichever way
+    -- the store came to its chain. An output that can never be spent,
+    -- or one of the genesis block, has no key: nothing spends it, and
+    -- validation would find it missing anyway ('storeCoin')
+    when (isJust (storeCoin (writerNet wr) u)) (insertUnspent wr u)
     forM_ address $ \a -> do
       insertAddrUnspent wr a u
       mergeBalance wr a (def :: BalVal) {confirmed = o.value, utxo = 1, received = o.value}

@@ -2,7 +2,8 @@
 -- a bootstrap of the regtest chain of the tests, imports the blocks above
 -- its end height, and folds some of them. Its settled files must then say
 -- what the files of a bootstrap to the new fold height say, and a fold
--- that stops must leave the files of before.
+-- that stops must leave the files of before. The unspent outputs of such
+-- a store are those of a store that imported the whole chain.
 module Haskoin.Store.TipLayer.FoldSpec (spec) where
 
 import Control.Exception (ErrorCall (..), throwIO, try)
@@ -11,7 +12,17 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
-import Haskoin (Block (..), BlockHeader (..), BlockNode (..), btcRegTest, headerHash, headerWork)
+import Haskoin
+  ( Block (..),
+    BlockHeader (..),
+    BlockNode (..),
+    Tx (..),
+    TxOut (..),
+    btcRegTest,
+    genesisBlock,
+    headerHash,
+    headerWork,
+  )
 import Haskoin.Node (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
@@ -19,10 +30,11 @@ import Haskoin.Store.Bootstrap.Model (chainOf)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayeredReader)
 import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer (runWriter)
-import Haskoin.Store.Logic (importBlock)
+import Haskoin.Store.Histories (dump)
+import Haskoin.Store.Logic (importBlock, initBest)
 import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Files.Address.Join (joinData)
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), decodeRecord, encodeRecord, recordFrame)
@@ -146,6 +158,28 @@ manifestAt folder generation =
 
 spec :: Spec
 spec = describe "the fold of a store" $ do
+  it "starts from a bootstrap with the unspent outputs, key for key, of a store that imported the whole chain" $
+    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+      chain <- chainOf btcRegTest node
+      let lower = settingsIn node (out </> "lower") 125
+      _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      taken <- withStoreOf lower $ \db -> follow db lower.indexDir chain >> dump db (unspentCF db.db)
+      whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True Nothing Nothing Nothing Nothing Nothing Nothing $
+        \db -> do
+          _ <- runWriter btcRegTest db quiet initBest
+          let step (height, work) block = do
+                let work' = work + headerWork block.header
+                    n = BlockNode {header = block.header, height = height + 1, work = work', skip = block.header.prev}
+                _ <- runWriter btcRegTest db quiet (\w -> importBlock w block n)
+                return (height + 1, work')
+          foldM_ step (0, headerWork (genesisBlock btcRegTest).header) [b | (h, b) <- chain, h > 0]
+          dump db (unspentCF db.db)
+      -- the chain has outputs that are no coins: the data outputs of the
+      -- coinbases, which neither store keeps
+      let dataOutputs = [() | (_, b) <- chain, tx <- b.txs, o <- tx.outputs, B.take 1 o.script == B.singleton 0x6a]
+      length dataOutputs `shouldSatisfy` (> 100)
+      (length taken, length whole) `shouldBe` (length whole, length taken)
+      (taken == whole) `shouldBe` True
   it "leaves settled files that say what a first build to the new fold height says" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node

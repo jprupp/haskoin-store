@@ -277,12 +277,14 @@ unspentCoin u = case u.block of
 -- | The coin of the nodes for an unspent output of the database, if the
 -- nodes keep one for it.
 --
--- The database keeps as unspent every output that nothing spent, those
--- too that nothing can ever spend: a data output, a script too large to
--- run, the coinbase of the genesis block. The nodes keep no coin for
--- them, and say of a transaction that names one that its input is
+-- The nodes keep no coin for an output that nothing can ever spend: a
+-- data output, a script too large to run, the coinbase of the genesis
+-- block. They say of a transaction that names one that its input is
 -- missing. So such an output is no coin here either, and the verdict is
--- the node's.
+-- the node's. The import writes no unspent output for them
+-- ('Haskoin.Store.Logic.addChainTx'), as a bootstrap writes none; a
+-- database of an earlier version still has them, and this keeps them
+-- out of validation.
 storeCoin :: Network -> Unspent -> Maybe Utxo
 storeCoin net u
   | unspendable net u.script = Nothing
