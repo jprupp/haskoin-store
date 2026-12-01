@@ -39,8 +39,8 @@
 --   has the folder of a store of Bitcoin Cash.
 --
 -- What is not in the files, the place of each block and the size of each
--- file, is in the database (t'FileInfo', and the index of
--- "Haskoin.Store.Database.BlockIndex"): the files say nothing that the
+-- file, is in the database: t'FileInfo', and the index of
+-- "Haskoin.Store.Database.BlockIndex". The files say nothing that the
 -- store needs to find a block, and the database never holds a block.
 --
 -- = Rolling, as the nodes do
@@ -404,7 +404,7 @@ data Repair
 -- | Open the folder, with what the database holds of it ('Nothing' for a
 -- new database), and repair what a crash left ('Repair'). The repairs
 -- that change the sizes ('Shortened') are in the records of the cursor,
--- and come out with the next 'Written'; the caller writes them now too.
+-- and come out with the next t'Written'; the caller writes them now too.
 openBlockFiles :: BlockFilesConfig -> Maybe Committed -> IO (Either OpenError (BlockFiles, [Repair]))
 openBlockFiles cfg committed =
   case diskMagic cfg.net of

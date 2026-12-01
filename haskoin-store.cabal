@@ -437,6 +437,7 @@ benchmark haskoin-store-bench
       Decide
       Import
       Merge
+      RawBlock
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store

@@ -82,6 +82,9 @@ module Haskoin.Store.Web
     -- * Request parsing
     decodeTxBody,
 
+    -- * Raw blocks
+    rawBlock,
+
     -- * Logging
     logIt,
     ailments,
@@ -1744,7 +1747,7 @@ getRawBlock st h =
 -- The store keeps the record of every block that it imports in its block
 -- files ("Haskoin.Store.BlockFiles"), so the block is one read of the
 -- disk, of the bytes that the peer sent: the bytes of the answer are cut
--- in pieces of 'rawPieceBytes', to be written as they are made. A block
+-- in pieces of @rawPieceBytes@, to be written as they are made. A block
 -- that the files do not hold, which the store imported before its files
 -- lost it ("Haskoin.Store.Database.BlockIndex"), or any block for a store
 -- without them, is made the old way: its header and the number of its

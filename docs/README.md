@@ -29,6 +29,7 @@ Read these three, in this order. Together they are the whole design.
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
 | [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered fast? |
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
+| [block-files.md](block-files.md) | Where does the store keep its blocks, why in the files of a node, and what survives a crash? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
 | [cashtokens.md](cashtokens.md) | How does the store read, index and serve the tokens of Bitcoin Cash? |
@@ -45,7 +46,7 @@ A page lists the words of its own subject. These are the ones they share.
 | **node** | A full node of the network that a store connects to: Bitcoin Core or Bitcoin Cash Node. |
 | **peer** | A node, seen from the store, over the peer-to-peer protocol. |
 | **fleet** | The stores that share one Redis. A store alone is a fleet of one. |
-| **the chain** | The blocks, in a store's own database (RocksDB). Nothing else is in it. |
+| **the chain** | The blocks, in a store's own database (RocksDB), with the blocks themselves in its block files. Nothing else is in them. |
 | **mempool** | The transactions that no block has confirmed yet. Each node has one. |
 | **the pool** | The mempool of a fleet: one, in Redis, shared by its stores. |
 | **the tip** | The block that requests are answered from. It is kept in Redis, so every store of a fleet answers from the same block. It is also called the fleet tip. |

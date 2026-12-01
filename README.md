@@ -164,7 +164,8 @@ haskoin-store --net btc --discover
 Give it either `--discover` or at least one `--peer`; with neither it turns
 discovery on by itself, unless it has your node as a peer through its RPC
 (`--node-rpc`, which is meant to come with `--node-zmq`). Data goes in a directory named after the network inside
-`--dir`, so one data directory can hold several networks.
+`--dir`, so one data directory can hold several networks: the database in
+`db`, and the block files in `blocks` (`--blocks-dir` puts them elsewhere).
 
 It needs a Redis or Valkey server, at `redis://localhost:6379` unless
 `--redis-url` names another, and stops at start with a message if there is
@@ -334,6 +335,7 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | --- | --- | --- | --- |
 | `-n`, `--net` | `NET` | `bch` | Network: `btc`, `bch`, the testnets `btctest4`, `bchtest4`, `bchtest3` and `btctest` (Bitcoin testnet3, deprecated), or regtest `btcreg`, `bchreg` |
 | `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory |
+| `--blocks-dir` | `BLOCKS_DIR` | `blocks` in the folder of the network | Folder of the block files of the store, in the format of the nodes ([The block files](#the-block-files)); an empty folder for a new database |
 | `--discover` | `DISCOVER` | off | Discover peers through DNS seeds and relayed addresses; on regtest it finds none, so name a `--peer` |
 | `-p`, `--peer` | `PEER` | none | Connect to `HOST[:PORT]`, or to the Unix socket `unix:PATH`; repeat for more, space-separated in `PEER` |
 | `--peer-permission` | `PEER_PERMISSIONS` | none | A permission that the nodes of `--peer` grant the store with `-whitelist` or `-whitebind`, by its name there: `mempool`, `noban`, `relay`, `forcerelay`, `download` (Bitcoin Core only), `bloomfilter`, `addr`; repeat for more, comma- or space-separated in `PEER_PERMISSIONS`. With `mempool`, the store asks them for their mempools when it starts and when the pool fills again |
@@ -997,11 +999,35 @@ in a store and across a fleet, who may change what, and why nothing
 breaks.
 The layout of the keys is described in `Haskoin.Store.Database.Types`.
 
+### The block files
+
+The store keeps every block that it imports, and the coins that each
+block spent, in a folder of its own: `blk*.dat` and `rev*.dat`, byte for
+byte as Bitcoin Core and Bitcoin Cash Node write them, with an `xor.dat`
+key of its own on Bitcoin. The database says where each block is, and a
+raw block (`/block/:hash/raw`, `/blockchain/rawblock/:hash?format=hex` and
+the other raw blocks) is one read of a file. The store needs no node's
+files: it writes its own, and syncs them to the disk before the database
+names them, so a crash leaves nothing half written that the database
+points at. Bitcoin Core can rebuild its chain from a copy of the folder
+with `-reindex`.
+
+- **Room on the disk**: as much as a node's `blocks` folder, not pruned.
+- **One folder, one store**: a new database refuses a folder that has
+  block files already, such as a node's.
+- **The cost**: two syncs of the disk for each block imported.
+
+`docs/block-files.md` has the design, what a restart repairs, and what
+later phases will do with the files.
+
 ### Upgrading an existing database
 
-This is version 24 of the database. The store migrates an older database
-the first time it opens it. **There is no way back**: an older store
-cannot open the database afterwards, so take a copy first.
+This is version 25 of the database, which the store of the block files
+brought. **A database of an older version is not migrated**: the store
+refuses it when it starts, says so, and leaves it as it was. Start the
+store with an empty database folder and an empty folder of block files,
+and it syncs the chain again from its peers. The migrations below are
+those of earlier releases, which a store of this version no longer does.
 
 **Upgrading to 3.0.0** changes nothing on disk, in Redis or in the API: the
 database stays at version 24, the keys of the fleet are the same, and the
@@ -1171,7 +1197,9 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Query.Pooled` | The queries of the chain with the fleet's pool on top |
 | `Haskoin.Store.Database.Views` | Views of the database at recent blocks, one of them the fleet tip |
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
-| `Haskoin.Store.Database.Migrate` | The migrations from versions 20, 21 and 22 |
+| `Haskoin.Store.Database.Migrate` | The version of the database, and the refusal of an older one |
+| `Haskoin.Store.BlockFiles` | The block and undo files of the store, in the format of the nodes: writing, reading, rolling, repairs |
+| `Haskoin.Store.Database.BlockIndex` | Where each block is in the files, written with its batch; a raw block from the files |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
 | `Haskoin.Store.XPub` | The vocabulary of the xpub cache: its reads and the budget of a job |
 | `Haskoin.Store.XPub.Indexer` | The threads that read xpubs into the cache, and the queue of their jobs |
@@ -1812,6 +1840,11 @@ reads made ahead, and with every read made when the rules come to it.
 
 Give it the cores of the machine you care about with `+RTS -N4`, and the
 allocation area of the store with `-A64m`.
+
+`haskoin-store-bench rawblock [TXS [READS [DIR]]]` (`bench/RawBlock.hs`)
+imports a full block with the block files and without them, and times
+the raw block of `/block/:hash/raw` from the files and from the database
+(`docs/block-files.md`).
 
 `haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]`
 (`bench/Merge.hs`) times what the merge records of blocks cost the readers
