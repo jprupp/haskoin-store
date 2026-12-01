@@ -33,7 +33,9 @@ others) are in [README.md](README.md). This page adds:
 2. **Every store is a member of a fleet**, even a fleet of one. A fleet is
    the stores that share one Redis.
 3. **The mempool lives only in Redis**, in one pool that the fleet shares.
-   No store keeps a mempool of its own, in RocksDB or in memory.
+   One store, the keeper, holds the mempool of the node in memory and
+   decides what the pool holds ([mempool.md](mempool.md)); the pool in
+   Redis is its view, and the only mempool that any answer reads.
 4. **The chain lives only in RocksDB.** Each store imports blocks into its
    own database, which holds confirmed data and nothing else.
 5. **Xpubs live only in Redis.** Each xpub is indexed once, by one store,

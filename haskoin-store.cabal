@@ -541,6 +541,7 @@ test-suite spec
       Haskoin.Store.IngestSpec
       Haskoin.Store.Integration.TempSpec
       Haskoin.Store.IntegrationSpec
+      Haskoin.Store.KeeperNodeSpec
       Haskoin.Store.KeeperSpec
       Haskoin.Store.LogicSpec
       Haskoin.Store.MempoolSpec

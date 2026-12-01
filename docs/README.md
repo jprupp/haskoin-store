@@ -23,6 +23,7 @@ Read these three, in this order. Together they are the whole design.
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [tip-first.md](tip-first.md) | What happens to the mempool when a block arrives, and how is it checked? (`scripts/check-pool.sh`) |
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
+| [mempool.md](mempool.md) | Which store decides what the mempool holds, by which rules, and how does the pool in Redis follow? |
 | [mempool-ingestion.md](mempool-ingestion.md) | How does a store end up with exactly the mempool of its node, and how do we know? |
 | [node-peer.md](node-peer.md) | How can a store take everything from my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection? |
 | [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |

@@ -418,9 +418,11 @@ fleet of one. Every key starts with `hs3:<network>:`.
 
 - **The block** is the newest that every live store has. A request is
   answered from it, from the store's view of its database at that block.
-- **The mempool** is one pool in Redis, and only there: a store keeps no
-  mempool of its own. Each store offers the transactions that its peers
-  send it (`docs/fleet-mempool.md`).
+- **The mempool** is one pool in Redis, which every answer reads. One
+  store of the fleet, the keeper, holds the mempool of the node in memory
+  and judges every transaction with it: replacement by fee, the limits of
+  the node, a full pool, double-spend proofs on Bitcoin Cash. The pool in
+  Redis follows it (`docs/mempool.md`, `docs/fleet-mempool.md`).
 - **A store that falls behind**, or loses Redis, answers 503 and reports
   unhealthy, and stops counting after ten seconds without a report, so
   that it holds nobody up.
@@ -977,10 +979,9 @@ validates it too. `docs/validation.md` has all of it; in short:
   and the reject string of the node is in the log, such as
   `bad-cb-amount`. If the store had left another branch for the one that
   fails, it goes back to it, from its own block files.
-- **Not validated yet:** the rules that need a mempool. A transaction
-  that spends what a transaction of the pool spends takes its place,
-  whatever the fees, and nothing limits a chain of unconfirmed
-  transactions.
+- **The rules that need a mempool** are those of the mempool of the node
+  that the keeper holds (`docs/mempool.md`). A store that is not the
+  keeper offers to the pool without them while another store keeps it.
 - **`/health` says what was validated**, in `validation`: the anchor,
   from which height this database validated its chain at each level, the
   tip, and the blocks that it refused. A database that an older store

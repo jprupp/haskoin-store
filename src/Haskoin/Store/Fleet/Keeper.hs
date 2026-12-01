@@ -182,7 +182,10 @@ data Holding = Holding
     lowFee :: !(HashMap.HashMap TxHash Tx),
     -- | children that lack one parent and nothing else, by that parent:
     -- a thousand at most
-    waiting :: !(HashMap.HashMap TxHash Tx)
+    waiting :: !(HashMap.HashMap TxHash Tx),
+    -- | children whose package with a parent refused for its fee was
+    -- refused too: they are not tried again
+    failed :: !(HashSet.HashSet TxHash)
   }
 
 -- | The keeper of a store: the mempool while the store keeps the pool.
@@ -468,7 +471,7 @@ load env tip = do
         "transactions of the pool in Redis, at",
         blockHashToHex tip
       ]
-  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True, lowFee = HashMap.empty, waiting = HashMap.empty}
+  resync env Holding {keeper = k, at = tip, owedIn = [], owedOut = [], dirty = True, lowFee = HashMap.empty, waiting = HashMap.empty, failed = HashSet.empty}
   where
     entered td = case td.block of
       MemRef t -> fromIntegral t
@@ -507,8 +510,18 @@ keeperOffer h wayTo tip tx =
       Confirmed -> Judged I.Settled Nothing
       Refused refusal _
         | refusal.kind == TxNotJudged -> Judged I.Again (Just refusal)
+        -- refused for its fee alone: the path into the pool is told that
+        -- it is settled, so that it offers the children that wait for it,
+        -- which may pay for it as a package (the reconsiderable refusals
+        -- of Bitcoin Core)
+        | refusal.reason `elem` feeOnly -> Judged I.Settled (Just refusal)
         | otherwise -> Judged I.Forged (Just refusal)
       Missing parents _ -> Judged (I.Orphan parents) Nothing)
+
+-- | The reasons of a refusal for the fee alone, which a child that pays
+-- for the transaction can lift.
+feeOnly :: [Text]
+feeOnly = ["min relay fee not met", "mempool min fee not met"]
 
 -- | Judge a transaction that a client of the web server submits, if this
 -- store keeps the pool: the verdict of @sendrawtransaction@. 'Nothing'
@@ -546,7 +559,10 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
             counted tx adm0
             hd1 <- remember adm0 <$> written now tx adm0 hd {keeper = k}
             (adm, hd2) <- case pairOf adm0 hd1 of
-              Just (parent, child) | origin == FromPeer -> package now parent child adm0 hd1
+              Just (parent, child)
+                | origin == FromPeer && HashSet.member (txHash child) hd1.failed ->
+                    return (Admission {verdict = packageRefused, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd1)
+                | origin == FromPeer -> package now parent child adm0 hd1
               _ -> return (adm0, hd1)
             return (Just hd2, Just (Just adm))
   where
@@ -565,7 +581,7 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
     bounded key v m
       | HashMap.size m >= 1000 = HashMap.singleton key v
       | otherwise = HashMap.insert key v m
-    feeReasons = ["min relay fee not met", "mempool min fee not met"]
+    feeReasons = feeOnly
     pairOf adm hd = case adm.verdict of
       Refused r _ | r.reason `elem` feeReasons -> (tx,) <$> HashMap.lookup (txHash tx) hd.waiting
       Missing [p] _ -> (,tx) <$> HashMap.lookup p hd.lowFee
@@ -593,7 +609,20 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
               forM_ [(t, v) | t <- [parent, child], Just v <- [verdictOf t]] (uncurry countedV)
               let v = fromMaybe adm0.verdict (verdictOf tx)
               return (Admission {verdict = v, departed = pkg.departed, madeProofs = []}, hd' {owedOut = out <> hd'.owedOut})
-            _ -> return (adm0, hd {keeper = k})
+            childSaid -> do
+              let failed
+                    | HashSet.size hd.failed >= 1000 = HashSet.singleton (txHash child)
+                    | otherwise = HashSet.insert (txHash child) hd.failed
+                  v
+                    | txHash tx == txHash child = case childSaid of
+                        Just r@(Refused {}) -> r
+                        _ -> packageRefused
+                    | otherwise = adm0.verdict
+              return (Admission {verdict = v, departed = adm0.departed, madeProofs = adm0.madeProofs}, hd {keeper = k, failed})
+    packageRefused =
+      Refused
+        TxRefusal {kind = TxNotRelayed, reason = "package-not-accepted", punish = False}
+        "the package of this transaction and its parent was refused"
     countedV t v = counted t Admission {verdict = v, departed = [], madeProofs = []}
     writeOne now t hd = \case
       Entered Took {replaced} ->
