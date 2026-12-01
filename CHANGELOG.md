@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The store as a peer** (`Haskoin.Store.Peer`, `docs/full-node.md`): with
+  `--serve` the store is the `Application` of haskoin-node: it serves
+  headers, blocks from its block files, compact blocks and its mempool, and
+  takes the blocks (through the one import of the block store,
+  `blockStoreOffer`) and transactions (through the pool admission) that
+  peers send. `--listen`, `--max-inbound` and `--v2-transport` let other
+  nodes connect. All off by default (`noPeering`, the new `peering` of
+  `StoreConfig`).
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.

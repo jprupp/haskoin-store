@@ -352,6 +352,19 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | `--max-peer-life` | `MAX_PEER_LIFE` | `172800` | Seconds after which a peer is dropped, so connections rotate. Not the peers of `--peer`, which are kept |
 | `--block-window` | `BLOCK_WINDOW` | `64` | Blocks to request from the syncing peer at a time |
 
+### Serving peers
+
+Off by default: a store of before serves nothing and accepts no
+connection, and these keep it so until you ask. `docs/full-node.md` says
+what a store serves and how to run it as a peer.
+
+| Option | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--serve` | `SERVE` | off | Serve headers, blocks (from the block files), compact blocks and the mempool to peers, and take the blocks and transactions that they send through the store's validation, as a full node. The store says `NODE_NETWORK`, and `NODE_WITNESS` on Bitcoin, only when it holds every block (no settled files) |
+| `--listen` | `LISTEN` | none | Accept connections from other nodes on `HOST:PORT`, or on the Unix socket `unix:PATH`; repeat for more, space-separated in `LISTEN`. Implies `--serve` |
+| `--max-inbound` | `MAX_INBOUND` | `114` | The most peers that may be connected to the store at a time, beside those it connects to; past it, one is evicted as the reference node chooses |
+| `--v2-transport` | `V2_TRANSPORT` | off | On Bitcoin, the encrypted transport of BIP 324, both ways; needs a libsecp256k1 with ElligatorSwift |
+
 ### Validation
 
 The store validates every block and every transaction for the mempool
