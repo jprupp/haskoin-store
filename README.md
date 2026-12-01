@@ -1127,6 +1127,16 @@ store with an empty database folder and an empty folder of block files,
 and it syncs the chain again from its peers. The migrations below are
 those of earlier releases, which a store of this version no longer does.
 
+**The headers of the node.** haskoin-node 2.9.0 keeps its headers in
+version 2 of its own layout, in the default column family of the store's
+database. When a store of this version starts on a database whose headers
+were written by an older node, the node deletes those headers (and only
+those: the blocks, the block files and the indexes of the store stay) and
+syncs them again from its peers. Until the headers reach the best block of
+the store, the store asks for no block, reverts none, and reports itself
+out of sync. On a main network this takes the minutes that a header sync
+takes; nothing has to be done by hand.
+
 **Upgrading to 3.0.0** means syncing again, as above. The keys of the
 fleet in Redis are the same, but a store of 2.0.0 does not validate, and
 puts into the shared pool transactions that a store of 3.0.0 refuses:

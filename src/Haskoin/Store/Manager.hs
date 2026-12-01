@@ -80,6 +80,7 @@ import Haskoin.Node
     withSource,
   )
 import Haskoin.Node.Address (toSockAddr)
+import Haskoin.Node.Application (noApplication)
 import Haskoin.Store.BlockStore
   ( BlockStore,
     BlockStoreConfig (..),
@@ -675,7 +676,13 @@ nodeCfg cfg db pub =
       maxPeerLife = cfg.maxPeerLife,
       connect = cfg.connect,
       logger = cfg.logger,
-      permissions = cfg.peerPermissions
+      permissions = cfg.peerPermissions,
+      -- not yet a peer that others connect to: no listener, no slot, and
+      -- nothing served
+      listen = [],
+      maxInbound = 0,
+      v2Transport = False,
+      application = noApplication cfg.net
     }
 
 -- | Forward every node event to the block store and the store publisher, forever.

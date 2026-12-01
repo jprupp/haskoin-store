@@ -134,6 +134,7 @@ import Data.Maybe
   ( catMaybes,
     fromMaybe,
     isJust,
+    isNothing,
   )
 import Data.Serialize (encode)
 import Haskoin.Store.Database.BlockIndex (getRawBlock)
@@ -1241,9 +1242,16 @@ trySyncing self =
         True -> return ()
         False -> awaitsHeaders self >>= \waits -> unless waits (revertToMainChain self >> search self [])
 
--- | Tip layer: whether the store must neither ask for blocks nor revert
--- any, because the block of its fold height, the last settled block, is
--- not on the chain that it follows. Two cases:
+-- | Whether the store must neither ask for blocks nor revert any. A store
+-- with no settled files waits while the header chain of the node does not
+-- have its best block: the node purges a header database of an older
+-- version when it starts (haskoin-node 2.9.0 keeps version 2) and syncs
+-- the headers again from its peers, and until they reach the best block of
+-- the store, the store would find it on no chain and revert it.
+--
+-- Tip layer: a store with settled files waits too when the block of its
+-- fold height, the last settled block, is not on the chain that it
+-- follows. Two cases:
 --
 -- * The header chain does not have that block yet. A store that took over
 --   from a bootstrap ("Haskoin.Store.TipLayer.Start") has the block of the
@@ -1264,7 +1272,10 @@ trySyncing self =
 awaitsHeaders :: BlockStore -> IO Bool
 awaitsHeaders self =
   Q.getSettled self.config.db >>= \case
-    Nothing -> return False
+    Nothing ->
+      getBestBlock self >>= \case
+        Nothing -> return False
+        Just best -> isNothing <$> chainGetBlock self.config.chain best
     Just settled ->
       chainGetBlock self.config.chain settled.hash >>= \case
         Nothing -> return True
