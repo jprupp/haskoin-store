@@ -44,7 +44,13 @@ import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Files.Address.Join (joinData)
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), decodeRecord, encodeRecord, recordFrame)
 import Haskoin.Store.Settled.Files.Blocks (entrySize)
-import Haskoin.Store.Settled.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText)
+import Haskoin.Store.Settled.Files.Manifest
+  ( Manifest (..),
+    SortedFile (..),
+    SortedFiles (..),
+    decodeManifest,
+    fileNameText,
+  )
 import Haskoin.Store.Settled.Files.Spenders (decodeSpenders, spenderSize)
 import Haskoin.Store.Settled.Files.Txids (txidSize)
 import Haskoin.Store.Settled.Files.Txs (txPlaceSize)
@@ -146,7 +152,8 @@ said folder m = do
       (Just b, Nothing) -> Right b
       (Nothing, Just r) -> onlyRecent r
       (Nothing, Nothing) -> Left "no record"
-  return Said {blocks, txs, spenders, txids = sort (chunks txidSize idsBase <> chunks txidSize idsRecent), addresses = Map.fromList both}
+  let txids = sort (chunks txidSize idsBase <> chunks txidSize idsRecent)
+  return Said {blocks, txs, spenders, txids, addresses = Map.fromList both}
 
 -- | The base record of an address that only the recent file has.
 onlyRecent :: ByteString -> Either String ByteString
@@ -180,7 +187,8 @@ spec = describe "the fold of a store" $ do
       let lower = settingsIn node (out </> "lower") 125
       _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
       taken <- withStoreOf lower $ \db -> follow db lower.indexDir chain >> dump db (unspentCF db.db)
-      whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True Nothing Nothing Nothing Nothing Nothing Nothing $
+      let none = Nothing
+      whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True none none none none none none $
         \db -> do
           _ <- runWriter btcRegTest db quiet initBest
           let step (height, work) block = do

@@ -235,7 +235,9 @@ planFold wr newFold = do
             [a | pv <- prevs, Just a <- [addressOf pv.script]]
               <> [a | o <- td.tx.outputs, Just a <- [addressOf o.script]]
         made =
-          [ (a, Unspent {block = td.block, outpoint = OutPoint h i, value = o.value, script = o.script, address = Just a})
+          [ ( a,
+              Unspent {block = td.block, outpoint = OutPoint h i, value = o.value, script = o.script, address = Just a}
+            )
           | (i, o) <- zip [0 ..] td.tx.outputs,
             Just a <- [addressOf o.script]
           ]
@@ -335,7 +337,9 @@ foldFacts wr folder manifest blocks = do
           firsts = scanl (+) 0 (map (length . (.outputs)) block.txs)
           outputs = sum (map (length . (.outputs)) block.txs)
           places = zipWith (\o f -> TxPlace {offset = fromIntegral o, firstOutput = fromIntegral f}) offsets firsts
-          base = if net.segWit then (fromIntegral bd.weight - fromIntegral bd.size) `div` 3 else fromIntegral bd.size :: Int
+          base
+            | net.segWit = (fromIntegral bd.weight - fromIntegral bd.size) `div` 3
+            | otherwise = fromIntegral bd.size :: Int
           entry =
             BlockEntry
               { header = bd.header,
@@ -370,7 +374,8 @@ foldFacts wr folder manifest blocks = do
               pv <- maybe (missing bd.height) return (IntMap.lookup i td.prevs)
               made <- getSpent wr p >>= maybe (missing bd.height) return
               (creator, position, blockFirst) <- placeOf settled txs numbered' bd.height made p.index
-              return (blockFirst + fromIntegral position, numberOf j, (,(Output creator position pv.value, numberOf j)) <$> addressKey net pv.script)
+              let spentFrom = (,(Output creator position pv.value, numberOf j)) <$> addressKey net pv.script
+              return (blockFirst + fromIntegral position, numberOf j, spentFrom)
       return
         ( firstTx + fromIntegral count,
           firstOutput + fromIntegral outputs,
@@ -386,7 +391,8 @@ foldFacts wr folder manifest blocks = do
     -- the number of the transaction that made an output, the position of
     -- the output among those of its block, and the number of the first
     -- output of that block
-    placeOf :: Blocks -> Handle -> Map.Map BlockHeight Numbered -> BlockHeight -> BlockRef -> Word32 -> IO (Word32, Word32, Word64)
+    placeOf ::
+      Blocks -> Handle -> Map.Map BlockHeight Numbered -> BlockHeight -> BlockRef -> Word32 -> IO (Word32, Word32, Word64)
     placeOf settled txs numbered at made index = case made of
       BlockRef {height, position}
         | height <= manifest.height -> do

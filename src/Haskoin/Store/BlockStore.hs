@@ -233,7 +233,15 @@ import Haskoin.Store.Database.Writer
   )
 import Haskoin.Store.Database.Writer qualified as W
 import Haskoin.Store.Settled.Fold (generationsOnDrive, removeGeneration, settleStart)
-import Haskoin.Store.TipLayer.Fold (FoldFailed (..), FoldPlan (..), finishFold, foldDepth, foldDue, foldEvery, prepareFold)
+import Haskoin.Store.TipLayer.Fold
+  ( FoldFailed (..),
+    FoldPlan (..),
+    finishFold,
+    foldDepth,
+    foldDue,
+    foldEvery,
+    prepareFold,
+  )
 import Haskoin.Store.Settled.Generations (forgetGeneration)
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic

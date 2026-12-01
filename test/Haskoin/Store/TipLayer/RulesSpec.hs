@@ -95,7 +95,9 @@ naive = foldl' one (Naive Map.empty Map.empty Set.empty Map.empty)
   where
     one n tx =
       let spentCoins = [c | o <- tx.spends, Just c <- [Map.lookup o n.coins]]
-          as = Set.toList (Set.fromList ([a | c <- spentCoins, Just a <- [c.address]] <> [a | (_, Just a, _) <- tx.makes]))
+          as =
+            Set.toList . Set.fromList $
+              [a | c <- spentCoins, Just a <- [c.address]] <> [a | (_, Just a, _) <- tx.makes]
        in Naive
             { coins =
                 foldr
@@ -104,7 +106,8 @@ naive = foldl' one (Naive Map.empty Map.empty Set.empty Map.empty)
                   tx.makes,
               spenders = foldr (`Map.insert` tx.txid) n.spenders tx.spends,
               history = foldr (\a -> Set.insert (a, tx.at, tx.txid)) n.history as,
-              received = foldr (\(_, address, v) -> maybe id (\a -> Map.insertWith (+) a v) address) n.received tx.makes
+              received =
+                foldr (\(_, address, v) -> maybe id (\a -> Map.insertWith (+) a v) address) n.received tx.makes
             }
 
 naiveBalance :: Naive -> A -> BalVal
@@ -124,7 +127,8 @@ naiveUnspent n a =
   sortOn (\(place, o, _) -> (Down place, o)) [(c.made, o, c.value) | (o, c) <- Map.toList n.coins, c.address == Just a]
 
 naiveHistory :: Naive -> A -> [(BlockRef, T)]
-naiveHistory n a = sortOn (\(place, t) -> (Down place, t)) [(place, t) | (a', place, t) <- Set.toList n.history, a' == a]
+naiveHistory n a =
+  sortOn (\(place, t) -> (Down place, t)) [(place, t) | (a', place, t) <- Set.toList n.history, a' == a]
 
 -- | The blocks of a chain up to a height, and those above it.
 upTo :: BlockHeight -> Chain -> [Facts]
@@ -241,7 +245,8 @@ spec = describe "the rules of the tip layer" $ do
     forAll withHeights $ \(c, lower, top) ->
       let reverted = reverse (concat (drop (fromIntegral lower) (take (fromIntegral top) c)))
        in conjoin
-            [ (tipAt f top c >>= \t -> foldl' (\t' tx -> t' >>= disconnectTx tx) (Right t) reverted) === tipAt f lower c
+            [ (tipAt f top c >>= \t -> foldl' (\t' tx -> t' >>= disconnectTx tx) (Right t) reverted)
+                === tipAt f lower c
             | f <- [0 .. lower]
             ]
   prop "after any run of imports, reverts and folds, the answers are those of the chain" $
