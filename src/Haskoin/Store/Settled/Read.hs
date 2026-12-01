@@ -105,6 +105,7 @@ module Haskoin.Store.Settled.Read
     unspentOrder,
     exactAddress,
     Exact (..),
+    Numbered (..),
 
     -- * Failures
     Failure (..),

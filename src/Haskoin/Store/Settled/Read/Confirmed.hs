@@ -35,7 +35,7 @@
 -- "Haskoin.Store.Settled.Read.Addresses" take these facts from a
 -- t'Confirmed', and nothing else of the index but the reads of the
 -- node's files and of the address files. 'settledOnly' gives the facts
--- of the settled files; "Haskoin.Store.Settled.Layers" gives them with the
+-- of the settled files; @Haskoin.Indexer.Layers@ of haskoin-indexer gives them with the
 -- tip layer joined. One reader then serves both layers, and an answer
 -- that names a settled output spent at the tip, or a tip transaction
 -- that spends a settled output, needs no code of its own.
@@ -100,7 +100,8 @@ settledOnly index =
       entryAt = blockAt index.blocks,
       heightOfHash = heightOfHash index.blocks,
       heightOfTx = heightOfTx index.blocks,
-      txPlaces = \first count -> orDefect TxsFile =<< Attempt.io (readTxPlaces index.txs index.manifest.txCount first count),
+      txPlaces = \first count -> orDefect TxsFile =<< Attempt.io
+            (readTxPlaces index.txs index.manifest.txCount first count),
       spenders = \first count -> orDefect SpendersFile =<< Attempt.io
             (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index
