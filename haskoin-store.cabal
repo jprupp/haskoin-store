@@ -603,6 +603,7 @@ test-suite spec
       Haskoin.Store.Settled.Scan.ReferenceSpec
       Haskoin.Store.Settled.Scan.TotalsSpec
       Haskoin.Store.TestBlocks
+      Haskoin.Store.TipLayer.LogicSpec
       Haskoin.Store.TipLayer.RulesSpec
       Haskoin.Store.ValidationSpec
       Haskoin.Store.Web.AdmissionSpec
