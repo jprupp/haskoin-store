@@ -219,11 +219,17 @@ How it is known: tested.
   105 blocks, with 289 payments, has `blocks.dat`, `txs.dat` and
   `spenders.dat` byte for byte as a bootstrap to the new fold height,
   the same ids, and for each address a record that joins to the base
-  record of that bootstrap (`TipLayer.FoldSpec`, Bitcoin only).
+  record of that bootstrap (`TipLayer.FoldSpec`).
+- On the files of Bitcoin Core and of Bitcoin Cash Node, two folds one
+  on the other give the files of bootstraps to the two heights, the
+  second with the recent files of the first merged in. After the second,
+  the spenders that it wrote in place in the first generation's part of
+  `spenders.dat` read as none for a reader of the first (the same spec).
 - A fold stopped after each of its six steps leaves, after the clean-up
-  of a start, the files of before, and folds again to the same result
-  (the same spec). A stop between the batch and the deletion of the
-  journal is **not tested**.
+  of a start, the files of before, and folds again to the same result.
+  A fold stopped after its batch and before the deletion of the journal
+  leaves, after a start, the files of the new generation (the same
+  spec).
 - A running store folds while it follows Bitcoin Core and Bitcoin Cash
   Node over 1,200 blocks, and its coins are still the node's
   (`TipLayer.StartSpec`).
