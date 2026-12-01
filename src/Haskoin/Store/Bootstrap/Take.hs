@@ -43,7 +43,7 @@
 -- The last files of the copy can end inside a record that the node was
 -- writing. The readers stop at the last whole record of a file, and the
 -- sizes that the store keeps of its files end there too
--- ("Haskoin.Store.Bootstrap.Index").
+-- ("Haskoin.Store.Bootstrap").
 --
 -- = Starting again
 --

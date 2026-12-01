@@ -20,7 +20,7 @@
 --    map of the chain of the store's files, the scan of every block with
 --    its undo record, the join of every spend with the output that it
 --    spends, the file of transaction ids and the address file. The chain
---    ends at the /end height/: the best block of the files less a margin,
+--    ends at the __end height__: the best block of the files less a margin,
 --    pinned by the first start.
 -- 3. __The coins__ ("Haskoin.Store.Bootstrap.Coins"): the outputs that the
 --    join left unspent, read from the block files and hashed.
@@ -32,7 +32,7 @@
 --    block of the files into the index of
 --    "Haskoin.Store.Database.BlockIndex", with the sizes of the files.
 -- 6. __The hand-over__: one small file, written last, that says what the
---    next phase starts from (t'HandOver'). With it, a start does nothing.
+--    next phase starts from, a t'HandOver'. With it, a start does nothing.
 --
 -- Each step ends with a marker, written when its files are on the drive,
 -- and a start runs the first step that has none. The folder of the
@@ -50,7 +50,7 @@
 -- * every block of the files, those above the end height too, in the block
 --   index, so that the blocks from there to the tip of the source are read
 --   from the files and validated with
---   'Haskoin.Validation.processBlockHybrid', scripts and all for the last
+--   @processBlockHybrid@ of haskoin-core, scripts and all for the last
 --   100.
 module Haskoin.Store.Bootstrap
   ( -- * Running one

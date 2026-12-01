@@ -403,8 +403,7 @@ pairAgain number folder survey = runExceptT $ do
 
 -- | Runs an action on each item, at most so many at once, and gives the
 -- results in the order of the items. The survey walks files this way, and
--- the answers of the index read the disk this way
--- ("Haskoin.Store.Settled.Settled.Index").
+-- the readers of the settled files will read the disk this way.
 --
 -- So many workers each take the next item until none is left. One thread
 -- for each item, all waiting for their turn, would take 32 kB of stack

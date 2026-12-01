@@ -67,7 +67,7 @@
 --
 -- The table of first keys of the file of ids starts a block at each
 -- bucket, so the buckets are part of the bytes of the file. The join of
--- base and recent writes the file again ("Haskoin.Store.Settled.Follow.Join"),
+-- base and recent, in the phase that folds new blocks, writes the file again,
 -- and must write the bytes of a first build: it takes the count of the
 -- buckets ('txidBuckets') and the first id of each ('bucketStart') from
 -- here.

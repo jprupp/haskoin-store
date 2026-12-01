@@ -42,7 +42,8 @@
 --
 -- 'joinData' gives the one record that says the same as the two, and
 -- 'joinPart' a part of the new base that replaces both files when the
--- recent file has grown too large ("Haskoin.Store.Settled.Follow.Join").
+-- recent file has grown too large: the work of the phase that folds
+-- new blocks into the settled files.
 --
 -- Everything here is pure, on what "Haskoin.Store.Settled.Files.Address.Record"
 -- and "Haskoin.Store.Settled.Files.Address.Lookup" decoded.

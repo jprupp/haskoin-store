@@ -61,37 +61,37 @@ packages:
   original:
     hackage: podman-test-0.1.0
 - completed:
-    commit: adbe987377358cda8bc0446a7ee67df4b5d75314
+    commit: 9f3b45ec1e85c72d615be17e6f87e942626b6c23
     git: /home/jprupp/Source/haskoin-core
     name: haskoin-core
     pantry-tree:
-      sha256: 8633e40b6957023ab6d5f065c829620984b35faefe3f62a0c7824cc7af81f055
-      size: 22882
+      sha256: c098104c03355a81665b71a0f7e2bb746378aa24bb8b25627a96c4275fc606e6
+      size: 24684
     version: 4.0.0
   original:
-    commit: adbe987377358cda8bc0446a7ee67df4b5d75314
+    commit: 9f3b45ec1e85c72d615be17e6f87e942626b6c23
     git: /home/jprupp/Source/haskoin-core
 - completed:
-    commit: 098eab2a316f8992555c8087ad3199912f6802de
+    commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
     git: /home/jprupp/Source/haskoin-node
     name: haskoin-node
     pantry-tree:
-      sha256: 28a3947d1fd48c901983eed19a5474f2a45c0f59cf025e91e0a48bf010258bcf
+      sha256: 84bfad89c216b3e65689a538b4ed0b74c87098ffd7601c2a0de1e1bf2c425435
       size: 3516
     version: 2.8.0
   original:
-    commit: 098eab2a316f8992555c8087ad3199912f6802de
+    commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
     git: /home/jprupp/Source/haskoin-node
 - completed:
-    commit: ee78739c9633a78310d730205f20455e453b2d55
+    commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
     git: /home/jprupp/Source/haskoin-store-data
     name: haskoin-store-data
     pantry-tree:
-      sha256: e38e8540e258abd8c173809387c01cd4dd929fe575b615dcf931af9360a6bc6a
+      sha256: c0641b6130886299d977bf80d0b51123c4aef109f30573d4d414a650fac3a2c6
       size: 1263
     version: 5.0.0
   original:
-    commit: ee78739c9633a78310d730205f20455e453b2d55
+    commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
     git: /home/jprupp/Source/haskoin-store-data
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
