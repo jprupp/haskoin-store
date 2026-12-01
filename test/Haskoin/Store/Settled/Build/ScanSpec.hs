@@ -288,9 +288,9 @@ doubtSpec = describe "a block of a doubt" $ do
         -- 2741, of 27 = 1b bytes
         lookup "build/scan/settled.dat" written `shouldBe` Just ("haskoin-store settled 1\n" <> hex "d2000000" <> hex "41270000" <> hex "1b000000")
         -- but for the digests, which each run keys at random
-        plain <- writtenFiles plainOut
+        unmarked <- writtenFiles plainOut
         let same = (`notElem` ["build/scan/settled.dat", "build/scan/digests"]) . fst
-        (map fst (filter same plain), filter same plain == filter same written)
+        (map fst (filter same unmarked), filter same unmarked == filter same written)
           `shouldBe` (map fst (filter same written), True)
 
 -- | What the node and the reference say of each of the 241 blocks of the

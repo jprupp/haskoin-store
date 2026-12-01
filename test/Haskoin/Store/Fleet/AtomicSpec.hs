@@ -59,19 +59,19 @@ spec = do
           marked = perform (HSet mark "t" "") emptyDb
           writing :: (Monad m) => Atomic m ()
           writing = guarding mark >> write (HSet "h1" "f" "v") >> write (HSet "h1" "g" "w")
-          after = perform (HSet "h1" "g" "w") . perform (HSet "h1" "f" "v")
+          written = perform (HSet "h1" "g" "w") . perform (HSet "h1" "f" "v")
           inModel db = Backend {fetch = return . map (answer db), time = return 0}
       -- no mark: written, and the decision depends on there being none
-      runPure 0 writing emptyDb `shouldBe` Right ((), after emptyDb)
+      runPure 0 writing emptyDb `shouldBe` Right ((), written emptyDb)
       case runIdentity (runAtomic (inModel emptyDb) writing) of
         Decided () depends _ _ -> depends `shouldBe` [(Exists mark, Flag False)]
         Stuck why -> expectationFailure (show why)
       -- a mark: the decision is stopped, with nothing written
       either heldByMark (const False) (runPure 0 writing marked) `shouldBe` True
       -- a decision that says that it writes among marks does
-      runPure 0 (unguarded >> writing) marked `shouldBe` Right ((), after marked)
+      runPure 0 (unguarded >> writing) marked `shouldBe` Right ((), written marked)
       -- and the decision that wrote the mark itself goes on writing
-      runPure 0 (write (HSet mark "t" "") >> writing) emptyDb `shouldBe` Right ((), after marked)
+      runPure 0 (write (HSet mark "t" "") >> writing) emptyDb `shouldBe` Right ((), written marked)
     it "depends on what it asked, and not on what it only had fetched" $ do
       let decision :: (Monad m) => Atomic m ()
           decision = prefetch [Get "s1", Get "n1"] >> void (get "s1")
