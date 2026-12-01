@@ -70,6 +70,7 @@ import Haskoin hiding (Chain)
 import Haskoin.Node
 import Haskoin.Node.Address (peerHostAddress)
 import Haskoin.Store
+import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Import (importBench)
@@ -369,7 +370,7 @@ micro = do
   _ <- evaluate (force (tds, tdbytes, ts, addrs))
   bench "addrToText cashaddr" (addrToText net . pick addrs)
   bench "addrToText base58" (addrToText btc . pick addrs)
-  bench "Address JSON (cashaddr)" (encodingToLazyByteString . marshalEncoding net . pick addrs)
+  bench "Address JSON (cashaddr)" (fmap encodingToLazyByteString . addrToEncoding net . pick addrs)
   bench "txHash" (txHash . pick txs)
   bench "TxData decode" (\i -> either error id (decode (pick tdbytes i)) :: TxData)
   bench "toTransaction" (toTransaction net . pick tds)
