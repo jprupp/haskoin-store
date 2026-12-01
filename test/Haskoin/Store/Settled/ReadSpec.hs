@@ -36,7 +36,15 @@ import Haskoin.Store.Settled.Files.Address.Record
     encodeRecord,
     recordSizeAt,
   )
-import Haskoin.Store.Settled.Files.Manifest (Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, encodeManifest, fileNameText, manifestPath)
+import Haskoin.Store.Settled.Files.Manifest
+  ( Manifest (..),
+    SortedFile (..),
+    SortedFiles (..),
+    decodeManifest,
+    encodeManifest,
+    fileNameText,
+    manifestPath
+  )
 import Haskoin.Store.Settled.Files.Sorted (chunkRecords, collect, sortedStream, storedKeys)
 import Haskoin.Store.Settled.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Store.Settled.Read
@@ -56,7 +64,8 @@ withRegtest action = do
   let model = modelOf btcRegTest blocks
   builtIndex id blocksFolder $ \out _ -> do
     folder <- openBlocksFolder btcRegTest blocksFolder
-    either (fail . describeOpenFailure) pure =<< withGeneration (out </> "index") folder (\g -> action (g, model, out </> "index"))
+    either (fail . describeOpenFailure) pure =<< withGeneration (out </> "index") folder
+          (\g -> action (g, model, out </> "index"))
 
 -- | The value of a lookup, or a failure of the test.
 ok :: IO (Either Failure a) -> IO a
@@ -74,13 +83,16 @@ cut offset limit = (if limit == 0 then id else take limit) . drop offset
 spec :: Spec
 spec = aroundAll withRegtest $ do
   describe "blocks" $ do
-    it "gives each block of the chain by height and by hash, with its transactions, and none above" $ \(g, model, _) -> do
-      let byHeight = Map.fromListWith (<>) [(t.ref.height, [(t.ref.position, txid)]) | (txid, t) <- Map.toList model.txs]
+    it "gives each block of the chain by height and by hash, with its transactions, and none above" $ \(g, model, _)
+          -> do
+      let byHeight = Map.fromListWith (<>)
+            [(t.ref.height, [(t.ref.position, txid)]) | (txid, t) <- Map.toList model.txs]
       wrong <- forM (Map.toList byHeight) $ \(height, txs) -> do
         found <- ok (blockAtHeight g EveryTx height)
         byHash <- maybe (pure Nothing) (\b -> ok (blockByHash g CoinbaseOnly (headerHash b.header))) found
         let ids = map snd (sortOn fst txs)
-            good = (fmap (.txs) found == Just ids) && (fmap (.txs) byHash == Just (take 1 ids)) && (fmap (.height) found == Just height)
+            good = (fmap (.txs) found == Just ids) && (fmap (.txs) byHash == Just (take 1 ids)) &&
+                  (fmap (.height) found == Just height)
         pure [height | not good]
       concat wrong `shouldBe` []
       ok (blockAtHeight g EveryTx 241) `shouldReturn` Nothing
@@ -120,7 +132,8 @@ spec = aroundAll withRegtest $ do
             expectedUnspent = case expectedSpender of
               Just _ -> Nothing
               Nothing -> Just (ref, o.value, o.script)
-        pure [outpoint | spender /= expectedSpender || fmap (\u -> (u.block, u.value, u.script)) unspent /= expectedUnspent]
+        pure [outpoint | spender /= expectedSpender || fmap (\u -> (u.block, u.value, u.script)) unspent /=
+              expectedUnspent]
       concat wrong `shouldBe` []
 
   describe "addresses" $ do
@@ -129,12 +142,14 @@ spec = aroundAll withRegtest $ do
         b <- ok (balance g address)
         h <- ok (addressTxs g [address] wantAll)
         u <- ok (addressUnspents g [address] wantAll)
-        pure [address | b /= modelBalance model address || h /= modelHistory model address || u /= modelUnspent model address]
+        pure [address | b /= modelBalance model address || h /= modelHistory model address || u /= modelUnspent model
+              address]
       concat wrong `shouldBe` []
     it "pages the history of addresses as the store does, from a start, with an offset and a limit" $ \(g, model, _) ->
       property $ forAll (pageCase model) $ \(addresses, from, offset, limit) -> ioProperty $ do
         found <- ok (addressTxs g addresses Want {from, count = offset + limitOr limit})
-        let expected = sortOn (\r -> Down (r.block, Down r.txid)) (Set.toList (Set.fromList (concatMap (modelHistory model) addresses)))
+        let expected = sortOn (\r -> Down (r.block, Down r.txid))
+              (Set.toList (Set.fromList (concatMap (modelHistory model) addresses)))
         pure (cut offset limit found === cut offset limit (pageAt (.block) from expected))
     it "pages the unspent outputs of addresses as the store does" $ \(g, model, _) ->
       property $ forAll (pageCase model) $ \(addresses, from, offset, limit) -> ioProperty $ do
@@ -145,7 +160,8 @@ spec = aroundAll withRegtest $ do
       ok (addressTxs g [] wantAll) `shouldReturn` []
 
   describe "two scripts with one key" $
-    it "keeps to the address asked when its record holds another address, and adds both in its balance" $ \(_, model, index) -> do
+    it "keeps to the address asked when its record holds another address, and adds both in its balance" $
+          \(_, model, index) -> do
       let candidates = [a | a <- addressesOf model, not (null (modelUnspent model a))]
       case candidates of
         a : b : _ -> withShared model index a b $ \shared -> do
@@ -153,13 +169,16 @@ spec = aroundAll withRegtest $ do
           ok (addressTxs shared [a] wantAll) `shouldReturn` modelHistory model a
           ok (addressTxs shared [a] Want {from = Nothing, count = 1}) `shouldReturn` take 1 (modelHistory model a)
           let union = Set.size (Set.fromList (modelHistory model a <> modelHistory model b))
-              added x y = x {confirmed = x.confirmed + y.confirmed, utxo = x.utxo + y.utxo, txs = fromIntegral union, received = x.received + y.received}
+              added x y = x
+                    {confirmed = x.confirmed + y.confirmed, utxo = x.utxo + y.utxo, txs = fromIntegral union,
+                          received = x.received + y.received}
           -- the balance alone is the start of the shared record: both
           ok (balance shared a) `shouldReturn` (added <$> modelBalance model a <*> modelBalance model b)
           ok (balance shared b) `shouldReturn` (rename b <$> (added <$> modelBalance model a <*> modelBalance model b))
           ok (addressUnspents shared [b] wantAll) `shouldReturn` modelUnspent model b
           ok (addressTxs shared [b] wantAll) `shouldReturn` modelHistory model b
-          ok (addressTxs shared [a, b] wantAll) `shouldReturn` sortOn (\r -> Down (r.block, Down r.txid)) (Set.toList (Set.fromList (modelHistory model a <> modelHistory model b)))
+          ok (addressTxs shared [a, b] wantAll) `shouldReturn` sortOn (\r -> Down (r.block, Down r.txid))
+                (Set.toList (Set.fromList (modelHistory model a <> modelHistory model b)))
         _ -> expectationFailure "the regtest chain has fewer than two addresses with unspent outputs"
   where
     limitOr limit = if limit == 0 then maxBound - 1000 else limit
@@ -170,7 +189,9 @@ spec = aroundAll withRegtest $ do
 
 -- | A balance given to another address.
 rename :: Address -> Balance -> Balance
-rename address x = Balance {address, confirmed = x.confirmed, unconfirmed = x.unconfirmed, utxo = x.utxo, txs = x.txs, received = x.received}
+rename address x = Balance
+      {address, confirmed = x.confirmed, unconfirmed = x.unconfirmed, utxo = x.utxo, txs = x.txs, received =
+            x.received}
 
 -- | An id that is not in the chain and has the first 8 bytes of one that
 -- is: its other bytes flipped.

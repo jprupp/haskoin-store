@@ -167,7 +167,8 @@ data Located = Located
 -- says where it ends. See 'readTx'.
 locateTx :: Confirmed -> IndexFile -> Word32 -> Lookup Located
 locateTx confirmed source number = do
-  height <- maybe (defect source (printf "it names transaction %d, and the chain has %d" number confirmed.txCount)) pure (confirmed.heightOfTx number)
+  height <- maybe (defect source (printf "it names transaction %d, and the chain has %d" number confirmed.txCount))
+        pure (confirmed.heightOfTx number)
   entry <- maybe (defect TableOfBlocks (printf "it has no block at height %d" height)) pure (confirmed.entryAt height)
   let position = number - entry.firstTx
       isLast = position + 1 == entry.txCount
@@ -185,7 +186,9 @@ locateTx confirmed source number = do
         block = entry,
         position,
         firstOutput = start.firstOutput,
-        place = Place {file = entry.block.file, offset = entry.block.offset + fromIntegral start.offset, size = fromIntegral (end - start.offset)},
+        place = Place
+              {file = entry.block.file, offset = entry.block.offset + fromIntegral start.offset, size = fromIntegral
+                    (end - start.offset)},
         outputs = fromIntegral (outputsEnd - start.firstOutput)
       }
 
@@ -193,7 +196,9 @@ locateTx confirmed source number = do
 settledTx :: Located -> ByteString -> Lookup SettledTx
 settledTx located raw = do
   (tx, txid) <- orNodeDefect located.place (decodeSettledTx located.outputs raw)
-  pure SettledTx {number = located.number, height = located.height, block = located.block, position = located.position, firstOutput = located.firstOutput, raw, tx, txid}
+  pure SettledTx
+        {number = located.number, height = located.height, block = located.block, position = located.position,
+              firstOutput = located.firstOutput, raw, tx, txid}
 
 -- | A transaction and its id, from its bytes in a block and the count of
 -- outputs that the index gives it: see 'decodeCounted' and 'txidOf'.
@@ -223,7 +228,8 @@ txidOf raw tx = decode (doubleSha256 (if hasMarker then encode withoutWitness el
   where
     -- The marker of BIP 144, a zero where the count of inputs would be
     hasMarker = BS.length raw > 4 && BS.index raw 4 == 0
-    withoutWitness = Tx {version = tx.version, inputs = tx.inputs, outputs = tx.outputs, witness = [], locktime = tx.locktime}
+    withoutWitness = Tx
+          {version = tx.version, inputs = tx.inputs, outputs = tx.outputs, witness = [], locktime = tx.locktime}
 
 -- | The settled transaction of an id, or 'Nothing' when the settled
 -- blocks have none.
@@ -242,7 +248,11 @@ findTx confirmed txid = firstOf =<< confirmed.txids (idPrefix txid)
       | found.txid == txid = pure (Just found)
       -- Another id that starts with the same 8 bytes: edge case 7
       | idPrefix found.txid == idPrefix txid = firstOf others
-      | otherwise = defect TxidsFile (printf "it gives transaction %d for the id %s, and the id of that transaction does not start with the same 8 bytes" number (show (txHashToHex txid)))
+      | otherwise = defect TxidsFile
+            (printf
+              "it gives transaction %d for the id %s, and the id of that transaction \
+              \does not start with the same 8 bytes"
+              number (show (txHashToHex txid)))
 
 -- | A transaction with the output that each of its inputs spends and the
 -- input that spends each of its outputs: two reads at once, then two for
@@ -283,7 +293,9 @@ blockUndo index entry = case entry.undo of
   Just place -> do
     stored <- undoOf index place entry
     unless (length stored + 1 == fromIntegral entry.txCount) $
-      nodeDefect place (printf "the undo data has %d transactions, and the block has %d with its coinbase" (length stored) entry.txCount)
+      nodeDefect place
+            (printf "the undo data has %d transactions, and the block has %d with its coinbase" (length stored)
+                  entry.txCount)
     pure stored
 
 -- | The undo data of a block, checked against the hash of its parent and
@@ -300,7 +312,8 @@ prevsOf :: Index -> SettledTx -> Lookup (IntMap Prev)
 prevsOf index found
   | found.position == 0 = pure IntMap.empty
   | otherwise = case found.block.undo of
-      Nothing -> defect TableOfBlocks (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
+      Nothing -> defect TableOfBlocks
+            (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
       Just place -> do
         stored <- undoOf index place found.block
         restorePrevs found (listToMaybe (drop (fromIntegral found.position - 1) stored))
@@ -312,8 +325,11 @@ restorePrevs :: SettledTx -> Maybe [Utxo] -> Lookup (IntMap Prev)
 restorePrevs found = \case
   Just stored
     | length stored == length found.tx.inputs ->
-        pure (IntMap.fromList (zip [0 ..] [Prev {script = coin.output.script, value = coin.output.value} | coin <- stored]))
-  _ -> nodeDefect undoPlace (printf "the undo data of transaction %d of the block does not have one output for each of its %d inputs" found.position (length found.tx.inputs))
+        pure (IntMap.fromList
+              (zip [0 ..] [Prev {script = coin.output.script, value = coin.output.value} | coin <- stored]))
+  _ -> nodeDefect undoPlace
+        (printf "the undo data of transaction %d of the block does not have one output for each of its %d inputs"
+              found.position (length found.tx.inputs))
   where
     undoPlace = fromMaybe found.block.block found.block.undo
 
@@ -325,7 +341,8 @@ spendersOf confirmed found = do
   let outputs = length found.tx.outputs
   numbers <- confirmed.spenders (found.block.firstOutput + fromIntegral found.firstOutput) outputs
   let spent = [(at, spender) | (at, Just spender) <- zip [0 ..] numbers]
-  IntMap.fromList . zip (map fst spent) <$> spendersFrom confirmed (const Nothing) [(OutPoint found.txid (fromIntegral at), spender) | (at, spender) <- spent]
+  IntMap.fromList . zip (map fst spent) <$> spendersFrom confirmed (const Nothing)
+        [(OutPoint found.txid (fromIntegral at), spender) | (at, spender) <- spent]
 
 -- | The input that spends each output, in the order of the outputs,
 -- from the number of the transaction that spends it, which the file of
@@ -341,14 +358,20 @@ spendersOf confirmed found = do
 -- the product of the two counts.
 spendersFrom :: Confirmed -> (Word32 -> Maybe SettledTx) -> [(OutPoint, Word32)] -> Lookup [Spender]
 spendersFrom confirmed known spent = do
-  let wanted = IntMap.fromListWith Set.union [(fromIntegral number, Set.singleton outpoint) | (outpoint, number) <- spent]
+  let wanted = IntMap.fromListWith Set.union
+        [(fromIntegral number, Set.singleton outpoint) | (outpoint, number) <- spent]
   found <- IntMap.fromList . zip (IntMap.keys wanted) <$> inParallel confirmed.index spenderOf (IntMap.toList wanted)
   forM spent $ \(outpoint, number) -> case IntMap.lookup (fromIntegral number) found of
     Nothing -> defect SpendersFile (printf "transaction %d was not read" number)
     Just (txid, inputs) -> case Map.lookup outpoint inputs of
       Just input -> pure Spender {txid, index = input}
-      Nothing -> defect SpendersFile (printf "it names transaction %d as the spender of output %d of %s, which none of its inputs spends" number outpoint.index (show (txHashToHex outpoint.hash)))
+      Nothing -> defect SpendersFile
+            (printf "it names transaction %d as the spender of output %d of %s, which none of its inputs spends"
+                  number outpoint.index (show (txHashToHex outpoint.hash)))
   where
     spenderOf (number, outpoints) = do
       spender <- maybe (readTx confirmed SpendersFile (fromIntegral number)) pure (known (fromIntegral number))
-      lift (evaluate (force (spender.txid, Map.fromList [(input.outpoint, at) | (at, input) <- zip [0 ..] spender.tx.inputs, input.outpoint `Set.member` outpoints])))
+      lift (evaluate
+            (force (spender.txid, Map.fromList
+                  [(input.outpoint, at) | (at, input) <- zip [0 ..] spender.tx.inputs, input.outpoint `Set.member`
+                        outpoints])))

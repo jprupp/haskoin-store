@@ -89,7 +89,15 @@ import Data.Maybe (fromMaybe, isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Settled.Files.Address.Join (Totals (..), joinTotals, newestOfBoth)
-import Haskoin.Store.Settled.Files.Address.Lookup (Found (..), Page (..), findAddress, historyNumbers, newest, spentOutputs, unspentOutputs)
+import Haskoin.Store.Settled.Files.Address.Lookup
+  ( Found (..),
+    Page (..),
+    findAddress,
+    historyNumbers,
+    newest,
+    spentOutputs,
+    unspentOutputs
+  )
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), Output (..), Start (..))
 import Haskoin.Validation.NodeFiles (File)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
@@ -133,7 +141,8 @@ settledTotals records = fromMaybe zero <$> joinTotals (startOf records.base) (st
 -- page wants, newest first: those of the recent record, then those of the
 -- base record.
 settledHistory :: Index -> Records -> Page -> Lookup [Word32]
-settledHistory index records = newestOfBoth (pageIn index.addresses.recent records.recent) (pageIn (Just index.addresses.base) records.base)
+settledHistory index records = newestOfBoth (pageIn index.addresses.recent records.recent)
+      (pageIn (Just index.addresses.base) records.base)
   where
     pageIn file found page = case (,) <$> file <*> found of
       Nothing -> pure []
@@ -153,8 +162,10 @@ checkedTxRefs confirmed keyOf owner = inParallel confirmed.index refOf
   where
     refOf number = do
       tx <- readTx confirmed AddressFile number
-      let shared = maybe False (\(key, address) -> any (foreignOutput confirmed.index.network keyOf key address) tx.tx.outputs) owner
-      lift (evaluate (force (TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, shared)))
+      let shared = maybe False
+            (\(key, address) -> any (foreignOutput confirmed.index.network keyOf key address) tx.tx.outputs) owner
+      lift (evaluate
+            (force (TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, shared)))
 
 -- | The address key of an output script, or 'Nothing' for a script with
 -- no address: 'addressKey' of the network, which the build used. A test
@@ -299,7 +310,8 @@ unspentTxs confirmed keyOf key address outputs = do
   checked <- Map.fromList . concat <$> inParallel confirmed.index checkTx (IntMap.toList byTx)
   found <- forM outputs $ \output ->
     -- Never Nothing: every output was checked
-    maybe (defect AddressFile (printf "output %d of transaction %d was not read" output.position output.tx)) pure (Map.lookup (output.tx, output.position) checked)
+    maybe (defect AddressFile (printf "output %d of transaction %d was not read" output.position output.tx)) pure
+          (Map.lookup (output.tx, output.position) checked)
   pure ([(output.tx, unspent) | (output, Just unspent) <- zip outputs found], any isNothing found)
   where
     network = confirmed.index.network
@@ -309,13 +321,20 @@ unspentTxs confirmed keyOf key address outputs = do
         let at = output.position - found.firstOutput
         txOut <- case drop (fromIntegral at) found.tx.outputs of
           txOut : _ | output.position >= found.firstOutput -> pure txOut
-          _ -> defect AddressFile (printf "it gives output %d of the block to transaction %d, which does not have it" output.position output.tx)
+          _ -> defect AddressFile
+                (printf "it gives output %d of the block to transaction %d, which does not have it" output.position
+                      output.tx)
         unless (keyOf txOut.script == Just key && txOut.value == output.amount) $
-          defect AddressFile (printf "output %d of transaction %d does not pay the address the amount that the record gives" at output.tx)
+          defect AddressFile
+                (printf "output %d of transaction %d does not pay the address the amount that the record gives" at
+                      output.tx)
         if eitherToMaybe (scriptToAddressBS network txOut.script) /= Just address
           then pure ((output.tx, output.position), Nothing)
           else do
             -- Every field evaluated: the bytes of the transaction are not kept
             let !script = BSS.toShort txOut.script
-            unspent <- lift (evaluate UnspentOutput {txid = found.txid, height = found.height, position = found.position, index = at, value = txOut.value, script})
+            unspent <- lift
+                  (evaluate UnspentOutput
+                        {txid = found.txid, height = found.height, position = found.position, index = at, value =
+                              txOut.value, script})
             pure ((output.tx, output.position), Just unspent)

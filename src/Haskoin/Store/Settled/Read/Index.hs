@@ -132,8 +132,25 @@ import Foreign.C.Error (throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, plusPtr)
 import Haskoin.Block.Common (BlockHeader (..))
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, blocksTable, heightOfHash, settledOutputCount, settledTxCount)
-import Haskoin.Store.Settled.Files.Manifest (FileName, Manifest (..), SortedFile (..), SortedFiles (..), decodeManifest, fileNameText, manifestPath)
+import Haskoin.Store.Settled.Files.Blocks
+  ( BlockEntry (..),
+    Blocks,
+    blockAt,
+    blockCount,
+    blocksTable,
+    heightOfHash,
+    settledOutputCount,
+    settledTxCount
+  )
+import Haskoin.Store.Settled.Files.Manifest
+  ( FileName,
+    Manifest (..),
+    SortedFile (..),
+    SortedFiles (..),
+    decodeManifest,
+    fileNameText,
+    manifestPath
+  )
 import Haskoin.Store.Settled.Files.Sorted (FirstKeys, loadKeys)
 import Haskoin.Store.Settled.Files.Spenders (spenderSize)
 import Haskoin.Store.Settled.Files.Txids (txidKeySize)
@@ -234,7 +251,8 @@ describeOpenFailure = \case
   NoManifest why -> "The manifest of the index cannot be read: " <> why
   ManifestRefused why -> "The manifest of the index is refused: " <> why
   IndexDiffers path why -> path <> " is not the file that the manifest describes: " <> why
-  NodeDiffers place why -> "The node's files do not hold the last settled block at its place, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
+  NodeDiffers place why -> "The node's files do not hold the last settled block at its place, in file " <> show
+        place.file <> " at byte " <> show place.offset <> ": " <> why
 
 -- | Opens the index of a folder on the files of a node, runs an action
 -- with it, and closes its files. The action must not let a lookup of
@@ -278,7 +296,8 @@ reopenIndex settings node before = openWith settings node (Just before)
 -- index opened before, if any, when the manifest names the same files.
 openWith :: Settings -> BlocksFolder -> Maybe Index -> IO (Either OpenFailure (Index, IO ()))
 openWith settings node before = runExceptT $ do
-  manifest <- withExceptT ManifestRefused . except . decodeManifest =<< readWhole NoManifest (manifestPath settings.folder)
+  manifest <- withExceptT ManifestRefused . except . decodeManifest =<< readWhole NoManifest
+        (manifestPath settings.folder)
   blocks <- loadBlocks (path manifest.blocks) manifest
   txidKeys <- tables txidKeySize manifest.txids (\index -> (index.manifest.txids, index.txids))
   addressKeys <- tables addressKeySize manifest.addresses (\index -> (index.manifest.addresses, index.addresses))
@@ -308,7 +327,8 @@ openWith settings node before = runExceptT $ do
           mapM_ closeFd (txsFd : spendersFd : map fst (drop 2 opened))
         )
     -- Never: 'openParts' opens each file that it is given, or none
-    _ -> lift (mapM_ (closeFd . fst) opened) >> throwE (IndexDiffers settings.folder "the files of the index were not all opened")
+    _ -> lift (mapM_ (closeFd . fst) opened) >> throwE
+          (IndexDiffers settings.folder "the files of the index were not all opened")
   where
     readsAtOnce = max 1 settings.readsAtOnce
     path :: FileName -> FilePath
@@ -328,7 +348,8 @@ openWith settings node before = runExceptT $ do
     -- with the files that are left
     pair (base, recent) files = case (files, recent) of
       ((_, baseFile) : rest, Nothing) -> Just (SortedPair (Sorted base baseFile) Nothing, rest)
-      ((_, baseFile) : (_, recentFile) : rest, Just keys) -> Just (SortedPair (Sorted base baseFile) (Just (Sorted keys recentFile)), rest)
+      ((_, baseFile) : (_, recentFile) : rest, Just keys) -> Just
+            (SortedPair (Sorted base baseFile) (Just (Sorted keys recentFile)), rest)
       _ -> Nothing
 
 -- | An action, or the error of the system that it threw.
@@ -404,7 +425,8 @@ openPart (name, expected) =
   where
     sizeProblem :: Int -> Maybe String
     sizeProblem size = case expected of
-      AtLeast least | size < least -> Just ("it has " <> show size <> " bytes, fewer than the " <> show least <> " of the counts of the manifest")
+      AtLeast least | size < least -> Just
+            ("it has " <> show size <> " bytes, fewer than the " <> show least <> " of the counts of the manifest")
       Exactly bytes | size /= bytes -> Just ("it has " <> show size <> " bytes, and the manifest says " <> show bytes)
       _ -> Nothing
 
@@ -438,7 +460,9 @@ positionedFile name size (Fd descriptor) = File {size = pure size, range}
         fill got buffer
           | got >= wanted = pure got
           | otherwise = do
-              more <- throwErrnoIfMinus1Retry ("pread of " <> name) (c_pread descriptor (buffer `plusPtr` got) (fromIntegral (wanted - got)) (fromIntegral (offset + got)))
+              more <- throwErrnoIfMinus1Retry ("pread of " <> name)
+                    (c_pread descriptor (buffer `plusPtr` got) (fromIntegral (wanted - got))
+                          (fromIntegral (offset + got)))
               if more == 0 then pure got else fill (got + fromIntegral more) buffer
 
 -- | A lookup in an index: reads that can end with a t'Failure'.
@@ -469,7 +493,8 @@ data IndexFile
 describeFailure :: Failure -> String
 describeFailure = \case
   IndexDefect file why -> "The " <> name file <> " of the index is damaged: " <> why
-  NodeDefect place why -> "The node's files do not hold what the index says, in file " <> show place.file <> " at byte " <> show place.offset <> ": " <> why
+  NodeDefect place why -> "The node's files do not hold what the index says, in file " <> show place.file <>
+        " at byte " <> show place.offset <> ": " <> why
   Unreadable why -> "A file of the index cannot be read: " <> why
   where
     name = \case
@@ -518,7 +543,8 @@ nodeUndo index place = ExceptT (first (NodeDefect place . show) <$> tryIO (index
 -- item may run its own reads several at once too: see the head of the
 -- module.
 inParallel :: Index -> (a -> Lookup b) -> [a] -> Lookup [b]
-inParallel index action items = ExceptT (sequence <$> pooled (min index.readsAtOnce (length items)) items (runLookup . action))
+inParallel index action items = ExceptT
+      (sequence <$> pooled (min index.readsAtOnce (length items)) items (runLookup . action))
 
 -- | Two lookups at once, or the failure of the first that has one.
 together :: Lookup a -> Lookup b -> Lookup (a, b)

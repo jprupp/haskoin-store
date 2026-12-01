@@ -117,7 +117,8 @@ settledBlockData :: Network -> BlockHeight -> BlockEntry -> Tx -> [TxHash] -> Ei
 settledBlockData network height entry coinbase txs = do
   let minted = sum [output.value | output <- coinbase.outputs]
   when (minted > entry.outputValue) $
-    Left (printf "the outputs of the block at height %d sum to %d, less than the %d of its coinbase" height entry.outputValue minted)
+    Left (printf "the outputs of the block at height %d sum to %d, less than the %d of its coinbase" height
+          entry.outputValue minted)
   pure
     BlockData
       { height,
@@ -180,7 +181,9 @@ wholeBlock index height entry = do
   sequence
     [ do
         tx <- orNodeDefect entry.block (decodeCounted record.outputCount raw)
-        pure SettledTx {number = entry.firstTx + position, height, block = entry, position, firstOutput, raw, tx, txid = record.txid}
+        pure SettledTx
+              {number = entry.firstTx + position, height, block = entry, position, firstOutput, raw, tx, txid =
+                    record.txid}
     | (position, firstOutput, record) <- zip3 [0 ..] firstOutputs records,
       let raw = slice record bytes
     ]
@@ -205,11 +208,16 @@ blockTxs confirmed height = case confirmed.entryAt height of
         spent =
           [ ((found.position, at), (OutPoint found.txid at, spender))
           | found <- txs,
-            (at, Just spender) <- zip [0 ..] (V.toList (V.take (length found.tx.outputs) (V.drop (fromIntegral found.firstOutput) spenderOf)))
+            (at, Just spender) <- zip [0 ..]
+                  (V.toList (V.take (length found.tx.outputs) (V.drop (fromIntegral found.firstOutput) spenderOf)))
           ]
     spenders <- spendersFrom confirmed (\number -> IntMap.lookup (fromIntegral number) byNumber) (map snd spent)
-    let spendersOfTx = IntMap.fromListWith IntMap.union [(fromIntegral position, IntMap.singleton (fromIntegral at) spender) | ((position, at), spender) <- zip (map fst spent) spenders]
-    pure (Just [(found.txid, settledTxData found prevsOfTx (IntMap.findWithDefault IntMap.empty (fromIntegral found.position) spendersOfTx)) | (found, prevsOfTx) <- zip txs prevs])
+    let spendersOfTx = IntMap.fromListWith IntMap.union
+          [(fromIntegral position, IntMap.singleton (fromIntegral at) spender) | ((position, at), spender) <- zip
+                (map fst spent) spenders]
+    pure (Just [(found.txid, settledTxData found prevsOfTx
+          (IntMap.findWithDefault IntMap.empty (fromIntegral found.position) spendersOfTx)) | (found, prevsOfTx) <-
+                zip txs prevs])
   where
     restore found stored
       | found.position == (0 :: Word32) = pure IntMap.empty

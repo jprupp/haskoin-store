@@ -101,7 +101,8 @@ settledOnly index =
       heightOfHash = heightOfHash index.blocks,
       heightOfTx = heightOfTx index.blocks,
       txPlaces = \first count -> orDefect TxsFile =<< lift (readTxPlaces index.txs index.manifest.txCount first count),
-      spenders = \first count -> orDefect SpendersFile =<< lift (readSpenders index.spenders index.manifest.txCount first count),
+      spenders = \first count -> orDefect SpendersFile =<< lift
+            (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index
     }
 

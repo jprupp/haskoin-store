@@ -78,7 +78,8 @@ modelOf network blocks = foldl' add empty [(h, p, b, t) | (h, b) <- blocks, (p, 
       let txid = txHash tx
           ref = BlockRef {height, position}
           made = Map.fromList [(OutPoint txid i, (ref, o)) | (i, o) <- zip [0 ..] tx.outputs]
-          spends = if position == 0 then [] else [(input.outpoint, Spender {txid, index = i}) | (i, input) <- zip [0 ..] tx.inputs]
+          spends = if position == 0 then [] else
+                [(input.outpoint, Spender {txid, index = i}) | (i, input) <- zip [0 ..] tx.inputs]
           outputs = Map.union made m.outputs
           addresses =
             mapMaybe (addressOf . (.script)) tx.outputs
@@ -87,7 +88,8 @@ modelOf network blocks = foldl' add empty [(h, p, b, t) | (h, b) <- blocks, (p, 
             { txs = Map.insert txid ModelTx {ref, tx, timestamp = block.header.timestamp} m.txs,
               outputs,
               spenders = Map.union (Map.fromList spends) m.spenders,
-              history = foldl' (\hs a -> Map.insertWith Set.union a (Set.singleton TxRef {block = ref, txid}) hs) m.history addresses
+              history = foldl' (\hs a -> Map.insertWith Set.union a (Set.singleton TxRef {block = ref, txid}) hs)
+                    m.history addresses
             }
     addressOf = eitherToMaybe . scriptToAddressBS network
 
@@ -103,7 +105,9 @@ modelTxData m txid = do
               | (i, input) <- zip [0 ..] found.tx.inputs,
                 Just (_, o) <- [Map.lookup input.outpoint m.outputs]
               ]
-      spenders = IntMap.fromList [(i, s) | i <- [0 .. length found.tx.outputs - 1], Just s <- [Map.lookup (OutPoint txid (fromIntegral i)) m.spenders]]
+      spenders = IntMap.fromList
+            [(i, s) | i <- [0 .. length found.tx.outputs - 1], Just s <-
+                  [Map.lookup (OutPoint txid (fromIntegral i)) m.spenders]]
   pure
     TxData
       { block = found.ref,
@@ -128,7 +132,8 @@ modelUnspent m address =
 
 -- | The transactions of an address, newest first.
 modelHistory :: Model -> Address -> [TxRef]
-modelHistory m address = sortOn (\r -> Down (r.block, Down r.txid)) (maybe [] Set.toList (Map.lookup address m.history))
+modelHistory m address = sortOn (\r -> Down (r.block, Down r.txid))
+      (maybe [] Set.toList (Map.lookup address m.history))
 
 -- | The balance of an address, or 'Nothing' for one that the chain never
 -- paid.

@@ -268,12 +268,14 @@ txData generation txid = runLookup (findTx generation.chain txid >>= traverse (f
 -- | Settled transactions, in the order of the ids, read several at once.
 txDataMany :: Generation -> [TxHash] -> IO (Either Failure [Maybe TxData])
 txDataMany generation txids =
-  runLookup (inParallel generation.index (\txid -> findTx generation.chain txid >>= traverse (fullTx generation.chain)) txids)
+  runLookup (inParallel generation.index
+        (\txid -> findTx generation.chain txid >>= traverse (fullTx generation.chain)) txids)
 
 -- | Where a settled transaction is, or 'Nothing': for the start of a page.
 txRef :: Generation -> TxHash -> IO (Either Failure (Maybe BlockRef))
 txRef generation txid =
-  runLookup (fmap (\found -> BlockRef {height = found.height, position = found.position}) <$> findTx generation.chain txid)
+  runLookup (fmap (\found -> BlockRef {height = found.height, position = found.position}) <$> findTx generation.chain
+        txid)
 
 -- | A settled transaction as the bytes of the network, as its block holds
 -- them, or 'Nothing'.
@@ -287,7 +289,8 @@ spenderOf generation outpoint = runLookup $ do
   found <- findTx generation.chain outpoint.hash
   case found of
     Just tx | fromIntegral outpoint.index < length tx.tx.outputs -> do
-      numbers <- generation.chain.spenders (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
+      numbers <- generation.chain.spenders
+            (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
       case numbers of
         [Just number] -> fmap headMaybe (spendersFrom generation.chain (const Nothing) [(outpoint, number)])
         _ -> pure Nothing
@@ -304,7 +307,8 @@ unspentAt generation outpoint = runLookup $ do
   found <- findTx generation.chain outpoint.hash
   case found of
     Just tx | output : _ <- drop (fromIntegral outpoint.index) tx.tx.outputs -> do
-      numbers <- generation.chain.spenders (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
+      numbers <- generation.chain.spenders
+            (tx.block.firstOutput + fromIntegral tx.firstOutput + fromIntegral outpoint.index) 1
       pure $ case numbers of
         [Nothing] ->
           Just
@@ -387,7 +391,8 @@ addressTxs generation addresses want = runLookup $ case numberAt generation.chai
   Just Nothing -> pure []
   bound -> do
     let from = maybe Nothing id bound
-    lists <- inParallel generation.index (txsOf from) (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
+    lists <- inParallel generation.index (txsOf from)
+          (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
     pure (take want.count (nubOrdOn (\ref -> ref.txid) (sortBy (comparing (Down . refKey)) (concat lists))))
   where
     refKey ref = (ref.block, Down ref.txid)
@@ -410,7 +415,8 @@ addressUnspents generation addresses want = runLookup $ case numberAt generation
   Just Nothing -> pure []
   bound -> do
     let from = maybe Nothing id bound
-    lists <- inParallel generation.index (unspentsOf from) (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
+    lists <- inParallel generation.index (unspentsOf from)
+          (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
     pure (sortBy unspentOrder (concat lists))
   where
     network = generation.index.network
@@ -450,7 +456,8 @@ unspentOf network numbered =
 -- an output are least significant first, so output 256 of a transaction
 -- comes before output 1. From @unspentOrder@ of haskoin-indexer.
 unspentOrder :: Unspent -> Unspent -> Ordering
-unspentOrder = comparing (\unspent -> Down (unspent.block, Down (unspent.outpoint.hash, byteSwap32 unspent.outpoint.index)))
+unspentOrder = comparing
+      (\unspent -> Down (unspent.block, Down (unspent.outpoint.hash, byteSwap32 unspent.outpoint.index)))
 
 -- | What the settled blocks say of one address of a shared record, read
 -- whole: see the head of the module.
@@ -501,5 +508,6 @@ exactAddress generation key address = do
           mine = any (\output -> pays output.script) tx.tx.outputs || any (\prev -> pays prev.script) prevs
       pure $
         if mine
-          then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid}, paid :: Word64)
+          then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid},
+                paid :: Word64)
           else Nothing

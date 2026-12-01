@@ -333,5 +333,6 @@ joined a inFiles delta =
     }
   where
     sum' = mergedBalance (balVal inFiles) (balVal delta)
-    balVal b = BalVal {confirmed = b.confirmed, unconfirmed = b.unconfirmed, utxo = b.utxo, txs = b.txs, received = b.received}
+    balVal b = BalVal
+          {confirmed = b.confirmed, unconfirmed = b.unconfirmed, utxo = b.utxo, txs = b.txs, received = b.received}
 
