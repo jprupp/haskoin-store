@@ -3,12 +3,17 @@
 -- store then takes over there and follows the node over the peer-to-peer
 -- protocol, through payments that spend settled outputs and through a
 -- reorganisation. Its coins, and the hash that it carries of them, must be
--- those that the node says it has.
+-- those that the node says it has. After a fold, a reorganisation inside
+-- the tip layer is followed; one that leaves the settled blocks is
+-- refused, with what an operator must do, and the store goes on answering
+-- from its own chain.
 module Haskoin.Store.TipLayer.StartSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
+import Data.ByteString qualified as B
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (decode)
 import Data.Text (Text)
@@ -26,12 +31,13 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Validate.State (getCoinHash)
 import Haskoin.Validation.UtxoHash (UtxoHash, utxoCommitment)
 import System.FilePath ((</>))
+import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
 
 spec :: Spec
 spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
   describe ("a store that starts from a bootstrap of " <> name kind) $
-    it "follows the node from the end height, through spends of settled outputs and a reorganisation" $
+    it "follows the node from the end height, through spends, reorganisations and a fold, and refuses one below it" $
       withNode kind $ \p node -> do
         let net = nodeNetwork kind
         varied kind node
@@ -46,7 +52,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           to <- getNewAddress node
           void (sendTo node to 250000)
           void (generateTo node 2 miner)
-          final <- withStore (config net node out) $ \store -> do
+          (final, folded) <- withStore (config net node out) $ \store -> do
             first <- hashOf =<< bestBlockHash node
             waitBest store first
             Q.getSettled store.db
@@ -77,7 +83,16 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             (folded.generation >= 1, folded.height >= handOver.height + 144) `shouldBe` (True, True)
             -- the records of the folded blocks left the database
             Q.getBlocksAtHeight store.db (folded.height - 1) `shouldReturn` []
-            return end
+            -- a reorganisation after the fold, inside the tip layer
+            left2 <- generateTo node 2 miner
+            waitBest store =<< hashOf (last left2)
+            forM_ (take 1 left2) (\h -> rpc node "invalidateblock" [String h])
+            void (sendTo node to 650000)
+            right2 <- generateTo node 3 miner
+            top2 <- hashOf (last right2)
+            waitBest store top2
+            carried net node store
+            return (top2, folded)
           -- the coins of the database, with the store closed: those of
           -- the node, by their commitment
           inDb <- coinsOfDb net (out </> "db")
@@ -85,7 +100,25 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           height <- blockHeight node final
           theirs <- maybe (fail "no question") (\ask -> ask height final) (asked net node)
           Right (commitmentOf net coins) `shouldBe` theirs
+          -- the node leaves the block of the fold height for a longer
+          -- chain: the store, started again, refuses to follow it
+          below <- rpc node "getblockhash" [Number (fromIntegral folded.height)]
+          void (rpc node "invalidateblock" [below])
+          -- a payment, so that the first block is not the one invalidated
+          void (sendTo node to 750000)
+          forM_ (chunks (fromIntegral (height - folded.height) + 2)) (\n -> generateTo node n miner)
+          lines' <- newIORef []
+          let logged = Logger {level = LevelError, source = "", push = \l -> modifyIORef' lines' (fromLogStr l :)}
+          withStore (configWith logged net node out) $ \store -> do
+            waitLine lines' "new bootstrap"
+            threadDelay 2000000
+            -- it answers from its own chain, as it was
+            Q.getBestBlock store.db `shouldReturn` Just final
+            Q.getSettled store.db `shouldReturn` Just folded
+            carried' <- fmap fst <$> getCoinHash store.db
+            carried' `shouldBe` Just final
   where
+    chunks n = [min 300 (n - k) | k <- [0, 300 .. n - 1]]
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
 
@@ -107,6 +140,17 @@ blockHeight node h =
     Just (Number n) -> return (round n)
     _ -> fail "no height"
 
+-- | Waits until a line of the log holds a text.
+waitLine :: IORef [B.ByteString] -> B.ByteString -> IO ()
+waitLine ref text = go (240 :: Int)
+  where
+    go n = do
+      found <- any (text `B.isInfixOf`) <$> readIORef ref
+      unless found $ do
+        when (n <= 0) $ expectationFailure ("Gave up waiting for the store to log: " <> show text)
+        threadDelay 250000
+        go (n - 1)
+
 hashOf :: Text -> IO BlockHash
 hashOf t = maybe (fail ("Not a block hash: " <> T.unpack t)) return (hexToBlockHash t)
 
@@ -123,7 +167,11 @@ waitBest store h = go (240 * 4 :: Int)
 -- | A store on the folders that a bootstrap filled, whose one peer is the
 -- node, with no Redis: it carries the hash of its coins.
 config :: Network -> Node -> FilePath -> StoreConfig
-config net node out =
+config = configWith Logger {level = LevelError, source = "", push = \_ -> return ()}
+
+-- | The same, with a logger.
+configWith :: Logger -> Network -> Node -> FilePath -> StoreConfig
+configWith logger net node out =
   StoreConfig
     { maxPeers = 2,
       initPeers = [node.peer],
@@ -157,5 +205,5 @@ config net node out =
       maxWalSize = Just (64 * 1024 * 1024),
       backgroundJobs = Nothing,
       blockCache = Just (16 * 1024 * 1024),
-      logger = Logger {level = LevelError, source = "", push = \_ -> return ()}
+      logger
     }

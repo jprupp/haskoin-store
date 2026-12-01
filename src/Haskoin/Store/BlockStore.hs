@@ -110,6 +110,7 @@ import Control.Concurrent.STM
   ( STM,
     TVar,
     atomically,
+    swapTVar,
     modifyTVar',
     newTVarIO,
     readTVarIO,
@@ -303,7 +304,11 @@ data BlockStore = BlockStore
     -- only for blocks that it announced
     knows :: !(TVar (HashMap Text Known)),
     -- | who reserves the syncing peer, so that no one else releases it
-    owner :: !Owner
+    owner :: !Owner,
+    -- | tip layer: whether the chain that is followed left the block of
+    -- the fold height, a reorganisation that the store refuses
+    -- ('awaitsHeaders'), so that it is told once
+    belowFold :: !(TVar Bool)
   }
 
 -- | The blocks that a peer said it has. A peer is asked for a block only
@@ -573,6 +578,7 @@ withBlockStore cfg action = do
   metrics <- newStoreMetrics cfg
   owner <- (newOwner "block store")
   knows <- newTVarIO HashMap.empty
+  belowFold <- newTVarIO False
   let r =
         BlockStore
           { mailbox = inboxToMailbox inbox,
@@ -580,7 +586,8 @@ withBlockStore cfg action = do
             sync = pb,
             metrics = metrics,
             knows = knows,
-            owner = owner
+            owner = owner,
+            belowFold = belowFold
           }
   withAsync ((go r inbox)) $ \a -> do
     link a
@@ -1229,21 +1236,59 @@ trySyncing self =
         True -> return ()
         False -> awaitsHeaders self >>= \waits -> unless waits (revertToMainChain self >> search self [])
 
--- | Tip layer: whether the store still waits for the headers of the chain
--- that it took over. A store that took over from a bootstrap
--- ("Haskoin.Store.TipLayer.Start") has the block of the end height as its
--- best block before the node has synced its headers that far. Until the
--- header chain has that block, there is nothing to ask a peer for and
--- nothing to revert: a look at whether the block is on the chain that is
--- followed would find that it is not, and revert a settled block.
+-- | Tip layer: whether the store must neither ask for blocks nor revert
+-- any, because the block of its fold height, the last settled block, is
+-- not on the chain that it follows. Two cases:
+--
+-- * The header chain does not have that block yet. A store that took over
+--   from a bootstrap ("Haskoin.Store.TipLayer.Start") has the block of the
+--   end height as its best block before the node has synced its headers
+--   that far. A look at whether its best block is on the chain that is
+--   followed would find that it is not, and revert a settled block.
+-- * The header chain has it, on a branch that the chain followed has left:
+--   a reorganisation below the fold height. The settled files cannot be
+--   reverted, so the store refuses it (@docs\/tip-layer.md@,
+--   "Reorganisations"): it says so once, with what an operator must do,
+--   follows no block, and goes on answering from the chain that it has.
+--   Should the followed chain come back to the settled block, the store
+--   follows it again.
+--
+-- The fold keeps the fold depth of blocks above the fold height
+-- ('foldDue'), so every reorganisation up to that depth is a revert of
+-- the tip layer, and this does not stop it.
 awaitsHeaders :: BlockStore -> IO Bool
 awaitsHeaders self =
   Q.getSettled self.config.db >>= \case
     Nothing -> return False
     Just settled ->
-      getBestBlock self >>= \case
-        Just best | best == settled.hash -> maybe True (const False) <$> chainGetBlock self.config.chain best
-        _ -> return False
+      chainGetBlock self.config.chain settled.hash >>= \case
+        Nothing -> return True
+        Just _ ->
+          onTarget self settled.hash >>= \case
+            True -> do
+              was <- atomically (swapTVar self.belowFold False)
+              when was . logWarn self $
+                "The chain followed is back on the settled block " <> blockHashToHex settled.hash <> ": following it"
+              return False
+            False -> do
+              was <- atomically (swapTVar self.belowFold True)
+              unless was $ do
+                top <- followed self
+                logError self . cs $
+                  unwords
+                    [ "The best chain, at block",
+                      T.unpack (blockHashToHex (headerHash top.header)),
+                      "of height",
+                      show top.height <> ",",
+                      "leaves the chain of this store below its fold height",
+                      show settled.height,
+                      "(block " <> T.unpack (blockHashToHex settled.hash) <> "):",
+                      "the settled files cannot follow a reorganisation that deep.",
+                      "The store follows no block and goes on answering from its own chain.",
+                      "To follow the new chain, make a new bootstrap (haskoin-store-bootstrap)",
+                      "from a node on that chain and start the store on it."
+                    ]
+              return True
 
 -- | Note the height that a newly connected peer gave, then start syncing if
 -- needed.

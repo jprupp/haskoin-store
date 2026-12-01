@@ -298,29 +298,50 @@ holds for a read that sees a write half done: the four bytes were
 | Depth | What happens | State |
 | --- | --- | --- |
 | up to the tip layer (1,000 blocks at least) | each block is reverted as above, and the new blocks imported | written |
-| deeper | a partial rebuild | **designed, refused in the code** (`BelowFold`) |
+| deeper: the chain leaves the block at `F` | refused: the store follows no block and goes on answering from its own chain | written |
 
-The partial rebuild, for a chain that leaves ours at a height `B` below
-`F`:
+A fold leaves the fold depth of blocks above the new fold height: it is
+due only when `min(own best, fleet tip)` is `D + N` above `F` (`foldDue`).
+So a reorganisation of up to 1,000 blocks never reaches a settled block.
 
-1. Revert the tip layer down to `F`, as above.
-2. Carry the unspent outputs back from `F` to `B` with the undo records
-   of the store's own block files, as the nodes do. The place of each
-   output that comes back is read from the settled files: `txids`, then
-   `blocks.dat`.
-3. Wait until no view names the current generation, since step 4 writes
-   in place what its readers read.
-4. Put back to "none" the spenders in `spenders.dat` whose number is at
-   or above the count of transactions at `B`, cut the flat files to the
-   counts at `B`, and write the recent files again from the base. This is
-   a new generation with fold height `B`, named in one batch with the
-   unspent outputs of step 2.
-5. Import the new chain from `B+1`.
+A deeper one would need the settled files carried back. The store does
+not do it. The block store asks, before it reverts or asks for a block,
+whether the block at `F` is on the chain that it follows
+(`awaitsHeaders`). When the header chain has that block on a branch that
+the followed chain left, the store:
+
+1. logs once, as an error, the tip of the new chain, the fold height,
+   and what an operator must do: a new bootstrap from a node on the new
+   chain;
+2. reverts nothing and asks for no block;
+3. goes on answering every request from the chain that it has, which
+   stays one consistent state.
+
+Should the followed chain come back to the block at `F`, it follows it
+again. The same test makes a store that took over wait for the headers
+of its block.
+
+How this is known: tested against both nodes (`TipLayer.StartSpec`). A
+store that folded follows a reorganisation of two blocks after the fold.
+Then the node leaves the block at `F` for a longer chain, and the store,
+started again, logs the refusal and keeps its best block, its fold
+height and the hash of its coins.
+
+The revert of the block at `F` is still refused in
+`Haskoin.Store.Logic` (`BelowFold`), as a second guard.
+
+A partial rebuild, which was designed and is not written: revert the
+tip layer down to `F`; carry the unspent outputs back to the fork point
+`B` with the undo records of the store's block files; wait until no view
+names the current generation; cut the flat files to the counts at `B`,
+put back to "none" the spenders at or above the count of transactions
+at `B`, write the recent files again, and name the new generation with
+fold height `B` in one batch; import the new chain from `B+1`.
 
 ## What is not written
 
 - The partial rebuild. A store whose chain leaves the settled blocks
-  stops with `BelowFold`.
+  refuses the new chain and needs a new bootstrap.
 - The join of base and recent files of haskoin-indexer: the recent
   files grow with each fold, and each fold writes them again.
 - Tokens after a bootstrap. The bootstrap writes no token key, so a
