@@ -136,6 +136,7 @@ module Haskoin.Store.Database.Writer
     insertUnspent,
     deleteUnspent,
     deleteTxData,
+    deleteBlock,
     deleteBalance,
 
     -- * Tokens of Bitcoin Cash
@@ -566,6 +567,11 @@ tipMade Nothing _ = True
 tipMade (Just fold) made = case made of
   BlockRef {height} -> layerOf fold height == TipLayer
   MemRef {} -> True
+
+-- | Remove the record of a block: of one that a fold moved into the
+-- settled files.
+deleteBlock :: Writer -> BlockHash -> IO ()
+deleteBlock w h = T.insert w.memory.blockTable h Nothing
 
 -- | Remove the data of a transaction.
 deleteTxData :: Writer -> TxHash -> IO ()
