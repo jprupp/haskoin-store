@@ -2,7 +2,17 @@
 -- spends in and across blocks, a reorganisation and, on Bitcoin Cash,
 -- tokens, taken from the files of the node while it runs, and compared
 -- with what the node says of its own coins and with a replay.
-module Haskoin.Store.Bootstrap.NodeSpec (spec) where
+module Haskoin.Store.Bootstrap.NodeSpec
+  ( spec,
+
+    -- * For the tests of the store that takes over
+    withNode,
+    varied,
+    copyBlocks,
+    asked,
+    settingsIn,
+  )
+where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, try)

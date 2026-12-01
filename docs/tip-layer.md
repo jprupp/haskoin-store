@@ -1,0 +1,255 @@
+# The tip layer
+
+What is in the database once the history is in flat files, and how is an
+answer made from both?
+
+## In short
+
+A bootstrap writes the history of the chain into flat files, the settled
+files ([bootstrap.md](bootstrap.md)). They are fast to write and to read,
+and a block cannot change them.
+
+So the database keeps what changes:
+
+- the unspent outputs of the whole chain;
+- the indexes of the last thousand blocks or so, the **tip layer**;
+- the tokens, the block index, and a few numbers.
+
+An answer about an address, a transaction or an output is made from both:
+the settled files, with the tip layer on top. Once a day the oldest blocks
+of the tip layer are moved into the files: a **fold**.
+
+This page says what each key of the database means, the rules that a
+reader follows to join the two, and what the import, the revert and the
+fold write. The rules are pure functions,
+`Haskoin.Store.TipLayer.Rules`, and the code that writes the database
+follows them.
+
+**Status.** Each part says whether it is written. "What is not written"
+lists the rest.
+
+## Words used here
+
+| Word | What it means here |
+| --- | --- |
+| **settled files** | The flat files with the history up to the fold height. |
+| **fold height** | The height of the last block that the settled files hold. `F` below. |
+| **settled block** | A block at or below the fold height. |
+| **tip block** | A block above the fold height, on the store's chain. |
+| **tip layer** | The keys of the database that tip blocks wrote. |
+| **overlay** | A key of the tip layer that changes what the settled files say: a spender of a settled output, a difference to a settled balance. |
+| **delta** | The difference that the tip blocks make to a balance. |
+| **fold** | Moving the oldest tip blocks into the settled files. |
+| **generation** | One state of the settled files: a number, a fold height and the files that hold the history up to it. Each fold makes the next one. |
+| **fold depth** | How many blocks the tip layer always keeps: 1,000 (`D`). |
+| **view** | The database as it was at one block ([concurrency.md](concurrency.md)). |
+
+## Which layer holds what
+
+A block is settled when its height is at or below `F`. The block **at**
+`F` is settled.
+
+| Fact | Where it is |
+| --- | --- |
+| A transaction, with its inputs and outputs | the layer of its block |
+| An entry of the history of an address | the layer of the block of the transaction |
+| The spender of an output | the layer of the block of the **spending** transaction |
+| An unspent output, for validation (`UnspentKey`) | always the database |
+| An unspent output, in the list of its address | the layer of the block that **made** it |
+| A balance | the settled files, plus a delta in the database |
+| A block (`BlockKey`, `HeightKey`) | the layer of the block; the block at `F` is in both |
+
+## The keys of the database
+
+| Key | Before | Now |
+| --- | --- | --- |
+| `UnspentKey` | every unspent output | the same. The value holds the height of the block that made the output, the position of the transaction in that block, the amount and the script. |
+| `TxKey` | every transaction | the transactions of tip blocks |
+| `AddrTxKey` | every transaction of every address | those of tip blocks |
+| `AddrOutKey` | every unspent output of every address | the unspent outputs that tip blocks **made** |
+| `SpenderKey` | the spender of every spent output | the spenders that are in tip blocks, whatever block made the output |
+| `BalKey` | the balance of an address | its delta since `F` |
+| `SpentKey` (new) | | each output that a tip block spends, as it was: the place of the transaction that made it |
+| `SettledKey` (new) | | the generation, the fold height and its block |
+| `BlockKey`, `HeightKey` | every block | the blocks from `F` up |
+| token keys | everything | everything: tokens are not folded |
+
+## The five rules of a reader
+
+These are what the API follows (`balanceOf`, `unspentOf`, `historyOf`,
+`spenderOf`).
+
+1. **One generation.** A request takes its view of the database, reads
+   `SettledKey` **from that view**, and reads the files of that
+   generation and no other. The fold height of the answer is the one of
+   that key.
+
+2. **Spenders: the tip layer first.** The spender of an output is the one
+   under `SpenderKey` if there is one. Otherwise it is the one of
+   `spenders.dat`, if its number is below the count of transactions of
+   the generation (`settledSpender`). Otherwise there is none. A spend of
+   a settled output by a tip block is only in the database: the settled
+   entry of that output is never deleted and never changed by an import.
+
+3. **Balances: settled plus delta.** Each of the five numbers of a balance
+   is the settled number plus the number under `BalKey`, modulo 2^64
+   (`mergedBalance`). An address without a settled record counts from
+   zero. An address without a key has a delta of zero. A delta can be
+   "negative": an address that only lost coins since `F` has the two's
+   complement of what it lost. The sum is never negative.
+
+4. **Unspent outputs of an address.** Newest first: the entries of
+   `AddrOutKey`, then the unspent outputs of the settled record
+   **without** those that have a spender under `SpenderKey`
+   (`mergedUnspent`). The same test, cheaper when the outpoint is known:
+   the output is still under `UnspentKey`. The count of the list needs no
+   read of it: it is the `utxo` of the balance.
+
+5. **History of an address.** Newest first: the entries of `AddrTxKey`,
+   then the history of the settled record (`mergedHistory`). No
+   transaction is in both. The order is by height, then by position in
+   the block, on both sides: every tip entry is above every settled one.
+   A page that starts in the tip layer goes on in the files.
+
+A transaction is read from the layer of its block: `TxKey` first, then
+the files. The spenders of its outputs follow rule 2 in both cases.
+
+How this is known: sampled. `Haskoin.Store.TipLayer.RulesSpec` builds a
+random chain, a naive index of all of it, and the two layers for a random
+fold height, with random reverts and folds on the way. The balance, the
+unspent outputs and the history of every address, and the spender of
+every output, must be those of the naive index.
+
+## What the import writes
+
+`Haskoin.Store.Logic.acceptBlock`, for a block above `F` (`connectTx`).
+For each transaction:
+
+- Each output that it makes: `UnspentKey`, `AddrOutKey`, and a merge to
+  `BalKey` (amount, one unspent output, amount received).
+- Each output that it spends, read from `UnspentKey`:
+  - `UnspentKey` is deleted;
+  - `SpenderKey` gets the spender (a merge);
+  - `SpentKey` keeps the place where the output was made;
+  - `AddrOutKey` is deleted **only if a tip block made the output**: the
+    height in the value of `UnspentKey` says so. A settled output has no
+    such key, and its entry in the files stays;
+  - `BalKey` gets a merge: less the amount, one unspent output less.
+- Each address that it touches: `AddrTxKey`, and a merge of one
+  transaction to `BalKey`.
+- `TxKey`, with the outputs that it spends as before.
+
+The import reads nothing else. It never reads the record of a transaction
+of an earlier block, so it needs none below `F`.
+
+## What the revert writes
+
+`Haskoin.Store.Logic.disconnectBlock`, for the best block when it is above
+`F` (`disconnectTx`). It is the import backwards:
+
+- The outputs that the block spent come back under `UnspentKey` from the
+  record of the spending transaction (amount and script) and from
+  `SpentKey` (the place). The record of the transaction that made them is
+  not read: it may be settled.
+- `AddrOutKey` comes back only for an output that a tip block made.
+- `SpenderKey` and `SpentKey` of those outputs are deleted.
+- Each `BalKey` is read, gets the negation of what the import merged,
+  modulo 2^64, and is written whole, or deleted when all five numbers
+  are zero.
+
+The revert of the block at `F` is refused (`BelowFold`): see
+"Reorganisations".
+
+## The fold
+
+**Not written yet**: the pure rule (`foldTo`) and this design.
+
+A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
+1,000 and `N` = 144. It moves the blocks `F+1 .. F+N`. So the tip layer
+holds between 1,000 and 1,144 blocks, and a view that a request can hold
+is never of a block that a fold moves.
+
+In this order, from generation `G` to `G+1`:
+
+1. Write a journal: `G+1`, and the settled outputs whose spender step 3
+   writes in place.
+2. Add the records of the blocks at the end of `blocks.dat`, `txs.dat`
+   and `spenders.dat`, past the counts of generation `G`.
+3. Write in `spenders.dat`, in place, the spender of each settled output
+   that the folded blocks spend. `SpentKey` gives the place of each.
+4. Write the recent files of `G+1` (`txids`, `addresses`) under new
+   names.
+5. Write the manifest of `G+1` under its own name, and sync everything.
+6. **One batch of the database**, synced: delete the tip keys of the
+   folded blocks, write each `BalKey` less what the folded blocks added
+   (or delete it), and write `SettledKey` = `G+1`.
+7. Delete the journal. The files of `G` go when no view names `G`.
+
+**Why a crash is safe.** The generation in the database is the truth, and
+step 6 is one atomic write.
+
+- Before step 6 the database says `G`, with every tip key. The files of
+  `G` are whole: steps 2 to 5 wrote past its counts or under new names.
+  The one write in place, step 3, put numbers at or above the count of
+  transactions of `G`, which a reader of `G` takes as "no spender"
+  (`settledSpender`), and that reader finds the true spender under
+  `SpenderKey` anyway. The next start sees a journal for a generation
+  that the database does not name: it puts those spenders back to
+  "none", cuts the flat files to the counts of `G`, and deletes the files
+  of `G+1`.
+- After step 6 the database says `G+1` without the tip keys, and the
+  files of `G+1` were synced before. The next start deletes the journal
+  and the files of `G`.
+
+The journal is deleted only after the write of step 6 is on the drive.
+
+## Generations and views
+
+A view is a snapshot of the database at a block. It names one generation:
+the `SettledKey` that the snapshot holds. `Haskoin.Store.Database.Views`
+counts, for each generation, the views that name it. The files of a
+generation that is not the current one are deleted when that count is
+zero.
+
+**`spenders.dat` is shared by every generation, and written in place.**
+A reader of generation `G` that runs during or after a fold to `G+1` can
+read an entry that the fold wrote. It gets the right answer:
+
+- the number written is at or above the count of transactions of `G`, so
+  rule 2 takes it as no spender;
+- the true spender, which is in a block that was a tip block for `G`, is
+  under `SpenderKey` in the reader's view.
+
+The first half is sampled by the property of `settledSpender`. The same
+holds for a read that sees a write half done: the four bytes were
+`ffffffff`, and any mix with the new number is at or above it.
+
+## Reorganisations
+
+| Depth | What happens | State |
+| --- | --- | --- |
+| up to the tip layer (1,000 blocks at least) | each block is reverted as above, and the new blocks imported | written |
+| deeper | a partial rebuild | **designed, refused in the code** (`BelowFold`) |
+
+The partial rebuild, for a chain that leaves ours at a height `B` below
+`F`:
+
+1. Revert the tip layer down to `F`, as above.
+2. Carry the unspent outputs back from `F` to `B` with the undo records
+   of the store's own block files, as the nodes do. The place of each
+   output that comes back is read from the settled files: `txids`, then
+   `blocks.dat`.
+3. Wait until no view names the current generation, since step 4 writes
+   in place what its readers read.
+4. Put back to "none" the spenders in `spenders.dat` whose number is at
+   or above the count of transactions at `B`, cut the flat files to the
+   counts at `B`, and write the recent files again from the base. This is
+   a new generation with fold height `B`, named in one batch with the
+   unspent outputs of step 2.
+5. Import the new chain from `B+1`.
+
+## What is not written
+
+See the status of each part above. The web layer does not read the
+settled files yet: that is another branch (`settled-api`), which follows
+"The five rules of a reader".

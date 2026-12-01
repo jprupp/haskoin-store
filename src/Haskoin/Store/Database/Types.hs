@@ -121,6 +121,9 @@ module Haskoin.Store.Database.Types
     ReplacedAtKey (..),
     SpenderKey (..),
     SpenderVal (..),
+    SettledKey (..),
+    SettledVal (..),
+    SpentKey (..),
     spenderGroup,
     spenderKey,
     TxKey (..),
@@ -161,6 +164,7 @@ import Data.Serialize
     getBytes,
     getWord16be,
     getWord32be,
+    getWord64be,
     getWord8,
     putWord32be,
     putWord64be,
@@ -903,6 +907,86 @@ instance Serialize CatOutKey where
 instance Key CatOutKey
 
 instance KeyValue CatOutKey OutVal
+
+-- | Key of what the database says of the settled files: which generation
+-- of them goes with the rest of the database, and up to which block they
+-- hold the history (@docs\/tip-layer.md@). A database without it has no
+-- settled files: it holds the whole chain.
+--
+-- It is written in the batch that takes over from a bootstrap and in the
+-- batch of each fold, so a snapshot of the database names the generation
+-- that its other keys go with.
+data SettledKey = SettledKey
+  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+
+instance Serialize SettledKey where
+  -- 0x45
+  put SettledKey = putWord8 0x45
+  get = do
+    guard . (== 0x45) =<< getWord8
+    return SettledKey
+
+-- | The generation of the settled files and their fold height.
+data SettledVal = SettledVal
+  { -- | the number of the generation: 0 for the files of a bootstrap, and
+    -- one more after each fold
+    generation :: !Word64,
+    -- | the fold height: the height of the last block of the files
+    height :: !BlockHeight,
+    -- | that block
+    hash :: !BlockHash
+  }
+  deriving (Show, Read, Eq, Ord, Generic, Hashable, NFData)
+
+instance Serialize SettledVal where
+  put v = do
+    putWord64be v.generation
+    putWord32be v.height
+    put v.hash
+  get = do
+    generation <- getWord64be
+    height <- getWord32be
+    hash <- get
+    return SettledVal {generation, height, hash}
+
+instance Key SettledKey
+
+instance KeyValue SettledKey SettledVal
+
+-- | Key of an output that a block of the tip layer spends, with the place
+-- in the chain of the transaction that made it as its value: what
+-- t'UnspentVal' held of it that the record of the spending transaction
+-- does not (@docs\/tip-layer.md@).
+--
+-- The revert of a block puts the outputs that it spent back from here,
+-- without the record of the transaction that made them, which the
+-- database does not have when that transaction is settled. A fold reads
+-- here where each output that its blocks spend is in the settled files.
+-- The key goes with the revert or the fold of the spending block.
+data SpentKey
+  = -- | key of a spent output
+    SpentKey !OutPoint
+  | -- | short key that matches every spent output
+    SpentKeyS
+  deriving (Show, Read, Eq, Ord, Generic, Hashable)
+
+instance Serialize SpentKey where
+  -- 0x46 · TxHash · Index
+  put (SpentKey OutPoint {hash = h, index = i}) = do
+    put SpentKeyS
+    put h
+    put i
+  -- 0x46
+  put SpentKeyS = putWord8 0x46
+  get = do
+    guard . (== 0x46) =<< getWord8
+    h <- get
+    i <- get
+    return $ SpentKey OutPoint {hash = h, index = i}
+
+instance Key SpentKey
+
+instance KeyValue SpentKey BlockRef
 
 -- | Key for best block in database.
 data BestKey = BestKey

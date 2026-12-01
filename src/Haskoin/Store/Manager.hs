@@ -217,6 +217,10 @@ data StoreConfig = StoreConfig
     -- | the folder of the block files of the store
     -- ("Haskoin.Store.BlockFiles"), which it owns as it owns its database
     blocks :: !FilePath,
+    -- | the folder of the settled files, where a bootstrap leaves its
+    -- hand-over ("Haskoin.Store.TipLayer.Start"); 'Nothing' for a store
+    -- that holds the whole chain in its database
+    settled :: !(Maybe FilePath),
     -- | network constants
     net :: !Network,
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
@@ -571,6 +575,7 @@ blockStoreCfg cfg node pub db member ingest validation =
       blockPing = cfg.blockPing,
       stats = cfg.stats,
       validation,
+      settled = cfg.settled,
       logger = withSource "BlockStore" cfg.logger
     }
 

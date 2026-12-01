@@ -517,6 +517,7 @@ storeConfig net logger dir redisURL peer granted =
       discover = False,
       db = dir,
       blocks = dir </> "blocks",
+      settled = Nothing,
       net = net,
       redis = Just redisURL,
       initGap = initGap,

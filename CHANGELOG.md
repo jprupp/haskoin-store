@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+- The tip layer (`docs/tip-layer.md`): the rules that join the settled
+  files and the database above the fold height, as pure functions
+  (`Haskoin.Store.TipLayer.Rules`), with their properties.
+
 ## [3.0.0] - Unreleased
 
 **The store becomes a full node**, on haskoin-core 4.0, haskoin-node 2.8

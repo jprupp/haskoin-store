@@ -1020,6 +1020,8 @@ run cfg =
             discover = cfg.discover,
             db = dir </> "db",
             blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
+            -- where haskoin-store-bootstrap leaves the settled files
+            settled = Just (dir </> "settled"),
             net = net,
             redis = Just cfg.redisURL,
             gap = cfg.webLimits.xpubGap,
