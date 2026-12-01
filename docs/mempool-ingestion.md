@@ -565,8 +565,6 @@ holds it.
   has no warning). No function of the machine calls itself: its loops
   are folds over a snapshot of finite maps and lists. The first version
   had three loops that would have spun for ever with a wrong index.
-- **Two planted bugs** in the ledger, `put` without its check of the
-  room and `leave` without its word, each make a property fail.
 
 **Resting on the level below, the checks:** that the other indexes say
 what the map says; the windows (T4); and convergence (T3), which is a
