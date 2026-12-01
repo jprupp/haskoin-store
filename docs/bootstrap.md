@@ -455,115 +455,119 @@ arenas of the C library.
 
 ## Measured
 
-On the development machine: 24 cores, 31 GB of memory, one encrypted NVMe
-drive. Release build. The chain is made up (`bootstrap-chain FOLDER 3000
-6000`, in `bench-bootstrap/`): 3,001 blocks of regtest, 7.12 GB of block
-files and 0.99 GB of undo files in 54 pairs of files, 16.8 million
-transactions, 33.6 million inputs, 51.0 million outputs to as many
-addresses, 17.4 million coins at the end. Every transaction has an unspent
-output, where one in ten has on a main network: the coins step works
-harder here than there. The files were in the memory of the system, so
-no step waited for the drive.
+On the development machine: an AMD Ryzen 9 3900X (12 cores, 24 threads),
+31 GB of memory, one encrypted NVMe drive. Release build. The chain is
+made up (`bootstrap-chain FOLDER 3000 6000`, in `bench-bootstrap/`): 3,001
+blocks of regtest, 7.12 GB of block files and 0.99 GB of undo files in 54
+pairs of files, 16.8 million transactions, 33.6 million inputs, 51.0
+million outputs to as many addresses, 17.4 million coins at the end.
+Every transaction has an unspent output, where one in ten has on a main
+network: the coins step works harder here than there. The files were in
+the memory of the system, so no step waited for the drive.
 
-The machine was not idle: nine other builds and test runs shared it, and
-its load average was 30 on 24 cores during these runs. Two runs of one
-step differed by a factor of two (the coins step inside 4 cores took 137,
-157 and 244 seconds). Read the times as upper bounds.
+The machine was not idle: other builds and test runs shared it, with a
+load average of 18 to 28 during these runs, and the four threads of the
+second run were not kept for it. Read the times as upper bounds.
 
-| Step | 24 cores, 6 GB allowed | 4 cores, 5 GB allowed, process capped at 8 GB | Read | Written |
+The commitment was the same in every run, before and after the changes
+below (`11cce306...f01b`): the coins did not change, only their cost.
+
+| Step | 24 threads, 6 GB allowed | 4 cores (`taskset -c 0-3`), 5 GB allowed | Read | Written |
 | --- | --- | --- | --- | --- |
-| Take (shared blocks) | 0.1 s | 0.1 s | | |
-| Scan | 6.5 s | 8.7 s | 7.47 GB | 2.77 GB |
-| Join | 0.5 s | 0.7 s | 0.90 GB | 0.20 GB |
-| Ids | 0.7 s | 0.6 s | 0.26 GB | 0.19 GB |
-| Addresses | 2.6 s | 4.3 s | 1.88 GB | 1.49 GB |
-| Headers | 1.1 s | 0.7 s | | |
-| Coins | 183.6 s | 244.1 s | 6.71 GB | 1.34 GB |
-| Load | 80.0 s | 127.9 s | 2.6 to 2.8 GB | 3.9 to 4.1 GB |
+| Take (shared blocks) | under 0.1 s | under 0.1 s | | |
+| Scan, with the digests | 6.4 s | 12.4 s | 7.47 GB | 2.77 GB |
+| Join | 0.6 s | 0.7 s | 0.90 GB | 0.20 GB |
+| Ids | 0.5 s | 0.5 s | 0.26 GB | 0.19 GB |
+| Addresses | 2.3 s | 3.8 s | 1.88 GB | 1.49 GB |
+| Headers | 0.6 s | 0.7 s | | |
+| Coins | 60.9 s (183.6 at first) | 91.8 s (137 to 244 at first) | 6.71 GB | 1.34 GB |
+| Load, table files | 11.4 s (80.0 in batches) | 16.6 s (61 to 128 in batches) | 1.35 GB | 1.13 GB |
 | Block index | under 0.1 s | under 0.1 s | | |
-| Whole run | 278 s | 389 s | | |
-| Most memory of the process | 5.95 GB | 2.09 GB | | |
+| Whole run | 85 s (278 at first) | 128 s (389 at first) | | |
+| Most memory of the process | 6.56 GB | 2.49 GB | | |
 
-"Read" and "written" are what the process asked of the system, the same
-in both runs. The settled files are 2.10 GB and the database 1.2 GB.
+The 24 threads went over the 6 GB allowed by 9 %: the coins step plans
+its tasks from `--memory`, and keeps more than it plans.
 
 The same, as rates inside 4 cores:
 
 | Step | Rate |
 | --- | --- |
-| Scan | 0.93 GB of block and undo files a second; 1.9 million transactions and 5.9 million outputs a second |
+| Scan | 0.65 GB of block and undo files a second; 1.4 million transactions and 4.1 million outputs a second |
 | Join | 48 million inputs a second |
-| Addresses | 11.9 million outputs a second |
-| Coins | 71,000 to 127,000 coins a second; 29 to 52 MB of block files a second |
-| Load | 136,000 to 285,000 coins a second; 32 to 67 MB written a second |
+| Addresses | 13 million outputs a second |
+| Coins | 189,000 coins a second, 21 µs of one core for each coin; 73 MB of block files a second |
+| Load | 1.05 million coins a second; 68 MB written a second |
 
-Two things stand out.
+**What made the coins three times faster.** Three changes, in this order:
 
-**The settled files are fast, and the coins are not.** Steps 3 to 6 take
-14 seconds of 389. The coins step and the load take the rest, and they do
-not get faster with more cores: 24 cores did the coins step in 184
-seconds, 4 cores in 137 to 244.
+1. The load writes one table file of RocksDB for each bucket, sorted by
+   the sort kernel, and the database takes them in whole: no log, no
+   memtable, no compaction (80 s to 49 s, then 11 s once the sort was no
+   longer one of Haskell lists).
+2. The coins step reads the id and the outputs of a transaction from its
+   bytes, and no longer decodes the inputs with haskoin-core; and the
+   faster MuHash3072 of haskoin-core.
+3. **No builder for a small byte string.** `+RTS -s` showed 38 kB
+   allocated for each coin, and the step no faster with 24 threads than
+   with 4. Each `S.encode`, `runPutS` or `toLazyByteString` starts with a
+   buffer of about 4 kB, which the runtime takes as a large object, under
+   one lock for all the cores: several for each coin, and the cores
+   queued there. The bytes of a coin, of its hash, of its value in the
+   database and of the records of the REST join are now made at their
+   size (`coinHashBytes`, `coinRecordBytes`, `unspentValBytes` of
+   `Haskoin.Store.Bootstrap.Coins`; a property checks each against the
+   encoder that it replaces). The step went from 129 s to 61 s with 24
+   threads, and the load from 49 s to 11 s.
 
-**Why the coins are slow.** The hash of one coin with haskoin-core takes
-11.7 µs (MuHash3072) or 18.0 µs (the EC multiset hash) on one core of this
-machine, and allocates 17 kB. The whole step allocates 55 kB for each
-coin. Every core allocates at that rate, and the collector stops them all
-each time: the step is bound by the collector, not by the cores. The load
-writes each coin through the log and the memtables of RocksDB, one batch
-of 20,000 after the other.
+The whole run still allocates 24 kB for each coin, most of it in the
+arithmetic of MuHash3072 on `Integer`s. 24 threads are only 1.5 times
+faster than 4 cores in the coins step: they are 12 cores, the machine was
+busy, and 6 GB let 12 tasks run at once. A MuHash3072 in C, as the nodes
+have, is the next gain; it belongs to haskoin-core.
 
-**Three faults of memory were found by the cap, and fixed.** The process
-was killed at its cap three times before these runs. Each time a result
-that was not evaluated kept a whole file alive: the count of the bytes of
-a block file (128 MB for each file read), the count of the coins of a
-bucket (200 MB for each bucket loaded), and each small record of a coin as
-a pinned `ByteString` (4 kB for each coin). No test of this package runs
-the steps of this page under a small heap: these three were found by
-hand.
+**Three faults of memory were found by the cap, and fixed.** Each time a
+result that was not evaluated kept a whole file alive: the count of the
+bytes of a block file (128 MB for each file read), the count of the coins
+of a bucket (200 MB for each bucket loaded), and each small record of a
+coin as a pinned `ByteString` (4 kB for each coin). No test of this
+package runs the steps of this page under a small heap: these three were
+found by hand.
 
 ### What this says of a main network
 
 **Extrapolated, not measured.** No main network was bootstrapped, and the
-owner's server was not touched.
+owner's server was not touched. The server: 4 cores, a drive that writes
+about 470 MB and reads 2.75 to 3.4 GB a second, and btrfs, where the
+block files of the node are shared at no cost.
 
 The settled files, steps 2 to 6, were measured on the whole chain of
 Bitcoin by haskoin-indexer, with the code that this package took, on the
-development machine: 449 seconds with 24 cores, and 782 seconds inside 4
+development machine: 449 seconds with 24 threads, and 782 seconds inside 4
 cores and 8 GB (map 28, scan 454, join 66, ids 45, addresses 188). They
 read 897 GB, wrote 257 GB of temporary files and 95 GB of settled files.
-That drive read at 3 to 4 GB a second; its write rate was not measured.
+The digests of the spent outputs were added to the scan since: it took
+1.4 times as long here inside 4 cores.
 
-| Step | Development machine, 24 cores | Owner's server: 4 cores, 470 MB written a second | From |
-| --- | --- | --- | --- |
-| Take | seconds | seconds | shared blocks on btrfs; a copy of 900 GB at 470 MB a second would be 32 minutes |
-| Settled files | 7.5 minutes | 14 to 18 minutes | measured by haskoin-indexer (13 minutes inside 4 cores); on the server the 352 GB written need 12.5 minutes of the drive alone, and the scan, which writes 257 GB, is bound by it |
-| Headers | 2 to 6 minutes | 2 to 6 minutes | extrapolated from 3,000 headers to 978,000, one core; the least sure line of this table |
-| Coins | 14 to 30 minutes | 14 to 40 minutes | 170 million coins. The low end is the hash and the decoding alone on idle cores (20 µs a coin, 4 cores); the high end is the slowest rate measured here |
-| Load | 10 to 21 minutes | 10 to 21 minutes | 170 million coins at the two rates measured; about 40 GB written, which the drive takes in 1.5 minutes |
-| **Whole** | **35 to 65 minutes** | **40 to 85 minutes** | |
+| Step | Owner's server, 4 cores | From |
+| --- | --- | --- |
+| Take | seconds | the block files shared on btrfs |
+| Settled files | 14 to 20 minutes | 13 minutes measured by haskoin-indexer inside 4 cores, with the scan 1.4 times longer for the digests; the 352 GB written need 12.5 minutes of the drive alone |
+| Headers | 2 to 6 minutes | 0.24 ms a header here, for 978,000 headers on one core: 4 minutes; the least sure line |
+| Coins | 15 to 20 minutes | 170 million coins at 189,000 a second inside 4 cores is 15 minutes, on a busy machine; reading the 900 GB of block files again takes 4.5 to 5.5 minutes of the drive, under the time of the cores |
+| Load | 3 to 5 minutes | 170 million coins at 1.05 million a second is 2.7 minutes; about 11 GB of table files, 25 seconds of the drive |
+| **Whole** | **35 to 51 minutes** | |
 
-So the budget of one hour holds only at the low end, and the two hours
-hold throughout. The time is in two places that the settled files do not
-touch:
-
-1. **The hash of the coins.** A MuHash3072 in C, as the node has one,
-   costs 1 to 2 µs a coin and allocates nothing. With it, and the ids of
-   the transactions taken from the kernel instead of a second decoding,
-   the coins step would be bound by the read of the block files: 5
-   minutes at 2.75 GB a second.
-2. **The load.** With sorted files handed to RocksDB whole
-   (`IngestExternalFile`) the 20 GB of coins would be written once, in
-   under a minute at 470 MB a second, with no log and no compaction.
-   `rocksdb-haskell-jprupp` binds neither that nor a write without the
-   log (`rocksdb_writeoptions_disable_WAL`): both need new foreign
-   imports there.
-
-With both, the whole bootstrap of the server would be about 25 minutes.
+**So one hour holds on the server, for Bitcoin, by 9 minutes at the
+worst of these figures**, if its cores are as fast as one core of the
+3900X. The time is now in three nearly equal parts: the settled files,
+bound by the writes of the drive; the coins, bound by the cores; the
+headers, which were not measured at scale.
 
 What is not known at all: Bitcoin Cash at scale (its blocks are 220 GB,
 its coin set smaller, its hash 1.5 times slower for each coin); a drive
 that is not in the memory of the system; the node writing to the same
-drive during the bootstrap.
+drive during the bootstrap; the speed of the server's cores.
 
 ## Not written yet
 
