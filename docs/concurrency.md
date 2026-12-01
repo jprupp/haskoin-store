@@ -98,6 +98,7 @@ owns:
 | `knows`, what each peer said it has | read and written by the owner | single owner |
 | the reservation of the syncing peer | haskoin-node's `Lock`, by the store's own `owner` | single owner |
 | the database | the writer, one RocksDB batch per block | single owner |
+| the block files: where the next record goes, the open files to write | `Haskoin.Store.BlockFiles`, under one lock that only the import of a block takes | single owner |
 
 The store asks one peer at a time for blocks, the syncing peer. A peer
 that is too slow is passed over, and the next is asked. The rules of the
@@ -115,6 +116,16 @@ machine (`Sync`), each a property of `SyncSpec`:
 A reader of the database never sees half a block: a batch is one write,
 and the web server reads through a snapshot that the block store's
 thread takes right after the write (`noteBest`).
+
+A reader of the block files never sees half a record either, and takes
+no lock ([block-files.md](block-files.md)). It reads at a place that the
+database gave it, and the block store wrote and synced that place before
+the batch that names it: so a place that a snapshot has is whole on the
+disk, and nothing writes it again. Readers share descriptors that are
+open for reading, with `pread`, which reads at an offset without moving
+anything that another reader uses. Sampled: `BlockFilesSpec` reads with
+eight threads, checking every byte, while one writer appends 200 blocks
+across many files.
 
 ## The path of a transaction into the pool
 
