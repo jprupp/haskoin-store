@@ -29,7 +29,7 @@ import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (intercalate, nub, sort)
+import Data.List (intercalate, isInfixOf, nub, sort)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -110,7 +110,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
     copyBlocks p kind (dir </> "node")
     let settings = settingsIn net (dir </> "node") (dir </> "boot") (asked net node)
     handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
-    withTestLog $ \logger _ -> do
+    withTestLog $ \logger recent -> do
       -- each store is a fleet of its own, with a Valkey of its own: a
       -- store without one answers 503 to every route
       let config d fleet = storeConfig net logger d (valkeyURL p fleet) node.peer (grantedBy True kind)
@@ -134,8 +134,8 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           -- has it, so that both send the same events
           let inPools = do
                 txids <- rawMempool node
-                waitPool fromBoot txids "the store started on the bootstrap"
-                waitPool fromP2P txids "the store synced over P2P"
+                waitPool recent fromBoot txids "the store started on the bootstrap"
+                waitPool recent fromP2P txids "the store synced over P2P"
           spendOutput node keptTx kept
           inPools
           void (generateTo node 1 miner)
@@ -156,8 +156,8 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           -- the pool: transactions that no block has
           pooledTo <- sequence [xkey.at 0 4, xkey.at 1 1, getNewAddress node]
           pooled <- forM pooledTo (\a -> sendTo node a 400000)
-          waitPool fromBoot pooled "the store started on the bootstrap"
-          waitPool fromP2P pooled "the store synced over P2P"
+          waitPool recent fromBoot pooled "the store started on the bootstrap"
+          waitPool recent fromP2P pooled "the store synced over P2P"
           xaddresses <- sequence [xkey.at ch i | (ch, n) <- [(0, 6), (1, 2)], i <- [0 .. n - 1]]
           paths <- routesOf node handOver.height xkey.text xaddresses
           results <- forM paths $ \path -> do
@@ -272,8 +272,8 @@ waitFor server hash what = go (480 :: Int)
 
 -- | Wait until a store has every one of some transactions in its pool, for
 -- two minutes.
-waitPool :: Server -> [Text] -> String -> IO ()
-waitPool server txids what = go (240 :: Int)
+waitPool :: IO [String] -> Server -> [Text] -> String -> IO ()
+waitPool recent server txids what = go (240 :: Int)
   where
     go n = do
       (_, m) <- getJSON server "/mempool"
@@ -284,7 +284,12 @@ waitPool server txids what = go (240 :: Int)
         then pure ()
         else
           if n <= 0
-            then expectationFailure (what <> " does not have the transactions of the pool: " <> take 300 (show m))
+            then do
+              -- what the stores said of the pool, both in one log
+              said <- recent
+              forM_ [l | l <- said, any (`isInfixOf` l) ["eeper", "ool", "Tx", "tx", "nbox"]] (hPutStrLn stderr)
+              expectationFailure $
+                what <> " does not have the transactions " <> show txids <> " of the pool: " <> take 300 (show m)
             else threadDelay 500000 >> go (n - 1)
 
 -- | Each block of the best chain of a node: its height, its hash and its
