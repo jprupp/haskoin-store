@@ -391,13 +391,13 @@ cachedUnspents conn keys tip spec e from limits =
       s <- integer sc
       let (value, more) = C.break (== ' ') kept
           (size, rest) = C.break (== ' ') (B.drop 1 more)
-          (a, script) = B.splitAt (number size) (B.drop 1 rest)
+          (a, pk) = B.splitAt (number size) (B.drop 1 rest)
       address <- either (const Nothing) Just (decode a)
       path <- HashMap.lookup address e.paths
       return
         XPubUnspent
           { path,
-            unspent = Unspent {block = position s, outpoint, value = number value, script, address = Just address}
+            unspent = Unspent {block = position s, outpoint, value = number value, script = pk, address = Just address}
           }
     output _ = Nothing
 

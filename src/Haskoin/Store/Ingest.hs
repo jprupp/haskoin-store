@@ -791,7 +791,7 @@ grown p s = s {links = Map.adjust (\l -> l {window = min s.config.maxWindow (l.w
 -- | A transaction came. It is held: to offer, or to wait for those that it
 -- spends from and that the machine is still getting.
 body :: (Ord p, Ord h) => (b -> [h]) -> Maybe p -> h -> b -> Acc p h b -> Acc p h b
-body parents from h b acc@(s, said) = case Map.lookup h (places s) of
+body parents from h b (s, said) = case Map.lookup h (places s) of
   -- held already: a node of the operator that sends it vouches for it
   Just (Held {}) -> (sent s, said)
   Just (Asked q _ _) -> hold (credit q (unplace h s))
