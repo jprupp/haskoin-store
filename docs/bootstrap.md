@@ -259,6 +259,30 @@ The same step writes where each block is (`BlockFileKey`), and the size of
 each file (`FileInfoKey`), for every block of the files: those above the
 end height too.
 
+### Tokens (Bitcoin Cash)
+
+After the index of the blocks, the same step fills the four token
+indexes of the database, which the routes of the tokens and the tip layer
+already use: the transactions of each category, its unspent outputs, and
+the tokens of each category at each address, under both keys
+(`Haskoin.Store.Bootstrap.Tokens`). Only the blocks from the first where
+an output may hold tokens are read (`firstTokenHeight` of haskoin-core),
+decoded with haskoin-core with their undo records, many at once; the bits
+of the join say which outputs are unspent. The numbers are those that the
+import of the same blocks leaves (`addChainTx` of `Haskoin.Store.Logic`).
+
+Why the database and not settled files: the tokens are a few million
+outputs, not billions, and the routes and the tip layer read and write
+these indexes today. Why not the blocks before: no block could spend
+tokens before, and the node refuses to spend an output with a token
+prefix made before (`bad-txns-vin-token-created-pre-activation`); the
+import of blocks by the store would index such an output, the bootstrap
+does not.
+
+Tested against Bitcoin Cash Node in Podman, on a regtest chain where
+tokens are made and moved (the numbers of the holder, the transactions
+and the unspent output of the category), and by unit tests of each number.
+
 ### 11. Hand-over
 
 The file `handover` in the folder of the settled files is written last.
@@ -272,7 +296,7 @@ With it, a start does nothing. It holds:
 | `confirmed` | who agreed: `ByNode`, `ByPin`, `ByPinAndNode` or `Unconfirmed` |
 | `coins`, `amount` | the count of the coins and the sum of their amounts |
 | `transactions`, `outputs` | the counts of the settled files |
-| `abla` | on Bitcoin Cash, the state of the adaptive block size limit after that block: its size, the control block size, the elastic buffer size |
+| `abla` | on Bitcoin Cash, the state of the adaptive block size limit after that block: its size, the control block size, the elastic buffer size, as `getblockheader` of the node gives them (`blocksize`, `epsilon`, `beta`; compared in the tests) |
 
 ## What the tip layer starts from
 
@@ -356,7 +380,7 @@ flat file is arithmetic. A lookup in a sorted file is one read.
 | the coins in the database | added | A full node spends from them. haskoin-indexer validates nothing and has none. |
 | the block index in the database | added | From the storage module of the store. |
 | `handover` | added | |
-| token files | **to add**: see below | haskoin-indexer has nothing about tokens. |
+| token indexes | **added**, in the database and not as settled files: see "Tokens" under the steps | haskoin-indexer has nothing about tokens. |
 
 ### What each route reads
 
@@ -371,7 +395,7 @@ flat file is arithmetic. A lookup in a sorted file is one read.
 | `/address/…/transactions`, `…/full`, paging by height or by id | the address record: history newest first, in blocks of 1,024 | the data is there |
 | `/xpub/…` | the same, for each derived address | the data is there |
 | `/blockchain/…` | the same files | the data is there; `addressfirstseen` reads the last entry of a history |
-| `/address/…/tokens`, `/token/…/holders`, `/token/…/unspent`, `/token/…/transactions` | **nothing yet** | see "Not written yet" |
+| `/address/…/tokens`, `/token/…/holders`, `/token/…/unspent`, `/token/…/transactions` | the token indexes of the database (`tok-bal`, `holder`, `cat-out`, `cat-tx`), which the bootstrap fills | the data is there, and the routes read it today |
 | `/mempool`, `/events`, `/peers`, `/health` | Redis and memory | not a matter of the bootstrap |
 
 "The data is there" means that the bootstrap writes what the route needs.
@@ -576,16 +600,11 @@ Each of these is designed, and is not in the code.
 1. **A bootstrap from the peer-to-peer network**, which gives no spent
    outputs at all: the join of the REST source, carrying the amount and
    the script of each output too.
-2. **The token files of Bitcoin Cash**: the history of a category, the
-   unspent outputs of a category, the balances of an address in tokens and
-   the holders of a category. The design: two more kinds of record from
-   the scanner, keyed by the 32 bytes of the category, bucketed and sorted
-   as the address records are.
-3. **The rules of a block that run no script**, for the blocks up to the
+2. **The rules of a block that run no script**, for the blocks up to the
    end height (`AllButScripts` of haskoin-core). They need each block
    decoded with its spent outputs and its place on the chain, which the
    scan has. The design: a task for each block file, as the coins step.
-4. **A commitment pinned below the end height.** The check compares at the
+3. **A commitment pinned below the end height.** The check compares at the
    end height only. For a lower pinned height, the coins would be carried
    back over the blocks in between.
 ## What comes from haskoin-indexer

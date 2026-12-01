@@ -17,15 +17,26 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, try)
-import Control.Monad (forM_, replicateM, replicateM_, void, when)
+import Control.Monad (forM_, replicateM, replicateM_, void)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Maybe (listToMaybe)
-import Haskoin (Block (..), BlockHash, BlockHeight, ChainFamily (..), Network (..), blockHashToHex, headerHash)
+import Data.Maybe (isJust, listToMaybe)
+import Haskoin
+  ( Block (..),
+    BlockHash,
+    BlockHeight,
+    ChainFamily (..),
+    Network (..),
+    TxHash,
+    blockHashToHex,
+    headerHash,
+    hexToTxHash,
+  )
+import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
@@ -49,7 +60,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     it "finds the coins that the node has, and names a damaged undo record" $
       withNode kind $ \p node -> do
         let net = nodeNetwork kind
-        varied kind node
+        category <- varied kind node
         withSystemTempDirectory "haskoin-store-bootstrap" $ \dir -> do
           copyBlocks p kind (dir </> "node")
           let settings = settingsIn net (dir </> "node") (dir </> "store") (asked net node)
@@ -60,6 +71,22 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           handOver.commitment `shouldBe` commitmentOf net model
           inDb <- coinsOfDb net settings.dbDir
           (length inDb, sort inDb == Map.toAscList model) `shouldBe` (Map.size model, True)
+          -- the state of the adaptive block size limit after the end
+          -- block, as the node gives it (none on Bitcoin)
+          header <- rpc node "getblockheader" [String (blockHashToHex handOver.hash)]
+          let number k v = case field k v of
+                Just (Number n) -> Just (round n)
+                _ -> Nothing
+              nodeAbla = do
+                state <- field "ablastate" header
+                (,,) <$> number "blocksize" state <*> number "epsilon" state <*> number "beta" state
+          (handOver.abla, isJust nodeAbla) `shouldBe` (nodeAbla, net.chain == BitcoinCash)
+          -- on Bitcoin Cash, the tokens: 1,000 made to one address and
+          -- sent on to the same, in two transactions
+          forM_ category $ \c -> do
+            (holders, txs, outputs) <- tokensOfDb net settings.dbDir c
+            map snd holders `shouldBe` [TokBalVal {amount = 1000, nfts = 0, outputs = 1, count = 2, received = 2000}]
+            (txs, outputs) `shouldBe` (2, 1)
           -- the same chain through the REST interface of the node: the
           -- same hand-over, and the same settled files byte for byte, but
           -- for the table of blocks, which says where each block is in
@@ -124,7 +151,7 @@ withNode kind go =
 -- | A chain with coinbases that mature, payments within a block and
 -- across blocks, a branch that the node leaves, and tokens on Bitcoin
 -- Cash.
-varied :: NodeKind -> Node -> IO ()
+varied :: NodeKind -> Node -> IO (Maybe TxHash)
 varied kind node = do
   miner <- getNewAddress node
   void (generateTo node 120 miner)
@@ -139,11 +166,15 @@ varied kind node = do
   other <- getNewAddress node
   void (sendTo node other 990000)
   void (generateTo node 4 other)
-  when (kind == BitcoinCashNode) (tokens node >> void (generateTo node 1 miner))
+  category <-
+    if kind == BitcoinCashNode
+      then Just <$> tokens node <* generateTo node 1 miner
+      else pure Nothing
   void (generateTo node 6 miner)
+  pure category
 
--- | Tokens made and moved once, both in one block.
-tokens :: Node -> IO ()
+-- | Tokens made and moved once, both in one block. Gives their category.
+tokens :: Node -> IO TxHash
 tokens node = do
   coins <- rpc node "listunspent" []
   to <- getNewAddress node
@@ -171,6 +202,9 @@ tokens node = do
         rpc node "sendrawtransaction" [String hex]
   genesis <- rpc node "createrawtransaction" [spending (field "txid" coin), toJSON [holding 0.001]] >>= publish
   void (rpc node "createrawtransaction" [spending genesis, toJSON [holding 0.002]] >>= publish)
+  case field "txid" coin of
+    Just (String t) | Just c <- hexToTxHash t -> pure c
+    _ -> fail "no id of the first output"
 
 -- | The folder of the blocks of the node, copied to this machine while
 -- the node runs. Its data directory is in memory, so it is first copied

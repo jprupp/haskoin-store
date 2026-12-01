@@ -98,7 +98,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
   ensureWallet node
   let net = nodeNetwork kind
   xkey <- xkeyOf net kind
-  varied kind node
+  void (varied kind node)
   miner <- getNewAddress node
   -- an output that the bootstrap settles and that the tip spends
   kept <- getNewAddress node
@@ -130,15 +130,24 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           -- the tip: the settled output spent, the extended key paid
           -- again, tokens, more blocks, and a branch of two blocks left
           -- for one of three
+          -- each transaction in the pools of both stores before a block
+          -- has it, so that both send the same events
+          let inPools = do
+                txids <- rawMempool node
+                waitPool fromBoot txids "the store started on the bootstrap"
+                waitPool fromP2P txids "the store synced over P2P"
           spendOutput node keptTx kept
+          inPools
           void (generateTo node 1 miner)
           forM_ [(0, 3), (0, 0)] $ \(ch, i) -> xkey.at ch i >>= \a -> sendTo node a 3000000
+          inPools
           void (generateTo node 3 miner)
-          when (kind == BitcoinCashNode) (tokens node >> void (generateTo node 1 miner))
+          when (kind == BitcoinCashNode) (void (tokens node) >> inPools >> void (generateTo node 1 miner))
           left <- generateTo node 2 miner
           forM_ (take 1 left) (\h -> rpc node "invalidateblock" [String h])
           other <- getNewAddress node
           void (sendTo node other 1000000)
+          inPools
           void (generateTo node 3 other)
           best <- bestBlockHash node
           waitFor fromBoot best "the store started on the bootstrap"

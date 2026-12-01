@@ -61,7 +61,7 @@ compareStores kind = do
       node <- nodeOf kind p
       waitRpc node
       ensureWallet node
-      varied kind node
+      void (varied kind node)
       withSystemTempDirectory "haskoin-store-settled-api" $ \dir -> do
         copyBlocks p kind (dir </> "node")
         let out = dir </> "store"

@@ -101,7 +101,13 @@ mined previous height txs = go 0
     target = fst (decodeCompact net.genesisHeader.bits)
     go nonce =
       let header =
-            BlockHeader 0x20000000 previous root (net.genesisHeader.timestamp + 600 * height) net.genesisHeader.bits nonce
+            BlockHeader
+              0x20000000
+              previous
+              root
+              (net.genesisHeader.timestamp + 600 * height)
+              net.genesisHeader.bits
+              nonce
        in if value (headerHash header) <= target then header else go (nonce + 1)
     value :: BlockHash -> Integer
     value = B.foldr' (\byte n -> n * 256 + fromIntegral byte) 0 . S.encode
