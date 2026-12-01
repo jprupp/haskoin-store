@@ -94,6 +94,7 @@ import Haskoin.Validation
   )
 import Haskoin.Validation qualified as V
 import Haskoin.Validation.BitcoinCashNode.Block qualified as Cash
+import Haskoin.Validation.BitcoinCashNode.Transaction qualified as CashTx
 import Haskoin.Validation.BitcoinCore.Block qualified as Core
 import System.FilePath ((</>))
 import Test.Hspec
@@ -132,6 +133,7 @@ spec = do
     it "what the database validated goes on with each block, and is lost with a level not reached" validatedFrom
     it "the script cache knows a transaction by its witness on Bitcoin, and forgets by halves" scriptCache
     it "a refusal has the class that the node gives it" classes
+    it "a transaction with a witness is not of Bitcoin Cash, and is refused before it is keyed" notOfBitcoinCash
   where
     chains = [("Bitcoin", BitcoinCore), ("Bitcoin Cash", BitcoinCashNode)]
 
@@ -144,7 +146,9 @@ quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
 
 unspentAt :: BlockRef -> B.ByteString -> Unspent
 unspentAt block script' =
-  Unspent {block, outpoint = OutPoint (TxHash (sha256 ("coin" :: B.ByteString))) 0, value = 5000, script = script', address = Nothing}
+  Unspent {block, outpoint, value = 5000, script = script', address = Nothing}
+  where
+    outpoint = OutPoint (TxHash (sha256 ("coin" :: B.ByteString))) 0
 
 coinsOfOutputs :: IO ()
 coinsOfOutputs = do
@@ -242,6 +246,47 @@ classes = do
   let pinned = V.PinnedBlockMismatch 5 (headerHash btcRegTest.genesisHeader) (headerHash bchRegTest.genesisHeader)
   kindOf pinned `shouldBe` NotTheNodes
   isNodeBlockReason pinned `shouldBe` False
+
+-- | The store reads a transaction with a witness on any network, and its
+-- id by 'txHash' is that of the same transaction without the witness: on
+-- Bitcoin Cash such bytes are no transaction that a node takes, and they
+-- must not be known by the id of one that it does.
+notOfBitcoinCash :: IO ()
+notOfBitcoinCash = withRig bchRegTest defaultValidationConfig $ \rig -> do
+  let net = bchRegTest
+      base = grow net 105 []
+      cb = firstTx (base !! 0)
+      good = spend net cb
+      alien = Tx good.version good.inputs good.outputs [[B.singleton 1]] good.locktime
+  -- the id of Bitcoin is the same for both, and Bitcoin Cash tells them
+  -- apart
+  (txHash alien == txHash good, CashTx.txId alien == CashTx.txId good) `shouldBe` (True, False)
+  (notOfTheNetwork net alien, notOfTheNetwork net good) `shouldBe` (True, False)
+  -- on Bitcoin a witness is of the network
+  notOfTheNetwork btcRegTest alien `shouldBe` False
+  -- validation for the mempool refuses it with the words of the node,
+  -- and it does not enter the script cache, where it would stand for the
+  -- good one in a block
+  let coin = Utxo {output = firstOut cb, height = 1, coinbase = True}
+      view op = if op == OutPoint (txHash cb) 0 then Just coin else Nothing
+      ctx = ChainContext {height = 106, medianTimePast = (last base).header.timestamp, medianTimeAt = const Nothing}
+  checkTransaction rig.v ctx view alien >>= \case
+    TxAccepted _ -> expectationFailure "a transaction with a witness was accepted on Bitcoin Cash"
+    TxRefused r -> (r.reason, r.kind) `shouldBe` ("bad-txns-vin-empty", TxBreaksRules)
+  Cache.entries rig.v.cache `shouldReturn` 0
+  -- the good one is taken, and a block with the other in its place still
+  -- fails: the entry of the cache is not found under the bytes of the
+  -- other
+  checkTransaction rig.v ctx view good >>= \case
+    TxAccepted _ -> return ()
+    TxRefused r -> expectationFailure ("refused: " <> T.unpack r.reason)
+  connectAll rig [] base
+  let txs = [coinbase net 106, alien]
+      root h = h {merkle = either error id (buildMerkleRoot (map CashTx.txId txs))} :: BlockHeader
+      bad = mineWith net base txs root
+  connectAt rig 106 (base <> [bad]) `shouldReturn` Left "bad-txns-vin-empty"
+  bestOf rig.db `shouldReturn` Just (headerHash (last base).header)
+  Q.getTxData rig.db (txHash good) `shouldReturn` Nothing
 
 --------------------------------------------------------------------------------
 -- The import, on a database
@@ -371,7 +416,14 @@ wrongs net =
             "transactions out of order"
             (\c -> mineWith net c (coinbase net (next c) : unordered c) id)
             "tx-ordering",
-          wrong "tokens from nowhere" (\c -> mineOn net c [forged c]) "bad-txns-token-invalid-category"
+          wrong "tokens from nowhere" (\c -> mineOn net c [forged c]) "bad-txns-token-invalid-category",
+          -- Bytes that the reader of haskoin-core takes for a transaction
+          -- of Bitcoin with a witness, and that Bitcoin Cash Node reads
+          -- as a transaction with no input. The Merkle root is of the ids
+          -- that Bitcoin Cash gives the bytes, so that the transaction
+          -- is what fails. The node is not asked: it cannot read these
+          -- particular bytes at all.
+          (wrong "a transaction with a witness" witnessed "bad-txns-vin-empty") {oracle = False}
         ]
     -- last, as these are not marked invalid, and the store asks for them
     -- again for as long as nothing has more work
@@ -387,6 +439,11 @@ wrongs net =
   where
     wrong what block reason =
       Wrong {what, block, reason, more = reason == "block-script-verify-flag-failed", early = False, oracle = True}
+    witnessed c = mineWith net c (withWitness c) (cashRoot (withWitness c))
+    withWitness c =
+      let good = spend net (cb c 1)
+       in [coinbase net (next c), Tx good.version good.inputs good.outputs [[B.singleton 1]] good.locktime]
+    cashRoot txs h = h {merkle = either error id (buildMerkleRoot (map CashTx.txId txs))} :: BlockHeader
     badScript = if net.chain == Bitcoin then "block-script-verify-flag-failed" else "blk-bad-inputs"
     missing = "bad-txns-inputs-missingorspent"
     premature = "bad-txns-premature-spend-of-coinbase"
@@ -707,7 +764,8 @@ reorgTest net = do
     (v, vc) <- validationOf store
     announce s new
     reason <- waitRefused "a bad script" store bad
-    reason `shouldSatisfy` T.isPrefixOf (if net.chain == Bitcoin then "block-script-verify-flag-failed" else "blk-bad-inputs")
+    let expected = if net.chain == Bitcoin then "block-script-verify-flag-failed" else "blk-bad-inputs"
+    reason `shouldSatisfy` T.isPrefixOf expected
     -- back on the branch that it came from, as the nodes do
     waitBest store (last old)
     coins <- utxoSet store.db
@@ -911,7 +969,8 @@ mempoolTest kind = withBed kind $ \bed -> do
   funded <- forM [1 .. 6 :: Int] $ \_ -> do
     h <- sendTo bed.node address 100000000
     tx <- getRawTx bed.node h
-    let index = [round i :: Word32 | o <- maybe [] values (field "vout" tx), isLock lock o, Just (Number i) <- [field "n" o]]
+    let outs = maybe [] values (field "vout" tx)
+        index = [round i :: Word32 | o <- outs, isLock lock o, Just (Number i) <- [field "n" o]]
     hash <- maybe (fail "not a transaction id") return (hexToTxHash h)
     case index of
       [i] -> return (OutPoint hash i)
@@ -923,13 +982,14 @@ mempoolTest kind = withBed kind $ \bed -> do
          in either error id (signTx net unsigned [SigInput paid 100000000 coin sigHashAll Nothing] [key])
       out value = TxOut value lock
       good = sign testKey (funded !! 0) [out 99990000] 2
+      nowhere = TxHash (sha256 ("none" :: B.ByteString))
       cases :: [(String, Tx)]
       cases =
         [ ("a signature of another key", sign otherKey (funded !! 1) [out 99990000] 2),
           ("an output of dust", sign testKey (funded !! 2) [out 99989000, out 100] 2),
           ("no fee", sign testKey (funded !! 3) [out 100000000] 2),
           ("outputs worth more than its input", sign testKey (funded !! 4) [out 100000001] 2),
-          ("a coin that is not there", sign testKey (OutPoint (TxHash (sha256 ("none" :: B.ByteString))) 0) [out 1000] 2)
+          ("a coin that is not there", sign testKey (OutPoint nowhere 0) [out 1000] 2)
         ]
   withMember bed $ \store _ -> do
     member <- maybe (fail "the store is no member of a fleet") return store.fleet
@@ -951,7 +1011,7 @@ mempoolTest kind = withBed kind $ \bed -> do
       if said == Just "missing-inputs" || said == Just "bad-txns-inputs-missingorspent"
         then -- the store looks for the coins first: the transaction waits
         -- for the one that makes them, as an orphan does in a node
-          (what, verdict, refusal) `shouldBe` (what, I.Orphan [TxHash (sha256 ("none" :: B.ByteString))], Nothing)
+          (what, verdict, refusal) `shouldBe` (what, I.Orphan [nowhere], Nothing)
         else do
           -- refused, with the words of the node
           (what, (.reason) <$> refusal) `shouldBe` (what, said)

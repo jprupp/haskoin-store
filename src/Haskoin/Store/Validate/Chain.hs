@@ -13,7 +13,7 @@
 --
 -- haskoin-node keeps the chain of headers, and its best header is the one
 -- with the most work. It has no way to be told that a block is invalid:
--- nothing in "Haskoin.Node.Chain" marks a header, so the node goes on
+-- nothing in @Haskoin.Node.Chain@ marks a header, so the node goes on
 -- naming a chain as the best after the store refused one of its blocks.
 -- This module is the smallest thing that stands in for that: the set of
 -- the blocks that failed, kept in the database

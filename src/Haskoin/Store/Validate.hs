@@ -40,8 +40,8 @@
 -- of its network or under more than 100 blocks of valid proof of work
 -- ('Haskoin.Validation.validationLevel'). Such a block keeps every check
 -- that runs no script. The height that counts is that of the tip of the
--- best chain of headers with no block that failed ('ChainFacts'), never a
--- height that a peer claims.
+-- best chain of headers with no block that failed, as t'ChainFacts' gives
+-- it, never a height that a peer claims.
 --
 -- = The seam for the policy of the mempool
 --
@@ -49,7 +49,7 @@
 -- the relay rules and the scripts. The rules that need a mempool
 -- (replacement, limits on chains, packages, the fee floor of a full pool,
 -- and on Bitcoin Cash double-spend proofs) are not here. They plug in at
--- one place, t'PoolPolicy': a function that is given each transaction
+-- one place, the type t'PoolPolicy', a function that is given each transaction
 -- that passed, and that may still refuse it. 'noPoolPolicy' refuses
 -- nothing, and is what the store runs today.
 module Haskoin.Store.Validate
@@ -85,6 +85,7 @@ module Haskoin.Store.Validate
     txRefusal,
 
     -- * A transaction for the mempool
+    notOfTheNetwork,
     TxVerdict (..),
     checkTransaction,
     relayPolicy,
@@ -550,6 +551,26 @@ relayPolicy net
       defaultRelayPolicy {bitcoinCash = defaultRelayPolicy.bitcoinCash {CashPolicy.requireStandard = False}}
   | otherwise = defaultRelayPolicy
 
+-- | Whether a transaction is in a form that the nodes of its network do
+-- not read as it is: one with a witness, on a network without SegWit.
+--
+-- The store reads transactions with the one reader of haskoin-core, which
+-- takes the form with a witness on any network. Bitcoin Cash Node has no
+-- such form: it reads the same bytes as a transaction with no input, and
+-- refuses it (@bad-txns-vin-empty@), in its mempool and in a block. The
+-- id that 'Haskoin.txHash' gives such a transaction is the id of Bitcoin,
+-- which leaves the witness out, and is not what a node of Bitcoin Cash
+-- would call those bytes: it could be the id of another, good
+-- transaction. So nothing may be kept, indexed or announced under it.
+-- The path into the pool drops such a transaction as it comes
+-- ("Haskoin.Store.Ingest.Run"), an offer of one is refused before
+-- anything is looked up by its id ("Haskoin.Store.Fleet.Member"), the
+-- web server does not read the form at all
+-- ('Haskoin.Store.Web.decodeTxBody'), and a block that holds one is
+-- refused by validation before anything of it is written.
+notOfTheNetwork :: Network -> Tx -> Bool
+notOfTheNetwork net tx = not net.segWit && not (null tx.witness)
+
 -- | The verdict of the store on a transaction for its mempool.
 data TxVerdict
   = -- | the node would take it, as far as that can be told without its
@@ -584,7 +605,7 @@ noPoolPolicy = PoolPolicy {admit = \_ _ -> return (Right ())}
 -- | Judge a transaction for the mempool: the relay rules of the node of
 -- the network and the script of every input
 -- ('Haskoin.Validation.validateTransactionWith'), then the policy of the
--- pool (t'PoolPolicy'). The context is that of the next block, and the
+-- pool, t'PoolPolicy'. The context is that of the next block, and the
 -- view holds the coins of the chain and the outputs of the pool that the
 -- transaction spends, the latter at the height of the next block.
 --

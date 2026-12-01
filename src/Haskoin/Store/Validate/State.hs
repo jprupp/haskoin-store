@@ -82,6 +82,7 @@ module Haskoin.Store.Validate.State
 
     -- * The hash of the coin set
     CoinHashKey (..),
+    UtxoHashBytes,
     getCoinHash,
     coinHashOp,
     dropCoinHashOp,

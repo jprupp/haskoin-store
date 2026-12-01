@@ -1092,7 +1092,8 @@ connectStored self = forM_ self.config.validation $ \_ -> go
             connect self block next >>= \case
               Left refused -> blockRefused self Nothing next refused
               Right (Left e) -> do
-                logError self $ "Error importing block " <> blockHashToHex h <> " from the block files: " <> cs (show e)
+                logError self $
+                  "Error importing block " <> blockHashToHex h <> " from the block files: " <> cs (show e)
                 throwIO e
               Right (Right ()) -> do
                 logInfo self $ "Best block: " <> blockText next (Just block)

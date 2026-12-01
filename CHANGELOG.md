@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   - The state of the block size limit of Bitcoin Cash is kept for each
     block. A database that has none works it out from the sizes of its
     blocks: no migration, and the database version stays 25.
+  - On Bitcoin Cash, a transaction in the form of Bitcoin with a witness
+    is dropped as it comes from a peer, and refused in a block
+    (`bad-txns-vin-empty`), before anything is kept under its id, which
+    is not the id that a node of Bitcoin Cash gives those bytes.
   - `--utxo-commitment` (`UTXO_COMMITMENT`): carry the running hash of the
     coin set, and check it at the heights where haskoin-core pins a value.
     Off by default.
@@ -76,7 +80,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - `Haskoin.Store.Logic.importBlock` does not validate, as before, and is
   now only for tools and tests that make their own blocks: the block
   store calls `acceptBlock`.
-- Pins: haskoin-core `9f3b45ec` (its type `Chain` is `ChainFamily`),
+- Pins: haskoin-core `dd26fa28` (its type `Chain` is `ChainFamily`),
   haskoin-node `92dc594c`, haskoin-store-data `7c864e3d`.
 - **Database version 25, and no migration.** A store refuses a database of
   an older version when it starts, with a message, and leaves it as it

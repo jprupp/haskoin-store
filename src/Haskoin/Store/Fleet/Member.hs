@@ -210,6 +210,7 @@ import Haskoin.Store.Validate
     Validation (..),
     ChainFacts (..),
     checkTransaction,
+    notOfTheNetwork,
     storeCoin,
   )
 import Haskoin.Transaction.Judge (judgeRelayed)
@@ -1299,7 +1300,24 @@ memberOffer' ::
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer' timed refuse m vouched time tx =
+memberOffer' timed refuse m vouched time tx
+  -- not a transaction of this network: refused before anything is looked
+  -- up under an id that is not its own ('notOfTheNetwork')
+  | notOfTheNetwork m.db.net tx = do
+      refuse TxRefusal {kind = TxBreaksRules, reason = "bad-txns-vin-empty", punish = False}
+      return I.Forged
+  | otherwise = memberOffer'' timed refuse m vouched time tx
+
+-- | The offer of a transaction in the form of its network.
+memberOffer'' ::
+  (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
+  (TxRefusal -> IO ()) ->
+  Member ->
+  Bool ->
+  UnixTime ->
+  Tx ->
+  IO (I.Verdict TxHash)
+memberOffer'' timed refuse m vouched time tx =
   readTVarIO m.tip >>= \case
     Nothing -> return I.Again
     Just tip -> fmap (fromMaybe I.Again) . withViewAt m.views tip $ \at ->

@@ -286,6 +286,29 @@ operator, and held back what a stranger sent if a script locked its
 coins. Now the store verifies both itself. So `--foreign-peers` changes
 less than it did: a stranger's transaction that passes is taken.
 
+### A transaction with a witness, on Bitcoin Cash
+
+The store reads transactions with one reader for both chains, which takes
+the form of Bitcoin with a witness on any network. Bitcoin Cash has no
+such form. Its node reads those bytes as a transaction with no input,
+and refuses it (`bad-txns-vin-empty`). And the id that the store's reader
+gives such a transaction is the id of Bitcoin, which leaves the witness
+out: it can be the id of another, good transaction.
+
+So on a network without SegWit nothing is kept, indexed or announced
+under the id of a transaction with a witness (`notOfTheNetwork`):
+
+- the path into the pool drops one as it comes from a peer, before the
+  machine knows its id;
+- an offer of one is refused before anything is looked up by its id;
+- `POST /transactions` does not read the form at all, as before;
+- a block that holds one is refused by validation, before anything of
+  the block is written.
+
+Tested, on a database: the transaction is refused for the mempool with
+the words of the node and does not enter the script cache, and a block
+with it in the place of the good one writes nothing.
+
 ### What is still not validated: the policy of the mempool
 
 The rules that need a mempool are not in the store: replacement by fee,
@@ -418,10 +441,14 @@ Known differences, each small:
 
 - **Scripts of buried blocks**, by the hybrid rule: above.
 - **The policy of the mempool**: above.
-- **The height in a coinbase, on the regtest of Bitcoin Cash.** Bitcoin
-  Cash Node does not ask for it there, and haskoin-core does. The blocks
-  that a node mines have it, so a store follows a regtest node all the
-  same.
+- **The regtest of Bitcoin Cash.** haskoin-core applies the rules of
+  today from block 1 there. Bitcoin Cash Node never asks for the height
+  in a coinbase on its regtest, and starts relative lock times and the
+  median time past at height 576 and `OP_CHECKLOCKTIMEVERIFY` at 1,351.
+  So the store is stricter than the node below those heights. The blocks
+  that a node mines pass both, and a store follows a regtest node all the
+  same. The tests against a node use no lock time, and leave the height
+  of the coinbase out of what they compare.
 - **A node with other relay options.** The store applies the relay rules
   of the node with no option. A node of the operator that relays more
   (`-acceptnonstdtxn`, a larger `-datacarriersize`) has transactions in

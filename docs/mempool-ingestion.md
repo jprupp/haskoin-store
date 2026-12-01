@@ -366,6 +366,11 @@ or as coins spent that were not.
 So the machine knows which peers are nodes of the operator (`Own`), and
 which transactions those vouch for.
 
+A transaction with a witness that comes on a network without SegWit is
+dropped by the runner before the machine hears of it: its id is not the
+one that a node of that network gives its bytes
+([validation.md](validation.md)).
+
 **A store validates every transaction before it offers it**, whoever
 named it ([validation.md](validation.md)): the relay rules of the node
 and the script of every input (`memberOfferJudged`). The machine is not

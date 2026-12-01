@@ -392,7 +392,8 @@ validateBlock v wr b n wanted = do
         -- the genesis block is not validated, as in the nodes, and makes
         -- no coin: the hash of the coin set starts empty after it
         let carried = if v.config.commitment then withUtxoHash (emptyUtxoHash net) else id
-        return (carried (genesisState net), ChainContext {height = 0, medianTimePast = 0, medianTimeAt = const Nothing})
+            nowhere = ChainContext {height = 0, medianTimePast = 0, medianTimeAt = const Nothing}
+        return (carried (genesisState net), nowhere)
       else do
         ctx <-
           v.headers.contextAfter n.header.prev (lockTimeHeights n.height view b.txs)

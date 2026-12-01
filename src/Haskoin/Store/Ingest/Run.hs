@@ -24,7 +24,7 @@
 --   connection, never for a later one to the same node (U1).
 --
 -- * __It carries out each output__: a request or a question to a peer, a
---   question to the pool ('memberSettled'), an offer ('memberOfferTimed'), a
+--   question to the pool ('memberSettled'), an offer ('memberOfferJudged'), a
 --   count of what left and why. An answer of the pool is an input, given
 --   to the machine before the next thing that happened.
 --
@@ -138,7 +138,7 @@ import Haskoin
 import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
 import Haskoin.Store.Exception (catchAny, onException, tryAny)
 import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferJudged, memberSettled)
-import Haskoin.Store.Validate (TxRefusal (..))
+import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)
 import Haskoin.Store.Ingest
 import System.Metrics.StatsD (StatCounter, StatGauge, Stats, incrementCounter, newStatCounter, newStatGauge, setGauge)
 
@@ -636,6 +636,14 @@ loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
             -- when it takes the block back ("Haskoin.Store.NodePeer"). To
             -- the machine the peer does not have it, as if it had said so.
             | coinbase tx -> return (run, [Missing k [txHash tx] | Just k <- [keyOf run from]])
+            -- A transaction with a witness, on a network that has none:
+            -- its node reads other bytes than these, and refuses them.
+            -- It is dropped here, and nothing is kept under its id,
+            -- which is not the id that a node of the network gives
+            -- those bytes ('notOfTheNetwork').
+            | notOfTheNetwork cfg.net tx -> do
+                say LevelInfo "Dropped a transaction with a witness, which this network does not have"
+                return (run, [])
             | otherwise -> do
                 case from of
                   Wire p -> sentBy p (txHash tx)
