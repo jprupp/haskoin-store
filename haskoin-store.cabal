@@ -171,6 +171,11 @@ library
       Haskoin.Store.Settled.Kernel.Sort
       Haskoin.Store.Settled.Kernel.Spend
       Haskoin.Store.Settled.Node.BlocksFolder
+      Haskoin.Store.Settled.Read.Addresses
+      Haskoin.Store.Settled.Read.Blocks
+      Haskoin.Store.Settled.Read.Confirmed
+      Haskoin.Store.Settled.Read.Index
+      Haskoin.Store.Settled.Read.Txs
       Haskoin.Store.Settled.Scan.AddressKey
       Haskoin.Store.Settled.Scan.BuildRecord
       Haskoin.Store.Settled.Scan.Chain
