@@ -2,8 +2,7 @@
 -- order ("Haskoin.Store.Fleet.Pool.Order"), as properties over pools and
 -- transactions drawn at random. They replace the theorem @anyOrder@ that
 -- Liquid Haskell once checked; like it, they hold for any three maps, not
--- only for those of a pool that a store builds. Each was seen to fail with
--- a fault put into 'removeCore' once: the empty sets left in place.
+-- only for those of a pool that a store builds.
 module Haskoin.Store.Fleet.Pool.OrderSpec (spec) where
 
 import Data.List (permutations)

@@ -25,7 +25,7 @@ or neither. It also says how to measure which lines the tests run.
 | --- | --- |
 | **invariant** | Something that must be true of a part of the store at every moment, such as "no count is below zero". |
 | **type** | The invariant is held by the types: the bad value cannot be written, or the one function that everything goes through leaves no other way. "By construction" in the words of [README.md](README.md). |
-| **property** | A statement about public functions that QuickCheck tries on a hundred random cases at each run of the tests, "sampled" in the words of [README.md](README.md). Each property here was seen to fail once with the code broken. |
+| **property** | A statement about public functions that QuickCheck tries on a hundred random cases at each run of the tests, "sampled" in the words of [README.md](README.md). |
 | **by reading** | Nothing but a person reading the code says it. It is the weakest, and named so that it is not taken for more. |
 | **coverage** | The share of the expressions of a module that the tests run at least once. |
 | **a view** | A RocksDB snapshot of the database at one block ([one-fleet.md](one-fleet.md)). |

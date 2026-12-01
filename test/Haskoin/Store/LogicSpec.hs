@@ -75,7 +75,7 @@ spec = describe "the rules of the chain" $ do
             Just bd | h : _ <- bd.txs -> return h
             _ -> fail "no coinbase"
         kept <- tokenFamilies db
-        before <- chainFamilies db
+        familiesBefore <- chainFamilies db
         -- the first input spends output 0 of the coinbase, so the category
         -- is the coinbase's id: 1000 tokens and a minting token to one
         -- address, the coins to another
@@ -97,11 +97,12 @@ spec = describe "the rules of the chain" $ do
                 1
                 [TxIn (OutPoint (txHash genesis) 0) "" maxBound]
                 [ TxOut 600 (holding (TokenData category 400 Nothing) bob),
-                  TxOut 400 (holding minted {amount = 600} alice)
+                  TxOut 400 (holding (TokenData category 600 minted.nft) alice)
                 ]
                 []
                 0
-            [a, b] = map (fromJust . eitherToMaybe . scriptToAddressBS bchRegTest) [alice, bob]
+            addressOf = eitherToMaybe . scriptToAddressBS bchRegTest
+        (a, b) <- maybe (fail "no address") return ((,) <$> addressOf alice <*> addressOf bob)
         second <- mine db [genesis]
         Q.getTokBal db a category `shouldReturn` Just (TokBalVal 1000 1 1 1 1000)
         _ <- mine db [move]
@@ -118,14 +119,14 @@ spec = describe "the rules of the chain" $ do
         Q.getBestBlock db `shouldReturn` Just first
         fmap (.main) <$> Q.getBlock db second `shouldReturn` Just False
         tokenFamilies db `shouldReturn` kept
-        chainFamilies db `shouldReturn` before
+        chainFamilies db `shouldReturn` familiesBefore
 
   describe "prepareBlock" $
     modifyMaxSuccess (const 50) $
       it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
         property . forAll payments $ \txs -> ioProperty $ do
           let block = Block btcRegTest.genesisHeader (coinbaseTx 1 : txs)
-              stripped = (block :: Block) {txs = map (\tx -> (tx :: Tx) {witness = []}) block.txs}
+              stripped = Block block.header (map (\tx -> Tx tx.version tx.inputs tx.outputs [] tx.locktime) block.txs)
           pb <- prepareBlock btcRegTest block
           map (.txid) pb.txs `shouldBe` map txHash block.txs
           map (.tx) pb.txs `shouldBe` block.txs

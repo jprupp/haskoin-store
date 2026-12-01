@@ -6,8 +6,7 @@
 --
 -- They replace the theorems that Liquid Haskell once checked of the same
 -- functions (@cellAfterAll@, @thereAtAllSame@, @skipOthers@,
--- @skipOthersThere@). Each was seen to fail with a fault put into
--- 'mapAfter' or 'at' once.
+-- @skipOthersThere@).
 module Haskoin.Store.Fleet.Atomic.CellsSpec (spec) where
 
 import Data.Map.Strict (Map)

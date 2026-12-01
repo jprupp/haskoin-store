@@ -3,7 +3,6 @@ module Haskoin.Store.Database.WriterSpec (spec) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Default (def)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
@@ -38,6 +37,13 @@ import Haskoin.Store.Database.Writer
 import Haskoin.Store.Histories (dump, openLayered)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Test.Hspec
+
+-- | A difference to a balance, by what it changes: the confirmed balance,
+-- the unspent outputs, the transactions and the amount received. A function
+-- and not a record update, because the names of the fields are those of other
+-- types too.
+delta :: Word64 -> Word64 -> Word64 -> Word64 -> BalVal
+delta c o t r = BalVal {confirmed = c, unconfirmed = 0, utxo = o, txs = t, received = r}
 
 spec :: Spec
 spec = describe "a batch of writes" $ do
@@ -103,9 +109,9 @@ spec = describe "a batch of writes" $ do
       withDB $ \db -> do
         batch db $ \w -> setBalance w (balanceOf 1 10)
         batch db $ \w -> do
-          mergeBalance w (address 1) (def :: BalVal) {confirmed = 5, txs = 1}
-          mergeBalance w (address 1) (def :: BalVal) {confirmed = negate 3, utxo = 2}
-          mergeBalance w (address 2) (def :: BalVal) {received = 7, txs = 1}
+          mergeBalance w (address 1) (delta 5 0 1 0)
+          mergeBalance w (address 1) (delta (negate 3) 2 0 0)
+          mergeBalance w (address 2) (delta 0 0 1 7)
           -- the database is read for the value, and the differences added
           getBalance w (address 1) `shouldReturn` Just (numbers 1 12 3 2 10)
           getBalance w (address 2) `shouldReturn` Just (numbers 2 0 0 1 7)
@@ -116,8 +122,8 @@ spec = describe "a batch of writes" $ do
         Q.getBalance db (address 2) `shouldReturn` Just (numbers 2 0 0 1 7)
         Q.getBalance db (address 3) `shouldReturn` Nothing
         -- one batch after another, each without a read
-        batch db $ \w -> mergeBalance w (address 2) (def :: BalVal) {received = 1}
-        batch db $ \w -> mergeBalance w (address 2) (def :: BalVal) {received = 1}
+        batch db $ \w -> mergeBalance w (address 2) (delta 0 0 0 1)
+        batch db $ \w -> mergeBalance w (address 2) (delta 0 0 0 1)
         Q.getBalance db (address 2) `shouldReturn` Just (numbers 2 0 0 1 9)
 
     it "applies differences to a balance that it has whole, set or deleted" $
@@ -125,10 +131,10 @@ spec = describe "a batch of writes" $ do
         batch db $ \w -> setBalance w (balanceOf 1 10) >> setBalance w (balanceOf 2 20)
         batch db $ \w -> do
           setBalance w (numbers 1 100 1 1 100)
-          mergeBalance w (address 1) (def :: BalVal) {confirmed = 1}
+          mergeBalance w (address 1) (delta 1 0 0 0)
           getBalance w (address 1) `shouldReturn` Just (numbers 1 101 1 1 100)
           deleteBalance w (address 2)
-          mergeBalance w (address 2) (def :: BalVal) {confirmed = 4, txs = 1}
+          mergeBalance w (address 2) (delta 4 0 1 0)
           getBalance w (address 2) `shouldReturn` Just (numbers 2 4 0 1 0)
         Q.getBalance db (address 1) `shouldReturn` Just (numbers 1 101 1 1 100)
         -- from zero, not from the 20 that the batch deleted
@@ -138,17 +144,17 @@ spec = describe "a batch of writes" $ do
       withDB $ \db -> do
         batch db $ \w -> setBalance w (balanceOf 1 10) >> setBalance w (balanceOf 2 20)
         batch db $ \w -> do
-          mergeBalance w (address 1) (def :: BalVal) {confirmed = 5}
-          mergeBalance w (address 2) (def :: BalVal) {confirmed = 5}
+          mergeBalance w (address 1) (delta 5 0 0 0)
+          mergeBalance w (address 2) (delta 5 0 0 0)
           -- as the revert of a block does: read, change, write whole
           Just b <- getBalance w (address 1)
           b.confirmed `shouldBe` 15
-          setBalance w (b :: Balance) {confirmed = b.confirmed - 1}
+          setBalance w Balance {address = b.address, confirmed = b.confirmed - 1, unconfirmed = b.unconfirmed, utxo = b.utxo, txs = b.txs, received = b.received}
           getBalance w (address 1) `shouldReturn` Just (numbers 1 14 1 1 10)
           deleteBalance w (address 2)
           getBalance w (address 2) `shouldReturn` Nothing
           -- and differences after that are applied to the whole value
-          mergeBalance w (address 1) (def :: BalVal) {confirmed = 1}
+          mergeBalance w (address 1) (delta 1 0 0 0)
           getBalance w (address 1) `shouldReturn` Just (numbers 1 15 1 1 10)
         Q.getBalance db (address 1) `shouldReturn` Just (numbers 1 15 1 1 10)
         Q.getBalance db (address 2) `shouldReturn` Nothing
@@ -238,7 +244,7 @@ spec = describe "a batch of writes" $ do
                 -- spenders that have no value yet: two for each key, which
                 -- one batch makes one record of and forty at a time two
                 <> concat
-                  [ [ \w -> mergeBalance w (address i) (def :: BalVal) {confirmed = fromIntegral i, txs = 1},
+                  [ [ \w -> mergeBalance w (address i) (delta (fromIntegral i) 0 1 0),
                       \w -> mergeSpender w (OutPoint (txHash (payment i)) (i `mod` 40)) (Spender (txHash (wide i)) i)
                     ]
                   | i <- [5001 .. 5600] <> [5001 .. 5600]

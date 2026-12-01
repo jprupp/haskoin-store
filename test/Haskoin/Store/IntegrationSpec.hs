@@ -1,3 +1,5 @@
+{-# LANGUAGE RecordWildCards #-}
+
 -- |
 -- Module      : Haskoin.Store.IntegrationSpec
 -- Copyright   : (c) Haskoin Developers
@@ -55,7 +57,7 @@ module Haskoin.Store.IntegrationSpec
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel, forConcurrently, link, withAsync)
+import Control.Concurrent.Async (async, cancel, link, withAsync)
 import Control.Exception (throwIO, try)
 import Control.Lens ((&), (.~), (?~), (^.))
 import Control.Monad (forM, forM_, forever, replicateM_, unless, void, when)
@@ -69,17 +71,12 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
 import Data.Default (def)
-import Data.Either (isRight)
 import Data.Foldable (toList)
-import Data.HashMap.Strict qualified as HashMap
-import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.IntMap.Strict qualified as IntMap
 import Data.Char (isDigit)
 import Data.List (isInfixOf, nub, sort, sortOn, stripPrefix)
-import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Sequence qualified as Seq
 import Data.Serialize (decode, encode)
@@ -90,7 +87,6 @@ import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
-import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
   ( Address (..),
     BloomFlags (..),
@@ -135,7 +131,6 @@ import Haskoin.Node
     LogLevel (..),
     Logger (..),
     Permission (..),
-    getPeers,
     grants,
     withConnection,
     withLogger,
@@ -146,7 +141,6 @@ import Haskoin.Store
     Store (..),
     StoreConfig (..),
     WebConfig (..),
-    WebLimits (..),
     XPubSpec (..),
     cachePrefix,
     decodeTxBody,
@@ -155,7 +149,7 @@ import Haskoin.Store
     unixSocketManager,
     withStore,
   )
-import Haskoin.Store.Common (Limits (..), StoreEvent (..))
+import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -169,10 +163,8 @@ import Haskoin.Store.Data
     MempoolHealth (..),
     RawResult (..),
     SerialList (..),
-    Spender (..),
     TokenBalance (..),
     Transaction (..),
-    TxData (..),
     TxRef (..),
     Unspent (..),
     XPubBal (..),
@@ -205,25 +197,22 @@ import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
 import Haskoin.Store.Startup (redisConnectInfo)
+import Haskoin.Store.Records (anonymous, loggingTo)
 import Haskoin.Store.WebClient qualified as Client
 import Haskoin.Store.WebCommon (ApiResource, LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Service (XPubConfig (..))
-import NQE (publish, receive, withSubscription)
+import NQE (receive, withSubscription)
 import Network.HTTP.Client (Manager, newManager)
-import Network.HTTP.Types (ResponseHeaders)
 import Network.Socket qualified as Socket
 import Network.WebSockets qualified as WS
 import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
 import System.Directory (doesFileExist, listDirectory)
-import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
-import System.Process (readProcessWithExitCode)
 import Test.Hspec
 import Test.Podman
   ( ContainerSpec (..),
@@ -461,10 +450,10 @@ withTestLog :: (Logger -> IO [String] -> IO a) -> IO a
 withTestLog f = do
   kept <- newIORef Seq.empty
   said <- newIORef Seq.empty
-  let after ref line = atomicModifyIORef' ref $ \q -> (Seq.drop (Seq.length q + 1 - tailLines) (q Seq.|> line), ())
+  let remember ref line = atomicModifyIORef' ref $ \q -> (Seq.drop (Seq.length q + 1 - tailLines) (q Seq.|> line), ())
       keep line = do
-        after kept line
-        unless ("[Debug" `isInfixOf` line) (after said line)
+        remember kept line
+        unless ("[Debug" `isInfixOf` line) (remember said line)
       recent = do
         above <- toList <$> readIORef said
         every <- toList <$> readIORef kept
@@ -474,8 +463,8 @@ withTestLog f = do
           { level = LevelDebug,
             source = "",
             push = \line -> do
-              at <- stamp
-              let stamped = at <> line
+              time <- stamp
+              let stamped = time <> line
               keep (cs (fromLogStr stamped))
               printed stamped
           }
@@ -1068,10 +1057,10 @@ spend env x ref cs' outs = do
 signAndSend :: Env -> [Value] -> [(Text, Word64)] -> [Text] -> [Value] -> IO Text
 signAndSend env ins outs wifs prevs = do
   raw <- rpc env.node "createrawtransaction" [toJSON ins, object [Key.fromText a .= btc v | (a, v) <- outs]]
-  signed <- rpc env.node "signrawtransactionwithkey" [raw, toJSON wifs, toJSON prevs]
-  unless (field "complete" signed == Just (Bool True)) $
-    expectationFailure ("Could not sign: " <> show signed)
-  hex <- maybe (fail "No hex") return (field "hex" signed)
+  reply <- rpc env.node "signrawtransactionwithkey" [raw, toJSON wifs, toJSON prevs]
+  unless (field "complete" reply == Just (Bool True)) $
+    expectationFailure ("Could not sign: " <> show reply)
+  hex <- maybe (fail "No hex") return (field "hex" reply)
   rpc env.node "sendrawtransaction" [hex] >>= \case
     String t -> return t
     v -> fail ("Unexpected answer to sendrawtransaction: " <> show v)
@@ -1537,13 +1526,13 @@ deriveIgnoredTest env = do
   waitSynced env
   checkXPub env x ref
   let ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
-      xpubPaths = [["/xpub/" <> x.text <> e <> q | q <- kinds] | e <- ends]
+      xpubUrls = [["/xpub/" <> x.text <> e <> q | q <- kinds] | e <- ends]
       rawaddr = ["/blockchain/rawaddr/" <> x.text <> q | q <- kinds]
       binfo =
         [ ["/blockchain/" <> e <> "?" <> p <> "=" <> x.text | p <- ["active", "activeP2SH", "activeBech32"]]
         | e <- ["multiaddr", "balance", "unspent"]
         ]
-      groups = xpubPaths <> [rawaddr] <> binfo
+      groups = xpubUrls <> [rawaddr] <> binfo
   forM_ groups $ \paths -> do
     sameAnswers env paths
     answers@(first : _) <- mapM (plainJSON env) paths
@@ -1599,14 +1588,14 @@ blockFilesTest env = do
     nodeBlocks <- fmap (Map.fromList . concat) . forM (numbers "blk") $ \n -> do
       bytes <- B.readFile (nodeDir </> fileName BlockKind n)
       Right w <- blockRecords magic nodeKey n 0 (bytesFile bytes)
-      return [(headerHash r.header, record nodeKey bytes r.place 0) | r <- w.records]
+      return [(headerHash r.header, nodeRecord nodeKey bytes r.place 0) | r <- w.records]
     nodeUndos <- fmap (Set.fromList . concat) . forM (numbers "rev") $ \n -> do
       bytes <- B.readFile (nodeDir </> fileName UndoKind n)
       Right w <- undoRecords magic nodeKey n 0 (bytesFile bytes)
-      return [record nodeKey bytes r.place 32 | r <- w.records]
+      return [nodeRecord nodeKey bytes r.place 32 | r <- w.records]
     let storeRecord kind place extra = do
           bytes <- B.readFile (env.blocksDir </> fileName kind place.file)
-          return (record storeKey bytes place extra)
+          return (nodeRecord storeKey bytes place extra)
     forM_ (zip [0 :: Int ..] hashes) $ \(i, h) -> do
       Just v <- getBlockFileVal env.store.db (hashOf h)
       blk <- storeRecord BlockKind v.block 0
@@ -1630,7 +1619,7 @@ blockFilesTest env = do
     Map.lookup (hashOf old) nodeBlocks `shouldBe` Just staleRecord
     reindexed env tip
   where
-    record key bytes place extra =
+    nodeRecord key bytes place extra =
       let start = place.offset - 8
        in unmask key start (B.take (place.size + 8 + extra) (B.drop start bytes))
     fileNumber prefix' nm = do
@@ -1897,7 +1886,7 @@ clientTest env = do
   let x = newXPub env "client" DeriveNormal
       -- the client puts the name of the network in the path, as
       -- api.haskoin.com has it, and the server of the tests has none
-      conf = Client.ApiConfig {net = env.net {name = ""}, host = env.plain.url, socket = Just env.plain.socket}
+      conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
       call :: (ApiResource a b) => a -> IO b
       call r = Client.apiCall conf r >>= either (fail . show) return
   heard <- newIORef []
@@ -1905,11 +1894,11 @@ clientTest env = do
   -- the client is listening once it hears of a block. Its stream may not
   -- be open yet when a block comes, and the event of that block is then
   -- gone, so another block is mined at each look until it hears one.
-  let listening =
+  let heardOne =
         readIORef heard >>= \case
           [] -> False <$ mine env 1
           _ -> return True
-  waitFor "the client to listen" listening
+  waitFor "the client to listen" heardOne
   ref <- newLedger
   paid <- pay env x ref [([0, 0], 100000)]
   txid <- maybe (fail "Not a hash") return (hexToTxHash paid)
@@ -1952,7 +1941,7 @@ clientTest env = do
 tlsTest :: Env -> IO ()
 tlsTest env = withTestLogger $ \logger -> withPod (pod "tls" [tools]) {ready = []} $ \p -> do
   path <- case address p "web" of
-    Podman.UnixSocket at -> return at
+    Podman.UnixSocket sock -> return sock
     a -> fail ("The endpoint of the server is not a socket: " <> show a)
   -- the folder of the pod, as the tests and as the container see it
   let here = takeDirectory path
@@ -2048,7 +2037,8 @@ publishTest env = do
   publishTx env first >>= \(code, _) -> code `shouldBe` 202
   -- an output that the store does not know
   let nowhere = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) 0
-      orphan = first {inputs = [i {outpoint = nowhere} | i <- take 1 first.inputs], witness = []} :: Tx
+      orphan =
+        Tx first.version [TxIn nowhere i.script i.sequence | i <- take 1 first.inputs] first.outputs [] first.locktime
   publishTx env orphan >>= \(code, v) -> do
     code `shouldBe` 400
     fmap (T.isInfixOf "does not know") (textField "message" v) `shouldBe` Just True
@@ -2102,8 +2092,8 @@ unsent env = do
   raw <-
     rpc env.node "createrawtransaction" [toJSON ([] :: [Value]), object [Key.fromText to .= btc 300000]]
   funded <- rpc env.node "fundrawtransaction" [raw]
-  signed <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
-  case signed ! "hex" of
+  reply <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
+  case reply ! "hex" of
     String h -> either fail return (decodeTxBody env.net (cs h))
     other -> fail ("No transaction: " <> show other)
 
@@ -2133,7 +2123,19 @@ unsentFree env = do
 -- | The same transaction paying one satoshi less: another transaction,
 -- with signatures that are not of it.
 cheaper :: Tx -> Tx
-cheaper tx = tx {outputs = [o {value = o.value - 1} | o <- tx.outputs]}
+cheaper tx = withOutputs tx [TxOut (o.value - 1) o.script | o <- tx.outputs]
+
+-- | A transaction with other outputs, other inputs, and an input with another
+-- script. Functions and not record updates, because the names of the fields
+-- are also those of other types.
+withOutputs :: Tx -> [TxOut] -> Tx
+withOutputs tx outs = Tx tx.version tx.inputs outs tx.witness tx.locktime
+
+withInputs :: Tx -> [TxIn] -> Tx
+withInputs tx ins = Tx tx.version ins tx.outputs tx.witness tx.locktime
+
+withScript :: B.ByteString -> TxIn -> TxIn
+withScript script i = TxIn i.outpoint script i.sequence
 
 -- | Post a transaction to publish.
 publishTx :: Env -> Tx -> IO (Int, Value)
@@ -2160,7 +2162,7 @@ unjudged env = do
   return $
     if env.net.segWit
       then tx {witness = [[script]]}
-      else tx {inputs = [i {script = encode (H.Script [H.opPushData script])} | i <- tx.inputs]}
+      else withInputs tx (map (withScript (encode (H.Script [H.opPushData script]))) tx.inputs)
 
 -- | A node that does not whitelist the store, which is what a node makes
 -- of any peer it did not choose.
@@ -2174,7 +2176,7 @@ unjudged env = do
 -- had to it, and publishes the next good transaction.
 strangerTest :: Env -> IO ()
 strangerTest env = do
-  before <- peerIds
+  peersBefore <- peerIds
   unsent env >>= published
   -- a spend of a coin that a script locks: the store cannot tell a good
   -- one from one that the node would close its connections over
@@ -2183,14 +2185,14 @@ strangerTest env = do
   -- a signature pushed in a longer form than it needs, which Bitcoin Cash
   -- Node closes every connection over, and Bitcoin Core does not relay
   legacy <- legacySpend env
-  refused "longer form" (legacy {inputs = [i {script = longer i.script} | i <- legacy.inputs]} :: Tx)
+  refused "longer form" (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
   -- more tokens out than in, which Bitcoin Cash Node closes them over too
   when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused "inputs do not hold"
   unsent env >>= published
   -- the store kept the connection that it had to the node all along
   threadDelay 1000000
-  after <- peerIds
-  all (`elem` after) before `shouldBe` True
+  peersAfter <- peerIds
+  all (`elem` peersAfter) peersBefore `shouldBe` True
   -- the store follows the chain
   void $ mine env 1
   where
@@ -2309,14 +2311,14 @@ askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listeni
 -- is, and the output that holds it.
 payScript :: Env -> H.ScriptOutput -> IO (OutPoint, TxOut)
 payScript env so = do
-  address <- maybe (fail "No address for the script") return (H.outputAddress env.net so)
-  txid <- sendMany env.node [(addrText env address, 300000)]
+  payee <- maybe (fail "No payee for the script") return (H.outputAddress env.net so)
+  txid <- sendMany env.node [(addrText env payee, 300000)]
   waitSynced env
   funding <- getRawTx env.node txid
   vout <- case [ numV n
                | o <- arr (funding ! "vout"),
                  Just n <- [field "n" o],
-                 (textField "hex" =<< field "scriptPubKey" o) == Just (scriptHex address)
+                 (textField "hex" =<< field "scriptPubKey" o) == Just (scriptHex payee)
                ] of
     v : _ -> return v
     [] -> fail "No output to the script"
@@ -2376,7 +2378,8 @@ cashSchnorr k h = case [sig | Just sig <- map attempt [1 ..]] of
 multisigTest :: Env -> IO ()
 multisigTest env = do
   let secret n = fromMaybe (error "Not a secret key") (H.secKey (C8.replicate 31 '\0' <> C8.singleton n))
-      secrets = map secret "\x0b\x0c\x0d"
+      (key1, key2, key3) = (secret '\x0b', secret '\x0c', secret '\x0d')
+      secrets = [key1, key2, key3]
       points = map H.derivePubKey secrets
       twoOfThree = H.PayMulSig (map (H.wrapPubKey True) points) 2
       right = either (fail . ("Could not make the transaction: " <>)) return
@@ -2405,7 +2408,7 @@ multisigTest env = do
       let xOnly = C8.drop 1 . H.exportPubKey True
           leaf =
             H.Script $
-              [H.opPushData (xOnly (head points)), H.OP_CHECKSIG]
+              [H.opPushData (xOnly (H.derivePubKey key1)), H.OP_CHECKSIG]
                 <> concat [[H.opPushData (xOnly k), H.OP_CHECKSIGADD] | k <- drop 1 points]
                 <> [H.OP_2, H.OP_NUMEQUAL]
           internal = H.derivePubKey (secret '\x0e')
@@ -2415,12 +2418,12 @@ multisigTest env = do
       let leafOf = Just (H.leafHash H.tapscriptLeafVersion leaf, 0xffffffff)
       digest <- right (H.taprootSigHash unsigned [out] 0 H.sigHashDefault Nothing leafOf)
       let sign k = (H.signSchnorr k (H.hashToMsg digest)).get
-          spend =
+          scriptSpend =
             H.ScriptPathSpend
               H.ScriptPathData
                 { annex = Nothing,
                   -- an item for each key, that of the last key first
-                  stack = [sign (secrets !! 2), "", sign (head secrets)],
+                  stack = [sign key3, "", sign key1],
                   script = leaf,
                   extIsOdd = odd (H.keyParity (either error id (H.taprootOutputKey tree))),
                   leafVersion = H.tapscriptLeafVersion,
@@ -2428,7 +2431,7 @@ multisigTest env = do
                   control = [],
                   opaqueScript = Nothing
                 }
-      witness <- right (H.encodeTaprootWitness spend)
+      witness <- right (H.encodeTaprootWitness scriptSpend)
       published (unsigned {witness = [witness]} :: Tx)
     BitcoinCashNode -> do
       inScript <- right (H.payToScriptAddress twoOfThree)
@@ -2440,9 +2443,9 @@ multisigTest env = do
       code <- right (H.encodeOutput twoOfThree)
       digest <- right (H.txSigHashForkId env.net unsigned code out.value 0 (H.setForkIdFlag H.sigHashAll))
       let sign k = cashSchnorr k digest <> "\x41"
-          pushed = [sign (head secrets), sign (secrets !! 2), H.encodeSerial twoOfThree]
+          pushed = [sign key1, sign key3, H.encodeSerial twoOfThree]
           items = [H.OP_5] <> map H.opPushData pushed
-      published (unsigned {inputs = [i {script = encode (H.Script items)} | i <- unsigned.inputs]} :: Tx)
+      published (withInputs unsigned (map (withScript (encode (H.Script items))) unsigned.inputs))
 
 -- | Tokens of Bitcoin Cash. A transaction of the node's wallet that makes
 -- tokens, and one that spends the output that holds them, are published:
@@ -2481,18 +2484,18 @@ tokenTest env = do
     rpc env.node "createrawtransaction" [spending (coin ! "txid"), toJSON [holding 0.001]]
       >>= signed env Nothing
   published genesis
-  spend <-
+  spendTx <-
     rpc env.node "createrawtransaction" [spending (txHashToHex (txHash genesis)), toJSON [holding 0.002]]
       >>= signed env Nothing
-  publishTx env (cheaper spend) >>= \(code, v) -> do
+  publishTx env (cheaper spendTx) >>= \(code, v) -> do
     code `shouldBe` 400
     fmap (T.isInfixOf "does not verify") (textField "message" v) `shouldBe` Just True
-  published spend
+  published spendTx
   category <- case coin ! "txid" of
     String t | Just c <- hexToTxHash t -> return c
     other -> fail ("Not a category: " <> show other)
   owner <- maybe (fail "Not an address") return (textToAddr env.net to)
-  let conf = Client.ApiConfig {net = env.net {name = ""}, host = env.plain.url, socket = Just env.plain.socket}
+  let conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
       call :: (ApiResource a b) => a -> IO b
       call r = Client.apiCall conf r >>= either (fail . show) return
       everything = LimitsParam Nothing (OffsetParam 0) Nothing
@@ -2512,11 +2515,11 @@ tokenTest env = do
         call (Client.GetAddrTokens owner) `shouldReturn` SerialList [expected]
         call (Client.GetTokenHolders category Nothing (OffsetParam 0)) `shouldReturn` SerialList [expected]
         SerialList outs <- call (Client.GetTokenUnspent category everything)
-        map (.outpoint) outs `shouldBe` [OutPoint (txHash spend) 0]
+        map (.outpoint) outs `shouldBe` [OutPoint (txHash spendTx) 0]
         map (fmap (\t -> (t.category, t.amount)) . scriptTokens env.net . (.script)) outs
           `shouldBe` [Just (category, 1000)]
         SerialList refs <- call (Client.GetTokenTxs category everything)
-        map (.txid) refs `shouldMatchList` [txHash genesis, txHash spend]
+        map (.txid) refs `shouldMatchList` [txHash genesis, txHash spendTx]
         -- the JSON gives the amounts as strings, as the API reference says
         (_, holders) <- getJSON env.plain (catPath <> "/holders")
         map (field "confirmed") (arr holders) `shouldBe` [Just (String (cs (show confirmed)))]
@@ -2556,16 +2559,16 @@ eventsTest env = do
         PubKeyAddress h -> runPutS (serialize h)
         _ -> error "Not the hash of a key"
       bloom = bloomInsert (bloomCreate 10 0.0000001 0 BloomUpdateNone) (element (addrOf y [0, 1]))
-  [all', key, address, filtered, quiet, keyFirst, addressFirst] <- mapM (const (newIORef [])) [1 .. 7 :: Int]
+  [all', key, addressLog, filtered, quiet, keyFirst, addressFirst] <- mapM (const (newIORef [])) [1 .. 7 :: Int]
   listeners <-
     mapM
       async
       [ hearing "/events" [] all',
         hearing "/events" [json (EventWatchXPub x.spec)] key,
-        hearing "/events" [json (EventWatch [addrOf y [0, 0]])] address,
+        hearing "/events" [json (EventWatch [addrOf y [0, 0]])] addressLog,
         hearing "/events" [json (EventFilterLoad bloom)] filtered,
         -- chosen in the URL, before the first event: blocks alone, a key
-        -- under a type of address, an address
+        -- under a type of addressLog, an addressLog
         hearing "/events?quiet=true" [] quiet,
         hearing ("/events?derive=legacy&xpub=" <> x.text) [] keyFirst,
         hearing ("/events?addresses=" <> T.unpack (at env y [0, 0])) [] addressFirst
@@ -2589,7 +2592,7 @@ eventsTest env = do
   block <- maybe (fail "Not a hash") (return . EventBlock) (hexToBlockHash mined)
   told all' 5
   told key 3
-  told address 2
+  told addressLog 2
   told filtered 2
   told quiet 1
   told keyFirst 3
@@ -2598,7 +2601,7 @@ eventsTest env = do
   mapM_ cancel listeners
   (reverse <$> readIORef all') `shouldReturn` [one, two, three, four, block]
   (reverse <$> readIORef key) `shouldReturn` [one, four, block]
-  (reverse <$> readIORef address) `shouldReturn` [two, block]
+  (reverse <$> readIORef addressLog) `shouldReturn` [two, block]
   (reverse <$> readIORef filtered) `shouldReturn` [three, block]
   (reverse <$> readIORef quiet) `shouldReturn` [block]
   (reverse <$> readIORef keyFirst) `shouldReturn` [one, four, block]
@@ -2668,12 +2671,12 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   one <- maybe (fail "The store is not a member of a fleet") return a.fleet
   let x = newXPub env "fleet" DeriveNormal
       q = "?derive=" <> deriveParam x
-      address = "/address/" <> T.unpack (at env x [0, 0])
+      addr = "/address/" <> T.unpack (at env x [0, 0])
       xpub = "/xpub/" <> x.text
       paths txid =
-        [ address <> "/balance",
-          address <> "/transactions/full",
-          address <> "/unspent",
+        [ addr <> "/balance",
+          addr <> "/transactions/full",
+          addr <> "/unspent",
           xpub <> q,
           xpub <> "/transactions/full" <> q,
           xpub <> "/unspent" <> q,
@@ -2691,7 +2694,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
       inPool txid = do
         let h = fromMaybe (error "bad txid") (hexToTxHash txid)
         redisRun env (Redis.hexists (cachePrefix env.net <> "pool:spends") (encode h))
-      listed url = length . arr . snd <$> getJSON url (address <> "/transactions")
+      listed url = length . arr . snd <$> getJSON url (addr <> "/transactions")
       about =
         [ xpub <> q,
           xpub <> "/balances" <> q,
@@ -2820,19 +2823,14 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
     -- own would keep its lines in a buffer of its own, and they would be
     -- printed out of step with the rest: when the fleet test failed, that
     -- made a health check that was prompt look seconds late.
-    member name f = withRamDir $ \dir -> do
+    member who f = withRamDir $ \dir -> do
       let config = env.memberIn dir
           shared = config.logger
-          named = shared {push = \line -> shared.push (name <> " " <> line)} :: Logger
-      withStore ((config :: StoreConfig) {logger = named}) $ \s ->
+          named = shared {push = \line -> shared.push (who <> " " <> line)} :: Logger
+      withStore (loggingTo named config) $ \s ->
         listening $ \(sock, server) ->
           withAsync (runWebSocket (webConfig named s) sock) $ \web ->
             link web >> f s server
-
--- | Run a second store, with its own database, syncing from the same node
--- and sharing the same Redis, while an action runs.
-withOther :: Env -> (Store -> IO a) -> IO a
-withOther env f = withRamDir $ \dir -> withStore (env.configIn dir) f
 
 -- | Wait until a store has the best block of the node.
 waitStore :: Env -> Store -> IO ()
@@ -2841,19 +2839,3 @@ waitStore env st =
     best <- bestBlockHash env.node
     ours <- Q.getBestBlock st.db
     return (fmap blockHashToHex ours == Just best)
-
--- | GET a path, with the status, the headers and the body of the answer.
-getWithHeaders :: Server -> String -> IO (Int, ResponseHeaders, Value)
-getWithHeaders server path = do
-  r <- Wreq.getWith (through server) (server.url <> path)
-  return
-    ( r ^. Wreq.responseStatus . Wreq.statusCode,
-      r ^. Wreq.responseHeaders,
-      body (r ^. Wreq.responseBody)
-    )
-
--- | The clock of Redis, in milliseconds.
-redisNowMs :: Env -> IO Integer
-redisNowMs env = do
-  (seconds, micros) <- redisRun env Redis.time
-  return (seconds * 1000 + micros `div` 1000)

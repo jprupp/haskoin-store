@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.
 
+### Changed
+- The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
+  -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
+  ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.
+
 ## [3.0.0] - Unreleased
 
 **The store becomes a full node**, on haskoin-core 4.0, haskoin-node 2.8
@@ -83,10 +88,12 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   compared with the node's `gettxoutsetinfo` and with a commitment pinned
   by haskoin-core, and loaded into the database with the place of every
   block. Every step ends with a marker and a start goes on from the last.
-  The headers go through the header chain of haskoin-core. No script is
+  The headers go through the header chain of haskoin-core. What an undo
+  record says of each spent output (amount, script, coinbase flag) is
+  checked against the output, and a false record is named. No script is
   run. `haskoin-store` does not read the settled files yet. Not written
   yet, as the document says: the bootstrap from the REST interface of a
-  node, the check of each spent output against the output it spends, the
+  node, the
   token files of Bitcoin Cash, and the rules of a block that run no script.
 - Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins` and `.Node`,
   and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)
@@ -232,6 +239,13 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   and `anyOrder` of `Haskoin.Store.Fleet.Pool.Order`, now properties of
   the tests; `goneOf` of `Haskoin.Store.Ingest.Ledger`. `View` of
   `Haskoin.Store.Database.Views.Readers` is `Live` or `Doomed`.
+- **Monad transformers**, except conduit's. `Atomic` of
+  `Haskoin.Store.Fleet.Atomic` is a plain function from the backend and
+  the state of the pass to the result and the state (the same semantics:
+  the state survives a stop); its API is unchanged. Steps that may fail
+  in `IO` are `Attempt` of `Haskoin.Store.Attempt`, a plain `IO (Either e a)`. `transformers` and `monad-control` are no
+  longer dependencies; `mtl` stays for one `runState` of the header memory
+  of haskoin-core, until haskoin-core drops its `StateT` instance.
 
 ### Fixed
 - **An offset or a limit of 2^32 or more is no longer taken for a small

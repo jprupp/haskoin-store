@@ -91,8 +91,6 @@ import Control.Concurrent.Async (replicateConcurrently)
 import Control.DeepSeq (force)
 import Control.Exception (bracket, evaluate)
 import Control.Monad (guard, unless)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, withExceptT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal (createAndTrim)
@@ -105,6 +103,7 @@ import Data.Maybe (mapMaybe)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Foreign.Ptr (plusPtr)
+import Haskoin.Store.Attempt (Attempt, attempt, io, mapFailure, orFail, runAttempt)
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
 import Haskoin.Validation.NodeFiles hiding (readBlock, readUndo, unmask)
 import Haskoin.Validation.NodeFiles.BlockTable (blockTable)
@@ -291,16 +290,16 @@ surveyFolder ::
   Int ->
   BlocksFolder ->
   IO (Either SurveyError Survey)
-surveyFolder readers folder = runExceptT $ do
+surveyFolder readers folder = runAttempt $ do
   undoWalks <- walkAll readers folder UndoFile undoRecords packUndo
   blockWalks <- walkAll readers folder BlockFile blockRecords blockTable
   -- Evaluated now, and the tables of the files joined now: the survey
   -- must not keep the walks of the block files beside the tree
-  strangeEnds <- lift . evaluate . force $ strange UndoFile undoWalks <> strange BlockFile blockWalks
-  blocks <- lift . evaluate $ mconcat (map (.records) (Map.elems blockWalks))
-  tree <- withExceptT Unmapped . ExceptT . pure $ linkBlocks folder.network blocks
+  strangeEnds <- io . evaluate . force $ strange UndoFile undoWalks <> strange BlockFile blockWalks
+  blocks <- io . evaluate $ mconcat (map (.records) (Map.elems blockWalks))
+  tree <- mapFailure Unmapped . orFail $ linkBlocks folder.network blocks
   pairings <-
-    lift . pooled readers (Map.toList undoWalks) $ \(number, walk) ->
+    io . pooled readers (Map.toList undoWalks) $ \(number, walk) ->
       let inFile = blocksOfFile tree number
           records = unpackUndo walk.records
        in case pairByOrder tree inFile records of
@@ -309,7 +308,7 @@ surveyFolder readers folder = runExceptT $ do
             Just byOrder -> (,[]) <$> evaluate (force byOrder)
             Nothing -> (,[number]) <$> pairWhole folder inFile number records
   -- Evaluated now: the survey must not keep the pairing of each file
-  (pairing, readWhole) <- lift . evaluate . force $ (foldMap fst pairings, concatMap snd pairings)
+  (pairing, readWhole) <- io . evaluate . force $ (foldMap fst pairings, concatMap snd pairings)
   pure
     Survey
       { tree,
@@ -349,10 +348,10 @@ walkAll ::
   Kind ->
   FileWalk record ->
   ([record] -> records) ->
-  ExceptT SurveyError IO (Map Int (Packed records))
+  Attempt SurveyError (Map Int (Packed records))
 walkAll readers folder kind walk pack = do
-  numbers <- lift (fileNumbers folder kind)
-  walks <- withExceptT Damaged . ExceptT $ sequence <$> pooled readers numbers packed
+  numbers <- io (fileNumbers folder kind)
+  walks <- mapFailure Damaged . attempt $ sequence <$> pooled readers numbers packed
   pure (Map.fromList (zip numbers walks))
   where
     -- Packed now, in the thread of the walk: the list of the records of a
@@ -389,9 +388,9 @@ pairAgain ::
   BlocksFolder ->
   Survey ->
   IO (Either SurveyError Survey)
-pairAgain number folder survey = runExceptT $ do
-  walk <- withExceptT Damaged . ExceptT $ walkFile folder UndoFile undoRecords number
-  new <- lift (pairWhole folder (blocksOfFile survey.tree number) number walk.records)
+pairAgain number folder survey = runAttempt $ do
+  walk <- mapFailure Damaged . attempt $ walkFile folder UndoFile undoRecords number
+  new <- io (pairWhole folder (blocksOfFile survey.tree number) number walk.records)
   pure
     Survey
       { tree = survey.tree,

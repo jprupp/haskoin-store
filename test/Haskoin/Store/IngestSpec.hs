@@ -23,7 +23,7 @@ module Haskoin.Store.IngestSpec (spec) where
 import Control.Monad (forM_)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (foldl', partition)
+import Data.List (partition)
 import Data.Sequence qualified as Seq
 import Haskoin.Store.Ingest
 import Haskoin.Store.Ingest.Model

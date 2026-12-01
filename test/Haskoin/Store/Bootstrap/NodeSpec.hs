@@ -5,7 +5,7 @@
 module Haskoin.Store.Bootstrap.NodeSpec
   ( spec,
 
-    -- * For the tests of the store that takes over
+    -- * For the end-to-end test and the store that takes over
     withNode,
     varied,
     copyBlocks,
@@ -28,6 +28,8 @@ import Haskoin (Block (..), BlockHash, BlockHeight, ChainFamily (..), Network (.
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
+import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
+import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.RegtestData (changeByte)
@@ -54,6 +56,17 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           handOver.commitment `shouldBe` commitmentOf net model
           inDb <- coinsOfDb net settings.dbDir
           (length inDb, sort inDb == Map.toAscList model) `shouldBe` (Map.size model, True)
+          -- an undo record that lies about who made an output, with a
+          -- right checksum: the bootstrap stops and names the spend (the
+          -- flag, as a record with another amount is seldom as long)
+          copyFolder (dir </> "node") (dir </> "lying")
+          let other (Utxo out h c) = Utxo out h (not c)
+          (lied, spender) <- plantUndo net (dir </> "lying") handOver.height other
+          bootstrap (settingsIn net (dir </> "lying") (dir </> "lied") Nothing) (\_ -> pure ()) >>= \case
+            Left (SpentDiffers _ found) ->
+              map (\m -> (m.height, m.tx, m.input)) found `shouldBe` [(lied, spender, 0)]
+            unnamed ->
+              expectationFailure ("the false record was not named: " <> either describeFailure (const "taken") unnamed)
           -- a byte of the undo data of a block changed: the bootstrap
           -- stops, and says which block
           places <- undoPlacesOf net (dir </> "node")
@@ -116,7 +129,10 @@ tokens :: Node -> IO ()
 tokens node = do
   coins <- rpc node "listunspent" []
   to <- getNewAddress node
-  coin <- case [c | Array cs <- [coins], c <- foldr (:) [] cs, field "vout" c == Just (Number 0)] of
+  let large c = case field "amount" c of
+        Just (Number n) -> n >= 1
+        _ -> False
+  coin <- case [c | Array cs <- [coins], c <- foldr (:) [] cs, field "vout" c == Just (Number 0), large c] of
     c : _ -> pure c
     [] -> fail "the wallet has no first output"
   let amount less = case field "amount" coin of

@@ -103,6 +103,9 @@ module Haskoin.Store.Settled.Build.Scan
     -- * The parts that the build deletes
     releaseParts,
 
+    -- * The digests of the outputs
+    digestsFile,
+
   )
 where
 
@@ -140,7 +143,8 @@ import Haskoin.Store.Settled.Build.Step (Settings (..), Step (ScanStep), startOv
 import Haskoin.Store.Settled.Build.Tip (chainPlaces)
 import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, Selector (..), drain, route, withBuckets)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmaskInPlace)
-import Haskoin.Store.Settled.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withRecordScans)
+import Haskoin.Store.Settled.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withDigestScans)
+import Haskoin.Store.Settled.Kernel.Digest (Digests, encodeSums, readSums, withDigests)
 import Haskoin.Validation.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, readBlock)
 import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, Doubt (..), LinkedBlock (..), chainBlock, chainLength)
@@ -151,6 +155,7 @@ import Haskoin.Store.Settled.Scan.Plan (chainEnd, FileBlocks (..), fileBlocks, f
 import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
 import System.Directory (removePathForcibly)
 import System.FilePath ((</>))
+import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, openFd)
 import System.Posix.Types (Fd)
@@ -349,6 +354,8 @@ bucketsOf plan = \case
 -- | What the tasks of a run share.
 data Run = Run
   { plan :: !Plan,
+    -- | the sums of the digests of the outputs, which every scan adds to
+    digests :: !Digests,
     folders :: !ScanFolders,
     node :: !BlocksFolder,
     chain :: !ChainMap,
@@ -383,9 +390,12 @@ scanFromNothing plan folders node chain doubts files seal report = do
   createFlat (txsFile folders) (8 * transactions)
   createFlat (txIdsFile folders) (8 * transactions)
   withBucketFiles Spends $ \spends -> withBucketFiles Fundings $ \fundings -> withBucketFiles Histories $ \histories -> withArena $ \arena -> do
-    let run =
+    key <- withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 16)
+    withDigests key blocks $ \digests -> do
+     let run =
           Run
             { plan,
+              digests,
               folders,
               node,
               chain,
@@ -399,15 +409,15 @@ scanFromNothing plan folders node chain doubts files seal report = do
               histories,
               totals,
               settled,
-              arena
-            }
-    scanCost <- runTasks run files report
-    (marker, finishing) <- timed $ do
-      marker <- finish run (sum [b.txCount | file <- files, b <- fileBlocks file])
-      seal marker
-      pure marker
-    let bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)]]
-    pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = 16 * marker.transactions + 48 * blocks, finishing})
+               arena
+             }
+     scanCost <- runTasks run files report
+     (marker, finishing) <- timed $ do
+       marker <- finish run (sum [b.txCount | file <- files, b <- fileBlocks file])
+       seal marker
+       pure marker
+     let bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)]]
+     pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = 16 * marker.transactions + 48 * blocks, finishing})
   where
     blocks = chainLength chain
     firstTxs = firstTxNumbers chain
@@ -531,7 +541,7 @@ scanLoaded run task loaded = do
   jobs <- settleDoubts run loaded (sortOn (.height) (fileJobs run.firstTxs loaded.blocks))
   left <- newIORef jobs
   spent <- newIORef (mempty :: ScanCost)
-  ((), whole) <- timed . void . withRecordScans run.addresses (recordCapacity loaded.blocks) loaded.blockBytes loaded.undoBytes jobs $ \batch -> do
+  ((), whole) <- timed . void . withDigestScans (Just run.digests) run.addresses (recordCapacity loaded.blocks) loaded.blockBytes loaded.undoBytes jobs $ \batch -> do
     these <- atomicModifyIORef' left (\waiting -> let (now, later) = splitAt (length batch.blocks) waiting in (later, now))
     results <- mapM (uncurry (accepted run)) (zip these batch.blocks)
     cost <- storeBatch run task (zip these results) batch
@@ -665,6 +675,8 @@ finish run transactions = do
   bracket (openFd path WriteOnly defaultFileFlags {creat = Just 0o644, exclusive = True}) closeFd $ \descriptor -> do
     VS.unsafeWith totals (\bytes -> writeWhole path descriptor (castPtr bytes) (48 * VS.length totals))
     fileSynchronise descriptor
+  -- The sums of the digests, for the step that reads the unspent outputs
+  writeDurably (digestsFile run.folders) . encodeSums =<< readSums run.digests
   settled <- sortOn (.height) <$> readIORef run.settled
   unless (null settled) (writeDurably (settledFile run.folders) (encodeSettled settled))
   mapConcurrently_ syncBuckets [run.spends, run.fundings, run.histories]
@@ -743,3 +755,8 @@ readStart arena path wanted
                     0 -> pure got
                     more -> fill (got + fromIntegral more)
         (memory,) <$> fill 0
+
+-- | The file of the sums of the digests of the outputs, which the scan
+-- leaves in its folder ("Haskoin.Store.Settled.Kernel.Digest").
+digestsFile :: ScanFolders -> FilePath
+digestsFile folders = scanFolder folders </> "digests"

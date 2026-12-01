@@ -80,6 +80,7 @@ module Haskoin.Store.Settled.Kernel.ScanRecords
 
     -- * The blocks of a file
     withRecordScans,
+    withDigestScans,
     Batch (..),
     batchBlocks,
     copyRecords,
@@ -102,7 +103,8 @@ import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.ForeignPtr (newForeignPtr_)
 import Foreign.Marshal.Alloc (allocaBytes, free)
 import Foreign.Marshal.Array (advancePtr, allocaArray, mallocArray, newArray, peekArray, pokeArray)
-import Foreign.Ptr (Ptr, WordPtr, castPtr, plusPtr, ptrToWordPtr)
+import Foreign.Ptr (Ptr, WordPtr, castPtr, nullPtr, plusPtr, ptrToWordPtr)
+import Haskoin.Store.Settled.Kernel.Digest (Digests, digestsPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Crypto.Hash (Hash256)
@@ -220,7 +222,22 @@ copyRecords records = do
 -- of the kernel writes over the records of the call before: the action
 -- must keep nothing of a batch.
 withRecordScans :: AddressKinds -> Capacity -> ByteString -> ByteString -> [BlockJob] -> (Batch -> IO a) -> IO [a]
-withRecordScans (AddressKinds kinds) asked blockBytes undoBytes jobs action =
+withRecordScans = withDigestScans Nothing
+
+-- | 'withRecordScans', which also adds the digests of the outputs that
+-- the blocks make and spend to the sums of the caller, when it has some
+-- ("Haskoin.Store.Settled.Kernel.Digest"). A block that is refused adds
+-- nothing.
+withDigestScans ::
+  Maybe Digests ->
+  AddressKinds ->
+  Capacity ->
+  ByteString ->
+  ByteString ->
+  [BlockJob] ->
+  (Batch -> IO a) ->
+  IO [a]
+withDigestScans digests (AddressKinds kinds) asked blockBytes undoBytes jobs action =
   unsafeUseAsCStringLen blockBytes $ \(blockData, blockSize) ->
     unsafeUseAsCStringLen undoBytes $ \(undoData, undoSize) ->
       -- Memory of the C heap, as the call is safe
@@ -231,7 +248,7 @@ withRecordScans (AddressKinds kinds) asked blockBytes undoBytes jobs action =
                   | from >= count = pure []
                   | otherwise = do
                       (done, counts) <- callKernel buffers $ \records ->
-                        c_scanRecords (castPtr blockData) (fromIntegral blockSize) (castPtr undoData) (fromIntegral undoSize) (jobArray `advancePtr` from) (fromIntegral (count - from)) kinds records (results `advancePtr` from)
+                        c_scanRecords (castPtr blockData) (fromIntegral blockSize) (castPtr undoData) (fromIntegral undoSize) (jobArray `advancePtr` from) (fromIntegral (count - from)) kinds records (maybe nullPtr digestsPtr digests) (results `advancePtr` from)
                       -- A call that does no job could not fit its first
                       -- block, and gave it a refusal: the scan takes it
                       -- as done, and goes on. This never happens, as
@@ -461,7 +478,7 @@ kernelJob job =
 -- | @haskoin_store_scan_records@: scans the blocks of these jobs with
 -- their undo records into the arrays, and gives the count of the jobs
 -- that it did.
-foreign import ccall safe "haskoin_store_scan_records"
+foreign import ccall safe "haskoin_store_scan_records_digests"
   c_scanRecords ::
     Ptr Word8 ->
     CSize ->
@@ -471,6 +488,7 @@ foreign import ccall safe "haskoin_store_scan_records"
     CSize ->
     Word32 ->
     Ptr KernelRecords ->
+    Ptr () ->
     Ptr KernelBlock ->
     IO CSize
 

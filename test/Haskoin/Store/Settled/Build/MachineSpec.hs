@@ -62,9 +62,10 @@ spec = do
       held <- residentBytes
       mapM_ free kept
       -- 16 blocks of 1 MiB are 16 MiB, of which each gives back its whole
-      -- pages, 255 of 4 KiB at least: 15.9 MiB. At least 15 MiB,
-      -- 15,728,640 bytes, since the process moves meanwhile
-      holding - held `shouldSatisfy` (>= 15728640)
+      -- pages, 255 of 4 KiB at least: 15.9 MiB. At least 12 MiB, since
+      -- the process moves meanwhile: beside other test processes, 14.8
+      -- MiB were seen
+      holding - held `shouldSatisfy` (>= 12 * 1024 * 1024)
     -- A thread that frees everything at the end of an arena of its own
     -- keeps it: that needs the one arena of the program of the bootstrap
     -- (cbits/haskoin_store_one_arena.c), which the tests do not link.

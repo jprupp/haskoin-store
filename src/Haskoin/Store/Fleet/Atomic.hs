@@ -135,10 +135,6 @@ module Haskoin.Store.Fleet.Atomic
   )
 where
 
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
-import Control.Monad.Trans.Reader (ReaderT, ask, runReaderT)
-import Control.Monad.Trans.State.Strict (StateT, gets, modify', runStateT)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -541,20 +537,54 @@ data Session = Session
 -- A decision is run more than once ('runAtomic'), so it must be the same
 -- computation each time: it is, having nothing to differ by but its
 -- answers.
-newtype Atomic m a = Atomic (ReaderT (Backend m) (ExceptT Stop (StateT Session m)) a)
-  deriving newtype (Functor, Applicative, Monad)
+--
+-- It is a plain function, with no monad transformer: from what runs the
+-- decision and the state of the pass, to what the underlying monad @m@
+-- gives, which is how the decision ended and the state of the pass at its
+-- end. The state survives a stop (a stopped pass still tells which
+-- questions it asked), and it is strict in its spine as @StateT@ of
+-- @transformers@ was: a step is sequenced before the next one.
+newtype Atomic m a = Atomic (Backend m -> Session -> m (Either Stop a, Session))
 
--- | The state of a decision.
-session :: (Monad m) => StateT Session m a -> Atomic m a
-session = Atomic . lift . lift
+instance (Monad m) => Functor (Atomic m) where
+  fmap f (Atomic g) = Atomic $ \with s -> do
+    (r, s') <- g with s
+    return (f <$> r, s')
+
+instance (Monad m) => Applicative (Atomic m) where
+  pure a = Atomic $ \_ s -> return (Right a, s)
+  Atomic f <*> Atomic g = Atomic $ \with s -> do
+    (rf, s') <- f with s
+    case rf of
+      Left e -> return (Left e, s')
+      Right h -> do
+        (ra, s'') <- g with s'
+        return (h <$> ra, s'')
+
+instance (Monad m) => Monad (Atomic m) where
+  Atomic g >>= k = Atomic $ \with s -> do
+    (r, s') <- g with s
+    case r of
+      Left e -> return (Left e, s')
+      Right a -> let Atomic h = k a in h with s'
+
+-- | The state of the decision, as it is now.
+current :: (Monad m) => Atomic m Session
+current = Atomic $ \_ s -> return (Right s, s)
+
+-- | Change the state of the decision. The new state is evaluated at once.
+change :: (Monad m) => (Session -> Session) -> Atomic m ()
+change f = Atomic $ \_ s -> let s' = f s in s' `seq` return (Right (), s')
 
 -- | Stop a decision.
 stop :: (Monad m) => Stop -> Atomic m a
-stop = Atomic . lift . throwE
+stop e = Atomic $ \_ s -> return (Left e, s)
 
 -- | Something of what runs the decision.
 backend :: (Monad m) => (Backend m -> m a) -> Atomic m a
-backend f = Atomic (ask >>= lift . lift . lift . f)
+backend f = Atomic $ \with s -> do
+  a <- f with
+  return (Right a, s)
 
 -- | Why a decision stopped before its end: it asked what cannot be
 -- answered, or it was to write to a key that a mark guards while Redis
@@ -593,22 +623,22 @@ data Stop
 -- out, and the emptying of the pool.
 guarding :: (Monad m) => Key -> Atomic m ()
 guarding mark = do
-  s <- session (gets id)
+  s <- current
   let q = Exists mark
   if s.free || Set.member mark s.clear
     then return ()
     else case Map.lookup q s.said of
       Just (Flag True) -> stop (Held mark)
-      Just _ -> session (modify' (\x -> x {used = Set.insert q x.used, clear = Set.insert mark x.clear}))
+      Just _ -> change ((\x -> x {used = Set.insert q x.used, clear = Set.insert mark x.clear}))
       -- Redis was not asked: this pass does not count, and goes on as if
       -- it had no mark
-      Nothing -> session (modify' (\x -> x {missed = Set.insert q x.missed}))
+      Nothing -> change ((\x -> x {missed = Set.insert q x.missed}))
 
 -- | From here on the decision writes to guarded keys whatever is marked.
 -- For the decisions that are made among marked transactions: the taking
 -- out of those, and the emptying of the pool with its marks.
 unguarded :: (Monad m) => Atomic m ()
-unguarded = session (modify' (\s -> s {free = True}))
+unguarded = change ((\s -> s {free = True}))
 
 -- | The clock of Redis, in milliseconds: read once in a decision, and the
 -- same every time after, however many times Redis is asked before the
@@ -629,11 +659,11 @@ unguarded = session (modify' (\s -> s {free = True}))
 -- live, and was refused, turn after turn.
 clock :: (Monad m) => Atomic m Integer
 clock =
-  session (gets (.clockAt)) >>= \case
+  (.clockAt) <$> current >>= \case
     Just t -> return t
     Nothing -> do
       t <- backend (.time)
-      session (modify' (\s -> s {clockAt = Just t}))
+      change ((\s -> s {clockAt = Just t}))
       return t
 
 -- | Name questions that the decision will probably ask, so that Redis is
@@ -642,7 +672,7 @@ clock =
 -- the script only if the decision asks for it. It changes how many round
 -- trips a decision takes, and nothing else.
 prefetch :: (Monad m) => [Query] -> Atomic m ()
-prefetch qs = session . modify' $ \s ->
+prefetch qs = change $ \s ->
   s {missed = foldl' (\m q -> if Map.member q s.said then m else Set.insert q m) s.missed qs}
 
 -- | A question to name ahead, with those that its answer names: what a
@@ -679,14 +709,14 @@ data Ahead = Ahead !Query (Answer -> [Ahead])
 -- a pass, and too much costs its answer.
 ahead :: (Monad m) => [Ahead] -> Atomic m Bool
 ahead hints = do
-  s <- session (gets id)
+  s <- current
   let go ready missing = \case
         [] -> (ready, missing)
         Ahead q next : rest -> case Map.lookup q s.said of
           Just a -> go ready missing (next a <> rest)
           Nothing -> go False (Set.insert q missing) rest
       (answered, missed) = go True s.missed hints
-  session (modify' (\x -> x {missed}))
+  change ((\x -> x {missed}))
   return answered
 
 -- | The answer of a Redis that has nothing: what a pass goes on with for a
@@ -710,16 +740,16 @@ nothing = \case
 -- since. The decision depends on what Redis said from here on.
 query :: (Monad m) => Query -> Atomic m Answer
 query q = do
-  s <- session (gets id)
+  s <- current
   let written = writesTo q s
   case Map.lookup q s.said of
     Just before -> do
-      session (modify' (\x -> x {used = Set.insert q x.used}))
+      change ((\x -> x {used = Set.insert q x.used}))
       either (stop . Cannot) return (replay q before written)
     -- Redis was not asked: this pass will not count, and goes on only to
     -- find what else there is to ask
     Nothing -> do
-      session (modify' (\x -> x {missed = Set.insert q x.missed}))
+      change ((\x -> x {missed = Set.insert q x.missed}))
       return (either (const (nothing q)) id (replay q (nothing q) written))
 
 -- | 'query' several.
@@ -781,7 +811,7 @@ cellOfOp = \case
 -- | Add a write to those of the decision. Nothing is changed in Redis
 -- until the decision ends and the script finds its answers still true.
 write :: (Monad m) => Op -> Atomic m ()
-write op = session . modify' $ \s ->
+write op = change $ \s ->
   let n = s.next
       s' = s {next = n + 1, ops = s.ops |> op}
    in case opKey op of
@@ -823,7 +853,7 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
     -- with the clock that an earlier pass read, if one did: the clock of
     -- a decision is read once, and not once in each pass
     go known rounds before = do
-      (r, s) <- runStateT (runExceptT (runReaderT f with)) (start known before)
+      (r, s) <- f with (start known before)
       if Set.null s.missed
         then return $ case r of
           Left (Cannot why) -> Stuck why

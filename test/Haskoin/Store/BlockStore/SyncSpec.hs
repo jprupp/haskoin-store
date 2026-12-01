@@ -341,7 +341,8 @@ spec = describe "Block download" $ do
     let wait = 5 :: NominalDiffTime
         asked = request [hash 1] (fromMaybe (idle t0) (start t0 (0 :: Int) (idle t0)))
         -- the tick at 11 seconds finds peer 0 stalled and pings 1 and 2
-        (Just (n, pinged), searching) = ping (at 11) 3 [1, 2] asked
+        (sent, searching) = ping (at 11) 3 [1, 2] asked
+        (n, pinged) = fromMaybe (0, []) sent
     it "is chosen at once, and the stalled peer is passed over for it" $ do
       pinged `shouldBe` [1, 2]
       stalled stall timeout (at 11) asked `shouldBe` Just 0
@@ -361,7 +362,8 @@ spec = describe "Block download" $ do
 
   describe "Looking for a peer to ask" $ do
     let wait = 5 :: NominalDiffTime
-        (Just (n, _), searching) = ping (at 0) 7 [0, 1] (idle t0)
+        (sent, searching) = ping (at 0) 7 [0, 1 :: Int] (idle t0)
+        n = maybe 0 fst sent
     it "pings the peers once, all with the same nonce" $ do
       n `shouldBe` 7
       probing searching `shouldBe` True

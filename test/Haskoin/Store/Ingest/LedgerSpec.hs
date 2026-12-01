@@ -2,9 +2,7 @@
 -- ("Haskoin.Store.Ingest.Ledger"), T1 and T2 of
 -- @docs\/mempool-ingestion.md@, as properties over random sequences of
 -- every function that changes a ledger. They replace the refinement types
--- that Liquid Haskell once checked of the same functions. Each was seen to
--- fail with a fault put into the ledger once: 'put' without its check of
--- the room, and 'leave' that forgot to say so.
+-- that Liquid Haskell once checked of the same functions.
 module Haskoin.Store.Ingest.LedgerSpec (spec) where
 
 import Data.Map.Strict qualified as Map

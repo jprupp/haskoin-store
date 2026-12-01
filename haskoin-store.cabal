@@ -76,12 +76,14 @@ source-repository head
 library
   exposed-modules:
       Haskoin.Store
+      Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
       Haskoin.Store.BlockStore
       Haskoin.Store.BlockStore.Sync
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
       Haskoin.Store.Bootstrap.Node
+      Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
@@ -162,6 +164,7 @@ library
       Haskoin.Store.Settled.Files.Txids
       Haskoin.Store.Settled.Files.Txs
       Haskoin.Store.Settled.Files.Vlq
+      Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
       Haskoin.Store.Settled.Kernel.Route
@@ -171,6 +174,12 @@ library
       Haskoin.Store.Settled.Kernel.Sort
       Haskoin.Store.Settled.Kernel.Spend
       Haskoin.Store.Settled.Node.BlocksFolder
+      Haskoin.Store.Settled.Read
+      Haskoin.Store.Settled.Read.Addresses
+      Haskoin.Store.Settled.Read.Blocks
+      Haskoin.Store.Settled.Read.Confirmed
+      Haskoin.Store.Settled.Read.Index
+      Haskoin.Store.Settled.Read.Txs
       Haskoin.Store.Settled.Scan.AddressKey
       Haskoin.Store.Settled.Scan.BuildRecord
       Haskoin.Store.Settled.Scan.Chain
@@ -254,7 +263,6 @@ library
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -267,7 +275,6 @@ library
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -325,7 +332,6 @@ library integration
     , http-client
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -341,7 +347,6 @@ library integration
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -395,7 +400,6 @@ executable haskoin-store
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -409,7 +413,6 @@ executable haskoin-store
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -466,7 +469,6 @@ executable haskoin-store-bootstrap
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -480,7 +482,6 @@ executable haskoin-store-bootstrap
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -498,6 +499,7 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockStore.SyncSpec
       Haskoin.Store.Bootstrap.CoinsSpec
@@ -513,7 +515,9 @@ test-suite spec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec
       Haskoin.Store.DownloadSpec
+      Haskoin.Store.EndToEndSpec
       Haskoin.Store.ExceptionSpec
+      Haskoin.Store.Explicit
       Haskoin.Store.Fleet.Atomic.CellsSpec
       Haskoin.Store.Fleet.AtomicSpec
       Haskoin.Store.Fleet.CacheSpec
@@ -537,6 +541,7 @@ test-suite spec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.NodeAxiomsSpec
       Haskoin.Store.OutageSpec
+      Haskoin.Store.Records
       Haskoin.Store.Scripted
       Haskoin.Store.Settled.Build.AddressesFilesSpec
       Haskoin.Store.Settled.Build.AddressesPlanSpec
@@ -660,7 +665,6 @@ test-suite spec
     , http-types >=0.12.6 && <0.13
     , integration
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -676,7 +680,6 @@ test-suite spec
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -732,7 +735,6 @@ benchmark bootstrap-chain
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -745,7 +747,6 @@ benchmark bootstrap-chain
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4
@@ -807,7 +808,6 @@ benchmark haskoin-store-bench
     , http-types >=0.12.6 && <0.13
     , integration
     , lens >=5.3.6 && <5.4
-    , monad-control >=1.0.3.1 && <1.1
     , mtl >=2.3.2 && <2.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
@@ -820,7 +820,6 @@ benchmark haskoin-store-bench
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
-    , transformers >=0.6.3.0 && <0.7
     , unix >=2.8.8.0 && <2.9
     , unordered-containers >=0.2.21 && <0.3
     , vault >=0.3.2.0 && <0.4

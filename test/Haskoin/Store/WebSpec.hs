@@ -1,9 +1,8 @@
+{-# LANGUAGE RecordWildCards #-}
 module Haskoin.Store.WebSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -130,8 +129,10 @@ spec = do
   describe "ailments" $ do
     it "names what fails of a health check" $ do
       ailments well `shouldBe` ""
-      let behind = well {blocks = BlockHealth {headers = 105, blocks = 100, max = 3}} :: HealthCheck
-          alone = behind {peers = CountHealth {count = 0, min = 1}} :: HealthCheck
+      let HealthCheck {..} = well
+          late = BlockHealth {headers = 105, blocks = 100, max = 3}
+          behind = HealthCheck {blocks = late, ..}
+          alone = HealthCheck {blocks = late, peers = CountHealth {count = 0, min = 1}, ..}
       ailments behind `shouldBe` "5 blocks behind the headers"
       ailments alone `shouldBe` "5 blocks behind the headers, 0 peers"
   describe "decodeTxBody" $ do

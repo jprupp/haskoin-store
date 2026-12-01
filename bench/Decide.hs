@@ -310,8 +310,8 @@ decided shape pool db n = do
   when (answers == 0) (error "A move that asked nothing")
   -- the same move with what leaves only marked, and then taken out a
   -- few transactions at a time
-  (ms, asked, wrote, calls, after1) <- step db mark
-  printf "  marked: %d ms, %d answers, %d writes, in %d calls\n" ms asked wrote calls
+  (ms, marked, wrote, calls, after1) <- step db mark
+  printf "  marked: %d ms, %d answers, %d writes, in %d calls\n" ms marked wrote calls
   let chunks = pieces 200 confirmed
       go (total, longest, most, d) chunk = do
         (t, _, w, _, d') <- step d (D.takeOut keys chunk)
@@ -324,9 +324,9 @@ decided shape pool db n = do
     longest
     most
   where
-    pieces n xs = case splitAt n xs of
+    pieces k xs = case splitAt k xs of
       (a, []) -> [a]
-      (a, rest) -> a : pieces n rest
+      (a, rest) -> a : pieces k rest
     -- decide against a model, and carry out: how long the deciding took,
     -- its answers, its writes, how many times the model was asked, and
     -- the model after it
