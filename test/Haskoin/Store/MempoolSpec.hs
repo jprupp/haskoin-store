@@ -32,6 +32,7 @@ module Haskoin.Store.MempoolSpec
     withBed,
     withBedOf,
     withMember,
+    withMemberOf,
     bare,
     chainOf,
     fund,

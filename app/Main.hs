@@ -143,6 +143,7 @@ data Config = Config
     blockPing :: !Int,
     maxPeerLife :: !Int,
     mempoolTimeout :: !Int,
+    maxMempool :: !Int,
     maxPeers :: !Int,
     statsd :: !Bool,
     statsdHost :: !String,
@@ -231,6 +232,8 @@ defConfig = do
     env "BLOCK_WINDOW" 64 readMaybe
   mempoolTimeout <-
     env "MEMPOOL_TIMEOUT" 14 readMaybe
+  maxMempool <-
+    env "MAX_MEMPOOL" 0 readMaybe
   peerTimeout <-
     env "PEER_TIMEOUT" 30 readMaybe
   blockStall <-
@@ -703,6 +706,13 @@ config c = do
         <> helpEnv "MEMPOOL_TIMEOUT" "Cull old mempool transactions"
         <> showDefault
         <> value c.mempoolTimeout
+  maxMempool <-
+    option auto $
+      metavar "MB"
+        <> long "max-mempool"
+        <> helpEnv "MAX_MEMPOOL" "Memory of the mempool, as -maxmempool of the node (0 = its default)"
+        <> showDefault
+        <> value c.maxMempool
   peerTimeout <-
     option auto $
       metavar "SECONDS"
@@ -1039,6 +1049,7 @@ run cfg =
                 },
             blockWindow = cfg.blockWindow,
             mempoolTimeout = cfg.mempoolTimeout,
+            maxMempool = cfg.maxMempool,
             peerTimeout = fromIntegral cfg.peerTimeout,
             blockStall = fromIntegral cfg.blockStall,
             blockPing = fromIntegral cfg.blockPing,

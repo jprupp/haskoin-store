@@ -538,8 +538,30 @@ cashRefusal chain origin inPool tx rej = case rej.reason of
         _ -> Refused (r TxNotRelayed) message
   where
     reason = CashTx.rejectReason rej.reason
-    message = reason <> " (code " <> T.pack (show (CashAccept.rejectionCodeNumber rej.code)) <> ")"
+    message =
+      reason
+        <> maybe "" (", " <>) (cashDebug rej.reason)
+        <> " (code "
+        <> T.pack (show (CashAccept.rejectionCodeNumber rej.code))
+        <> ")"
     r kind = TxRefusal {kind, reason, punish = rej.dos >= 100}
+
+-- | The debug message of a refusal of Bitcoin Cash Node, which
+-- @FormatStateMessage@ writes after the reason: those of
+-- @AcceptToMemoryPoolWorker@ and @Consensus::CheckTxInputs@ whose values
+-- the refusal holds. Others are not written: @bad-txns-in-belowout@ and
+-- the like then lack the values that the node gives.
+cashDebug :: CashTx.TxError -> Maybe Text
+cashDebug = \case
+  CashTx.TxAbsurdlyHighFee fee most -> Just (shown fee <> " > " <> shown most)
+  CashTx.TxMempoolMinFeeNotMet fee least -> Just (shown fee <> " < " <> shown least)
+  CashTx.TxPrematureCoinbaseSpend _ depth -> Just ("tried to spend coinbase at depth " <> shown depth)
+  CashTx.TxInputsMissingOrSpent _ -> Just "CheckTxInputs: inputs missing/spent"
+  CashTx.TxInputUnspendable _ -> Just "CheckTxInputs: input scriptPubKey is unspendable"
+  _ -> Nothing
+  where
+    shown :: (Show a) => a -> Text
+    shown = T.pack . show
 
 -- | The reason of Bitcoin Cash Node as the store says it.
 cashWhy :: Cash.RemovalReason -> Why

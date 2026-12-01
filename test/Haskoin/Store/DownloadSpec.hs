@@ -199,6 +199,7 @@ withStoreOf nodes seen stall go =
           xpubs = defaultXPubConfig,
           blockWindow = 64,
           mempoolTimeout = 14,
+          maxMempool = 0,
           peerTimeout = 60,
           blockStall = stall,
           blockPing = 5,
