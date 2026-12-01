@@ -496,6 +496,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.Model
       Haskoin.Store.Bootstrap.NodeSpec
+      Haskoin.Store.Bootstrap.RandomSpec
       Haskoin.Store.BootstrapSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.MergeSpec
