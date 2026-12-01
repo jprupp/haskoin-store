@@ -277,6 +277,7 @@ import Haskoin.Store.Web.Admission
 import Haskoin.Store.Web.Congestion (snooze)
 import Haskoin.Store.Web.Docs (swaggerPage, swaggerYaml)
 import Haskoin.Store.Web.Events
+import Haskoin.Store.Web.Paging (countLimit, pageLimit, pageOffset)
 import Haskoin.Store.Web.Pieces
   ( Piece,
     around,
@@ -2161,7 +2162,8 @@ handleMempool st (GetMempool limitM (OffsetParam o)) =
   withMetrics st (.mempool) $ do
     WebLimits {..} <- pure st.config.limits
     let wl' = WebLimits {maxItemCount = 0, ..}
-        l = Limits (validateLimit wl' False limitM) (fromIntegral o) Nothing
+    offset <- checkOffset st o
+    let l = Limits (validateLimit wl' False limitM) offset Nothing
     map snd <$> st.query.getMempoolPage l
 
 -- | Middleware that serves @\/events@ over a WebSocket: each new block and
@@ -2777,8 +2779,8 @@ handleBinfoUnspent st req =
           .| (dropWhileC mn >> takeC limit .| sinkList)
     streamEncoding (marshalEncoding net (BinfoUnspents bus))
   where
-    get_limit = min 1000 . fromIntegral <$> paramOr req readNat "limit" 250
-    get_min_conf = fromIntegral <$> paramOr req readNat "confirmations" 0
+    get_limit = saturate . min 1000 <$> paramOr req readNat "limit" 250
+    get_min_conf = saturate <$> paramOr req readNat "confirmations" 0
 
 -- | Stream the unspent outputs of xpubs and addresses, newest first, in the
 -- Blockchain.info format.
@@ -3270,10 +3272,9 @@ handleMultiAddr st req =
 -- | Number of items requested in a parameter, within the limits.
 getBinfoCount :: WebState -> Req -> Text -> IO Int
 getBinfoCount st req str = do
-  let d = st.config.limits.defItemCount
-  let x = st.config.limits.maxFullItemCount
-  i <- fromIntegral <$> paramOr req readNat str (fromIntegral d)
-  return (fromIntegral (if x == 0 then i else min x i) :: Int)
+  let limits = st.config.limits
+  i <- param req str >>= mapM (readParam readNat str)
+  return (fromIntegral (countLimit limits.maxFullItemCount limits.defItemCount i))
 
 -- | Offset requested in the @offset@ parameter. Responds with an error if above the maximum.
 getBinfoOffset ::
@@ -3281,13 +3282,8 @@ getBinfoOffset ::
   Req ->
   IO Int
 getBinfoOffset st req = do
-  let x = st.config.limits.maxOffset
-  o <- fromIntegral <$> paramOr req readNat "offset" 0
-  when (o > x) $
-    raise st $
-      UserError $
-        "offset exceeded: " <> show o <> " > " <> show x
-  return (fromIntegral o :: Int)
+  o <- paramOr req readNat "offset" 0
+  fromIntegral <$> checkOffset st o
 
 -- | Handler for @GET \/blockchain\/rawaddr\/:addr@: balance and transactions of an
 -- address or xpub, as Blockchain.info; also at @\/blockchain\/address\/:addr@
@@ -4101,11 +4097,15 @@ decodeTxBody net body =
 parseOffset :: WebState -> Req -> IO OffsetParam
 parseOffset st req = do
   res@(OffsetParam o) <- paramDef st req
-  let limits = st.config.limits
-  when (limits.maxOffset > 0 && fromIntegral o > limits.maxOffset) $
-    raise st . UserError $
-      "offset exceeded: " <> show o <> " > " <> show limits.maxOffset
-  return res
+  res <$ checkOffset st o
+
+-- | An offset that a request asks for, as the database takes it. Responds
+-- with an error if it is above the maximum of the server, or above what
+-- the database can take when the server has none ('pageOffset').
+checkOffset :: WebState -> Natural -> IO Word32
+checkOffset st o = case pageOffset st.config.limits.maxOffset o of
+  Right offset -> return offset
+  Left most -> raise st . UserError $ "offset exceeded: " <> show o <> " > " <> show most
 
 -- | The best block, if there is one.
 bestBlock :: StoreRead -> IO (Maybe BlockData)
@@ -4140,20 +4140,17 @@ paramToLimits ::
   IO Limits
 paramToLimits st full (LimitsParam limitM o startM) = do
   let wl = st.config.limits
-  Limits (validateLimit wl full limitM) (fromIntegral o) <$> parseStart st startM
+  offset <- checkOffset st o.get
+  Limits (validateLimit wl full limitM) offset <$> parseStart st startM
 
--- | Limit of a query: the requested one or the default, but no more than the maximum.
+-- | Limit of a query: the requested one or the default, but no more than
+-- the maximum ('pageLimit').
 validateLimit :: WebLimits -> Bool -> Maybe LimitParam -> Word32
-validateLimit wl full limitM =
-  f m $ maybe d (fromIntegral . (.get)) limitM
+validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM)
   where
-    m
+    most
       | full && wl.maxFullItemCount > 0 = wl.maxFullItemCount
       | otherwise = wl.maxItemCount
-    d = wl.defItemCount
-    f a 0 = a
-    f 0 b = b
-    f a b = min a b
 
 ---------------
 -- Utilities --
@@ -4424,6 +4421,12 @@ invalidParam name t =
 -- | A count, offset or number of confirmations: a whole number, not negative.
 readNat :: Text -> Maybe Natural
 readNat t = readMaybe (T.unpack t) >>= \(n :: Integer) -> if n < 0 then Nothing else Just (fromInteger n)
+
+-- | A natural number in a type with bounds: the largest of the type if the
+-- number is larger. A plain 'fromIntegral' would keep the low bits only, and
+-- turn @4294967296@ into @0@ in 32 bits.
+saturate :: forall a. (Bounded a, Integral a) => Natural -> a
+saturate n = fromIntegral (min n (fromIntegral (maxBound :: a)))
 
 -- | @true@ or @false@, in any case.
 readBool :: Text -> Maybe Bool

@@ -6,6 +6,32 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+- **An offset or a limit of 2^32 or more is no longer taken for a small
+  one.** The parameters `offset`, `limit` and `n` are read as natural
+  numbers of any size and were cut to 32 bits before they were compared
+  with the limits of the server: `offset=4294967296` passed the maximum
+  as an offset of 0, and `limit=4294967297` was a limit of 1. Such an
+  offset is now refused with 400, as one past the maximum is, and such a
+  limit is cut down to the maximum (`Haskoin.Store.Web.Paging`). The
+  `limit` and `confirmations` of `/blockchain/unspent` are cut down the
+  same way.
+- **`MAX_OFFSET=0` is no limit for the API of Blockchain.info too.** Its
+  endpoints refused every offset above 0 with that setting.
+
+### Added
+- **More proofs of Liquid Haskell, and one command for all of them.**
+  `scripts/liquid.sh` runs every proof under a memory cap and lists the
+  modules proved, with the time and the peak memory. New: the limit and
+  offset of a page (`Haskoin.Store.Web.Paging`), and the count of the
+  readers of each view of the database, so that no snapshot is released
+  while it is read or left doomed with nobody to release it
+  (`Haskoin.Store.Database.Views.Readers`, now a pure machine that
+  `Haskoin.Store.Database.Views` drives). `scripts/coverage.sh` measures
+  which lines the tests run. `docs/coverage.md` says, for each module that
+  stays, what must never happen there and whether it is proved, checked,
+  tested or neither.
+
 ## [3.0.0] - Unreleased
 
 The store on haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0,
