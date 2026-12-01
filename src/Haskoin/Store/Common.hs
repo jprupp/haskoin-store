@@ -101,7 +101,7 @@ import Data.Time.Clock.System
   )
 import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
-import Haskoin hiding (Chain)
+import Haskoin
 import Haskoin.Node (Chain, Peer, chainRunHeaders)
 import Haskoin.Store.Data
   ( Balance (..),

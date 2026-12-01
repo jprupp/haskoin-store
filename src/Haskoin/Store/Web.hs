@@ -208,7 +208,7 @@ import Database.RocksDB
 import Haskoin.Address
 import Haskoin.Block qualified as H
 import Haskoin.Crypto.Keys
-import Haskoin.Network hiding (Chain)
+import Haskoin.Network
 import Haskoin.Node
   ( Chain,
     LogLevel (..),

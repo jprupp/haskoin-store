@@ -154,7 +154,7 @@ import Foreign.C.Error (throwErrnoIfMinus1Retry, throwErrnoIfMinus1Retry_)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import GHC.Generics (Generic)
-import Haskoin (Block, BlockHash, BlockHeight, Chain (..), Network (..))
+import Haskoin (Block, BlockHash, BlockHeight, ChainFamily (..), Network (..))
 import Haskoin.Validation.NodeFiles
   ( BlockRecord (..),
     File (..),

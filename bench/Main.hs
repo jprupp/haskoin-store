@@ -66,7 +66,7 @@ import Data.Vector qualified as V
 import Data.Word (Word32)
 import Decide (decideBench)
 import GHC.Clock (getMonotonicTimeNSec)
-import Haskoin hiding (Chain)
+import Haskoin
 import Haskoin.Node
 import Haskoin.Node.Address (peerHostAddress)
 import Haskoin.Store
