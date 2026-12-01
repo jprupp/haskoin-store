@@ -23,10 +23,10 @@ The web server reads through one record of functions,
 layers is `settledRead` (`Haskoin.Store.Database.Query.Settled`). So
 `Web.hs` does not know which layer an answer came from.
 
-**Status.** The readers of the settled files are written and tested
-against a naive index of the regtest chain
-(`Haskoin.Store.Settled.ReadSpec`). The join with the tip layer follows the
-five rules of `tip-layer.md`; see "What is not written" for what is left.
+**Status.** Written and used: requests (`answeringCached` of
+`Haskoin.Store.Fleet.Member`) and the cache of xpubs read through
+`layeredRead`; `Web.hs` is unchanged. See "How it is known" and "What is
+not written".
 
 ## Words used here
 
@@ -224,6 +224,7 @@ readers open them as haskoin-indexer opens a node's.
 | --- | --- |
 | The readers give what a naive index of the chain gives | tested on the regtest chain of the test data, every block, transaction, output and address, and sampled for 100 random pages of 1 to 3 addresses (`Haskoin.Store.Settled.ReadSpec`, 5 seconds) |
 | Every route of a bootstrapped store answers as a store synced over P2P | tested against both nodes, with three blocks in the tip layer (`Haskoin.Store.SettledApiSpec`, 36 seconds for both): 2,941 routes on Bitcoin Core, no difference; 2,407 routes on Bitcoin Cash Node, 4 different, all of them `/token/{category}/...`, as expected |
+| A store that took over from a bootstrap, then followed a spend of a settled output and a reorganisation, answers as a P2P store | tested against both nodes (`Haskoin.Store.EndToEndSpec` of the tip layer, 274 seconds for both) |
 | A shared record is answered as the rule says | tested, see "Two scripts with one key" |
 
 The routes compared are those of the blocks, transactions and addresses
