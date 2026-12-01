@@ -166,6 +166,7 @@ library
       Haskoin.Store.Settled.Files.Txids
       Haskoin.Store.Settled.Files.Txs
       Haskoin.Store.Settled.Files.Vlq
+      Haskoin.Store.Settled.Fold
       Haskoin.Store.Settled.Generations
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
@@ -612,6 +613,7 @@ test-suite spec
       Haskoin.Store.Settled.Scan.TotalsSpec
       Haskoin.Store.SettledApiSpec
       Haskoin.Store.TestBlocks
+      Haskoin.Store.TipLayer.FoldSpec
       Haskoin.Store.TipLayer.LogicSpec
       Haskoin.Store.TipLayer.RulesSpec
       Haskoin.Store.TipLayer.StartSpec

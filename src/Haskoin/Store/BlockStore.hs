@@ -115,7 +115,7 @@ import Control.Concurrent.STM
     readTVarIO,
     stateTVar,
   )
-import Control.Exception (Exception, throwIO, try)
+import Control.Exception (Exception, SomeException, throwIO, try)
 import Data.Serialize (decode)
 import Control.Monad
   ( filterM,
@@ -131,6 +131,7 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Maybe
   ( catMaybes,
+    fromMaybe,
     isJust,
   )
 import Data.Serialize (encode)
@@ -172,6 +173,7 @@ import Data.Time.Format
   ( defaultTimeLocale,
     formatTime,
   )
+import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin
   ( Block (..),
@@ -228,6 +230,8 @@ import Haskoin.Store.Database.Writer
     runWriterReport,
   )
 import Haskoin.Store.Database.Writer qualified as W
+import Haskoin.Store.Settled.Fold (generationsOnDrive, removeGeneration, settleStart)
+import Haskoin.Store.TipLayer.Fold (FoldFailed (..), foldDepth, foldDue, foldEvery, foldStore)
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic
   ( ImportException (..),
@@ -482,6 +486,15 @@ data BlockStoreConfig = BlockStoreConfig
     -- database that a bootstrap filled is taken over from its hand-over
     -- there ("Haskoin.Store.TipLayer.Start")
     settled :: !(Maybe FilePath),
+    -- | the height of the tip of the fleet, if the store is a member of
+    -- one that has a tip: a fold moves no block that a view of the fleet
+    -- can be of ("Haskoin.Store.TipLayer.Fold")
+    fleetHeight :: !(IO (Maybe BlockHeight)),
+    -- | of the generations of the settled files that have files, given
+    -- the current one, those that no view names any more
+    -- ('Haskoin.Store.Database.Views.retiredGenerations'): their files
+    -- are deleted
+    retired :: !(Word64 -> Set.Set Word64 -> IO (Set.Set Word64)),
     -- | log messages here
     logger :: !Logger
   }
@@ -586,7 +599,9 @@ withBlockStore cfg action = do
               logError self $
                 "Could not initialize: " <> cs (show e)
               throwIO e
-            Right () -> getBestBlock self >>= mapM_ cfg.onBest
+            Right () -> do
+              settleFiles self
+              getBestBlock self >>= mapM_ cfg.onBest
         run =
           withAsync (pingMe (inboxToMailbox inbox)) $ \a ->
             link a >> runBlockStoreLoop self inbox
@@ -645,9 +660,49 @@ connect self block node = do
         Just (v, _) -> void (acceptBlock v wr block node)
         Nothing -> void (importBlock wr block node)
   case ret of
-    Right (Right ()) -> noteValidation self
+    Right (Right ()) -> noteValidation self >> foldIfDue self
     _ -> return ()
   return ret
+
+-- | Tip layer: the settled files of a start, for a store that has them:
+-- a fold that stopped before the database named its generation is
+-- undone, and the files of every other generation are deleted
+-- ('settleStart'). No view is taken yet.
+settleFiles :: BlockStore -> IO ()
+settleFiles self =
+  forM_ self.config.settled $ \folder ->
+    Q.getSettled self.config.db >>= mapM_ (\now ->
+      settleStart folder now.generation >>= \case
+        Right _ -> return ()
+        Left why -> do
+          logError self $ "The settled files cannot be used: " <> cs why
+          throwIO (FilesFailed why))
+
+-- | Tip layer: fold the oldest blocks of the tip layer into the settled
+-- files when a fold is due ('foldDue'), after a block was connected and
+-- before the next one, since the block store is the one that writes to
+-- the database. Then delete the files of the generations that no view
+-- names any more. A fold that fails is logged, and tried again after the
+-- next block: the database is on the generation of before.
+foldIfDue :: BlockStore -> IO ()
+foldIfDue self =
+  forM_ self.config.settled $ \folder ->
+    Q.getSettled self.config.db >>= mapM_ (\now -> do
+      own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
+      fleet <- self.config.fleetHeight
+      let ownHeight = maybe 0 (.height) own
+      current <- case foldDue foldDepth foldEvery now.height ownHeight (fromMaybe ownHeight fleet) of
+        Nothing -> return now
+        Just newFold -> do
+          logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
+          try (foldStore self.config.net self.config.db self.config.logger folder newFold (\_ -> return ())) >>= \case
+            Right new -> return new
+            Left (e :: SomeException) -> do
+              logError self $ "The fold failed: " <> cs (show e)
+              return now
+      onDrive <- Set.fromList <$> generationsOnDrive folder
+      gone <- self.config.retired current.generation onDrive
+      forM_ (Set.toList gone) (removeGeneration folder))
 
 -- | The metrics of the validation of the block that was just connected.
 noteValidation :: BlockStore -> IO ()
