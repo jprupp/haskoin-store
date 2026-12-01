@@ -67,6 +67,7 @@ module Haskoin.Store.Fleet.Member
     setHealthy,
     memberTick,
     memberLoop,
+    memberKeeperLoop,
     memberAlive,
     memberEvents,
     noteEpoch,
@@ -188,7 +189,18 @@ import Haskoin.Store.Database.Views (Views, heldViews, keepViews, newViews, take
 import Haskoin.Store.Exception (bracket, handleAny, tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Redis
+import Haskoin.Store.Fleet.Keeper
+  ( Judged (..),
+    KeeperEnv (..),
+    KeeperH,
+    Path (..),
+    keeperOffer,
+    keeperTurn,
+    newKeeperH,
+  )
 import Haskoin.Store.Fleet.XPub
+import Haskoin.Store.Keeper (defaultKeeperConfig)
+import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Outage (Outage, attempt, newOutage)
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
@@ -375,7 +387,11 @@ data Member = Member
     -- 'getMonotonicTimeNSec': a request that read nothing of the pool
     -- takes it for the tip for 'seenFor', instead of asking Redis
     -- ('answeringWith')
-    seen :: !(IORef (ByteString, Word64))
+    seen :: !(IORef (ByteString, Word64)),
+    -- | the keeping of the pool, for a store that validates: the mempool
+    -- of the node, held while this store keeps the pool of the fleet
+    -- ("Haskoin.Store.Fleet.Keeper")
+    keeper :: !(Maybe KeeperH)
   }
 
 -- | For how long, in nanoseconds, a tip that Redis was seen to have is
@@ -404,6 +420,22 @@ newMember config redis db = do
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   seen <- newIORef ("", 0)
+  keeper <- forM config.validation $ \v ->
+    newKeeperH
+      KeeperEnv
+        { net = db.net,
+          redis,
+          keys = fleetKeys config.prefix 32,
+          name = config.name,
+          lease = config.lease,
+          config = defaultKeeperConfig {K.expiry = if config.expiry > 0 then Just (fromIntegral config.expiry) else Nothing},
+          db,
+          views,
+          validation = v,
+          poolAt = \t -> redisPool db.net redis (fleetKeys config.prefix 32) t (return ()),
+          poolTxOf = poolTx db.net,
+          note = config.note
+        }
   lock <- redisLock (defaultLockConfig (config.prefix <> "fleet:") config.name) redis xpubId
   fixIO $ \m -> do
     let runner = (plainRunner (\_ x () -> buildFor m x)) {ready = isJust <$> readTVarIO m.tip}
@@ -490,9 +522,36 @@ memberTick m = do
   atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
   cacheGauges m
-  unless moved (expirePool m)
+  -- with a keeper, the mempool of the node expires what is too old
+  unless (moved || isJust m.keeper) (expirePool m)
   where
     decoded = either (const Nothing) Just . decode
+
+-- | The turns of the keeping of the pool, for as long as the store runs,
+-- if the store validates: every second, take or renew the keeping, and
+-- while this store keeps the pool, follow the fleet tip and write to the
+-- pool in Redis what it is owed ("Haskoin.Store.Fleet.Keeper"). A thread
+-- of its own: the first turn of a store that takes the keeping judges
+-- the whole pool again, which must not hold up its reports.
+memberKeeperLoop :: Member -> IO a
+memberKeeperLoop m = loopForever $ do
+  forM_ m.keeper $ \h -> do
+    well <- readTVarIO m.healthy
+    tip <- readTVarIO m.tip
+    when well $
+      void (attempt m.outage m.config.note "keep the pool" (keeperTurn h (wayFor m) tip))
+  threadDelay 1000000
+
+-- | The way between two tips for the keeper of the pool, from
+-- 'wayBetween'.
+wayFor :: Member -> BlockHash -> BlockHash -> IO Path
+wayFor m from to =
+  wayBetween m.views m.db (Just from) to <&> \case
+    Way b -> Path (map (.tx) b.abandoned) (map (.tx) b.added)
+    NoWay -> Lost
+    TooFar -> Lost
+    Unreadable -> NotYet
+    Unsettled -> NotYet
 
 -- | Find out whether Redis lost its data since this store's last turn.
 -- Redis keeps an epoch, a random number that the first store to find it
@@ -1326,7 +1385,18 @@ memberOffer'' timed refuse m vouched time tx =
         Just td | not td.deleted -> return I.Settled
         -- only a block has a coinbase: no mempool does, whoever named it
         _ | any ((== nullOutPoint) . (.outpoint)) tx.inputs -> return I.Forged
-        _ -> do
+        _ | Just h' <- m.keeper -> do
+          -- the store that keeps the pool judges with the mempool of the
+          -- node; another store offers as before
+          judged <- timed (\d -> mempty {decided = d}) (keeperOffer h' (wayFor m) tip tx)
+          case judged of
+            Just j -> do
+              mapM_ refuse j.refusal
+              return j.verdict
+            Nothing -> plainOffer at tip
+        _ -> plainOffer at tip
+  where
+    plainOffer at tip = do
           let pool = redisPool m.db.net m.redis m.keys (encode tip) (return ())
           found <- forM (zip [0 :: Int ..] tx.inputs) (spent at pool)
           case lefts found of
@@ -1367,7 +1437,6 @@ memberOffer'' timed refuse m vouched time tx =
                           | otherwise -> return I.Again
                   timed (\d -> mempty {decided = d}) (offer [] >>= answered False)
             missing -> return (I.Orphan (nub missing))
-  where
     h = txHash tx
     -- what is wrong with a transaction that only strangers named, given
     -- the outputs that it spends, if anything is
