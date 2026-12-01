@@ -13,7 +13,7 @@ import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Maybe (listToMaybe)
+import Data.Maybe (isJust, listToMaybe)
 import Haskoin
   ( Block (..),
     BlockHash,
@@ -60,6 +60,16 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           handOver.commitment `shouldBe` commitmentOf net model
           inDb <- coinsOfDb net settings.dbDir
           (length inDb, sort inDb == Map.toAscList model) `shouldBe` (Map.size model, True)
+          -- the state of the adaptive block size limit after the end
+          -- block, as the node gives it (none on Bitcoin)
+          header <- rpc node "getblockheader" [String (blockHashToHex handOver.hash)]
+          let number k v = case field k v of
+                Just (Number n) -> Just (round n)
+                _ -> Nothing
+              nodeAbla = do
+                state <- field "ablastate" header
+                (,,) <$> number "blocksize" state <*> number "epsilon" state <*> number "beta" state
+          (handOver.abla, isJust nodeAbla) `shouldBe` (nodeAbla, net.chain == BitcoinCash)
           -- on Bitcoin Cash, the tokens: 1,000 made to one address and
           -- sent on to the same, in two transactions
           forM_ category $ \c -> do

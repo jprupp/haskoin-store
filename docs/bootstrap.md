@@ -296,7 +296,7 @@ With it, a start does nothing. It holds:
 | `confirmed` | who agreed: `ByNode`, `ByPin`, `ByPinAndNode` or `Unconfirmed` |
 | `coins`, `amount` | the count of the coins and the sum of their amounts |
 | `transactions`, `outputs` | the counts of the settled files |
-| `abla` | on Bitcoin Cash, the state of the adaptive block size limit after that block: its size, the control block size, the elastic buffer size |
+| `abla` | on Bitcoin Cash, the state of the adaptive block size limit after that block: its size, the control block size, the elastic buffer size, as `getblockheader` of the node gives them (`blocksize`, `epsilon`, `beta`; compared in the tests) |
 
 ## What the tip layer starts from
 
