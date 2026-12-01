@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the block store logs it with what an operator must do (a new
   bootstrap), follows no block, and goes on answering from its chain.
   It no longer dies with `BelowFold`.
+- The import writes under `UnspentKey` only the coins of the nodes: no
+  output that can never be spent (`OP_RETURN`, a script over 10,000
+  bytes) and nothing of the genesis block, as a bootstrap. A database
+  of an earlier version keeps such keys; validation leaves them out.
 - `haskoin-store-bootstrap` leaves the running hash of the coins in
   `settled/coinhash`, for a store that carries it.
 - The API over the settled files (`docs/settled-api.md`): the readers of the

@@ -100,7 +100,7 @@ A block is settled when its height is at or below `F`. The block **at**
 
 | Key | Before | Now |
 | --- | --- | --- |
-| `UnspentKey` | every unspent output | the same. The value holds the height of the block that made the output, the position of the transaction in that block, the amount and the script. |
+| `UnspentKey` | every unspent output | every coin of the nodes: not an output that can never be spent, nor one of the genesis block, as a bootstrap writes them. The value holds the height of the block that made the output, the position of the transaction in that block, the amount and the script. |
 | `TxKey` | every transaction | the transactions of tip blocks |
 | `AddrTxKey` | every transaction of every address | those of tip blocks |
 | `AddrOutKey` | every unspent output of every address | the unspent outputs that tip blocks **made** |
@@ -162,8 +162,14 @@ every output, must be those of the naive index.
 `Haskoin.Store.Logic.acceptBlock`, for a block above `F` (`connectTx`).
 For each transaction:
 
-- Each output that it makes: `UnspentKey`, `AddrOutKey`, and a merge to
-  `BalKey` (amount, one unspent output, amount received).
+- Each output that it makes: `UnspentKey` if it is a coin of the nodes
+  (`storeCoin`), `AddrOutKey`, and a merge to `BalKey` (amount, one
+  unspent output, amount received). An output that can never be spent
+  has no address, so it has no `AddrOutKey` either.
+
+  How this is known: tested. A store that took over from a bootstrap and
+  imported the blocks above it has `UnspentKey` key for key, value for
+  value, as a store that imported the whole chain (`TipLayer.FoldSpec`).
 - Each output that it spends, read from `UnspentKey`:
   - `UnspentKey` is deleted;
   - `SpenderKey` gets the spender (a merge);
@@ -348,9 +354,6 @@ fold height `B` in one batch; import the new chain from `B+1`.
   store that took over has the token indexes of the tip blocks only, and
   token balances that are differences, as the balances are. Nothing
   reads the tokens of settled blocks.
-- A store imports every output of a block under `UnspentKey`, also one
-  that can never be spent, where a bootstrap writes only the coins of a
-  node. The hash of the coins is not affected: validation feeds it.
 
 See also the status of each part above. The web layer does not read the
 settled files yet: that is another branch (`settled-api`), which follows
