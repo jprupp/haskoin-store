@@ -65,6 +65,8 @@ spec = do
     packaged
   real "A reorganisation, a store that keeps the pool, on Bitcoin Core" BitcoinCore reorganised
   real "A double spend, a store that keeps the pool, on Bitcoin Cash Node" BitcoinCashNode doubleSpend
+  real "A transaction with a witness, which the node names by its witness id, on Bitcoin Core" BitcoinCore
+    witnessNamed
   real "A full mempool, a store that keeps the pool, on Bitcoin Core" BitcoinCore fullPool
   real "A full mempool, a store that keeps the pool, on Bitcoin Cash Node" BitcoinCashNode fullPool
   real "A fleet of two stores, the one that does not keep the pool, on Bitcoin Core" BitcoinCore fleetOfTwo
@@ -334,3 +336,24 @@ fullPool kind = withBedOf small kind $ \bed -> do
     small =
       let c = Node.nodeContainer kind
        in c {name = c.name <> "-small", command = c.command <> ["-maxmempool=" <> show megabytes]}
+
+-- | A transaction with a witness, sent to the node after the store is
+-- connected: the node names it to the store by its witness id, as it
+-- does to a peer that negotiated wtxidrelay (BIP 339), and the store asks
+-- for it by that id (@MSG_WTX@) and has it in its pool. With the RPC of
+-- the node not given to the store, announcement and request are the only
+-- way.
+witnessNamed :: NodeKind -> IO ()
+witnessNamed kind = withBed kind $ \bed -> do
+  ([_], block) <- fund bed 1
+  keeping bed block $ \_ member -> do
+    -- the wallet of the node spends its coins of version 0 witness
+    -- programs: the transaction has a witness
+    to <- getNewAddress bed.node
+    h <- sendTo bed.node to coin
+    tx <- getRawTx bed.node h
+    let wid = textField "hash" tx
+    wid `shouldSatisfy` maybe False (/= h)
+    txid <- maybe (fail "not a transaction id") return (hexToTxHash h)
+    waitUntil 60 "the store to have the transaction" $
+      (== Just [True]) <$> memberSettled member [txid]

@@ -151,6 +151,7 @@ import Haskoin.Store.Ingest.Run
     ingestLookSTM,
     ingestMissingSTM,
     ingestNamedSTM,
+    ingestNamedWitnessSTM,
     ingestPeerDownSTM,
     ingestPeerUpSTM,
     ingestTxSTM,
@@ -816,10 +817,12 @@ storeDispatch b ing pub (PeerEvent pe) =
                 | InvVector t h <- is,
                   t == InvBlock || t == InvWitnessBlock
                 ]
+              -- with the witness ids of a peer that relays by them,
+              -- which the path into the pool asked for as they are
               txs =
                 [ TxHash h
                 | InvVector t h <- is,
-                  t == InvTx || t == InvWitnessTx
+                  t == InvTx || t == InvWitnessTx || t == InvWTx
                 ]
           unless (null blocks) $ blockStoreNotFoundSTM p blocks b
           unless (null txs) $ ingestMissingSTM p txs ing
@@ -834,9 +837,13 @@ storeDispatch b ing pub (PeerEvent pe) =
                 | InvVector t h <- is,
                   t == InvBlock || t == InvWitnessBlock
                 ]
-          publishSTM (StoreTxAnnounce p txs) pub
+              -- a peer that negotiated wtxidrelay (BIP 339) names
+              -- transactions by witness id
+              witnessed = [TxHash h | InvVector InvWTx h <- is]
+          publishSTM (StoreTxAnnounce p (txs <> witnessed)) pub
           unless (null blocks) $ blockStoreAnnouncedSTM p blocks b
           unless (null txs) $ ingestNamedSTM p txs ing
+          unless (null witnessed) $ ingestNamedWitnessSTM p witnessed ing
         -- A reject that names no transaction hash cannot be attributed to a
         -- transaction and falls through to the catch-all below.
         MReject Reject {message = MCTx, extra = Just h, code, reason} ->

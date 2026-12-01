@@ -24,7 +24,7 @@
 -- A store that takes the keeping, at its start or from another, starts
 -- from the pool in Redis, which is the last keeper's view: it judges
 -- every transaction of it again, the oldest first, at the time it entered
--- ('load'), as Bitcoin Core judges the transactions of its file
+-- (@load@), as Bitcoin Core judges the transactions of its file
 -- @mempool.dat@ when it starts, and takes out of Redis what it refuses.
 -- So Redis is the file of the mempool of the fleet.
 --
@@ -34,12 +34,12 @@
 -- the move already takes out of Redis what the blocks confirmed and what
 -- conflicts with them, and gives back what a reorganisation abandoned.
 -- The keeper follows: before it judges anything, it brings its mempool
--- to the fleet tip ('catchUp'), with the blocks between the tip it was at
+-- to the fleet tip (@catchUp@), with the blocks between the tip it was at
 -- and the new one, read from its database. A move up is
 -- 'Haskoin.Store.Keeper.connect', and takes out of the mempool what the
 -- move took out of Redis. A reorganisation is
 -- 'Haskoin.Store.Keeper.reorganise', and then the pool in Redis is made
--- equal to the mempool ('resync'): the node gives back less than Redis
+-- equal to the mempool (@resync@): the node gives back less than Redis
 -- does, as it judges again what comes back.
 --
 -- = Writing the view
@@ -49,7 +49,7 @@
 -- replaced, 'Haskoin.Store.Fleet.Redis.poolWithdraw' for what was evicted
 -- or expired). A decision may refuse to write now, while a store moves
 -- the tip: what was not written is kept, and written at the next turn
--- ('flush').
+-- (@flush@).
 module Haskoin.Store.Fleet.Keeper
   ( -- * The keeper of a store
     KeeperEnv (..),

@@ -40,7 +40,7 @@
 -- * 'transactions': what the pool holds, parents first, for the pool in
 --   Redis to be made equal to it.
 --
--- Every answer names what left the pool with it ('departed'), with the
+-- Every answer names what left the pool with it (@departed@), with the
 -- node's reason: a replacement names what it replaced, and a transaction
 -- that fills the pool names what was evicted for it, even when it was
 -- evicted itself.
