@@ -27,7 +27,7 @@ spec = do
               pendingCompaction = 70000000000,
               delayedWriteRate = if w == WritesDelayed then 16777216 else 0
             }
-        level before now = fst <$> stallNote before (at now)
+        level earlier now = fst <$> stallNote earlier (at now)
     it "says nothing while the state stays the same" $
       mapM_ (\w -> stallNote w (at w) `shouldSatisfy` isNothing) [minBound .. maxBound]
     it "warns when writes get worse" $ do

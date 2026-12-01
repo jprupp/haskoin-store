@@ -541,6 +541,7 @@ test-suite spec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.NodeAxiomsSpec
       Haskoin.Store.OutageSpec
+      Haskoin.Store.Records
       Haskoin.Store.Scripted
       Haskoin.Store.Settled.Build.AddressesFilesSpec
       Haskoin.Store.Settled.Build.AddressesPlanSpec

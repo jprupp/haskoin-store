@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.
 
+### Changed
+- The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
+  -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
+  ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.
+
 ## [3.0.0] - Unreleased
 
 **The store becomes a full node**, on haskoin-core 4.0, haskoin-node 2.8

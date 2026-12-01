@@ -169,7 +169,7 @@ headersOf chain tip =
           Right
             ChainContext
               { height = n.height + 1,
-                medianTimePast = fromIntegral n.header.timestamp,
+                medianTimePast = n.header.timestamp,
                 medianTimeAt = const Nothing
               },
       tipHeight = return tip

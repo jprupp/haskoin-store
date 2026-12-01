@@ -19,7 +19,7 @@ import Haskoin.Store.Settled.Build.ScanFiles (Marker (..))
 import Haskoin.Store.Settled.Build.Tip
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Node.BlocksFolder (Survey (..))
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), MapError (..), chainLength, chainTip)
+import Haskoin.Validation.NodeFiles.ChainMap (ChainMap, MapError (..), chainLength)
 import Haskoin.Store.Settled.RegtestData (blocksFolder)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Settled.RegtestReads (surveyOf)
