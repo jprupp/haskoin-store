@@ -234,8 +234,22 @@ How it is known: tested.
   Node over 1,200 blocks, and its coins are still the node's
   (`TipLayer.StartSpec`).
 
-**Not measured**: a fold of 144 blocks of a main network. Its batch and
-its facts are held in memory.
+**Measured** on a made-up chain (`bootstrap-chain FOLDER 450 3000`, then
+`bootstrap-chain fold-prepare` and `bootstrap-chain fold STORE 144`, in
+`bench-bootstrap/`): a fold of 144 blocks of 3,000 transactions each,
+432,000 transactions, 864,000 inputs and 1.3 million outputs, each to an
+address of its own, took 197 seconds with a release build, on the
+development machine under a load of other builds. The process peaked at
+4.3 GB resident; the heap of Haskell at 1.45 GB live and 3.1 GB in use,
+and 35% of its time was the collector. The batch and the facts of the
+fold are held in memory whole.
+
+**Extrapolated, not measured**: a fold of 144 blocks of mainnet Bitcoin
+has about as many transactions, inputs and outputs, and fewer addresses,
+so about three to four minutes and 4 GB, plus the reads of a database
+that does not fit in memory, which this chain's did. A store on a machine
+of 8 GB has little room left: writing the batch in parts, or the facts as
+they are made, is the next step if that is a problem.
 
 A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
 1,000 and `N` = 144. It moves the blocks `F+1 .. F+N`. So the tip layer

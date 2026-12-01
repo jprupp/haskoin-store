@@ -26,9 +26,16 @@
 -- which are free 100 blocks later: the blocks are full once enough of
 -- them are. The signatures are random bytes of the size of a real one: the
 -- bootstrap runs no script. Files roll at 128 MiB, as the node's.
+--
+-- Two more commands measure a fold of the tip layer (@docs\/tip-layer.md@,
+-- "The fold") on such a chain, once it is bootstrapped: @fold-prepare@
+-- takes over and imports the blocks above the end height, without
+-- validation; @fold@ folds so many of them, in a process of its own, and
+-- prints its seconds and the most memory of the process.
 module Main (main) where
 
-import Control.Monad (foldM, forM_, when)
+import Control.Monad (foldM, foldM_, forM_, when)
+import Data.List (isPrefixOf)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString, word64LE)
@@ -54,8 +61,30 @@ import Haskoin
     sha256,
     txHash,
   )
+import GHC.Clock (getMonotonicTime)
+import Haskoin (BlockNode (..), headerWork)
+import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.BlockFiles (blockFilesConfig)
+import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader, withLayeredReader)
+import Haskoin.Store.Database.Types (SettledVal (..))
+import Haskoin.Store.Database.Writer (runWriter)
+import Haskoin.Store.Logic (importBlock)
+import Haskoin.Store.Settled.Node.BlocksFolder
+  ( BlocksFolder (..),
+    Kind (..),
+    Survey (..),
+    openBlocksFolder,
+    surveyFolder,
+    withNodeFile,
+  )
+import Haskoin.Store.TipLayer.Fold (foldStore)
+import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (blockRecordBytes, undoRecordBytes)
+import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
+import Haskoin.Validation.NodeFiles (Place (..), blockRecordBytes, readBlock, undoRecordBytes)
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs)
 import System.Exit (die)
@@ -97,7 +126,63 @@ main :: IO ()
 main =
   getArgs >>= \case
     [path, blockCount, perBlock] | Just n <- readMaybe blockCount, Just t <- readMaybe perBlock -> run path n t
-    _ -> die "usage: bootstrap-chain FOLDER BLOCKS TRANSACTIONS-A-BLOCK"
+    ["fold-prepare", store, node] -> foldPrepare store node
+    ["fold", store, blockCount] | Just n <- readMaybe blockCount -> foldMeasure store n
+    _ ->
+      die . unlines $
+        [ "usage: bootstrap-chain FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
+          "       bootstrap-chain fold-prepare STORE-FOLDER NODE-BLOCKS-FOLDER",
+          "       bootstrap-chain fold STORE-FOLDER BLOCKS"
+        ]
+
+-- | The database of a bootstrapped store (the folder of its network, with
+-- @db@, @blocks@ and @settled@), with its block files.
+withStore :: FilePath -> (DatabaseReader -> IO a) -> IO a
+withStore store go =
+  withLayeredReader btcRegTest 20 20 (store </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader ->
+    openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest (store </> "blocks")) reader >>= go
+
+quiet :: Logger
+quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+
+-- | Takes over from the bootstrap, and imports the blocks of the node's
+-- folder above its end height, without validation.
+foldPrepare :: FilePath -> FilePath -> IO ()
+foldPrepare store node = do
+  folder <- openBlocksFolder btcRegTest node
+  survey <- either (die . show) pure =<< surveyFolder 2 folder
+  let chain = chainBlocks (bestChain survey.tree survey.pairing)
+  withStore store $ \db -> do
+    taken <-
+      runWriter btcRegTest db quiet (`takeOver` (store </> "settled")) >>= maybe (die "nothing to take over") pure
+    top <- Q.getBlock db taken.hash >>= maybe (die "no block of the end height") pure
+    started <- getMonotonicTime
+    let next work b = do
+          raw <- withNodeFile folder BlockFile b.block.place.file $ \file ->
+            readBlock folder.key file b.block.place b.block.hash
+          block <- either die pure raw
+          let work' = work + headerWork block.header
+              n = BlockNode {header = block.header, height = b.block.height, work = work', skip = block.header.prev}
+          _ <- runWriter btcRegTest db quiet (\w -> importBlock w block n)
+          pure work'
+    foldM_ next top.work [b | b <- chain, b.block.height > taken.height]
+    done <- getMonotonicTime
+    hPutStrLn stderr (printf "imported the blocks above %d in %.1f s" taken.height (done - started))
+
+-- | Folds so many blocks of the tip layer, and prints the seconds of the
+-- fold and the most memory of the process (its resident set, which
+-- counts RocksDB too).
+foldMeasure :: FilePath -> Word32 -> IO ()
+foldMeasure store count = withStore store $ \db -> do
+  now <- Q.getSettled db >>= maybe (die "no settled files") pure
+  started <- getMonotonicTime
+  new <- foldStore btcRegTest db quiet (store </> "settled") (now.height + count) (\_ -> pure ())
+  done <- getMonotonicTime
+  status <- readFile "/proc/self/status"
+  let peak = unwords [line | line <- lines status, "VmHWM" `isPrefixOf` line]
+  hPutStrLn stderr $
+    printf "folded %d blocks, from %d to %d (generation %d), in %.1f s; %s" count now.height new.height new.generation
+      (done - started) peak
 
 run :: FilePath -> Int -> Int -> IO ()
 run path count perBlock = do
