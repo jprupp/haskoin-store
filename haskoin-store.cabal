@@ -26,6 +26,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_store_copy.h
     cbits/haskoin_store_ids.h
     cbits/haskoin_store_mark.h
     cbits/haskoin_store_memory.h
@@ -78,6 +79,9 @@ library
       Haskoin.Store.BlockFiles
       Haskoin.Store.BlockStore
       Haskoin.Store.BlockStore.Sync
+      Haskoin.Store.Bootstrap
+      Haskoin.Store.Bootstrap.Coins
+      Haskoin.Store.Bootstrap.Take
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.Merge
@@ -204,6 +208,7 @@ library
   c-sources:
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
+      cbits/haskoin_store_copy.c
       cbits/haskoin_store_ids.c
       cbits/haskoin_store_mark.c
       cbits/haskoin_store_memory.c
@@ -413,6 +418,7 @@ test-suite spec
   other-modules:
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockStore.SyncSpec
+      Haskoin.Store.BootstrapSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.MergeSpec
       Haskoin.Store.Database.MigrateSpec
