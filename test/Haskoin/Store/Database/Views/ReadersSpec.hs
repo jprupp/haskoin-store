@@ -2,6 +2,7 @@ module Haskoin.Store.Database.Views.ReadersSpec (spec) where
 
 import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Haskoin.Store.Database.Views.Readers
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
@@ -21,6 +22,8 @@ data Step
     Enter Int
   | -- | the request of this number among those reading is done
     Leave Int
+  | -- | a fold names the next generation of the settled files
+    Fold
   deriving (Show)
 
 step :: Gen Step
@@ -29,7 +32,8 @@ step =
     [ (3, Take <$> chooseInt (0, 3)),
       (2, Keep <$> sublistOf [0 .. 3]),
       (4, Enter <$> chooseInt (0, 3)),
-      (4, Leave <$> chooseInt (0, 7))
+      (4, Leave <$> chooseInt (0, 7)),
+      (2, pure Fold)
     ]
 
 -- | A run of the machine as "Haskoin.Store.Database.Views" drives it: the
@@ -41,17 +45,45 @@ data Run = Run
     fresh :: Int,
     reading :: [(Int, Int)],
     made :: [Int],
-    released :: [Int]
+    released :: [Int],
+    -- | the generation of the settled files that each snapshot names:
+    -- the current one when it was made
+    names :: Map.Map Int Int,
+    -- | the current generation
+    current :: Int,
+    -- | the generations that have files
+    files :: Set.Set Int,
+    -- | the generations whose files were deleted, in order
+    retired :: [Int]
   }
 
 start :: Run
-start = Run Map.empty 0 [] [] []
+start = Run Map.empty 0 [] [] [] Map.empty 0 (Set.singleton 0) []
 
+-- | The generation that a snapshot of a run names.
+generationOf :: Run -> Int -> Int
+generationOf r s = Map.findWithDefault (-1) s r.names
+
+-- | A step, then the deletion of the files that no view names any more,
+-- as whoever folds does after each of its writes.
 run :: Run -> Step -> Run
-run r = \case
+run r0 s =
+  let r = run' r0 s
+      (gone, kept) = retire (generationOf r) r.current r.files r.views
+   in r {files = kept, retired = Set.toList gone <> r.retired}
+
+run' :: Run -> Step -> Run
+run' r = \case
+  Fold -> r {current = r.current + 1, files = Set.insert (r.current + 1) r.files}
   Take b ->
     let (spare, v) = took b r.fresh r.views
-     in r {views = v, fresh = r.fresh + 1, made = r.fresh : r.made, released = maybe [] pure spare <> r.released}
+     in r
+          { views = v,
+            fresh = r.fresh + 1,
+            made = r.fresh : r.made,
+            released = maybe [] pure spare <> r.released,
+            names = Map.insert r.fresh r.current r.names
+          }
   Keep bs ->
     let (free, v) = letGo (`elem` bs) r.views
      in r {views = v, released = free <> r.released}
@@ -79,6 +111,15 @@ sound r =
     <> [ "released while read" | any ((`elem` r.released) . snd) r.reading ]
     <> [ "lost or made up" | sort r.made /= sort (r.released <> map snapshotOf (Map.elems r.views)) ]
     <> [ "miscounted" | Map.map readersOf r.views /= Map.mapWithKey count r.views ]
+    <> [ "files deleted twice" | length (nub r.retired) /= length r.retired ]
+    <> [ "files deleted while read" | any ((`elem` r.retired) . generationOf r . snd) r.reading ]
+    <> [ "files of a view deleted" | any ((`elem` r.retired) . generationOf r . snapshotOf) (Map.elems r.views) ]
+    <> [ "current files deleted" | r.current `elem` r.retired ]
+    <> [ "files lost or made up" | sort (Set.toList r.files <> r.retired) /= [0 .. r.current] ]
+    <> [ "views of a generation miscounted"
+       | named (generationOf r) r.views
+           /= Map.fromListWith (+) [(generationOf r (snapshotOf v), 1) | v <- Map.elems r.views]
+       ]
   where
     count b _ = fromIntegral (length (filter ((== b) . fst) r.reading))
 
@@ -128,6 +169,8 @@ spec = describe "readers of the views of the database" $ do
       -- once every reader is done and every view let go, all are released
       let end = foldl' run (foldl' run start steps) (replicate (length steps) (Leave 0) <> [Keep []])
       sort end.released `shouldBe` sort end.made
+      -- and only the files of the current generation are left
+      Set.toList end.files `shouldBe` [end.current]
   prop "lets two requests of one view leave in either order" $
     forAll (vectorOf 2 (chooseInt (0, 1))) $ \order -> do
       let r = foldl' run start ([Take 0, Enter 0, Enter 0, Keep []] <> map Leave order)

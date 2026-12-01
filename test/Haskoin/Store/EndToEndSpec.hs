@@ -34,6 +34,7 @@ import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.IntegrationSpec (Server, getJSON, grantedBy, listening, storeConfig, webConfig, withTestLog)
 import Haskoin.Store.Web (runWebSocket)
 import System.FilePath ((</>))
@@ -56,7 +57,7 @@ spec = do
     name BitcoinCashNode = "Bitcoin Cash Node"
 
 endToEnd :: NodeKind -> IO ()
-endToEnd kind = withPod (pod "end-to-end" [indexed]) {readyWithin = 120} $ \p -> do
+endToEnd kind = withPod (pod "end-to-end" [indexed, valkey "redis-boot", valkey "redis-p2p"]) {readyWithin = 120} $ \p -> do
   node <- nodeOf kind p
   waitRpc node
   ensureWallet node
@@ -72,14 +73,16 @@ endToEnd kind = withPod (pod "end-to-end" [indexed]) {readyWithin = 120} $ \p ->
     let settings = settingsIn net (dir </> "node") (dir </> "boot") (asked net node)
     handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
     withTestLog $ \logger _ -> do
-      let config d = (storeConfig net logger d "" node.peer (grantedBy True kind)) {redis = Nothing}
+      -- each store is a fleet of its own, with a Valkey of its own: a
+      -- store without one answers 503 to every route
+      let config d fleet = storeConfig net logger d (valkeyURL p fleet) node.peer (grantedBy True kind)
           booted =
-            (config (dir </> "boot-store"))
+            (config (dir </> "boot-store") "redis-boot")
               { db = settings.dbDir,
                 blocks = settings.blocksDir,
                 settled = Just settings.indexDir
               }
-          synced = config (dir </> "p2p-store")
+          synced = config (dir </> "p2p-store") "redis-p2p"
       serving logger booted $ \fromBoot -> serving logger synced $ \fromP2P -> do
         -- the tip: the settled output spent, more blocks, and a branch of
         -- two blocks left for one of three
@@ -106,6 +109,22 @@ endToEnd kind = withPod (pod "end-to-end" [indexed]) {readyWithin = 120} $ \p ->
     indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
     describe' path (sa, a) (sb, b) =
       path <> ": " <> show sa <> " / " <> show sb <> ": " <> take 200 (show a) <> " / " <> take 200 (show b)
+
+-- | A Valkey of the pod under a name of its own: 'redisContainer' on
+-- another socket.
+valkey :: String -> ContainerSpec
+valkey name =
+  redisContainer
+    { name,
+      command = [if arg == socketInside "redis" then socketInside name else arg | arg <- redisContainer.command],
+      endpoints = [Native name]
+    }
+
+-- | The URL of a Valkey of the pod, as the store reads it.
+valkeyURL :: Pod -> String -> String
+valkeyURL p name = case address p name of
+  UnixSocket path -> "unix:" <> path
+  TcpPort host port -> "redis://" <> host <> ":" <> show port
 
 -- | A store on a configuration, with its web server, while an action runs.
 serving :: Logger -> StoreConfig -> (Server -> IO a) -> IO a
