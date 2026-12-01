@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   new `peering` of `StoreConfig`, keeps the store of before.
   `Haskoin.Store.ServeSpec`: a real Bitcoin Core and Bitcoin Cash Node
   connect inbound, sync the chain from the store, take a compact block and
-  a transaction through it, and flag nothing.
+  a transaction through it, and flag nothing. A store started from a bootstrap serves every
+  block and says `NODE_NETWORK` too: its block files hold the whole main
+  chain (`ServeSpec`: a real node syncs from it).
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.

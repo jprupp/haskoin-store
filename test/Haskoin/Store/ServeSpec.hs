@@ -31,6 +31,11 @@
 -- the listener of the store connects to that socket, and takes the
 -- connection as one that it accepted ('relayed').
 --
+-- The same is asked of a store started on a bootstrap of the source's
+-- block files ("Haskoin.Store.Bootstrap", "Haskoin.Store.TipLayer.Start"):
+-- its own block files hold every block of the main chain, settled ones
+-- included, so it serves the whole chain too.
+--
 -- An invalid block that a peer offers is refused and its header marked
 -- through the node in "Haskoin.Store.ValidationSpec" (@oracleTest@,
 -- @reorgTest@), against a scripted peer.
@@ -51,8 +56,11 @@ import Haskoin.Store
   ( Peering (..),
     Store (..),
     StoreConfig (..),
+    settledConfig,
     withStore,
   )
+import Haskoin.Store.Bootstrap (Settings (..), bootstrap, describeFailure)
+import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
@@ -80,26 +88,41 @@ spec :: Spec
 spec =
   describe "Haskoin.Store.Serve" $
     forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
-      describe ("A real node that connects to the store, " <> show kind) $
+      describe ("A real node that connects to the store, " <> show kind) $ do
         it "syncs the chain from it, takes a block and a transaction through it, and flags nothing" $
-          serveTest kind
+          serveTest kind False
+        it "syncs the whole chain from a store started on a bootstrap, and flags nothing" $
+          serveTest kind True
 
-serveTest :: NodeKind -> IO ()
-serveTest kind =
+-- | The test, on a store that syncs from the source, or on one started on a
+-- bootstrap of the source's block files.
+serveTest :: NodeKind -> Bool -> IO ()
+serveTest kind booted =
   withPod (pod "serve" containers) {readyWithin = 120} $ \p -> do
     let net = nodeNetwork kind
     source <- nodeOf kind p
     waitRpc source
     ensureWallet source
     miner <- getNewAddress source
-    void (generateTo source 120 miner)
+    if booted then void (varied kind source) else void (generateTo source 120 miner)
     next <- nodeAt 1 kind p
     waitRpc next
     withRamDir $ \dir -> withTestLog $ \logger _ -> do
-      let cfg =
-            (storeConfig net logger dir (Valkey.redisURL p) source.peer (grantedBy True kind))
-              { peering = Peering {serve = True, listen = [relayed p], maxInbound = 4, v2Transport = False}
-              }
+      let plain = storeConfig net logger (dir </> "store") (Valkey.redisURL p) source.peer (grantedBy True kind)
+      base <-
+        if booted
+          then do
+            copyBlocks p kind (dir </> "node")
+            let settings = settingsIn net (dir </> "node") (dir </> "boot") (asked net source)
+            void (either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ()))
+            return
+              plain
+                { db = settings.dbDir,
+                  blocks = settings.blocksDir,
+                  settled = Just (settledConfig settings.indexDir)
+                }
+          else return plain
+      let cfg = base {peering = Peering {serve = True, listen = [relayed p], maxInbound = 4, v2Transport = False}}
       withStore cfg $ \store -> do
         -- 1. the store syncs from the source, as before
         tip <- bestBlockHash source
@@ -125,7 +148,11 @@ serveTest kind =
         said <- map toLower <$> logs p (follower kind).name
         ("misbehav" `isInfixOf` said, "discourag" `isInfixOf` said) `shouldBe` (False, False)
   where
-    containers = [Valkey.redisContainer, nodeContainer kind, follower kind, relay]
+    c = nodeContainer kind
+    -- the bootstrap asks the source for its coin statistics and reads its
+    -- REST interface
+    indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
+    containers = [Valkey.redisContainer, indexed, follower kind, relay]
     peersOf n = arr <$> rpc n "getpeerinfo" []
     -- the bytes of a kind of message that a node received from its peers
     received n command = do

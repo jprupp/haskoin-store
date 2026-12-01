@@ -359,7 +359,7 @@ withStore cfg0 action = do
       withPublisher $ \pub ->
         withPublisher $ \node_pub ->
           withSubscription node_pub $ \node_sub -> do
-            serving <- newServing cfg.net db (isJust cfg.settled)
+            serving <- newServing cfg.net db
             withNode (nodeCfg cfg db node_pub serving) $ \node -> do
               writeIORef alone (onlyNodePeer cfg node)
               validation <- storeValidation cfg node db

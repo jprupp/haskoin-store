@@ -41,9 +41,12 @@ store has, the node asks the store (`Haskoin.Store.Peer`).
 
 The store says what it serves in its version message, and nothing more:
 
-- `NODE_NETWORK`: every block. Only a store that holds every block says
-  this. A store started from a bootstrap, with settled files, says
-  nothing about blocks, because it does not have them as blocks.
+- `NODE_NETWORK`: every block. Every store holds every block of its chain
+  in its block files, a store started from a bootstrap too: the bootstrap
+  writes the place of every block of the main chain, and the folds of the
+  tip layer change the settled files, not the block files
+  (`Haskoin.Store.ServeSpec`: a real node syncs the whole chain from such a
+  store).
 - `NODE_WITNESS`, on Bitcoin, with `NODE_NETWORK`.
 - `NODE_P2P_V2`, on Bitcoin, when the encrypted transport is on.
 - Never `NODE_NETWORK_LIMITED`, Bloom filters or compact block filters.

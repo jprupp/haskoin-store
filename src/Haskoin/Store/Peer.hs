@@ -46,11 +46,14 @@
 --
 -- = What it serves
 --
--- 'serves' says what is true and nothing more: @NODE_NETWORK@ for a store
--- that holds every block (one with no settled files), and on Bitcoin
--- @NODE_WITNESS@ with it. @NODE_NETWORK_LIMITED@ never: a store keeps every
--- block or, with settled files, does not serve blocks. The node adds
--- @NODE_P2P_V2@ itself when its encrypted transport is on.
+-- 'serves' says what is true and nothing more: @NODE_NETWORK@, and on
+-- Bitcoin @NODE_WITNESS@ with it. @NODE_NETWORK_LIMITED@ never: a store
+-- keeps every block of its chain in its block files. A store started on a
+-- bootstrap too: the bootstrap writes the place of every block of the main
+-- chain in those files ('Haskoin.Store.Database.BlockIndex.getBlockFileVal'),
+-- and a fold of the tip layer changes the settled files, not the block
+-- files, so the blocks below the fold height are served as the others.
+-- The node adds @NODE_P2P_V2@ itself when its encrypted transport is on.
 --
 -- = Why the store's own block download stays
 --
@@ -175,9 +178,6 @@ data Late = Late
 data Serving = Serving
   { net :: !Network,
     db :: !DatabaseReader,
-    -- | whether the store has settled files: it then lacks the blocks
-    -- below its fold, and does not serve blocks
-    settled :: !Bool,
     late :: !(TVar (Maybe Late)),
     recent :: !(TVar Recent),
     -- | whether the store has left its initial block download, which it
@@ -234,18 +234,17 @@ recentTxs :: Recent -> [Tx]
 recentTxs r = Map.elems r.byId
 
 -- | The state of the application of a store, before the node runs.
-newServing :: Network -> DatabaseReader -> Bool -> IO Serving
-newServing net db settled = do
+newServing :: Network -> DatabaseReader -> IO Serving
+newServing net db = do
   late <- newTVarIO Nothing
   recent <- newTVarIO emptyRecent
   caughtUp <- newIORef False
-  return Serving {net, db, settled, late, recent, caughtUp}
+  return Serving {net, db, late, recent, caughtUp}
 
 -- | The service bits of a store: every block, and its witness data on a
--- network with SegWit, if it holds every block; nothing otherwise.
-servedBits :: Network -> Bool -> Word64
-servedBits net settled
-  | settled = 0
+-- network with SegWit.
+servedBits :: Network -> Word64
+servedBits net
   | net.segWit = nodeNetwork .|. nodeWitness
   | otherwise = nodeNetwork
 
@@ -288,11 +287,11 @@ storeApplication s = ApplicationFor (const app)
     app :: Application n
     app =
       Application
-        { serves = servedBits s.net s.settled,
+        { serves = servedBits s.net,
           tip = tipHash,
           initialBlockDownload = ibd,
           blockStatus = status,
-          blockBytes = \h -> if s.settled then return Nothing else getRawBlock s.db h,
+          blockBytes = getRawBlock s.db,
           acceptBlock = \b ->
             readTVarIO s.late >>= \case
               Nothing -> return P.BlockDuplicate
@@ -306,15 +305,12 @@ storeApplication s = ApplicationFor (const app)
           -- (@-minrelaytxfee@), which the store's relay policy follows
           minFeeRate = return 1000,
           compactBlock = \h ->
-            if s.settled
-              then return Nothing
-              else
-                getRawBlock s.db h >>= \case
-                  Nothing -> return Nothing
-                  Just bytes -> return $ do
-                    blk <- decodeBlock s.net bytes
-                    -- the nonce only has to differ from block to block
-                    Just (compactBlock kind (fromIntegral blk.header.nonce) blk),
+            getRawBlock s.db h >>= \case
+              Nothing -> return Nothing
+              Just bytes -> return $ do
+                blk <- decodeBlock s.net bytes
+                -- the nonce only has to differ from block to block
+                Just (compactBlock kind (fromIntegral blk.header.nonce) blk),
           reconstruct = \cb -> do
             pool <- recentTxs <$> readTVarIO s.recent
             return (rebuild kind pool cb),
@@ -352,7 +348,7 @@ storeApplication s = ApplicationFor (const app)
                 _ -> return True
     status h =
       getBlockFileVal s.db h >>= \case
-        Just _ | not s.settled -> return P.HaveData
+        Just _ -> return P.HaveData
         _ ->
           readTVarIO s.late >>= \case
             Nothing -> return P.HeaderOnly

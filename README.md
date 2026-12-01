@@ -372,7 +372,7 @@ serves and how to run it as a peer.
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--no-serve` | `SERVE=false` | serves | Serve nothing and accept no connection. By default the store serves headers, blocks (from the block files), compact blocks and the mempool, and takes the blocks and transactions that peers send through its validation. It says `NODE_NETWORK`, and `NODE_WITNESS` on Bitcoin, only when it holds every block (no settled files) |
+| `--no-serve` | `SERVE=false` | serves | Serve nothing and accept no connection. By default the store serves headers, blocks (from the block files), compact blocks and the mempool, and takes the blocks and transactions that peers send through its validation. It says `NODE_NETWORK`, and `NODE_WITNESS` on Bitcoin, a store started from a bootstrap too |
 | `--listen` | `LISTEN` | `0.0.0.0` on the port of the network's reference node: 8333 (`btc`, `bch`), 18333 (`btctest`, `bchtest3`), 48333 (`btctest4`), 28333 (`bchtest4`), 18444 (regtest) | Accept connections from other nodes on `HOST:PORT`, or on the Unix socket `unix:PATH`; repeat for more, space-separated in `LISTEN` |
 | `--no-listen` | `NO_LISTEN` | off | Accept no connection; still serve the peers that the store connects to |
 | `--max-inbound` | `MAX_INBOUND` | `114` | The most peers that may be connected to the store at a time, beside those it connects to; past it, one is evicted as the reference node chooses |

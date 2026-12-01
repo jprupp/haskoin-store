@@ -44,12 +44,9 @@ spec = describe "Haskoin.Store.Peer" $ do
       v False (I.Forged, refusal TxNotRelayed) `shouldBe` P.TxPolicyReject "why"
       v False (I.Unverified, Nothing) `shouldBe` P.TxPolicyReject "unverified"
   describe "the service bits" $ do
-    it "are every block, with its witness on Bitcoin, for a store that holds every block" $ do
-      servedBits btc False `shouldBe` (nodeNetwork + nodeWitness)
-      servedBits bch False `shouldBe` nodeNetwork
-    it "are none for a store with settled files, and never the limited service" $ do
-      servedBits btc True `shouldBe` 0
-      servedBits bch True `shouldBe` 0
+    it "are every block, with its witness on Bitcoin, and never the limited service" $ do
+      servedBits btc `shouldBe` (nodeNetwork + nodeWitness)
+      servedBits bch `shouldBe` nodeNetwork
   describe "the transactions kept in memory" $ do
     it "are found by id and by the id of the witness form" $ do
       let tx = witnessTx 1
