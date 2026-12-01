@@ -25,7 +25,7 @@ spec = do
       -- 100 × 101 / 2
       (sort ran, total) `shouldBe` ([1 .. 100], 5050)
     it "gives each thread what the action of its own gives, for all its jobs" $ do
-      owners <- inThreads 2 [1 .. 50 :: Int] (const (pure ())) (\thread -> thread "own") (\own _ -> pure [own])
+      owners <- inThreads 2 [1 .. 50 :: Int] (const (pure ())) (\thread -> thread ("own" :: String)) (\own _ -> pure [own])
       owners `shouldBe` replicate 50 "own"
     it "answers nothing for no job" $
       inThreads 4 ([] :: [Int]) (const (pure ())) ($ ()) (\() job -> pure [job]) `shouldReturn` []

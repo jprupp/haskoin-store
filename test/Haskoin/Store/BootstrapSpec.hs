@@ -60,8 +60,8 @@ spec = describe "bootstrap from the folder of a node" $ do
       -- the storage module opens the folder with the key of the node, and
       -- serves every block of the files, those above the end height too
       opened settings.dbDir $ \reader -> do
-        opened <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
-        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock opened (headerHash block.header)
+        storeFiles <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
+        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock storeFiles (headerHash block.header)
         length (filter (== Nothing) served) `shouldBe` 0
       -- a second start does nothing
       again <- bootstrap settings (\_ -> modifyIORef' events (+ 1000000))

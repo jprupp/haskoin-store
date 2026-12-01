@@ -364,16 +364,16 @@ marking :: [PoolStep] -> [PoolStep] -> [Word32] -> [(Word32, Word32)] -> [Int] -
 marking earlier during confirmed used order =
   conjoin
     [ counterexample "the others changed Redis while a transaction was marked" quiet,
-      counterexample "marks are left" (Map.notMember "pool:leaving" after),
+      counterexample "marks are left" (Map.notMember "pool:leaving" later),
       counterexample (show differing) (null differing)
     ]
   where
     -- the keys that the two do not end with the same in: marked and
     -- taken out first, in one step second
     differing =
-      [ (key, Map.lookup key (told after), Map.lookup key (told once))
-      | key <- Map.keys (Map.union after once),
-        Map.lookup key (told after) /= Map.lookup key (told once)
+      [ (key, Map.lookup key (told later), Map.lookup key (told onlyOnce))
+      | key <- Map.keys (Map.union later onlyOnce),
+        Map.lookup key (told later) /= Map.lookup key (told onlyOnce)
       ]
     now = 5000
     k = D.poolKeys "" 4
@@ -397,7 +397,7 @@ marking earlier during confirmed used order =
         []
     move :: D.How -> (forall m. (Monad m) => Atomic m Moved)
     move how = D.advance k Nothing target (Just now) 4 how [] ""
-    once = decided (move (D.AtOnce change)) pool
+    onlyOnce = decided (move (D.AtOnce change)) pool
     begun = decided (move (D.Changing change)) pool
     leaving db = case Map.lookup "pool:leaving" db of
       Just (Hash fields) -> Map.keys fields
@@ -408,7 +408,7 @@ marking earlier during confirmed used order =
     pieces n xs = case splitAt (1 + n `mod` 3) xs of
       (a, []) -> [a]
       (a, rest) -> a : pieces (n + 1) rest
-    (after, quiet) = foldl step (begun, True) (zip (pieces (length order) shuffled) trying)
+    (later, quiet) = foldl step (begun, True) (zip (pieces (length order) shuffled) trying)
     trying = cycle (Nothing : map Just during)
     -- the others try first, and change nothing; then some are taken out
     step (db, ok) (piece, other) =
@@ -669,7 +669,7 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
   let each f = forM_ [marked, settled] (\(keys :: FleetKeys) -> f keys (D.poolKeys keys.prefix 4))
       everyone = [0 .. 12] :: [Word32]
       outs = [out t i | t <- everyone, i <- [0, 1]]
-      reads at =
+      readsAt at =
         [("sums", map address everyone), ("bodies", [B.concat (map block everyone)])]
           <> [("spenders", [B.concat outs]), ("replaced", map block everyone)]
           <> [("page", ["0", "0"]), ("page", ["1", "3"]), ("ids", [""]), ("ids", ["\0\0\0"])]
@@ -715,7 +715,7 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
       -- every read under the first is the read under the second; the
       -- addresses in an order of their own each time
       let at = drop (fromIntegral n `mod` 5) everyone <> take (fromIntegral n `mod` 5) everyone
-      forM_ (reads at) $ \(what, args) -> do
+      forM_ (readsAt at) $ \(what, args) -> do
         got <- poolRead conn marked 4 tip' what args
         expected <- poolRead conn settled 4 tip' what args
         (what, args, got) `shouldBe` (what, args, expected)

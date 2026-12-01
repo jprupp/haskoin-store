@@ -79,8 +79,8 @@ spec = describe "a response in pieces" $ do
     -- by the k-th flush, pieces up to k + 2 may have been read: the one
     -- written and the two after it
     seen <- readIORef events
-    let readsBy k = length (filter (/= "flush") (before k seen))
-        before k = map fst . takeWhile ((< k) . snd) . (zip <*> flushes)
+    let readsBy k = length (filter (/= "flush") (earlier k seen))
+        earlier k = map fst . takeWhile ((< k) . snd) . (zip <*> flushes)
         flushes = scanl (\c e -> if e == "flush" then c + 1 else c) (0 :: Int)
     map readsBy [1 .. 6] `shouldSatisfy` and . zipWith (>=) [3, 4, 5, 6, 6, 6]
   it "cancels the reads that are still running when a piece fails" $ do

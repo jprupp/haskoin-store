@@ -175,8 +175,8 @@ turns = describe "turns of a member" $ modifyMaxSuccess (const 2000) $ do
       \hs -> and [not t | (w, h, t) <- history hs, not (fst (happen w h)).well]
   it "leaves nothing undone while the store is well" $
     property $ \hs ->
-      let pending v = v.owed || v.block || v.due
-       in and [not (pending after) | (w, h, _) <- history hs, let after = fst (happen w h), after.well]
+      let waiting v = v.owed || v.block || v.due
+       in and [not (waiting later) | (w, h, _) <- history hs, let later = fst (happen w h), later.well]
   it "takes a turn when the store is well again" $
     property $
       \hs -> and [t | (w, Health True, t) <- history hs, not w.well]
