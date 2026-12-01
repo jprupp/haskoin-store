@@ -279,8 +279,9 @@ prefix made before (`bad-txns-vin-token-created-pre-activation`); the
 import of blocks by the store would index such an output, the bootstrap
 does not.
 
-Not tested against a node holding tokens: a unit test compares each
-number with what the import counts.
+Tested against Bitcoin Cash Node in Podman, on a regtest chain where
+tokens are made and moved (the numbers of the holder, the transactions
+and the unspent output of the category), and by unit tests of each number.
 
 ### 11. Hand-over
 
