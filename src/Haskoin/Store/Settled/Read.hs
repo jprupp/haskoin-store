@@ -76,6 +76,7 @@ module Haskoin.Store.Settled.Read
   ( -- * A generation
     Generation (..),
     openGeneration,
+    openGenerationAt,
     withGeneration,
     generationOf,
     settledTop,
@@ -168,7 +169,9 @@ import Haskoin.Store.Settled.Read.Index
     nodeBlock,
     openIndex,
     orDefect,
+    reopenIndex,
     runLookup,
+    settingsAt,
     settingsFor,
   )
 import Haskoin.Store.Settled.Read.Txs (SettledTx (..), findTx, fullTx, prevsOf, readTx, spendersFrom)
@@ -198,6 +201,21 @@ openGeneration :: Network -> FilePath -> FilePath -> IO (Either OpenFailure (Gen
 openGeneration network settled blocks = do
   folder <- openBlocksFolder network blocks
   fmap (\(index, close) -> (generationOf index, close)) <$> openIndex (settingsFor settled) folder
+
+-- | Opens the generation of the settled files of a folder that a
+-- manifest names, a later one than a bootstrap's after a fold
+-- ('Haskoin.Store.Settled.Fold.manifestOf'). The tables of first keys of
+-- the base files are taken from a generation open already, if one is
+-- given and names the same base files ('reopenIndex'): they are most of
+-- the memory of a generation, and a fold does not change them.
+openGenerationAt ::
+  Network -> FilePath -> FilePath -> FilePath -> Maybe Generation -> IO (Either OpenFailure (Generation, IO ()))
+openGenerationAt network settled manifest blocks before = do
+  folder <- openBlocksFolder network blocks
+  let settings = settingsAt settled manifest
+  fmap (\(index, close) -> (generationOf index, close)) <$> case before of
+    Nothing -> openIndex settings folder
+    Just open -> reopenIndex settings folder open.index
 
 -- | Opens the settled files of a folder on a folder of block files that is
 -- open already, runs an action, and closes the settled files. The action

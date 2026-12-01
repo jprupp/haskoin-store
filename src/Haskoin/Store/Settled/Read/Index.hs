@@ -87,6 +87,7 @@ module Haskoin.Store.Settled.Read.Index
   ( -- * Opening an index
     Settings (..),
     settingsFor,
+    settingsAt,
     Index (..),
     Sorted (..),
     SortedPair (..),
@@ -169,6 +170,10 @@ import System.Posix.Types (COff (..), CSsize (..), Fd (..))
 data Settings = Settings
   { -- | the folder of the index, which holds its manifest
     folder :: !FilePath,
+    -- | the manifest of the generation that is opened: @manifest@ in the
+    -- folder for the files of a bootstrap, another name for each fold
+    -- after ('Haskoin.Store.Settled.Fold.manifestOf')
+    manifest :: !FilePath,
     -- | The most reads of the disk that one question runs at once: see
     -- the head of the module.
     readsAtOnce :: !Int
@@ -180,7 +185,11 @@ data Settings = Settings
 -- second. A drive with a spinning disk orders the reads of its queue
 -- by place, so a deep queue serves it too.
 settingsFor :: FilePath -> Settings
-settingsFor folder = Settings {folder, readsAtOnce = 32}
+settingsFor folder = settingsAt folder (manifestPath folder)
+
+-- | The same, for the generation of another manifest of the folder.
+settingsAt :: FilePath -> FilePath -> Settings
+settingsAt folder manifest = Settings {folder, manifest, readsAtOnce = 32}
 
 -- | An index, open: see the head of the module. 'withIndex' closes its
 -- files when no lookup uses it any more.
@@ -296,8 +305,7 @@ reopenIndex settings node before = openWith settings node (Just before)
 -- index opened before, if any, when the manifest names the same files.
 openWith :: Settings -> BlocksFolder -> Maybe Index -> IO (Either OpenFailure (Index, IO ()))
 openWith settings node before = runAttempt $ do
-  manifest <- mapFailure ManifestRefused . orFail . decodeManifest =<< readWhole NoManifest
-        (manifestPath settings.folder)
+  manifest <- mapFailure ManifestRefused . orFail . decodeManifest =<< readWhole NoManifest settings.manifest
   blocks <- loadBlocks (path manifest.blocks) manifest
   txidKeys <- tables txidKeySize manifest.txids (\index -> (index.manifest.txids, index.txids))
   addressKeys <- tables addressKeySize manifest.addresses (\index -> (index.manifest.addresses, index.addresses))

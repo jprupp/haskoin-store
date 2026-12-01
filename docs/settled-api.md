@@ -236,8 +236,6 @@ the chain), and `POST` routes.
 
 ## What is not written
 
-- A store opens generation 0 only: the fold, which makes the others, is
-  not written (`Haskoin.Store.Settled.Generations`).
 - The short ids of Blockchain.info over the settled files.
 - Token files: the routes of a token category differ (above).
 - The readers outside of a request (`chainRead`, used by the block store
