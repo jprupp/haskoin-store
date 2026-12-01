@@ -48,6 +48,12 @@
 -- * "Haskoin.Store.BlockFiles": the block and undo files of the store, in
 --   the format of the full nodes, and "Haskoin.Store.Database.BlockIndex",
 --   where each block is in them; see @docs\/block-files.md@.
+-- * "Haskoin.Store.Validate": the store as a full node, which validates
+--   each block before it changes the database and each transaction before
+--   it enters the mempool, with the rules of haskoin-core;
+--   "Haskoin.Store.Validate.Chain", the chain of the blocks that passed;
+--   "Haskoin.Store.Validate.ScriptCache" and
+--   "Haskoin.Store.Validate.State"; see @docs\/validation.md@.
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
 --   "Haskoin.Store.Fleet.Redis", which carries them out.
@@ -103,6 +109,13 @@ module Haskoin.Store
     module Haskoin.Store.Data,
     cachePrefix,
 
+    -- * Validation
+    ValidationConfig (..),
+    defaultValidationConfig,
+    ScriptThreads (..),
+    Validation,
+    ValidChain,
+
     -- * Caches of extended public keys
     XPubConfig (..),
     defaultXPubConfig,
@@ -130,5 +143,7 @@ import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
+import Haskoin.Store.Validate (ScriptThreads (..), Validation, ValidationConfig (..), defaultValidationConfig)
+import Haskoin.Store.Validate.Chain (ValidChain)
 import Haskoin.Store.Web
 import Haskoin.Store.XPub.Service (XPubConfig (..), XPubs, defaultXPubConfig)

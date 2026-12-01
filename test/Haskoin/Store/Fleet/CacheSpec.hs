@@ -612,7 +612,9 @@ withBedOn net (conn, fresh) go = do
           cacheMax = 100,
           indexer = defaultSettings {workers = 2},
           stats = Nothing,
-          note = \_ _ -> return ()
+          note = \_ _ -> return (),
+          -- the pool alone: these transactions are made up
+          validation = Nothing
         }
 
 -- | A key of the tests.

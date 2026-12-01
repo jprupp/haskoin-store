@@ -206,6 +206,9 @@ storeConfig net dir redis blocks mock logger cache buffer =
       initPeers = ["unix:mock-peer"],
       peerPermissions = mempty,
       foreignPeers = False,
+      -- the chain of the benchmark is made up: its blocks have no work
+      -- and its transactions no signatures
+      validation = Nothing,
       discover = False,
       db = dir,
       blocks = dir <> "/blocks",

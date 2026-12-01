@@ -30,6 +30,28 @@
 -- about it, is the pure state machine of "Haskoin.Store.BlockStore.Sync";
 -- this module carries out what its transitions decide.
 --
+-- = Validation
+--
+-- A store is a full node: each block is validated before it changes the
+-- database ('Haskoin.Store.Logic.connectBlock', @docs\/validation.md@),
+-- and the chain that the block store follows is the best chain of headers
+-- with no block that failed ("Haskoin.Store.Validate.Chain"), not the best
+-- header of the node, which cannot be told of a bad block. A block that
+-- fails writes nothing. What happens next depends on its class
+-- ('Haskoin.Store.Validate.blockRefusal'), as in the nodes:
+--
+-- * it breaks a rule: it is marked invalid for good, the peer that sent
+--   it is disconnected, and the store goes to the best tip that is left,
+--   back to the branch that it came from if that has the most work;
+-- * what came is not what its header commits to: the peer is
+--   disconnected, and the block is asked for again from another;
+-- * the refusal is the store's own, about its coin set: the block store
+--   stops, since no block can fix that.
+--
+-- A block that the store has in its own block files, one of a branch that
+-- it left and goes back to, is read from there and not asked of a peer
+-- (@connectStored@). It is validated again like any other.
+--
 -- = Transactions
 --
 -- The block store has nothing to do with the transactions that peers
@@ -94,6 +116,7 @@ import Control.Concurrent.STM
     stateTVar,
   )
 import Control.Exception (Exception, throwIO, try)
+import Data.Serialize (decode)
 import Control.Monad
   ( filterM,
     forM,
@@ -111,6 +134,27 @@ import Data.Maybe
     isJust,
   )
 import Data.Serialize (encode)
+import Haskoin.Store.Database.BlockIndex (getRawBlock)
+import Haskoin.Store.Validate
+  ( BlockClass (..),
+    BlockRefused (..),
+    Refusal (..),
+    Totals (..),
+    Validation,
+    Work (..),
+    blockRefusal,
+    readTotals,
+  )
+import Haskoin.Store.Validate.Chain
+  ( ValidChain,
+    forgetTips,
+    hint,
+    markInvalid,
+    onValidChain,
+    rememberTip,
+    validBest,
+  )
+import Haskoin.Validation (InvalidBlock (..))
 import Data.String (fromString)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
@@ -153,7 +197,6 @@ import Haskoin.Node
     Owner,
     Peer (..),
     PeerMgr,
-    chainBlockMain,
     chainGetAncestor,
     chainGetBest,
     chainGetBlock,
@@ -186,6 +229,8 @@ import Haskoin.Store.Database.Writer
 import Haskoin.Store.Database.Writer qualified as W
 import Haskoin.Store.Logic
   ( ImportException (..),
+    connectBlock,
+    disconnectBlock,
     importBlock,
     initBest,
     revertBlock,
@@ -299,6 +344,16 @@ data StoreMetrics = StoreMetrics
     blockApply :: !StatTiming,
     -- | writing the batch to RocksDB (@store.block_write@)
     blockWrite :: !StatTiming,
+    -- | validating the block, its scripts too (@store.block_validate@),
+    -- and of that the scripts alone (@store.block_scripts@)
+    blockValidate :: !StatTiming,
+    blockScripts :: !StatTiming,
+    -- | scripts of inputs run for blocks (@store.scripts_run@), and inputs
+    -- whose scripts the script cache spared (@store.scripts_cached@)
+    scriptsRun :: !StatCounter,
+    scriptsCached :: !StatCounter,
+    -- | blocks refused by validation (@store.blocks_refused@)
+    blocksRefused :: !StatCounter,
     -- | the same times of the latest block, as gauges that keep their value
     -- until the next block (@store.last_block_ms@, @store.last_block_prepare_ms@,
     -- @store.last_block_prefetch_ms@, @store.last_block_apply_ms@ and
@@ -333,6 +388,11 @@ newStoreMetrics cfg =
     blockReadBalances <- t s "block_read_balances"
     blockApply <- t s "block_apply"
     blockWrite <- t s "block_write"
+    blockValidate <- t s "block_validate"
+    blockScripts <- t s "block_scripts"
+    scriptsRun <- newStatCounter s "store.scripts_run" 1
+    scriptsCached <- newStatCounter s "store.scripts_cached" 1
+    blocksRefused <- newStatCounter s "store.blocks_refused" 1
     lastBlock <- g s "last_block_ms" 0
     lastPrepare <- g s "last_block_prepare_ms" 0
     lastPrefetch <- g s "last_block_prefetch_ms" 0
@@ -411,6 +471,11 @@ data BlockStoreConfig = BlockStoreConfig
     blockPing :: !NominalDiffTime,
     -- | StatsD client, if metrics are enabled
     stats :: !(Maybe Stats),
+    -- | the validation of blocks, and the chain of the blocks that passed
+    -- it ("Haskoin.Store.Validate", "Haskoin.Store.Validate.Chain").
+    -- 'Nothing' imports whatever a peer sends, without a check: for a
+    -- benchmark or a test on a chain of made-up blocks, never for a store
+    validation :: !(Maybe (Validation, ValidChain)),
     -- | log messages here
     logger :: !Logger
   }
@@ -535,10 +600,96 @@ isInSync self =
       logError self "Block database uninitialized"
       throwIO Uninitialized
     Just bb -> do
-      cb <- chainGetBest self.config.chain
+      cb <- followed self
       if headerHash cb.header == bb
-        then clearSyncingState self >> return True
+        then do
+          -- on the best header of the node: no tip is left to go back to
+          forM_ self.config.validation (forgetTips . snd)
+          clearSyncingState self >> return True
         else return False
+
+-- | The tip that the block store syncs to: the best chain of headers with
+-- no block that failed validation
+-- ('Haskoin.Store.Validate.Chain.validBest'), or the best header of the
+-- node for a store that does not validate.
+followed :: BlockStore -> IO BlockNode
+followed self = case self.config.validation of
+  Just (_, vc) -> validBest vc
+  Nothing -> chainGetBest self.config.chain
+
+-- | Whether a block is on the chain of the tip that is 'followed'.
+onTarget :: BlockStore -> BlockHash -> IO Bool
+onTarget self h = case self.config.validation of
+  Just (_, vc) -> onValidChain vc h
+  Nothing -> do
+    top <- chainGetBest self.config.chain
+    chainGetBlock self.config.chain h >>= \case
+      Nothing -> return False
+      Just bn -> (== Just bn) <$> chainGetAncestor self.config.chain bn.height top
+
+-- | Import a block, validated if the store validates, and tell of it. A
+-- block that fails validation gives v'BlockRefused', and wrote nothing.
+connect :: BlockStore -> Block -> BlockNode -> IO (Either BlockRefused (Either ImportException ()))
+connect self block node = do
+  ret <-
+    try . withBlockTiming self . runImportNotify self (Just (headerHash node.header)) $ \wr ->
+      case self.config.validation of
+        Just (v, _) -> void (connectBlock v wr block node)
+        Nothing -> void (importBlock wr block node)
+  case ret of
+    Right (Right ()) -> noteValidation self
+    _ -> return ()
+  return ret
+
+-- | The metrics of the validation of the block that was just connected.
+noteValidation :: BlockStore -> IO ()
+noteValidation self =
+  forM_ self.config.validation $ \(v, _) ->
+    forM_ self.metrics $ \m -> do
+      totals <- readTotals v
+      forM_ totals.lastBlock $ \w -> do
+        addTiming m.blockValidate (round ((w.rulesTime + w.scriptsTime) * 1000))
+        addTiming m.blockScripts (round (w.scriptsTime * 1000))
+        incrementCounter m.scriptsRun w.scripts
+        incrementCounter m.scriptsCached w.cached
+
+-- | A block failed validation: nothing of it was written. Log the reject
+-- string of the node, and do what the class of the refusal asks
+-- ('Haskoin.Store.Validate.blockRefusal') to the block and to the peer
+-- that sent it, if a peer did. Then sync again, to the best tip that is
+-- left.
+blockRefused :: BlockStore -> Maybe Peer -> BlockNode -> BlockRefused -> IO ()
+blockRefused self peer node refused = do
+  let r = blockRefusal refused.why
+      hexhash = blockHashToHex refused.hash
+      from = maybe "the block files" (\p -> "peer " <> p.label) peer
+  logError self $
+    "Block "
+      <> hexhash
+      <> " at height "
+      <> cs (show refused.height)
+      <> " from "
+      <> from
+      <> " refused: "
+      <> r.reason
+  forM_ self.metrics $ \m -> incrementCounter m.blocksRefused 1
+  let mark = forM_ self.config.validation $ \(_, vc) -> do
+        markInvalid vc node r.reason
+        logWarn self $ "Block " <> hexhash <> " is marked invalid: neither it nor what builds on it is followed"
+      punish = forM_ peer $ \p -> do
+        logWarn self $ "Disconnecting peer " <> p.label <> ": it sent a block that the store refuses"
+        killPeer p
+  case (r.kind, refused.why) of
+    (BreaksRules, _) -> mark >> punish
+    (Mutated, _) -> punish
+    -- the chain left a block that the network pins: no fault of the peer
+    (NotTheNodes, PinnedBlockMismatch {}) -> mark
+    -- the coins of the store are not those of the chain, or the store
+    -- lacks a fact about its own chain: no block will pass
+    (NotTheNodes, _) -> throwIO refused
+  transition self $ \st -> ((), Sync.forgetRequests st)
+  syncMe self
+
 
 -- | Import a block from the syncing peer, then ask for more blocks or, if now in
 -- sync, sync the mempool. Disconnects the peer if it is not the syncing peer, if
@@ -560,7 +711,7 @@ processBlock self peer block =
               <> blockHashToHex blockhash
           killPeer peer
         Just node ->
-          chainBlockMain self.config.chain blockhash >>= \case
+          onTarget self blockhash >>= \case
             -- the node moved to another chain since the block was asked
             -- for: it is no fault of the peer's, and importing it would
             -- move the store, and the fleet with it, to a block that is
@@ -576,12 +727,10 @@ processBlock self peer block =
                   <> blockText node Nothing
                   <> " from peer "
                   <> peer.label
-              ret <-
-                withBlockTiming self $
-                  runImportNotify self (Just blockhash) (\wr -> importBlock wr block node)
-              case ret of
-                Left e -> failure e
-                Right _ -> success node
+              connect self block node >>= \case
+                Left refused -> blockRefused self (Just peer) node refused
+                Right (Left e) -> failure e
+                Right (Right ()) -> success node
   where
     header = block.header
     blockhash = headerHash header
@@ -702,7 +851,7 @@ needed self =
     Just h -> getBlockNode self h
     Nothing -> do
       bb <- getBest self
-      bh <- chainGetBest self.config.chain
+      bh <- followed self
       if bb.height < bh.height
         then Just <$> findAncestor self (bb.height + 1) bh
         else return Nothing
@@ -729,6 +878,8 @@ peerHas self node p =
 processAnnounced :: BlockStore -> Peer -> [BlockHash] -> IO ()
 processAnnounced self p hs = do
   nodes <- catMaybes <$> mapM (getBlockNode self) hs
+  -- a branch that is not the best of the node may be the best valid one
+  forM_ self.config.validation $ \(_, vc) -> mapM_ (hint vc) nodes
   forM_ nodes $ \n ->
     atomically . modifyTVar' self.knows $
       HashMap.insertWith (\_ k -> raise n k) p.label (Known 0 (Just n))
@@ -793,13 +944,17 @@ passOver self now p =
 revertToMainChain :: BlockStore -> IO ()
 revertToMainChain self = do
   h <- headerHash . (.header) <$> getBest self
-  let ch = self.config.chain
   net <- getNetwork self
-  (chainBlockMain ch h) >>= \x -> unless x $ do
+  onTarget self h >>= \x -> unless x $ do
     logWarn self $
       "Reverting best block: "
         <> blockHashToHex h
-    runImport self net (\wr -> revertBlock wr h) >>= \case
+    -- a tip to come back to, should the branch that it is left for fail
+    forM_ self.config.validation $ \(_, vc) -> rememberTip vc h
+    let revert wr = case self.config.validation of
+          Just (v, _) -> disconnectBlock v wr h
+          Nothing -> revertBlock wr h
+    runImport self net revert >>= \case
       Left e -> do
         logError self $
           "Could not revert block "
@@ -867,11 +1022,12 @@ blockWindow self = max 1 self.config.blockWindow
 syncMe :: BlockStore -> IO ()
 syncMe self = do
   revertToMainChain self
+  connectStored self
   shouldSync self >>= \case
     Nothing -> return ()
     Just p -> do
       bb <- getSyncBest self
-      bh <- chainGetBest self.config.chain
+      bh <- followed self
       when (bb /= bh) $ do
         bns <- sel bb bh >>= reach p
         idle <- null . Sync.outstanding <$> readTVarIO self.sync
@@ -912,6 +1068,36 @@ syncMe self = do
       top <- findAncestor self (min (bb.height + fromIntegral (blockWindow self)) bh.height) bh
       ps <- chainGetParents self.config.chain (bb.height + 1) top
       return $ ps <> [top]
+
+-- | Connect the next blocks of the chain that the store has in its own
+-- block files, for as long as it has them: the blocks of a branch that it
+-- left and now goes back to, since the branch that it left it for failed,
+-- or the node moved back. They are validated like any other block, and no
+-- peer is asked for them. Nothing is done while blocks are asked of a
+-- peer, which then delivers them in their order.
+connectStored :: BlockStore -> IO ()
+connectStored self = forM_ self.config.validation $ \_ -> go
+  where
+    go = do
+      idle <- null . Sync.outstanding <$> readTVarIO self.sync
+      bb <- getBest self
+      bh <- followed self
+      when (idle && bb.height < bh.height) $ do
+        next <- findAncestor self (bb.height + 1) bh
+        let h = headerHash next.header
+        raw <- getRawBlock self.config.db h
+        case decode <$> raw of
+          Just (Right block) | next.header.prev == headerHash bb.header -> do
+            logDebug self $ "Connecting block " <> blockText next Nothing <> " from the block files"
+            connect self block next >>= \case
+              Left refused -> blockRefused self Nothing next refused
+              Right (Left e) -> do
+                logError self $ "Error importing block " <> blockHashToHex h <> " from the block files: " <> cs (show e)
+                throwIO e
+              Right (Right ()) -> do
+                logInfo self $ "Best block: " <> blockText next (Just block)
+                go
+          _ -> return ()
 
 -- | Ancestor of a header at a height. Throws 'AncestorNotInChain' if missing.
 findAncestor :: BlockStore -> BlockHeight -> BlockNode -> IO BlockNode

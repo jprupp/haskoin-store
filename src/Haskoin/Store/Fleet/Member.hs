@@ -99,6 +99,7 @@ module Haskoin.Store.Fleet.Member
     memberSettled,
     memberOffer,
     memberOfferTimed,
+    memberOfferJudged,
     OfferCost (..),
     memberPoolBody,
     memberNewest,
@@ -202,7 +203,17 @@ import Haskoin.Store.XPub.Indexer
   )
 import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
+import Haskoin.Store.Validate
+  ( TxClass (..),
+    TxRefusal (..),
+    TxVerdict (..),
+    Validation (..),
+    Headers (..),
+    checkTransaction,
+    storeCoin,
+  )
 import Haskoin.Transaction.Judge (judgeRelayed)
+import Haskoin.Validation (Utxo (..), lockTimeHeights)
 import System.IO (fixIO)
 import System.Metrics.StatsD
   ( StatCounter,
@@ -248,7 +259,12 @@ data MemberConfig = MemberConfig
     -- | where to say what a log should have: that the cache was emptied
     -- and why, as information, and each entry built and each move of the
     -- cache, for debugging
-    note :: !(LogLevel -> Text -> IO ())
+    note :: !(LogLevel -> Text -> IO ()),
+    -- | the validation of the store ("Haskoin.Store.Validate"): every
+    -- transaction that is offered to the pool is judged by it first
+    -- ('memberOfferJudged'). 'Nothing', in tests of the pool alone, offers
+    -- as the store did before it validated.
+    validation :: !(Maybe Validation)
   }
 
 -- | StatsD metrics of the fleet's cache of extended public keys, as this
@@ -1219,8 +1235,51 @@ instance Monoid OfferCost where
 -- the word of its node, and showed an unconfirmed transaction that could
 -- never confirm.
 memberOfferTimed :: Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost)
-memberOfferTimed m vouched time tx = do
+memberOfferTimed m vouched time tx = (\(verdict, cost, _) -> (verdict, cost)) <$> memberOfferJudged m vouched time tx
+
+-- | 'memberOfferTimed' for a store that validates, with why the
+-- transaction was refused if validation refused it.
+--
+-- = Every transaction is validated
+--
+-- A member that has the validation of its store
+-- ('Haskoin.Store.Fleet.Member.MemberConfig') judges every transaction
+-- before it is offered, whoever named it, a node of the operator too:
+-- the relay rules of the node of the network and the script of every
+-- input ('Haskoin.Store.Validate.checkTransaction'), which is what the
+-- mempool of that node answers without the rules that need a mempool.
+-- It is judged once the outputs that it spends are all there, with:
+--
+-- * __its coins__: the unspent outputs of the database at the fleet tip,
+--   each with the height of its block and whether a coinbase made it,
+--   and the outputs of the transactions of the pool that it spends, at
+--   the height of the next block, as the nodes count a coin of their
+--   mempool;
+--
+-- * __the context of the next block__: its height and the median time
+--   past of the tip, read from the header chain.
+--
+-- What the verdict does:
+--
+-- * accepted: the transaction is offered to the pool, as before, and
+--   enters the script cache
+--   ("Haskoin.Store.Validate.ScriptCache");
+--
+-- * refused: it is not offered. The machine is told
+--   'Haskoin.Store.Ingest.Forged', its word for what no node takes, and
+--   the refusal is given back with the reject string of the node, for
+--   the caller to log and to hold against the peer if the node would;
+--
+-- * a coin that is not there: 'Haskoin.Store.Ingest.Orphan', as before
+--   validation, since the outputs are looked for first.
+--
+-- With validation, what a stranger sent is no longer looked at apart
+-- ('Haskoin.Transaction.Judge.judgeRelayed'), and nothing is
+-- 'Haskoin.Store.Ingest.Unverified': the store runs the scripts itself.
+memberOfferJudged :: Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
+memberOfferJudged m vouched time tx = do
   cost <- newIORef mempty
+  refusal <- newIORef Nothing
   let timed :: (Word64 -> OfferCost) -> IO a -> IO a
       timed part act = do
         t0 <- getMonotonicTimeNSec
@@ -1228,18 +1287,19 @@ memberOfferTimed m vouched time tx = do
         t1 <- getMonotonicTimeNSec
         modifyIORef' cost (<> part (t1 - t0))
         return r
-  verdict <- memberOffer' timed m vouched time tx
-  (,) verdict <$> readIORef cost
+  verdict <- memberOffer' timed (writeIORef refusal . Just) m vouched time tx
+  (,,) verdict <$> readIORef cost <*> readIORef refusal
 
 -- | The offer itself, given what times each of its parts.
 memberOffer' ::
   (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
+  (TxRefusal -> IO ()) ->
   Member ->
   Bool ->
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer' timed m vouched time tx =
+memberOffer' timed refuse m vouched time tx =
   readTVarIO m.tip >>= \case
     Nothing -> return I.Again
     Just tip -> fmap (fromMaybe I.Again) . withViewAt m.views tip $ \at ->
@@ -1252,10 +1312,11 @@ memberOffer' timed m vouched time tx =
           found <- forM (zip [0 :: Int ..] tx.inputs) (spent at pool)
           case lefts found of
             [] -> do
-              doubt <-
-                if vouched
-                  then return Nothing
-                  else timed (\d -> mempty {judged = d}) (evaluate (stranger (rights found)))
+              doubt <- case m.config.validation of
+                Just v -> timed (\d -> mempty {judged = d}) (judge v at tip (catMaybes (rights found)))
+                Nothing
+                  | vouched -> return Nothing
+                  | otherwise -> timed (\d -> mempty {judged = d}) (evaluate (stranger (rights found)))
               case doubt of
                 -- what the pool has is not doubted: a node of the operator
                 -- of another store of the fleet vouched for it
@@ -1270,7 +1331,7 @@ memberOffer' timed m vouched time tx =
                         TxData
                           { block = MemRef time,
                             tx,
-                            prevs = IntMap.fromList (catMaybes (rights found)),
+                            prevs = IntMap.fromList [(n, prev) | Just (n, prev, _) <- rights found],
                             deleted = False,
                             rbf = False,
                             timestamp = time,
@@ -1291,23 +1352,49 @@ memberOffer' timed m vouched time tx =
     h = txHash tx
     -- what is wrong with a transaction that only strangers named, given
     -- the outputs that it spends, if anything is
-    stranger prevs = case judgeRelayed m.db.net tx [TxOut value script | Just (_, Prev script value) <- prevs] of
+    stranger prevs = case judgeRelayed m.db.net tx [TxOut value script | Just (_, Prev script value, _) <- prevs] of
       Left _ -> Just I.Forged
       Right (Just _) -> Just I.Unverified
       Right Nothing -> Nothing
+    -- the verdict of validation, given the coins of the inputs: nothing
+    -- for a transaction that passed, and for one that did not what the
+    -- machine is told, with the refusal noted. A coin of the pool counts
+    -- at the height of the next block.
+    judge v at tip coins = do
+      height <- maybe 0 (.height) <$> Q.getBlock at tip
+      let table =
+            HashMap.fromList
+              [ (i.outpoint, either (\o -> Utxo {output = o, height = height + 1, coinbase = False}) id coin)
+              | (i, (_, _, Just coin)) <- zip (filter ((/= nullOutPoint) . (.outpoint)) tx.inputs) coins
+              ]
+          view op = HashMap.lookup op table
+      v.headers.contextAfter tip (lockTimeHeights (height + 1) view [tx]) >>= \case
+        -- the header chain does not have the fleet tip: ask again
+        Left _ -> return (Just I.Again)
+        Right ctx ->
+          checkTransaction v ctx view tx >>= \case
+            TxAccepted _ -> return Nothing
+            TxRefused r -> do
+              refuse r
+              return . Just $ case r.kind of
+                TxNotJudged -> I.Again
+                _ -> I.Forged
     -- the output that an input spends, from the view at the tip or from
     -- the pool, or the transaction that should have it
     spent at pool (n, i)
       | i.outpoint == nullOutPoint = return (Right Nothing)
       | otherwise =
           timed (\d -> mempty {readDb = d}) (Q.getUnspent at i.outpoint) >>= \case
-            Just u -> return (Right (Just (n, Prev u.script u.value)))
+            Just u ->
+              -- an output that is no coin of the nodes is left out, and
+              -- validation says of it what the node does: it is missing
+              return (Right (Just (n, Prev u.script u.value, Right <$> storeCoin m.db.net u)))
             Nothing ->
               timed (\d -> mempty {readPool = d}) (pool.bodies [i.outpoint.hash]) >>= \case
                 [(Just parent, _)]
                   | fromIntegral i.outpoint.index < length parent.tx.outputs ->
                       let o = parent.tx.outputs !! fromIntegral i.outpoint.index
-                       in return (Right (Just (n, Prev o.script o.value)))
+                       in return (Right (Just (n, Prev o.script o.value, Just (Left o))))
                 _ -> return (Left i.outpoint.hash)
 
 -- | The body of a transaction of the pool, for the filters of @/events@.

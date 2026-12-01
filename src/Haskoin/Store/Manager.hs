@@ -118,6 +118,9 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Ingest (defaultConfig)
+import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
+import Haskoin.Store.Validate.Chain (ValidChain, chainReads, newValidChain, validBest, validHeaders)
+import Haskoin.Store.Validate.Coins (ensureCoinHash)
 import Haskoin.Store.Ingest.Run
   ( IngestConfig (..),
     Ingester,
@@ -183,7 +186,10 @@ data Store = Store
     -- | the state of the database: whether RocksDB lets writes through,
     -- and its work in the background, polled every five seconds
     -- ("Haskoin.Store.Database.Stalls"); @\/health@ reports it
-    writes :: !(TVar DatabaseHealth)
+    writes :: !(TVar DatabaseHealth),
+    -- | the validation of the store, and the chain of the blocks that
+    -- passed it; 'Nothing' for one that validates nothing
+    validation :: !(Maybe (Validation, ValidChain))
   }
 
 -- | Configuration for a 'Store'.
@@ -258,6 +264,13 @@ data StoreConfig = StoreConfig
     nodePeerZmq :: !(Maybe String),
     -- | StatsD
     stats :: !(Maybe Stats),
+    -- | what the store chooses of its validation of blocks and of
+    -- transactions ("Haskoin.Store.Validate", @docs\/validation.md@):
+    -- 'Haskoin.Store.Validate.defaultValidationConfig' for a store.
+    -- 'Nothing' validates nothing, and takes whatever a peer sends: for a
+    -- benchmark or a test on a chain of made-up blocks, never for a store
+    -- of a real network
+    validation :: !(Maybe ValidationConfig),
     -- | Bloom filters on the column families that are read by key
     bloom :: !Bool,
     -- | RocksDB max_open_files ('Nothing' = unlimited: a file that is not
@@ -311,11 +324,12 @@ withStore cfg0 action = do
           withSubscription node_pub $ \node_sub ->
             withNode (nodeCfg cfg db node_pub) $ \node -> do
               writeIORef alone (onlyNodePeer cfg node)
-              member <- storeMember cfg redis db
+              validation <- storeValidation cfg node db
+              member <- storeMember cfg redis db (fst <$> validation)
               -- whether the store ever had the blocks of its nodes
               begun <- newIORef False
-              withIngest (ingestCfg begun cfg node db member) $ \ingest ->
-                withBlockStore (blockStoreCfg cfg node pub db member ingest) $ \block_store ->
+              withIngest (ingestCfg begun cfg node db member validation) $ \ingest ->
+                withBlockStore (blockStoreCfg cfg node pub db member ingest validation) $ \block_store ->
                   withAsync (nodeForwarder block_store ingest pub node_sub) $ \fwd -> do
                     link fwd
                     withStoreFleet member ingest $
@@ -332,7 +346,8 @@ withStore cfg0 action = do
                               pub = pub,
                               net = cfg.net,
                               connect = cfg.connect,
-                              writes = writes
+                              writes = writes,
+                              validation = validation
                             }
 
 -- | The configuration of a store that has the RPC of a node, with that
@@ -415,8 +430,8 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 -- name of its own, with a lease of
 -- ten seconds, views of its last six blocks, and the store's limit on the
 -- age of unconfirmed transactions.
-storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> IO (Maybe Member)
-storeMember cfg redis db = case redis of
+storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> Maybe Validation -> IO (Maybe Member)
+storeMember cfg redis db validation = case redis of
   Just conn -> do
     name <- C.pack . show <$> (randomIO :: IO Word64)
     Just
@@ -430,12 +445,27 @@ storeMember cfg redis db = case redis of
             cacheMax = max 1 cfg.redisMaxXPubs,
             indexer = cfg.xpubs.indexer,
             stats = cfg.stats,
-            note = \level -> logAt level (withSource "Fleet" cfg.logger)
+            note = \level -> logAt level (withSource "Fleet" cfg.logger),
+            validation
           }
         conn
         db
   -- without Redis the store syncs blocks, but is unhealthy and answers 503
   Nothing -> return Nothing
+
+-- | The validation of a store that validates, with the chain of the blocks
+-- that passed it: the header chain of the node, less the blocks that the
+-- database says failed ("Haskoin.Store.Validate.Chain"). A store that
+-- carries the hash of its coin set and has none for its best block works
+-- it out here, from every unspent output of the database
+-- ('Haskoin.Store.Validate.Coins.ensureCoinHash'), before any block is
+-- imported.
+storeValidation :: StoreConfig -> Node -> DatabaseReader -> IO (Maybe (Validation, ValidChain))
+storeValidation cfg node db = forM cfg.validation $ \settings -> do
+  vc <- newValidChain (chainReads node.chain) db
+  v <- newValidation cfg.net settings (validHeaders node.chain vc)
+  ensureCoinHash (logAt LevelInfo (withSource "Validation" cfg.logger)) db settings.commitment
+  return (v, vc)
 
 -- | Take the store's turns as a member of its fleet while an action runs,
 -- if it is one: every two seconds, whenever the best block changes, and
@@ -523,8 +553,9 @@ blockStoreCfg ::
   DatabaseReader ->
   Maybe Member ->
   Ingester ->
+  Maybe (Validation, ValidChain) ->
   BlockStoreConfig
-blockStoreCfg cfg node pub db member ingest =
+blockStoreCfg cfg node pub db member ingest validation =
   BlockStoreConfig
     { chain = node.chain,
       peerMgr = node.peerMgr,
@@ -539,6 +570,7 @@ blockStoreCfg cfg node pub db member ingest =
       blockStall = cfg.blockStall,
       blockPing = cfg.blockPing,
       stats = cfg.stats,
+      validation,
       logger = withSource "BlockStore" cfg.logger
     }
 
@@ -548,8 +580,15 @@ blockStoreCfg cfg node pub db member ingest =
 -- headers of its peers too, which peers give their mempools when asked,
 -- as the model of each peer's node says ('judgeMessage'), and which are
 -- nodes of the operator ('ownPeer').
-ingestCfg :: IORef Bool -> StoreConfig -> Node -> DatabaseReader -> Maybe Member -> IngestConfig
-ingestCfg begun cfg node db member =
+ingestCfg ::
+  IORef Bool ->
+  StoreConfig ->
+  Node ->
+  DatabaseReader ->
+  Maybe Member ->
+  Maybe (Validation, ValidChain) ->
+  IngestConfig
+ingestCfg begun cfg node db member validation =
   IngestConfig
     { net = cfg.net,
       config = defaultConfig,
@@ -565,7 +604,7 @@ ingestCfg begun cfg node db member =
       -- when its database is at its best header, as it always was.
       inSync = do
         best <- Q.getBestBlock db
-        top <- chainGetBest node.chain
+        top <- maybe (chainGetBest node.chain) (validBest . snd) validation
         let level = best == Just (headerHash top.header)
         had <- readIORef begun
         if had || not level

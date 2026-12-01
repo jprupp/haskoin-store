@@ -34,6 +34,8 @@ import Haskoin.Node
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
+    ValidationConfig (..),
+    defaultValidationConfig,
     WebConfig (..),
     WebLimits (..),
     XPubConfig (..),
@@ -121,6 +123,8 @@ data Config = Config
     peers :: ![String],
     peerPermissions :: ![Grants],
     foreignPeers :: !Bool,
+    utxoCommitment :: !Bool,
+    scriptCache :: !Int,
     version :: !Bool,
     debug :: !Bool,
     maxPendingTxs :: !Int,
@@ -197,6 +201,10 @@ defConfig = do
     env "PEER_PERMISSIONS" [] (mapM parsePermission . words . map (\x -> if x == ',' then ' ' else x))
   foreignPeers <-
     env "FOREIGN_PEERS" False parseBool
+  utxoCommitment <-
+    env "UTXO_COMMITMENT" False parseBool
+  scriptCache <-
+    env "SCRIPT_CACHE" defaultValidationConfig.scriptCache readMaybe
   debug <-
     env "DEBUG" False parseBool
   maxPendingTxs <-
@@ -467,6 +475,30 @@ config c = do
           ( unwords
               [ "The nodes of --peer are not the operator's own: a transaction that only they name",
                 "and that the store cannot verify is not taken"
+              ]
+          )
+  utxoCommitment <-
+    flag c.utxoCommitment True $
+      long "utxo-commitment"
+        <> helpEnv
+          "UTXO_COMMITMENT"
+          ( unwords
+              [ "Carry the running hash of the coin set and check it at the heights where the network",
+                "pins a commitment: 10 to 18 microseconds more for each coin of a block, and one read",
+                "of every coin when it is first turned on"
+              ]
+          )
+  scriptCache <-
+    option auto $
+      metavar "TXS"
+        <> long "script-cache"
+        <> value c.scriptCache
+        <> showDefault
+        <> helpEnv
+          "SCRIPT_CACHE"
+          ( unwords
+              [ "Most transactions of the mempool whose scripts are remembered as run,",
+                "so that a block does not run them again; about 100 bytes each"
               ]
           )
   version <-
@@ -979,6 +1011,12 @@ run cfg =
             initPeers = cfg.peers,
             peerPermissions = mconcat cfg.peerPermissions,
             foreignPeers = cfg.foreignPeers,
+            validation =
+              Just
+                defaultValidationConfig
+                  { commitment = cfg.utxoCommitment,
+                    scriptCache = cfg.scriptCache
+                  },
             discover = cfg.discover,
             db = dir </> "db",
             blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,

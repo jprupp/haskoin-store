@@ -37,6 +37,18 @@
 -- again. Waiting instead would hold up the thread that reads the node's
 -- events, and its blocks with it.
 --
+-- = What validation refuses
+--
+-- A store validates every transaction before it offers it
+-- ('memberOfferJudged', @docs\/validation.md@). The machine is told of a
+-- refusal in its own words ('Forged'), and the runner does the two things
+-- that are not the machine's: it logs the reject string of the node, and,
+-- where the node would hold the transaction against the peer that sent it
+-- (Bitcoin Cash Node, for one that breaks a rule of the chain; Bitcoin
+-- Core holds none), it disconnects that peer, unless it is a node of the
+-- operator, which a node would have on its whitelist. Who sent a
+-- transaction is remembered for that, for the last 20,000 that came.
+--
 -- While Redis does not answer, an offer fails, and the machine asks for it
 -- again at each tick. The runner makes one such attempt a tick, not one
 -- for each transaction that is held.
@@ -123,9 +135,10 @@ import Haskoin
     nullOutPoint,
     txHash,
   )
-import Haskoin.Node (LogLevel (..), Logger, Peer, logAt, sendMessage)
+import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
 import Haskoin.Store.Exception (catchAny, onException, tryAny)
-import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferTimed, memberSettled)
+import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferJudged, memberSettled)
+import Haskoin.Store.Validate (TxRefusal (..))
 import Haskoin.Store.Ingest
 import System.Metrics.StatsD (StatCounter, StatGauge, Stats, incrementCounter, newStatCounter, newStatGauge, setGauge)
 
@@ -444,11 +457,35 @@ loop cfg ing metrics run0 = do
   t <- milliseconds
   costs <- newIORef noCosts
   saidAt <- newIORef t
-  loopWith costs saidAt cfg ing metrics run0 t
+  senders <- newIORef Map.empty
+  loopWith senders costs saidAt cfg ing metrics run0 t
 
-loopWith :: IORef Costs -> IORef Tick -> IngestConfig -> Ingester -> Maybe Metrics -> Run -> Tick -> IO a
-loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
+loopWith ::
+  IORef (Map TxHash Peer) ->
+  IORef Costs ->
+  IORef Tick ->
+  IngestConfig ->
+  Ingester ->
+  Maybe Metrics ->
+  Run ->
+  Tick ->
+  IO a
+loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
   where
+    -- who sent a transaction, for the last that came: all are dropped
+    -- when there are too many, as none is needed for long
+    sentBy p h = modifyIORef' senders (\m -> Map.insert h p (if Map.size m >= 20000 then Map.empty else m))
+    -- validation refused a transaction: say why with the words of the
+    -- node, and disconnect a stranger that the node would punish
+    refused h r = do
+      say LevelInfo ("Transaction " <> shown h <> " refused: " <> r.reason)
+      when r.punish $
+        Map.lookup h <$> readIORef senders >>= mapM_ punish
+    punish p = do
+      ours <- cfg.own p
+      unless ours $ do
+        say LevelWarn ("Disconnecting peer " <> shown p <> ": it sent a transaction that breaks the rules")
+        killPeer p
     -- the time that an action takes, added to what the runner spent
     timed :: (Costs -> Word64 -> Costs) -> IO x -> IO x
     timed add act = do
@@ -599,7 +636,11 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
             -- when it takes the block back ("Haskoin.Store.NodePeer"). To
             -- the machine the peer does not have it, as if it had said so.
             | coinbase tx -> return (run, [Missing k [txHash tx] | Just k <- [keyOf run from]])
-            | otherwise -> return (run, [Body (keyOf run from) (txHash tx) tx])
+            | otherwise -> do
+                case from of
+                  Wire p -> sentBy p (txHash tx)
+                  Fed {} -> return ()
+                return (run, [Body (keyOf run from) (txHash tx) tx])
           Lacks p hs -> return (run, [Missing k hs | Just k <- [keyOf run p]])
           Look -> return (run, [])
           PoolLost -> return (run, [Emptied])
@@ -650,12 +691,13 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
         case cfg.member of
           Just member | not down -> do
             time <- round <$> getPOSIXTime
-            (verdict, parts) <-
+            (verdict, parts, refusal) <-
               timed (\c d -> c {inOffers = c.inOffers + d, offersMade = c.offersMade + 1}) $
-                memberOfferTimed member (vouchedFor h m) time tx `catchAny` \e -> do
+                memberOfferJudged member (vouchedFor h m) time tx `catchAny` \e -> do
                   writeIORef failing True
                   say LevelDebug ("Could not offer " <> shown h <> " to the pool: " <> shown e)
-                  return (Again, mempty)
+                  return (Again, mempty, Nothing)
+            mapM_ (refused h) refusal
             modifyIORef' costs (\c -> c {offerParts = c.offerParts <> parts})
             return [Offered h verdict]
           _ -> return [Offered h Again]

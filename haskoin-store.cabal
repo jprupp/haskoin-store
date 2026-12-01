@@ -92,6 +92,11 @@ library
       Haskoin.Store.Outage
       Haskoin.Store.Runtime
       Haskoin.Store.Startup
+      Haskoin.Store.Validate
+      Haskoin.Store.Validate.Chain
+      Haskoin.Store.Validate.Coins
+      Haskoin.Store.Validate.ScriptCache
+      Haskoin.Store.Validate.State
       Haskoin.Store.Web
       Haskoin.Store.Web.Admission
       Haskoin.Store.Web.Congestion

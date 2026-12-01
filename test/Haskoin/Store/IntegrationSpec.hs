@@ -141,7 +141,8 @@ import Haskoin.Node
     withLogger,
   )
 import Haskoin.Store
-  ( DeriveType (..),
+  ( defaultValidationConfig,
+    DeriveType (..),
     Store (..),
     StoreConfig (..),
     WebConfig (..),
@@ -512,6 +513,7 @@ storeConfig net logger dir redisURL peer granted =
       initPeers = [peer],
       peerPermissions = granted,
       foreignPeers = False,
+      validation = Just defaultValidationConfig,
       discover = False,
       db = dir,
       blocks = dir </> "blocks",

@@ -186,6 +186,7 @@ withStoreOf nodes seen stall go =
           initPeers = map (.peer) nodes,
           peerPermissions = mempty,
           foreignPeers = False,
+          validation = Just defaultValidationConfig,
           discover = False,
           db = dir,
           blocks = dir </> "blocks",

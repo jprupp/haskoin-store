@@ -98,6 +98,10 @@ module Haskoin.Store.Logic
     revertBlock,
     importBlock,
 
+    -- * With validation
+    connectBlock,
+    disconnectBlock,
+
     -- * What a block needs worked out once
     PreparedBlock (..),
     PreparedTx (..),
@@ -108,6 +112,8 @@ where
 import Control.DeepSeq (NFData, force)
 import Control.Exception (Exception, evaluate, throwIO)
 import Control.Monad (forM, forM_, guard, unless, void, when, zipWithM_)
+import Data.HashMap.Strict qualified as HashMap
+import Data.Bifunctor (first)
 import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.Either (rights)
@@ -116,7 +122,7 @@ import Data.HashSet qualified as H
 import Data.IntMap.Strict qualified as I
 import Data.List (nub, zip4)
 import Data.Maybe (catMaybes, fromMaybe, isNothing, mapMaybe)
-import Data.Serialize (encode)
+import Data.Serialize (decode, encode)
 import Data.Set qualified as S
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
@@ -153,7 +159,23 @@ import Data.Maybe (maybeToList)
 import Data.String.Conversions (cs)
 import Haskoin.Store.BlockFiles (BlockFiles, Written (..), appendBlock, appendUndo, syncBlockFiles)
 import Haskoin.Store.Common (nub', replacedKept, sortTxs, sortTxsWith)
-import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal)
+import Haskoin.Store.BlockFiles (readUndoData)
+import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getRawBlock)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Validate
+import Haskoin.Store.Validate.State
+import Haskoin.Validation
+  ( ChainContext (..),
+    ChainState,
+    ProcessedBlock (..),
+    chainStateUtxoHash,
+    emptyUtxoHash,
+    genesisState,
+    lockTimeHeights,
+    withUtxoHash,
+  )
+import Haskoin.Validation.NodeFiles (blockUndoChanges, decodeUndo)
+import Haskoin.Validation.UtxoHash (disconnectCoins)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Validation.Common (CoinChanges (..), Utxo (..))
 import Haskoin.Validation.NodeFiles (Place (..), undoFromChanges)
@@ -268,15 +290,199 @@ checkNewBlock wr b n =
 --
 -- It works in the stages that the head of this module describes, and notes
 -- how long each took ('noteBlockTimes').
+--
+-- The block is __not validated__: this is for a tool or a test that makes
+-- its own blocks, and for the genesis block. A store connects the blocks
+-- of its peers with 'connectBlock'.
 importBlock :: Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
 importBlock wr b n = do
   checkNewBlock wr b n
   (pb, preparing) <- stopwatch (prepareBlock (writerNet wr) b)
-  (kinds, reading) <- stopwatch (readAheadBlock wr pb)
-  ((done, spent), applying) <- stopwatch (applyBlock wr b n pb)
-  forM_ (writerReader wr).blockFiles $ \bf -> keepBlock wr bf b n spent
+  (kinds, reading) <- stopwatch (readAheadBlock wr pb [])
+  ((done, spent), applying) <- stopwatch (applyBlock wr b n pb (getUnspent wr))
+  forM_ (writerReader wr).blockFiles $ \bf -> keepBlock wr bf b n (CoinChanges (mapMaybe coin spent) [])
   noteBlockTimes wr preparing reading kinds applying
   return done
+  where
+    coin u = (u.outpoint,) <$> unspentCoin u
+
+-- | Validate a block that builds on the best block, and import it if it
+-- passes: 'importBlock' for a store that is a full node. One block to a
+-- batch.
+--
+-- The stages are those of 'importBlock', with one more before any change
+-- is made:
+--
+-- 1. __Prepare__, as before.
+--
+-- 2. __Read ahead__ the coins that the rules look up
+--    ('Haskoin.Store.Validate.neededCoins'): the outputs that the block
+--    spends, as before, and where the node checks BIP 30 the outputs that
+--    it makes.
+--
+-- 3. __Validate__ ('Haskoin.Store.Validate.checkBlock'), with a view of
+--    those coins, where the header chain stands for the block, the state
+--    that the rules carry from its parent, and the height of the tip of
+--    the best valid chain of headers, which decides whether its scripts
+--    run. A block that fails throws v'BlockRefused' here: the batch has
+--    no change yet, and writes none.
+--
+-- 4. __Apply__, with the coins that validation says the block spends and
+--    no other: an output of an earlier block that the rules spend comes
+--    from the changes of validation, never from a read of its own, and
+--    the list that the rules spent is compared with that of validation
+--    ('CoinsDiffer'). So what validation judged and what the database
+--    becomes are one set of coins.
+--
+-- 5. __Keep__ the block and its undo data in the block files. The undo
+--    data is made from the changes of validation
+--    ('Haskoin.Validation.NodeFiles.undoFromChanges').
+--
+-- 6. With the batch of the block go the state of the rules after it, the
+--    hash of the coin set for a store that carries it, and from which
+--    height the database validated its chain
+--    ("Haskoin.Store.Validate.State").
+connectBlock :: Validation -> Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
+connectBlock v wr b n = do
+  checkNewBlock wr b n
+  let net = writerNet wr
+      r = writerReader wr
+      hash = headerHash n.header
+  (pb, preparing) <- stopwatch (prepareBlock net b)
+  let wanted = neededCoins net n.height hash [(p.txid, p.tx) | p <- pb.txs]
+  (kinds, reading) <- stopwatch (readAheadBlock wr pb wanted)
+  (checked, coins) <- validateBlock v wr b n wanted
+  let changes = checked.done.changes
+      made = H.fromList (map (.txid) pb.txs)
+      spent = HashMap.fromList [(o, u) | (o, _) <- changes.spent, Just u <- [HashMap.lookup o coins]]
+      -- a coin of an earlier block comes from validation alone
+      coinOf o
+        | H.member o.hash made = getUnspent wr o
+        | otherwise = return (HashMap.lookup o spent)
+  ((done, applied), applying) <- stopwatch (applyBlock wr b n pb coinOf)
+  unless (isGenesis n || map (.outpoint) applied == map fst changes.spent) $
+    throwIO (CoinsDiffer hash "the rules of the import spent other coins than validation")
+  forM_ r.blockFiles $ \bf -> keepBlock wr bf b n changes
+  let st = checked.done.state
+  writeRaw wr (chainStateOp hash st)
+  forM_ (chainStateUtxoHash st) $ \h -> writeRaw wr (coinHashOp hash (encode h))
+  old <- getValidated r
+  writeRaw wr (validatedOp (noteConnected checked.work.level n.height old))
+  noteBlockTimes wr preparing reading kinds applying
+  blockConnected v b checked.work
+  return done
+
+-- | The verdict of validation on a block, with the unspent outputs that
+-- were read for it. Throws v'BlockRefused' for a block that fails.
+validateBlock ::
+  Validation -> Writer -> Block -> BlockNode -> [OutPoint] -> IO (Checked, HashMap.HashMap OutPoint Unspent)
+validateBlock v wr b n wanted = do
+  let net = writerNet wr
+      hash = headerHash n.header
+  found <- forM wanted $ \o -> fmap (o,) <$> getUnspent wr o
+  let coins = HashMap.fromList (catMaybes found)
+      view = coinsView net coins
+  (st, ctx) <-
+    if isGenesis n
+      then do
+        -- the genesis block is not validated, as in the nodes, and makes
+        -- no coin: the hash of the coin set starts empty after it
+        let carried = if v.config.commitment then withUtxoHash (emptyUtxoHash net) else id
+        return (carried (genesisState net), ChainContext {height = 0, medianTimePast = 0, medianTimeAt = const Nothing})
+      else do
+        ctx <-
+          v.headers.contextAfter n.header.prev (lockTimeHeights n.height view b.txs)
+            >>= either (throwIO . NoContext hash) return
+        st <- parentState v wr n
+        return (st, ctx)
+  tip <- v.headers.tipHeight
+  checkBlock v tip st ctx view b >>= \case
+    Left why -> do
+      blockFailed v
+      throwIO BlockRefused {hash, height = n.height, why}
+    Right checked -> return (checked, coins)
+
+-- | The state of the rules after the parent of a block: what the database
+-- keeps for it, or for a database that kept none what its blocks give
+-- ('recoverChainState'); with the hash of the coin set for a store that
+-- carries it, which must be that of the parent.
+parentState :: Validation -> Writer -> BlockNode -> IO ChainState
+parentState v wr n = do
+  let r = writerReader wr
+      prev = n.header.prev
+      hash = headerHash n.header
+  base <-
+    getChainStateVal r prev >>= \case
+      Just st -> return st
+      Nothing ->
+        Q.getBlock r prev >>= \case
+          Nothing -> throwIO (NoChainState hash "the parent of the block is not in the database")
+          Just bd -> recoverChainState r bd >>= either (throwIO . NoChainState hash) return
+  if v.config.commitment
+    then
+      getCoinHash r >>= \case
+        Just (at, bytes) | at == prev, Right h <- decode bytes -> return (withUtxoHash h base)
+        -- the genesis block makes no coin, and is imported without a hash
+        _ | n.height == 1 -> return (withUtxoHash (emptyUtxoHash (writerNet wr)) base)
+        _ -> throwIO (NoCoinHash prev)
+    else return base
+
+-- | Revert the best block ('revertBlock') for a store that validates.
+--
+-- The coins that the revert makes unspent again are compared with the
+-- undo record of the block in the block files, coin for coin: the output,
+-- the height of its block and whether a coinbase made it ('CoinsDiffer').
+-- The undo record is what validation said the block spent when it was
+-- connected, so a block comes out as it went in. The indexes themselves
+-- are still taken out from the records of the transactions: an unspent
+-- output of the store has the position of its transaction in its block,
+-- which the undo data of the nodes does not hold.
+--
+-- The hash of the coin set, for a store that carries it, is carried back
+-- with the same record ('Haskoin.Validation.UtxoHash.disconnectCoins'),
+-- and what the database says that it validated loses the block. The state
+-- of the rules after the parent is where the import of the parent left
+-- it, under the hash of the parent.
+disconnectBlock :: Validation -> Writer -> BlockHash -> IO ()
+disconnectBlock v wr bh = do
+  let r = writerReader wr
+  bd <- bestBlockData wr
+  restored <- revertBlock' wr bh
+  undone <- undoChanges r bd
+  forM_ undone $ \changes -> do
+    let coin u = (u.outpoint,) <$> unspentCoin u
+        ours = S.fromList (map (\(o, c) -> (o, c.output, c.height, c.coinbase)) (mapMaybe coin restored))
+        theirs = S.fromList (map (\(o, c) -> (o, c.output, c.height, c.coinbase)) changes.spent)
+    unless (ours == theirs) $
+      throwIO (CoinsDiffer bh "the coins that the revert gave back are not those of the undo record")
+  old <- getValidated r
+  writeRaw wr (validatedOp (noteReverted bd.height old))
+  when v.config.commitment $ do
+    changes <- maybe (throwIO (NoCoinHash bh)) return undone
+    getCoinHash r >>= \case
+      Just (at, bytes) | at == bh, Right h <- decode bytes ->
+        writeRaw wr (coinHashOp bd.header.prev (encode (disconnectCoins bd.height bh changes h)))
+      _ -> throwIO (NoCoinHash bh)
+  where
+    -- what the block did to the coins, from its records in the block
+    -- files, if they are there and whole
+    undoChanges r bd = case r.blockFiles of
+      Nothing -> return Nothing
+      Just bf ->
+        getBlockFileVal r bh >>= \case
+          Just val | Just place <- val.undo -> do
+            raw <- getRawBlock r bh
+            undo <- readUndoData bf place bd.header.prev
+            let read' = do
+                  block <- maybe (Left "the block is not in the block files") decode raw
+                  coins <- first show . decodeUndo r.net =<< undo
+                  first show (blockUndoChanges r.net bd.height block coins)
+            case read' of
+              Right changes -> return (Just changes)
+              Left e -> do
+                logError wr $ "Undo record of block " <> blockHashToHex bh <> " cannot be read: " <> cs e
+                return Nothing
+          _ -> return Nothing
 
 -- | Write a block and its undo data to the block files, sync them, and add
 -- where they are to the batch ("Haskoin.Store.Database.BlockIndex"), given
@@ -294,8 +500,8 @@ importBlock wr b n = do
 -- reorganisation reverted and that is imported again, is not written
 -- again, as the nodes do not write a block twice. The genesis block has no
 -- undo record, as in the nodes.
-keepBlock :: Writer -> BlockFiles -> Block -> BlockNode -> [Unspent] -> IO ()
-keepBlock wr bf b n spent = do
+keepBlock :: Writer -> BlockFiles -> Block -> BlockNode -> CoinChanges -> IO ()
+keepBlock wr bf b n changes = do
   let r = writerReader wr
       h = headerHash n.header
   getBlockFileVal r h >>= \case
@@ -304,7 +510,7 @@ keepBlock wr bf b n spent = do
       undo <-
         if isGenesis n
           then return Nothing
-          else case undoFromChanges n.height b (CoinChanges coins []) of
+          else case undoFromChanges n.height b changes of
             Right u -> return (Just u)
             Left (k, j) -> do
               logError wr $
@@ -320,12 +526,6 @@ keepBlock wr bf b n spent = do
       syncBlockFiles bf
       mapM_ (writeRaw wr) $
         blockFileOps r.db h BlockFileVal {block = wb.place, undo = (.place) <$> wu} (wb : maybeToList wu)
-  where
-    coins =
-      [ (u.outpoint, Utxo {output = TxOut u.value u.script, height, coinbase = position == 0})
-      | u <- spent,
-        BlockRef {height, position} <- [u.block]
-      ]
 
 -- | A transaction of a block with what its import needs of it, worked out
 -- once, from the transaction alone.
@@ -418,11 +618,14 @@ prepareTx net tx =
 -- of the outputs that it spends, are not read: they are changed without
 -- being read ('addChainTx'). It says how long the read took, as
 -- t'ReadTimes'.
-readAheadBlock :: Writer -> PreparedBlock -> IO ReadTimes
-readAheadBlock wr pb
+--
+-- The second list is of outputs that validation looks up besides
+-- ('Haskoin.Store.Validate.neededCoins'): they are read with the others.
+readAheadBlock :: Writer -> PreparedBlock -> [OutPoint] -> IO ReadTimes
+readAheadBlock wr pb more
   | not (readsAhead wr) = return noReads
   | otherwise = do
-      (_, unspentReads) <- stopwatch (readAheadUnspents wr outside)
+      (_, unspentReads) <- stopwatch (readAheadUnspents wr (outside <> more))
       return ReadTimes {unspentReads, spenderReads = 0, balanceReads = 0}
   where
     made = H.fromList (map (.txid) pb.txs)
@@ -432,17 +635,29 @@ readAheadBlock wr pb
 
 -- | The rules of the import of a block, given what was worked out of it.
 -- Gives also the unspent outputs of earlier blocks that the block spent.
-applyBlock :: Writer -> Block -> BlockNode -> PreparedBlock -> IO ((BlockData, [TxData]), [Unspent])
-applyBlock wr b n pb = do
+-- The function says what the unspent output of an outpoint is: the batch
+-- for a block that is not validated, and for one that is, the batch for
+-- the outputs that the block makes and the coins of validation for the
+-- others ('connectBlock').
+applyBlock ::
+  Writer ->
+  Block ->
+  BlockNode ->
+  PreparedBlock ->
+  (OutPoint -> IO (Maybe Unspent)) ->
+  IO ((BlockData, [TxData]), [Unspent])
+applyBlock wr b n pb coinOf = do
   let net = writerNet wr
       subsidy = computeSubsidy net n.height
   bs <- getBlocksAtHeight wr n.height
   setBlocksAtHeight wr (nub (headerHash n.header : bs)) n.height
   setBest wr (headerHash n.header)
-  imported <- importTxs wr n pb.ordered
+  imported <- importTxs wr n pb.ordered coinOf
   let tds = map fst imported
       made = H.fromList (map (.txid) pb.txs)
-      spent = [u | (_, us) <- imported, u <- us, not (H.member u.outpoint.hash made)]
+      -- in the order of the block, as validation lists them
+      byPlace = I.fromList [(fromIntegral i, us) | ((i, _), (_, us)) <- zip pb.ordered imported]
+      spent = [u | us <- I.elems byPlace, u <- us, not (H.member u.outpoint.hash made)]
   when (n.height >= replacedKept) $
     getReplacedAt wr (n.height - replacedKept) >>= mapM_ (deleteReplaced wr)
   let bd =
@@ -464,8 +679,9 @@ applyBlock wr b n pb = do
 
 -- | Import the transactions of a block, in dependency order, each with the
 -- unspent outputs that it spent.
-importTxs :: Writer -> BlockNode -> [(Word32, PreparedTx)] -> IO [(TxData, [Unspent])]
-importTxs wr bn = mapM (uncurry action)
+importTxs ::
+  Writer -> BlockNode -> [(Word32, PreparedTx)] -> (OutPoint -> IO (Maybe Unspent)) -> IO [(TxData, [Unspent])]
+importTxs wr bn ordered coinOf = mapM (uncurry action) ordered
   where
     br i = BlockRef {height = bn.height, position = i}
     blockTime = fromIntegral bn.header.timestamp
@@ -475,8 +691,8 @@ importTxs wr bn = mapM (uncurry action)
       | null p.spends =
           chainTx wr p.txid >>= \case
             Just td -> (,[]) <$> moveChainTx wr td (br i) blockTime
-            Nothing -> importChainTx wr (br i) blockTime p
-      | otherwise = importChainTx wr (br i) blockTime p
+            Nothing -> importChainTx wr (br i) blockTime p coinOf
+      | otherwise = importChainTx wr (br i) blockTime p coinOf
 
 -- | Import a transaction of a block into the chain, with the time of the
 -- block. Throws 'Orphan' if an output that it spends is not unspent in the
@@ -495,10 +711,11 @@ importTxs wr bn = mapM (uncurry action)
 -- the block, and the stores of a fleet gave different answers about the
 -- same confirmed transaction. The time of first sight is what a
 -- transaction has while it is in the pool.
-importChainTx :: Writer -> BlockRef -> Word64 -> PreparedTx -> IO (TxData, [Unspent])
-importChainTx wr br time p = do
+importChainTx ::
+  Writer -> BlockRef -> Word64 -> PreparedTx -> (OutPoint -> IO (Maybe Unspent)) -> IO (TxData, [Unspent])
+importChainTx wr br time p coinOf = do
   us <- forM p.spends $ \o ->
-    getUnspent wr o >>= \case
+    coinOf o >>= \case
       Just u -> return u
       Nothing -> do
         logError wr $ "Attempted to import a tx missing UTXO: " <> txHashToHex p.txid
@@ -544,7 +761,12 @@ moveChainTx wr t new time = do
 -- them back from the member that moves the tip, which reads them from its
 -- view of the database at the old tip ("Haskoin.Store.Fleet.Member").
 revertBlock :: Writer -> BlockHash -> IO ()
-revertBlock wr bh = do
+revertBlock wr bh = void (revertBlock' wr bh)
+
+-- | 'revertBlock', with the unspent outputs of earlier blocks that it made
+-- unspent again: the coins that the block had spent.
+revertBlock' :: Writer -> BlockHash -> IO [Unspent]
+revertBlock' wr bh = do
   bd <-
     bestBlockData wr >>= \b ->
       if headerHash b.header == bh
@@ -558,7 +780,9 @@ revertBlock wr bh = do
   -- what the block replaced is not replaced any more
   getReplacedAt wr bd.height >>= mapM_ (deleteReplaced wr)
   -- out of the chain, each after the transactions that spend it
-  forM_ (reverse (sortTxs (map (.tx) tds))) (leave . txHash . snd)
+  let made = H.fromList bd.txs
+  restored <- forM (reverse (sortTxs (map (.tx) tds))) (leave . txHash . snd)
+  return [u | u <- concat restored, not (H.member u.outpoint.hash made)]
   where
     inChain h =
       chainTx wr h >>= \case
@@ -740,7 +964,9 @@ addChainTx wr p td us = do
 -- | Take a confirmed transaction that nothing in the chain spends out of
 -- every index of the chain, and make the outputs that it spent unspent
 -- again.
-removeChainTx :: Writer -> TxData -> IO ()
+--
+-- Gives the outputs that it made unspent again.
+removeChainTx :: Writer -> TxData -> IO [Unspent]
 removeChainTx wr td = do
   forM_ (txDataAddresses wr td) $ \a -> do
     deleteAddrTx wr a TxRef {block = td.block, txid = h}
@@ -767,7 +993,7 @@ removeChainTx wr td = do
       forM_ u.address $ \a ->
         modifyTokBal wr a t.category $ \v ->
           (takeTokens t v) {received = less "token amount received" v.received t.amount}
-  forM_ (prevOuts td.tx) $ \p -> do
+  restored <- forM (prevOuts td.tx) $ \p -> do
     parent <-
       chainTx wr p.hash >>= \case
         Just t -> return t
@@ -782,7 +1008,9 @@ removeChainTx wr td = do
     forM_ (unspentTokens wr u) $ \t -> do
       insertCatUnspent wr t.category u
       forM_ u.address $ \a -> modifyTokBal wr a t.category (addTokBalVal (tokensIn t))
+    return u
   deleteTxData wr h
+  return restored
   where
     h = txHash td.tx
 
