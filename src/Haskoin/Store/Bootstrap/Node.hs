@@ -18,7 +18,8 @@
 -- The alternative, a hash of the node's whole set at its tip, would be the
 -- hash of another height: the node keeps running during a bootstrap.
 module Haskoin.Store.Bootstrap.Node
-  ( nodeCommitmentOf,
+  ( nodeBestBlock,
+    nodeCommitmentOf,
     commitmentAnswer,
   )
 where
@@ -29,9 +30,20 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (BlockHash, BlockHeight, ChainFamily (..), Network (..), blockHashToHex)
+import Haskoin (BlockHash, BlockHeight, ChainFamily (..), Network (..), blockHashToHex, hexToBlockHash)
 import Haskoin.Store.NodeRpc (nodeAnswers)
 import Network.Wreq.Session (Session)
+
+-- | The best block of the node, asked before its files are taken: the
+-- chain of the bootstrap is then the node's, and a block of it whose undo
+-- record is missing or damaged stops the bootstrap, where the best chain
+-- of the files alone would end below that block and say nothing.
+nodeBestBlock :: Session -> String -> IO (Either String BlockHash)
+nodeBestBlock session url =
+  try (nodeAnswers session url [("getbestblockhash", [])]) >>= \case
+    Left e -> pure (Left (displayException (e :: SomeException)))
+    Right [Right (A.String hex)] -> pure (maybe (Left "the node gave no block hash") Right (hexToBlockHash hex))
+    Right _ -> pure (Left "the node gave no block hash")
 
 -- | Asks the node at this address of its RPC for the commitment to its
 -- coins after the block of a height, and gives it as hex, or why there is

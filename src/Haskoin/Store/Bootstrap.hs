@@ -80,7 +80,8 @@ module Haskoin.Store.Bootstrap
 where
 
 import Control.Exception (IOException, SomeException, displayException, try)
-import Control.Monad (forM, unless, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
+import Control.Monad.State.Strict (runState)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Bits (popCount)
@@ -94,17 +95,23 @@ import Data.Serialize qualified as S
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.RocksDB.Query (insertOp, insertOpCF, writeBatch)
 import GHC.Conc (getNumCapabilities)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
+    BlockNode (..),
+    HeaderMemory (..),
     BlockHeight,
     Network (..),
     blockHashToHex,
     commitmentToHex,
+    connectBlocks,
+    headerHash,
     hexToBlockHash,
+    initialChain,
   )
 import Haskoin.Store.BlockFiles (FileInfo (..))
 import Haskoin.Store.Bootstrap.Coins
@@ -123,7 +130,7 @@ import Haskoin.Store.Settled.Build.Machine (residentBytes)
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..), txsFile)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, unspentFile)
 import Haskoin.Store.Settled.Build.Step (Step (..))
-import Haskoin.Store.Settled.Files.Blocks (blocksTable)
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
 import Haskoin.Store.Settled.Node.BlocksFolder
   ( BlocksFolder (..),
@@ -207,6 +214,8 @@ data StepName
   = TakeStep
   | -- | a step of the settled files
     BuildStep !Step
+  | -- | the headers of the chain, through the header chain of haskoin-core
+    HeadersStep
   | CoinsStep
   | CheckStep
   | LoadStep
@@ -341,6 +350,9 @@ data Failure
     MapFailed !String
   | -- | a file that a step before left is not what it must be
     StepFilesDiffer !String
+  | -- | the header chain of haskoin-core refuses the headers of the files:
+    -- what it says
+    HeadersRefused !String
   | -- | the coins could not be read
     CoinsFailed !CoinsError
   | -- | The block that haskoin-core pins at the end height is another
@@ -364,6 +376,7 @@ describeFailure = \case
   BuildFailed e -> Build.describeBuildFailure e
   MapFailed e -> e
   StepFilesDiffer e -> "The files of a step that was complete are not what they must be: " <> e
+  HeadersRefused e -> "The headers of the block files do not make a valid chain of this network: " <> e
   CoinsFailed e -> "The coins could not be read from the block files: " <> show e
   PinnedBlockDiffers h pinned ours ->
     unwords
@@ -459,8 +472,12 @@ steps settings tell = do
           () <$ takeNodeFolder (2 * cores) node settings.blocksDir settings.buildDir (\n -> tell . Progress TakeStep n)
   ours <- guarded FileFailed (openBlocksFolder settings.net settings.blocksDir)
   -- 2. the settled files
-  manifest <- settledFiles settings ours tell
+  best <- guarded FileFailed (pinnedBest settings)
+  manifest <- settledFiles settings {bestBlock = best} ours tell
   lift (tell (EndHeight manifest.height manifest.hash))
+  -- the headers of the chain, which the settled files took as the files
+  -- gave them: their work, and the anchor of the network
+  measured tell HeadersStep (headersOf settings manifest)
   -- 3. the coins
   found <- coinsOf settings cores ours manifest tell
   -- 4. the check
@@ -492,6 +509,45 @@ steps settings tell = do
   pure handOver
   where
     loadedMarker = settings.buildDir </> "loaded"
+
+-- | The best block of the node as the first start was given it, kept in
+-- the folder of the temporary files: a later start is given the best
+-- block of that moment, which the files taken before may not hold.
+pinnedBest :: Settings -> IO (Maybe BlockHash)
+pinnedBest settings = do
+  there <- doesFileExist path
+  if there
+    then hexToBlockHash . TE.decodeUtf8 . C.takeWhile (/= '\n') <$> B.readFile path
+    else do
+      forM_ settings.bestBlock (writeDurably path . TE.encodeUtf8 . blockHashToHex)
+      pure settings.bestBlock
+  where
+    path = settings.buildDir </> "best"
+
+-- | The headers of the chain of the settled files, through the header
+-- chain of haskoin-core ('connectBlocks'): each has the work that the
+-- difficulty rules ask of it, and the chain is the one of the anchor of
+-- the network. The scan checked that the transactions of each block are
+-- those of its header; this is what makes the headers worth that.
+headersOf :: Settings -> Manifest -> ExceptT Failure IO ()
+headersOf settings manifest = do
+  table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
+  blocks <- either (throwE . StepFilesDiffer) pure (blocksTable (fromIntegral manifest.height + 1) table)
+  now <- lift (round <$> getPOSIXTime)
+  let headers = [entry.header | height <- [1 .. manifest.height], Just entry <- [blockAt blocks height]]
+      connect memory batch = case runState (connectBlocks settings.net now batch) memory of
+        (Left e, _) -> Left (HeadersRefused e)
+        (Right _, next) -> Right next
+  unless (length headers == fromIntegral manifest.height) (throwE (StepFilesDiffer "the table of blocks is cut"))
+  final <- either throwE pure (foldM connect (initialChain settings.net) (chunksOf 2000 headers))
+  unless (headerHash final.best.header == manifest.hash) $
+    throwE (HeadersRefused "the best chain of the headers does not end with the block of the bootstrap")
+
+-- | A list in pieces of so many.
+chunksOf :: Int -> [a] -> [[a]]
+chunksOf n xs = case splitAt n xs of
+  ([], _) -> []
+  (some, rest) -> some : chunksOf n rest
 
 -- | The folders of the settled files: their temporary files have a folder
 -- of their own under the one of the bootstrap, which they remove at their
@@ -648,7 +704,7 @@ load settings cores ours found tell = do
         let entries = sortOn fst [(S.encode b.block.hash, b) | b <- chain]
             op (_, b) =
               insertOpCF (blockCF reader.db) (BlockFileKey b.block.hash) BlockFileVal {block = b.block.place, undo = b.undo}
-        mapM_ (writeBatch reader.db . map op) (chunks 20000 entries)
+        mapM_ (writeBatch reader.db . map op) (chunksOf 20000 entries)
         let infos = fileInfos chain sizes
         writeBatch reader.db $
           [insertOp (FileInfoKey (fromIntegral n)) info | (n, info) <- infos]
@@ -656,10 +712,6 @@ load settings cores ours found tell = do
       cost' <- costSince before' seconds'
       tell (StepDone IndexStep (Just cost'))
   guarded FileFailed (writeDurably (settings.buildDir </> "loaded") "haskoin-store loaded 1\n")
-  where
-    chunks n xs = case splitAt n xs of
-      ([], _) -> []
-      (some, rest) -> some : chunks n rest
 
 -- | The bytes of the whole records of a block file and of its undo file,
 -- and the count of its blocks: what a walk of both finds.

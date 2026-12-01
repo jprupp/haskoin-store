@@ -25,7 +25,7 @@ import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Node (nodeCommitmentOf)
+import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Options.Applicative
 import System.Exit (exitFailure)
@@ -115,6 +115,13 @@ main = do
   opts <- execParser (info (options <**> helper) (fullDesc <> progDesc "Bootstrap a Haskoin Store from a node"))
   session <- nodeSession opts.rpcSocket
   costs <- newIORef []
+  -- The chain of the node, when it can be asked: before its files are taken
+  best <- case opts.rpc of
+    Nothing -> pure Nothing
+    Just url ->
+      nodeBestBlock session url >>= \case
+        Right hash -> pure (Just hash)
+        Left e -> hPutStrLn stderr ("The node did not name its best block: " <> e) >> exitFailure
   let base = opts.dir </> opts.net.name
       settings =
         Settings
@@ -127,7 +134,7 @@ main = do
             processors = opts.cores,
             memory = opts.memory,
             margin = opts.margin,
-            bestBlock = Nothing,
+            bestBlock = best,
             nodeCommitment = nodeCommitmentOf opts.net session <$> opts.rpc,
             keepTemporary = opts.keep
           }

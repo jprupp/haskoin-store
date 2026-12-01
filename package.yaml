@@ -238,3 +238,14 @@ benchmarks:
       - filepath ^>= 1.5.5.0
       - integration
       - vector ^>= 0.13.2.0
+  # The blocks folder of a made-up regtest node of any size, for the
+  # measures of the bootstrap build: bench-bootstrap/Main.hs
+  bootstrap-chain:
+    main: Main.hs
+    source-dirs: bench-bootstrap
+    ghc-options:
+      - -rtsopts
+    dependencies:
+      - haskoin-store
+      - directory ^>= 1.3.10.1
+      - filepath ^>= 1.5.5.0
