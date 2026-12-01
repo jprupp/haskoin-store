@@ -45,6 +45,7 @@ module Haskoin.Store.IntegrationSpec
     -- * For the other specs that run a store against a node
     Server (..),
     arr,
+    difference,
     getJSON,
     grantedBy,
     listening,
