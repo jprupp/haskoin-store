@@ -12,7 +12,8 @@ import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (foldM_, forM, forM_, replicateM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
+import Data.Maybe (isNothing)
 import Data.Map.Strict qualified as Map
 import Haskoin
   ( Block (..),
@@ -62,7 +63,7 @@ import Haskoin.Store.Settled.Generations
     generationAt,
     newGenerations,
   )
-import Haskoin.Store.Settled.Read (rawBlock, settledTop)
+import Haskoin.Store.Settled.Read (Generation (..), rawBlock, settledTop)
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
 import Haskoin.Store.TipLayer.Fold
   ( SettledConfig (..),
@@ -70,7 +71,9 @@ import Haskoin.Store.TipLayer.Fold
     foldDatabase,
     foldFacts,
     foldStore,
+    finishJoin,
     foldedBlocks,
+    prepareJoin,
     settledConfig,
   )
 import Haskoin.Store.TipLayer.Start (takeOver)
@@ -296,6 +299,45 @@ spec = describe "the fold of a store" $ do
         folded <- manifestAt lower.indexDir 1 >>= said lower.indexDir
         built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
         differing folded built `shouldBe` []
+  it "folds five times in a row, then joins the recent files into the base files of a bootstrap" $
+    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+      chain <- chainOf btcRegTest node
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      joined <- withStoreOf lower $ \db -> do
+        _ <- follow db lower.indexDir chain
+        forM_ [1 .. 5 :: Int] $ \k ->
+          foldStore btcRegTest db quiet lower.indexDir (first.height + 21 * fromIntegral k) (\_ -> pure ())
+        folded <- Q.getSettled db >>= maybe (fail "no settled files") pure
+        (folded.generation, folded.height) `shouldBe` (5, second.height)
+        gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+        g5 <- generationAt gens 5
+        names <- prepareJoin lower.indexDir folded g5.index
+        new <- finishJoin btcRegTest db quiet names
+        closeGenerations gens
+        (new.generation, new.height, new.hash) `shouldBe` (6, folded.height, folded.hash)
+        pure new
+      m6 <- manifestAt lower.indexDir (toInteger joined.generation)
+      (isNothing m6.txids.recent, isNothing m6.addresses.recent) `shouldBe` (True, True)
+      -- the base files of the join are those of the bootstrap, byte for byte
+      mB <- manifestAt higher.indexDir 0
+      let base dir files = B.readFile (dir </> fileNameText files.base.records)
+      sameIds <- (==) <$> base lower.indexDir m6.txids <*> base higher.indexDir mB.txids
+      sameAddresses <- (==) <$> base lower.indexDir m6.addresses <*> base higher.indexDir mB.addresses
+      (sameIds, sameAddresses) `shouldBe` (True, True)
+      differing <$> said lower.indexDir m6 <*> said higher.indexDir mB >>= (`shouldBe` [])
+      -- once the generations before are retired, their files go, the base
+      -- of the bootstrap too, and the joined generation still opens
+      forM_ [0 .. 5] (removeGeneration lower.indexDir)
+      left <- sort <$> listDirectory lower.indexDir
+      filter (`elem` ["txids", "addresses", "manifest"]) left `shouldBe` []
+      [n | n <- left, "-recent-" `isInfixOf` n] `shouldBe` []
+      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      g6 <- generationAt gens 6
+      settledTop g6 `shouldBe` (second.height, second.hash)
+      closeGenerations gens
   it "that stops after its batch, before its journal goes, keeps the new generation at the next start" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node

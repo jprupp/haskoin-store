@@ -102,6 +102,7 @@ module Haskoin.Store
     StoreConfig (..),
     SettledConfig (..),
     settledConfig,
+    defaultJoinAt,
     minimumFoldDepth,
     StoreEvent (..),
     withStore,
