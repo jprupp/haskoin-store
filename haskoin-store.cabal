@@ -125,6 +125,7 @@ library
       Haskoin.Store.NodeRpc
       Haskoin.Store.NodeZmq
       Haskoin.Store.Outage
+      Haskoin.Store.Peer
       Haskoin.Store.Runtime
       Haskoin.Store.Settled.Build.Addresses
       Haskoin.Store.Settled.Build.AddressesFiles
@@ -543,6 +544,7 @@ test-suite spec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.NodeAxiomsSpec
       Haskoin.Store.OutageSpec
+      Haskoin.Store.PeerSpec
       Haskoin.Store.Records
       Haskoin.Store.Scripted
       Haskoin.Store.Settled.Build.AddressesFilesSpec

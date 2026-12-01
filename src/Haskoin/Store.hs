@@ -100,6 +100,8 @@ module Haskoin.Store
   ( -- * Store
     Store (..),
     StoreConfig (..),
+    Peering (..),
+    noPeering,
     StoreEvent (..),
     withStore,
     module Haskoin.Store.BlockStore,
@@ -143,6 +145,7 @@ import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
+import Haskoin.Store.Peer (Peering (..), noPeering)
 import Haskoin.Store.Validate (ScriptThreads (..), Validation, ValidationConfig (..), defaultValidationConfig)
 import Haskoin.Store.Validate.Chain (ValidChain)
 import Haskoin.Store.Web

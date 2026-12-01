@@ -63,6 +63,7 @@ import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
     defaultXPubConfig,
+    noPeering,
     withStore,
   )
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
@@ -736,6 +737,7 @@ withScriptedStore net s go =
           nodePeerRpc = Nothing,
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
+          peering = noPeering,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,
@@ -981,6 +983,7 @@ syncTest kind = withOracle kind $ \n -> do
           nodePeerRpc = Nothing,
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
+          peering = noPeering,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,
