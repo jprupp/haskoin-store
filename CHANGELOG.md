@@ -6,6 +6,25 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [3.0.0] - Unreleased
+
+**The store becomes a full node**, on haskoin-core 4.0, haskoin-node 2.8
+and haskoin-store-data 5.0, and so on GHC 9.10 or later. It validates
+every block and every transaction of the pool itself
+(`docs/validation.md`), keeps the blocks in block files of its own
+(`docs/block-files.md`), and has more of its invariants proved
+(`docs/coverage.md`).
+
+**Sync again**: the database is at version 25, and a database of an older
+version is not migrated (below). The keys and scripts of the fleet are
+the same, but a store of 2.0.0 puts into the shared pool transactions
+that a store of 3.0.0 refuses: upgrade every store of a fleet together.
+
+Until haskoin-core, haskoin-node and haskoin-store-data are on Hackage,
+`stack.yaml` takes each from a commit of its repository; the release must
+replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
+`haskoin-store-data-5.0.0`.
+
 ### Added
 - **The store is a full node** (`docs/validation.md`). Every block is
   validated against the store's own coins before it changes the database,
@@ -64,8 +83,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the field `blocks` of `StoreConfig`, `blockFiles` of `DatabaseReader`,
   `getBlockBytes` of `StoreRead`, and the keys `BlockFileKey`,
   `FileInfoKey` and `LastFileKey`.
+- **More proofs of Liquid Haskell, and one command for all of them.**
+  `scripts/liquid.sh` runs every proof under a memory cap and lists the
+  modules proved, with the time and the peak memory. New: the limit and
+  offset of a page (`Haskoin.Store.Web.Paging`), and the count of the
+  readers of each view of the database, so that no snapshot is released
+  while it is read or left doomed with nobody to release it
+  (`Haskoin.Store.Database.Views.Readers`, now a pure machine that
+  `Haskoin.Store.Database.Views` drives). `scripts/coverage.sh` measures
+  which lines the tests run. `docs/coverage.md` says, for each module that
+  stays, what must never happen there and whether it is proved, checked,
+  tested or neither.
 
 ### Changed
+- **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
 - **A store no longer takes a block or a transaction on the word of a
   node.** A block that its node sends and that fails validation is
   refused, and so is a transaction, whoever named it. A transaction that
@@ -120,24 +151,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Library: `deriveFunction` takes the network, and `networkDerive` and
   `networkXPubSpec` give the type of address that a network derives for one
   asked; `command` of `Haskoin.Store.Web.Events` takes the network.
-
-## [3.0.0] - Unreleased
-
-The store on haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0,
-and so on GHC 9.10 or later. Nothing else changes: the database stays at
-version 24, the keys and scripts of the fleet are the same, and the REST
-and JSON API answers as before, but for the few cases below where a
-dependency used to stop with an exception. Until the three are on Hackage,
-`stack.yaml` takes each from a commit of its repository; the release must
-replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
-`haskoin-store-data-5.0.0`.
-
-This is a major release because the library exports types and functions
-that changed with haskoin-core 4 (below), not because a store behaves
-otherwise.
-
-### Changed
-- **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
 - **A request with an xpub too deep to derive its addresses has 400.** The
   store derives each address two levels below the key, and BIP 32 stops at
   depth 255, so a key at depth 254 or 255 has none. haskoin-core 3 threw an
@@ -159,11 +172,8 @@ otherwise.
   that block is not followed. On regtest the anchor is the genesis block.
 - The chain of a network is read from its new field `chain` where the store
   told it by other fields: whether a transaction can be replaced by fee
-  (`replaceByFee` is gone from haskoin-core), and whether the migration to
-  version 24 indexes tokens. Both answer as before on every network.
-- The nested SegWit address of an xpub (`derive=compat`) was made on every
-  network in this port, as before; that is undone under Unreleased: on
-  Bitcoin Cash `derive` is now ignored.
+  (`replaceByFee` is gone from haskoin-core). It answers as before on
+  every network.
 - Library: `DeriveAddr` is the address of a key, `XPubKey -> Address`, and
   the derivation is apart: `childKey :: XPubKey -> Word32 -> Maybe XPubKey`
   gives `Nothing` where haskoin-core 3 threw, and `deriveAddresses` leaves
@@ -177,6 +187,19 @@ otherwise.
   ten blocks below it, which haskoin-node never lets happen; haskoin-core 3
   threw an exception there. While it searches, such a block counts as after
   the time.
+
+### Fixed
+- **An offset or a limit of 2^32 or more is no longer taken for a small
+  one.** The parameters `offset`, `limit` and `n` are read as natural
+  numbers of any size and were cut to 32 bits before they were compared
+  with the limits of the server: `offset=4294967296` passed the maximum
+  as an offset of 0, and `limit=4294967297` was a limit of 1. Such an
+  offset is now refused with 400, as one past the maximum is, and such a
+  limit is cut down to the maximum (`Haskoin.Store.Web.Paging`). The
+  `limit` and `confirmations` of `/blockchain/unspent` are cut down the
+  same way.
+- **`MAX_OFFSET=0` is no limit for the API of Blockchain.info too.** Its
+  endpoints refused every offset above 0 with that setting.
 
 ## [2.0.0] - 2026-11-25
 

@@ -1438,7 +1438,12 @@ strictTest env = do
           ("/blockchain/rawtx/" <> cs coinbase <> "?format=xml", "Invalid value for parameter format"),
           ("/blockchain/multiaddr?active=" <> x.text <> "&filter=4", "Invalid value for parameter filter"),
           ("/blockchain/unspent?active=" <> cs a <> "&confirmations=-2", "Invalid value for parameter confirmations"),
-          ("/blockchain/rawaddr/" <> cs a <> "?limit=ten", "Invalid value for parameter limit")
+          ("/blockchain/rawaddr/" <> cs a <> "?limit=ten", "Invalid value for parameter limit"),
+          -- 2^32 and more: an offset past what 32 bits hold once lost its
+          -- high bits before it was compared with the maximum, and passed
+          ("/address/" <> cs a <> "/transactions?offset=4294967296", "offset exceeded"),
+          ("/mempool?offset=4294967297", "offset exceeded"),
+          ("/blockchain/rawaddr/" <> cs a <> "?offset=4294967296", "offset exceeded")
         ]
   forM_ refused $ \(p, msg) -> do
     (code, v) <- getJSON env.plain p

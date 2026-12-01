@@ -65,8 +65,11 @@ jobs:
           key: proofs-${{ runner.os }}-${{ hashFiles('proofs/cabal.project*', 'proofs/*.cabal') }}
 
       # A proof that fails can take all the memory there is before it says
-      # so. The limit is on the heap of GHC, in which Liquid Haskell runs:
-      # the proofs need a third of it.
+      # so. The script caps the heap of GHC, in which Liquid Haskell runs,
+      # at 4 GB: the proofs need a third of it. A runner has no scope of
+      # systemd of its own to put the build in. The script lists the
+      # modules proved, and fails if one is not (docs/coverage.md).
       - name: Prove
-        working-directory: proofs
-        run: cabal build --ghc-options="+RTS -M4g -RTS"
+        env:
+          LIQUID_SCOPE: "no"
+        run: scripts/liquid.sh

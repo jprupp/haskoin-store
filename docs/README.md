@@ -27,6 +27,7 @@ Read these three, in this order. Together they are the whole design.
 | [node-peer.md](node-peer.md) | How can a store take everything from my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection? |
 | [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
+| [coverage.md](coverage.md) | What must never happen in each part of the store, and is it proved, tested or neither? (`scripts/liquid.sh`, `scripts/coverage.sh`) |
 | [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered fast? |
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
 | [block-files.md](block-files.md) | Where does the store keep its blocks, why in the files of a node, and what survives a crash? |

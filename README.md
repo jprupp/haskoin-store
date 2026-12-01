@@ -380,7 +380,7 @@ The store validates every block and every transaction for the mempool
 | `--no-blockchain-info` | `NO_BLOCKCHAIN_INFO` | off | Disable the `/blockchain/` endpoints and price lookups |
 | `--max-item-count` | `MAX_ITEM_COUNT` | `200000` | Most items in a list (0 = no limit) |
 | `--max-full-item-count` | `MAX_FULL_ITEM_COUNT` | `5000` | Most full transactions in a list (0 = no limit) |
-| `--max-offset` | `MAX_OFFSET` | `50000` | Largest `offset` (0 = no limit) |
+| `--max-offset` | `MAX_OFFSET` | `50000` | Largest `offset` (0 = no limit but 4,294,967,295) |
 | `--slow-request` | `SLOW_REQUEST` | `5` | Seconds a request may take before the log warns of it (0 = never) |
 | `--max-requests` | `MAX_REQUESTS` | 16 a core | Most long requests (lists, whole blocks, xpubs) answered at once, the ceiling of a limit that adapts; see [Overload](#overload) (0 = no limit) |
 | `--min-requests` | `MIN_REQUESTS` | 2 a core | Fewest long requests answered at once, where the limit starts |
@@ -1088,11 +1088,12 @@ store with an empty database folder and an empty folder of block files,
 and it syncs the chain again from its peers. The migrations below are
 those of earlier releases, which a store of this version no longer does.
 
-**Upgrading to 3.0.0** changes nothing on disk, in Redis or in the API: the
-database stays at version 24, the keys of the fleet are the same, and the
-stores of 2.0.0 and 3.0.0 can share a fleet. The release moves the store to
+**Upgrading to 3.0.0** means syncing again, as above. The keys of the
+fleet in Redis are the same, but a store of 2.0.0 does not validate, and
+puts into the shared pool transactions that a store of 3.0.0 refuses:
+upgrade every store of a fleet together. The release moves the store to
 haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0 (see the
-CHANGELOG for the few answers that differ).
+CHANGELOG for the answers that differ).
 
 **Upgrading to 2.0.0**, which brings the tokens of Bitcoin Cash:
 
@@ -1260,6 +1261,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Reader` | Opening the database, with its migration, column families and metrics |
 | `Haskoin.Store.Database.Query.Pooled` | The queries of the chain with the fleet's pool on top |
 | `Haskoin.Store.Database.Views` | Views of the database at recent blocks, one of them the fleet tip |
+| `Haskoin.Store.Database.Views.Readers` | The count of readers of each view, and when it is released, with its proof |
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
 | `Haskoin.Store.Database.Migrate` | The version of the database, and the refusal of an older one |
 | `Haskoin.Store.BlockFiles` | The block and undo files of the store, in the format of the nodes: writing, reading, rolling, repairs |
@@ -1279,6 +1281,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Fleet.XPub.Decide` | Every change to the cache of extended public keys, the same way |
 | `Haskoin.Store.Web`, `Haskoin.Store.Web.Events` | The web server, and `/events` |
 | `Haskoin.Store.Web.Router` | Routing of requests to handlers, directly over WAI |
+| `Haskoin.Store.Web.Paging` | The limit and offset of a page, from the request and the server's limits, with their proof |
 | `Haskoin.Store.Web.Docs` | The API reference that the server serves at its root |
 | `Haskoin.Store.Web.Pieces` | Answers that are sent while they are read |
 | `Haskoin.Store.Web.Listen` | A Unix socket to listen on, made by the store or passed by systemd |

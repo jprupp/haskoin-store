@@ -536,9 +536,10 @@ and what is not done yet is said.
 
 ### Proved for every state and every input
 
-By Liquid Haskell (`proofs/`, `cabal build` there, two minutes and
-1.3 GiB of memory at most). CI runs it at every push, as the job
-"Liquid Haskell".
+By Liquid Haskell (`proofs/`, run by `scripts/liquid.sh`, under three
+minutes and 1.6 GiB of memory at most with every module of the proofs).
+CI runs it at every push, as the job "Liquid Haskell".
+[coverage.md](coverage.md) lists every proof of the store.
 
 - **Nothing leaves in silence (T1).** Of the five functions of the
   ledger, four keep every id in its place. The fifth, `leave`, takes one

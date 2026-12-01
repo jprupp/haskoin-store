@@ -65,6 +65,7 @@ library
       Haskoin.Store.Database.Table
       Haskoin.Store.Database.Types
       Haskoin.Store.Database.Views
+      Haskoin.Store.Database.Views.Readers
       Haskoin.Store.Database.Writer
       Haskoin.Store.Exception
       Haskoin.Store.Fleet
@@ -104,6 +105,7 @@ library
       Haskoin.Store.Web.Docs
       Haskoin.Store.Web.Events
       Haskoin.Store.Web.Listen
+      Haskoin.Store.Web.Paging
       Haskoin.Store.Web.Pieces
       Haskoin.Store.Web.Publish
       Haskoin.Store.Web.Router
@@ -331,6 +333,7 @@ test-suite spec
       Haskoin.Store.Database.MigrateSpec
       Haskoin.Store.Database.SlicesSpec
       Haskoin.Store.Database.StallsSpec
+      Haskoin.Store.Database.Views.ReadersSpec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec
       Haskoin.Store.DownloadSpec
@@ -361,11 +364,13 @@ test-suite spec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
+      Haskoin.Store.Web.PagingSpec
       Haskoin.Store.Web.PiecesSpec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.Web.RouterSpec
       Haskoin.Store.WebSpec
       Haskoin.Store.XPub.IndexerSpec
+      Haskoin.Store.XPub.ServiceSpec
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store

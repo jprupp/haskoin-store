@@ -8052,7 +8052,8 @@ components:
       description: |
         How many items to skip after the start. Above the server's maximum (50,000
         unless the operator changed it), the request fails with 400; use `height` to
-        go further back.
+        go further back. A server without a maximum refuses an offset above
+        4,294,967,295 the same way.
       required: false
       schema:
         type: integer
