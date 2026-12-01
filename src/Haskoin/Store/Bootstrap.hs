@@ -1,0 +1,775 @@
+-- |
+-- Module      : Haskoin.Store.Bootstrap
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The bootstrap build of a store: from the blocks of a node to the block
+-- files of the store, its settled files, and its set of coins in the
+-- database at one height, checked, with every core at work and nothing
+-- that depends on the order of the blocks. @docs\/bootstrap.md@ is the
+-- description for a reader; this is the summary for one of the code.
+--
+-- = The steps
+--
+-- 1. __Take__ ("Haskoin.Store.Bootstrap.Take"): the block and undo files
+--    of the source become those of the store.
+-- 2. __The settled files__ ("Haskoin.Store.Settled.Build.FirstBuild"): the
+--    map of the chain of the store's files, the scan of every block with
+--    its undo record, the join of every spend with the output that it
+--    spends, the file of transaction ids and the address file. The chain
+--    ends at the __end height__: the best block of the files less a margin,
+--    pinned by the first start.
+-- 3. __The coins__ ("Haskoin.Store.Bootstrap.Coins"): the outputs that the
+--    join left unspent, read from the block files and hashed.
+-- 4. __The check__: the hash of the coins against the commitment that
+--    haskoin-core pins at that height, if it pins one, and against what
+--    the node answers to @gettxoutsetinfo@, if the caller can ask it. A
+--    difference stops the bootstrap, and every file stays for a look.
+-- 5. __The load__: the coins into the database, and the place of every
+--    block of the files into the index of
+--    "Haskoin.Store.Database.BlockIndex", with the sizes of the files.
+-- 6. __The hand-over__: one small file, written last, that says what the
+--    next phase starts from, a t'HandOver'. With it, a start does nothing.
+--
+-- Each step ends with a marker, written when its files are on the drive,
+-- and a start runs the first step that has none. The folder of the
+-- temporary files is the caller's, and is removed at the end.
+--
+-- = What the next phase receives
+--
+-- The tip layer, which follows the chain from the end height, is not part
+-- of this module. It starts from a t'HandOver':
+--
+-- * the end height and its block, on a header chain that it checks itself;
+-- * the settled files of the manifest in the folder of the index;
+-- * the coins after that block in the database, with the commitment that
+--   they hash to and who confirmed it;
+-- * every block of the files, those above the end height too, in the block
+--   index, so that the blocks from there to the tip of the source are read
+--   from the files and validated with
+--   @processBlockHybrid@ of haskoin-core, scripts and all for the last
+--   100.
+module Haskoin.Store.Bootstrap
+  ( -- * Running one
+    Settings (..),
+    Source (..),
+    bootstrap,
+
+    -- * What it tells
+    Event (..),
+    StepName (..),
+    Cost (..),
+    readCounters,
+    costSince,
+
+    -- * What it leaves
+    HandOver (..),
+    Confirmed (..),
+    handOverPath,
+    readHandOver,
+    encodeHandOver,
+    decodeHandOver,
+
+    -- * Why it stops
+    Failure (..),
+    describeFailure,
+  )
+where
+
+import Control.Concurrent.MVar (newMVar, withMVar)
+import Control.Exception (IOException, SomeException, displayException, try)
+import Control.Monad (foldM, forM, forM_, unless, when)
+import Control.Monad.State.Strict (runState)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
+import Data.Bits (popCount)
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IntMap.Strict qualified as IntMap
+import Data.List (sortOn)
+import Data.Maybe (fromMaybe)
+import Data.Serialize qualified as S
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word32, Word64)
+import Database.RocksDB.Query (insertOp, insertOpCF, writeBatch)
+import GHC.Conc (getNumCapabilities)
+import Haskoin
+  ( BlockHash,
+    BlockHeader (..),
+    BlockNode (..),
+    HeaderMemory (..),
+    BlockHeight,
+    Network (..),
+    blockHashToHex,
+    commitmentToHex,
+    connectBlocks,
+    headerHash,
+    hexToBlockHash,
+    initialChain,
+  )
+import Haskoin.Store.BlockFiles (FileInfo (..))
+import Haskoin.Store.Bootstrap.Coins
+import Haskoin.Store.Bootstrap.Take
+import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
+import Haskoin.Store.Database.Types
+  ( BlockFileKey (..),
+    BlockFileVal (..),
+    FileInfoKey (..),
+    LastFileKey (..),
+  )
+import Haskoin.Store.Settled.Build.Drive (removeIfThere, timed, writeDurably)
+import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
+import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine, residentBytes)
+import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
+import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..), txsFile)
+import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, unspentFile)
+import Haskoin.Store.Settled.Build.Step (Step (..))
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
+import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
+import Haskoin.Store.Settled.Node.BlocksFolder
+  ( BlocksFolder (..),
+    Kind (..),
+    Survey (..),
+    describeSurveyError,
+    fileName,
+    fileNumbers,
+    openBlocksFolder,
+    pooled,
+    surveyFolder,
+    withNodeFile,
+  )
+import Haskoin.Validation.NodeFiles
+  ( BlockRecord (..),
+    End (..),
+    Place (..),
+    UndoRecord (..),
+    Walk (..),
+    blockRecords,
+    undoRecords,
+  )
+import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
+import Haskoin.Validation.UtxoHash (utxoCommitment)
+import System.Directory
+  ( createDirectoryIfMissing,
+    doesFileExist,
+    removePathForcibly,
+  )
+import System.FilePath ((</>))
+import System.Posix.Files (createLink)
+import Text.Read (readMaybe)
+
+-- | Where the blocks come from.
+data Source
+  = -- | the @blocks@ folder of a node on this machine, which can be
+    -- running: its files are taken as they are
+    NodeFolder !FilePath
+  | -- | A folder that already holds the block and undo files of the store,
+    -- which another program wrote there, such as
+    -- "Haskoin.Store.Bootstrap.Rest": nothing is taken.
+    OwnFiles
+  deriving (Eq, Show)
+
+-- | What a bootstrap is given.
+data Settings = Settings
+  { net :: !Network,
+    source :: !Source,
+    -- | the folder of the block files of the store
+    blocksDir :: !FilePath,
+    -- | the folder of the settled files
+    indexDir :: !FilePath,
+    -- | The folder of the temporary files, which can be on another drive:
+    -- most of the writes of a bootstrap go there. It is removed at the
+    -- end.
+    buildDir :: !FilePath,
+    -- | the folder of the database
+    dbDir :: !FilePath,
+    -- | the cores to use, instead of those of the runtime
+    processors :: !(Maybe Int),
+    -- | the memory, in bytes, that the bootstrap may use, instead of half
+    -- of what the system has available
+    memory :: !(Maybe Int),
+    -- | how many blocks below the best block of the files the end height
+    -- is, when the bootstrap first starts
+    margin :: !Int,
+    -- | the best block of the node, when the caller asked it: without it,
+    -- the best chain of the files
+    bestBlock :: !(Maybe BlockHash),
+    -- | How to ask the node for the commitment to its coins after the
+    -- block of a height, as hex: @gettxoutsetinfo muhash@ or @ecmh@ of a
+    -- node with @-coinstatsindex=1@. 'Nothing' when the node cannot be
+    -- asked.
+    nodeCommitment :: !(Maybe (BlockHeight -> BlockHash -> IO (Either String Text))),
+    -- | keep the temporary files at the end, for a look or a measure
+    keepTemporary :: !Bool
+  }
+
+-- | The steps of a bootstrap, for what it tells.
+data StepName
+  = TakeStep
+  | -- | a step of the settled files
+    BuildStep !Step
+  | -- | the headers of the chain, through the header chain of haskoin-core
+    HeadersStep
+  | CoinsStep
+  | CheckStep
+  | LoadStep
+  | IndexStep
+  deriving (Eq, Show)
+
+-- | What a step cost.
+data Cost = Cost
+  { seconds :: !Double,
+    -- | bytes that the process read and wrote through the system
+    -- (@rchar@ and @wchar@ of @\/proc\/self\/io@): the reads that the
+    -- memory of the system answered are counted too
+    readBytes :: !Integer,
+    writtenBytes :: !Integer,
+    -- | the most memory that the process held during the step, in bytes
+    peakMemory :: !Integer
+  }
+  deriving (Eq, Show)
+
+-- | What a bootstrap tells its caller, in the order in which it happens,
+-- by one thread at a time.
+data Event
+  = -- | a step did this many of its parts, of this many
+    Progress !StepName !Int !Int
+  | -- | a step is complete, with its cost, or found its marker
+    StepDone !StepName !(Maybe Cost)
+  | -- | what the settled files tell
+    Building !Build.Event
+  | -- | the end height and its block
+    EndHeight !BlockHeight !BlockHash
+  | -- | the commitment of the coins, and the count of the coins
+    Hashed !Text !Int
+  | -- | who confirmed the commitment
+    Checked !Confirmed
+  | -- | the bootstrap is complete
+    Finished !HandOver
+
+-- | Who confirmed the commitment of the coins.
+data Confirmed
+  = -- | nobody: haskoin-core pins nothing at this height, and the node was
+    -- not asked. The coins are those of the files and no more is known.
+    Unconfirmed
+  | -- | the commitment that haskoin-core pins at this height
+    ByPin
+  | -- | the node, asked for its own
+    ByNode
+  | -- | both
+    ByPinAndNode
+  deriving (Eq, Show, Read)
+
+-- | What a complete bootstrap leaves for the phase that follows the
+-- chain: see the head of the module.
+data HandOver = HandOver
+  { network :: !String,
+    -- | the end height: the coins of the database are the set after this
+    -- block
+    height :: !BlockHeight,
+    hash :: !BlockHash,
+    -- | the commitment of the coins, as the node prints it
+    commitment :: !Text,
+    confirmed :: !Confirmed,
+    -- | the coins in the database
+    coins :: !Int,
+    -- | the sum of their amounts, in satoshis
+    amount :: !Integer,
+    -- | the transactions and the outputs of the settled files
+    txCount :: !Word32,
+    outputCount :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | The file of the hand-over, in the folder of the index.
+handOverPath :: FilePath -> FilePath
+handOverPath index = index </> "handover"
+
+handOverMagic :: B.ByteString
+handOverMagic = "haskoin-store handover 1"
+
+-- | The file of a hand-over: lines of text, a name and a value each.
+encodeHandOver :: HandOver -> B.ByteString
+encodeHandOver h =
+  C.unlines
+    [ handOverMagic,
+      "network " <> C.pack h.network,
+      "height " <> shown h.height,
+      "hash " <> TE.encodeUtf8 (blockHashToHex h.hash),
+      "commitment " <> TE.encodeUtf8 h.commitment,
+      "confirmed " <> shown h.confirmed,
+      "coins " <> shown h.coins,
+      "amount " <> shown h.amount,
+      "transactions " <> shown h.txCount,
+      "outputs " <> shown h.outputCount
+    ]
+  where
+    shown :: (Show a) => a -> B.ByteString
+    shown = C.pack . show
+
+-- | A hand-over from its file, or why the bytes are none.
+decodeHandOver :: B.ByteString -> Either String HandOver
+decodeHandOver bytes = case C.lines bytes of
+  first : rest | first == handOverMagic -> do
+    let fields = [(name, C.drop 1 value) | line <- rest, let (name, value) = C.break (== ' ') line]
+        field name = maybe (Left ("the hand-over has no " <> name)) Right (lookup (C.pack name) fields)
+        number :: (Read a) => String -> Either String a
+        number name =
+          field name
+            >>= maybe (Left ("the " <> name <> " of the hand-over is no number")) Right . readMaybe . C.unpack
+    network <- C.unpack <$> field "network"
+    height <- number "height"
+    hash <- field "hash" >>= maybe (Left "the hash of the hand-over is no hash") Right . hexToBlockHash . TE.decodeUtf8
+    commitment <- TE.decodeUtf8 <$> field "commitment"
+    confirmed <- number "confirmed"
+    coins <- number "coins"
+    amount <- number "amount"
+    txCount <- number "transactions"
+    outputCount <- number "outputs"
+    pure HandOver {network, height, hash, commitment, confirmed, coins, amount, txCount, outputCount}
+  _ -> Left "not a hand-over of this version"
+
+-- | The hand-over of the folder of an index, if a bootstrap completed
+-- there.
+readHandOver :: FilePath -> IO (Maybe HandOver)
+readHandOver index = do
+  there <- doesFileExist (handOverPath index)
+  if there then either (const Nothing) Just . decodeHandOver <$> B.readFile (handOverPath index) else pure Nothing
+
+-- | Why a bootstrap stopped.
+data Failure
+  = -- | a file of the source or of the store could not be read or written
+    FileFailed !String
+  | -- | the settled files could not be built
+    BuildFailed !Build.BuildFailure
+  | -- | the block files of the store could not be mapped
+    MapFailed !String
+  | -- | a file that a step before left is not what it must be
+    StepFilesDiffer !String
+  | -- | the header chain of haskoin-core refuses the headers of the files:
+    -- what it says
+    HeadersRefused !String
+  | -- | the coins could not be read
+    CoinsFailed !CoinsError
+  | -- | The block that haskoin-core pins at the end height is another
+    -- block than the one of the files: the height, the pinned block, the
+    -- block of the files.
+    PinnedBlockDiffers !BlockHeight !BlockHash !BlockHash
+  | -- | The coins do not hash to the commitment of this source (@pin@ or
+    -- @node@): the height, the commitment expected, the commitment of the
+    -- coins. The files are kept.
+    CommitmentDiffers !String !BlockHeight !Text !Text
+  | -- | the node did not answer the question about its coins
+    NodeFailed !String
+  | -- | the database could not be written
+    DatabaseFailed !String
+  deriving (Eq, Show)
+
+-- | A failure as a message for the one who runs the bootstrap.
+describeFailure :: Failure -> String
+describeFailure = \case
+  FileFailed e -> "A file could not be read or written: " <> e
+  BuildFailed e -> Build.describeBuildFailure e
+  MapFailed e -> e
+  StepFilesDiffer e -> "The files of a step that was complete are not what they must be: " <> e
+  HeadersRefused e -> "The headers of the block files do not make a valid chain of this network: " <> e
+  CoinsFailed e -> "The coins could not be read from the block files: " <> show e
+  PinnedBlockDiffers h pinned ours ->
+    unwords
+      [ "The block of height",
+        show h,
+        "in the files is",
+        show ours <> ",",
+        "and this version of the store knows the chain with block",
+        show pinned,
+        "there: the files are those of another chain."
+      ]
+  CommitmentDiffers who h expected ours ->
+    unwords
+      [ "The coins after block",
+        show h,
+        "hash to",
+        T.unpack ours <> ",",
+        "and the",
+        who,
+        "says",
+        T.unpack expected <> ":",
+        "the block or undo files are damaged, or are not those of this chain.",
+        "Nothing was written to the database, and the temporary files are kept."
+      ]
+  NodeFailed e -> "The node did not say what its coins hash to: " <> e
+  DatabaseFailed e -> "The database could not be written: " <> e
+
+-- | The counters of the process that a cost is made of: the bytes read
+-- and written, and a time. The peak of the memory is set back to what the
+-- process holds now.
+readCounters :: IO (Integer, Integer)
+readCounters = do
+  -- The most memory starts again from here; a system without the file
+  -- keeps the peak of the whole run
+  _ <- try (writeFile "/proc/self/clear_refs" "5") :: IO (Either IOException ())
+  io <- either (const "") id <$> (try (readFile "/proc/self/io") :: IO (Either IOException String))
+  let field name = fromMaybe 0 (lookup name [(k, n) | [k, v] <- map words (lines io), Just n <- [readMaybe v]])
+  length io `seq` pure (field "rchar:", field "wchar:")
+
+-- | The cost of what ran since these counters and for this many seconds.
+costSince :: (Integer, Integer) -> Double -> IO Cost
+costSince (read0, written0) seconds = do
+  (read1, written1) <- readCounters
+  status <- either (const "") id <$> (try (readFile "/proc/self/status") :: IO (Either IOException String))
+  resident <- residentBytes
+  let fields = [(k, n * 1024) | k : v : _ <- map words (lines status), Just n <- [readMaybe v]]
+      peak = fromMaybe 0 (lookup "VmHWM:" fields)
+  length status `seq`
+    pure
+      Cost
+        { seconds,
+          readBytes = read1 - read0,
+          writtenBytes = written1 - written0,
+          peakMemory = max peak (fromIntegral resident)
+        }
+
+-- | Runs a step and tells its cost.
+measured :: (Event -> IO ()) -> StepName -> ExceptT Failure IO a -> ExceptT Failure IO a
+measured tell step action = do
+  before <- lift readCounters
+  (result, seconds) <- ExceptT (fmap (\(r, t) -> (,t) <$> r) (timed (runExceptT action)))
+  cost <- lift (costSince before seconds)
+  lift (tell (StepDone step (Just cost)))
+  pure result
+
+-- | An action whose exceptions are failures of files.
+guarded :: (String -> Failure) -> IO a -> ExceptT Failure IO a
+guarded failure action = ExceptT (either (Left . failure . shown) Right <$> try action)
+  where
+    shown :: SomeException -> String
+    shown = displayException
+
+-- | The bootstrap: see the head of the module. The action is called with
+-- each t'Event'.
+bootstrap :: Settings -> (Event -> IO ()) -> IO (Either Failure HandOver)
+bootstrap settings tell =
+  readHandOver settings.indexDir >>= \case
+    Just done -> pure (Right done)
+    Nothing -> do
+      -- the tasks of a step tell their progress from their own threads
+      turn <- newMVar ()
+      runExceptT (steps settings (\event -> withMVar turn (\() -> tell event)))
+
+steps :: Settings -> (Event -> IO ()) -> ExceptT Failure IO HandOver
+steps settings tell = do
+  cores <- lift (maybe getNumCapabilities pure settings.processors)
+  -- the memory of the steps of this module: the budget of the settings, or
+  -- what the settled files would take, half of what the system has free
+  budget <- lift ((.memory) <$> readMachine settings.processors settings.memory 0)
+  lift (mapM_ (createDirectoryIfMissing True) [settings.blocksDir, settings.indexDir, settings.buildDir])
+  -- 1. the files
+  case settings.source of
+    OwnFiles -> pure ()
+    NodeFolder path ->
+      lift (readTaken settings.buildDir) >>= \case
+        Just _ -> lift (tell (StepDone TakeStep Nothing))
+        Nothing -> measured tell TakeStep . guarded FileFailed $ do
+          node <- openBlocksFolder settings.net path
+          -- a copy waits for the drive: more copies than cores
+          () <$ takeNodeFolder (2 * cores) node settings.blocksDir settings.buildDir (\n -> tell . Progress TakeStep n)
+  ours <- guarded FileFailed (openBlocksFolder settings.net settings.blocksDir)
+  -- 2. the settled files
+  best <- guarded FileFailed (pinnedBest settings)
+  manifest <- settledFiles settings {bestBlock = best} ours tell
+  lift (tell (EndHeight manifest.height manifest.hash))
+  lift giveBackFreeMemory
+  -- the headers of the chain, which the settled files took as the files
+  -- gave them: their work, and the anchor of the network
+  measured tell HeadersStep (headersOf settings manifest)
+  -- 3. the coins
+  found <- coinsOf settings (extractAtOnce cores budget) ours manifest tell
+  -- 4. the check
+  confirmed <- check settings manifest found
+  lift (tell (Checked confirmed))
+  lift (tell (StepDone CheckStep Nothing))
+  -- 5. the load
+  loaded <- lift (doesFileExist loadedMarker)
+  if loaded
+    then lift (tell (StepDone LoadStep Nothing))
+    else load settings cores (loadAtOnce cores budget) ours found tell
+  -- 6. the hand-over
+  let handOver =
+        HandOver
+          { network = settings.net.name,
+            height = manifest.height,
+            hash = manifest.hash,
+            commitment = found.commitment,
+            confirmed,
+            coins = found.coins,
+            amount = found.amount,
+            txCount = manifest.txCount,
+            outputCount = manifest.outputCount
+          }
+  guarded FileFailed $ do
+    writeDurably (handOverPath settings.indexDir) (encodeHandOver handOver)
+    unless settings.keepTemporary (removePathForcibly settings.buildDir)
+  lift (tell (Finished handOver))
+  pure handOver
+  where
+    loadedMarker = settings.buildDir </> "loaded"
+
+-- | The best block of the node as the first start was given it, kept in
+-- the folder of the temporary files: a later start is given the best
+-- block of that moment, which the files taken before may not hold.
+pinnedBest :: Settings -> IO (Maybe BlockHash)
+pinnedBest settings = do
+  there <- doesFileExist path
+  if there
+    then hexToBlockHash . TE.decodeUtf8 . C.takeWhile (/= '\n') <$> B.readFile path
+    else do
+      forM_ settings.bestBlock (writeDurably path . TE.encodeUtf8 . blockHashToHex)
+      pure settings.bestBlock
+  where
+    path = settings.buildDir </> "best"
+
+-- | The headers of the chain of the settled files, through the header
+-- chain of haskoin-core ('connectBlocks'): each has the work that the
+-- difficulty rules ask of it, and the chain is the one of the anchor of
+-- the network. The scan checked that the transactions of each block are
+-- those of its header; this is what makes the headers worth that.
+headersOf :: Settings -> Manifest -> ExceptT Failure IO ()
+headersOf settings manifest = do
+  table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
+  blocks <- either (throwE . StepFilesDiffer) pure (blocksTable (fromIntegral manifest.height + 1) table)
+  now <- lift (round <$> getPOSIXTime)
+  let headers = [entry.header | height <- [1 .. manifest.height], Just entry <- [blockAt blocks height]]
+      connect memory batch = case runState (connectBlocks settings.net now batch) memory of
+        (Left e, _) -> Left (HeadersRefused e)
+        (Right _, next) -> Right next
+  unless (length headers == fromIntegral manifest.height) (throwE (StepFilesDiffer "the table of blocks is cut"))
+  final <- either throwE pure (foldM connect (initialChain settings.net) (chunksOf 2000 headers))
+  unless (headerHash final.best.header == manifest.hash) $
+    throwE (HeadersRefused "the best chain of the headers does not end with the block of the bootstrap")
+
+-- | A list in pieces of so many.
+chunksOf :: Int -> [a] -> [[a]]
+chunksOf n xs = case splitAt n xs of
+  ([], _) -> []
+  (some, rest) -> some : chunksOf n rest
+
+-- | The folders of the settled files: their temporary files have a folder
+-- of their own under the one of the bootstrap, which they remove at their
+-- end.
+foldersOf :: Settings -> ScanFolders
+foldersOf settings = ScanFolders {index = settings.indexDir, build = settings.buildDir </> "settled"}
+
+-- | The bits of the unspent outputs, kept under a name of the bootstrap:
+-- the settled files remove their own when they are complete.
+bitsPath :: Settings -> FilePath
+bitsPath settings = settings.buildDir </> "unspent"
+
+-- | Step 2: the settled files, with the cost of each of their steps.
+settledFiles :: Settings -> BlocksFolder -> (Event -> IO ()) -> ExceptT Failure IO Manifest
+settledFiles settings ours tell = do
+  started <- lift (newIORef Nothing)
+  withExceptT BuildFailed . ExceptT $ Build.firstBuild buildSettings ours (hook started)
+  where
+    folders = foldersOf settings
+    buildSettings =
+      (Build.settingsFor folders)
+        { Build.processors = settings.processors,
+          Build.memory = settings.memory,
+          Build.unsettledBlocks = settings.margin,
+          Build.bestBlock = settings.bestBlock
+        }
+    hook :: IORef (Maybe (Integer, Integer)) -> Build.Event -> IO ()
+    hook started event = do
+      tell (Building event)
+      case event of
+        Build.Started _ _ -> readCounters >>= writeIORef started . Just
+        Build.Progress step done total -> tell (Progress (BuildStep step) done total)
+        Build.Complete step seconds _ -> do
+          -- The bits outlive the folders of the steps under a second name
+          when (step == SpendersStep) $ do
+            removeIfThere (bitsPath settings)
+            createLink (unspentFile folders) (bitsPath settings)
+          before <- readIORef started
+          cost <- forM before (`costSince` seconds)
+          tell (StepDone (BuildStep step) cost)
+        _ -> pure ()
+
+-- | What step 3 left: the coins in their bucket files.
+data Found = Found
+  { commitment :: !Text,
+    coins :: !Int,
+    amount :: !Integer,
+    buckets :: !Int
+  }
+
+coinsMagic :: B.ByteString
+coinsMagic = "haskoin-store coins 1"
+
+-- | Step 3: the coins, from their marker or from the block files.
+coinsOf :: Settings -> Int -> BlocksFolder -> Manifest -> (Event -> IO ()) -> ExceptT Failure IO Found
+coinsOf settings cores ours manifest tell = do
+  marked <- lift readMarker
+  found <- case marked of
+    Just found -> found <$ lift (tell (StepDone CoinsStep Nothing))
+    Nothing -> measured tell CoinsStep $ do
+      table <- guarded FileFailed (B.readFile (blocksFile folders))
+      blocks <- either (throwE . StepFilesDiffer) pure (blocksTable (fromIntegral manifest.height + 1) table)
+      bits <- guarded FileFailed (B.readFile (bitsPath settings))
+      let unspent = B.foldl' (\n byte -> n + popCount byte) 0 bits
+          buckets = bucketsFor unspent
+          run = extractCoins cores ours blocks (txsFile folders) bits settings.buildDir buckets progress
+      extracted <-
+        lift (try (try run)) >>= \case
+          Left e -> throwE (FileFailed (displayException (e :: IOException)))
+          Right (Left e) -> throwE (CoinsFailed e)
+          Right (Right extracted) -> pure extracted
+      let found =
+            Found
+              { commitment = commitmentToHex (utxoCommitment extracted.hash),
+                coins = extracted.coins,
+                amount = extracted.amount,
+                buckets
+              }
+      guarded FileFailed (writeDurably marker (encodeMarker found))
+      pure found
+  lift (tell (Hashed found.commitment found.coins))
+  pure found
+  where
+    folders = foldersOf settings
+    marker = settings.buildDir </> "coins-complete"
+    progress done total = tell (Progress CoinsStep done total)
+    encodeMarker found =
+      C.unlines
+        [ coinsMagic,
+          TE.encodeUtf8 (blockHashToHex manifest.hash),
+          TE.encodeUtf8 found.commitment,
+          C.pack (show found.coins),
+          C.pack (show found.amount),
+          C.pack (show found.buckets)
+        ]
+    readMarker = do
+      there <- doesFileExist marker
+      if there then decodeMarker . C.lines <$> B.readFile marker else pure Nothing
+    decodeMarker = \case
+      [line, hash, commitment, coins, amount, buckets]
+        | line == coinsMagic && hash == TE.encodeUtf8 (blockHashToHex manifest.hash) ->
+            Found (TE.decodeUtf8 commitment) <$> number coins <*> number amount <*> number buckets
+      _ -> Nothing
+    number :: (Read a) => B.ByteString -> Maybe a
+    number = readMaybe . C.unpack
+
+-- | Step 4: the commitment of the coins against the pin of haskoin-core at
+-- the end height, and against the node.
+check :: Settings -> Manifest -> Found -> ExceptT Failure IO Confirmed
+check settings manifest found = do
+  pinned <- case [(hash, c) | (h, hash, c) <- settings.net.utxoCommitments, h == manifest.height] of
+    (hash, expected) : _ -> do
+      unless (hash == manifest.hash) (throwE (PinnedBlockDiffers manifest.height hash manifest.hash))
+      unless (commitmentToHex expected == found.commitment) $
+        throwE (CommitmentDiffers "version of the store" manifest.height (commitmentToHex expected) found.commitment)
+      pure True
+    [] -> pure False
+  asked <- case settings.nodeCommitment of
+    Nothing -> pure False
+    Just ask -> do
+      answer <- guarded NodeFailed (ask manifest.height manifest.hash)
+      expected <- either (throwE . NodeFailed) pure answer
+      unless (T.toLower expected == found.commitment) $
+        throwE (CommitmentDiffers "node" manifest.height expected found.commitment)
+      pure True
+  pure $ case (pinned, asked) of
+    (True, True) -> ByPinAndNode
+    (True, False) -> ByPin
+    (False, True) -> ByNode
+    (False, False) -> Unconfirmed
+
+-- | Step 5: the coins and the index of the blocks into the database.
+load :: Settings -> Int -> Int -> BlocksFolder -> Found -> (Event -> IO ()) -> ExceptT Failure IO ()
+load settings cores atOnce ours found tell = do
+  -- The map of the files again, for the blocks above the end height too
+  survey <-
+    withExceptT MapFailed . ExceptT $
+      either (Left . describeSurveyError) Right <$> surveyFolder (2 * cores) ours
+  let chain = chainBlocks (bestChain survey.tree survey.pairing)
+  numbers <- guarded FileFailed (fileNumbers ours BlockFile)
+  sizes <- guarded FileFailed (pooled (2 * cores) numbers (fileSizes ours))
+  guarded DatabaseFailed $
+    opened $ \reader -> do
+      upgradeDatabase (const (pure ())) reader
+      before <- readCounters
+      (written, seconds) <-
+        timed (loadCoins atOnce reader.db settings.buildDir found.buckets (\n -> tell . Progress LoadStep n))
+      unless (written == found.coins) . ioError . userError $
+        "the bucket files hold " <> show written <> " coins, and " <> show found.coins <> " were hashed"
+      cost <- costSince before seconds
+      tell (StepDone LoadStep (Just cost))
+      before' <- readCounters
+      ((), seconds') <- timed $ do
+        let entries = sortOn fst [(S.encode b.block.hash, b) | b <- chain]
+            op (_, b) =
+              insertOpCF
+                (blockCF reader.db)
+                (BlockFileKey b.block.hash)
+                BlockFileVal {block = b.block.place, undo = b.undo}
+        mapM_ (writeBatch reader.db . map op) (chunksOf 20000 entries)
+        let infos = fileInfos chain sizes
+        writeBatch reader.db $
+          [insertOp (FileInfoKey (fromIntegral n)) info | (n, info) <- infos]
+            <> [insertOp LastFileKey (fromIntegral n :: Word32) | n <- take 1 (reverse numbers)]
+      cost' <- costSince before' seconds'
+      tell (StepDone IndexStep (Just cost'))
+  guarded FileFailed (writeDurably (settings.buildDir </> "loaded") "haskoin-store loaded 1\n")
+  where
+    -- The database of the store, as the store opens it, with its defaults:
+    -- no gap of an xpub matters here
+    opened = withLayeredReader settings.net 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing
+
+-- | The bytes of the whole records of a block file and of its undo file,
+-- and the count of its blocks: what a walk of both finds.
+fileSizes :: BlocksFolder -> Int -> IO (Int, (Int, Int, Int))
+fileSizes folder number = do
+  blocks <- withNodeFile folder BlockFile number (blockRecords folder.magic folder.key number 0)
+  there <- doesFileExist (folder.path </> undoName)
+  undo <-
+    if there
+      then withNodeFile folder UndoFile number (undoRecords folder.magic folder.key number 0)
+      else pure (Right (Walk [] FileEnd))
+  let blockEnd = maximum (0 : [r.place.offset + r.place.size | r <- either (const []) (.records) blocks])
+      undoEnd = maximum (0 : [r.place.offset + r.place.size + 32 | r <- either (const []) (.records) undo])
+  pure (number, (either (const 0) (length . (.records)) blocks, blockEnd, undoEnd))
+  where
+    undoName = fileName UndoFile number
+
+-- | The record that the database keeps of each pair of files: its sizes
+-- from the walks, and the heights and times of its blocks of the chain.
+fileInfos :: [ChainBlock] -> [(Int, (Int, Int, Int))] -> [(Int, FileInfo)]
+fileInfos chain sizes = map info sizes
+  where
+    spans =
+      IntMap.fromListWith
+        (\(a, b, c, d) (e, f, g, h) -> (min a e, max b f, min c g, max d h))
+        [ (b.block.place.file, (b.block.height, b.block.height, time, time))
+        | b <- chain,
+          let time = fromIntegral b.block.header.timestamp :: Word64
+        ]
+    info (number, (count, blockEnd, undoEnd)) =
+      let (heightFirst, heightLast, timeFirst, timeLast) = IntMap.findWithDefault (0, 0, 0, 0) number spans
+       in ( number,
+            FileInfo
+              { blocks = fromIntegral count,
+                size = fromIntegral blockEnd,
+                undoSize = fromIntegral undoEnd,
+                heightFirst,
+                heightLast,
+                timeFirst,
+                timeLast
+              }
+          )

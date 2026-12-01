@@ -32,6 +32,7 @@ Read these three, in this order. Together they are the whole design.
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
 | [block-files.md](block-files.md) | Where does the store keep its blocks, why in the files of a node, and what survives a crash? |
 | [validation.md](validation.md) | What does the store check of a block and of a transaction before it takes them, what does it not check, and how does it say so? |
+| [bootstrap.md](bootstrap.md) | How does a new store get the whole chain from a node in an hour, and how does it know that it is right? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
 | [cashtokens.md](cashtokens.md) | How does the store read, index and serve the tokens of Bitcoin Cash? |

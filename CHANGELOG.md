@@ -67,6 +67,29 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
     `Haskoin.Store.Logic`; `memberOfferJudged`; the field `validation` of
     `StoreConfig`, `Store`, `BlockStoreConfig` and `MemberConfig`. The
     rules that need a mempool plug in at `PoolPolicy`.
+- **The bootstrap build** (`docs/bootstrap.md`), and its program
+  `haskoin-store-bootstrap`. From the `blocks` folder of a running node of
+  Bitcoin or of Bitcoin Cash: the node's block and undo files become the
+  store's (shared on btrfs and XFS, with the node's `xor.dat`); every block
+  is read once, on every core and in no order, into settled files
+  (`blocks.dat`, `txs.dat`, `spenders.dat`, `txids`, `addresses`, a
+  manifest); every input is joined with the output that it spends; the
+  outputs left unspent are hashed (MuHash3072 or the EC multiset hash),
+  compared with the node's `gettxoutsetinfo` and with a commitment pinned
+  by haskoin-core, and loaded into the database with the place of every
+  block. Every step ends with a marker and a start goes on from the last.
+  The headers go through the header chain of haskoin-core. No script is
+  run. `haskoin-store` does not read the settled files yet. Not written
+  yet, as the document says: the bootstrap from the REST interface of a
+  node, the check of each spent output against the output it spends, the
+  token files of Bitcoin Cash, and the rules of a block that run no script.
+- Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins` and `.Node`,
+  and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)
+  with its kernels in C, on the readers of haskoin-core 4. On Bitcoin Cash
+  the address of an output that holds tokens is the one of its script
+  after the token prefix.
+- Benchmark `bootstrap-chain`: the blocks folder of a made-up regtest node
+  of any size, for measures.
 - **Block files of the store** (`docs/block-files.md`). The store writes
   every block that it imports, and the coins that the block spent, to
   `blk*.dat` and `rev*.dat` of its own, byte for byte the records of

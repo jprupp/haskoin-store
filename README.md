@@ -1079,6 +1079,45 @@ with `-reindex`.
 `docs/block-files.md` has the design, what a restart repairs, and what
 later phases will do with the files.
 
+### The bootstrap build
+
+A new store does not have to download the chain. `haskoin-store-bootstrap`
+builds one from the `blocks` folder of a node on the same machine, while
+the node runs:
+
+```
+haskoin-store-bootstrap --net btc --dir /srv/haskoin \
+  --node-blocks /srv/bitcoin/blocks \
+  --node-rpc http://user:password@127.0.0.1:8332
+```
+
+It takes the node's block and undo files as the store's own (at no cost on
+btrfs or XFS), reads every block once on every core, in no order, and
+writes the *settled files*: flat files with the place of every
+transaction, the spender of every output, the transaction ids and the
+record of every address. Then it reads the outputs that nothing spends,
+hashes them into the commitment that both nodes compute
+(`gettxoutsetinfo muhash` or `ecmh`, with `-coinstatsindex=1`), compares,
+and only then writes them to the database, with the place of every block.
+
+- **What it is for today**: the files and the coins that the next
+  versions of the store start from. `haskoin-store` does not answer from
+  the settled files yet, and a store bootstrapped this way has no
+  transactions or addresses in its database: do not point a server of this
+  version at it.
+- **What it checks**: the merkle root of every block, the work of every
+  header, that every input spends an output that exists and is spent once,
+  and the commitment of the coins against the node. It runs no script: the
+  store follows the rule that no script is run under more than 100 blocks
+  of work.
+- **What it needs**: the node's `blocks` folder, not pruned, written by
+  Bitcoin Core 0.15 or later or by Bitcoin Cash Node; as much room as that
+  folder where the files cannot be shared, about a tenth of it for the
+  settled files and three tenths for temporary files (`--build-dir`).
+
+`docs/bootstrap.md` has every step, the formats, what is checked and what
+is trusted, what was measured, and what is not written yet.
+
 ### Upgrading an existing database
 
 This is version 25 of the database, which the store of the block files
@@ -1264,6 +1303,13 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Views.Readers` | The count of readers of each view, and when it is released, with its proof |
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
 | `Haskoin.Store.Database.Migrate` | The version of the database, and the refusal of an older one |
+| `Haskoin.Store.Bootstrap` | The bootstrap build: the steps, their markers, the check of the coins and the hand-over |
+| `Haskoin.Store.Bootstrap.Take` | The files of a node taken as the store's, sharing their blocks where the file system can |
+| `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, hashed, and loaded into the database |
+| `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, and what its coins hash to |
+| `Haskoin.Store.Settled.Build.*` | The settled files, step by step: the scan, the join of spends and outputs, the ids, the addresses |
+| `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |
+| `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |
 | `Haskoin.Store.BlockFiles` | The block and undo files of the store, in the format of the nodes: writing, reading, rolling, repairs |
 | `Haskoin.Store.Database.BlockIndex` | Where each block is in the files, written with its batch; a raw block from the files |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
