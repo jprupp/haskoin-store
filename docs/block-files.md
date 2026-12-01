@@ -192,12 +192,21 @@ with the block files and without them, and times the import of each.
 Then it answers the raw block READS times (100) as the route does, from
 the files and from the database, and checks that the bytes are the same.
 
-On four cores of an AMD Ryzen, built with `stack bench`, files and
-database in the page cache:
+Measured once, on four cores of an AMD Ryzen 9 3900X, built with
+`stack bench`, the folders on an encrypted SSD (LUKS), a block of 7,000
+transactions and 1,582,177 bytes:
 
-| What | From the database | From the files |
+| What | Without the files | With the files |
 | --- | --- | --- |
-| The raw block, 1.6 MB | see the result in the commit | see the result in the commit |
+| The raw block, median of 100 answers | 14.1 ms, from the database | 6.0 ms, from the files |
+| The same, 90th percentile | 17.7 ms | 8.9 ms |
+| The import of the block | 219 ms | 321 ms |
+
+The answer is the same bytes either way, 3.2 MB of hexadecimal, and
+making the hexadecimal is most of what is left of its time. The import
+pays about 100 ms for this block: the two records, and the two syncs of
+the disk. On a disk that syncs faster it pays less, and a block of a few
+transactions pays the syncs alone, a few milliseconds.
 
 ## What later phases add
 
