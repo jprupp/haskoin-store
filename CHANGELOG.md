@@ -227,6 +227,10 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   and `anyOrder` of `Haskoin.Store.Fleet.Pool.Order`, now properties of
   the tests; `goneOf` of `Haskoin.Store.Ingest.Ledger`. `View` of
   `Haskoin.Store.Database.Views.Readers` is `Live` or `Doomed`.
+- **Monad transformers**, except conduit's. `Atomic` of
+  `Haskoin.Store.Fleet.Atomic` is a plain function from the backend and
+  the state of the pass to the result and the state (the same semantics:
+  the state survives a stop); its API is unchanged.
 
 ### Fixed
 - **An offset or a limit of 2^32 or more is no longer taken for a small
