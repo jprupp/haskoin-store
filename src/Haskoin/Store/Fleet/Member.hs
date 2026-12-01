@@ -68,6 +68,7 @@ module Haskoin.Store.Fleet.Member
     memberTick,
     memberLoop,
     memberKeeperLoop,
+    memberSubmit,
     memberAlive,
     memberEvents,
     noteEpoch,
@@ -195,6 +196,7 @@ import Haskoin.Store.Fleet.Keeper
     KeeperH,
     Path (..),
     keeperOffer,
+    keeperSubmit,
     keeperTurn,
     newKeeperH,
   )
@@ -541,6 +543,25 @@ memberKeeperLoop m = loopForever $ do
     when well $
       void (attempt m.outage m.config.note "keep the pool" (keeperTurn h (wayFor m) tip))
   threadDelay 1000000
+
+-- | Judge a transaction that a client of the web server submits with the
+-- mempool of the fleet, as @sendrawtransaction@ of the node does, and put
+-- it in the pool if the node would. 'Nothing' if this store does not keep
+-- the pool, or could not judge it within five seconds, as while it starts
+-- keeping it.
+memberSubmit :: Member -> Tx -> IO (Maybe K.Verdict)
+memberSubmit m tx = case m.keeper of
+  Nothing -> return Nothing
+  Just h -> go h (10 :: Int)
+  where
+    go h tries =
+      readTVarIO m.tip >>= \case
+        Nothing -> return Nothing
+        Just tip ->
+          keeperSubmit h (wayFor m) tip tx >>= \case
+            Just (Just v) -> return (Just v)
+            Just Nothing | tries > 0 -> threadDelay 500000 >> go h (tries - 1)
+            _ -> return Nothing
 
 -- | The way between two tips for the keeper of the pool, from
 -- 'wayBetween'.

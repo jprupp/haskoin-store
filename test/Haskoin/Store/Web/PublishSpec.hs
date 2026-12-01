@@ -77,6 +77,7 @@ desk n does go = do
             direct = \_ -> return Unavailable,
             holds = \_ -> return Absent,
             coin = \_ -> return (held 1000),
+            pool = \_ -> return PoolCannot,
             peers = return [node k | k <- [0 .. n - 1]],
             courier = \sa tx -> case [k | k <- [0 .. n - 1], node k == sa] of
               k : _ -> count k >> return (does k tx)
@@ -115,6 +116,19 @@ spec = do
           `shouldReturn` Invalid (Immature (output 1))
         sent `shouldReturn` [0, 0]
         askedFor `shouldReturn` []
+    it "sends nothing that the mempool of the fleet refuses, and answers with its words" $
+      desk 2 taking $ \p sent askedFor -> do
+        let why = "insufficient fee, rejecting replacement"
+        publish p {pool = \_ -> return (PoolRefused why)} tx `shouldReturn` NotPooled why
+        publish p {pool = \_ -> return PoolInBlock} tx `shouldReturn` InBlock
+        sent `shouldReturn` [0, 0]
+        askedFor `shouldReturn` []
+    it "sends what the mempool of the fleet took, without its own checks" $
+      desk 2 taking $ \p sent _ -> do
+        let base = spending [output 1] 900
+            unjudged = Tx base.version [TxIn (output 1) (saying "script") maxBound] base.outputs base.witness base.locktime
+        publish p {pool = \_ -> return PoolTook} unjudged `shouldReturn` ToPeers 2
+        sent `shouldReturn` [1, 1]
     it "refuses a transaction larger than nodes relay" $
       desk 1 taking $ \p sent _ -> do
         let base = spending [output 1] 1

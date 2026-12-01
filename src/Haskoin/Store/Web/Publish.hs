@@ -83,6 +83,7 @@ module Haskoin.Store.Web.Publish
   ( -- * Publishing
     Publishing (..),
     Answer (..),
+    PoolSaid (..),
     Direct (..),
     Held (..),
     publish,
@@ -201,6 +202,22 @@ data Direct
     Unavailable
   deriving (Eq, Show)
 
+-- | What the mempool of the fleet said of a transaction that a client
+-- submits, when the store that keeps it judged it
+-- ("Haskoin.Store.Fleet.Keeper"): what @sendrawtransaction@ of the node
+-- answers.
+data PoolSaid
+  = -- | it took it, or had it
+    PoolTook
+  | -- | a block has it
+    PoolInBlock
+  | -- | it refused it, with the message of the node
+    PoolRefused !Text
+  | -- | no store could judge it now: the store publishes as it did before
+    -- it had the mempool of the node
+    PoolCannot
+  deriving (Eq, Show)
+
 -- | The answer to a request to publish.
 data Answer
   = -- | the store has it in a block: nothing was sent
@@ -212,6 +229,9 @@ data Answer
   | -- | a full node refused it over its RPC and said why, or every peer
     -- that answered refused it
     Refused !Text
+  | -- | refused by the mempool of the fleet, with the message of
+    -- @sendrawtransaction@ of the node, before anything was sent
+    NotPooled !Text
   | -- | refused by the store, before anything was sent
     Invalid !Refusal
   | -- | not sent: the store could not verify the signature of this input,
@@ -253,6 +273,9 @@ data Publishing = Publishing
     holds :: !(TxHash -> IO Held),
     -- | the coin of an output, from the queries of the request ('coinOf')
     coin :: !(OutPoint -> IO Coin),
+    -- | judge the transaction with the mempool of the fleet, and put it
+    -- in if the node would
+    pool :: !(Tx -> IO PoolSaid),
     -- | the addresses of the peers that the store has now, that take
     -- transactions
     peers :: !(IO [SockAddr]),
@@ -270,9 +293,21 @@ publish p tx =
   p.holds txid >>= \case
     Confirmed -> return InBlock
     _ ->
-      (judge <$> p.rules <*> pure tx <*> mapM (p.coin . (.outpoint)) tx.inputs) >>= \case
-        Left r -> return (Invalid r)
-        Right unverified ->
+      p.pool tx >>= \case
+        PoolInBlock -> return InBlock
+        PoolRefused why -> do
+          p.note LevelInfo ("The mempool refused " <> name <> ": " <> why)
+          return (NotPooled why)
+        -- the mempool ran every script: nothing is left to verify
+        PoolTook -> send Nothing
+        PoolCannot ->
+          (judge <$> p.rules <*> pure tx <*> mapM (p.coin . (.outpoint)) tx.inputs) >>= \case
+            Left r -> return (Invalid r)
+            Right unverified -> send unverified
+  where
+    txid = txHash tx
+    name = txHashToHex txid
+    send unverified =
           p.direct tx >>= \case
             Sent -> do
               p.note LevelDebug ("A node took " <> name <> " over its RPC")
@@ -304,9 +339,6 @@ publish p tx =
                   | otherwise -> do
                       p.note LevelWarn ("No peer to hand " <> name <> " to")
                       return NoPeers
-  where
-    txid = txHash tx
-    name = txHashToHex txid
 
 -- | The transactions that were handed over and that the store asks for
 -- until it has them, each with when to ask next and the delays after that
