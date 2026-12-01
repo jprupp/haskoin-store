@@ -14,16 +14,20 @@
  * inside every arena, but it shrinks the end of the main arena only:
  * after it, the program still held 1,119 and 720 MiB.
  *
- * So every program that links this file has one arena, the main one,
- * which every thread shares: a constructor sets it when the program
- * loads, before the Haskell runtime starts its threads. The setting must
- * come that early, as a thread keeps the arena that it takes at its first
- * malloc: set at the start of the build, the program still held 1,266
- * MiB after it. Then the build gives back what malloc holds free at its
- * end (haskoin_store_give_back_free_memory). After a whole build of
- * testnet4, the program held 375 MiB on 24 cores and 241 MiB on 4, and
- * the build took the same time. Between the steps, the buffers that a
- * step frees are still there for the next step to take again.
+ * So the program of the bootstrap build has one arena, the main one,
+ * which every thread shares: a constructor of haskoin_store_one_arena.c,
+ * which that program alone links, sets it when the program loads, before
+ * the Haskell runtime starts its threads. The setting must come that
+ * early, as a thread keeps the arena that it takes at its first malloc:
+ * set at the start of the build, the program still held 1,266 MiB after
+ * it. The server does not link that file: its database and its web server
+ * are faster with an arena for a few threads. Then the build gives back
+ * what malloc holds free at its end
+ * (haskoin_store_give_back_free_memory). After a whole build of testnet4
+ * by haskoin-indexer, where these measures were made, the program held
+ * 375 MiB on 24 cores and 241 MiB on 4, and the build took the same time.
+ * Between the steps, the buffers that a step frees are still there for
+ * the next step to take again.
  *
  * Rejected: the limits of malloc fixed at 128 KiB (mallopt with
  * M_MMAP_THRESHOLD), so that each freed buffer goes back to the system at
@@ -37,8 +41,7 @@
  * The contract. haskoin_store_give_back_free_memory gives the system
  * every whole page that malloc holds free, with malloc_trim(0); the
  * memory stays the process's to take again with malloc. With a C library
- * other than the one of GNU, neither the constructor nor the call does
- * anything.
+ * other than the one of GNU, the call does nothing.
  *
  * Haskoin.Store.Settled.Build.Machine.giveBackFreeMemory is the Haskell
  * binding.

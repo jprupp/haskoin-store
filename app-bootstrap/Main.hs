@@ -96,7 +96,8 @@ options =
               <> help "RPC of the node, such as http://user:password@127.0.0.1:8332, to check the coins against"
           )
       )
-    <*> optional (strOption (long "node-rpc-socket" <> metavar "PATH" <> help "Unix socket of that RPC, if it has one"))
+    <*> optional
+      (strOption (long "node-rpc-socket" <> metavar "PATH" <> help "Unix socket of that RPC, if it has one"))
     <*> switch (long "keep" <> help "Keep the temporary files at the end")
     <*> switch (long "bench" <> help "Print the cost of each step at the end")
   where

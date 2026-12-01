@@ -20,11 +20,11 @@
 -- chain of haskoin-core takes it. A block has a coinbase and a given count
 -- of transactions; each spends two outputs, the oldest that are free, and
 -- makes three: two that later transactions spend and one that nothing
--- ever spends. So half of the spends are of the block before or of the
--- same block, the set of unspent outputs grows by one for each
+-- ever spends. So the set of unspent outputs grows by one for each
 -- transaction, and each output pays to a hash of its own, as most
--- addresses of a real chain are used once. A coinbase is spent after 100
--- blocks. The signatures are random bytes of the size of a real one: the
+-- addresses of a real chain are used once. A coinbase has 200 outputs,
+-- which are free 100 blocks later: the blocks are full once enough of
+-- them are. The signatures are random bytes of the size of a real one: the
 -- bootstrap runs no script. Files roll at 128 MiB, as the node's.
 module Main (main) where
 
@@ -126,17 +126,21 @@ step net files perBlock chain height = do
         Tx
           { version = 2,
             inputs = [TxIn (OutPoint zero maxBound) (S.encode height <> "bootstrap-chain") maxBound],
-            outputs = [TxOut reward (payTo (bytes chain.counter))],
+            outputs = [TxOut (reward `div` 200) (payTo (bytes (chain.counter + i))) | i <- [0 .. 199]],
             witness = [],
             locktime = 0
           }
-      made = Coin (OutPoint (txHash coinbaseTx) 0) reward (payTo (bytes chain.counter)) height True
-      (txs, spent, free, counter) = transactions perBlock height pool (chain.counter + 1)
+      made =
+        Seq.fromList
+          [ Coin (OutPoint (txHash coinbaseTx) i) out.value out.script height True
+          | (i, out) <- zip [0 ..] coinbaseTx.outputs
+          ]
+      (txs, spent, free, counter) = transactions perBlock height pool (chain.counter + 200)
       block = Block (mined net chain.previous height (coinbaseTx : txs)) (coinbaseTx : txs)
       undoData = [[Utxo (TxOut c.value c.script) c.height c.coinbase | c <- pair] | pair <- spent]
   append files (blockRecordBytes net.magic block) (Just (undoRecordBytes net.magic chain.previous undoData))
   when (height `mod` 100 == 0) (hPutStrLn stderr ("block " <> show height))
-  pure Chain {free, young = young |> made, previous = headerHash block.header, counter}
+  pure Chain {free, young = young <> made, previous = headerHash block.header, counter}
   where
     zero = "0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -150,13 +154,15 @@ transactions perBlock height = go perBlock [] []
     go n txs spent pool counter = case Seq.viewl pool of
       a :< rest | b :< left <- Seq.viewl rest ->
         let total = a.value + b.value
-            share = (total - 1000) `div` 3
+            -- the third output keeps 546 satoshis for ever, and 1,000 are
+            -- the fee
+            share = (total - 1546) `div` 2
             scripts = [payTo (bytes (counter + i)) | i <- [0, 1, 2]]
             tx =
               Tx
                 { version = 2,
                   inputs = [TxIn c.outpoint (signature (counter + 3 + i)) maxBound | (i, c) <- zip [0 ..] [a, b]],
-                  outputs = [TxOut share script | script <- scripts],
+                  outputs = [TxOut amount script | (amount, script) <- zip [share, share, 546] scripts],
                   witness = [],
                   locktime = 0
                 }
@@ -174,7 +180,8 @@ transactions perBlock height = go perBlock [] []
 mined :: Network -> BlockHash -> Word32 -> [Tx] -> BlockHeader
 mined net previous height txs = go 0
   where
-    root = buildMerkleRoot (map txHash txs)
+    -- a block has a coinbase, so the list is never empty and has a root
+    root = either (const net.genesisHeader.merkle) id (buildMerkleRoot (map txHash txs))
     bits = net.genesisHeader.bits
     target = fst (decodeCompact bits)
     go nonce =
@@ -193,7 +200,13 @@ payTo seed = B.pack [0x76, 0xa9, 20] <> B.take 20 seed <> B.pack [0x88, 0xac]
 
 -- | Bytes of the size of a signature and a public key, pushed.
 signature :: Word64 -> ByteString
-signature n = B.singleton 72 <> B.take 72 (B.concat (replicate 3 (bytes n))) <> B.singleton 33 <> B.take 33 (bytes (n + 1) <> bytes n)
+signature n =
+  mconcat
+    [ B.singleton 72,
+      B.take 72 (B.concat (replicate 3 (bytes n))),
+      B.singleton 33,
+      B.take 33 (bytes (n + 1) <> bytes n)
+    ]
 
 -- | Appends the record of a block, and its undo record if it has one, and
 -- starts the next pair of files before 128 MiB.

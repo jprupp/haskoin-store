@@ -67,6 +67,8 @@ module Haskoin.Store.Bootstrap.Coins
     Extracted (..),
     coinsFolder,
     bucketsFor,
+    extractAtOnce,
+    loadAtOnce,
     extractCoins,
     CoinsError (..),
 
@@ -88,8 +90,9 @@ import Control.Monad (foldM, forM_)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (Builder, byteString, toLazyByteString, word32BE, word64BE)
+import Data.ByteString.Builder (Builder, byteString, shortByteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.ByteString.Unsafe (unsafeIndex)
 import Data.Bytes.Get (runGetS)
 import Data.Bytes.Serial (deserialize)
@@ -204,12 +207,27 @@ decodeCoins = go []
 bucketOf :: Int -> ByteString -> Int
 bucketOf buckets key
   | B.length key < 2 = 0
-  | otherwise = ((fromIntegral (unsafeIndex key 0) `shiftL` 8 .|. fromIntegral (unsafeIndex key 1)) * buckets) `shiftR` 16
+  | otherwise = (first * buckets) `shiftR` 16
+  where
+    first = fromIntegral (unsafeIndex key 0) `shiftL` 8 .|. fromIntegral (unsafeIndex key 1)
 
 -- | How many buckets for this many unspent outputs: about 400,000 coins
 -- each, 40 MB of records, and no more than 4,096 files.
 bucketsFor :: Int -> Int
 bucketsFor unspent = max 1 (min 4096 (unspent `div` 400000 + 1))
+
+-- | How many tasks of 'extractCoins' fit in this many bytes at once, on
+-- this many cores: a task holds its block file, 128 MiB, a second copy
+-- when the files are masked, and its coins, and what the collector has
+-- not freed yet of the transactions that it decoded. 512 MiB each.
+extractAtOnce :: Int -> Int -> Int
+extractAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
+
+-- | How many buckets 'loadCoins' sorts at once in this many bytes: a
+-- bucket of 40 MB of records is ten times that as values. 512 MiB each,
+-- and no more than 8, as the database writes through one log.
+loadAtOnce :: Int -> Int -> Int
+loadAtOnce cores memory = max 1 (minimum [cores, 8, memory `div` (512 * 1024 * 1024)])
 
 -- | Whether an output of this script is a coin of the set of a node: one
 -- that can be spent. On Bitcoin Cash the script is looked at after its
@@ -271,7 +289,7 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
   let byFile = IntMap.toList (IntMap.fromListWith (flip (<>)) [(e.block.file, [(h, e)]) | (h, e) <- entries])
   done <- newIORef (0 :: Int)
   parts <- pooled atOnce byFile $ \(file, inFile) -> do
-    part <- fileCoins node txsPath bits build buckets locks file inFile
+    !part <- fileCoins node txsPath bits build buckets locks file inFile
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count (length byFile)
     pure part
@@ -299,7 +317,7 @@ data Part = Part
     coins :: !Int,
     amount :: !Integer,
     -- | the records of each bucket, the last first
-    pending :: !(IntMap [Builder])
+    pending :: !(IntMap [ShortByteString])
   }
 
 -- | The coins of the blocks of one block file.
@@ -314,16 +332,20 @@ fileCoins ::
   [(BlockHeight, BlockEntry)] ->
   IO Extracted
 fileCoins node txsPath bits build buckets locks file entries = do
-  bytes <- unmask node.key 0 <$> B.readFile (node.path </> fileName BlockFile file)
+  masked <- B.readFile (node.path </> fileName BlockFile file)
+  -- A key of zeros masks nothing: no second copy of the file then
+  let bytes = if B.all (== 0) (unmask node.key 0 (B.replicate 8 0)) then masked else unmask node.key 0 masked
   part <- withBinaryFile txsPath ReadMode $ \txs ->
     let block acc (height, entry) = do
           hSeek txs AbsoluteSeek (8 * fromIntegral entry.firstTx)
           places <- B.hGet txs (8 * fromIntegral entry.txCount)
           let raw = B.take entry.block.size (B.drop entry.block.offset bytes)
-          either throwIO pure (blockCoins node.network bits buckets height entry places raw acc)
+          either throwIO evaluate (blockCoins node.network bits buckets height entry places raw acc)
      in foldM block (Part (emptyUtxoHash node.network) 0 0 IntMap.empty) entries
   written <- foldM (flush part.pending) 0 (IntMap.toList part.pending)
-  pure
+  -- Evaluated now: a result left for later keeps the bytes of the whole
+  -- block file, through their count, until every file is read
+  evaluate
     Extracted
       { hash = part.hash,
         coins = part.coins,
@@ -333,7 +355,7 @@ fileCoins node txsPath bits build buckets locks file entries = do
       }
   where
     flush _ total (bucket, records) = do
-      let chunk = BL.toStrict (toLazyByteString (mconcat (reverse records)))
+      let chunk = BL.toStrict (toLazyByteString (foldMap shortByteString (reverse records)))
       forM_ (IntMap.lookup bucket locks) $ \lock ->
         withMVar lock (\() -> B.appendFile (bucketPath build bucket) chunk)
       pure (total + fromIntegral (B.length chunk))
@@ -364,19 +386,19 @@ blockCoins net bits buckets height entry places raw start
     le32 at = foldr (\i n -> n `shiftL` 8 .|. fromIntegral (B.index places (at + i))) 0 [0 .. 3]
     offsetOf i = if i < count then le32 (8 * i) else B.length raw
     firstOf i = if i < count then le32 (8 * i + 4) else fromIntegral entry.outputCount
-    tx acc i
+    tx !acc i
       | B.length places < 8 * count = Left (TxUndecoded height i "the file of transactions is cut")
       | i == 0 && replaced = Right acc
       | not (any unspent [first .. next - 1]) = Right acc
       | otherwise = case runGetS deserialize (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
           Left e -> Left (TxUndecoded height i e)
-          Right decoded -> Right (foldl (coin decoded (txHash decoded)) acc (zip [0 ..] decoded.outputs))
+          Right decoded -> Right $! foldl' (coin (txHash decoded)) acc (zip [0 ..] decoded.outputs)
       where
         first = firstOf i
         next = firstOf (i + 1)
         unspent position = isUnspent bits (entry.firstOutput + fromIntegral position)
-        coin :: Tx -> TxHash -> Part -> (Word32, TxOut) -> Part
-        coin _ txid part (index, out)
+        coin :: TxHash -> Part -> (Word32, TxOut) -> Part
+        coin txid !part (index, out)
           | not (unspent (first + fromIntegral index)) = part
           | not (isCoin net out.script) = part
           | otherwise =
@@ -390,12 +412,17 @@ blockCoins net bits buckets height entry places raw start
                         script = out.script
                       }
                   hashed = addRawCoin (OutPoint txid index) out.value out.script height (i == 0) part.hash
+                  -- The bytes now: a builder left for later keeps the whole
+                  -- transaction alive. And as bytes that the collector can
+                  -- move: a small 'ByteString' is pinned, and each one kept
+                  -- holds 4 kB of the heap, 4 GB for a million coins.
+                  !bytes = toShort (BL.toStrict (toLazyByteString (encodeCoin record)))
                in hashed `seq`
                     Part
                       { hash = hashed,
                         coins = part.coins + 1,
                         amount = part.amount + toInteger out.value,
-                        pending = IntMap.insertWith (<>) (bucketOf buckets key) [encodeCoin record] part.pending
+                        pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] part.pending
                       }
 
 -- | The hash of the block of a record of the table.
@@ -425,11 +452,14 @@ loadCoins atOnce db build buckets report = do
     bytes <- if there then B.readFile (bucketPath build bucket) else pure B.empty
     records <- maybe (throwIO (BadBucket bucket)) pure (decodeCoins bytes)
     let sorted = sortOn (.key) records
-    ops <- either (const (throwIO (BadBucket bucket))) pure (mapM op sorted)
-    mapM_ (writeBatch db) (chunks 20000 ops)
+    -- The writes of a batch are made for that batch alone: those of a
+    -- whole bucket at once were 2 kB a coin
+    forM_ (chunks 20000 sorted) $ \some ->
+      either (const (throwIO (BadBucket bucket))) (writeBatch db) (mapM op some)
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count buckets
-    pure (length sorted)
+    -- Counted now: a count left for later keeps the whole bucket
+    evaluate (length sorted)
   pure (sum counts)
   where
     op c = (\outpoint -> insertOpCF (unspentCF db) (UnspentKey outpoint) (valueOf c)) <$> outpointOf c.key

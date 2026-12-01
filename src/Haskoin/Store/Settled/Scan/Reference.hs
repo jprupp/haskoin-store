@@ -78,7 +78,7 @@ where
 import Control.Monad (unless, when, (>=>))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Bifunctor (first)
+import Data.Bifunctor qualified as Bifunctor
 import Data.ByteString.Short (toShort)
 import Data.Serialize (Get, encode, get, runGetState)
 import Data.Vector.Storable qualified as VS
@@ -212,7 +212,7 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
   -- The largest number of 32 bits is kept free
   unless (firstTx >= 0 && firstTx + expected <= fromIntegral (maxBound :: Word32)) $
     Left "the numbers of the transactions do not fit in 32 bits"
-  spent <- maybe (Right []) (checkUndo previous >=> (first show . decodeUndo network)) undoRecord
+  spent <- maybe (Right []) (checkUndo previous >=> (Bifunctor.first show . decodeUndo network)) undoRecord
   unless (length spent == expected - 1) $
     Left ("the undo data has " <> show (length spent) <> " entries for " <> show expected <> " transactions")
   let numbers = [fromIntegral firstTx ..] :: [Word32]

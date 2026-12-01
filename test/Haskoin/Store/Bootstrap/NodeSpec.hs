@@ -25,7 +25,6 @@ import Haskoin.Validation.NodeFiles (Place (..))
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Podman
-import Test.Podman.Command (podman)
 import Text.Printf (printf)
 
 spec :: Spec
@@ -59,8 +58,9 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
               again = (settingsIn net (dir </> "node") (dir </> "damaged") (asked net node)) {bestBlock = best}
           bootstrap again (\_ -> pure ()) >>= \case
             Right _ -> expectationFailure "a damaged undo record was taken"
-            Left failure -> describeFailure failure `shouldSatisfy` \said -> any (`isInfixOf` said) (hashAt height blocks)
-          lower <- bootstrap again {bestBlock = Nothing} (\_ -> pure ())
+            Left failure ->
+              describeFailure failure `shouldSatisfy` \said -> any (`isInfixOf` said) (hashAt height blocks)
+          lower <- bootstrap (settingsIn net (dir </> "node") (dir </> "lower") (asked net node)) (\_ -> pure ())
           fmap (\h -> h.height < height) lower `shouldBe` Right True
   where
     hashAt height blocks = [T.unpack (blockHashToHex (headerHash b.header)) | (h, b) <- blocks, h == height]
@@ -71,13 +71,14 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
 -- for a height of the past, and its REST interface.
 withNode :: NodeKind -> (Pod -> Node -> IO ()) -> IO ()
 withNode kind go =
-  withPod (pod "bootstrap" [c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}]) {readyWithin = 120} $ \p -> do
+  withPod (pod "bootstrap" [indexed]) {readyWithin = 120} $ \p -> do
     node <- nodeOf kind p
     waitRpc node
     ensureWallet node
     go p node
   where
     c = nodeContainer kind
+    indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
 
 -- | A chain with coinbases that mature, payments within a block and
 -- across blocks, a branch that the node leaves, and tokens on Bitcoin
@@ -155,7 +156,12 @@ asked net node = Just (go (60 :: Int))
           | n > 0 -> threadDelay 500000 >> go (n - 1) height hash
           | otherwise -> pure (Left (show e))
 
-settingsIn :: Network -> FilePath -> FilePath -> Maybe (BlockHeight -> BlockHash -> IO (Either String Text)) -> Settings
+settingsIn ::
+  Network ->
+  FilePath ->
+  FilePath ->
+  Maybe (BlockHeight -> BlockHash -> IO (Either String Text)) ->
+  Settings
 settingsIn net node out nodeCommitment =
   Settings
     { net,

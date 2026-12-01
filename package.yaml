@@ -185,10 +185,13 @@ executables:
     c-sources:
       - cbits/haskoin_store_one_arena.c
     cc-options: -Wall -Wextra -O2
+    # -A16m: 16 MiB of new objects for each core between collections. The
+    # 64 of the server would be 1.5 GiB on 24 cores, out of the budget of
+    # memory that the steps plan with.
     ghc-options:
       - -threaded
       - -rtsopts
-      - '"-with-rtsopts=-N -T -A64m"'
+      - '"-with-rtsopts=-N -T -A16m"'
     dependencies:
       - haskoin-store
       - filepath ^>= 1.5.5.0

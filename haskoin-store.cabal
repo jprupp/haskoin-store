@@ -426,7 +426,7 @@ executable haskoin-store-bootstrap
       NoFieldSelectors
       OverloadedRecordDot
       OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -A64m"
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -A16m"
   cc-options: -Wall -Wextra -O2
   c-sources:
       cbits/haskoin_store_one_arena.c
@@ -490,6 +490,7 @@ test-suite spec
   other-modules:
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockStore.SyncSpec
+      Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.Model
       Haskoin.Store.Bootstrap.NodeSpec
       Haskoin.Store.BootstrapSpec

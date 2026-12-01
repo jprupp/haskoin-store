@@ -1,6 +1,7 @@
 module Haskoin.Store.BootstrapSpec (spec) where
 
-import Control.Monad (forM)
+import Control.Exception (Exception, throwIO, try)
+import Control.Monad (forM, forM_, when)
 import Data.ByteString qualified as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
@@ -12,7 +13,8 @@ import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Database.BlockIndex (getRawBlock, openStoreBlockFiles)
 import Haskoin.Store.Database.Reader (withLayeredReader)
 import Haskoin.Store.Settled.RegtestData (changeByte, regtestFiles, withFolderOf)
-import System.Directory (doesDirectoryExist, doesFileExist)
+import Haskoin.Store.Settled.Build.Step (Step (..))
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -57,7 +59,7 @@ spec = describe "bootstrap from the folder of a node" $ do
       doesDirectoryExist settings.buildDir `shouldReturn` False
       -- the storage module opens the folder with the key of the node, and
       -- serves every block of the files, those above the end height too
-      withLayeredReader btcRegTest 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader -> do
+      opened settings.dbDir $ \reader -> do
         opened <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
         served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock opened (headerHash block.header)
         length (filter (== Nothing) served) `shouldBe` 0
@@ -88,3 +90,52 @@ spec = describe "bootstrap from the folder of a node" $ do
       changeByte (node </> "blk00002.dat") 5000
       result <- bootstrap (settingsIn node out 100) (\_ -> pure ())
       either (const True) (const False) result `shouldBe` True
+  it "gives the same coins and the same files when it is stopped at any step and started again" $
+    withFolderOf regtestFiles $ \node -> do
+      blocks <- chainOf btcRegTest node
+      whole <- withFolderOf [] $ \out -> do
+        handOver <- either (fail . describeFailure) pure =<< bootstrap (settingsIn node out 100) (\_ -> pure ())
+        files <- settledBytes (out </> "index")
+        pure (handOver, files)
+      model <- either fail pure (replay btcRegTest (fst whole).height blocks)
+      forM_ stops $ \(name, isStop) ->
+        withFolderOf [] $ \out -> do
+          let settings = settingsIn node out 100
+          -- the first start stops at the event, as a process that is killed
+          stopped <- try (bootstrap settings (\event -> when (isStop event) (throwIO Stopped)))
+          case stopped :: Either Stopped (Either Failure HandOver) of
+            Right (Right _) -> expectationFailure ("the bootstrap did not stop at " <> name)
+            _ -> pure ()
+          doesFileExist (handOverPath settings.indexDir) `shouldReturn` False
+          again <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
+          (name, again) `shouldBe` (name, fst whole)
+          files <- settledBytes settings.indexDir
+          (name, files == snd whole) `shouldBe` (name, True)
+          inDb <- coinsOfDb btcRegTest settings.dbDir
+          (name, length inDb, sort inDb == Map.toAscList model) `shouldBe` (name, Map.size model, True)
+  where
+    opened dir = withLayeredReader btcRegTest 20 20 dir True Nothing Nothing Nothing Nothing Nothing Nothing
+    -- The files of an index, by name: small here
+    settledBytes dir = do
+      names <- sort <$> listDirectory dir
+      forM names (\name -> (,) name <$> B.readFile (dir </> name))
+    stops :: [(String, Event -> Bool)]
+    stops =
+      [ ("the end of the take", \case StepDone TakeStep _ -> True; _ -> False),
+        ("the end of the scan", \case StepDone (BuildStep ScanStep) _ -> True; _ -> False),
+        ("the end of the join", \case StepDone (BuildStep SpendersStep) _ -> True; _ -> False),
+        ("the end of the settled files", \case EndHeight _ _ -> True; _ -> False),
+        ("the end of the headers", \case StepDone HeadersStep _ -> True; _ -> False),
+        ("inside the coins", \case Progress CoinsStep _ _ -> True; _ -> False),
+        ("the end of the coins", \case Hashed _ _ -> True; _ -> False),
+        ("the check", \case Checked _ -> True; _ -> False),
+        ("inside the load", \case Progress LoadStep _ _ -> True; _ -> False),
+        ("the end of the load", \case StepDone LoadStep _ -> True; _ -> False),
+        ("the end of the block index", \case StepDone IndexStep _ -> True; _ -> False)
+      ]
+
+-- | What a test throws to stop a bootstrap where it is.
+data Stopped = Stopped
+  deriving (Show)
+
+instance Exception Stopped

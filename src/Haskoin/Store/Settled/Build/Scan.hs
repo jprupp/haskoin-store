@@ -143,7 +143,7 @@ import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanErr
 import Haskoin.Store.Settled.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withRecordScans)
 import Haskoin.Validation.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, readBlock)
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, Doubt (..), LinkedBlock (..), chainBlock, chainLength, chainTip)
+import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, Doubt (..), LinkedBlock (..), chainBlock, chainLength)
 import Haskoin.Store.Settled.Node.BlocksFolder (checksumSize)
 import Haskoin.Validation.NodeFiles (decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))

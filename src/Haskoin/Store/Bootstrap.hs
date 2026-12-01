@@ -79,6 +79,7 @@ module Haskoin.Store.Bootstrap
   )
 where
 
+import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (IOException, SomeException, displayException, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.State.Strict (runState)
@@ -126,7 +127,8 @@ import Haskoin.Store.Database.Types
   )
 import Haskoin.Store.Settled.Build.Drive (removeIfThere, timed, writeDurably)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
-import Haskoin.Store.Settled.Build.Machine (residentBytes)
+import Haskoin.Store.Settled.Build.Machine (giveBackFreeMemory, readMachine, residentBytes)
+import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..), txsFile)
 import Haskoin.Store.Settled.Build.SpendersFiles (blocksFile, unspentFile)
 import Haskoin.Store.Settled.Build.Step (Step (..))
@@ -320,7 +322,9 @@ decodeHandOver bytes = case C.lines bytes of
     let fields = [(name, C.drop 1 value) | line <- rest, let (name, value) = C.break (== ' ') line]
         field name = maybe (Left ("the hand-over has no " <> name)) Right (lookup (C.pack name) fields)
         number :: (Read a) => String -> Either String a
-        number name = field name >>= maybe (Left ("the " <> name <> " of the hand-over is no number")) Right . readMaybe . C.unpack
+        number name =
+          field name
+            >>= maybe (Left ("the " <> name <> " of the hand-over is no number")) Right . readMaybe . C.unpack
     network <- C.unpack <$> field "network"
     height <- number "height"
     hash <- field "hash" >>= maybe (Left "the hash of the hand-over is no hash") Right . hexToBlockHash . TE.decodeUtf8
@@ -422,7 +426,8 @@ costSince (read0, written0) seconds = do
   (read1, written1) <- readCounters
   status <- either (const "") id <$> (try (readFile "/proc/self/status") :: IO (Either IOException String))
   resident <- residentBytes
-  let peak = fromMaybe 0 (lookup "VmHWM:" [(k, n * 1024) | k : v : _ <- map words (lines status), Just n <- [readMaybe v]])
+  let fields = [(k, n * 1024) | k : v : _ <- map words (lines status), Just n <- [readMaybe v]]
+      peak = fromMaybe 0 (lookup "VmHWM:" fields)
   length status `seq`
     pure
       Cost
@@ -454,11 +459,17 @@ bootstrap :: Settings -> (Event -> IO ()) -> IO (Either Failure HandOver)
 bootstrap settings tell =
   readHandOver settings.indexDir >>= \case
     Just done -> pure (Right done)
-    Nothing -> runExceptT (steps settings tell)
+    Nothing -> do
+      -- the tasks of a step tell their progress from their own threads
+      turn <- newMVar ()
+      runExceptT (steps settings (\event -> withMVar turn (\() -> tell event)))
 
 steps :: Settings -> (Event -> IO ()) -> ExceptT Failure IO HandOver
 steps settings tell = do
   cores <- lift (maybe getNumCapabilities pure settings.processors)
+  -- the memory of the steps of this module: the budget of the settings, or
+  -- what the settled files would take, half of what the system has free
+  budget <- lift ((.memory) <$> readMachine settings.processors settings.memory 0)
   lift (mapM_ (createDirectoryIfMissing True) [settings.blocksDir, settings.indexDir, settings.buildDir])
   -- 1. the files
   case settings.source of
@@ -475,11 +486,12 @@ steps settings tell = do
   best <- guarded FileFailed (pinnedBest settings)
   manifest <- settledFiles settings {bestBlock = best} ours tell
   lift (tell (EndHeight manifest.height manifest.hash))
+  lift giveBackFreeMemory
   -- the headers of the chain, which the settled files took as the files
   -- gave them: their work, and the anchor of the network
   measured tell HeadersStep (headersOf settings manifest)
   -- 3. the coins
-  found <- coinsOf settings cores ours manifest tell
+  found <- coinsOf settings (extractAtOnce cores budget) ours manifest tell
   -- 4. the check
   confirmed <- check settings manifest found
   lift (tell (Checked confirmed))
@@ -488,7 +500,7 @@ steps settings tell = do
   loaded <- lift (doesFileExist loadedMarker)
   if loaded
     then lift (tell (StepDone LoadStep Nothing))
-    else load settings cores ours found tell
+    else load settings cores (loadAtOnce cores budget) ours found tell
   -- 6. the hand-over
   let handOver =
         HandOver
@@ -680,8 +692,8 @@ check settings manifest found = do
     (False, False) -> Unconfirmed
 
 -- | Step 5: the coins and the index of the blocks into the database.
-load :: Settings -> Int -> BlocksFolder -> Found -> (Event -> IO ()) -> ExceptT Failure IO ()
-load settings cores ours found tell = do
+load :: Settings -> Int -> Int -> BlocksFolder -> Found -> (Event -> IO ()) -> ExceptT Failure IO ()
+load settings cores atOnce ours found tell = do
   -- The map of the files again, for the blocks above the end height too
   survey <-
     withExceptT MapFailed . ExceptT $
@@ -690,11 +702,11 @@ load settings cores ours found tell = do
   numbers <- guarded FileFailed (fileNumbers ours BlockFile)
   sizes <- guarded FileFailed (pooled (2 * cores) numbers (fileSizes ours))
   guarded DatabaseFailed $
-    withLayeredReader settings.net 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader -> do
+    opened $ \reader -> do
       upgradeDatabase (const (pure ())) reader
       before <- readCounters
       (written, seconds) <-
-        timed (loadCoins (min cores 8) reader.db settings.buildDir found.buckets (\n -> tell . Progress LoadStep n))
+        timed (loadCoins atOnce reader.db settings.buildDir found.buckets (\n -> tell . Progress LoadStep n))
       unless (written == found.coins) . ioError . userError $
         "the bucket files hold " <> show written <> " coins, and " <> show found.coins <> " were hashed"
       cost <- costSince before seconds
@@ -703,7 +715,10 @@ load settings cores ours found tell = do
       ((), seconds') <- timed $ do
         let entries = sortOn fst [(S.encode b.block.hash, b) | b <- chain]
             op (_, b) =
-              insertOpCF (blockCF reader.db) (BlockFileKey b.block.hash) BlockFileVal {block = b.block.place, undo = b.undo}
+              insertOpCF
+                (blockCF reader.db)
+                (BlockFileKey b.block.hash)
+                BlockFileVal {block = b.block.place, undo = b.undo}
         mapM_ (writeBatch reader.db . map op) (chunksOf 20000 entries)
         let infos = fileInfos chain sizes
         writeBatch reader.db $
@@ -712,6 +727,10 @@ load settings cores ours found tell = do
       cost' <- costSince before' seconds'
       tell (StepDone IndexStep (Just cost'))
   guarded FileFailed (writeDurably (settings.buildDir </> "loaded") "haskoin-store loaded 1\n")
+  where
+    -- The database of the store, as the store opens it, with its defaults:
+    -- no gap of an xpub matters here
+    opened = withLayeredReader settings.net 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing
 
 -- | The bytes of the whole records of a block file and of its undo file,
 -- and the count of its blocks: what a walk of both finds.
