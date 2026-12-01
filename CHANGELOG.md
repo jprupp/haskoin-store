@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The tip layer (`docs/tip-layer.md`): the rules that join the settled
   files and the database above the fold height, as pure functions
   (`Haskoin.Store.TipLayer.Rules`), with their properties.
+- A store starts from a bootstrap: it takes over at the end height
+  (`Haskoin.Store.TipLayer.Start`) and imports the next block with no
+  record of an earlier transaction. The database gets `SettledKey` and
+  `SpentKey`; views name the generation of the settled files; the batch
+  of a fold is `Haskoin.Store.TipLayer.Fold.foldDatabase`.
+- `haskoin-store-bootstrap` leaves the running hash of the coins in
+  `settled/coinhash`, for a store that carries it.
 
 ### Changed
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns

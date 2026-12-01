@@ -44,6 +44,43 @@ lists the rest.
 | **fold depth** | How many blocks the tip layer always keeps: 1,000 (`D`). |
 | **view** | The database as it was at one block ([concurrency.md](concurrency.md)). |
 
+## Starting from a bootstrap
+
+Written (`Haskoin.Store.TipLayer.Start`), and tested against Bitcoin Core
+and Bitcoin Cash Node (`TipLayer.StartSpec`): the hash of the coins that
+the store carries, and the coins of its database, are the node's after
+spends of settled outputs and a reorganisation.
+
+A bootstrap leaves no best block in the database. The first start of a
+store sees that, and the hand-over file in the folder of the settled
+files (`DIR/NET/settled`), and **takes over** in one batch:
+
+1. The best block is the block of the end height, `S`.
+2. The record of that block is written, from `blocks.dat` and the block
+   files. The store reads it to know its own height.
+3. `SettledKey` says: generation 0, fold height `S`.
+4. The state that the rules carry after `S` is written. On Bitcoin there
+   is none. On Bitcoin Cash it is the state of the adaptive block size
+   limit, worked out from the size of every settled block.
+5. The running hash of the coins after `S` is written, from the file
+   `coinhash` that the bootstrap now leaves beside the hand-over. The
+   commitment of the hand-over is what that hash comes to, and cannot be
+   carried on.
+
+Then the store waits until its node has synced the headers up to `S`
+(`awaitsHeaders` in the block store). Before that it asks no peer for a
+block and reverts nothing: it could not tell whether `S` is on the best
+chain. The headers are not written by the bootstrap or by the take-over:
+the header database belongs to haskoin-node, which syncs it from its
+peers.
+
+The blocks above `S` that the block files already hold are connected
+from the files, and the others come from the peers. Each goes through
+the validated import, as any block.
+
+A hand-over whose block is not on the best chain of headers is a
+reorganisation below the fold height: see "Reorganisations".
+
 ## Which layer holds what
 
 A block is settled when its height is at or below `F`. The block **at**
@@ -162,7 +199,15 @@ The revert of the block at `F` is refused (`BelowFold`): see
 
 ## The fold
 
-**Not written yet**: the pure rule (`foldTo`) and this design.
+**Written**: the pure rule (`foldTo`), when a fold is due (`foldDue`) and
+step 6, the batch of the database (`Haskoin.Store.TipLayer.Fold`).
+**Not written**: steps 1 to 5 and 7, the files, and the call from the
+block store. So no store folds yet, and the tip layer of a store grows.
+
+How step 6 is known: tested. For every pair of fold heights of a small
+chain, a database folded from the first to the second has the bytes, in
+every column family of the chain, of a database taken over at the second
+(`TipLayer.LogicSpec`).
 
 A fold is due when `min(own best, fleet tip) - F >= D + N`, with `D` =
 1,000 and `N` = 144. It moves the blocks `F+1 .. F+N`. So the tip layer
@@ -207,9 +252,16 @@ The journal is deleted only after the write of step 6 is on the drive.
 
 A view is a snapshot of the database at a block. It names one generation:
 the `SettledKey` that the snapshot holds. `Haskoin.Store.Database.Views`
-counts, for each generation, the views that name it. The files of a
-generation that is not the current one are deleted when that count is
-zero.
+counts, for each generation, the views that name it
+(`namedGenerations`). The files of a generation that is not the current
+one are deleted when that count is zero (`retiredGenerations`).
+
+How this is known: sampled. The properties of
+`Views.ReadersSpec` run random takes, reads and folds: no generation is
+retired while a request reads a view of it, none twice, never the
+current one, and once every view is gone only the current one is left.
+**Not written**: the deletion itself, which belongs to the files of the
+fold.
 
 **`spenders.dat` is shared by every generation, and written in place.**
 A reader of generation `G` that runs during or after a fold to `G+1` can
@@ -250,6 +302,20 @@ The partial rebuild, for a chain that leaves ours at a height `B` below
 
 ## What is not written
 
-See the status of each part above. The web layer does not read the
+- The files of a fold, and its call from the block store.
+- The deletion of the files of a retired generation, and the clean-up of
+  a start after a fold that stopped.
+- The partial rebuild.
+- Tokens after a bootstrap. The bootstrap writes no token key, so a
+  store that took over has the token indexes of the tip blocks only, and
+  token balances that are differences, as the balances are. Nothing
+  reads the tokens of settled blocks.
+- A store imports every output of a block under `UnspentKey`, also one
+  that can never be spent, where a bootstrap writes only the coins of a
+  node. The hash of the coins is not affected: validation feeds it.
+- The memory of the batch of a fold is not measured on a main network:
+  it holds every key of 144 blocks.
+
+See also the status of each part above. The web layer does not read the
 settled files yet: that is another branch (`settled-api`), which follows
 "The five rules of a reader".
