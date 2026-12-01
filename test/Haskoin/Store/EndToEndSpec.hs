@@ -16,9 +16,9 @@
 --    transactions that stay in its pool;
 -- 5. both stores follow the node over P2P, validating every block, and
 --    every route of the API is asked of both: blocks, transactions,
---    addresses, the extended key, the pool and tokens. They must answer
---    alike, but for the differences of 'expected', each with its reason,
---    and they must have sent the same events.
+--    addresses, the extended key, the pool and tokens (made below and
+--    above the end height of the bootstrap). They must answer alike, and
+--    they must have sent the same events.
 module Haskoin.Store.EndToEndSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -29,7 +29,7 @@ import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (intercalate, isPrefixOf, nub, sort)
+import Data.List (intercalate, nub, sort)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -165,17 +165,13 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
             b <- getJSON fromP2P path
             pure (path, a, b)
           let differing = [r | r@(_, a, b) <- results, a /= b || fst a /= 200]
-          below <- categoriesBelow node handOver.height
-          let unexpected = [r | r@(path, _, _) <- differing, not (expected kind below path)]
           hPutStrLn stderr $
             unwords
               [ name',
                 show (length paths),
                 "routes,",
                 show (length differing),
-                "different or not 200,",
-                show (length unexpected),
-                "not expected"
+                "different or not 200"
               ]
           forM_ (take 30 differing) $ \(path, a, b) ->
             hPutStrLn stderr ("  " <> path <> ": " <> show (fst a, fst b) <> " " <> difference "" (snd a) (snd b))
@@ -191,7 +187,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
             hPutStrLn stderr "  events of the store synced over P2P:"
             forM_ evB (\e -> hPutStrLn stderr ("    " <> take 200 (show e)))
           -- a short list: never the values of the answers whole
-          [describe' r | r <- take 20 unexpected] `shouldBe` []
+          [describe' r | r <- take 20 differing] `shouldBe` []
           (length evA, take 3 [(a, b) | (a, b) <- zip evA evB, a /= b]) `shouldBe` (length evB, [])
           length evA `shouldSatisfy` (> 0)
   where
@@ -201,30 +197,6 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
     name' = show kind <> ":"
     describe' (path, (sa, a), (sb, b)) =
       path <> ": " <> show sa <> " / " <> show sb <> ": " <> take 300 (difference "" a b)
-
--- | The answers that a store on a bootstrap gives otherwise than a store
--- synced over P2P, each for its reason. The bootstrap writes no token
--- files (@docs\/settled-api.md@): a category of tokens made at or below its
--- end height is unknown to the token keys of the database, and so are the
--- tokens of the addresses that hold it.
-expected :: NodeKind -> ([String], [String]) -> String -> Bool
-expected kind (categories, holders) path =
-  kind == BitcoinCashNode
-    && ( any (\cat -> ("/token/" <> cat <> "/") `isPrefixOf` path) categories
-           || any (\a -> path == "/address/" <> a <> "/tokens") holders
-       )
-
--- | The categories of the tokens made at or below a height, and the
--- addresses that they were paid to.
-categoriesBelow :: Node -> BlockHeight -> IO ([String], [String])
-categoriesBelow node height = do
-  blocks <- blocksOf node
-  let outs = [out | (h, _, txs) <- blocks, h <= fromIntegral height, tx <- txs, out <- outputsOf tx]
-      tokened = [(cat, out) | out <- outs, Just cat <- [field "tokenData" out >>= textField "category"]]
-  pure
-    ( nub [T.unpack cat | (cat, _) <- tokened],
-      nub [T.unpack a | (_, out) <- tokened, Just a <- [field "scriptPubKey" out >>= textField "address"]]
-    )
 
 -- | The events of a store (@\/events@), followed while an action runs; the
 -- action is given the events so far, oldest first.
