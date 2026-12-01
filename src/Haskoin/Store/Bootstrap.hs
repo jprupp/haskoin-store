@@ -121,6 +121,7 @@ import Haskoin.Validation.BitcoinCashNode.Abla (AblaState (..), blockAblaState)
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
+import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Bootstrap.Take
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
@@ -236,6 +237,9 @@ data StepName
   | CheckStep
   | LoadStep
   | IndexStep
+  | -- | the tokens of Bitcoin Cash into their indexes
+    -- ("Haskoin.Store.Bootstrap.Tokens")
+    TokensStep
   deriving (Eq, Show)
 
 -- | What a step cost.
@@ -551,7 +555,7 @@ steps settings tell = do
   loaded <- lift (doesFileExist loadedMarker)
   if loaded
     then lift (tell (StepDone LoadStep Nothing))
-    else load settings cores (loadAtOnce cores budget) ours found tell
+    else load settings cores (loadAtOnce cores budget) ours manifest.height found tell
   -- 6. the hand-over
   let handOver =
         HandOver
@@ -806,8 +810,10 @@ check settings manifest found = do
     (False, False) -> Unconfirmed
 
 -- | Step 5: the coins and the index of the blocks into the database.
-load :: Settings -> Int -> Int -> BlocksFolder -> Found -> (Event -> IO ()) -> ExceptT Failure IO ()
-load settings cores atOnce ours found tell = do
+load :: Settings -> Int -> Int -> BlocksFolder -> BlockHeight -> Found -> (Event -> IO ()) -> ExceptT Failure IO ()
+load settings cores atOnce ours height found tell = do
+  table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
+  blocks <- either (throwE . StepFilesDiffer) pure (blocksTable (fromIntegral height + 1) table)
   -- The map of the files again, for the blocks above the end height too
   survey <-
     withExceptT MapFailed . ExceptT $
@@ -840,6 +846,15 @@ load settings cores atOnce ours found tell = do
             <> [insertOp LastFileKey (fromIntegral n :: Word32) | n <- take 1 (reverse numbers)]
       cost' <- costSince before' seconds'
       tell (StepDone IndexStep (Just cost'))
+      -- The tokens, on Bitcoin Cash: a few million records at most, so
+      -- through batches. Written again whole by a start after a stop.
+      before'' <- readCounters
+      ((), seconds'') <- timed $ do
+        bits <- B.readFile (bitsPath settings)
+        tokens <- chainTokens cores ours blocks height bits
+        mapM_ (writeBatch reader.db) (chunksOf 20000 (tokenOps reader.db tokens))
+      cost'' <- costSince before'' seconds''
+      tell (StepDone TokensStep (Just cost''))
   guarded FileFailed (writeDurably (settings.buildDir </> "loaded") "haskoin-store loaded 1\n")
   where
     -- The database of the store, as the store opens it, with its defaults:

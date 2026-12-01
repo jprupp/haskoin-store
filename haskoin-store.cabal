@@ -85,6 +85,7 @@ library
       Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
+      Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.Merge
@@ -497,6 +498,7 @@ test-suite spec
       Haskoin.Store.Bootstrap.Model
       Haskoin.Store.Bootstrap.NodeSpec
       Haskoin.Store.Bootstrap.RandomSpec
+      Haskoin.Store.Bootstrap.TokensSpec
       Haskoin.Store.BootstrapSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Database.MergeSpec

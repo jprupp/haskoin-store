@@ -28,10 +28,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   The coins are loaded as table files that RocksDB takes in whole.
   A bootstrap of 17.4 million coins takes 128 s inside 4 cores (389 s
   before the table files and the coins written with no builder).
+  On Bitcoin Cash the token indexes of the database (`cat-tx`, `cat-out`,
+  `tok-bal`, `holder`) are filled from the blocks with tokens, as the
+  import of those blocks would fill them.
   `haskoin-store` does not read the settled files yet. Not written yet,
-  as the document says: the
-  token files of Bitcoin Cash, and the rules of a block that run no script.
-- Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins` and `.Node`,
+  as the document says: the rules of a block that run no script.
+- Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins`, `.Node`, `.Rest`
+  and `.Tokens`,
   and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)
   with its kernels in C, on the readers of haskoin-core 4. On Bitcoin Cash
   the address of an output that holds tokens is the one of its script
