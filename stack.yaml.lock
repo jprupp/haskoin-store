@@ -37,12 +37,16 @@ packages:
     commit: 9d34172c3fec1804f295e68609a340853d440099
     git: /home/jprupp/Source/secp256k1-haskell
 - completed:
-    hackage: rocksdb-haskell-jprupp-2.8.0@sha256:3b864483e8c3b343e52c379f102d89b1bd99e75c34c689889624d0e10ef6eee2,2475
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
+    git: /home/jprupp/Source/rocksdb-haskell
+    name: rocksdb-haskell-jprupp
     pantry-tree:
-      sha256: 4abd30edc4fcbde8255664e9a4a26f6e343b88457013cc0af59c259e153719b1
-      size: 1021
+      sha256: 8d54e2d7a4fb45069a7c40ed8b67c93f5c3d9cddf539f40824c1f14bc6fcddb9
+      size: 1497
+    version: 2.8.1
   original:
-    hackage: rocksdb-haskell-jprupp-2.8.0
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
+    git: /home/jprupp/Source/rocksdb-haskell
 - completed:
     hackage: rocksdb-query-0.7.0@sha256:e5240d85206d4a466ef98db6d205f4e3e5aba530dd09d4f2e5b371a92fdce2b2,1496
     pantry-tree:
@@ -58,9 +62,9 @@ packages:
   original:
     hackage: nqe-0.7.0
 - completed:
-    hackage: podman-test-0.1.0@sha256:7924870e8ee773a6546f11abaca9c36c59a44e02164385548fa4c48e7df170b6,2801
+    hackage: podman-test-0.1.0@sha256:0075c74eb912f2a2b93a8bd7271f0cab39d2381108f1b8582e20acc7e9f343b0,2819
     pantry-tree:
-      sha256: 6094e4afcdb3026ecf81b23f8e919c69035a78229897c557df43144a840a2ccb
+      sha256: b712ffbd69665b4de23fa87543726327a68a3f701c4701ed55336e5641839eef
       size: 584
   original:
     hackage: podman-test-0.1.0

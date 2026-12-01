@@ -102,6 +102,7 @@ import GHC.Conc (getNumCapabilities)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
+    ChainFamily (..),
     BlockNode (..),
     HeaderMemory (..),
     BlockHeight,
@@ -117,7 +118,9 @@ import Haskoin
 import Haskoin.Store.BlockFiles (FileInfo (..))
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, runAttempt)
 import Haskoin.Store.Attempt qualified as Attempt
+import Haskoin.Validation.BitcoinCashNode.Abla (AblaState (..), blockAblaState)
 import Haskoin.Store.Bootstrap.Coins
+import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Take
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
@@ -182,11 +185,13 @@ data Source
   = -- | the @blocks@ folder of a node on this machine, which can be
     -- running: its files are taken as they are
     NodeFolder !FilePath
+  | -- | the REST interface of a node, on so many connections at once
+    -- ("Haskoin.Store.Bootstrap.Rest"): for a node whose files this
+    -- machine cannot read
+    NodeRest !RestNode !Int
   | -- | A folder that already holds the block and undo files of the store,
-    -- which another program wrote there, such as
-    -- "Haskoin.Store.Bootstrap.Rest": nothing is taken.
+    -- which another program wrote there: nothing is taken.
     OwnFiles
-  deriving (Eq, Show)
 
 -- | What a bootstrap is given.
 data Settings = Settings
@@ -296,7 +301,13 @@ data HandOver = HandOver
     amount :: !Integer,
     -- | the transactions and the outputs of the settled files
     txCount :: !Word32,
-    outputCount :: !Word64
+    outputCount :: !Word64,
+    -- | On Bitcoin Cash, the state of the adaptive block size limit after
+    -- the block of the end height, which the rules of the next block
+    -- need: the size of that block, the control block size and the
+    -- elastic buffer size. 'Nothing' on Bitcoin, and below the activation
+    -- of the limit.
+    abla :: !(Maybe (Word64, Word64, Word64))
   }
   deriving (Eq, Show)
 
@@ -329,7 +340,8 @@ encodeHandOver h =
       "coins " <> shown h.coins,
       "amount " <> shown h.amount,
       "transactions " <> shown h.txCount,
-      "outputs " <> shown h.outputCount
+      "outputs " <> shown h.outputCount,
+      "abla " <> maybe "none" (\(a, b, c) -> C.unwords (map shown [a, b, c])) h.abla
     ]
   where
     shown :: (Show a) => a -> B.ByteString
@@ -354,7 +366,12 @@ decodeHandOver bytes = case C.lines bytes of
     amount <- number "amount"
     txCount <- number "transactions"
     outputCount <- number "outputs"
-    pure HandOver {network, height, hash, commitment, confirmed, coins, amount, txCount, outputCount}
+    abla <-
+      field "abla" >>= \text -> case (text, mapM (readMaybe . C.unpack) (C.words text)) of
+        ("none", _) -> Right Nothing
+        (_, Just [a, b, c]) -> Right (Just (a, b, c))
+        _ -> Left "the state of the block size limit of the hand-over is not three numbers"
+    pure HandOver {network, height, hash, commitment, confirmed, coins, amount, txCount, outputCount, abla}
   _ -> Left "not a hand-over of this version"
 
 -- | The hand-over of the folder of an index, if a bootstrap completed
@@ -512,6 +529,13 @@ steps settings tell = do
   -- 1. the files
   case settings.source of
     OwnFiles -> pure ()
+    NodeRest node connections ->
+      Attempt.io (doesFileExist (restMarker settings.buildDir)) >>= \case
+        True -> Attempt.io (tell (StepDone TakeStep Nothing))
+        False ->
+          measured tell TakeStep . guarded FileFailed $
+            fetchToFiles settings.net node connections settings.blocksDir settings.buildDir $
+              \n -> tell . Progress TakeStep n
     NodeFolder path ->
       Attempt.io (readTaken settings.buildDir) >>= \case
         Just _ -> Attempt.io (tell (StepDone TakeStep Nothing))
@@ -527,7 +551,7 @@ steps settings tell = do
   Attempt.io giveBackFreeMemory
   -- the headers of the chain, which the settled files took as the files
   -- gave them: their work, and the anchor of the network
-  measured tell HeadersStep (headersOf settings manifest)
+  abla <- measured tell HeadersStep (headersOf settings manifest)
   -- 3. the coins
   found <- coinsOf settings (extractAtOnce cores budget) ours manifest tell
   -- 4. the check
@@ -550,7 +574,8 @@ steps settings tell = do
             coins = found.coins,
             amount = found.amount,
             txCount = manifest.txCount,
-            outputCount = manifest.outputCount
+            outputCount = manifest.outputCount,
+            abla
           }
   guarded FileFailed $ do
     writeDurably (handOverPath settings.indexDir) (encodeHandOver handOver)
@@ -579,7 +604,13 @@ pinnedBest settings = do
 -- difficulty rules ask of it, and the chain is the one of the anchor of
 -- the network. The scan checked that the transactions of each block are
 -- those of its header; this is what makes the headers worth that.
-headersOf :: Settings -> Manifest -> Attempt Failure ()
+--
+-- The same pass gives, on Bitcoin Cash, the state of the adaptive block
+-- size limit after the last block: it is carried from block to block from
+-- the activation of the limit, and needs the size of each block, which
+-- the table of blocks has (@MaintainAblaState@ of the node,
+-- 'blockAblaState').
+headersOf :: Settings -> Manifest -> Attempt Failure (Maybe (Word64, Word64, Word64))
 headersOf settings manifest = do
   table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
   blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral manifest.height + 1) table))
@@ -592,6 +623,11 @@ headersOf settings manifest = do
   final <- orFail (foldM connect (initialChain settings.net) (chunksOf 2000 headers))
   unless (headerHash final.best.header == manifest.hash) $
     failWith (HeadersRefused "the best chain of the headers does not end with the block of the bootstrap")
+  let sizes = [(h, fromIntegral entry.block.size) | h <- [0 .. manifest.height], Just entry <- [blockAt blocks h]]
+      state = foldl' (\parent (h, size) -> blockAblaState settings.net h parent size) Nothing sizes
+  pure $ case settings.net.chain of
+    BitcoinCash -> (\s -> (s.blockSize, s.controlBlockSize, s.elasticBufferSize)) <$> state
+    Bitcoin -> Nothing
 
 -- | A list in pieces of so many.
 chunksOf :: Int -> [a] -> [[a]]

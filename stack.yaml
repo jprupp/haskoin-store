@@ -30,7 +30,12 @@ extra-deps:
   # takes it: this must become the Hackage release secp256k1-haskell-3.1.0
   - git: /home/jprupp/Source/secp256k1-haskell
     commit: 9d34172c3fec1804f295e68609a340853d440099
-  - rocksdb-haskell-jprupp-2.8.0
+  # rocksdb-haskell-jprupp 2.8.1, not on Hackage yet (branch sst-ingest):
+  # table files written apart and ingested, for the load of the bootstrap
+  # build. It must become its Hackage release before this package is
+  # released.
+  - git: /home/jprupp/Source/rocksdb-haskell
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
