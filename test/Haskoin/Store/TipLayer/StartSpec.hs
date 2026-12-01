@@ -40,7 +40,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     it "follows the node from the end height, through spends, reorganisations and a fold, and refuses one below it" $
       withNode kind $ \p node -> do
         let net = nodeNetwork kind
-        varied kind node
+        void (varied kind node)
         withSystemTempDirectory "haskoin-store-takeover" $ \dir -> do
           copyBlocks p kind (dir </> "node")
           let out = dir </> "store"

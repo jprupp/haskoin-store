@@ -10,6 +10,7 @@ module Haskoin.Store.Bootstrap.Model
     replay,
     commitmentOf,
     coinsOfDb,
+    tokensOfDb,
   )
 where
 
@@ -44,8 +45,23 @@ import Haskoin
   )
 import Haskoin.Store.Bootstrap.Coins (isCoin)
 import Haskoin.Store.Data (BlockRef (..))
-import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayeredReader)
-import Haskoin.Store.Database.Types (UnspentKey (..), UnspentVal (..))
+import Haskoin.Store.Database.Reader
+  ( DatabaseReader (..),
+    catOutCF,
+    catTxCF,
+    holderCF,
+    unspentCF,
+    withLayeredReader,
+  )
+import Haskoin.Store.Database.Types
+  ( CatOutKey (..),
+    CatTxKey (..),
+    HolderKey (..),
+    OutVal,
+    TokBalVal,
+    UnspentKey (..),
+    UnspentVal (..),
+  )
 import Haskoin.Store.Settled.Node.BlocksFolder
   ( BlocksFolder (..),
     Kind (..),
@@ -103,7 +119,8 @@ plantUndo net path limit change = do
         record <- readUndo folder place
         pure $ case (checkUndo block.header.prev record >>= first show . decodeUndo net, drop 1 block.txs) of
           (Right ((coin : coins) : rest), spender : _)
-            | B.length changed == place.size -> Just (h, place, changed <> S.encode (undoChecksum block.header.prev changed), txHash spender)
+            | B.length changed == place.size ->
+                Just (h, place, changed <> S.encode (undoChecksum block.header.prev changed), txHash spender)
             where
               changed = undoBytes ((change coin : coins) : rest)
           _ -> Nothing
@@ -156,3 +173,14 @@ coinsOfDb net dir =
         BlockRef {height, position} <- [v.block]
       ]
 
+
+-- | What the token indexes of a database hold of one category: its
+-- holders with their tokens, and the counts of its transactions and of its
+-- unspent outputs.
+tokensOfDb :: Network -> FilePath -> TxHash -> IO ([(HolderKey, TokBalVal)], Int, Int)
+tokensOfDb net dir c =
+  withLayeredReader net 20 20 dir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader -> do
+    holders <- matchingAsListCF reader.db (holderCF reader.db) (HolderKeyC c)
+    txs <- matchingAsListCF reader.db (catTxCF reader.db) (CatTxKeyC c) :: IO [(CatTxKey, ())]
+    outputs <- matchingAsListCF reader.db (catOutCF reader.db) (CatOutKeyC c) :: IO [(CatOutKey, OutVal)]
+    pure (holders, length txs, length outputs)

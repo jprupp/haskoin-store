@@ -278,7 +278,7 @@ describeOpenFailure = \case
 -- that was reindexed when the reindex moved the last settled block. It
 -- cannot find every such node: that needs the places of the whole chain,
 -- which the follower of the chain checks when it starts
--- ("Haskoin.Store.Settled.Follow.Watch").
+-- (@Haskoin.Indexer.Follow.Watch@ of haskoin-indexer).
 withIndex :: Settings -> BlocksFolder -> (Index -> IO a) -> IO (Either OpenFailure a)
 withIndex settings node action =
   bracket (openIndex settings node) (either (const (pure ())) snd) $ \case
@@ -296,8 +296,8 @@ openIndex settings node = openWith settings node Nothing
 -- index before, when the manifest names the same base files: they are
 -- most of the memory of an open index, 274 MB on mainnet, and only the
 -- first build and a join of base and recent
--- ("Haskoin.Store.Settled.Follow.Join") change them. The index before stays
--- open, and its readers keep reading it: see "Haskoin.Store.Settled.Follow".
+-- (@Haskoin.Indexer.Follow.Join@ of haskoin-indexer) change them. The index before stays
+-- open, and its readers keep reading it: see @Haskoin.Indexer.Follow@ of haskoin-indexer.
 reopenIndex :: Settings -> BlocksFolder -> Index -> IO (Either OpenFailure (Index, IO ()))
 reopenIndex settings node before = openWith settings node (Just before)
 

@@ -120,6 +120,9 @@ spec = do
       it "connects a chain with spends, runs their scripts and says what it validated" (connects net)
       forM_ (wrongs net) $ \w ->
         it ("refuses a block with " <> w.what <> " and writes nothing of it") (refuses net w)
+      when (net.chain == BitcoinCash) $
+        it "connects a block with another height in its coinbase on the regtest, as its node" $
+          otherHeightOnRegtest net
       it "refuses a bad script under 100 blocks, and by the hybrid rule accepts it under 101" (hybrid net)
       it "takes a block out with the coins as they were, and the hash of the coin set with them" (disconnects net)
       it "works out the state of a database that kept none from the sizes of its blocks" (recovers net)
@@ -394,8 +397,12 @@ data Wrong = Wrong
     -- | whether the node of the chain refuses it on a regtest. Bitcoin
     -- Cash Node does not ask for the height in a coinbase there
     -- (@BIP34Height@ of its regtest is 100,000,000), and haskoin-core
-    -- does.
-    oracle :: !Bool
+    -- does the same ('lateRules' of 'bchRegTest').
+    oracle :: !Bool,
+    -- | the network that the import is tested on, made of the network of
+    -- the chain: a rule that the regtest of the chain turns on late is
+    -- tested on the same network with every rule on from the start
+    on :: !(Network -> Network)
   }
 
 wrongs :: Network -> [Wrong]
@@ -405,8 +412,9 @@ wrongs net =
     wrong "a coin spent twice" (\c -> mineOn net c [spend net (cb c 1), again (cb c 1)]) missing,
     wrong "a coinbase that pays too much" (\c -> mineWith net c [tooMuch c] id) "bad-cb-amount",
     wrong "a coinbase spent too early" (\c -> mineOn net c [spend net (cb c 110)]) premature,
-    (wrong "another height in its coinbase" (\c -> mineWith net c [coinbase net (next c + 1)] id) "bad-cb-height")
-      { oracle = net.chain == Bitcoin
+    (wrong "another height in its coinbase" (otherHeight net) "bad-cb-height")
+      { oracle = net.chain == Bitcoin,
+        on = \n -> n {lateRules = Nothing}
       }
   ]
     <> case net.chain of
@@ -438,7 +446,15 @@ wrongs net =
        ]
   where
     wrong what block reason =
-      Wrong {what, block, reason, more = reason == "block-script-verify-flag-failed", early = False, oracle = True}
+      Wrong
+        { what,
+          block,
+          reason,
+          more = reason == "block-script-verify-flag-failed",
+          early = False,
+          oracle = True,
+          on = id
+        }
     witnessed c = mineWith net c (withWitness c) (cashRoot (withWitness c))
     withWitness c =
       let good = spend net (cb c 1)
@@ -486,8 +502,23 @@ wrongs net =
 agrees :: Wrong -> Text -> Bool
 agrees w got = if w.more then w.reason `T.isPrefixOf` got else got == w.reason
 
+-- | A block whose coinbase gives the height after its own.
+otherHeight :: Network -> Chain -> Block
+otherHeight net c = mineWith net c [coinbase net (fromIntegral (length c) + 2)] id
+
+-- | The block of 'otherHeight' is connected on the regtest of Bitcoin Cash,
+-- whose node asks for no height in a coinbase (@BIP34Height@ is
+-- 100,000,000), as on the regtest of Bitcoin it is refused ('refuses').
+otherHeightOnRegtest :: Network -> IO ()
+otherHeightOnRegtest net = withRig net defaultValidationConfig $ \rig -> do
+  let base = grow net 110 []
+      block = otherHeight net base
+  connectAll rig [] base
+  connectAt rig 111 (base <> [block]) `shouldReturn` Right ()
+  bestOf rig.db `shouldReturn` Just (headerHash block.header)
+
 refuses :: Network -> Wrong -> IO ()
-refuses net w = withRig net defaultValidationConfig $ \rig -> do
+refuses chainNet w = withRig net defaultValidationConfig $ \rig -> do
   let base = grow net 110 []
       bad = w.block base
       h = headerHash bad.header
@@ -505,6 +536,8 @@ refuses net w = withRig net defaultValidationConfig $ \rig -> do
   totals <- readTotals rig.v
   totals.blocksRefused `shouldBe` 1
   map fst totals.refusals `shouldBe` [h]
+  where
+    net = w.on chainNet
 
 hybrid :: Network -> IO ()
 hybrid net = withRig net defaultValidationConfig $ \rig -> do
