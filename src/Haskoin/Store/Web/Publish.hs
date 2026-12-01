@@ -496,7 +496,9 @@ deliver c sa tx =
               logger = c.logger,
               lookupBlock = const (return Nothing),
               bestBlock = return (genesisNode c.net),
-              remote = newRemote c.net mempty addrNet local opened seed
+              remote = newRemote c.net mempty addrNet local opened seed,
+              -- the courier speaks for itself: no protocol machine drives it
+              drive = Nothing
             }
         nowhere = NetworkAddress 0 (inetHostAddress 0 0)
         -- the zero address for a peer on a Unix socket, which has none

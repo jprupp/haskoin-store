@@ -7,7 +7,7 @@ module Main (main) where
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
 import Control.Exception (SomeException, fromException, handle, throwIO)
-import Control.Monad (when)
+import Control.Monad (forM, when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
 import Data.List (intercalate)
@@ -26,11 +26,13 @@ import Haskoin.Node
     LogLevel (..),
     Permission (..),
     grants,
+    listenOn,
     logInfo,
     withConnection,
     withLogger,
     withSource,
   )
+import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
@@ -40,6 +42,7 @@ import Haskoin.Store
     WebLimits (..),
     XPubConfig (..),
     defaultXPubConfig,
+    Peering (..),
     runWeb,
     runWebSocket,
     withStore,
@@ -123,6 +126,11 @@ data Config = Config
     peers :: ![String],
     peerPermissions :: ![Grants],
     foreignPeers :: !Bool,
+    serve :: !Bool,
+    listen :: ![String],
+    noListen :: !Bool,
+    maxInbound :: !Int,
+    v2Transport :: !Bool,
     utxoCommitment :: !Bool,
     scriptCache :: !Int,
     version :: !Bool,
@@ -202,6 +210,16 @@ defConfig = do
     env "PEER_PERMISSIONS" [] (mapM parsePermission . words . map (\x -> if x == ',' then ' ' else x))
   foreignPeers <-
     env "FOREIGN_PEERS" False parseBool
+  serve <-
+    env "SERVE" True parseBool
+  listen <-
+    env "LISTEN" [] (pure . words)
+  noListen <-
+    env "NO_LISTEN" False parseBool
+  maxInbound <-
+    env "MAX_INBOUND" 114 readMaybe
+  v2Transport <-
+    env "V2_TRANSPORT" True parseBool
   utxoCommitment <-
     env "UTXO_COMMITMENT" False parseBool
   scriptCache <-
@@ -480,6 +498,46 @@ config c = do
                 "and that the store cannot verify is not taken"
               ]
           )
+  noServe <-
+    switch $
+      long "no-serve"
+        <> helpEnv
+          "SERVE=false"
+          ( unwords
+              [ "Serve nothing to peers, and accept no connection: the store then takes blocks and",
+                "transactions only from the peers that it connects to. It serves as a full node by default"
+              ]
+          )
+  listen <-
+    fmap (mappend c.listen) $
+      many $
+        strOption $
+          metavar "HOST:PORT"
+            <> long "listen"
+            <> helpEnv
+              "LISTEN"
+              ( unwords
+                  [ "Accept connections from other nodes here (as many as required), or on a Unix socket",
+                    "written unix:PATH; 0.0.0.0 on the port of the reference node of the network by default"
+                  ]
+              )
+  noListen <-
+    flag c.noListen True $
+      long "no-listen"
+        <> helpEnv "NO_LISTEN" "Accept no connection from other nodes; still serve those that the store connects to"
+  maxInbound <-
+    option auto $
+      metavar "COUNT"
+        <> long "max-inbound"
+        <> helpEnv "MAX_INBOUND" "The most peers that may be connected to the store at a time, with --listen"
+        <> showDefault
+        <> value c.maxInbound
+  noV2Transport <-
+    switch $
+      long "no-v2-transport"
+        <> helpEnv
+          "V2_TRANSPORT=false"
+          "On Bitcoin, no encrypted transport (BIP 324), which is on by default, both ways"
   utxoCommitment <-
     flag c.utxoCommitment True $
       long "utxo-commitment"
@@ -930,7 +988,13 @@ config c = do
           )
         <> showDefault
         <> value c.blockCacheMB
-  pure Config {bloom = c.bloom && not noBloom, ..}
+  pure
+    Config
+      { bloom = c.bloom && not noBloom,
+        serve = c.serve && not noServe,
+        v2Transport = c.v2Transport && not noV2Transport,
+        ..
+      }
 
 -- | Network by name.
 networkReader :: String -> Either String Network
@@ -1008,13 +1072,32 @@ run cfg =
       logInfo (withSource "haskoin-store" logger) $
         "Creating working directory (if not found): " <> cs dir
       makeDataDirectory dir
-      run_store logger net stats dir $ \store ->
+      peering <- peeringOf net
+      run_store logger net stats dir peering $ \store ->
         if cfg.noWeb
           then withSubscription store.pub $ \sub ->
             loopForever (receive sub)
           else run_web logger stats store
   where
-    run_store logger net stats dir =
+    -- each address of --listen as haskoin-node reads a peer: a host and
+    -- a port, or unix:PATH; one that names nothing stops the store
+    peeringOf net = do
+      let wanted
+            | not cfg.serve || cfg.noListen = []
+            | null cfg.listen = ["0.0.0.0:" <> show net.defaultPort]
+            | otherwise = cfg.listen
+      places <- forM wanted $ \a ->
+        toSockAddr net a >>= \case
+          [] -> throwIO (StartupError ("--listen names no address: " <> T.pack a))
+          sa : _ -> return sa
+      return
+        Peering
+          { serve = cfg.serve,
+            listen = map listenOn places,
+            maxInbound = cfg.maxInbound,
+            v2Transport = cfg.v2Transport
+          }
+    run_store logger net stats dir peering =
       withStore
         StoreConfig
           { maxPeers = cfg.maxPeers,
@@ -1058,6 +1141,7 @@ run cfg =
             nodePeerRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
             nodePeerRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
             nodePeerZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
+            peering = peering,
             stats = stats,
             bloom = cfg.bloom,
             maxOpenFiles = if cfg.maxOpenFiles > 0 then Just cfg.maxOpenFiles else Nothing,

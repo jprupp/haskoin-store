@@ -39,15 +39,15 @@ extra-deps:
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
-  # haskoin-core 4.0.0, haskoin-node 2.8.0 and haskoin-store-data 5.0.0 are
+  # haskoin-core 4.0.0, haskoin-node 2.9.0 and haskoin-store-data 5.0.0 are
   # not on Hackage yet: these commits of their repositories stand in for
   # them, and each must become its Hackage release (haskoin-core-4.0.0,
-  # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
+  # haskoin-node-2.9.0, haskoin-store-data-5.0.0) before this package is
   # released.
   - git: /home/jprupp/Source/haskoin-core
     commit: 728ab0d9086078f309a61772f3112a995be70316
   - git: /home/jprupp/Source/haskoin-node
-    commit: 92dc594c8f12ce8cb8c219321180a22b6b0a1cfc
+    commit: 35eaf9e83d8abe127b4d0d4727926e0a6cb7202f
   - git: /home/jprupp/Source/haskoin-store-data
     commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to

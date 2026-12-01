@@ -381,6 +381,23 @@ dropped by the runner before the machine hears of it: its id is not the
 one that a node of that network gives its bytes
 ([validation.md](validation.md)).
 
+**Witness ids.** A peer that negotiated `wtxidrelay` (BIP 339), as
+Bitcoin Core does with the node of the store, names transactions by
+their witness ids, which differ from their ids for a transaction with a
+witness. The machine is not changed: it keeps one id for each
+transaction. The runner (`Witnessed` in `Haskoin.Store.Ingest.Run`)
+gives it the id of a transaction whose witness id it has seen, and a
+witness id it has not seen as it is; it asks for that one by witness id
+(`MSG_WTX`), and gives the transaction that comes for it under that
+witness id. Every other id is asked for by id, with the witness on a
+network with SegWit, as Bitcoin Core asks for the parents of an orphan.
+So a transaction can be known to the machine under both of its names for
+a while, once from each kind of peer; the pool takes it once, and the
+second offer is settled. Bitcoin Cash Node has no witness, and names by
+id. Tested against Bitcoin Core: a transaction with a witness that the
+node names by witness id reaches the pool (`Haskoin.Store.KeeperNodeSpec`).
+Not in the model of the machine.
+
 **A store validates every transaction before it offers it**, whoever
 named it ([validation.md](validation.md)): the relay rules of the node
 and the script of every input (`memberOfferJudged`). The machine is not

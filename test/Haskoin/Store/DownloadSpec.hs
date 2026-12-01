@@ -208,6 +208,7 @@ withStoreOf nodes seen stall go =
           nodePeerRpc = Nothing,
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
+          peering = noPeering,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,

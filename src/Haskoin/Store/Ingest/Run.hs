@@ -82,7 +82,13 @@ module Haskoin.Store.Ingest.Run
     ingestPeerUpSTM,
     ingestPeerDownSTM,
     ingestNamedSTM,
+    ingestNamedWitnessSTM,
     ingestTxSTM,
+    Witnessed (..),
+    noWitnessed,
+    witnessName,
+    witnessCame,
+    witnessKind,
     ingestMissingSTM,
     ingestLookSTM,
     ingestEmptiedSTM,
@@ -109,7 +115,11 @@ import Control.Concurrent.STM
   )
 import Control.Exception (evaluate)
 import Control.Monad (forM_, unless, when)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.HashMap.Strict (HashMap)
+import Data.HashMap.Strict qualified as HashMap
+import Data.HashSet (HashSet)
+import Data.HashSet qualified as HashSet
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -131,6 +141,7 @@ import Haskoin
     TxIn (..),
     nullOutPoint,
     txHash,
+    txWitnessHash,
   )
 import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
 import Haskoin.Store.Exception (catchAny)
@@ -194,11 +205,69 @@ data Event
   = PeerCame !Link
   | PeerLeft !Link
   | Names !Link ![TxHash]
+  | -- | a peer that relays by witness id (BIP 339) named these: they are
+    -- witness ids, which the machine takes as ids until it has the
+    -- transactions ('Witnessed')
+    NamesWitness !Link ![TxHash]
   | Came !Link !Tx
   | Lacks !Link ![TxHash]
   | -- | the store may be in sync now, or no longer
     Look
   | PoolLost
+
+-- | What the runner knows of witness ids, for the peers that relay by
+-- them (BIP 339): the machine keeps one id for each transaction, and the
+-- pool knows a transaction by its id. A witness id that the runner has
+-- seen the transaction of is given to the machine as the id of that
+-- transaction; one that it has not is given as it is, asked for by
+-- witness id (@MSG_WTX@), and the transaction that comes for it is given
+-- to the machine under that witness id. Each half holds 200,000 at most,
+-- and starts again when full: a witness id forgotten is fetched once
+-- more, or asked for by id and not found.
+data Witnessed = Witnessed
+  { -- | the id of each transaction seen, by its witness id, where the two
+    -- differ
+    ids :: !(HashMap TxHash TxHash),
+    -- | the witness ids that the machine holds as ids
+    asked :: !(HashSet TxHash)
+  }
+
+-- | Nothing known of witness ids.
+noWitnessed :: Witnessed
+noWitnessed = Witnessed HashMap.empty HashSet.empty
+
+-- | The ids to give the machine for witness ids that a peer named, and
+-- what the runner then knows.
+witnessName :: [TxHash] -> Witnessed -> ([TxHash], Witnessed)
+witnessName ws w = (map named ws, w {asked = foldl' (flip HashSet.insert) fresh unknown})
+  where
+    named x = HashMap.findWithDefault x x w.ids
+    unknown = [x | x <- ws, not (HashMap.member x w.ids)]
+    fresh = if HashSet.size w.asked >= 200000 then HashSet.empty else w.asked
+
+-- | The id under which a transaction that came is given to the machine:
+-- its witness id if the machine holds that as an id, its id otherwise;
+-- and what the runner then knows.
+witnessCame :: Tx -> Witnessed -> (TxHash, Witnessed)
+witnessCame tx w
+  | wid == tid = (tid, w)
+  | HashSet.member wid w.asked = (wid, w' {asked = HashSet.delete wid w.asked})
+  | otherwise = (tid, w')
+  where
+    tid = txHash tx
+    wid = txWitnessHash tx
+    known = if HashMap.size w.ids >= 200000 then HashMap.empty else w.ids
+    w' = w {ids = HashMap.insert wid tid known}
+
+-- | How to ask a peer for an id that the machine holds: by witness id
+-- (@MSG_WTX@) for one that a peer named so, by id with the witness
+-- (@MSG_WITNESS_TX@) on a network with SegWit, as Bitcoin Core asks for the
+-- parents of an orphan, and by id (@MSG_TX@) on one without.
+witnessKind :: Network -> Witnessed -> TxHash -> InvType
+witnessKind net w h
+  | HashSet.member h w.asked = InvWTx
+  | net.segWit = InvWitnessTx
+  | otherwise = InvTx
 
 -- | The way to tell the runner what happens, and to read what it knows.
 data Ingester = Ingester
@@ -265,6 +334,13 @@ ingestPeerDownSTM = always . PeerLeft . Wire
 -- | A peer named transactions (@inv@).
 ingestNamedSTM :: Peer -> [TxHash] -> Ingester -> STM ()
 ingestNamedSTM p hs = bulk (Names (Wire p) hs)
+
+-- | A peer that relays by witness id (BIP 339, @wtxidrelay@) named these
+-- transactions by their witness ids (@MSG_WTX@): Bitcoin Core does so to a
+-- peer that negotiated it. They are asked for by witness id, and taken
+-- for their ids once the store has seen the transactions ('Witnessed').
+ingestNamedWitnessSTM :: Peer -> [TxHash] -> Ingester -> STM ()
+ingestNamedWitnessSTM p hs = bulk (NamesWitness (Wire p) hs)
 
 -- | A peer sent a transaction.
 ingestTxSTM :: Peer -> Tx -> Ingester -> STM ()
@@ -382,10 +458,12 @@ loop cfg ing metrics run0 = do
   costs <- newIORef noCosts
   saidAt <- newIORef t
   senders <- newIORef Map.empty
-  loopWith senders costs saidAt cfg ing metrics run0 t
+  witness <- newIORef noWitnessed
+  loopWith senders witness costs saidAt cfg ing metrics run0 t
 
 loopWith ::
   IORef (Map TxHash Peer) ->
+  IORef Witnessed ->
   IORef Costs ->
   IORef Tick ->
   IngestConfig ->
@@ -394,7 +472,7 @@ loopWith ::
   Run ->
   Tick ->
   IO a
-loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
+loopWith senders witness costs saidAt cfg ing metrics run0 t0 = go False t0 run0
   where
     -- who sent a transaction, for the last that came: all are dropped
     -- when there are too many, as none is needed for long
@@ -553,6 +631,9 @@ loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
             Just k -> return (run {peers = Map.delete k run.peers}, [PeerDown k])
             Nothing -> return (run, [])
           Names p hs -> return (run, [Named k hs | Just k <- [keyOf run p]])
+          NamesWitness p ws -> do
+            hs <- atomicModifyIORef' witness (\w -> let (hs, w') = witnessName ws w in (w', hs))
+            return (run, [Named k hs | Just k <- [keyOf run p]])
           Came from tx
             -- Only a block has a coinbase, and no mempool: one is not
             -- taken in, whoever sent it. A node gives the coinbase of a
@@ -569,16 +650,18 @@ loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
                 say LevelInfo "Dropped a transaction with a witness, which this network does not have"
                 return (run, [])
             | otherwise -> do
+                h <- atomicModifyIORef' witness (\w -> let (h, w') = witnessCame tx w in (w', h))
                 case from of
-                  Wire p -> sentBy p (txHash tx)
+                  Wire p -> sentBy p h
                   Fed {} -> return ()
-                return (run, [Body (keyOf run from) (txHash tx) tx])
+                return (run, [Body (keyOf run from) h tx])
           Lacks p hs -> return (run, [Missing k hs | Just k <- [keyOf run p]])
           Look -> return (run, [])
           PoolLost -> return (run, [Emptied])
     coinbase tx = any ((== nullOutPoint) . (.outpoint)) tx.inputs
     droppable = \case
       Names {} -> True
+      NamesWitness {} -> True
       Came {} -> True
       Lacks {} -> True
       _ -> False
@@ -599,7 +682,9 @@ loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
     perform m peers failing lostNow = \case
       Get k hs -> timed (\c d -> c {inSends = c.inSends + d}) $ do
         forM_ (Map.lookup k peers) $ \case
-          Wire p -> MGetData (GetData [InvVector kind h.get | h <- hs]) `sendMessage` p
+          Wire p -> do
+            w <- readIORef witness
+            MGetData (GetData [InvVector (witnessKind cfg.net w h) h.get | h <- hs]) `sendMessage` p
           Fed _ _ jobs -> atomically (writeTQueue jobs (Fetch hs))
         return []
       Sweep k -> do
@@ -642,7 +727,6 @@ loopWith senders costs saidAt cfg ing metrics run0 t0 = go False t0 run0
             say LevelDebug ("Gave up " <> shown h <> ": " <> cs (reasonName why))
         return []
     asked c d = c {inChecks = c.inChecks + d, checksMade = c.checksMade + 1}
-    kind = if cfg.net.segWit then InvWitnessTx else InvTx
     publish m = do
       let st =
             IngestState

@@ -35,9 +35,10 @@
 -- A store is a full node: each block is validated before it changes the
 -- database ('Haskoin.Store.Logic.acceptBlock', @docs\/validation.md@),
 -- and the chain that the block store follows is the best chain of headers
--- with no block that failed ("Haskoin.Store.Validate.Chain"), not the best
--- header of the node, which cannot be told of a bad block. A block that
--- fails writes nothing. What happens next depends on its class
+-- with no block that failed: the best header of the node, which keeps the
+-- marks of the blocks that the store refused
+-- ("Haskoin.Store.Validate.Chain", 'Haskoin.Node.chainMarkInvalid'). A
+-- block that fails writes nothing. What happens next depends on its class
 -- ('Haskoin.Store.Validate.blockRefusal'), as in the nodes:
 --
 -- * it breaks a rule: it is marked invalid for good, the peer that sent
@@ -98,6 +99,8 @@ module Haskoin.Store.BlockStore
     blockStoreNotFoundSTM,
     blockStoreAnnounced,
     blockStoreAnnouncedSTM,
+    Offer (..),
+    blockStoreOffer,
     blockStorePong,
     blockStorePongSTM,
     needsMoreBlocks,
@@ -134,9 +137,10 @@ import Data.Maybe
   ( catMaybes,
     fromMaybe,
     isJust,
+    isNothing,
   )
 import Data.Serialize (encode)
-import Haskoin.Store.Database.BlockIndex (getRawBlock)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Validate
   ( BlockClass (..),
     BlockRefused (..),
@@ -149,11 +153,8 @@ import Haskoin.Store.Validate
   )
 import Haskoin.Store.Validate.Chain
   ( ValidChain,
-    forgetTips,
-    hint,
     markInvalid,
     onValidChain,
-    rememberTip,
     validBest,
   )
 import Haskoin.Validation (InvalidBlock (..))
@@ -278,6 +279,30 @@ data BlockStoreMessage
     BlockPong !Peer !Word64
   | -- | clock tick for housekeeping; reply when done
     BlockPing !(Listen ())
+  | -- | the node offers a block that a peer sent to its protocol machine
+    -- ('blockStoreOffer'); reply with what became of it
+    BlockOffered !Block !(Listen Offer)
+
+-- | What the block store did with a block that the node offered
+-- ('blockStoreOffer'): what the node turns into the verdict of the
+-- reference node ("Haskoin.Store.Peer").
+data Offer
+  = -- | it was the next block of the chain that the store follows: it
+    -- passed validation and is the new best block
+    Taken
+  | -- | the store has it in its block files already
+    Had
+  | -- | the node has no header for it
+    NoHeader
+  | -- | it is not the next block of the chain that the store follows, or
+    -- the store waits for headers (@awaitsHeaders@): the block download of
+    -- the store fetches it in its order, if it is on that chain
+    NotNow
+  | -- | it failed validation, with the reject string of the node: 'True'
+    -- when it breaks a rule, and was marked invalid; 'False' when it is
+    -- not what its header commits to, which may be the fault of the relay
+    Refused !Bool !Text
+  deriving (Eq, Show)
 
 -- | Fatal errors of the block store.
 data BlockException
@@ -633,10 +658,7 @@ isInSync self =
     Just bb -> do
       cb <- followed self
       if headerHash cb.header == bb
-        then do
-          -- on the best header of the node: no tip is left to go back to
-          forM_ self.config.validation (forgetTips . snd)
-          clearSyncingState self >> return True
+        then clearSyncingState self >> return True
         else return False
 
 -- | The tip that the block store syncs to: the best chain of headers with
@@ -749,7 +771,7 @@ blockRefused self peer node refused = do
       <> r.reason
   forM_ self.metrics $ \m -> incrementCounter m.blocksRefused 1
   let mark = forM_ self.config.validation $ \(_, vc) -> do
-        markInvalid vc node r.reason
+        markInvalid vc node
         logWarn self $ "Block " <> hexhash <> " is marked invalid: neither it nor what builds on it is followed"
       punish = forM_ peer $ \p -> do
         logWarn self $ "Disconnecting peer " <> p.label <> ": it sent a block that the store refuses"
@@ -802,7 +824,10 @@ processBlock self peer block =
                   <> blockText node Nothing
                   <> " from peer "
                   <> peer.label
-              connect self block node >>= \case
+              -- the node may have offered it first, from a peer that
+              -- connected ('processOffer')
+              had <- maybe False (.main) <$> getBlock self blockhash
+              if had then success node else connect self block node >>= \case
                 Left refused -> blockRefused self (Just peer) node refused
                 Right (Left e) -> failure e
                 Right (Right ()) -> success node
@@ -835,6 +860,42 @@ processBlock self peer block =
           <> ": "
           <> cs (show e)
       killPeer peer
+
+-- | A block that the node offers ('blockStoreOffer'): imported if it is
+-- the next block of the chain that the store follows. No peer is
+-- disconnected here: the protocol machine of the connection judges the
+-- peer by the verdict that the 'Offer' becomes.
+processOffer :: BlockStore -> Block -> IO Offer
+processOffer self block =
+  getBlockNode self h >>= \case
+    Nothing -> return NoHeader
+    Just node ->
+      getBlockFileVal self.config.db h >>= \case
+        Just _ -> return Had
+        Nothing -> do
+          waits <- awaitsHeaders self
+          best <- getBestBlock self
+          target <- onTarget self h
+          if waits || best /= Just node.header.prev || not target
+            then return NotNow
+            else
+              connect self block node >>= \case
+                Left refused -> do
+                  let r = blockRefusal refused.why
+                  blockRefused self Nothing node refused
+                  return (Refused (r.kind /= Mutated) r.reason)
+                Right (Left e) -> do
+                  logError self $
+                    "Error importing block " <> blockHashToHex h <> " offered by the node: " <> cs (show e)
+                  return NotNow
+                Right (Right ()) -> do
+                  logInfo self $ "Best block: " <> blockText node (Just block) <> " offered by the node"
+                  isInSync self >>= \case
+                    False -> syncMe self
+                    True -> return ()
+                  return Taken
+  where
+    h = headerHash block.header
 
 -- | Change the state of the block download with a transition of
 -- "Haskoin.Store.BlockStore.Sync", atomically, and give its result.
@@ -956,8 +1017,6 @@ peerHas self node p =
 processAnnounced :: BlockStore -> Peer -> [BlockHash] -> IO ()
 processAnnounced self p hs = do
   nodes <- catMaybes <$> mapM (getBlockNode self) hs
-  -- a branch that is not the best of the node may be the best valid one
-  forM_ self.config.validation $ \(_, vc) -> mapM_ (hint vc) nodes
   forM_ nodes $ \n ->
     atomically . modifyTVar' self.knows $
       HashMap.insertWith (\_ k -> raise n k) p.label (Known 0 (Just n))
@@ -1027,8 +1086,6 @@ revertToMainChain self = do
     logWarn self $
       "Reverting best block: "
         <> blockHashToHex h
-    -- a tip to come back to, should the branch that it is left for fail
-    forM_ self.config.validation $ \(_, vc) -> rememberTip vc h
     let revert wr = case self.config.validation of
           Just (v, _) -> disconnectBlock v wr h
           Nothing -> revertBlock wr h
@@ -1241,9 +1298,16 @@ trySyncing self =
         True -> return ()
         False -> awaitsHeaders self >>= \waits -> unless waits (revertToMainChain self >> search self [])
 
--- | Tip layer: whether the store must neither ask for blocks nor revert
--- any, because the block of its fold height, the last settled block, is
--- not on the chain that it follows. Two cases:
+-- | Whether the store must neither ask for blocks nor revert any. A store
+-- with no settled files waits while the header chain of the node does not
+-- have its best block: the node purges a header database of an older
+-- version when it starts (haskoin-node 2.9.0 keeps version 2) and syncs
+-- the headers again from its peers, and until they reach the best block of
+-- the store, the store would find it on no chain and revert it.
+--
+-- Tip layer: a store with settled files waits too when the block of its
+-- fold height, the last settled block, is not on the chain that it
+-- follows. Two cases:
 --
 -- * The header chain does not have that block yet. A store that took over
 --   from a bootstrap ("Haskoin.Store.TipLayer.Start") has the block of the
@@ -1264,7 +1328,10 @@ trySyncing self =
 awaitsHeaders :: BlockStore -> IO Bool
 awaitsHeaders self =
   Q.getSettled self.config.db >>= \case
-    Nothing -> return False
+    Nothing ->
+      getBestBlock self >>= \case
+        Nothing -> return False
+        Just best -> isNothing <$> chainGetBlock self.config.chain best
     Just settled ->
       chainGetBlock self.config.chain settled.hash >>= \case
         Nothing -> return True
@@ -1345,6 +1412,7 @@ processBlockStoreMessage self (BlockNotFound p bs) = do
   processNoBlocks self p bs
 processBlockStoreMessage self (BlockAnnounced p bs) = processAnnounced self p bs
 processBlockStoreMessage self (BlockPong p n) = processPong self p n
+processBlockStoreMessage self (BlockOffered b r) = processOffer self b >>= atomically . r
 processBlockStoreMessage self (BlockPing r) = do
   logDebug self "Internal clock event"
   setStoreHeight self
@@ -1361,6 +1429,13 @@ pingMe mbox =
     BlockPing `query` mbox
     delay <- randomRIO (100 * 1000, 1000 * 1000)
     threadDelay delay
+
+-- | Offer the block store a block that a peer sent to the protocol machine
+-- of its connection, and wait for what became of it. The block goes
+-- through the one import of the store, validated, in the thread of the
+-- block store, as the blocks that the store fetches itself.
+blockStoreOffer :: Block -> BlockStore -> IO Offer
+blockStoreOffer block store = BlockOffered block `query` store.mailbox
 
 -- | Tell the block store that a peer connected.
 blockStorePeerConnect :: Peer -> BlockStore -> IO ()

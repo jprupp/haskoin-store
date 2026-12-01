@@ -25,7 +25,7 @@ module Haskoin.Store.Manager
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, retry)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, retry, writeTVar)
 import Control.Exception (throwIO)
 import Haskoin.Store.Exception (bracket)
 import Control.Monad (forM, forM_, join, unless, when)
@@ -67,12 +67,15 @@ import Haskoin.Node
     NodeConfig (..),
     NodeEvent (..),
     OnlinePeer (..),
-    Peer,
+    Peer (..),
     PeerEvent (..),
     PeerMgr,
     WithConnection,
     chainGetBest,
+    chainGetBlock,
     chainHasHeaders,
+    chainNewTip,
+    nodeNewTip,
     getPeers,
     judgeMessage,
     logAt,
@@ -80,6 +83,7 @@ import Haskoin.Node
     withSource,
   )
 import Haskoin.Node.Address (toSockAddr)
+import Haskoin.Node.Application (noApplication)
 import Haskoin.Store.BlockStore
   ( BlockStore,
     BlockStoreConfig (..),
@@ -124,8 +128,9 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Ingest (defaultConfig)
+import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
-import Haskoin.Store.Validate.Chain (ValidChain, chainReads, newValidChain, validBest, validHeaders)
+import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
 import Haskoin.Store.Validate.Coins (ensureCoinHash)
 import Haskoin.Store.Ingest.Run
   ( IngestConfig (..),
@@ -134,6 +139,7 @@ import Haskoin.Store.Ingest.Run
     ingestLookSTM,
     ingestMissingSTM,
     ingestNamedSTM,
+    ingestNamedWitnessSTM,
     ingestPeerDownSTM,
     ingestPeerUpSTM,
     ingestTxSTM,
@@ -307,6 +313,11 @@ data StoreConfig = StoreConfig
     -- data blocks; index and filter blocks stay outside it, with their open
     -- tables ('Nothing' = RocksDB default: 32 MiB per column family)
     blockCache :: !(Maybe Int),
+    -- | what the store does as a peer beyond the connections it opens:
+    -- whether it serves, where it listens, how many may connect, the
+    -- encrypted transport ("Haskoin.Store.Peer"). 'Haskoin.Store.Peer.noPeering' for the
+    -- store of before, which serves nothing and accepts no connection
+    peering :: !Peering,
     -- | log messages here
     logger :: !Logger
   }
@@ -335,8 +346,9 @@ withStore cfg0 action = do
     withStalls cfg db $ \writes ->
       withPublisher $ \pub ->
         withPublisher $ \node_pub ->
-          withSubscription node_pub $ \node_sub ->
-            withNode (nodeCfg cfg db node_pub) $ \node -> do
+          withSubscription node_pub $ \node_sub -> do
+            serving <- newServing cfg.net db (isJust cfg.settled)
+            withNode (nodeCfg cfg db node_pub serving) $ \node -> do
               writeIORef alone (onlyNodePeer cfg node)
               validation <- storeValidation cfg node db
               member <- storeMember cfg redis db (fst <$> validation)
@@ -348,6 +360,7 @@ withStore cfg0 action = do
                     link fwd
                     withStoreFleet member ingest $
                       withFleetEvents cfg pub member $ \events ->
+                        withServing cfg serving node block_store member events $
                         action $
                           Store
                             { peerMgr = node.peerMgr,
@@ -469,16 +482,16 @@ storeMember cfg redis db validation = case redis of
   Nothing -> return Nothing
 
 -- | The validation of a store that validates, with the chain of the blocks
--- that passed it: the header chain of the node, less the blocks that the
--- database says failed ("Haskoin.Store.Validate.Chain"). A store that
+-- that passed it: the header chain of the node, which keeps the marks of
+-- the blocks that failed ("Haskoin.Store.Validate.Chain"). A store that
 -- carries the hash of its coin set and has none for its best block works
 -- it out here, from every unspent output of the database
 -- ('Haskoin.Store.Validate.Coins.ensureCoinHash'), before any block is
 -- imported.
 storeValidation :: StoreConfig -> Node -> DatabaseReader -> IO (Maybe (Validation, ValidChain))
 storeValidation cfg node db = forM cfg.validation $ \settings -> do
-  vc <- newValidChain (chainReads node.chain) db
-  v <- newValidation cfg.net settings (validHeaders node.chain vc)
+  vc <- newValidChain node.chain db
+  v <- newValidation cfg.net settings (validHeaders vc)
   ensureCoinHash (logAt LevelInfo (withSource "Validation" cfg.logger)) db settings.commitment
   return (v, vc)
 
@@ -587,9 +600,15 @@ blockStoreCfg cfg node pub db member ingest validation =
       pub = pub,
       db = db,
       net = cfg.net,
-      -- the member takes its view of the block, and the path into the
-      -- pool looks at whether the store is in sync now
-      onBest = \h -> mapM_ (`noteBest` h) member >> atomically (ingestLookSTM ingest),
+      -- the member takes its view of the block, the path into the pool
+      -- looks at whether the store is in sync now, and the chain of the
+      -- node learns the tip that the store validated, from which the
+      -- anti-DoS threshold of its header sync counts
+      onBest = \h -> do
+        mapM_ (`noteBest` h) member
+        atomically (ingestLookSTM ingest)
+        -- a store that serves tells its peers of the block too
+        if cfg.peering.serve then tellTip node db else chainNewTip node.chain h,
       blockWindow = cfg.blockWindow,
       peerTimeout = cfg.peerTimeout,
       blockStall = cfg.blockStall,
@@ -658,14 +677,41 @@ ingestCfg begun cfg node db member validation =
       logger = withSource "Ingest" cfg.logger
     }
 
+-- | Serve the peers of the node while an action runs, if the store
+-- serves (t'Haskoin.Store.Peer.Peering'): the application of the store learns the block
+-- store and the member, the node learns the tip of the store, and every
+-- transaction that enters the pool of the fleet is passed to the node to
+-- announce ('relayPool').
+withServing :: StoreConfig -> Serving -> Node -> BlockStore -> Maybe Member -> Publisher StoreEvent -> IO a -> IO a
+withServing cfg serving node block_store member events action
+  | not cfg.peering.serve = action
+  | otherwise = do
+      atomically (writeTVar serving.late (Just Late {chain = node.chain, block = block_store, member}))
+      tellTip node db'
+      withSubscription events $ \sub ->
+        withAsync (relayPool serving node sub) $ \a -> link a >> action
+  where
+    db' = serving.db
+
+-- | Tell the node of the best block of the store, if its header chain has
+-- it, as the tip of the application has moved ('nodeNewTip'): its peers
+-- are told as each asked to be, and the chain counts its anti-DoS
+-- threshold from it.
+tellTip :: Node -> DatabaseReader -> IO ()
+tellTip node db =
+  Q.getBestBlock db >>= mapM_ (\h -> chainGetBlock node.chain h >>= mapM_ (\n -> nodeNewTip node [n.header]))
+
 -- | Configuration of the node, from the store configuration. The node keeps its
--- headers in the default column family of the store database.
+-- headers in the default column family of the store database. A store
+-- that serves gives the node its application ("Haskoin.Store.Peer"),
+-- its listeners and its slots for inbound peers.
 nodeCfg ::
   StoreConfig ->
   DatabaseReader ->
   Publisher NodeEvent ->
+  Serving ->
   NodeConfig
-nodeCfg cfg db pub =
+nodeCfg cfg db pub serving =
   NodeConfig
     { maxPeers = cfg.maxPeers,
       db = db.db,
@@ -682,7 +728,11 @@ nodeCfg cfg db pub =
       maxPeerLife = cfg.maxPeerLife,
       connect = cfg.connect,
       logger = cfg.logger,
-      permissions = cfg.peerPermissions
+      permissions = cfg.peerPermissions,
+      listen = if cfg.peering.serve then cfg.peering.listen else [],
+      maxInbound = if cfg.peering.serve then cfg.peering.maxInbound else 0,
+      v2Transport = cfg.peering.v2Transport,
+      application = if cfg.peering.serve then storeApplication serving else noApplication cfg.net
     }
 
 -- | Forward every node event to the block store and the store publisher, forever.
@@ -695,7 +745,8 @@ nodeForwarder ::
 nodeForwarder b ing pub sub =
   loopForever $ receive sub >>= atomically . storeDispatch b ing pub
 
--- | Dispatcher of node events. Peer connections, blocks, transactions,
+-- | Dispatcher of node events. Of the peers that the store connected to,
+-- connections, blocks, transactions,
 -- inventories and not-found messages go to the block store; peer events,
 -- pongs, transaction announcements and rejections are published as store
 -- events; new best headers go to the block store.
@@ -705,6 +756,23 @@ storeDispatch ::
   Publisher StoreEvent ->
   NodeEvent ->
   STM ()
+storeDispatch _ _ pub (PeerEvent pe)
+  -- A peer that connected to the store is run whole by the protocol
+  -- machine of its connection: it takes the blocks and transactions of
+  -- that peer through the application ("Haskoin.Store.Peer"), and the
+  -- block store and the path into the pool, which fetch from the peers
+  -- that the store chose, never see it.
+  | Just p <- peerOf pe,
+    not p.chained =
+      case pe of
+        PeerConnected _ -> publishSTM (StorePeerConnected p) pub
+        PeerDisconnected _ -> publishSTM (StorePeerDisconnected p) pub
+        _ -> return ()
+  where
+    peerOf = \case
+      PeerConnected p -> Just p
+      PeerDisconnected p -> Just p
+      PeerMessage p _ -> Just p
 storeDispatch b ing pub (PeerEvent pe) =
   case pe of
     PeerConnected p -> do
@@ -734,10 +802,12 @@ storeDispatch b ing pub (PeerEvent pe) =
                 | InvVector t h <- is,
                   t == InvBlock || t == InvWitnessBlock
                 ]
+              -- with the witness ids of a peer that relays by them,
+              -- which the path into the pool asked for as they are
               txs =
                 [ TxHash h
                 | InvVector t h <- is,
-                  t == InvTx || t == InvWitnessTx
+                  t == InvTx || t == InvWitnessTx || t == InvWTx
                 ]
           unless (null blocks) $ blockStoreNotFoundSTM p blocks b
           unless (null txs) $ ingestMissingSTM p txs ing
@@ -752,9 +822,13 @@ storeDispatch b ing pub (PeerEvent pe) =
                 | InvVector t h <- is,
                   t == InvBlock || t == InvWitnessBlock
                 ]
-          publishSTM (StoreTxAnnounce p txs) pub
+              -- a peer that negotiated wtxidrelay (BIP 339) names
+              -- transactions by witness id
+              witnessed = [TxHash h | InvVector InvWTx h <- is]
+          publishSTM (StoreTxAnnounce p (txs <> witnessed)) pub
           unless (null blocks) $ blockStoreAnnouncedSTM p blocks b
           unless (null txs) $ ingestNamedSTM p txs ing
+          unless (null witnessed) $ ingestNamedWitnessSTM p witnessed ing
         -- A reject that names no transaction hash cannot be attributed to a
         -- transaction and falls through to the catch-all below.
         MReject Reject {message = MCTx, extra = Just h, code, reason} ->
