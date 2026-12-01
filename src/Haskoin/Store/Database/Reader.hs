@@ -79,6 +79,7 @@ module Haskoin.Store.Database.Reader
   )
 where
 
+import Haskoin.Store.Settled.Generations (Generations)
 import Control.Monad (forM)
 import Data.ByteString.Char8 qualified as BS8
 import Data.Default (def)
@@ -116,7 +117,13 @@ data DatabaseReader = DatabaseReader
     -- written and raw blocks are read ("Haskoin.Store.BlockFiles"), once
     -- they are opened ("Haskoin.Store.Database.BlockIndex"); 'Nothing'
     -- before, and for the tests and benchmarks that do without them
-    blockFiles :: !(Maybe BlockFiles)
+    blockFiles :: !(Maybe BlockFiles),
+    -- | the settled files, for a store that has them
+    -- ("Haskoin.Store.Settled.Generations"): the queries of
+    -- "Haskoin.Store.Database.Query.Settled" read the generation that a
+    -- snapshot names from here. 'Nothing' for a store that holds the whole
+    -- chain in the database
+    settled :: !(Maybe Generations)
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -281,7 +288,8 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
               initGap = igap,
               metrics = stats,
               derived = derived,
-              blockFiles = Nothing
+              blockFiles = Nothing,
+              settled = Nothing
             }
     check bdb
     m bdb

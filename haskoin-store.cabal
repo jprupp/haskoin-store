@@ -89,6 +89,7 @@ library
       Haskoin.Store.Database.Migrate
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
+      Haskoin.Store.Database.Query.Settled
       Haskoin.Store.Database.Reader
       Haskoin.Store.Database.Slices
       Haskoin.Store.Database.Stalls
@@ -162,6 +163,7 @@ library
       Haskoin.Store.Settled.Files.Txids
       Haskoin.Store.Settled.Files.Txs
       Haskoin.Store.Settled.Files.Vlq
+      Haskoin.Store.Settled.Generations
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
       Haskoin.Store.Settled.Kernel.Route

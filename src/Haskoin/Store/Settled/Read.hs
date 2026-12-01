@@ -83,6 +83,7 @@ module Haskoin.Store.Settled.Read
     -- * Blocks
     TxList (..),
     blockAtHeight,
+    settledHash,
     blockByHash,
     blockTransactions,
     rawBlock,
@@ -221,6 +222,11 @@ settledTop generation = (generation.index.manifest.height, generation.index.mani
 -- | The settled block at a height, or 'Nothing' above the last one.
 blockAtHeight :: Generation -> TxList -> BlockHeight -> IO (Either Failure (Maybe BlockData))
 blockAtHeight generation list height = runLookup (blockData generation.chain list height)
+
+-- | The hash of the settled block at a height, from the table of blocks in
+-- memory, with no read.
+settledHash :: Generation -> BlockHeight -> Maybe BlockHash
+settledHash generation height = headerHash . (\entry -> entry.header) <$> generation.chain.entryAt height
 
 -- | The settled block of a hash, or 'Nothing' for a block that is not a
 -- settled block of the main chain.
