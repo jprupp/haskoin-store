@@ -511,7 +511,8 @@ rawTx raw = do
     else Just (TxHash (doubleSHA256 hashed), outputs)
   where
     byte at = fromIntegral <$> raw B.!? at :: Maybe Int
-    little at width = foldr (\i acc -> (\b n -> n `shiftL` 8 .|. b) <$> byte (at + i) <*> acc) (Just 0) [0 .. width - 1]
+    little at width = foldr (more at) (Just 0) [0 .. width - 1]
+    more at i rest = (\b n -> n `shiftL` 8 .|. b) <$> byte (at + i) <*> rest
     compact at =
       byte at >>= \case
         0xfd -> (,at + 3) <$> little (at + 1) 2
