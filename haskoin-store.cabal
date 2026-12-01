@@ -605,6 +605,7 @@ test-suite spec
       Haskoin.Store.TestBlocks
       Haskoin.Store.TipLayer.LogicSpec
       Haskoin.Store.TipLayer.RulesSpec
+      Haskoin.Store.TipLayer.StartSpec
       Haskoin.Store.ValidationSpec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.CongestionSpec

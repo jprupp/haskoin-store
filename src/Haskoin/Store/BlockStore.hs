@@ -220,6 +220,7 @@ import Haskoin.Store.Common (StoreEvent (..), loopForever)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer
   ( BatchReport (..),
     BlockTimes (..),
@@ -856,12 +857,15 @@ needed :: BlockStore -> IO (Maybe BlockNode)
 needed self =
   Sync.lastRequested <$> readTVarIO self.sync >>= \case
     Just h -> getBlockNode self h
-    Nothing -> do
-      bb <- getBest self
-      bh <- followed self
-      if bb.height < bh.height
-        then Just <$> findAncestor self (bb.height + 1) bh
-        else return Nothing
+    Nothing ->
+      awaitsHeaders self >>= \case
+        True -> return Nothing
+        False -> do
+          bb <- getBest self
+          bh <- followed self
+          if bb.height < bh.height
+            then Just <$> findAncestor self (bb.height + 1) bh
+            else return Nothing
 
 -- | Whether a peer said that it has a block: it gave a height at least
 -- that of the block when it connected, or it announced the block or one
@@ -1027,7 +1031,7 @@ blockWindow self = max 1 self.config.blockWindow
 
 -- | Ask the syncing peer for the next batch of blocks, if the window has room.
 syncMe :: BlockStore -> IO ()
-syncMe self = do
+syncMe self = awaitsHeaders self >>= \waits -> unless waits $ do
   revertToMainChain self
   connectStored self
   shouldSync self >>= \case
@@ -1168,7 +1172,23 @@ trySyncing self =
     False ->
       isJust . Sync.syncingPeer <$> readTVarIO self.sync >>= \case
         True -> return ()
-        False -> revertToMainChain self >> search self []
+        False -> awaitsHeaders self >>= \waits -> unless waits (revertToMainChain self >> search self [])
+
+-- | Tip layer: whether the store still waits for the headers of the chain
+-- that it took over. A store that took over from a bootstrap
+-- ("Haskoin.Store.TipLayer.Start") has the block of the end height as its
+-- best block before the node has synced its headers that far. Until the
+-- header chain has that block, there is nothing to ask a peer for and
+-- nothing to revert: a look at whether the block is on the chain that is
+-- followed would find that it is not, and revert a settled block.
+awaitsHeaders :: BlockStore -> IO Bool
+awaitsHeaders self =
+  Q.getSettled self.config.db >>= \case
+    Nothing -> return False
+    Just settled ->
+      getBestBlock self >>= \case
+        Just best | best == settled.hash -> maybe True (const False) <$> chainGetBlock self.config.chain best
+        _ -> return False
 
 -- | Note the height that a newly connected peer gave, then start syncing if
 -- needed.
