@@ -541,4 +541,76 @@ void haskoin_store_scan_unmask(uint8_t *data, size_t size,
                                  const uint8_t key[HASKOIN_STORE_SCAN_KEY],
                                  uint64_t offset);
 
+/* ---- The digests of the outputs ---- */
+
+/*
+ * The check of what an undo record says of each output that a block
+ * spends: its amount, its script, and whether a coinbase made it. The
+ * undo record is the node's word, and nothing in a block covers it.
+ *
+ * Each output has a digest: a keyed hash of 128 bits (SipHash-2-4) of its
+ * outpoint, its amount, the coinbase flag and its script. The scan adds
+ * the digest of every output that a block makes to the sum of the range
+ * of heights of that block ("made"), and the digest of every output that
+ * an undo record describes to the sum of the range of the height that
+ * the record gives ("taken"). The outputs that are never spent are added
+ * later by the caller, with haskoin_store_scan_output_digest. For each
+ * range, "made" must then be "taken" plus the unspent ones: a record
+ * that lies about one output changes one sum and not the other.
+ *
+ * The join of the next step has already matched each spend with one
+ * output, each output with one spend at most, at the height that the
+ * record gives: so equal sums mean equal outputs, one by one, unless two
+ * digests collide. The key is the caller's, random for each build: a
+ * record cannot be made to collide without it.
+ *
+ * A sum is two words of 64 bits, each added without a carry to the other,
+ * so that several threads add to the same sums. A script that pays to a
+ * public key of 65 bytes is hashed as the x of the key and the parity of
+ * its y, which is how the undo data stores it when the key is a point of
+ * the curve: nothing here computes on the curve, and a wrong y of the
+ * same parity is not seen.
+ */
+
+/* The most ranges of heights of a scan. */
+#define HASKOIN_STORE_SCAN_DIGEST_RANGES 1024
+
+/* What a scan with digests is given. 40 bytes on a machine of 64 bits,
+ * with no gap between the fields. */
+struct haskoin_store_scan_digests {
+    /* the key of the hash */
+    uint8_t key[16];
+    /* a height is in the range of its number shifted right by this */
+    uint32_t shift;
+    /* the count of the ranges: HASKOIN_STORE_SCAN_DIGEST_RANGES at most.
+     * A height past the last range is left out of the sums. */
+    uint32_t ranges;
+    /* two words for each range: the outputs made there */
+    uint64_t *made;
+    /* two words for each range: the outputs made there that undo records
+     * describe */
+    uint64_t *taken;
+};
+
+/* The digest of an output: of the 36 bytes of its outpoint, its amount,
+ * whether a coinbase made it, and its script as it is in its
+ * transaction. "script" may be NULL when "size" is 0. */
+void haskoin_store_scan_output_digest(const uint8_t key[16],
+                                      const uint8_t outpoint[36],
+                                      uint64_t amount, int coinbase,
+                                      const uint8_t *script, size_t size,
+                                      uint64_t out[2]);
+
+/* haskoin_store_scan_records, which also adds the digests of the blocks
+ * that it accepts to the sums of "digests". A block that is refused adds
+ * nothing. With "digests" NULL, it is haskoin_store_scan_records. */
+size_t haskoin_store_scan_records_digests(
+    const uint8_t *block_data, size_t block_size,
+    const uint8_t *undo_data, size_t undo_size,
+    const struct haskoin_store_scan_job *jobs, size_t job_count,
+    uint32_t kinds,
+    struct haskoin_store_scan_records *records,
+    const struct haskoin_store_scan_digests *digests,
+    struct haskoin_store_scan_block *results);
+
 #endif

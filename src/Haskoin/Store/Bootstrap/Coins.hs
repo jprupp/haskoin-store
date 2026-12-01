@@ -65,6 +65,8 @@
 module Haskoin.Store.Bootstrap.Coins
   ( -- * Extracting
     Extracted (..),
+    Words (..),
+    sumsVector,
     coinsFolder,
     bucketsFor,
     extractAtOnce,
@@ -101,6 +103,7 @@ import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Serialize qualified as S
+import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Database.RocksDB (DB)
 import Database.RocksDB.Query (insertOpCF, writeBatch)
@@ -122,6 +125,7 @@ import Haskoin.Store.Database.Reader (unspentCF)
 import Haskoin.Store.Database.Types (UnspentKey (..), UnspentVal (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
+import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
 import Haskoin.Validation.NodeFiles (Place (..))
@@ -257,8 +261,28 @@ data Extracted = Extracted
     -- | the bytes of the bucket files
     written :: !Integer,
     -- | the bytes of the block files read
-    readBytes :: !Integer
+    readBytes :: !Integer,
+    -- | The sum of the digests of the unspent outputs made in each range
+    -- of heights, two words for each, when the scan left its sums
+    -- ("Haskoin.Store.Settled.Kernel.Digest"): every unspent output, also
+    -- those that are no coins.
+    unspentSums :: !(IntMap Words)
   }
+
+-- | Two words of a sum of digests, each added without a carry.
+data Words = Words !Word64 !Word64
+  deriving (Eq, Show)
+
+-- | The sum of two sums, word by word.
+addWords :: Words -> Words -> Words
+addWords (Words a b) (Words c d) = Words (a + c) (b + d)
+
+-- | The sums of each range as the two words of each, for so many ranges.
+sumsVector :: Int -> IntMap Words -> VU.Vector Word64
+sumsVector ranges sums =
+  VU.fromList (concatMap both [0 .. ranges - 1])
+  where
+    both range = let Words a b = IntMap.findWithDefault (Words 0 0) range sums in [a, b]
 
 -- | Reads the coins of the chain of a table of blocks from the block files
 -- into bucket files, and hashes them: see the head of the module. It
@@ -279,9 +303,11 @@ extractCoins ::
   FilePath ->
   -- | the count of bucket files
   Int ->
+  -- | the sums of the digests that the scan left, if it left some
+  Maybe Sums ->
   (Int -> Int -> IO ()) ->
   IO Extracted
-extractCoins atOnce node blocks txsPath bits build buckets report = do
+extractCoins atOnce node blocks txsPath bits build buckets sums report = do
   removePathForcibly (coinsFolder build)
   createDirectoryIfMissing True (coinsFolder build)
   locks <- IntMap.fromList <$> mapM (\b -> (,) b <$> newMVar ()) [0 .. buckets - 1]
@@ -289,7 +315,7 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
   let byFile = IntMap.toList (IntMap.fromListWith (flip (<>)) [(e.block.file, [(h, e)]) | (h, e) <- entries])
   done <- newIORef (0 :: Int)
   parts <- pooled atOnce byFile $ \(file, inFile) -> do
-    !part <- fileCoins node txsPath bits build buckets locks file inFile
+    !part <- fileCoins node txsPath bits build buckets sums locks file inFile
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count (length byFile)
     pure part
@@ -302,9 +328,10 @@ extractCoins atOnce node blocks txsPath bits build buckets report = do
               coins = a.coins + b.coins,
               amount = a.amount + b.amount,
               written = a.written + b.written,
-              readBytes = a.readBytes + b.readBytes
+              readBytes = a.readBytes + b.readBytes,
+              unspentSums = IntMap.unionWith addWords a.unspentSums b.unspentSums
             }
-  foldM merge (Extracted (emptyUtxoHash node.network) 0 0 0 0) parts
+  foldM merge (Extracted (emptyUtxoHash node.network) 0 0 0 0 IntMap.empty) parts
   where
     entryAt :: Int -> IO (BlockHeight, BlockEntry)
     entryAt h =
@@ -317,7 +344,9 @@ data Part = Part
     coins :: !Int,
     amount :: !Integer,
     -- | the records of each bucket, the last first
-    pending :: !(IntMap [ShortByteString])
+    pending :: !(IntMap [ShortByteString]),
+    -- | the digests of the unspent outputs, by range of height
+    unspent :: !(IntMap Words)
   }
 
 -- | The coins of the blocks of one block file.
@@ -327,11 +356,12 @@ fileCoins ::
   ByteString ->
   FilePath ->
   Int ->
+  Maybe Sums ->
   IntMap (MVar ()) ->
   Int ->
   [(BlockHeight, BlockEntry)] ->
   IO Extracted
-fileCoins node txsPath bits build buckets locks file entries = do
+fileCoins node txsPath bits build buckets sums locks file entries = do
   masked <- B.readFile (node.path </> fileName BlockFile file)
   -- A key of zeros masks nothing: no second copy of the file then
   let bytes = if B.all (== 0) (unmask node.key 0 (B.replicate 8 0)) then masked else unmask node.key 0 masked
@@ -340,8 +370,8 @@ fileCoins node txsPath bits build buckets locks file entries = do
           hSeek txs AbsoluteSeek (8 * fromIntegral entry.firstTx)
           places <- B.hGet txs (8 * fromIntegral entry.txCount)
           let raw = B.take entry.block.size (B.drop entry.block.offset bytes)
-          either throwIO evaluate (blockCoins node.network bits buckets height entry places raw acc)
-     in foldM block (Part (emptyUtxoHash node.network) 0 0 IntMap.empty) entries
+          either throwIO evaluate (blockCoins node.network bits buckets sums height entry places raw acc)
+     in foldM block (Part (emptyUtxoHash node.network) 0 0 IntMap.empty IntMap.empty) entries
   written <- foldM (flush part.pending) 0 (IntMap.toList part.pending)
   -- Evaluated now: a result left for later keeps the bytes of the whole
   -- block file, through their count, until every file is read
@@ -351,7 +381,8 @@ fileCoins node txsPath bits build buckets locks file entries = do
         coins = part.coins,
         amount = part.amount,
         written,
-        readBytes = fromIntegral (B.length bytes)
+        readBytes = fromIntegral (B.length bytes),
+        unspentSums = part.unspent
       }
   where
     flush _ total (bucket, records) = do
@@ -367,6 +398,8 @@ blockCoins ::
   -- | the bits of the unspent outputs
   ByteString ->
   Int ->
+  -- | the sums of the scan, for the digests of the unspent outputs
+  Maybe Sums ->
   BlockHeight ->
   BlockEntry ->
   -- | the records of the transactions of the block in @txs.dat@
@@ -375,10 +408,7 @@ blockCoins ::
   ByteString ->
   Part ->
   Either CoinsError Part
-blockCoins net bits buckets height entry places raw start
-  -- no node holds a coin of the first block
-  | height == 0 = Right start
-  | otherwise = foldM tx start [0 .. count - 1]
+blockCoins net bits buckets sums height entry places raw start = foldM tx start [0 .. count - 1]
   where
     count = fromIntegral entry.txCount :: Int
     replaced = isBip30Unspendable height (blockHashOf entry)
@@ -388,7 +418,6 @@ blockCoins net bits buckets height entry places raw start
     firstOf i = if i < count then le32 (8 * i + 4) else fromIntegral entry.outputCount
     tx !acc i
       | B.length places < 8 * count = Left (TxUndecoded height i "the file of transactions is cut")
-      | i == 0 && replaced = Right acc
       | not (any unspent [first .. next - 1]) = Right acc
       | otherwise = case runGetS deserialize (B.take (offsetOf (i + 1) - offsetOf i) (B.drop (offsetOf i) raw)) of
           Left e -> Left (TxUndecoded height i e)
@@ -398,10 +427,23 @@ blockCoins net bits buckets height entry places raw start
         next = firstOf (i + 1)
         unspent position = isUnspent bits (entry.firstOutput + fromIntegral position)
         coin :: TxHash -> Part -> (Word32, TxOut) -> Part
+        -- An unspent output counts in the digests whatever it is. It is a
+        -- coin when it can be spent, is not of the first block, whose
+        -- coinbase no node holds, and is not of a coinbase that a later
+        -- one replaced.
         coin txid !part (index, out)
           | not (unspent (first + fromIntegral index)) = part
-          | not (isCoin net out.script) = part
-          | otherwise =
+          | height == 0 || (i == 0 && replaced) || not (isCoin net out.script) = digested
+          | otherwise = held digested
+          where
+            digested = case sums of
+              Nothing -> part
+              Just s ->
+                let (a, b) = outputDigest s.key (S.encode txid <> word32LE index) out.value (i == 0) out.script
+                 in part {unspent = IntMap.insertWith addWords (rangeOf s height) (Words a b) part.unspent}
+            held = emit txid index out
+        emit :: TxHash -> Word32 -> TxOut -> Part -> Part
+        emit txid index out part =
               let key = S.encode txid <> S.encode index
                   record =
                     CoinRecord
@@ -422,8 +464,13 @@ blockCoins net bits buckets height entry places raw start
                       { hash = hashed,
                         coins = part.coins + 1,
                         amount = part.amount + toInteger out.value,
-                        pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] part.pending
+                        pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] part.pending,
+                        unspent = part.unspent
                       }
+
+-- | Four bytes of a number, least significant first, as in an outpoint.
+word32LE :: Word32 -> ByteString
+word32LE n = B.pack [fromIntegral (n `shiftR` (8 * i)) | i <- [0 .. 3]]
 
 -- | The hash of the block of a record of the table.
 blockHashOf :: BlockEntry -> BlockHash

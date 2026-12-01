@@ -82,6 +82,7 @@ library
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
       Haskoin.Store.Bootstrap.Node
+      Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
       Haskoin.Store.Common
       Haskoin.Store.Database.BlockIndex
@@ -161,6 +162,7 @@ library
       Haskoin.Store.Settled.Files.Txids
       Haskoin.Store.Settled.Files.Txs
       Haskoin.Store.Settled.Files.Vlq
+      Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
       Haskoin.Store.Settled.Kernel.Route

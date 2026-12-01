@@ -464,6 +464,174 @@ static int read_spent_script(struct cursor *c, uint32_t kinds,
     }
 }
 
+/* ---- The digest of an output ---- */
+
+#define ROTL64(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+
+#define SIPROUND                                                             \
+    do {                                                                     \
+        v0 += v1; v1 = ROTL64(v1, 13); v1 ^= v0; v0 = ROTL64(v0, 32);        \
+        v2 += v3; v3 = ROTL64(v3, 16); v3 ^= v2;                             \
+        v0 += v3; v3 = ROTL64(v3, 21); v3 ^= v0;                             \
+        v2 += v1; v1 = ROTL64(v1, 17); v1 ^= v2; v2 = ROTL64(v2, 32);        \
+    } while (0)
+
+/* SipHash-2-4 with an output of 128 bits (Aumasson and Bernstein), of
+ * "size" bytes under a key of 16 bytes: the two words of the hash. */
+static void siphash128(const uint8_t key[16], const uint8_t *data, size_t size,
+                       uint64_t out[2])
+{
+    uint64_t k0 = little_endian(key, 8), k1 = little_endian(key + 8, 8);
+    uint64_t v0 = UINT64_C(0x736f6d6570736575) ^ k0;
+    uint64_t v1 = UINT64_C(0x646f72616e646f6d) ^ k1;
+    uint64_t v2 = UINT64_C(0x6c7967656e657261) ^ k0;
+    uint64_t v3 = UINT64_C(0x7465646279746573) ^ k1;
+    const uint8_t *end = data + (size - size % 8);
+    uint64_t last = (uint64_t)size << 56;
+    v1 ^= 0xee;
+    for (; data != end; data += 8) {
+        uint64_t m = little_endian(data, 8);
+        v3 ^= m;
+        SIPROUND;
+        SIPROUND;
+        v0 ^= m;
+    }
+    for (size_t i = 0; i < size % 8; i++)
+        last |= (uint64_t)data[i] << (8 * i);
+    v3 ^= last;
+    SIPROUND;
+    SIPROUND;
+    v0 ^= last;
+    v2 ^= 0xee;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    out[0] = v0 ^ v1 ^ v2 ^ v3;
+    v1 ^= 0xdd;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    out[1] = v0 ^ v1 ^ v2 ^ v3;
+}
+
+/* The longest script that is hashed where it is, with the rest of its
+ * output: a longer one is hashed alone first. */
+#define DIGEST_INLINE 200
+
+/* How the script of a digest is written: whole, as its own hash, or as
+ * the x and the parity of y of a public key of 65 bytes. */
+enum { DIGEST_WHOLE = 0, DIGEST_HASHED = 1, DIGEST_KEY = 2 };
+
+/* Whether a script pays to a public key of 65 bytes that starts with 04:
+ * the push of 65 bytes, the key, OP_CHECKSIG. The undo data of a node
+ * stores such a script as the x of the key and the parity of its y, when
+ * the key is a point of the curve, and nothing here computes on the
+ * curve: so both sides of a comparison hash x and that parity only. */
+static int pays_to_long_key(const uint8_t *script, size_t size)
+{
+    return size == 67 && script[0] == 65 && script[1] == 0x04 &&
+           script[66] == 0xac;
+}
+
+/* The digest of an output from its parts, with the script in one of the
+ * three ways above. "outpoint" is the 36 bytes of an outpoint. */
+static void digest_parts(const uint8_t key[16], const uint8_t *outpoint,
+                         uint64_t amount, int coinbase, int way,
+                         const uint8_t *script, size_t size, uint64_t out[2])
+{
+    uint8_t message[36 + 8 + 1 + 1 + DIGEST_INLINE];
+    uint64_t hashed[2];
+    size_t at = 0;
+    memcpy(message, outpoint, 36);
+    at += 36;
+    write_little_endian(message + at, amount, 8);
+    at += 8;
+    message[at++] = coinbase != 0;
+    if (way == DIGEST_WHOLE && size > DIGEST_INLINE) {
+        siphash128(key, script, size, hashed);
+        way = DIGEST_HASHED;
+        write_little_endian(message + at + 1, hashed[0], 8);
+        write_little_endian(message + at + 9, hashed[1], 8);
+        size = 16;
+    } else if (size > 0) {
+        memcpy(message + at + 1, script, size);
+    }
+    message[at++] = (uint8_t)way;
+    siphash128(key, message, at + size, out);
+}
+
+void haskoin_store_scan_output_digest(const uint8_t key[16],
+                                      const uint8_t outpoint[36],
+                                      uint64_t amount, int coinbase,
+                                      const uint8_t *script, size_t size,
+                                      uint64_t out[2])
+{
+    if (pays_to_long_key(script, size)) {
+        uint8_t stored[33];
+        stored[0] = 4 + (script[65] & 1);
+        memcpy(stored + 1, script + 2, 32);
+        digest_parts(key, outpoint, amount, coinbase, DIGEST_KEY, stored, 33,
+                     out);
+    } else {
+        digest_parts(key, outpoint, amount, coinbase, DIGEST_WHOLE, script,
+                     size, out);
+    }
+}
+
+/* The digest of an output that an undo record says an input spends: the
+ * same number as haskoin_store_scan_output_digest gives for the output
+ * itself, when the record says the truth. "stored" is the script as the
+ * undo data stores it, from its form to its last byte, which the caller
+ * has stepped over already, so it is whole. */
+static void spent_digest(const uint8_t key[16], const uint8_t *outpoint,
+                         uint64_t amount, int coinbase,
+                         const struct cursor *undo, const uint8_t *stored,
+                         uint64_t out[2])
+{
+    /* A cursor of the undo data again, from the form of the script */
+    struct cursor c = *undo;
+    c.at = stored;
+    uint32_t form = (uint32_t)read_varint(&c, UINT32_MAX);
+    const uint8_t *bytes = c.at;
+    uint8_t script[35];
+    switch (form) {
+    case 0:
+        script[0] = 0x76, script[1] = 0xa9, script[2] = 20;
+        memcpy(script + 3, bytes, 20);
+        script[23] = 0x88, script[24] = 0xac;
+        digest_parts(key, outpoint, amount, coinbase, DIGEST_WHOLE, script, 25,
+                     out);
+        break;
+    case 1:
+        script[0] = 0xa9, script[1] = 20;
+        memcpy(script + 2, bytes, 20);
+        script[22] = 0x87;
+        digest_parts(key, outpoint, amount, coinbase, DIGEST_WHOLE, script, 23,
+                     out);
+        break;
+    case 2:
+    case 3:
+        script[0] = 33, script[1] = (uint8_t)form;
+        memcpy(script + 2, bytes, 32);
+        script[34] = 0xac;
+        digest_parts(key, outpoint, amount, coinbase, DIGEST_WHOLE, script, 35,
+                     out);
+        break;
+    case 4:
+    case 5:
+        script[0] = (uint8_t)form;
+        memcpy(script + 1, bytes, 32);
+        digest_parts(key, outpoint, amount, coinbase, DIGEST_KEY, script, 33,
+                     out);
+        break;
+    default:
+        haskoin_store_scan_output_digest(key, outpoint, amount, coinbase,
+                                         bytes, form - 6, out);
+    }
+}
+
 /* ---- The records ---- */
 
 /*
@@ -493,6 +661,14 @@ struct emitter {
     int coinbase;
     /* the sum of the amounts that the transaction at the cursor spends */
     uint64_t spent;
+    /* The sums of the digests, or NULL for a scan without them. With
+     * them: the sum of the digests of the outputs of the block, and for
+     * each range of heights the sum of the digests of the outputs made
+     * there that the block spends. They join the sums of the caller only
+     * when the block is accepted. */
+    const struct haskoin_store_scan_digests *digests;
+    uint64_t made[2];
+    uint64_t *taken;
 };
 
 /* Whether an array with "count" records of "capacity" has room for one
@@ -524,10 +700,12 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     const uint8_t *start = c->at;
     uint8_t key[ADDRESS_KEY];
 
-    uint32_t height = (uint32_t)read_varint(c, UINT32_MAX) >> 1;
+    uint32_t code = (uint32_t)read_varint(c, UINT32_MAX);
+    uint32_t height = code >> 1;
     if (height > 0)
         read_varint(c, UINT32_MAX);
     uint64_t amount = decompress_amount(read_varint(c, UINT64_MAX));
+    const uint8_t *stored = c->at;
     int has_key = read_spent_script(c, e->kinds, key);
 
     if (height == 0)
@@ -539,6 +717,16 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     if (!has_room(c, out->count.spends, out->capacity.spends))
         return;
     e->spent += amount;
+    if (e->digests != NULL) {
+        uint64_t digest[2];
+        uint32_t range = height >> e->digests->shift;
+        spent_digest(e->digests->key, outpoint, amount, code & 1, c, stored,
+                     digest);
+        if (range < e->digests->ranges) {
+            e->taken[2 * range] += digest[0];
+            e->taken[2 * range + 1] += digest[1];
+        }
+    }
 
     struct haskoin_store_scan_spend *spend = &out->spends[out->count.spends++];
     write_big_endian(spend->height, height, sizeof spend->height);
@@ -607,6 +795,33 @@ static void add_fee(struct cursor *c, const uint8_t *tx, uint64_t spent,
         refuse(c, HASKOIN_STORE_SCAN_AMOUNT, tx);
     else
         *fees += spent - paid;
+}
+
+/* Adds the digest of each output of a transaction to the sum of its
+ * block, once the id of the transaction is known: a second walk of
+ * outputs that the first walk found whole. */
+static void digest_outputs(const struct cursor *c, struct emitter *e,
+                           const uint8_t id[HASH], const uint8_t *outputs,
+                           uint32_t count)
+{
+    struct cursor again = *c;
+    uint8_t outpoint[36];
+    again.at = outputs;
+    memcpy(outpoint, id, HASH);
+    read_compact_size(&again);
+    for (uint32_t i = 0; i < count && ok(&again); i++) {
+        uint64_t digest[2];
+        uint64_t value = read_number(&again, 8);
+        uint32_t size;
+        const uint8_t *script = take_sized(&again, &size);
+        if (script == NULL)
+            return;
+        write_little_endian(outpoint + HASH, i, 4);
+        haskoin_store_scan_output_digest(e->digests->key, outpoint, value,
+                                         e->coinbase, script, size, digest);
+        e->made[0] += digest[0];
+        e->made[1] += digest[1];
+    }
 }
 
 /* ---- A transaction ---- */
@@ -710,14 +925,17 @@ static void scan_tx(struct cursor *c, const uint8_t *block,
     uint32_t input_count = skip_inputs(c, e);
     uint32_t output_count = 0;
     uint64_t flags = 0;
+    const uint8_t *outputs = NULL;
     if (input_count == 0) {
         flags = read_number(c, 1);
         if (flags != 0) {
             body = c->at;
             input_count = skip_inputs(c, e);
+            outputs = c->at;
             output_count = skip_outputs(c, amount, e);
         }
     } else {
+        outputs = c->at;
         output_count = skip_outputs(c, amount, e);
     }
     const uint8_t *body_end = c->at;
@@ -753,6 +971,8 @@ static void scan_tx(struct cursor *c, const uint8_t *block,
             {start, 4}, {body, distance(body, body_end)}, {lock_time, 4}};
         haskoin_store_sha256d_ranges(tx->id, ranges, 3);
     }
+    if (e != NULL && e->digests != NULL && outputs != NULL)
+        digest_outputs(c, e, tx->id, outputs, output_count);
 }
 
 /* ---- The merkle root ---- */
@@ -1066,8 +1286,13 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                      const struct haskoin_store_scan_job *job,
                      uint32_t kinds,
                      struct haskoin_store_scan_records *records,
+                     const struct haskoin_store_scan_digests *digests,
                      struct haskoin_store_scan_block *result)
 {
+    /* The sums of the block, until it is accepted */
+    uint64_t taken[2 * HASKOIN_STORE_SCAN_DIGEST_RANGES];
+    if (digests != NULL)
+        memset(taken, 0, 2 * digests->ranges * sizeof taken[0]);
     const uint8_t *block = block_data + job->block.offset;
     /* A block with no undo record has undo data of no byte, at a place
      * that is never read */
@@ -1088,7 +1313,9 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                         .has_undo = job->has_undo != 0,
                         .out = records,
                         .kinds = kinds,
-                        .height = job->height};
+                        .height = job->height,
+                        .digests = digests,
+                        .taken = taken};
     scan_block(block, job->block.size, job->block.tx_count, NULL, &e,
                job->first_tx, result);
     if (result->status == HASKOIN_STORE_SCAN_OK &&
@@ -1101,6 +1328,19 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
     result->spend_count = (uint32_t)(records->count.spends - before.spends);
     result->funding_count = (uint32_t)(records->count.fundings - before.fundings);
     result->history_count = (uint32_t)(records->count.histories - before.histories);
+    if (digests != NULL) {
+        /* Each word is a sum of its own, with no carry to another, so that
+         * the scans of several threads add to the same sums one word at a
+         * time */
+        uint32_t range = job->height >> digests->shift;
+        if (range < digests->ranges) {
+            __atomic_fetch_add(&digests->made[2 * range], e.made[0], __ATOMIC_RELAXED);
+            __atomic_fetch_add(&digests->made[2 * range + 1], e.made[1], __ATOMIC_RELAXED);
+        }
+        for (uint32_t i = 0; i < 2 * digests->ranges; i++)
+            if (taken[i] != 0)
+                __atomic_fetch_add(&digests->taken[i], taken[i], __ATOMIC_RELAXED);
+    }
 }
 
 size_t haskoin_store_scan_records(
@@ -1111,13 +1351,30 @@ size_t haskoin_store_scan_records(
     struct haskoin_store_scan_records *records,
     struct haskoin_store_scan_block *results)
 {
+    return haskoin_store_scan_records_digests(block_data, block_size,
+                                              undo_data, undo_size, jobs,
+                                              job_count, kinds, records, NULL,
+                                              results);
+}
+
+size_t haskoin_store_scan_records_digests(
+    const uint8_t *block_data, size_t block_size,
+    const uint8_t *undo_data, size_t undo_size,
+    const struct haskoin_store_scan_job *jobs, size_t job_count,
+    uint32_t kinds,
+    struct haskoin_store_scan_records *records,
+    const struct haskoin_store_scan_digests *digests,
+    struct haskoin_store_scan_block *results)
+{
+    if (digests != NULL && digests->ranges > HASKOIN_STORE_SCAN_DIGEST_RANGES)
+        digests = NULL;
     memset(&records->count, 0, sizeof records->count);
     for (size_t i = 0; i < job_count; i++) {
         uint32_t status = job_status(&jobs[i], block_size, undo_size);
         if (status == HASKOIN_STORE_SCAN_OK && !fits(records, jobs[i].block.size))
             status = HASKOIN_STORE_SCAN_NO_ROOM;
         if (status == HASKOIN_STORE_SCAN_OK)
-            scan_job(block_data, undo_data, &jobs[i], kinds, records,
+            scan_job(block_data, undo_data, &jobs[i], kinds, records, digests,
                      &results[i]);
         else
             refuse_block(&results[i], status, 0);
