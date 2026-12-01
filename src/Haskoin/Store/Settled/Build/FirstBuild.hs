@@ -111,13 +111,12 @@ where
 import Control.Concurrent (getNumCapabilities)
 import Control.Exception (IOException, try)
 import Control.Monad (forM_, unless, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Serialize (decode, encode)
 import Data.Vector.Unboxed qualified as VU
 import Foreign.Storable (sizeOf)
 import Haskoin.Block.Common (BlockHash)
+import Haskoin.Store.Attempt (Attempt, failWith, io, runAttempt)
 import Haskoin.Store.Settled.Build.Addresses qualified as Addresses
 import Haskoin.Store.Settled.Build.AddressesFiles (AddressesMarker (..), addressKeysFile, addressesFile)
 import Haskoin.Store.Settled.Build.AddressesPlan (leastMemory, recordsRoom)
@@ -284,7 +283,7 @@ firstBuild settings node tell = do
         Just manifest -> Right manifest <$ tidy settings
         -- The program serves after the build, and would keep what the
         -- steps freed
-        Nothing -> runExceptT (fromMarkers settings node tell) <* giveBackFreeMemory
+        Nothing -> runAttempt (fromMarkers settings node tell) <* giveBackFreeMemory
   forM_ result (\manifest -> tell (Finished manifest time))
   pure result
 
@@ -310,27 +309,27 @@ data Stop
 
 -- | The build of an index that has no manifest: the map, the chain, the
 -- machine, then the steps.
-fromMarkers :: Settings -> BlocksFolder -> (Event -> IO ()) -> ExceptT BuildFailure IO Manifest
+fromMarkers :: Settings -> BlocksFolder -> (Event -> IO ()) -> Attempt BuildFailure Manifest
 fromMarkers settings node tell = do
-  readers <- lift (maybe getNumCapabilities pure settings.processors)
-  started <- lift residentBytes
-  (surveyed, mapping) <- lift (timed (surveyFolder readers node))
-  survey <- either (throwE . SurveyFailed) pure surveyed
-  marker <- lift (readMarker folders)
-  recorded <- lift (readDecoded decode (tipFile folders))
-  (chain, rescan) <- either (throwE . NoChain) pure (chooseChain settings.unsettledBlocks settings.bestBlock marker recorded survey.tree survey.pairing)
-  lift (tell (Mapped survey chain mapping))
-  resident <- lift residentBytes
+  readers <- io (maybe getNumCapabilities pure settings.processors)
+  started <- io residentBytes
+  (surveyed, mapping) <- io (timed (surveyFolder readers node))
+  survey <- either (failWith . SurveyFailed) pure surveyed
+  marker <- io (readMarker folders)
+  recorded <- io (readDecoded decode (tipFile folders))
+  (chain, rescan) <- either (failWith . NoChain) pure (chooseChain settings.unsettledBlocks settings.bestBlock marker recorded survey.tree survey.pairing)
+  io (tell (Mapped survey chain mapping))
+  resident <- io residentBytes
   let mapped = max 0 (resident - started)
-  forM_ settings.memory $ \setting -> when (setting <= mapped) (throwE (MemoryTaken setting mapped))
-  machine <- lift (readMachine settings.processors settings.memory mapped)
-  lift (tell (MachineRead machine))
+  forM_ settings.memory $ \setting -> when (setting <= mapped) (failWith (MemoryTaken setting mapped))
+  machine <- io (readMachine settings.processors settings.memory mapped)
+  io (tell (MachineRead machine))
   let tip = snd (chainEnd node.network chain)
       run = Run {settings, node, survey, chain, step = Step.Settings {folders, machine}, resident, tell}
-  unless (recorded == Just tip) . lift $ do
+  unless (recorded == Just tip) . io $ do
     createDirectoryIfMissing True folders.build
     writeDurably (tipFile folders) (encode tip)
-  forM_ rescan (lift . scanAgain run)
+  forM_ rescan (io . scanAgain run)
   steps run True
   where
     folders = settings.folders
@@ -362,18 +361,18 @@ scanAgain run reason = run.tell (ScanAgain reason) >> startOver run.step.folders
 -- | The steps, then the manifest and the removal of the temporary
 -- files. Step 2 runs again once at most, when a step needs it: a second
 -- time stops the build with the failure of that step.
-steps :: Run -> Bool -> ExceptT BuildFailure IO Manifest
+steps :: Run -> Bool -> Attempt BuildFailure Manifest
 steps run again =
-  lift (runExceptT (stepsOnce run)) >>= \case
+  io (runAttempt (stepsOnce run)) >>= \case
     Right manifest -> pure manifest
-    Left (Rescan reason _) | again -> lift (scanAgain run reason) >> steps run False
-    Left (Rescan _ failure) -> throwE failure
-    Left (Failed failure) -> throwE failure
+    Left (Rescan reason _) | again -> io (scanAgain run reason) >> steps run False
+    Left (Rescan _ failure) -> failWith failure
+    Left (Failed failure) -> failWith failure
 
 -- | Each step in its order, each part of the files of step 2 deleted as
 -- soon as no step needs it, then the manifest, then the removal of the
 -- build folder.
-stepsOnce :: Run -> ExceptT Stop IO Manifest
+stepsOnce :: Run -> Attempt Stop Manifest
 stepsOnce run = do
   scanned <-
     (.marker)
@@ -389,10 +388,10 @@ stepsOnce run = do
   written <-
     (.marker)
       <$> runStep run AddressesStep (addressesLeast scanned) (const (VU.length scanned.fundingCounts)) (`Addresses.addressesToFiles` run.node) (Failed . AddressesFailed) AddressesDone
-  manifest <- either (throwE . Failed . IndexDiffers) pure (manifestOf run.step.folders scanned spent ids written)
-  lift (sizesDiffer (indexSizes run.step.folders scanned spent ids written)) >>= mapM_ (throwE . Failed . IndexDiffers)
-  lift (writeDurably (manifestPath run.step.folders.index) (encodeManifest manifest))
-  lift (tidy run.settings)
+  manifest <- either (failWith . Failed . IndexDiffers) pure (manifestOf run.step.folders scanned spent ids written)
+  io (sizesDiffer (indexSizes run.step.folders scanned spent ids written)) >>= mapM_ (failWith . Failed . IndexDiffers)
+  io (writeDurably (manifestPath run.step.folders.index) (encodeManifest manifest))
+  io (tidy run.settings)
   pure manifest
   where
     spendersStop = \case
@@ -405,15 +404,15 @@ stepsOnce run = do
 -- | Runs a step that needs this memory at least, and reports this many
 -- parts, with the machine that it is given ('stepSettings'), and tells
 -- when it starts, each part that it did, and when it is complete.
-runStep :: Run -> Step -> Int -> (Machine -> Int) -> (Step.Settings -> (Int -> IO ()) -> IO (Either failure done)) -> (failure -> Stop) -> (done -> Outcome) -> ExceptT Stop IO done
+runStep :: Run -> Step -> Int -> (Machine -> Int) -> (Step.Settings -> (Int -> IO ()) -> IO (Either failure done)) -> (failure -> Stop) -> (done -> Outcome) -> Attempt Stop done
 runStep run step least parts action stop outcome = do
-  given <- lift (stepSettings run least)
-  lift (run.tell (Started step given.machine))
-  count <- lift (newIORef (0 :: Int))
+  given <- io (stepSettings run least)
+  io (run.tell (Started step given.machine))
+  count <- io (newIORef (0 :: Int))
   let report _ = atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= \n -> run.tell (Progress step n (parts given.machine))
-  (result, time) <- lift (timed (action given report))
-  done <- either (throwE . stop) pure result
-  lift (run.tell (Complete step time (outcome done)))
+  (result, time) <- io (timed (action given report))
+  done <- either (failWith . stop) pure result
+  io (run.tell (Complete step time (outcome done)))
   pure done
 
 -- | What a step that needs this memory at least is given: the machine
@@ -454,8 +453,8 @@ addressesLeast scanned = leastMemory recordsRoom scanned.outputs (fromIntegral s
 
 -- | Deletes a part of the files of step 2, when the settings say so,
 -- and tells it when it was there.
-release :: Run -> ScanPart -> ExceptT Stop IO ()
-release run part = when (run.settings.temporaryFiles == DeleteTemporaryFiles) . lift $ do
+release :: Run -> ScanPart -> Attempt Stop ()
+release run part = when (run.settings.temporaryFiles == DeleteTemporaryFiles) . io $ do
   newly <- Scan.releaseParts run.step.folders [part]
   mapM_ (run.tell . Released) newly
 

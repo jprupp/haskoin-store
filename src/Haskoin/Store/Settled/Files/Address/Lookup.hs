@@ -78,8 +78,6 @@ module Haskoin.Store.Settled.Files.Address.Lookup
 where
 
 import Control.Monad (when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT, except, runExceptT, throwE)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short (fromShort)
@@ -152,15 +150,55 @@ newest limit = Page {from = Nothing, skip = 0, limit}
 pageOf :: Page -> (a -> Word32) -> [a] -> [a]
 pageOf page number = take page.limit . drop page.skip . maybe id (\top -> dropWhile ((> top) . number)) page.from
 
+-- | A computation of the lookup that reads the file and may fail with a
+-- message: a plain function to @m (Either String a)@, with no monad
+-- transformer. It stops at the first failure, as the reads after it would
+-- have nothing to decode.
+newtype Reading m a = Reading (m (Either String a))
+
+instance (Monad m) => Functor (Reading m) where
+  fmap f (Reading a) = Reading (fmap (fmap f) a)
+
+instance (Monad m) => Applicative (Reading m) where
+  pure = Reading . pure . Right
+  Reading f <*> Reading a =
+    Reading $
+      f >>= \case
+        Left e -> pure (Left e)
+        Right g -> fmap (fmap g) a
+
+instance (Monad m) => Monad (Reading m) where
+  Reading a >>= k =
+    Reading $
+      a >>= \case
+        Left e -> pure (Left e)
+        Right x -> let Reading b = k x in b
+
+-- | Run a reading.
+runReading :: Reading m a -> m (Either String a)
+runReading (Reading a) = a
+
+-- | A read of the file.
+reading :: (Functor m) => m a -> Reading m a
+reading = Reading . fmap Right
+
+-- | Fail with a message.
+failing :: (Applicative m) => String -> Reading m a
+failing = Reading . pure . Left
+
+-- | A decoded value, or the message of its failure.
+fromEither :: (Applicative m) => Either String a -> Reading m a
+fromEither = Reading . pure
+
 -- | Bytes of a record, from an offset in it: from the bytes that the
 -- lookup read when they are all there, and else with one read of the
 -- file.
-part :: (Monad m) => File m -> Found -> Int -> Int -> ExceptT String m ByteString
+part :: (Monad m) => File m -> Found -> Int -> Int -> Reading m ByteString
 part file found from size
   | from + size <= BS.length found.loaded = pure (BS.take size (BS.drop from found.loaded))
   | otherwise = do
-      bytes <- lift (file.range (found.place + from) size)
-      when (BS.length bytes < size) (throwE "the address file ends inside a record")
+      bytes <- reading (file.range (found.place + from) size)
+      when (BS.length bytes < size) (failing "the address file ends inside a record")
       pure bytes
 
 -- | The unspent outputs of a record that a page wants, newest first.
@@ -168,7 +206,7 @@ part file found from size
 -- Without a start, the outputs are at a place that is computed, and one
 -- read takes them and no other. With a start, the whole list is read.
 unspentOutputs :: (Monad m) => File m -> Found -> Page -> m (Either String [Output])
-unspentOutputs file found page = runExceptT $ case page.from of
+unspentOutputs file found page = runReading $ case page.from of
   Nothing -> do
     let first = min count (max 0 page.skip)
         wanted = min (count - first) (max 0 page.limit)
@@ -176,15 +214,15 @@ unspentOutputs file found page = runExceptT $ case page.from of
   Just _ -> pageOf page (\output -> output.tx) <$> outputs found.start.unspentAt count
   where
     count = found.start.unspentCount
-    outputs at wanted = VU.toList <$> (except . decodeOutputs =<< part file found at (outputSize * wanted))
+    outputs at wanted = VU.toList <$> (fromEither . decodeOutputs =<< part file found at (outputSize * wanted))
 
 -- | The outputs of the base record that a record of the recent file says
 -- are now spent, in the order of the unspent outputs. None in a record
 -- of the base.
 spentOutputs :: (Monad m) => File m -> Found -> m (Either String [Output])
 spentOutputs file found =
-  runExceptT $
-    VU.toList <$> (except . decodeOutputs =<< part file found found.start.spentAt (outputSize * found.start.spentCount))
+  runReading $
+    VU.toList <$> (fromEither . decodeOutputs =<< part file found found.start.spentAt (outputSize * found.start.spentCount))
 
 -- | The transaction numbers of the history of a record that a page
 -- wants, newest first.
@@ -194,7 +232,7 @@ spentOutputs file found =
 -- start, and comes from the table of the blocks for a page with one. See
 -- the head of the module for the count of reads.
 historyNumbers :: (Monad m) => File m -> Found -> Page -> m (Either String [Word32])
-historyNumbers file found page = runExceptT $ case page.from of
+historyNumbers file found page = runReading $ case page.from of
   _ | wanted < 1 -> pure []
   Nothing
     | firstBlock == 0 -> take wanted . drop skip <$> blocks 0 lastBlock 0 (most (lastBlock + 1))
@@ -232,7 +270,7 @@ historyNumbers file found page = runExceptT $ case page.from of
     -- The most bytes of this many blocks, and never more than the history
     most count = min (start.size - start.historyAt) (count * maxHistoryBlockSize)
     -- The first entries of the table of the blocks
-    directory count = except . decodeDirectory =<< part file found start.directoryAt (directoryEntrySize * count)
+    directory count = fromEither . decodeDirectory =<< part file found start.directoryAt (directoryEntrySize * count)
     -- The numbers of the blocks from one to another, which start at this
     -- offset of the history and take this many bytes at most. The bytes
     -- that the lookup read are tried first: they often hold the newest
@@ -243,4 +281,4 @@ historyNumbers file found page = runExceptT $ case page.from of
           at = start.historyAt + offset
        in case decode (BS.take size (BS.drop at found.loaded)) of
             Right numbers | at < BS.length found.loaded -> pure numbers
-            _ -> except . decode =<< part file found at (min size (start.size - at))
+            _ -> fromEither . decode =<< part file found at (min size (start.size - at))

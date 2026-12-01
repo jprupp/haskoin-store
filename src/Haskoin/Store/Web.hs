@@ -108,6 +108,7 @@ import Conduit
     dropWhileC,
     headC,
     lengthC,
+    lift,
     mapC,
     runConduit,
     sinkList,
@@ -146,7 +147,6 @@ import Control.Monad
     when,
     (<=<),
   )
-import Control.Monad.Trans (lift)
 import Data.Aeson
   ( Encoding,
     ToJSON (..),

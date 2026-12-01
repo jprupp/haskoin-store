@@ -83,8 +83,6 @@ import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Exception (IOException, SomeException, displayException, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.State.Strict (runState)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE, withExceptT)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -115,6 +113,8 @@ import Haskoin
     initialChain,
   )
 import Haskoin.Store.BlockFiles (FileInfo (..))
+import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, runAttempt)
+import Haskoin.Store.Attempt qualified as Attempt
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Take
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
@@ -438,17 +438,17 @@ costSince (read0, written0) seconds = do
         }
 
 -- | Runs a step and tells its cost.
-measured :: (Event -> IO ()) -> StepName -> ExceptT Failure IO a -> ExceptT Failure IO a
+measured :: (Event -> IO ()) -> StepName -> Attempt Failure a -> Attempt Failure a
 measured tell step action = do
-  before <- lift readCounters
-  (result, seconds) <- ExceptT (fmap (\(r, t) -> (,t) <$> r) (timed (runExceptT action)))
-  cost <- lift (costSince before seconds)
-  lift (tell (StepDone step (Just cost)))
+  before <- Attempt.io readCounters
+  (result, seconds) <- attempt (fmap (\(r, t) -> (,t) <$> r) (timed (runAttempt action)))
+  cost <- Attempt.io (costSince before seconds)
+  Attempt.io (tell (StepDone step (Just cost)))
   pure result
 
 -- | An action whose exceptions are failures of files.
-guarded :: (String -> Failure) -> IO a -> ExceptT Failure IO a
-guarded failure action = ExceptT (either (Left . failure . shown) Right <$> try action)
+guarded :: (String -> Failure) -> IO a -> Attempt Failure a
+guarded failure action = attempt (either (Left . failure . shown) Right <$> try action)
   where
     shown :: SomeException -> String
     shown = displayException
@@ -462,21 +462,21 @@ bootstrap settings tell =
     Nothing -> do
       -- the tasks of a step tell their progress from their own threads
       turn <- newMVar ()
-      runExceptT (steps settings (\event -> withMVar turn (\() -> tell event)))
+      runAttempt (steps settings (\event -> withMVar turn (\() -> tell event)))
 
-steps :: Settings -> (Event -> IO ()) -> ExceptT Failure IO HandOver
+steps :: Settings -> (Event -> IO ()) -> Attempt Failure HandOver
 steps settings tell = do
-  cores <- lift (maybe getNumCapabilities pure settings.processors)
+  cores <- Attempt.io (maybe getNumCapabilities pure settings.processors)
   -- the memory of the steps of this module: the budget of the settings, or
   -- what the settled files would take, half of what the system has free
-  budget <- lift ((.memory) <$> readMachine settings.processors settings.memory 0)
-  lift (mapM_ (createDirectoryIfMissing True) [settings.blocksDir, settings.indexDir, settings.buildDir])
+  budget <- Attempt.io ((.memory) <$> readMachine settings.processors settings.memory 0)
+  Attempt.io (mapM_ (createDirectoryIfMissing True) [settings.blocksDir, settings.indexDir, settings.buildDir])
   -- 1. the files
   case settings.source of
     OwnFiles -> pure ()
     NodeFolder path ->
-      lift (readTaken settings.buildDir) >>= \case
-        Just _ -> lift (tell (StepDone TakeStep Nothing))
+      Attempt.io (readTaken settings.buildDir) >>= \case
+        Just _ -> Attempt.io (tell (StepDone TakeStep Nothing))
         Nothing -> measured tell TakeStep . guarded FileFailed $ do
           node <- openBlocksFolder settings.net path
           -- a copy waits for the drive: more copies than cores
@@ -485,8 +485,8 @@ steps settings tell = do
   -- 2. the settled files
   best <- guarded FileFailed (pinnedBest settings)
   manifest <- settledFiles settings {bestBlock = best} ours tell
-  lift (tell (EndHeight manifest.height manifest.hash))
-  lift giveBackFreeMemory
+  Attempt.io (tell (EndHeight manifest.height manifest.hash))
+  Attempt.io giveBackFreeMemory
   -- the headers of the chain, which the settled files took as the files
   -- gave them: their work, and the anchor of the network
   measured tell HeadersStep (headersOf settings manifest)
@@ -494,12 +494,12 @@ steps settings tell = do
   found <- coinsOf settings (extractAtOnce cores budget) ours manifest tell
   -- 4. the check
   confirmed <- check settings manifest found
-  lift (tell (Checked confirmed))
-  lift (tell (StepDone CheckStep Nothing))
+  Attempt.io (tell (Checked confirmed))
+  Attempt.io (tell (StepDone CheckStep Nothing))
   -- 5. the load
-  loaded <- lift (doesFileExist loadedMarker)
+  loaded <- Attempt.io (doesFileExist loadedMarker)
   if loaded
-    then lift (tell (StepDone LoadStep Nothing))
+    then Attempt.io (tell (StepDone LoadStep Nothing))
     else load settings cores (loadAtOnce cores budget) ours found tell
   -- 6. the hand-over
   let handOver =
@@ -517,7 +517,7 @@ steps settings tell = do
   guarded FileFailed $ do
     writeDurably (handOverPath settings.indexDir) (encodeHandOver handOver)
     unless settings.keepTemporary (removePathForcibly settings.buildDir)
-  lift (tell (Finished handOver))
+  Attempt.io (tell (Finished handOver))
   pure handOver
   where
     loadedMarker = settings.buildDir </> "loaded"
@@ -541,19 +541,19 @@ pinnedBest settings = do
 -- difficulty rules ask of it, and the chain is the one of the anchor of
 -- the network. The scan checked that the transactions of each block are
 -- those of its header; this is what makes the headers worth that.
-headersOf :: Settings -> Manifest -> ExceptT Failure IO ()
+headersOf :: Settings -> Manifest -> Attempt Failure ()
 headersOf settings manifest = do
   table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
-  blocks <- either (throwE . StepFilesDiffer) pure (blocksTable (fromIntegral manifest.height + 1) table)
-  now <- lift (round <$> getPOSIXTime)
+  blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral manifest.height + 1) table))
+  now <- Attempt.io (round <$> getPOSIXTime)
   let headers = [entry.header | height <- [1 .. manifest.height], Just entry <- [blockAt blocks height]]
       connect memory batch = case runState (connectBlocks settings.net now batch) memory of
         (Left e, _) -> Left (HeadersRefused e)
         (Right _, next) -> Right next
-  unless (length headers == fromIntegral manifest.height) (throwE (StepFilesDiffer "the table of blocks is cut"))
-  final <- either throwE pure (foldM connect (initialChain settings.net) (chunksOf 2000 headers))
+  unless (length headers == fromIntegral manifest.height) (failWith (StepFilesDiffer "the table of blocks is cut"))
+  final <- orFail (foldM connect (initialChain settings.net) (chunksOf 2000 headers))
   unless (headerHash final.best.header == manifest.hash) $
-    throwE (HeadersRefused "the best chain of the headers does not end with the block of the bootstrap")
+    failWith (HeadersRefused "the best chain of the headers does not end with the block of the bootstrap")
 
 -- | A list in pieces of so many.
 chunksOf :: Int -> [a] -> [[a]]
@@ -573,10 +573,10 @@ bitsPath :: Settings -> FilePath
 bitsPath settings = settings.buildDir </> "unspent"
 
 -- | Step 2: the settled files, with the cost of each of their steps.
-settledFiles :: Settings -> BlocksFolder -> (Event -> IO ()) -> ExceptT Failure IO Manifest
+settledFiles :: Settings -> BlocksFolder -> (Event -> IO ()) -> Attempt Failure Manifest
 settledFiles settings ours tell = do
-  started <- lift (newIORef Nothing)
-  withExceptT BuildFailed . ExceptT $ Build.firstBuild buildSettings ours (hook started)
+  started <- Attempt.io (newIORef Nothing)
+  mapFailure BuildFailed . attempt $ Build.firstBuild buildSettings ours (hook started)
   where
     folders = foldersOf settings
     buildSettings =
@@ -614,22 +614,22 @@ coinsMagic :: B.ByteString
 coinsMagic = "haskoin-store coins 1"
 
 -- | Step 3: the coins, from their marker or from the block files.
-coinsOf :: Settings -> Int -> BlocksFolder -> Manifest -> (Event -> IO ()) -> ExceptT Failure IO Found
+coinsOf :: Settings -> Int -> BlocksFolder -> Manifest -> (Event -> IO ()) -> Attempt Failure Found
 coinsOf settings cores ours manifest tell = do
-  marked <- lift readMarker
+  marked <- Attempt.io readMarker
   found <- case marked of
-    Just found -> found <$ lift (tell (StepDone CoinsStep Nothing))
+    Just found -> found <$ Attempt.io (tell (StepDone CoinsStep Nothing))
     Nothing -> measured tell CoinsStep $ do
       table <- guarded FileFailed (B.readFile (blocksFile folders))
-      blocks <- either (throwE . StepFilesDiffer) pure (blocksTable (fromIntegral manifest.height + 1) table)
+      blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral manifest.height + 1) table))
       bits <- guarded FileFailed (B.readFile (bitsPath settings))
       let unspent = B.foldl' (\n byte -> n + popCount byte) 0 bits
           buckets = bucketsFor unspent
           run = extractCoins cores ours blocks (txsFile folders) bits settings.buildDir buckets progress
       extracted <-
-        lift (try (try run)) >>= \case
-          Left e -> throwE (FileFailed (displayException (e :: IOException)))
-          Right (Left e) -> throwE (CoinsFailed e)
+        Attempt.io (try (try run)) >>= \case
+          Left e -> failWith (FileFailed (displayException (e :: IOException)))
+          Right (Left e) -> failWith (CoinsFailed e)
           Right (Right extracted) -> pure extracted
       let found =
             Found
@@ -640,7 +640,7 @@ coinsOf settings cores ours manifest tell = do
               }
       guarded FileFailed (writeDurably marker (encodeMarker found))
       pure found
-  lift (tell (Hashed found.commitment found.coins))
+  Attempt.io (tell (Hashed found.commitment found.coins))
   pure found
   where
     folders = foldersOf settings
@@ -668,22 +668,22 @@ coinsOf settings cores ours manifest tell = do
 
 -- | Step 4: the commitment of the coins against the pin of haskoin-core at
 -- the end height, and against the node.
-check :: Settings -> Manifest -> Found -> ExceptT Failure IO Confirmed
+check :: Settings -> Manifest -> Found -> Attempt Failure Confirmed
 check settings manifest found = do
   pinned <- case [(hash, c) | (h, hash, c) <- settings.net.utxoCommitments, h == manifest.height] of
     (hash, expected) : _ -> do
-      unless (hash == manifest.hash) (throwE (PinnedBlockDiffers manifest.height hash manifest.hash))
+      unless (hash == manifest.hash) (failWith (PinnedBlockDiffers manifest.height hash manifest.hash))
       unless (commitmentToHex expected == found.commitment) $
-        throwE (CommitmentDiffers "version of the store" manifest.height (commitmentToHex expected) found.commitment)
+        failWith (CommitmentDiffers "version of the store" manifest.height (commitmentToHex expected) found.commitment)
       pure True
     [] -> pure False
   asked <- case settings.nodeCommitment of
     Nothing -> pure False
     Just ask -> do
       answer <- guarded NodeFailed (ask manifest.height manifest.hash)
-      expected <- either (throwE . NodeFailed) pure answer
+      expected <- mapFailure NodeFailed (orFail answer)
       unless (T.toLower expected == found.commitment) $
-        throwE (CommitmentDiffers "node" manifest.height expected found.commitment)
+        failWith (CommitmentDiffers "node" manifest.height expected found.commitment)
       pure True
   pure $ case (pinned, asked) of
     (True, True) -> ByPinAndNode
@@ -692,11 +692,11 @@ check settings manifest found = do
     (False, False) -> Unconfirmed
 
 -- | Step 5: the coins and the index of the blocks into the database.
-load :: Settings -> Int -> Int -> BlocksFolder -> Found -> (Event -> IO ()) -> ExceptT Failure IO ()
+load :: Settings -> Int -> Int -> BlocksFolder -> Found -> (Event -> IO ()) -> Attempt Failure ()
 load settings cores atOnce ours found tell = do
   -- The map of the files again, for the blocks above the end height too
   survey <-
-    withExceptT MapFailed . ExceptT $
+    mapFailure MapFailed . attempt $
       either (Left . describeSurveyError) Right <$> surveyFolder (2 * cores) ours
   let chain = chainBlocks (bestChain survey.tree survey.pairing)
   numbers <- guarded FileFailed (fileNumbers ours BlockFile)
