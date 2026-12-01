@@ -21,38 +21,40 @@
 -- readers, and one that is let go while it is read is /doomed/: the last
 -- of its readers releases it.
 --
--- = Proved
+-- = What holds, and how
 --
--- The refinement types in the comments that start with @{-\@@ state the
--- rules, and Liquid Haskell checks them (@scripts\/liquid.sh@,
--- @docs\/coverage.md@), for every view and every order of calls:
---
--- * __The count is never below zero.__
--- * __A doomed view always has a reader.__ So a view that is let go is
---   either released at once or has a reader that will release it: none
---   is left doomed with nobody to release it, which would keep its
+-- * __The count is never below zero__: by type. It is a 'Natural', and it
+--   is made one less only where it is known to be above zero, by a match.
+-- * __A doomed view always has a reader__: by type. A view is 'Live' or
+--   'Doomed', and a doomed view keeps the number of its readers /beyond
+--   the first/: it cannot be written with none. So a view that is let go
+--   is either released at once or has a reader that will release it, and
+--   none is left doomed with nobody to release it, which would keep its
 --   snapshot for ever.
 -- * __A snapshot is handed back for release only when nobody reads it__:
 --   by 'letGo', of a view with no reader, or by 'leave', for the last
---   reader of a doomed view.
+--   reader of a doomed view. A property of
+--   "Haskoin.Store.Database.Views.ReadersSpec", over random runs.
 -- * __'enter' counts one reader more, and 'leave' one less__, or
---   releases.
+--   releases: a property of the same spec, which compares each count with
+--   the requests that read.
 --
 -- A snapshot that is handed back is the one of the block that the same
 -- call takes out of the map, or, in 'took', the fresh one that the call
 -- does not put in it. So a snapshot is released once: by construction,
 -- since each function here gives the map and what to release together,
--- in one transaction. Liquid Haskell does not look into "Data.Map" here:
--- what is proved holds of every view in the map, whatever the map did,
--- because it is a property of the type of a view.
+-- in one transaction.
 --
 -- 'leave' of a view with no reader leaves it as it is. Through
 -- 'Haskoin.Store.Database.Views.withViewAt', which enters before it
 -- leaves, that does not happen; the code before this module would have
--- counted minus one reader there, and the proof does not allow it.
+-- counted minus one reader there, which the type of the count does not
+-- allow.
 module Haskoin.Store.Database.Views.Readers
   ( View (..),
+    snapshotOf,
     readersOf,
+    isDoomed,
     Views,
     took,
     letGo,
@@ -64,29 +66,32 @@ where
 
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Numeric.Natural (Natural)
 
--- | A snapshot of any type, the number of requests that read through it,
--- and whether it is doomed: to be released by its last reader.
-{-@ data View s = View
-      { snapshot :: s,
-        readers :: Nat,
-        doomed :: {d:Bool | d => readers > 0}
-      } @-}
---
--- The count is not unpacked into the constructor (@NOUNPACK@): with
--- optimisation GHC would, and Liquid Haskell 0.9.12 cannot match a
--- constructor whose fields GHC unpacked with its refinement.
-data View s = View
-  { snapshot :: !s,
-    readers :: {-# NOUNPACK #-} !Int,
-    doomed :: !Bool
-  }
+-- | A snapshot of any type, with the requests that read through it.
+data View s
+  = -- | a view that requests may enter, with the number of its readers
+    Live !s !Natural
+  | -- | a view that was let go while it was read, to be released by its
+    -- last reader, with the number of its readers beyond the first: it
+    -- has one at least
+    Doomed !s !Natural
   deriving (Eq, Show)
 
--- | The number of readers of a view, for the refinement types.
-{-@ measure readersOf @-}
-readersOf :: View s -> Int
-readersOf (View _ n _) = n
+-- | The snapshot of a view.
+snapshotOf :: View s -> s
+snapshotOf (Live s _) = s
+snapshotOf (Doomed s _) = s
+
+-- | The number of readers of a view.
+readersOf :: View s -> Natural
+readersOf (Live _ n) = n
+readersOf (Doomed _ others) = others + 1
+
+-- | Whether a view is doomed.
+isDoomed :: View s -> Bool
+isDoomed (Live _ _) = False
+isDoomed (Doomed _ _) = True
 
 -- | The views of a database, by block.
 type Views b s = Map b (View s)
@@ -97,13 +102,8 @@ type Views b s = Map b (View s)
 -- then given back, to release.
 took :: (Ord b) => b -> s -> Views b s -> (Maybe s, Views b s)
 took block fresh views = case Map.lookup block views of
-  Just old -> (Just fresh, Map.insert block (revived old) views)
-  Nothing -> (Nothing, Map.insert block (View fresh 0 False) views)
-
--- | A view that is not doomed any more.
-{-@ revived :: v:View s -> {w:View s | readersOf w == readersOf v} @-}
-revived :: View s -> View s
-revived (View s n _) = View s n False
+  Just old -> (Just fresh, Map.insert block (Live (snapshotOf old) (readersOf old)) views)
+  Nothing -> (Nothing, Map.insert block (Live fresh 0) views)
 
 -- | Let go of every view but those of the blocks to keep: the snapshots
 -- of those that nobody reads, to release now, and the views left, in
@@ -118,25 +118,18 @@ letGo stays views = (Map.elems free, kept)
 
 -- | A view that is let go: its snapshot, to release, if nobody reads it,
 -- and otherwise the view, doomed.
-{-@ doom :: v:View s -> Either ({x:s | readersOf v == 0}) ({w:View s | readersOf w == readersOf v}) @-}
 doom :: View s -> Either s (View s)
-doom (View s n _)
-  | n == 0 = Left s
-  | otherwise = Right (View s n True)
+doom (Live s 0) = Left s
+doom (Live s n) = Right (Doomed s (n - 1))
+doom v@(Doomed _ _) = Right v
 
 -- | One reader more for the view of a block, and its snapshot to read
 -- through, if there is a view of the block that is not doomed.
 enter :: (Ord b) => b -> Views b s -> Maybe (s, Views b s)
-enter block views = case Map.lookup block views >>= join of
-  Just (s, view) -> Just (s, Map.insert block view views)
+enter block views = case Map.lookup block views of
+  Just (Live s n) -> Just (s, Map.insert block (Live s (n + 1)) views)
+  Just (Doomed _ _) -> Nothing
   Nothing -> Nothing
-
--- | A reader joins a view that is not doomed.
-{-@ join :: v:View s -> Maybe (s, {w:View s | readersOf w == readersOf v + 1}) @-}
-join :: View s -> Maybe (s, View s)
-join (View s n d)
-  | d = Nothing
-  | otherwise = Just (s, View s (n + 1) False)
 
 -- | One reader less for the view of a block: the snapshot to release, if
 -- that was the last reader of a doomed view, which then leaves the map.
@@ -150,15 +143,12 @@ leave block views = case Map.lookup block views of
 -- | A reader leaves a view: the snapshot, if it was the last reader of a
 -- doomed view, or else the view with one reader less. A view that has no
 -- reader is left as it is.
-{-@ part :: v:View s -> Either ({x:s | readersOf v == 1})
-                               ({w:View s | (readersOf v > 0 => readersOf w == readersOf v - 1)
-                                            && (readersOf v == 0 => readersOf w == 0)}) @-}
 part :: View s -> Either s (View s)
-part (View s n d)
-  | n == 0 = Right (View s 0 d)
-  | n == 1 && d = Left s
-  | otherwise = Right (View s (n - 1) d)
+part v@(Live _ 0) = Right v
+part (Live s n) = Right (Live s (n - 1))
+part (Doomed s 0) = Left s
+part (Doomed s others) = Right (Doomed s (others - 1))
 
 -- | The blocks that there is a view of and that are not doomed.
 held :: Views b s -> [b]
-held views = Map.keys (Map.filter (\(View _ _ d) -> not d) views)
+held views = Map.keys (Map.filter (not . isDoomed) views)

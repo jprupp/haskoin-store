@@ -28,7 +28,8 @@
 -- A request may be reading through one at that moment. Releasing it then
 -- would hand RocksDB freed memory, so each view counts its readers, and one
 -- that is let go while it is read is released when the last reader is done.
--- That count is a pure machine of its own, whose rules are proved
+-- That count is a pure machine of its own, whose types keep it from going
+-- below zero or leaving a doomed view with no reader
 -- ("Haskoin.Store.Database.Views.Readers").
 --
 -- The blocks can be of any type that can be compared, as in
@@ -115,4 +116,4 @@ withViewAt views block action = bracket enter leave (mapM run)
 closeViews :: Views b -> IO ()
 closeViews views = mask_ $ do
   m <- atomically (stateTVar views.held (,Map.empty))
-  forM_ m (releaseSnapshot . (.snapshot))
+  forM_ m (releaseSnapshot . R.snapshotOf)

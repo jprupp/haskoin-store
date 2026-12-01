@@ -189,9 +189,9 @@ withdraw ts pool = foldl' (flip remove) pool (Set.toList (descendants ts pool))
 -- | Take one transaction out, leaving what spends it.
 --
 -- Taking several out leaves the same pool in whatever order they are
--- taken: that is proved, for every pool and every two transactions, of
--- the function that does it ('removeCore' and @anyOrder@ in
--- "Haskoin.Store.Fleet.Pool.Order", which Liquid Haskell checks). A move
+-- taken: a property of the function that does it ('removeCore' of
+-- "Haskoin.Store.Fleet.Pool.Order"), in "Haskoin.Store.Fleet.Pool.OrderSpec",
+-- over pools and transactions drawn at random. A move
 -- of the tip relies on it: what it marks is taken out afterwards, by
 -- whoever gets to it (@docs\/tip-first.md@).
 remove :: (Ord t, Ord o) => t -> Pool t o -> Pool t o

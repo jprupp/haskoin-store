@@ -338,18 +338,21 @@ test-suite spec
       Haskoin.Store.Database.WriterSpec
       Haskoin.Store.DownloadSpec
       Haskoin.Store.ExceptionSpec
+      Haskoin.Store.Fleet.Atomic.CellsSpec
       Haskoin.Store.Fleet.AtomicSpec
       Haskoin.Store.Fleet.CacheSpec
       Haskoin.Store.Fleet.DecideSpec
       Haskoin.Store.Fleet.LeavingModel
       Haskoin.Store.Fleet.LeavingSpec
       Haskoin.Store.Fleet.Oracle
+      Haskoin.Store.Fleet.Pool.OrderSpec
       Haskoin.Store.Fleet.PoolSpec
       Haskoin.Store.Fleet.RedisSpec
       Haskoin.Store.Fleet.XPubDecideSpec
       Haskoin.Store.Fleet.XPubSpec
       Haskoin.Store.FleetSpec
       Haskoin.Store.Histories
+      Haskoin.Store.Ingest.LedgerSpec
       Haskoin.Store.Ingest.Model
       Haskoin.Store.IngestSpec
       Haskoin.Store.Integration.TempSpec

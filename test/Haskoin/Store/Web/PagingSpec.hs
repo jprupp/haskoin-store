@@ -77,10 +77,38 @@ spec = describe "pages of the API" $ do
       pageOffset 50000 (wrap + 1) `shouldBe` Left 50000
     it "takes any offset of 32 bits when the server has no maximum, and no more" $ do
       pageOffset 0 (wrap - 1) `shouldBe` Right maxBound
-      pageOffset 0 wrap `shouldBe` Left largest
+      pageOffset 0 wrap `shouldBe` Left maxBound
     prop "takes exactly the offsets up to the maximum, and gives them unchanged" $
       forAll setting $ \most -> forAll asked $ \n ->
-        let bound = if most == 0 then largest else toInteger most
+        let bound = if most == 0 then maxBound else most
          in case pageOffset most n of
-              Right o -> (toInteger o, toInteger n <= bound) `shouldBe` (toInteger n, True)
-              Left l -> (l, toInteger n > bound) `shouldBe` (bound, True)
+              Right o -> (toInteger o, toInteger n <= toInteger bound) `shouldBe` (toInteger n, True)
+              Left l -> (l, toInteger n > toInteger bound) `shouldBe` (bound, True)
+
+  -- What Liquid Haskell once proved of these functions, as properties of
+  -- the functions themselves, with and without a request.
+  describe "the bounds of a page" $ do
+    prop "a limit is at most the maximum and at least one, with a maximum" $
+      forAll setting $ \most -> forAll setting $ \fallback -> forAll request $ \n -> do
+        let l = pageLimit most fallback n
+        most == 0 || (0 < l && l <= most) `shouldBe` True
+    prop "a limit without a maximum is what was asked, if 32 bits hold it" $
+      forAll setting $ \fallback -> forAll request $ \n -> do
+        let want = maybe (toInteger fallback) toInteger n
+        want > toInteger (maxBound :: Word32) || toInteger (pageLimit 0 fallback n) == want `shouldBe` True
+    prop "a count is at most what was asked and at most the maximum" $
+      forAll setting $ \most -> forAll setting $ \fallback -> forAll request $ \n -> do
+        let c = toInteger (countLimit most fallback n)
+            want = maybe (toInteger fallback) toInteger n
+        (c <= want, most == 0 || c <= toInteger most) `shouldBe` (True, True)
+    prop "an offset taken is the one asked; a refusal names a bound below it" $
+      forAll setting $ \most -> forAll asked $ \n -> case pageOffset most n of
+        Right o -> (toInteger o == toInteger n, most == 0 || o <= most) `shouldBe` (True, True)
+        Left l -> toInteger l < toInteger n `shouldBe` True
+    prop "a number is made 32 bits only if it fits, and then unchanged" $
+      forAll asked $ \n ->
+        fmap toInteger (fits n) `shouldBe` if n < wrap then Just (toInteger n) else Nothing
+
+-- | What a request asks: nothing, or a number.
+request :: Gen (Maybe Natural)
+request = oneof [pure Nothing, Just <$> asked]
