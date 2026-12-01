@@ -21,9 +21,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   The headers go through the header chain of haskoin-core. What an undo
   record says of each spent output (amount, script, coinbase flag) is
   checked against the output, and a false record is named. No script is
-  run. `haskoin-store` does not read the settled files yet. Not written
-  yet, as the document says: the bootstrap from the REST interface of a
-  node, the
+  run. The same bootstrap runs from the REST interface of a node
+  (`--node-rest`): the heights that `/rest/spenttxouts` lacks are found by
+  a join of each input with the transaction that it names. On Bitcoin
+  Cash the hand-over holds the state of the adaptive block size limit.
+  The coins are loaded as table files that RocksDB takes in whole.
+  `haskoin-store` does not read the settled files yet. Not written yet,
+  as the document says: the
   token files of Bitcoin Cash, and the rules of a block that run no script.
 - Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins` and `.Node`,
   and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)

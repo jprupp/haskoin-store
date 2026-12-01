@@ -5,6 +5,7 @@ module Haskoin.Store.Bootstrap.CoinsSpec (spec) where
 import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
 import Data.Text (Text)
@@ -71,13 +72,16 @@ spec = do
               coins = 236,
               amount = 1234567890123456789,
               txCount = 500,
-              outputCount = 5000000000
+              outputCount = 5000000000,
+              abla = Just (92287, 16000000, 16000000)
             }
     it "reads back as it was written" $
       decodeHandOver (encodeHandOver handOver) `shouldBe` Right handOver
     it "is refused when a line is missing, or the version is another" $ do
       let bytes = encodeHandOver handOver
-      decodeHandOver (B.take (B.length bytes - 20) bytes) `shouldBe` Left "the hand-over has no outputs"
+      decodeHandOver (C.unlines (filter (not . C.isPrefixOf "outputs") (C.lines bytes)))
+        `shouldBe` Left "the hand-over has no outputs"
+      decodeHandOver (encodeHandOver handOver {abla = Nothing}) `shouldBe` Right handOver {abla = Nothing}
       decodeHandOver ("haskoin-store handover 2" <> B.drop 24 bytes) `shouldBe` Left "not a hand-over of this version"
   describe "the answer of a node about its coins" $ do
     let hash = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"

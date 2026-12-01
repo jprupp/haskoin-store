@@ -82,6 +82,7 @@ library
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
       Haskoin.Store.Bootstrap.Node
+      Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
       Haskoin.Store.Common

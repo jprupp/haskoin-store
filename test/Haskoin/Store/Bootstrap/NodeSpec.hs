@@ -18,12 +18,15 @@ import Haskoin (Block (..), BlockHash, BlockHeight, ChainFamily (..), Network (.
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
+import Haskoin.Store.Bootstrap.Rest (restNode)
 import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
 import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.RegtestData (changeByte)
 import Haskoin.Validation.NodeFiles (Place (..))
+import Data.ByteString qualified as B
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Podman
@@ -46,6 +49,20 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           handOver.commitment `shouldBe` commitmentOf net model
           inDb <- coinsOfDb net settings.dbDir
           (length inDb, sort inDb == Map.toAscList model) `shouldBe` (Map.size model, True)
+          -- the same chain through the REST interface of the node: the
+          -- same hand-over, and the same settled files byte for byte, but
+          -- for the table of blocks, which says where each block is in
+          -- files that are laid out differently
+          let rest = (settingsIn net (dir </> "node") (dir </> "rest") (asked net node))
+                {source = NodeRest (restNode node.manager "http://test:test@localhost") 4}
+          viaRest <- either (fail . describeFailure) pure =<< bootstrap rest (\_ -> pure ())
+          viaRest `shouldBe` handOver
+          let settled out = do
+                names <- filter (/= "blocks.dat") . sort <$> listDirectory (dir </> out </> "index")
+                mapM (\file -> (,) file <$> B.readFile (dir </> out </> "index" </> file)) names
+          fromFiles <- settled "store"
+          fromRest <- settled "rest"
+          (map fst fromRest, fromRest == fromFiles) `shouldBe` (map fst fromFiles, True)
           -- an undo record that lies about who made an output, with a
           -- right checksum: the bootstrap stops and names the spend (the
           -- flag, as a record with another amount is seldom as long)

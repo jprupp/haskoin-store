@@ -26,6 +26,8 @@ import Data.Maybe (fromMaybe)
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf)
+import Haskoin.Store.Bootstrap.Rest (restNode)
+import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Options.Applicative
 import System.Exit (exitFailure)
@@ -38,6 +40,7 @@ import Text.Read (readMaybe)
 data Options = Options
   { net :: !Network,
     nodeBlocks :: !(Maybe FilePath),
+    nodeRest :: !(Maybe String),
     dir :: !FilePath,
     blocksDir :: !(Maybe FilePath),
     buildDir :: !(Maybe FilePath),
@@ -61,6 +64,13 @@ options =
           ( long "node-blocks"
               <> metavar "DIR"
               <> help "The blocks folder of the node; without it, the block files already in the store's folder"
+          )
+      )
+    <*> optional
+      ( strOption
+          ( long "node-rest"
+              <> metavar "URL"
+              <> help "The REST interface of the node (-rest=1), such as http://127.0.0.1:8332, instead of its files"
           )
       )
     <*> strOption (long "dir" <> metavar "DIR" <> help "Data directory of the store, as --dir of haskoin-store")
@@ -116,6 +126,7 @@ main = do
   opts <- execParser (info (options <**> helper) (fullDesc <> progDesc "Bootstrap a Haskoin Store from a node"))
   session <- nodeSession opts.rpcSocket
   costs <- newIORef []
+  manager <- newManager defaultManagerSettings
   -- The chain of the node, when it can be asked: before its files are taken
   best <- case opts.rpc of
     Nothing -> pure Nothing
@@ -127,7 +138,10 @@ main = do
       settings =
         Settings
           { net = opts.net,
-            source = maybe OwnFiles NodeFolder opts.nodeBlocks,
+            source = case (opts.nodeBlocks, opts.nodeRest) of
+              (Just path, _) -> NodeFolder path
+              (Nothing, Just url) -> NodeRest (restNode manager url) 16
+              (Nothing, Nothing) -> OwnFiles,
             blocksDir = fromMaybe (base </> "blocks") opts.blocksDir,
             indexDir = base </> "settled",
             buildDir = fromMaybe (base </> "bootstrap") opts.buildDir,
