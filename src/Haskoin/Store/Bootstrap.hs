@@ -80,7 +80,7 @@ module Haskoin.Store.Bootstrap
 where
 
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Exception (IOException, SomeException, displayException, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.State.Strict (runState)
 import Control.Monad.Trans.Class (lift)
@@ -494,12 +494,16 @@ measured tell step action = do
   lift (tell (StepDone step (Just cost)))
   pure result
 
--- | An action whose exceptions are failures of files.
+-- | An action whose exceptions are failures of files. An asynchronous
+-- exception (a thread killed, an interrupt, a timeout) is no failure of
+-- the action: it is thrown again, so that a stop stops the bootstrap.
 guarded :: (String -> Failure) -> IO a -> ExceptT Failure IO a
-guarded failure action = ExceptT (either (Left . failure . shown) Right <$> try action)
+guarded failure action = ExceptT (try action >>= either caught (pure . Right))
   where
-    shown :: SomeException -> String
-    shown = displayException
+    caught :: SomeException -> IO (Either Failure a)
+    caught e = case fromException e of
+      Just (async :: SomeAsyncException) -> throwIO async
+      Nothing -> pure (Left (failure (displayException e)))
 
 -- | The bootstrap: see the head of the module. The action is called with
 -- each t'Event'.
