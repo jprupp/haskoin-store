@@ -145,9 +145,10 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           when (kind == BitcoinCashNode) (void (tokens node) >> inPools >> void (generateTo node 1 miner))
           left <- generateTo node 2 miner
           forM_ (take 1 left) (\h -> rpc node "invalidateblock" [String h])
+          -- no transaction until the node's branch has more work than the
+          -- one it left: the stores are still on that one, ahead of their
+          -- node, and take no transaction from its pool until they follow
           other <- getNewAddress node
-          void (sendTo node other 1000000)
-          inPools
           void (generateTo node 3 other)
           best <- bestBlockHash node
           waitFor fromBoot best "the store started on the bootstrap"
