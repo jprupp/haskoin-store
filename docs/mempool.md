@@ -100,6 +100,16 @@ What the view never had, a node of the store names again when the path
 into the pool reads its mempool ([mempool-ingestion.md](mempool-ingestion.md)).
 So nothing is lost that a node still has.
 
+A keeper that finds the key `fleet:keeper` gone, and takes it anew,
+loads too (`holdLease` says that it was taken, not renewed). The key
+goes when Redis loses its data, emptied or started again without it,
+and when the lease runs out. Either way the view may no longer be the
+keeper's mempool: after a loss it is empty, and the keeper that held its
+mempool on would answer "already in the pool" to every transaction that
+the path brings back, and write none of them. So it lets its mempool go
+and loads the view at its next turn, as a new keeper does; the path into
+the pool reads its nodes again after a loss, and brings back the rest.
+
 ## A transaction, from a peer or a client
 
 | Comes from | Rules of the node | What the store answers |

@@ -246,24 +246,42 @@ keeperKey :: FleetKeys -> ByteString
 keeperKey keys = keys.prefix <> "fleet:keeper"
 
 -- | Take the keeping, or renew it, in one call: it is taken if nobody has
--- it, and renewed if this store has it.
+-- it (2), and renewed if this store has it (1).
 leaseScript :: Script
 leaseScript =
   script
     "local h = redis.call('GET', KEYS[1]) \
-    \if h == false or h == ARGV[1] then \
+    \if h == false then \
+    \redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 2 end \
+    \if h == ARGV[1] then \
     \redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end \
     \return 0"
 
+-- | What a store has of the keeping, having asked for it.
+data Lease
+  = -- | another store has it, or Redis does not answer
+    NotHeld
+  | -- | this store had it, and has it for the next lease
+    Renewed
+  | -- | nobody had it, and this store has it now
+    TakenAnew
+  deriving (Eq, Show)
 
--- | Whether this store keeps the pool for the next lease, having asked.
--- 'False' if Redis does not answer.
-holdLease :: KeeperEnv -> IO Bool
+-- | Whether this store keeps the pool for the next lease, having asked,
+-- and whether it had it before. 'NotHeld' if Redis does not answer.
+--
+-- A keeper that finds the keeping taken anew lost it since its last turn
+-- without seeing it: Redis lost its data (emptied, or started again
+-- without it), or the lease ran out and nobody took it. Either way the
+-- pool in Redis may no longer be its view, and another keeper may have
+-- judged meanwhile, so it starts from the pool again ('keeperTurn').
+holdLease :: KeeperEnv -> IO Lease
 holdLease env =
-  handleAny (\_ -> return False) $
+  handleAny (\_ -> return NotHeld) $
     R.runRedis env.redis (evalScript leaseScript [keeperKey env.keys] [env.name, C.pack (show env.lease)]) <&> \case
-      Right (1 :: Integer) -> True
-      _ -> False
+      Right (2 :: Integer) -> TakenAnew
+      Right 1 -> Renewed
+      _ -> NotHeld
 
 -- | The store that keeps the pool, as Redis says. 'Nothing' if none does,
 -- or Redis does not answer.
@@ -285,19 +303,28 @@ data Path
 
 -- | One turn of the keeper of a store, given the fleet tip: take or renew
 -- the keeping, or let it go; start from the pool in Redis when it was
--- just taken; follow the tip; write what the view is owed.
+-- just taken, or taken anew after it was lost unseen ('holdLease'); follow
+-- the tip; write what the view is owed.
 keeperTurn :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> Maybe BlockHash -> IO ()
 keeperTurn h wayTo tip = do
   mine <- holdLease h.env
   modifyMVar_' h.holding $ \cur -> case (mine, cur, tip) of
-    (False, Just _, _) -> do
+    (NotHeld, Just _, _) -> do
       h.env.note LevelInfo "This store no longer keeps the pool"
       return Nothing
-    (False, Nothing, _) -> return Nothing
-    (True, Nothing, Just t) -> do
+    (NotHeld, Nothing, _) -> return Nothing
+    (_, Nothing, Just t) -> do
       h.env.note LevelInfo ("This store keeps the pool now, at " <> blockHashToHex t)
       Just <$> load h.env t
-    (True, Just hd, Just t) -> do
+    (TakenAnew, Just _, _) -> do
+      h.env.note LevelInfo $
+        "The keeping of the pool was lost unseen and taken anew (Redis emptied, or the lease ran out): \
+        \the keeper starts from the pool again at its next turn"
+      -- let go of the mempool now, so that a load that fails does not
+      -- leave it held: the next turn finds the keeping renewed, holds
+      -- nothing, and loads
+      return Nothing
+    (Renewed, Just hd, Just t) -> do
       hd' <- catchUp h.env wayTo t hd
       if hd'.at == t
         then Just <$> (flush h.env hd' {stuck = 0} >>= writeProofs h.env)
@@ -310,7 +337,7 @@ keeperTurn h wayTo tip = do
               h.env.note LevelInfo "The keeper could not follow the tip: it starts from the pool again"
               Just <$> load h.env t
             else return (Just hd' {stuck = hd'.stuck + 1})
-    (True, held, Nothing) -> return held
+    (_, held, Nothing) -> return held
   where
     -- a turn that fails changes nothing, and the next one tries again
     modifyMVar_' v f = modifyMVar v $ \cur -> do

@@ -160,6 +160,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- A keeper of the pool whose Redis was emptied, or started again without
+  its data, between two of its turns kept its mempool and wrote nothing
+  back: the pool stayed empty while its node had hundreds of
+  transactions. The lease now says when it was taken anew
+  (`holdLease`), and the keeper then loads the pool again, as a new
+  keeper does.
+- On Bitcoin, the keeper refused a transaction from a peer that its pool
+  had (`txn-already-in-mempool`), which the path into the pool took for a
+  forgery; it now says that it has it, as Bitcoin Core's `AlreadyHaveTx`
+  and as on Bitcoin Cash.
 - A store whose node announced a block in a compact block stayed a block
   behind: the downloader of haskoin-node fetched the block, ten times a
   second, and the block store left it to its sync, which found no peer
