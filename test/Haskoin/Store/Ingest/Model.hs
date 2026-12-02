@@ -69,6 +69,7 @@ where
 
 import Control.Monad (when)
 import Data.Foldable (toList)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -673,28 +674,36 @@ explore sc = search (Map.singleton w0 Nothing) [w0] [] 0
        in case [(label, why) | (label, Left why) <- next] of
             (label, why) : _ -> Result (Map.size seen) n (Just (why, trail seen w <> [label]))
             [] ->
+              -- the count of steps is forced at each state: left as a
+              -- sum to work out at the end, it held every list of next
+              -- states, with a copy of each state that a step made again,
+              -- and took more memory than the search
               let new = [(x, label) | (label, Right x) <- next, Map.notMember x seen]
                   seen' = foldl' (\m (x, label) -> Map.insertWith (\_ old -> old) x (Just (label, w)) m) seen new
                   fresh = Set.toList (Set.fromList (map fst new))
-               in search seen' rest (reverse fresh <> later) (n + length next)
+                  n' = n + length next
+               in n' `seq` search seen' rest (reverse fresh <> later) n'
     trail seen w = reverse (go w)
       where
         go x = case Map.lookup x seen of
           Just (Just (label, from)) -> label : go from
           _ -> []
     -- with only things going well: every run ends, and ends converged
-    lively seen n = case walk Map.empty (Map.keys seen) of
+    lively seen n = case walk seen IntMap.empty [0 .. Map.size seen - 1] of
       Left (what, w, path) ->
         let steps = trail seen w <> ("--- from here, only things that go well:" : path)
          in Result (Map.size seen) n (Just (what, steps))
       Right _ -> Result (Map.size seen) n Nothing
     round' = "with only things going well, the store goes round for ever without the mempool of a source"
     short = "the store is at rest and the pool lacks transactions of the mempool of a source"
+    unseen = "with only things going well, the store comes to a state that the search did not"
     -- depth first, with the states on the way marked: meeting one again is a
-    -- way to go on for ever
-    walk done [] = Right done
-    walk done (w : ws) = visit done w [] >>= \done' -> walk done' ws
-    visit done w path = case Map.lookup w done of
+    -- way to go on for ever. A state is marked by its place among those
+    -- seen, not by itself: a state that a step makes again is a copy of the
+    -- one seen, and keeping the copies took as much memory as the search
+    walk _ done [] = Right done
+    walk seen done (i : is) = visit seen done i [] >>= \done' -> walk seen done' is
+    visit seen done i path = case IntMap.lookup i done of
       Just True -> Right done
       Just False -> Left (round', w, reverse path)
       Nothing ->
@@ -702,12 +711,16 @@ explore sc = search (Map.singleton w0 Nothing) [w0] [] 0
          in if null next
               then
                 if converged sc w
-                  then Right (Map.insert w True done)
+                  then Right (IntMap.insert i True done)
                   else Left (short, w, reverse path)
               else do
-                let on acc (label, x) = acc >>= \d -> visit d x (label : path)
-                done' <- foldl' on (Right (Map.insert w False done)) next
-                return (Map.insert w True done')
+                let on acc (label, x) = acc >>= \d -> case Map.lookupIndex x seen of
+                      Just j -> visit seen d j (label : path)
+                      Nothing -> Left (unseen, w, reverse (label : path))
+                done' <- foldl' on (Right (IntMap.insert i False done)) next
+                return (IntMap.insert i True done')
+      where
+        w = fst (Map.elemAt i seen)
 
 -- | One run through a world, with a number for each choice: the rules of
 -- every step are checked along it, and at its end, with only things
