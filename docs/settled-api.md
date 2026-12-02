@@ -74,11 +74,53 @@ The source of each route, with the function of `StoreRead` that it calls.
 | `/blocks`, `/block/heights`, `/block/height/{height}`, `.../raw` | merged | `getBlocksAtHeight`, `getBlock` |
 | `/block/latest` | merged | `getBestBlock`, `getBlock` |
 | `/block/time/{time}`, `/block/mtp/{time}`, `.../raw` | merged: a search over the headers of both | `getBlocksAtHeight`, `getBlock` |
-| `/transactions/block/{block}`, `.../raw` | merged: the block, then its transactions | `getBlock`, `getManyTxData`, `getManyTxBytes` |
+| `/transactions/block/{block}`, `.../raw` | merged: the block, then its transactions, each block read once (below) | `getBlock`, `getBlockTransactions`, `getBlockTxBytes` |
 
 A block of another branch at a height (`main = false`) is known only if
 the tip layer has it: the settled files hold the main chain only. See
 "What the settled files cannot answer".
+
+### The transactions of a block
+
+A route that answers with every transaction of a block used to read them
+as it reads any list of transactions: a hundred at a time, each by its
+id. For a settled transaction, that is a lookup of its id, a read of the
+transaction, a read of the undo data of its block, a read of its
+spenders, and a question to the database and one to the pool. A block of
+3,000 transactions was some 15,000 reads of files, one after the other
+in each piece.
+
+Now the block is read once, and its transactions are cut out of it:
+
+| Block | Read once from | Then, for the whole block at once |
+| --- | --- | --- |
+| settled | the settled files: the block, its undo data and its spenders, with the merkle root checked (`Haskoin.Store.Settled.Read.blockTransactions`) | the spenders of the tip layer, one multi-get (`chainSpendersOf`), and of the pool, a question for each thousand ids; laid over as rule 2 says |
+| of the tip layer, main chain | our block files: the block and its undo data | the spenders of the tip layer and of the pool, the same way |
+| raw, settled or tip | the block, cut where each transaction starts and ends | nothing: the bytes of a confirmed transaction are those of its block |
+
+The ids come from the record of the block, so no hash is computed. A
+block of the tip layer has all of a transaction that the database keeps
+but its spenders: its place, the time of its block, and the outputs that
+it spends, in the undo data. The answer is written a hundred
+transactions at a time, as before, so the first bytes still leave early.
+
+A block is read by key, as before, when it is not of the main chain,
+when the block files do not hold it or its undo data, when the pool has
+the body of one of its transactions (never, for a pool of unconfirmed
+transactions), and for the four blocks of Bitcoin whose coinbase has the
+id of another (BIP 30: 91,722 and 91,880, 91,812 and 91,842), where a
+read by id finds the other block's.
+
+The price is memory. The whole block is held, decoded, until its last
+piece is written: up to 32 MB of block on Bitcoin Cash, several times
+that decoded. Read by key, a response held a few pieces.
+
+How it is known: tested. `Haskoin.Store.BlockReadSpec` holds both reads
+to each other, byte for byte (the JSON of the store and of
+Blockchain.info, the raw bytes, the pieces), for every settled block of
+the regtest chain and for blocks of a tip layer: blocks with only a
+coinbase, a block of more than two pieces, and outputs spent in the tip
+layer and in the pool.
 
 ### Transactions
 
@@ -119,7 +161,8 @@ the tip layer has it: the settled files hold the main chain only. See
 | Route | Source | Through |
 | --- | --- | --- |
 | `/blockchain/balance`, `/blockchain/multiaddr`, `/blockchain/rawaddr/{address}`, `/blockchain/unspent`, `/blockchain/export-history` | merged: the same functions as the routes of addresses and xpubs | `getBalances`, `getAddressesTxs`, `getAddressesUnspents`, `getManyTxData` |
-| `/blockchain/rawblock/{block}`, `/blockchain/latestblock`, `/blockchain/block-height/{height}`, `/blockchain/blocks/{milliseconds}` | merged | `getBlock`, `getBlocksAtHeight`, `getManyTxData` |
+| `/blockchain/rawblock/{block}`, `/blockchain/block-height/{height}` | merged; each block read once | `getBlock`, `getBlocksAtHeight`, `getBlockTransactions` |
+| `/blockchain/latestblock`, `/blockchain/blocks/{milliseconds}` | merged | `getBlock`, `getBlocksAtHeight`, `getManyTxData` |
 | `/blockchain/rawtx/{txid}`, `/blockchain/q/tx*` | merged, but the short ids, see below | `getTxData`, `getNumTxData` |
 | `/blockchain/q/getreceivedbyaddress`, `getsentbyaddress`, `addressbalance` | merged balances | `getBalance` |
 | `/blockchain/q/addressfirstseen/{address}` | merged history, read to its oldest entry | `getAddressTxs` |

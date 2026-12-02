@@ -107,6 +107,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs now read through. The REST API does not change.
 
 ### Changed
+- **The transactions of a block are read with one read of the block**
+  (`getBlockTransactions` and `getBlockTxBytes` of `StoreRead`): a
+  settled block from the settled files, a block of the tip layer from the
+  block files with its undo data, then the spenders of the tip layer and
+  of the pool for the whole block at once. `/transactions/block/:block`,
+  its `/raw`, `/blockchain/rawblock/:block` and
+  `/blockchain/block-height/:height` use them, and answer the same bytes;
+  a block that the files do not hold is read by key as before.
+  `Haskoin.Store.BlockReadSpec`; `bootstrap-chain block-read` measures it.
 - **`POST /transactions` is judged by the mempool of the fleet first**, as
   `sendrawtransaction` of the node judges it, every script run: what the
   node would refuse is answered 400 with the node's message (such as
