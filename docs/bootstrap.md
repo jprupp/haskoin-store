@@ -478,32 +478,41 @@ name, and renamed.
 ## Using it
 
 ```
+NODE_RPC=http://user:password@127.0.0.1:8332 \
 haskoin-store-bootstrap \
   --net btc \
   --node-blocks /srv/bitcoin/blocks \
-  --node-rpc http://user:password@127.0.0.1:8332 \
   --dir /srv/haskoin \
   --build-dir /srv/scratch/bootstrap \
   --bench
 ```
 
-| Option | Meaning |
-| --- | --- |
-| `--net` | the network of the node |
-| `--node-blocks DIR` | the `blocks` folder of the node. Without it and without `--node-rest`, the block files that are already in the store's folder. |
-| `--node-rest URL` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
-| `--peer HOST:PORT` | a peer of the network to take the blocks from, instead of a node; repeat it for more |
-| `--discover` | take the blocks from peers found on the seeds of the network |
-| `--node-rpc URL` | the RPC of the node: its best block, asked first, and its commitment, asked at the check |
-| `--node-rpc-socket PATH` | a Unix socket of that RPC |
-| `--dir DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
-| `--blocks-dir DIR` | the folder of the store's block files (`DIR/NET/blocks`) |
-| `--build-dir DIR` | the folder of the temporary files (`DIR/NET/bootstrap`), removed at the end |
-| `--cores N` | the cores to use (all) |
-| `--memory SIZE` | the memory to use, such as `24G` (half of what the system has available) |
-| `--margin BLOCKS` | how far below the best block of the files the bootstrap ends (100) |
-| `--keep` | keep the temporary files |
-| `--bench` | print, for each step, its seconds, the bytes read and written, and the most memory |
+| Option | Variable | Meaning |
+| --- | --- | --- |
+| `--net` | `NET` | the network of the node |
+| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of the node. Without it and without `--node-rest`, the block files that are already in the store's folder. |
+| `--node-rest URL` | `NODE_REST` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
+| `--peer HOST:PORT` | `PEER` | a peer of the network to take the blocks from, instead of a node; repeat it for more. The variable is a list separated by commas or spaces, used when no `--peer` is given |
+| `--discover` | `DISCOVER` | take the blocks from peers found on the seeds of the network |
+| `--node-rpc URL` | `NODE_RPC` | the RPC of the node: its best block, asked first, and its commitment, asked at the check |
+| `--node-rpc-socket PATH` | `NODE_RPC_SOCKET` | a Unix socket of that RPC |
+| `--dir DIR` | `DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
+| `--blocks-dir DIR` | `BLOCKS_DIR` | the folder of the store's block files (`DIR/NET/blocks`) |
+| `--build-dir DIR` | `BUILD_DIR` | the folder of the temporary files (`DIR/NET/bootstrap`), removed at the end |
+| `--cores N` | `CORES` | the cores to use (all) |
+| `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
+| `--margin BLOCKS` | `MARGIN` | how far below the best block of the files the bootstrap ends (100) |
+| `--keep` | `KEEP` | keep the temporary files |
+| `--bench` | `BENCH` | print, for each step, its seconds, the bytes read and written, and the most memory |
+
+Each option has an environment variable, named as those of
+`haskoin-store`: the long name in capitals, dashes as underscores. The
+command line wins. A switch is turned on by `true`, `yes`, `on` or `1`
+(and off by `false`, `no`, `off` or `0`); on the command line it can only
+be turned on. An empty variable counts as unset, and one that does not
+parse stops the program with its name. Give the RPC as `NODE_RPC` rather
+than `--node-rpc`: the password in its URL then stays out of the list of
+processes.
 
 The progress goes to the standard error.
 

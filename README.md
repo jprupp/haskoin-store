@@ -1115,9 +1115,9 @@ builds one from the `blocks` folder of a node on the same machine, while
 the node runs:
 
 ```
-haskoin-store-bootstrap --net btc --dir /srv/haskoin \
-  --node-blocks /srv/bitcoin/blocks \
-  --node-rpc http://user:password@127.0.0.1:8332
+NODE_RPC=http://user:password@127.0.0.1:8332 \
+  haskoin-store-bootstrap --net btc --dir /srv/haskoin \
+  --node-blocks /srv/bitcoin/blocks
 ```
 
 It takes the node's block and undo files as the store's own (at no cost on
@@ -1151,6 +1151,12 @@ come from every peer at once, in any order, and the store makes the undo
 records itself, by a join of every input with the output that it spends.
 Without `--node-rpc`, and with no commitment pinned at that height, the
 program says plainly that the coins are unverified.
+
+Every option has an environment variable, named as those of the server:
+`NET`, `NODE_BLOCKS`, `NODE_REST`, `PEER`, `DISCOVER`, `DIR`,
+`BLOCKS_DIR`, `BUILD_DIR`, `CORES`, `MEMORY`, `MARGIN`, `NODE_RPC`,
+`NODE_RPC_SOCKET`, `KEEP` and `BENCH`. Give the RPC as `NODE_RPC` to keep
+its password out of the list of processes. The command line wins.
 
 `docs/bootstrap.md` has every step, the formats, what is checked and what
 is trusted, what was measured, and what is not written yet.

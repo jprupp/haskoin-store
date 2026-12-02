@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   its output (missing outputs, spends before creation, double spends,
   coinbase maturity, the amounts and the fee of each block), and the rest
   of the bootstrap unchanged. `Haskoin.Store.Bootstrap.PeersSpec`.
+- Every option of `haskoin-store-bootstrap` has an environment variable,
+  named as those of the server and shown in `--help`: `NET`,
+  `NODE_BLOCKS`, `NODE_REST`, `PEER` (commas or spaces), `DISCOVER`,
+  `DIR`, `BLOCKS_DIR`, `BUILD_DIR`, `CORES`, `MEMORY`, `MARGIN`,
+  `NODE_RPC`, `NODE_RPC_SOCKET`, `KEEP`, `BENCH`. The command line wins.
+  `NODE_RPC` keeps the password of the RPC out of the list of processes.
+  A value that does not parse stops the program.
 - **The store as a peer** (`Haskoin.Store.Peer`, `docs/full-node.md`): with
   `--serve` the store is the `Application` of haskoin-node: it serves
   headers, blocks from its block files, compact blocks and its mempool, and
