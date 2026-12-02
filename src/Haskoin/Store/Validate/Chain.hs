@@ -123,5 +123,5 @@ validHeaders vc =
         chainGetBlock vc.chain prev >>= \case
           Nothing -> return (Left "The header chain does not have the parent of the block")
           Just p -> chainRunHeaders vc.chain (chainContextAt p heights),
-      tipHeight = (.height) <$> validBest vc
+      tipNode = validBest vc
     }

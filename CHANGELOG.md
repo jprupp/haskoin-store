@@ -120,7 +120,9 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
     block files.
   - **Hybrid validation**: the scripts of a block below the anchor of its
     network, or under more than 100 blocks of valid proof of work, are not
-    run. Such a block keeps every check that runs no script.
+    run, and only once the best header has the minimum chain work of the
+    network (as the nodes under assumevalid; `ChainFacts.tipNode`). Such a
+    block keeps every check that runs no script.
   - The script checks of a block run on every core, and those of the
     transactions that the store validated for the mempool are not run
     again (the script cache, `--script-cache`, `SCRIPT_CACHE`).

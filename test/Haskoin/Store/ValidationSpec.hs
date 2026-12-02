@@ -322,7 +322,13 @@ withRig net config go = withRamDir $ \dir ->
             Nothing -> return (Left "not a block of the test")
             Just (height, time) ->
               return (Right ChainContext {height = height + 1, medianTimePast = time, medianTimeAt = const Nothing})
-    v <- newValidation net config ChainFacts {contextAfter, tipHeight = readIORef tip}
+    -- the tip at the height of the test, with the work that lets the
+    -- hybrid rule skip scripts
+    let tipNode = do
+          h <- readIORef tip
+          let g = net.genesisHeader
+          return BlockNode {header = g, height = h, work = net.minimumChainWork, skip = headerHash g}
+    v <- newValidation net config ChainFacts {contextAfter, tipNode}
     r <- go Rig {net, db, v, tip, headers}
     mapM_ closeBlockFiles db.blockFiles
     return r

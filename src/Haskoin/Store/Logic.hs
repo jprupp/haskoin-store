@@ -410,7 +410,7 @@ validateBlock v wr b n wanted = do
             >>= either (throwIO . NoContext hash) return
         st <- parentState v wr n
         return (st, ctx)
-  tip <- v.headers.tipHeight
+  tip <- v.headers.tipNode
   checkBlock v tip st ctx view b >>= \case
     Left why -> do
       blockFailed v hash why

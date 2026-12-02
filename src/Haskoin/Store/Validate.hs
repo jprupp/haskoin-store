@@ -116,6 +116,7 @@ import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeight,
+    BlockNode,
     ChainFamily (..),
     Network (..),
     OutPoint (..),
@@ -208,15 +209,17 @@ data ChainFacts = ChainFacts
     -- median time past at these heights
     -- ('Haskoin.Validation.chainContextAt')
     contextAfter :: !(BlockHash -> [BlockHeight] -> IO (Either String ChainContext)),
-    -- | the height of the tip of the best chain of headers whose work is
-    -- valid and that holds no block that failed: what buries a block
-    tipHeight :: !(IO BlockHeight)
+    -- | the tip of the best chain of headers whose work is valid and that
+    -- holds no block that failed: its height buries a block, and its work
+    -- must reach the minimum chain work of the network before scripts are
+    -- skipped ('Haskoin.Validation.validationLevel')
+    tipNode :: !(IO BlockNode)
   }
 
--- | Headers that answer the same context for every block, and one height
--- for the tip: for a benchmark or a test that has no chain of headers.
-fixedFacts :: ChainContext -> BlockHeight -> ChainFacts
-fixedFacts ctx tip = ChainFacts {contextAfter = \_ _ -> return (Right ctx), tipHeight = return tip}
+-- | Headers that answer the same context for every block, and one tip:
+-- for a benchmark or a test that has no chain of headers.
+fixedFacts :: ChainContext -> BlockNode -> ChainFacts
+fixedFacts ctx tip = ChainFacts {contextAfter = \_ _ -> return (Right ctx), tipNode = return tip}
 
 -- | The validation of a store: its settings, its script cache, how it
 -- reads the headers, the policy of its mempool, and its counts.
@@ -373,7 +376,7 @@ data Checked = Checked
 -- (see 'Haskoin.Store.Logic.acceptBlock').
 checkBlock ::
   Validation ->
-  BlockHeight ->
+  BlockNode ->
   ChainState ->
   ChainContext ->
   UtxoView ->

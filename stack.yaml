@@ -45,7 +45,7 @@ extra-deps:
   # haskoin-node-2.9.0, haskoin-store-data-5.0.0) before this package is
   # released.
   - git: /home/jprupp/Source/haskoin-core
-    commit: 5c15610bb4d4189f67393bc28a10ada7384ec8ca
+    commit: 5b63eba499bab10a768957ce41ea187cb0e7dd3c
   - git: /home/jprupp/Source/haskoin-node
     commit: 86ffecc9131bcfcebf0181365bd542c8b6203a96
   - git: /home/jprupp/Source/haskoin-store-data
