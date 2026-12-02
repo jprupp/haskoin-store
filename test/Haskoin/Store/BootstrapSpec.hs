@@ -52,9 +52,9 @@ spec = describe "bootstrap from the folder of a node" $ do
             handOver <- either (fail . describeFailure) pure result
             inDb <- coinsOfDb btcRegTest settings.dbDir
             pure (handOver.height, handOver.commitment, handOver.coins, sort inDb)
-      beside <- run 8
-      after <- run 2
-      (beside == after) `shouldBe` True
+      withEight <- run 8
+      withTwo <- run 2
+      (withEight == withTwo) `shouldBe` True
   it "leaves the coins of a replay, their commitment, and files that the store opens" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       blocks <- chainOf btcRegTest node
