@@ -174,8 +174,9 @@ data Config = Config
     -- | how long a request waits for its answer
     patience :: !Tick,
     -- | how long a source that does not say when it has named its whole
-    -- mempool is given to name it, from when it was asked ('settleUp'):
-    -- a peer, whose protocol has no word for that
+    -- mempool is given to name it, from when it was asked, before the
+    -- machine says that the pool has caught up ('standing'): a peer,
+    -- whose protocol has no word for that
     sweepWait :: !Tick,
     -- | how long a transaction is held for transactions that it spends
     -- from and that do not come

@@ -170,7 +170,7 @@ data IngestConfig = IngestConfig
     inOrder :: !(Peer -> IO Bool),
     -- | how many blocks the store has to take back and take in to have
     -- the best header of its node: 0 when it has it. A move of more than
-    -- 'longMove' makes the store say that its mempool is syncing at once
+    -- two blocks makes the store say that its mempool is syncing at once
     -- ('Moved').
     behind :: !(IO Int),
     stats :: !(Maybe Stats),
