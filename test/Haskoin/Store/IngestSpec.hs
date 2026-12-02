@@ -231,6 +231,64 @@ spec = do
           (s, outs) = run' [Tick 10000, Tick 20000] often
       length [() | Sweep _ <- outs] `shouldBe` 1
       standing s `shouldBe` PoolSynced
+    it "is in sync as soon as its node's RPC has named its whole mempool, with no time to wait" $ do
+      -- the RPC is asked for the mempool of the node when it connects
+      let (rpc, outs) = run' [SourceUp 1, Own 1, Synced True] (start defaultConfig 0 :: Ingest Int Int [Int])
+      [p | Sweep p <- outs] `shouldBe` [1]
+      standing rpc `shouldBe` PoolSyncing
+      -- an empty mempool: in sync at once, at the same moment
+      standing (fst (run' [Answered 1] rpc)) `shouldBe` PoolSynced
+      -- one transaction: in sync once the pool has it, with no tick
+      let (named, _) = run' [Named 1 [7], Answered 1] rpc
+      standing named `shouldBe` PoolSyncing
+      standing (fst (run' [Checked 1 [] [7], Body (Just 1) 7 [], Offered 7 Settled] named)) `shouldBe` PoolSynced
+    it "does not take the answer of the RPC to a reading asked before it may have missed something" $ do
+      let rpc = fst (run' [SourceUp 1, Own 1, Synced True] (start defaultConfig 0)) :: Ingest Int Int [Int]
+          -- a peer that is no source connects while the reading is on its
+          -- way: what the node took before it is owed by the RPC
+          (late, outs) = run' [PeerUp 2 False, Answered 1] rpc
+      outs `shouldBe` []
+      standing late `shouldBe` PoolSyncing
+      -- read again after the gap, and that answer counts
+      let (again, more) = run' [Tick 10000] late
+      [p | Sweep p <- more] `shouldBe` [1]
+      standing again `shouldBe` PoolSyncing
+      standing (fst (run' [Answered 1] again)) `shouldBe` PoolSynced
+    it "waits for a peer the time that it is given, which the configuration says, and takes no word of it" $ do
+      let quick = (start defaultConfig {sweepWait = 3000} 0 :: Ingest Int Int [Int])
+          peer = fst (run' [PeerUp 1 True, Own 1, Synced True] quick)
+      -- a peer of the protocol cannot say that it answered: no word of it
+      -- is taken
+      standing (fst (run' [Answered 1] peer)) `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 2999] peer)) `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 3000] peer)) `shouldBe` PoolSynced
+      -- and twenty seconds by default
+      standing (fst (run' [Tick 19999] ours)) `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 20000] ours)) `shouldBe` PoolSynced
+    it "says that it is syncing at once when the chain moves far, and is in sync once it has the blocks" $ do
+      let rpc = fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] (start defaultConfig 0)) :: Ingest Int Int [Int]
+      standing rpc `shouldBe` PoolSynced
+      -- a block behind for a moment: still in sync
+      standing (fst (run' [Synced False] rpc)) `shouldBe` PoolSynced
+      -- the chain moved by more than a block or two: syncing, from the
+      -- moment that the store knows it, and while it takes the blocks
+      let (moved, outs) = run' [Moved] rpc
+      outs `shouldBe` []
+      standing moved `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 60000] moved)) `shouldBe` PoolSyncing
+      -- it has them: the node is read again at once, not ten seconds
+      -- after its last reading, and the store is in sync when it answered
+      let (back, more) = run' [Synced True] moved
+      [p | Sweep p <- more] `shouldBe` [1]
+      standing back `shouldBe` PoolSyncing
+      standing (fst (run' [Answered 1] back)) `shouldBe` PoolSynced
+      -- what the node named while the store was behind is taken in first
+      let (busy, _) = run' [Moved, Named 1 [7], Checked 1 [] [7], Synced True, Answered 1] rpc
+      standing busy `shouldBe` PoolSyncing
+      standing (fst (run' [Body (Just 1) 7 [], Offered 7 Settled] busy)) `shouldBe` PoolSynced
+      -- an answer to a reading asked before the move is not whole
+      let asked = fst (run' [Tick 60000] rpc)
+      standing (fst (run' [Moved, Answered 1, Synced True] asked)) `shouldBe` PoolSyncing
     it "does not stay in sync when its last node of the operator goes" $ do
       let synced = fst (run' [Tick 20000] ours)
       standing synced `shouldBe` PoolSynced
