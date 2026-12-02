@@ -81,6 +81,7 @@ module Haskoin.Store.Fleet.Keeper
 
     -- * Pieces
     Path (..),
+    Lease (..),
     holdLease,
     keeperKey,
   )
