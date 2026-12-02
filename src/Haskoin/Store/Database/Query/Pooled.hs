@@ -47,6 +47,7 @@ module Haskoin.Store.Database.Query.Pooled
     tipBlockTxBytes,
     txSlices,
     poolSpenders,
+    poolBatch,
     chunksOf,
   )
 where
@@ -369,7 +370,7 @@ getManyTxData r pool hs = do
 -- transaction of a block that the database keeps but the spenders of its
 -- outputs: its place is the height of the block and its position, its
 -- time the time of the block, and it is neither deleted nor replaceable
--- ('Haskoin.Store.Logic.prepareTxData'). So a block of the main chain is
+-- (@prepareTxData@ of "Haskoin.Store.Logic"). So a block of the main chain is
 -- two reads of the files, its bytes and its undo data, and its ids come
 -- from its record, with no hash computed. The spenders are read for the
 -- whole block at once: one multi-get of the database
