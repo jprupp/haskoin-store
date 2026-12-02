@@ -2517,6 +2517,98 @@ paths:
                 - c9c50b1f75b4a69319c51ffae3a47df7de99b02089e696b711244fd4591eb51e
                 - 11acbc09285f99d2cc11b707b61952258d554dcffe9a91ab0f6a22d1b06ac618
 
+  '/dsproof':
+    get:
+      tags:
+        - Transaction
+      operationId: getDoubleSpendProofs
+      summary: Double-Spend Proof Ids
+      description: |
+        Bitcoin Cash: the ids of the double-spend proofs of the mempool, as
+        `getdsprooflist` of Bitcoin Cash Node answers with its default
+        verbosity. The store that keeps the mempool makes a proof when it
+        refuses a second spend of a coin, as the node does, and writes it to
+        Redis for every store of the fleet. Empty on Bitcoin, which has no
+        proofs.
+      responses:
+        '200':
+          description: The ids of the proofs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+              example:
+                - 6c5ae5e9a9b2ac4f0b0e3d7e1b56c2d5d6b50e5db2c3b1b7b0f2c7a0d4e1f3a9
+
+  '/dsproof/{id}':
+    get:
+      tags:
+        - Transaction
+      operationId: getDoubleSpendProof
+      summary: Double-Spend Proof
+      description: |
+        Bitcoin Cash: a double-spend proof of the mempool, by its id or by the
+        id of the transaction of the mempool that it is attached to, with the
+        fields of `getdsproof` of Bitcoin Cash Node: the proof in hexadecimal
+        (verbosity 1), its id, the transaction and the coin spent twice (the
+        default verbosity), and the two spenders (verbosity 3). Left out:
+        `descendants`, which the store does not keep, and the assembly of the
+        pushes of a spender (`pushdata.asm`).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the proof, or of the transaction it is attached to.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hex:
+                    type: string
+                  dspid:
+                    type: string
+                  txid:
+                    type: string
+                  outpoint:
+                    type: object
+                    properties:
+                      txid:
+                        type: string
+                      vout:
+                        type: integer
+                  spenders:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        txversion:
+                          type: integer
+                        sequence:
+                          type: integer
+                        locktime:
+                          type: integer
+                        hashprevoutputs:
+                          type: string
+                        hashsequence:
+                          type: string
+                        hashoutputs:
+                          type: string
+                        pushdata:
+                          type: object
+                          properties:
+                            hex:
+                              type: string
+        '404':
+          description: No proof of that id, and none attached to a transaction of that id.
+
   '/events':
     get:
       tags:

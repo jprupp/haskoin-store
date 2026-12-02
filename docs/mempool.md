@@ -146,7 +146,10 @@ to the tip (`catchUp`), with the blocks between, read from its database:
    mempool then holds less than the move gave back to the view, so the
    view is compared with it and follows (`resync`).
 3. **Too far, or the pool was started again.** The keeper loads again
-   from the view.
+   from the view. So it does when the view of the database at its former
+   tip is gone, which it would never see again, and after five turns that
+   could not reach the tip. A load waits for a view of the tip: without
+   one it would judge nothing and empty the view.
 
 The blocks of a move are given to the mempool as one list on each side,
 where the node gives them one block at a time. What leaves and what
@@ -181,10 +184,27 @@ The mempool of the keeper does the same, with the node's bytes and ids
 as long as its transaction is in the mempool, and goes back to the
 orphan proofs when it leaves, as in the node. The keeper logs each proof.
 
-They are not in Redis and not in the API yet. The node offers them over
-RPC (`getdsproof`, by proof id, transaction id or outpoint;
-`getdsprooflist`) and to peers (`dsproof-beta`). A route of the API would
-follow `getdsproof`.
+The keeper writes the proofs of its mempool to Redis whenever they change,
+whole, in one transaction of Redis (`writeProofs`): the hash
+`fleet:dsproofs` from the id of each proof to its transaction and its
+bytes, and the hash `fleet:dsproof-tx` from the transaction to the proof.
+A proof is small and a mempool holds few, so writing the set whole costs
+little and leaves no proof of a transaction that left. Every store of the
+fleet reads them (`memberProofIds`, `memberProof`) for two routes that
+follow the node's RPC with its default verbosity:
+
+- `GET /dsproof`: the ids, as `getdsprooflist`.
+- `GET /dsproof/{id}`: one proof, by its id or by the id of its
+  transaction, with the fields of `getdsproof` (`proofValue`): the bytes
+  in hexadecimal (verbosity 1), the id, the transaction and the coin (the
+  default verbosity), and the two spenders (verbosity 3). The node also
+  finds a proof by its coin, gives the path of an orphan proof and the
+  descendants of the transaction, and writes the pushes of a spender as
+  assembly; the store does none of these, since its pool keeps no orphan
+  proofs and no descendants.
+
+The store does not relay proofs to its peers (`dsproof-beta`), and takes
+none from them.
 
 ## How it is known
 
@@ -194,6 +214,7 @@ follow `getdsproof`.
 | The keeper's words for the node's answers (class, message, what left) | tested: `Haskoin.Store.KeeperSpec`, on both chains, without a node |
 | The submit route answers with the mempool's words | tested: `Haskoin.Store.Web.PublishSpec` |
 | A store with a keeper refuses and takes what its node does | tested against both nodes in Podman: `Haskoin.Store.KeeperNodeSpec` |
+| The proofs in Redis are the node's | tested against Bitcoin Cash Node in Podman: `Haskoin.Store.KeeperNodeSpec`, by id and by transaction, field by field with `getdsproof` |
 | One keeper at a time | by construction, for as long as clocks agree within a lease: the lease is set in one call. A keeper that stalls longer than ten seconds and goes on can write once more after another took over; the next load of the new keeper does not see it, the next resync does |
 | The view equals the mempool | not proved: it follows by owed changes and comparisons, tested only |
 

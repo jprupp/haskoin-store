@@ -916,14 +916,28 @@ processBlock self peer block =
     header = block.header
     blockhash = headerHash header
     hexhash = blockHashToHex blockhash
+    -- A block that the block store did not ask of this peer is offered
+    -- as a block that the node passes on ('processOffer'): imported if it
+    -- is the next block of the chain followed, left to the sync otherwise.
+    -- The peer is kept, and noted as having the block. The downloader of
+    -- haskoin-node asks for the blocks that a peer announces, in a compact
+    -- block too, which the block store never hears of: a store that left
+    -- such a block to the sync found no peer that had it, and stayed a
+    -- block behind while the downloader fetched it again and again. And
+    -- the nodes do not disconnect a peer for a block that they did not
+    -- ask for; disconnecting it cost every transaction that the peer had
+    -- named and not yet sent.
     refuse who = do
-      logWarn self $
+      getBlockNode self blockhash >>= mapM_ (\n -> processAnnounced self peer [headerHash n.header])
+      offer <- processOffer self block
+      logDebug self $
         who
           <> " "
           <> peer.label
-          <> " sent a block that was not requested: "
+          <> " sent a block that the block store did not ask of it ("
+          <> cs (show offer)
+          <> "): "
           <> hexhash
-      killPeer peer
     success node = do
       logInfo self $
         "Best block: " <> blockText node (Just block)

@@ -115,6 +115,16 @@ machine (`Sync`), each a property of `SyncSpec`:
   still connected, and keeps what it owes.
 - **Once each.** A peer owes each block once, and a block is wanted once.
 
+A block that no peer was asked for is not accepted by the machine, but it
+is not thrown away either: the downloader of haskoin-node fetches the
+blocks that a peer announces in a compact block, which the block store
+never hears of. Such a block goes through the import of the blocks that
+the node offers (`processOffer`): imported if it is the next block of the
+chain followed, on the block store's thread, and left to the sync
+otherwise. Its peer is kept, and noted as having the block, so that the
+sync can ask it. A store that left it to the sync alone found no peer
+that had announced the block, and stayed a block behind.
+
 **Validation shares two things with other threads**
 ([validation.md](validation.md)), and both are one value swapped whole:
 

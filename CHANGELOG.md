@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reorganisations, and makes the pool in Redis its view
   (`Haskoin.Store.Fleet.Keeper`). A store that takes the keeping judges
   the pool in Redis again, as a node loads `mempool.dat`.
+- Double-spend proofs of Bitcoin Cash in Redis and the API: the keeper
+  writes the proofs of its mempool to Redis (`fleet:dsproofs`,
+  `fleet:dsproof-tx`) when they change, and every store answers
+  `GET /dsproof` (the ids, as `getdsprooflist` of Bitcoin Cash Node) and
+  `GET /dsproof/:id` (a proof by its id or by its transaction, as
+  `getdsproof`). `Haskoin.Store.KeeperNodeSpec` checks them against the
+  node's.
 - **A bootstrap from the peer-to-peer network** (`Haskoin.Store.Bootstrap.Peers`,
   source `NodePeers`, `--peer` and `--discover` of `haskoin-store-bootstrap`):
   the headers through haskoin-node, the blocks to the best header less the
@@ -95,6 +102,28 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   marked block is judged by the node as the reference node judges it. The
   store's own marks and remembered tips (keys `0x41`, `0x43`) are deleted
   at start; `invalid-blocks` of `/health` counts the invalid tips.
+
+### Fixed
+- A store whose node announced a block in a compact block stayed a block
+  behind: the downloader of haskoin-node fetched the block, ten times a
+  second, and the block store left it to its sync, which found no peer
+  that had announced it. A block that the block store did not ask for is
+  now imported if it is the next one (`processOffer`), and its peer is
+  kept and noted as having it. Its mempool held every transaction
+  meanwhile: the Bitcoin Cash end-to-end test missed the last pool step.
+- The `feefilter` of a store came from a mempool minimum of 1000, which the
+  node rounds up to 1071 one time in three on Bitcoin Cash: Bitcoin Cash
+  Node then announced none of the transactions that pay the relay minimum
+  to that store, neither as they came nor in its answer to `mempool`. The
+  minimum is 0, as for a mempool with room; the node raises it to the relay
+  minimum.
+- A transaction of a peer that the pool could not judge yet (the keeper
+  following a block) or that lacked a parent was given up by the
+  connection; it is offered again every half second for a minute, 100 at
+  once at most.
+- A keeper whose former tip lost its view of the database waited for it
+  for ever; it starts from the pool at the tip, as after five turns that
+  could not reach the tip.
 
 ## [3.0.0] - Unreleased
 

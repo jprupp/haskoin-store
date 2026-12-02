@@ -91,7 +91,9 @@ module Haskoin.Store.Peer
   )
 where
 
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Monad (void, when)
 import Data.Bits ((.|.))
 import Data.ByteString qualified as Bytes
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
@@ -136,6 +138,7 @@ import Haskoin.Store.Data (Prev (..), TxData (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Exception (catchAny, finally)
 import Haskoin.Store.Fleet.Member (Member, memberOfferJudged, memberPoolBody, memberSettled)
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Validate (TxClass (..), TxRefusal (..))
@@ -182,8 +185,18 @@ data Serving = Serving
     recent :: !(TVar Recent),
     -- | whether the store has left its initial block download, which it
     -- never goes back to, as Bitcoin Core latches it
-    caughtUp :: !(IORef Bool)
+    caughtUp :: !(IORef Bool),
+    -- | the transactions of peers offered again to the pool now, at most
+    -- 'retryMost'
+    retrying :: !(TVar Int)
   }
+
+-- | The most transactions of peers offered again at once, until the pool
+-- says or a minute passes: the orphans that Bitcoin Core keeps
+-- (@DEFAULT_MAX_ORPHAN_TRANSACTIONS@). One past them is left to the
+-- path into the pool ("Haskoin.Store.Ingest"), which asks for it again.
+retryMost :: Int
+retryMost = 100
 
 -- | The transactions that entered the pool since the store started, by
 -- id and by the id of the witness form, the oldest dropped past @recentMax@ (50,000).
@@ -239,7 +252,8 @@ newServing net db = do
   late <- newTVarIO Nothing
   recent <- newTVarIO emptyRecent
   caughtUp <- newIORef False
-  return Serving {net, db, late, recent, caughtUp}
+  retrying <- newTVarIO 0
+  return Serving {net, db, late, recent, caughtUp, retrying}
 
 -- | The service bits of a store: every block, and its witness data on a
 -- network with SegWit.
@@ -301,9 +315,17 @@ storeApplication s = ApplicationFor (const app)
           knownTx = knownTx,
           mempool = recentTxs <$> readTVarIO s.recent,
           feeRate = feeRate,
-          -- the least fee that both reference nodes relay by default
-          -- (@-minrelaytxfee@), which the store's relay policy follows
-          minFeeRate = return 1000,
+          -- the least fee rate that the mempool takes now, as a full
+          -- mempool raises it (@GetMinFee@): 0 while it has room. The node
+          -- raises it to the relay minimum of the reference node for its
+          -- @feefilter@. At 1000 the node rounded it up to 1071 one time in
+          -- three on Bitcoin Cash, and Bitcoin Cash Node then announced the
+          -- transactions that pay the minimum to the store neither as they
+          -- came nor in its answer to @mempool@. A full pool of the keeper
+          -- is not told: the filter is lower than it could be, and the
+          -- store is told of transactions that it refuses, never kept from
+          -- one that it takes
+          minFeeRate = return 0,
           compactBlock = \h ->
             getRawBlock s.db h >>= \case
               Nothing -> return Nothing
@@ -367,10 +389,34 @@ storeApplication s = ApplicationFor (const app)
               (verdict, _, refusal) <- memberOfferJudged m False now tx
               case verdict of
                 I.Settled -> atomically (modifyTVar' s.recent (addRecent tx))
+                -- the pool cannot say now (the keeper follows a block,
+                -- or none keeps the pool for a moment), or a parent is
+                -- missing: the transaction is offered again until the
+                -- pool says, for a minute at most. The machine of the
+                -- connection gives an orphan once and asks for its
+                -- parents; it does not give the orphan again when they
+                -- come, which the orphanage of the nodes does
+                I.Again -> retry m tx
+                I.Orphan _ -> retry m tx
                 _ -> return ()
               return (txVerdict False (verdict, refusal))
         -- with no fleet the store has no mempool to put it in
         _ -> return P.TxAlreadyKnown
+    retry m tx = do
+      room <- atomically $ do
+        n <- readTVar s.retrying
+        if n < retryMost then True <$ writeTVar s.retrying (n + 1) else return False
+      when room . void . forkIO $
+        offerAgain m tx (120 :: Int) `finally` atomically (modifyTVar' s.retrying (subtract 1))
+    offerAgain m tx tries = when (tries > 0) $ do
+      threadDelay 500000
+      now <- round <$> getPOSIXTime
+      (verdict, _, _) <- memberOfferJudged m False now tx `catchAny` \_ -> return (I.Again, mempty, Nothing)
+      case verdict of
+        I.Settled -> atomically (modifyTVar' s.recent (addRecent tx))
+        I.Again -> offerAgain m tx (tries - 1)
+        I.Orphan _ -> offerAgain m tx (tries - 1)
+        _ -> return ()
     transaction h =
       findRecent h <$> readTVarIO s.recent >>= \case
         Just tx -> return (Just tx)

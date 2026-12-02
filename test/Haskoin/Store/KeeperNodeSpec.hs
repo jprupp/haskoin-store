@@ -30,8 +30,9 @@ module Haskoin.Store.KeeperNodeSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (try)
-import Control.Monad (forM, unless, void, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson (Value (..), toJSON)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.Foldable (toList)
 import Data.List (sort)
@@ -41,8 +42,8 @@ import Data.Text (Text)
 import Data.Word (Word32, Word64)
 import Haskoin
 import Haskoin.Store hiding (Refused)
-import Haskoin.Store.Fleet.Keeper (isKeeper, keeperProofs)
-import Haskoin.Store.Fleet.Member (Member (..), memberSettled, memberSubmit)
+import Haskoin.Store.Fleet.Keeper (ProofEntry (..), isKeeper, keeperProofs, proofValue)
+import Haskoin.Store.Fleet.Member (Member (..), memberProof, memberProofIds, memberSettled, memberSubmit)
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Keeper (Verdict (..))
 import Haskoin.Store.MempoolSpec (Bed (..), withBed, withBedOf, withMember, withMemberOf)
@@ -236,6 +237,27 @@ doubleSpend kind = withBed kind $ \bed -> do
     ours <- keeperProofs keeper
     sort [(Just (dspText d.dspId), Just (txHashToHex h)) | (d, h) <- ours] `shouldBe` sort nodeProofs
     length ours `shouldBe` 1
+    -- the keeper writes it to Redis, where every store reads it as the
+    -- node answers getdsproof, by its id or by its transaction
+    waitUntil 60 "the proof in Redis" (not . null <$> memberProofIds member)
+    ids <- memberProofIds member
+    map Just ids `shouldBe` map fst nodeProofs
+    forM_ nodeProofs $ \(dsp, txid) -> do
+      -- the bytes are in the answer of verbosity 1, the spenders in that
+      -- of verbosity 3, which has the rest of the default one too
+      withHex <- rpc bed.node "getdsproof" [maybe Null String dsp, Number 1]
+      full <- rpc bed.node "getdsproof" [maybe Null String dsp, Number 3]
+      byId <- maybe (return Nothing) (memberProof member) dsp
+      byTx <- maybe (return Nothing) (memberProof member) txid
+      fmap (.txid) byTx `shouldBe` fmap (.txid) byId
+      shown <- maybe (fail "no proof by its id") (return . proofValue) byId
+      field "hex" shown `shouldBe` field "hex" withHex
+      forM_ ["dspid", "txid", "outpoint"] $ \k -> field k shown `shouldBe` field k full
+      let each v = [o | Just (Array xs) <- [field "spenders" v], Object o <- toList xs]
+          spenders v = [Object (KeyMap.delete "pushdata" o) | o <- each v]
+          pushes v = [field "hex" p | o <- each v, Just p <- [KeyMap.lookup "pushdata" o]]
+      spenders shown `shouldBe` spenders full
+      pushes shown `shouldBe` pushes full
   where
     items = \case
       Array xs -> toList xs
