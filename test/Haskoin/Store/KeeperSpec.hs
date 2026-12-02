@@ -74,6 +74,9 @@ spec = do
       said admB `shouldBe` Right ("entered, replacing " <> show [txHash a])
       admB.departed `shouldBe` [Departure (txHash a) Replaced]
       (member (txHash a) k2, member (txHash b) k2) `shouldBe` (False, True)
+    it "says that it has a transaction that a peer sends again, and refuses nothing" $ do
+      said (fst (admit (chainOf 12) FromPeer b k2)) `shouldBe` Right "Present"
+      size (snd (admit (chainOf 12) FromPeer b k2)) `shouldBe` 1
     it "refuses a replacement that pays less, with the reason of the node" $ do
       said admC `shouldBe` Left (TxNotRelayed, "insufficient fee")
       admC.departed `shouldBe` []

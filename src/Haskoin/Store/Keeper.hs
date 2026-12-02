@@ -371,7 +371,12 @@ admitCore policy chain origin tx p0 d k
   -- @BroadcastTransaction@: a transaction in a block, or in the pool, is
   -- not judged again
   | origin == FromClient && any (isJust . chain.coins) outs = (plain Confirmed, k)
-  | origin == FromClient && isJust (Core.lookupTxid h p0) = (plain Present, k)
+  -- @AlreadyHaveTx@ of @ProcessMessage@ for a peer: a transaction that the
+  -- pool has is not judged again either, and is no refusal, which the
+  -- path into the pool would take for a forgery. One with the same id and
+  -- another witness is 'Present' as the rules would say it
+  -- (@txn-same-nonwitness-data-in-mempool@), and as on Bitcoin Cash.
+  | isJust (Core.lookupTxid h p0) = (plain Present, k)
   | origin == FromClient =
       case CoreAccept.acceptToMemoryPool policy ctx False True p0 tx of
         (CoreAccept.Accepted {baseFee}, p1)
