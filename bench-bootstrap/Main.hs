@@ -216,21 +216,18 @@ blockRead store rounds = withStore store $ \db -> do
         rawByKey = concat <$> mapM snd (blockBytePieces q 100 b)
         rawOnce = concat <$> (mapM snd =<< q.getBlockTxBytes 100 b)
         json = BL.toStrict . encodingToLazyByteString . list (marshalEncoding btcRegTest)
-    (a, aReads, aTimes) <- timed rounds (json <$> byKey)
-    (b', bReads, bTimes) <- timed rounds (json <$> once)
-    (c, cReads, cTimes) <- timed rounds (B.concat <$> rawByKey)
-    (d, dReads, dTimes) <- timed rounds (B.concat <$> rawOnce)
-    when (a /= b' || c /= d) (die ("the reads differ for the " <> name <> " block"))
-    hPutStrLn stderr $
-      printf "%s block at %d: %d transactions, %d bytes of JSON, %d raw" name b.height (length b.txs) (B.length a)
-        (B.length c)
-    let line what (reads', times) = printf "  %-22s %8.1f ms %7d read calls" (what :: String) (median times) reads'
-    mapM_ (hPutStrLn stderr . uncurry line)
-      [ ("JSON, by key", (aReads, aTimes)),
-        ("JSON, read once", (bReads, bTimes)),
-        ("raw, by key", (cReads, cTimes)),
-        ("raw, read once", (dReads, dTimes))
-      ]
+    hPutStrLn stderr (printf "%s block at %d: %d transactions" name b.height (length b.txs))
+    let line what (reads', times) = printf "  %-22s %10.1f ms %8d read calls" (what :: String) (median times) reads'
+        measure what act = do
+          (x, reads', times) <- timed rounds act
+          hPutStrLn stderr (line what (reads', times))
+          pure x
+    bOnce <- measure "JSON, read once" (json <$> once)
+    dOnce <- measure "raw, read once" (B.concat <$> rawOnce)
+    aByKey <- measure "JSON, by key" (json <$> byKey)
+    cByKey <- measure "raw, by key" (B.concat <$> rawByKey)
+    hPutStrLn stderr (printf "  %d bytes of JSON, %d raw" (B.length aByKey) (B.length cByKey))
+    when (aByKey /= bOnce || cByKey /= dOnce) (die ("the reads differ for the " <> name <> " block"))
   closeGenerations gens
   where
     blockAt q h = do

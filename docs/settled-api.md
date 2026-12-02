@@ -85,10 +85,10 @@ the tip layer has it: the settled files hold the main chain only. See
 A route that answers with every transaction of a block used to read them
 as it reads any list of transactions: a hundred at a time, each by its
 id. For a settled transaction, that is a lookup of its id, a read of the
-transaction, a read of the undo data of its block, a read of its
-spenders, and a question to the database and one to the pool. A block of
-3,000 transactions was some 15,000 reads of files, one after the other
-in each piece.
+transaction, a read and a decoding of the whole undo data of its block, a
+read of its spenders, and a question to the database and one to the
+pool. The undo data of the block is decoded again for each of its
+transactions, so the cost grows with the square of their number.
 
 Now the block is read once, and its transactions are cut out of it:
 
@@ -114,6 +114,24 @@ read by id finds the other block's.
 The price is memory. The whole block is held, decoded, until its last
 piece is written: up to 32 MB of block on Bitcoin Cash, several times
 that decoded. Read by key, a response held a few pieces.
+
+Measured with `bootstrap-chain block-read STORE 3` (`bench-bootstrap/`),
+release build, on a made-up chain of regtest (`bootstrap-chain FOLDER
+200 6000`, bootstrapped with `--margin 10`, then `fold-prepare`): the
+largest settled block and the largest block of the tip layer, 6,001
+transactions each, 2.45 MB. The median of three rounds, with the files
+in the memory of the system; the read calls are those of the process
+for one round (`syscr` of `/proc/self/io`). JSON includes its encoding.
+
+| Block | Answer | By key | Read once |
+| --- | --- | --- | --- |
+| settled | JSON | 22,087 ms, 32,281 read calls | 224 ms, 293 read calls |
+| settled | raw | 147 ms, 18,023 read calls | 7 ms, 4 read calls |
+| tip layer | JSON | 169 ms, 4,448 read calls | 161 ms, 24 read calls |
+| tip layer | raw | 22 ms | 4 ms |
+
+At the tip, most of the time of JSON is its encoding, which did not
+change: what changed is the reads.
 
 How it is known: tested. `Haskoin.Store.BlockReadSpec` holds both reads
 to each other, byte for byte (the JSON of the store and of
