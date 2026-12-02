@@ -984,16 +984,28 @@ serveWeb config serve = do
     -- costs little to run often; but a store that is catching up imports
     -- thousands of small blocks a second, and a check for each would be
     -- work for nothing, so there is a tenth of a second between two.
+    --
+    -- It is run at once too when the path into the pool says otherwise of
+    -- the mempool: after a long move of the chain it says @syncing@ as
+    -- soon as the store knows of the move ("Haskoin.Store.Ingest"), and
+    -- the blocks of the check, which the store does not have yet, are to
+    -- say the same at the same moment, not up to a second later.
     healthCheckLoop v up misses saidWell saidRedis pinged newBlock =
-      bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ ->
+      bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ -> do
+        said <- (.standing) <$> atomically (ingestState config.store.ingest)
+        lastSaid <- newIORef said
         loopForever $ do
           threadDelay 100000
           due <- registerDelay (config.healthCheckInterval * 1000 * 1000)
-          atomically $ do
+          before <- readIORef lastSaid
+          saidNow <- atomically $ do
             block <- readTVar newBlock
             time <- readTVar due
-            check (block || time)
+            path <- (.standing) <$> ingestState config.store.ingest
+            check (block || time || path /= before)
             writeTVar newBlock False
+            return path
+          writeIORef lastSaid saidNow
           h <- runHealthCheck
           atomically (writeTVar v h)
           tellHealth saidWell h

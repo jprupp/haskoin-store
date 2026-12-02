@@ -72,6 +72,8 @@ import Haskoin.Node
     Permissions,
     WithConnection,
     chainGetBest,
+    chainGetBlock,
+    chainGetSplitBlock,
     chainHasHeaders,
     getPeers,
     judgeMessage,
@@ -125,6 +127,7 @@ import Haskoin.Store.Ingest.Run
     ingestNamedSTM,
     ingestPeerDownSTM,
     ingestPeerUpSTM,
+    ingestPongSTM,
     ingestTxSTM,
     withIngest,
   )
@@ -540,8 +543,10 @@ blockStoreCfg cfg node pub db member ingest =
 -- the member of the fleet, whether the best block of the database is the
 -- best header of the node, and the first time whether the node has the
 -- headers of its peers too, which peers give their mempools when asked,
--- as the model of each peer's node says ('judgeMessage'), and which are
--- nodes of the operator ('ownPeer').
+-- as the model of each peer's node says ('judgeMessage'), which are
+-- nodes of the operator ('ownPeer'), which answer in order (the node
+-- through its RPC), and how far the chain moved, back to where the best
+-- block of the database and the best header split and on to the header.
 ingestCfg :: IORef Bool -> StoreConfig -> Node -> DatabaseReader -> Maybe Member -> IngestConfig
 ingestCfg begun cfg node db member =
   IngestConfig
@@ -570,6 +575,18 @@ ingestCfg begun cfg node db member =
             return headers,
       source = \p -> (== Allowed) <$> judgeMessage p MMempool,
       own = ownPeer cfg,
+      -- the thread of the node through its RPC answers one message after
+      -- the other ("Haskoin.Store.NodePeer")
+      inOrder = return . isNodePeer,
+      behind = do
+        top <- chainGetBest node.chain
+        here <- maybe (return Nothing) (chainGetBlock node.chain) =<< Q.getBestBlock db
+        case here of
+          -- no block yet: the whole chain is ahead
+          Nothing -> return (fromIntegral top.height)
+          Just b -> do
+            split <- chainGetSplitBlock node.chain b top
+            return (fromIntegral (top.height - split.height) + fromIntegral (b.height - split.height)),
       stats = cfg.stats,
       logger = withSource "Ingest" cfg.logger
     }
@@ -636,6 +653,7 @@ storeDispatch b ing pub (PeerEvent pe) =
         MPong (Pong n) -> do
           publishSTM (StorePeerPong p n) pub
           blockStorePongSTM p n b
+          ingestPongSTM p n ing
         -- the headers of a message are a chain: the last says what the
         -- peer has
         MHeaders (Headers hs)

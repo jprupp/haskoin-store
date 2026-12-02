@@ -52,10 +52,21 @@
 --
 -- To the machine a feed is one more peer that is a source: it is told that
 -- the feed came, asks it for its mempool and for transactions with the
--- same outputs, within the same window, and gets the same inputs back. So
--- nothing of the machine, of its proofs or of its model is particular to a
--- feed. A feed that fails is a peer that went, and one that answers again
--- is a new peer, with a new number (U1).
+-- same outputs, within the same window, and gets the same inputs back. A
+-- feed that fails is a peer that went, and one that answers again is a
+-- new peer, with a new number (U1).
+--
+-- = A source that says when it has answered
+--
+-- The machine takes a peer to have named its whole mempool when as long
+-- passed as it is given: the protocol has no word for the end of the
+-- answer. A feed has one: its reading returns when it has all of it, and
+-- the runner tells the machine so ('Answered'). So does the node that a
+-- store has through its RPC as a peer ("Haskoin.Store.NodePeer"): it
+-- answers each message in the order that it came, so a ping sent after
+-- @mempool@ comes back after the whole answer, and its pong is the end of
+-- it ('inOrder'). Bitcoin Core answers a ping before the @mempool@ that
+-- came first, and the ping is sent to no other peer for that.
 module Haskoin.Store.Ingest.Run
   ( Ingester,
     IngestConfig (..),
@@ -73,6 +84,7 @@ module Haskoin.Store.Ingest.Run
     ingestNamedSTM,
     ingestTxSTM,
     ingestMissingSTM,
+    ingestPongSTM,
     ingestLookSTM,
     ingestEmptiedSTM,
   )
@@ -104,6 +116,8 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -117,6 +131,7 @@ import Haskoin
     Message (..),
     Network (..),
     OutPoint (..),
+    Ping (..),
     Tx (..),
     TxHash (..),
     TxIn (..),
@@ -128,6 +143,7 @@ import Haskoin.Store.Exception (catchAny, onException, tryAny)
 import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferTimed, memberSettled)
 import Haskoin.Store.Ingest
 import System.Metrics.StatsD (StatCounter, StatGauge, Stats, incrementCounter, newStatCounter, newStatGauge, setGauge)
+import System.Random (randomIO)
 
 -- | What the runner needs of the store.
 data IngestConfig = IngestConfig
@@ -147,6 +163,16 @@ data IngestConfig = IngestConfig
     -- word ("Haskoin.Store.Ingest"). A feed always is: the operator gave
     -- the store the RPC of that node.
     own :: !(Peer -> IO Bool),
+    -- | whether a peer answers every message in the order that it came,
+    -- so that the pong of a ping sent after @mempool@ is the end of the
+    -- answer: the node that the store has through its RPC
+    -- ("Haskoin.Store.NodePeer"), and no node of the network
+    inOrder :: !(Peer -> IO Bool),
+    -- | how many blocks the store has to take back and take in to have
+    -- the best header of its node: 0 when it has it. A move of more than
+    -- 'longMove' makes the store say that its mempool is syncing at once
+    -- ('Moved').
+    behind :: !(IO Int),
     stats :: !(Maybe Stats),
     logger :: !Logger
   }
@@ -186,6 +212,10 @@ data Event
   | Names !Link ![TxHash]
   | Came !Link !Tx
   | Lacks !Link ![TxHash]
+  | -- | a peer answered a ping, with its nonce
+    Ponged !Link !Word64
+  | -- | a feed returned the whole mempool of its node, all of it named
+    Whole !Link
   | -- | the store may be in sync now, or no longer
     Look
   | PoolLost
@@ -274,6 +304,13 @@ ingestTxSTM p tx = bulk (Came (Wire p) tx)
 ingestMissingSTM :: Peer -> [TxHash] -> Ingester -> STM ()
 ingestMissingSTM p hs = bulk (Lacks (Wire p) hs)
 
+-- | A peer answered a ping (@pong@), with its nonce: the end of the answer
+-- to @mempool@ of a peer that answers in order ('inOrder'), when the
+-- nonce is that of the ping that the runner sent after it. Any other is
+-- no word of the runner's, and is left alone.
+ingestPongSTM :: Peer -> Word64 -> Ingester -> STM ()
+ingestPongSTM p n = always (Ponged (Wire p) n)
+
 -- | The store has a new best header or a new best block: it may be in
 -- sync now, or no longer.
 ingestLookSTM :: Ingester -> STM ()
@@ -338,6 +375,8 @@ ingestFeed ing feed = connect 1 False
       ReadAll -> do
         hs <- feed.names
         forM_ (pieces hs) $ \some -> atomically (patient (Names me some) ing)
+        -- after what it named, in the same queue: the reading is whole
+        atomically (always (Whole me) ing)
       Fetch hs -> do
         found <- feed.bodies hs
         forM_ found . mapM_ $ \tx -> atomically (patient (Came me tx) ing)
@@ -444,10 +483,29 @@ loop cfg ing metrics run0 = do
   t <- milliseconds
   costs <- newIORef noCosts
   saidAt <- newIORef t
-  loopWith costs saidAt cfg ing metrics run0 t
+  pings <- newIORef Map.empty
+  loopWith costs pings saidAt cfg ing metrics run0 t
 
-loopWith :: IORef Costs -> IORef Tick -> IngestConfig -> Ingester -> Maybe Metrics -> Run -> Tick -> IO a
-loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
+-- | The blocks that a move of the chain may take, back and in, for the
+-- store to go on saying that its mempool is in sync: a block found, or
+-- two at one height. A longer move makes it say that it is syncing at
+-- once ('Moved').
+longMove :: Int
+longMove = 2
+
+loopWith ::
+  IORef Costs ->
+  -- | the peers that answer in order, by their numbers, with the nonces
+  -- of the pings sent after a request for their mempools and not answered
+  IORef (Map Int (Set Word64)) ->
+  IORef Tick ->
+  IngestConfig ->
+  Ingester ->
+  Maybe Metrics ->
+  Run ->
+  Tick ->
+  IO a
+loopWith costs pings saidAt cfg ing metrics run0 t0 = go False t0 run0
   where
     -- the time that an action takes, added to what the runner spent
     timed :: (Costs -> Word64 -> Costs) -> IO x -> IO x
@@ -519,8 +577,15 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
             Just Look -> True
             _ -> tick
       -- whether the store is in sync is looked at when it may have changed,
-      -- and at every tick
+      -- and at every tick; and when it is not, how far the chain moved
       synced <- if looks then cfg.inSync else return wasSynced
+      distance <- if looks && not synced then cfg.behind else return 0
+      let moved = distance > longMove
+      when (moved && standing run'.machine == PoolSynced) . say LevelInfo . T.unwords $
+        [ "The chain moved by",
+          shown distance,
+          "blocks: the mempool is syncing until the store has them and has read its sources again"
+        ]
       -- one attempt at the pool a pass while it fails
       failing <- newIORef False
       -- what the machine gives up in this pass, by reason
@@ -528,6 +593,7 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
       let all' =
             [Emptied | lost > 0]
               <> [Synced synced | synced /= wasSynced]
+              <> [Moved | moved]
               <> inputs
               <> [Tick now | tick]
       machine <- drive run'.peers failing lostNow run'.machine all'
@@ -566,7 +632,7 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
         when (droppable e) (atomically (modifyTVar' ing.waiting (subtract 1)))
         case e of
           PeerCame p -> do
-            (src, ours) <- case p of
+            (src, ours, orderly) <- case p of
               Wire peer -> do
                 src <- cfg.source peer
                 unless src . say LevelInfo . T.unwords $
@@ -581,16 +647,33 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
                   if ours
                     then "Peer " <> shown peer <> " is a node of the operator: what it names is taken at its word"
                     else "Peer " <> shown peer <> " is a stranger: what only strangers name is verified first"
-                return (src, ours)
-              -- a feed is nothing but a source, of a node of the operator
-              Fed {} -> return (True, True)
+                orderly <- if src then cfg.inOrder peer else return False
+                -- its pongs say when it has named its whole mempool
+                when orderly (modifyIORef' pings (Map.insert run.next Set.empty))
+                return (src, ours, orderly)
+              -- a feed is nothing but a source, of a node of the operator,
+              -- and it says when it has read the whole mempool
+              Fed {} -> return (True, True, True)
             return
               ( run {peers = Map.insert run.next p run.peers, next = run.next + 1},
-                PeerUp run.next src : [Own run.next | ours]
+                (if orderly then SourceUp run.next else PeerUp run.next src) : [Own run.next | ours]
               )
           PeerLeft p -> case keyOf run p of
-            Just k -> return (run {peers = Map.delete k run.peers}, [PeerDown k])
+            Just k -> do
+              modifyIORef' pings (Map.delete k)
+              return (run {peers = Map.delete k run.peers}, [PeerDown k])
             Nothing -> return (run, [])
+          Ponged p n -> case keyOf run p of
+            Just k -> do
+              out <- Map.lookup k <$> readIORef pings
+              case out of
+                Just ns
+                  | Set.member n ns -> do
+                      modifyIORef' pings (Map.insert k (Set.delete n ns))
+                      return (run, [Answered k])
+                _ -> return (run, [])
+            Nothing -> return (run, [])
+          Whole p -> return (run, [Answered k | Just k <- [keyOf run p]])
           Names p hs -> return (run, [Named k hs | Just k <- [keyOf run p]])
           Came from tx
             -- Only a block has a coinbase, and no mempool: one is not
@@ -634,6 +717,13 @@ loopWith costs saidAt cfg ing metrics run0 t0 = go False t0 run0
           Wire p -> do
             say LevelInfo ("Asking peer " <> shown p <> " for its mempool")
             MMempool `sendMessage` p
+            -- of a peer that answers in order, a ping after it: its pong
+            -- is the end of the answer
+            orderly <- Map.member k <$> readIORef pings
+            when orderly $ do
+              n <- randomIO
+              modifyIORef' pings (Map.adjust (Set.insert n) k)
+              MPing (Ping n) `sendMessage` p
           Fed _ label jobs -> do
             say LevelInfo ("Reading " <> label)
             atomically (writeTQueue jobs ReadAll)

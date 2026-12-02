@@ -37,7 +37,16 @@
 -- > a transaction to relay                   sendrawtransaction
 -- > (a new block, a new transaction)         ZeroMQ: hashblock, hashtx
 --
--- So nothing else of the store knows the difference. The node counts as
+-- So nothing else of the store knows the difference, but one thing. A
+-- peer of the network cannot say when it has named its whole mempool, and
+-- the store gives it twenty seconds. This one can: it answers one message
+-- after the other, so the pong of a ping that the store sends after
+-- @mempool@ comes after the whole answer ("Haskoin.Store.Ingest.Run",
+-- 'Haskoin.Store.Ingest.Run.ingestPongSTM'). Keep it so: a message that
+-- it answered out of order would make the store say that its mempool is in
+-- sync before it has what the node named.
+--
+-- The node counts as
 -- a peer in the health of the store, it is a node of the operator, whose
 -- word is taken ("Haskoin.Store.Ingest"), and it is a source: it says
 -- that it serves Bloom filters, which is what tells the store that a peer
