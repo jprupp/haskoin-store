@@ -140,7 +140,7 @@ import Haskoin.Store.Fleet.Member
     memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Ingest (defaultConfig)
+import Haskoin.Store.Ingest (Config (sweepWait), defaultConfig)
 import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
 import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
@@ -282,6 +282,14 @@ data StoreConfig = StoreConfig
     -- | a peer is asked for blocks if it answers a ping within this long,
     -- or if none does
     blockPing :: !NominalDiffTime,
+    -- | how long a peer asked for its mempool is given to name all of it,
+    -- before the store takes its answer to be whole and may say that its
+    -- mempool is in sync ('Haskoin.Store.Ingest.sweepWait'). The protocol
+    -- has no word for the end of the answer, so the store can only wait.
+    -- The node through its RPC ('nodePeerRpc') says when it has named
+    -- all of it, and is not waited for. Twenty seconds in
+    -- 'Haskoin.Store.Ingest.defaultConfig'.
+    mempoolWait :: !NominalDiffTime,
     -- | disconnect peer if it has been connected this long
     maxPeerLife :: !NominalDiffTime,
     -- | connect to peers using the function 'Haskoin.Node.withConnection'
@@ -668,7 +676,7 @@ ingestCfg ::
 ingestCfg begun cfg node db member validation =
   IngestConfig
     { net = cfg.net,
-      config = defaultConfig,
+      config = defaultConfig {sweepWait = max 1 (round (cfg.mempoolWait * 1000))},
       member,
       -- The first time, the headers too: while the node still takes
       -- them, two thousand at a time, the database catches up with the

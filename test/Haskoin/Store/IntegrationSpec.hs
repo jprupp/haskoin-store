@@ -523,6 +523,7 @@ storeConfig net logger dir redisURL peer granted =
       peerTimeout = 120,
       blockStall = 10,
       blockPing = 5,
+      mempoolWait = 20,
       maxPeerLife = 48 * 3600,
       connect = withConnection,
       nodePeerRpc = Nothing,
