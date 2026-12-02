@@ -69,6 +69,8 @@ module Haskoin.Store.Fleet.Member
     memberLoop,
     memberKeeperLoop,
     memberSubmit,
+    memberProofIds,
+    memberProof,
     memberAlive,
     memberEvents,
     noteEpoch,
@@ -196,6 +198,7 @@ import Haskoin.Store.Fleet.Keeper
     KeeperEnv (..),
     KeeperH,
     Path (..),
+    ProofEntry (..),
     Unjudged (..),
     drainInbox,
     forward,
@@ -205,6 +208,8 @@ import Haskoin.Store.Fleet.Keeper
     keeperSubmit,
     keeperTurn,
     newKeeperH,
+    readProof,
+    readProofIds,
   )
 import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Keeper (Origin (..), defaultKeeperConfig)
@@ -570,6 +575,19 @@ memberKeeperLoop m = case m.keeper of
           void (attempt m.outage m.config.note "judge for the fleet" (drainInbox h (wayFor m) tip))
         else threadDelay 1000000
       go h (if now - before >= 1000000000 then now else before)
+
+-- | The ids of the double-spend proofs of the pool of the fleet, in
+-- hexadecimal, as the keeper wrote them to Redis (@getdsprooflist@ of
+-- Bitcoin Cash Node). Empty on Bitcoin, which has none, and for a fleet
+-- that does not validate, whose pool has no keeper.
+memberProofIds :: Member -> IO [Text]
+memberProofIds m = readProofIds m.redis m.keys
+
+-- | A double-spend proof of the pool of the fleet, by its id or by the id
+-- of the transaction that it is attached to (@getdsproof@ of Bitcoin Cash
+-- Node).
+memberProof :: Member -> Text -> IO (Maybe ProofEntry)
+memberProof m = readProof m.redis m.keys
 
 -- | Judge a transaction that a client of the web server submits with the
 -- mempool of the fleet, as @sendrawtransaction@ of the node does, and put

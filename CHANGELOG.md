@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reorganisations, and makes the pool in Redis its view
   (`Haskoin.Store.Fleet.Keeper`). A store that takes the keeping judges
   the pool in Redis again, as a node loads `mempool.dat`.
+- Double-spend proofs of Bitcoin Cash in Redis and the API: the keeper
+  writes the proofs of its mempool to Redis (`fleet:dsproofs`,
+  `fleet:dsproof-tx`) when they change, and every store answers
+  `GET /dsproof` (the ids, as `getdsprooflist` of Bitcoin Cash Node) and
+  `GET /dsproof/:id` (a proof by its id or by its transaction, as
+  `getdsproof`). `Haskoin.Store.KeeperNodeSpec` checks them against the
+  node's.
 - **A bootstrap from the peer-to-peer network** (`Haskoin.Store.Bootstrap.Peers`,
   source `NodePeers`, `--peer` and `--discover` of `haskoin-store-bootstrap`):
   the headers through haskoin-node, the blocks to the best header less the

@@ -254,12 +254,14 @@ import Haskoin.Store.Fleet.Member
     memberEvents,
     memberNewest,
     memberPoolBody,
+    memberProof,
+    memberProofIds,
     memberSubmit,
     memberTip,
     setHealthy,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Fleet.Keeper (Unjudged (..))
+import Haskoin.Store.Fleet.Keeper (Unjudged (..), proofValue)
 import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest (Standing (..))
 import Haskoin.Store.Ingest.Run (IngestState (..), ingestNamedSTM, ingestState)
@@ -1430,6 +1432,8 @@ handlePaths st cfg =
     lightly (plainList [] (\_ -> return GetPeers) (handlePeers st)),
     lightly (pathHealth st),
     plainList ["limit", "offset"] (\r -> GetMempool <$> opt r <*> off r) (handleMempool st),
+    long (get "/dsproof" [] (handleProofs st)),
+    get "/dsproof/:id" [] (handleProof st),
     marshalledList ["blocks", "notx"] (\r -> GetBlocks <$> need r <*> dflt r) (handleBlocks st),
     pieces (.blockRaw) [] (\r -> GetBlockRaw <$> cap r) (handleBlockRaw st),
     pieces (.blockRaw) [] (\_ -> return GetBlockBestRaw) (handleBlockBestRaw st),
@@ -2218,6 +2222,28 @@ handleMempool st (GetMempool limitM (OffsetParam o)) =
     offset <- checkOffset st o
     let l = Limits (validateLimit wl' False limitM) offset Nothing
     map snd <$> st.query.getMempoolPage l
+
+-- | Handler for @GET \/dsproof@: the ids of the double-spend proofs of the
+-- pool, as @getdsprooflist@ of Bitcoin Cash Node answers with its default
+-- verbosity (0). The keeper of the fleet writes them to Redis
+-- ("Haskoin.Store.Fleet.Keeper"); on Bitcoin, and for a store with no
+-- fleet, the list is empty.
+handleProofs :: WebState -> Req -> IO Response
+handleProofs st _ =
+  withMetrics st (.mempool) $ do
+    ids <- maybe (return []) memberProofIds st.config.store.fleet
+    streamEncoding (toEncoding ids)
+
+-- | Handler for @GET \/dsproof\/:id@: a double-spend proof of the pool, by
+-- its id or by the id of the transaction of the pool that it is attached
+-- to, as @getdsproof@ of Bitcoin Cash Node shows it
+-- ('Haskoin.Store.Fleet.Keeper.proofValue').
+handleProof :: WebState -> Req -> IO Response
+handleProof st r =
+  withMetrics st (.mempool) $ do
+    i <- T.toLower <$> capture r "id"
+    found <- maybe (return Nothing) (`memberProof` i) st.config.store.fleet
+    maybe (raise st ThingNotFound) (streamEncoding . toEncoding . proofValue) found
 
 -- | Middleware that serves @\/events@ over a WebSocket: each new block and
 -- each transaction that enters or leaves the mempool is a message, from the

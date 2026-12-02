@@ -65,6 +65,13 @@ module Haskoin.Store.Fleet.Keeper
     keeperProofs,
     judgedOf,
 
+    -- * Double-spend proofs in Redis
+    ProofEntry (..),
+    readProofIds,
+    readProof,
+    dspIdHex,
+    proofValue,
+
     -- * The inbox of the keeper
     Unjudged (..),
     forward,
@@ -90,6 +97,7 @@ import Data.HashSet qualified as HashSet
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
+import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
@@ -98,6 +106,8 @@ import Data.Text.Encoding qualified as TE
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Control.Concurrent (threadDelay)
+import Data.Aeson ((.=))
+import Data.Aeson qualified as A
 import Database.Redis qualified as R
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Random (randomIO)
@@ -107,14 +117,17 @@ import Haskoin
     Network (..),
     OutPoint (..),
     Tx (..),
-    TxHash,
+    TxHash (..),
     TxIn (..),
     TxOut (..),
     blockHashToHex,
+    encodeHex,
     nullOutPoint,
+    opPushData,
     txHash,
     txHashToHex,
   )
+import Haskoin qualified as H
 import Haskoin.Node (LogLevel (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..), Unspent (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -145,7 +158,13 @@ import Haskoin.Store.Keeper
     whyText,
   )
 import Haskoin.Store.Keeper qualified as K
-import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof)
+import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof
+  ( DoubleSpendProof (..),
+    DspId (..),
+    Spender (..),
+    decodeProof,
+    encodeProof,
+  )
 import Haskoin.Store.Validate
   ( ChainFacts (..),
     TxClass (..),
@@ -202,7 +221,10 @@ data Holding = Holding
     failed :: !(HashSet.HashSet TxHash),
     -- | turns in a row at which the mempool could not be brought to the
     -- fleet tip
-    stuck :: !Int
+    stuck :: !Int,
+    -- | the double-spend proofs last written to Redis; 'Nothing' before
+    -- the first writing, which replaces what an earlier keeper left
+    proofsWritten :: !(Maybe (HashSet.HashSet DspId))
   }
 
 -- | The keeper of a store: the mempool while the store keeps the pool.
@@ -278,7 +300,7 @@ keeperTurn h wayTo tip = do
     (True, Just hd, Just t) -> do
       hd' <- catchUp h.env wayTo t hd
       if hd'.at == t
-        then Just <$> flush h.env hd' {stuck = 0}
+        then Just <$> (flush h.env hd' {stuck = 0} >>= writeProofs h.env)
         else
           -- a keeper that cannot follow the tip for a few turns judges
           -- nothing meanwhile, and writes nothing that the pool takes:
@@ -518,7 +540,8 @@ load env tip = do
         lowFee = HashMap.empty,
         waiting = HashMap.empty,
         failed = HashSet.empty,
-        stuck = 0
+        stuck = 0,
+        proofsWritten = Nothing
       }
   where
     entered td = case td.block of
@@ -736,6 +759,105 @@ keeperSubmit h wayTo tip tx = fmap (fmap (.verdict)) <$> judge h wayTo tip FromC
 -- Bitcoin.
 keeperProofs :: KeeperH -> IO [(DoubleSpendProof, TxHash)]
 keeperProofs h = maybe [] (K.proofs . (.keeper)) <$> readMVar h.holding
+
+-- | A double-spend proof as the pool in Redis keeps it: the proof, and the
+-- transaction of the mempool that it is attached to.
+data ProofEntry = ProofEntry
+  { proof :: !DoubleSpendProof,
+    txid :: !TxHash
+  }
+  deriving (Eq, Show)
+
+-- | The hash of the proofs of the pool in Redis: the id of each proof in
+-- hexadecimal to its transaction (32 bytes) and the proof as the network
+-- sends it. Only the keeper writes it, whole, when its proofs change.
+proofsKey :: FleetKeys -> ByteString
+proofsKey keys = keys.prefix <> "fleet:dsproofs"
+
+-- | The hash from the id of a transaction of the pool, in hexadecimal, to
+-- the id of the proof attached to it.
+proofTxKey :: FleetKeys -> ByteString
+proofTxKey keys = keys.prefix <> "fleet:dsproof-tx"
+
+-- | The id of a proof in hexadecimal, its bytes reversed as Bitcoin Cash
+-- Node shows a @uint256@ (@GetHex@), like the id of a transaction.
+dspIdHex :: DspId -> Text
+dspIdHex i = txHashToHex (TxHash i.get)
+
+-- | Write the double-spend proofs of the mempool to Redis, if they changed
+-- since the last writing: the two hashes are replaced in one
+-- transaction of Redis, so that a reader sees the old set or the new one.
+-- A proof is small and a mempool holds few, so the whole set is written.
+writeProofs :: KeeperEnv -> Holding -> IO Holding
+writeProofs env hd
+  | hd.proofsWritten == Just ids = return hd
+  | otherwise = do
+      let entries = [(TE.encodeUtf8 (dspIdHex d.dspId), encode h <> encodeProof d) | (d, h) <- ps]
+          byTx = [(TE.encodeUtf8 (txHashToHex h), TE.encodeUtf8 (dspIdHex d.dspId)) | (d, h) <- ps]
+      r <- R.runRedis env.redis . R.multiExec $ do
+        _ <- R.del (proofsKey env.keys :| [proofTxKey env.keys])
+        forM_ (nonEmpty entries) (void . R.hmset (proofsKey env.keys))
+        forM_ (nonEmpty byTx) (void . R.hmset (proofTxKey env.keys))
+        return (pure ())
+      case r of
+        R.TxSuccess () -> return hd {proofsWritten = Just ids}
+        _ -> return hd
+  where
+    ps = K.proofs hd.keeper
+    ids = HashSet.fromList [d.dspId | (d, _) <- ps]
+
+-- | A proof as @getdsproof@ of Bitcoin Cash Node shows it: the fields of
+-- its verbosity 1 and 3 that the pool of a store has. @hex@ is the proof
+-- as the network sends it; @dspid@, @txid@ and @outpoint@ are as in the
+-- node; each spender has the fields of the signature hash and its pushes
+-- as a script in hexadecimal (@pushdata.hex@). Left out: @descendants@,
+-- which the pool does not keep, and @pushdata.asm@.
+proofValue :: ProofEntry -> A.Value
+proofValue e =
+  A.object
+    [ "hex" .= encodeHex (encodeProof d),
+      "dspid" .= dspIdHex d.dspId,
+      "txid" .= e.txid,
+      "outpoint" .= A.object ["txid" .= d.outPoint.hash, "vout" .= d.outPoint.index],
+      "spenders" .= map spender [d.spender1, d.spender2]
+    ]
+  where
+    d = e.proof
+    hash256 h = txHashToHex (TxHash h)
+    spender (sp :: Spender) =
+      A.object
+        [ "txversion" .= sp.txVersion,
+          "sequence" .= sp.outSequence,
+          "locktime" .= sp.lockTime,
+          "hashprevoutputs" .= hash256 sp.hashPrevOutputs,
+          "hashsequence" .= hash256 sp.hashSequence,
+          "hashoutputs" .= hash256 sp.hashOutputs,
+          "pushdata" .= A.object ["hex" .= encodeHex (encode (H.Script (map opPushData sp.pushData)))]
+        ]
+
+-- | The ids of the double-spend proofs of the pool in Redis, in
+-- hexadecimal (@getdsprooflist@ of Bitcoin Cash Node).
+readProofIds :: R.Connection -> FleetKeys -> IO [Text]
+readProofIds conn keys =
+  R.runRedis conn (R.hkeys (proofsKey keys)) <&> \case
+    Right ids -> map TE.decodeUtf8Lenient ids
+    Left _ -> []
+
+-- | A double-spend proof of the pool in Redis by its id, or by the id of
+-- the transaction that it is attached to (@getdsproof@ of Bitcoin Cash
+-- Node), both in hexadecimal.
+readProof :: R.Connection -> FleetKeys -> Text -> IO (Maybe ProofEntry)
+readProof conn keys i = R.runRedis conn $ do
+  byTx <- R.hget (proofTxKey keys) (TE.encodeUtf8 i)
+  let dsp = case byTx of
+        Right (Just d) -> d
+        _ -> TE.encodeUtf8 i
+  R.hget (proofsKey keys) dsp <&> \case
+    Right (Just bytes) | B.length bytes > 32 -> do
+      h <- either (const Nothing) Just (decode (B.take 32 bytes))
+      d <- either (const Nothing) Just (decodeProof (B.drop 32 bytes))
+      Just ProofEntry {proof = d, txid = h}
+    _ -> Nothing
 
 -- | Judge a transaction with the mempool, and write to the view what it
 -- changed.
