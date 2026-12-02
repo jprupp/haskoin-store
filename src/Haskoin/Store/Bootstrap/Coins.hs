@@ -28,7 +28,7 @@
 --
 -- A block file is read whole, by a thread that does nothing else, into
 -- memory outside the heap of the runtime, ahead of the task that works on
--- it, and unmasked where it is ('loadedAhead',
+-- it, and unmasked where it is (@loadedAhead@,
 -- 'Haskoin.Store.Settled.Build.Drive.readStart'). The first version read
 -- each file inside its task with 'Data.ByteString.readFile'. Such a read
 -- is one call of the system that the runtime cannot interrupt: the next
@@ -38,7 +38,7 @@
 -- half a second, the files were read one after the other, and the step
 -- took 48 minutes of a bootstrap of Bitcoin. The same holds for a long
 -- call of a kernel: the hash of the coins of a block goes to its kernel
--- in pieces of 256 coins ('addCoinBytes').
+-- in pieces of 256 coins (@addCoinBytes@).
 --
 -- The alternative was to write every output of the chain to a file during
 -- the scan, 4 billion of them for the 160 million that are left: about
