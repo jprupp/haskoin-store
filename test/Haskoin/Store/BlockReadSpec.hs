@@ -13,16 +13,23 @@
 -- blocks spend each other's outputs. Spenders are laid over both: some
 -- settled outputs have a spender under 'SpenderKey', as a tip block
 -- writes one, and the pool spends some settled and some tip outputs.
+--
+-- The same world holds the settled read of many transactions by their
+-- ids ('S.txDataMany', under @getManyTxData@), which reads the undo data
+-- of each block once for all its transactions, to the read of each
+-- transaction alone ('S.txData') and to the read of its whole block
+-- ('S.blockTransactions'): the JSON of each must be the same.
 module Haskoin.Store.BlockReadSpec (spec) where
 
 import Control.Exception (finally)
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, (<=<))
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
+import Data.List (zip4)
 import Data.Maybe (catMaybes)
 import Data.Serialize (encode)
 import Data.Text.Encoding (encodeUtf8)
@@ -36,6 +43,7 @@ import Haskoin
     TxIn (..),
     TxOut (..),
     btcRegTest,
+    headerHash,
     txHash,
     txHashToHex,
   )
@@ -66,6 +74,8 @@ import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Haskoin.Store.Web.Pieces (pieced)
 import System.FilePath ((</>))
 import Test.Hspec
+import Test.Hspec.QuickCheck (modifyMaxSuccess)
+import Test.QuickCheck (Gen, forAll, ioProperty, property, shuffle, sublistOf, (===))
 
 -- | What every test has: the settled files, the database of the tip layer,
 -- the blocks of both, and the pool, whose questions are counted.
@@ -128,8 +138,55 @@ spec = aroundAll withWorld $ do
         n `shouldBe` length b.txs
     it "has blocks with only a coinbase, of more than a piece, spent at the tip and in the pool" $ \w -> do
       map (length . (.txs)) w.tipBlocks `shouldBe` [1, 2, 3, 2, 251, 3]
+
+  describe "settled transactions by their ids" $ do
+    it "are those read one by one and those of their blocks, for every settled transaction at once" $ \w -> do
+      let ids = settledIds w
+      wrong <- differences w ids
+      (length ids > 300, wrong) `shouldBe` (True, [])
+    modifyMaxSuccess (const 20) . it "are those read one by one, in any order, with repeats and unknown ids" $ \w ->
+      property . forAll (askedIds w) $ \ids -> ioProperty $ do
+        wrong <- differences w ids
+        pure (wrong === [])
+    it "are those of the largest block, asked in reverse, through the queries of a request" $ \w -> do
+      let b = snd (maximum [(length b'.txs, b') | b' <- w.settledBlocks])
+          ids = reverse b.txs <> take 5 b.txs
+          json = map (fmap (encodingToLazyByteString . marshalEncoding btcRegTest))
+      many <- getTransactions (queries w) ids
+      one <- concat <$> mapM (getTransactions (queries w) . pure) ids
+      (length b.txs > 2, length many, json many == json one) `shouldBe` (True, length ids, True)
   where
     hexId = encodeUtf8 . txHashToHex
+
+-- | The ids of every transaction of the settled blocks, in their order.
+settledIds :: World -> [TxHash]
+settledIds w = concatMap (.txs) w.settledBlocks
+
+-- | Ids to ask for at once: some settled ones, in any order, some of them
+-- twice, with ids of transactions of the tip layer and of none, which the
+-- settled files do not have.
+askedIds :: World -> Gen [TxHash]
+askedIds w = do
+  let unknown = [tipSpender, poolSpender] <> concatMap (.txs) w.tipBlocks
+  some <- sublistOf (settledIds w)
+  again <- sublistOf some
+  others <- sublistOf unknown
+  shuffle (some <> again <> take 20 others)
+
+-- | The ids whose settled transaction read with the others differs from
+-- the one read alone, or from the one of its block: none when the read of
+-- many is right. Only the ids are shown: never the transactions.
+differences :: World -> [TxHash] -> IO [TxHash]
+differences w ids = do
+  many <- orFail =<< S.txDataMany w.generation ids
+  alone <- mapM (orFail <=< S.txData w.generation) ids
+  blocks <- forM w.settledBlocks $ \b ->
+    orFail =<< S.blockTransactions w.generation (headerHash b.header)
+  let ofBlocks = Map.fromList (concat (catMaybes blocks))
+      byBlock = map (`Map.lookup` ofBlocks) ids
+  pure [h | (h, m, a, b) <- zip4 ids many alone byBlock, m /= a || m /= b]
+  where
+    orFail = either (fail . describeFailure) pure
 
 -- | The queries of a request of the world: the settled files under the
 -- tip layer, with the pool on top.

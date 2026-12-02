@@ -44,7 +44,10 @@
 -- the block, whole, with one read, of which only the entry of the
 -- transaction is decoded, and the spenders of the outputs, with one read,
 -- then the transaction of each spender, which says which of its inputs
--- spends the output. Every lookup that reads a transaction checks
+-- spends the output. 'fullTxs' does the same for several transactions
+-- at once, and reads and decodes the undo data of each block once for
+-- all the transactions of that block that it has ('prevsMany'). Every
+-- lookup that reads a transaction checks
 -- what it read against the index:
 --
 -- * the bytes from one record to the next are one whole transaction;
@@ -85,9 +88,11 @@ module Haskoin.Store.Settled.Read.Txs
 
     -- * What an answer adds to it
     fullTx,
+    fullTxs,
     settledTxData,
     blockUndo,
     prevsOf,
+    prevsMany,
     restorePrevs,
     spendersOf,
     spendersFrom,
@@ -104,6 +109,7 @@ import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
+import Data.Vector qualified as V
 import Data.Bifunctor (first)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Serialize (decode, encode)
@@ -262,6 +268,20 @@ fullTx confirmed found = do
   (prevs, spenders) <- together (prevsOf confirmed.index found) (spendersOf confirmed found)
   pure (settledTxData found prevs spenders)
 
+-- | 'fullTx' for several transactions, in their order, read several at
+-- once. The undo data of a block is read and decoded once for all the
+-- transactions of that block ('prevsMany'): with 'fullTx' for each, a
+-- request for the 6,000 transactions of a block read and decoded the
+-- undo data of the whole block 6,000 times, a cost that grew with the
+-- square of the count. The answers are those of 'fullTx', which stays
+-- for one transaction: it decodes the same undo data once too, and has
+-- nothing to group.
+fullTxs :: Confirmed -> [SettledTx] -> Lookup [TxData]
+fullTxs confirmed found = do
+  (prevs, spenders) <-
+    together (prevsMany confirmed.index found) (inParallel confirmed.index (spendersOf confirmed) found)
+  pure (zipWith3 settledTxData found prevs spenders)
+
 -- | What haskoin-store keeps of a transaction of a block: at its place in
 -- the main chain, never deleted nor replaceable, with the time of its
 -- block.
@@ -312,11 +332,46 @@ prevsOf :: Index -> SettledTx -> Lookup (IntMap Prev)
 prevsOf index found
   | found.position == 0 = pure IntMap.empty
   | otherwise = case found.block.undo of
-      Nothing -> defect TableOfBlocks
-            (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
+      Nothing -> noUndo found
       Just place -> do
         stored <- undoOf index place found.block
         restorePrevs found (listToMaybe (drop (fromIntegral found.position - 1) stored))
+
+-- | 'prevsOf' for several transactions, in their order: the undo data of
+-- each block is read and decoded once, for all the transactions of the
+-- block in the list, and the blocks are read several at once.
+--
+-- The transactions are grouped by the height of their block, and each
+-- group is finished before its undo data is let go: what a group keeps is
+-- the outputs of its own transactions, evaluated. So no more undo data is
+-- held at once than 'prevsOf' held, one block for each read at once,
+-- however many blocks the list names. The entries of a block are put in
+-- an array, as each transaction takes its own: with the list, the walk to
+-- each entry costs the square of the count again, if a smaller one.
+prevsMany :: Index -> [SettledTx] -> Lookup [IntMap Prev]
+prevsMany index found = do
+  let numbered = zip [0 :: Int ..] found
+      -- each group in any order, as each item has its place: prepended,
+      -- as appended would copy the group for each item
+      byBlock = IntMap.elems (IntMap.fromListWith (<>)
+            [(fromIntegral tx.height, [(at, tx)]) | (at, tx) <- numbered, tx.position /= 0])
+  restored <- IntMap.unions <$> inParallel index ofBlock byBlock
+  pure [IntMap.findWithDefault IntMap.empty at restored | (at, _) <- numbered]
+  where
+    ofBlock group = case group of
+      [] -> pure IntMap.empty
+      (_, sample) : _ -> case sample.block.undo of
+        Nothing -> noUndo sample
+        Just place -> do
+          stored <- V.fromList <$> undoOf index place sample.block
+          prevs <- forM group $ \(at, tx) -> (,) at <$> restorePrevs tx (stored V.!? (fromIntegral tx.position - 1))
+          Attempt.io (evaluate (force (IntMap.fromList prevs)))
+
+-- | The failure of a transaction that spends, in a block that the table
+-- of blocks gives no undo data.
+noUndo :: SettledTx -> Lookup a
+noUndo found = defect TableOfBlocks
+      (printf "it gives no undo data to the block at height %d, which has transactions that spend" found.height)
 
 -- | The output that each input of a transaction that is not a coinbase
 -- spends, from its entry of the undo data of its block: one output for

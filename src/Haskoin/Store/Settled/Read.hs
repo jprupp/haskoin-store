@@ -121,8 +121,9 @@ import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as BSS
-import Data.Containers.ListUtils (nubOrdOn)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.List (sortBy)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, isJust)
 import Data.Ord (Down (..), comparing)
 import Data.Serialize (encode)
@@ -175,7 +176,8 @@ import Haskoin.Store.Settled.Read.Index
     settingsAt,
     settingsFor,
   )
-import Haskoin.Store.Settled.Read.Txs (SettledTx (..), findTx, fullTx, prevsOf, readTx, spendersFrom)
+import Haskoin.Store.Settled.Read.Txs
+  (SettledTx (..), findTx, fullTx, fullTxs, prevsMany, readTx, spendersFrom)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxOut (..))
@@ -295,11 +297,18 @@ rawBlock generation hash = runLookup $ case generation.chain.heightOfHash hash >
 txData :: Generation -> TxHash -> IO (Either Failure (Maybe TxData))
 txData generation txid = runLookup (findTx generation.chain txid >>= traverse (fullTx generation.chain))
 
--- | Settled transactions, in the order of the ids, read several at once.
+-- | Settled transactions, in the order of the ids, read several at once:
+-- 'txData' for each id, with the same answers. An id asked twice is read
+-- once, and the undo data of a block once for all the transactions of
+-- that block ('fullTxs'): read for each transaction, it made a request
+-- for many transactions of one block cost the square of their count.
 txDataMany :: Generation -> [TxHash] -> IO (Either Failure [Maybe TxData])
-txDataMany generation txids =
-  runLookup (inParallel generation.index
-        (\txid -> findTx generation.chain txid >>= traverse (fullTx generation.chain)) txids)
+txDataMany generation txids = runLookup $ do
+  let unique = nubOrd txids
+  found <- catMaybes <$> inParallel generation.index (findTx generation.chain) unique
+  datas <- fullTxs generation.chain found
+  let byId = Map.fromList (zip (map (\tx -> tx.txid) found) datas)
+  pure [Map.lookup txid byId | txid <- txids]
 
 -- | Where a settled transaction is, or 'Nothing': for the start of a page.
 txRef :: Generation -> TxHash -> IO (Either Failure (Maybe BlockRef))
@@ -510,7 +519,7 @@ exactAddress :: Generation -> AddressKey -> Address -> Lookup Exact
 exactAddress generation key address = do
   records <- findRecords generation.index key
   numbers <- settledHistory generation.index records Page {from = Nothing, skip = 0, limit = maxBound}
-  kept <- catMaybes <$> inParallel generation.index keep numbers
+  kept <- concat <$> mapM keepSome (inGroups numbers)
   outputs <- settledUnspent generation.index records Nothing maxBound
   (found, _) <- unspentTxs generation.chain generation.keyOf key address outputs
   let unspent = [Numbered {number, output} | (number, output) <- found]
@@ -531,13 +540,20 @@ exactAddress generation key address = do
   where
     network = generation.index.network
     pays script = eitherToMaybe (scriptToAddressBS network script) == Just address
-    keep number = do
-      tx <- readTx generation.chain AddressFile number
-      prevs <- prevsOf generation.index tx
+    -- A thousand transactions at a time, read several at once, with the
+    -- undo data of a block decoded once for those of them in it
+    -- ('prevsMany'), and no more than a thousand held at once
+    keepSome group = do
+      txs <- inParallel generation.index (readTx generation.chain AddressFile) group
+      prevs <- prevsMany generation.index txs
+      pure (catMaybes (zipWith3 keep group txs prevs))
+    inGroups items = case splitAt 1000 items of
+      ([], _) -> []
+      (some, rest) -> some : inGroups rest
+    keep number tx prevs =
       let paid = sum [output.value | output <- tx.tx.outputs, pays output.script]
           mine = any (\output -> pays output.script) tx.tx.outputs || any (\prev -> pays prev.script) prevs
-      pure $
-        if mine
-          then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid},
-                paid :: Word64)
-          else Nothing
+       in if mine
+            then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid},
+                  paid :: Word64)
+            else Nothing
