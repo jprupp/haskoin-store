@@ -107,6 +107,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs now read through. The REST API does not change.
 
 ### Changed
+- **`POST /transactions` is judged by the mempool of the fleet first**, as
+  `sendrawtransaction` of the node judges it, every script run: what the
+  node would refuse is answered 400 with the node's message (such as
+  `min relay fee not met`, `bad-txns-inputs-missingorspent` or
+  `block-script-verify-flag-failed (...)`) and sent to no peer; what
+  it takes enters the pool and is handed over, a spend of a coin that a
+  script locks included, which a store without the RPC of a node refused
+  before. On Bitcoin a transaction that pays no fee is now refused, where
+  it was handed over in silence. A store whose fleet has no keeper
+  publishes as before. `IntegrationSpec` follows: its publishing tests
+  expect the node's messages.
 - The bootstrap is twice as fast inside 4 cores, after its first run on
   Bitcoin took 2 h 48 min (`docs/bootstrap.md`, "The first bootstrap of
   Bitcoin"). The scan hashes the ids, the merkle levels and the address

@@ -253,7 +253,7 @@ spec = do
       forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
         aroundAll (withEnvOf False kind) $
           describe ("Regtest " <> name kind <> " that does not whitelist the store") $
-            it "publishes what it verified, and keeps its node when sent what it cannot verify" strangerTest
+            it "publishes what the mempool took, and keeps its node when sent what a node refuses" strangerTest
       aroundAll (withEnvAt True (Just (30 * 24 * 3600)) BitcoinCore) $
         describe "Regtest Bitcoin Core with blocks of a month ago" $
           it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
@@ -2025,12 +2025,12 @@ httpTest env = do
 
 -- | Transactions posted to the store. A good one is handed to the node
 -- and answered 202 at once; the store asks for it back, and has it a few
--- seconds later. Posted again, it is handed over again. What the store can
--- tell is wrong is refused with the reason: an output it does not know or
--- that is spent, and a signature of a key that does not verify. One that
--- only a node can refuse, here for paying no fee, is refused with the
--- node's reason on Bitcoin Cash, handed over on Bitcoin, and never shows;
--- after it the store still has its node, and publishes the next.
+-- seconds later. Posted again, it is handed over again. What the node
+-- would refuse is refused by the mempool of the fleet, with the message of
+-- @sendrawtransaction@ of the node, and sent to no peer: an output that
+-- nothing has or that a block spent, a signature that does not verify,
+-- and one that pays no fee, which never shows; after them the store still
+-- has its node, and publishes the next.
 publishTest :: Env -> IO ()
 publishTest env = do
   first <- unsent env
@@ -2043,26 +2043,18 @@ publishTest env = do
   let nowhere = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) 0
       orphan =
         Tx first.version [TxIn nowhere i.script i.sequence | i <- take 1 first.inputs] first.outputs [] first.locktime
-  publishTx env orphan >>= \(code, v) -> do
-    code `shouldBe` 400
-    fmap (T.isInfixOf "does not know") (textField "message" v) `shouldBe` Just True
+  publishTx env orphan >>= refusedWith missing
   -- a forged one: the outputs are not those that were signed. The wallets
   -- of both nodes pay to one key, so the store can tell by itself
   second <- unsent env
   let forged = cheaper second
-  publishTx env forged >>= \(code, v) -> do
-    code `shouldBe` 400
-    fmap (T.isInfixOf "does not verify") (textField "message" v) `shouldBe` Just True
+  publishTx env forged >>= refusedWith scriptFails
   (unseen, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash forged)))
   unseen `shouldBe` 404
   -- one that pays no fee, which only a node refuses: Bitcoin Cash Node
   -- says why, Bitcoin Core takes it in silence and does not keep it
   free <- unsentFree env
-  publishTx env free >>= \(code, v) -> case env.node.kind of
-    BitcoinCashNode -> do
-      code `shouldBe` 400
-      fmap (T.isInfixOf "refused") (textField "message" v) `shouldBe` Just True
-    BitcoinCore -> code `shouldBe` 202
+  publishTx env free >>= refusedWith ["min relay fee not met"]
   threadDelay 4000000
   (unpaid, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash free)))
   unpaid `shouldBe` 404
@@ -2072,11 +2064,13 @@ publishTest env = do
   publishBody env (C8.replicate (most + 1) '0') >>= \(c, _) -> c `shouldBe` 413
   -- an output that a block has spent
   void $ mine env 1
-  publishTx env (cheaper first) >>= \(c, e) -> do
-    c `shouldBe` 400
-    fmap (T.isInfixOf "confirmed transaction has spent") (textField "message" e) `shouldBe` Just True
+  publishTx env (cheaper first) >>= refusedWith missing
   -- and the transaction in that block is answered 200: nothing to send
   publishTx env first >>= \(code, v) -> (code, textField "txid" v) `shouldBe` (200, Just firstId)
+  where
+    -- the message of an input that is missing or spent: Bitcoin Core and
+    -- Bitcoin Cash Node say it differently
+    missing = ["bad-txns-inputs-missingorspent", "Missing inputs"]
 
 -- | Post a good transaction: it is answered 202 with its id and a message,
 -- and the store has it a few seconds later, when it has asked for it back.
@@ -2150,13 +2144,40 @@ publishBody env bytes = do
   r <- Wreq.postWith (through env.plain) (env.plain.url <> "/transactions") bytes
   return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
 
--- | A good transaction whose input the store cannot judge, because it
--- would have to run a script: it spends a coin locked by a script of its
--- own, here one that anyone can spend, which the wallet of the node pays
--- first. The script is in a witness script hash on Bitcoin, and in a
--- script hash on Bitcoin Cash.
-unjudged :: Env -> IO Tx
-unjudged env = do
+-- | The answer to a post is a refusal, 400, whose message holds one of
+-- these pieces. A failure shows the code and the whole message.
+refusedWith :: [Text] -> (Int, Value) -> Expectation
+refusedWith whys (code, v) =
+  (code, textField "message" v)
+    `shouldSatisfy` \(c, m) -> c == 400 && maybe False (\t -> any (`T.isInfixOf` t) whys) m
+
+-- | The pieces of the message of a refusal for a script that fails, as
+-- the mempool of the fleet says it after the node, which names the rule
+-- of the script that failed: Bitcoin Core says
+-- @block-script-verify-flag-failed@ for a rule of the chain and
+-- @mempool-script-verify-flag-failed@ for one of relay, Bitcoin Cash
+-- Node @mandatory-script-verify-flag-failed@ and
+-- @non-mandatory-script-verify-flag@.
+scriptFails :: [Text]
+scriptFails = ["script-verify-flag"]
+
+-- | A spend of a coin locked by a script of its own, here one that anyone
+-- can spend, which the wallet of the node pays first. The script is in a
+-- witness script hash on Bitcoin, and in a script hash on Bitcoin Cash.
+-- Only a full node, or the mempool of the fleet, which runs every script,
+-- can judge it: the checks of the store alone run none.
+--
+-- 'unjudged' is good. 'misscripted' shows another script than the one
+-- that the coin is locked to, which every node refuses, and Bitcoin Core
+-- and Bitcoin Cash Node punish the peer that sent it for.
+unjudged, misscripted :: Env -> IO Tx
+unjudged env = spendShowing env "\x51"
+misscripted env = spendShowing env "\x52"
+
+-- | A spend of a coin locked to the script that anyone can spend, which
+-- shows this script.
+spendShowing :: Env -> C8.ByteString -> IO Tx
+spendShowing env shown = do
   let script = "\x51" :: C8.ByteString
       locked
         | env.net.segWit = H.PayWitnessScriptHash (sha256 script)
@@ -2165,33 +2186,36 @@ unjudged env = do
   tx <- spendingTo env coin
   return $
     if env.net.segWit
-      then tx {witness = [[script]]}
-      else withInputs tx (map (withScript (encode (H.Script [H.opPushData script]))) tx.inputs)
+      then tx {witness = [[shown]]}
+      else withInputs tx (map (withScript (encode (H.Script [H.opPushData shown]))) tx.inputs)
 
 -- | A node that does not whitelist the store, which is what a node makes
 -- of any peer it did not choose.
 --
 -- Such a node may close every connection of a peer that sends it a
 -- transaction it finds invalid, and Bitcoin Cash Node does. So the store
--- sends a peer only what it has verified, and refuses what was measured to
--- cost it its connections: a transaction whose signature it cannot judge,
--- a push in a longer form than it needs, and on Bitcoin Cash more tokens
--- out than in. None reaches the node; the store keeps the connection it
--- had to it, and publishes the next good transaction.
+-- sends a peer only what the mempool of the fleet took, which judges a
+-- transaction as @sendrawtransaction@ of the node does and runs every
+-- script: a spend of a coin that a script locks is published when it is
+-- good, and refused when it shows another script. A push in a longer form
+-- than it needs, and on Bitcoin Cash more tokens out than in, which were
+-- measured to cost the store its connections, are refused too. None of
+-- those reaches the node; the store keeps the connection it had to it, and
+-- publishes the next good transaction.
 strangerTest :: Env -> IO ()
 strangerTest env = do
   peersBefore <- peerIds
   unsent env >>= published
-  -- a spend of a coin that a script locks: the store cannot tell a good
-  -- one from one that the node would close its connections over
-  forged <- unjudged env
-  refused "cannot verify" forged
+  -- a spend of a coin that a script locks: the mempool of the fleet runs
+  -- the script, as the node would
+  unjudged env >>= published
+  misscripted env >>= refused scriptFails
   -- a signature pushed in a longer form than it needs, which Bitcoin Cash
   -- Node closes every connection over, and Bitcoin Core does not relay
   legacy <- legacySpend env
-  refused "longer form" (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
+  refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
   -- more tokens out than in, which Bitcoin Cash Node closes them over too
-  when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused "inputs do not hold"
+  when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused ["token"]
   unsent env >>= published
   -- the store kept the connection that it had to the node all along
   threadDelay 1000000
@@ -2207,9 +2231,7 @@ strangerTest env = do
       publishTx env tx >>= \(code, _) -> code `shouldBe` 202
       waitFor "the node to have the transaction" $
         elem (txHashToHex (txHash tx)) <$> rawMempool env.node
-    refused why tx =
-      publishTx env tx >>= \(code, v) ->
-        (code, fmap (T.isInfixOf why) (textField "message" v)) `shouldBe` (400, Just True)
+    refused whys tx = publishTx env tx >>= refusedWith whys
     -- every push with a byte of length, even where the opcode says it
     longer bytes = case decode bytes of
       Right (H.Script ops) -> encode (H.Script (map lengthened ops))
@@ -2276,10 +2298,13 @@ inflatedTokens env = do
 -- | A store that was given the RPC of its node publishes through it. A
 -- transaction that the node does not take is refused with the node's
 -- reason, on Bitcoin Core too, which says nothing to a peer. A good
--- transaction whose signature the store cannot judge is published, where
--- a store without the RPC refuses it. And when the RPC does not answer,
--- what the store verified goes to the peers. Each that is published is
--- answered 202.
+-- spend of a coin that a script locks is published by each server: the
+-- mempool of the fleet ran its script, so a server without the RPC, or
+-- whose RPC does not answer, hands it to the peers. (A store that keeps
+-- no mempool of the fleet publishes such a spend over RPC only, which
+-- "Haskoin.Store.Web.PublishSpec" tests.) And when the RPC does not
+-- answer, what the store verified goes to the peers. Each that is
+-- published is answered 202.
 askTest :: Env -> IO ()
 askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listening $ \(deaf, deafServer) ->
   withRamDir $ \dir -> do
@@ -2288,7 +2313,7 @@ askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listeni
         asking = env {plain = server} :: Env
         unanswered = env {plain = deafServer} :: Env
         up e = (== 200) . fst <$> getJSON e.plain "/block/best?notx=true"
-        refused why (code, v) = (code, fmap (T.isInfixOf why) (textField "message" v)) `shouldBe` (400, Just True)
+        handed (code, v) = (code, fmap (T.isInfixOf "Handed over") (textField "message" v)) `shouldBe` (202, Just True)
         -- an RPC that does not answer: a socket that nothing listens on
         withBoth go =
           withAsync (runWebSocket (rpc' env.node.rpcSocket) sock) $ \a ->
@@ -2297,19 +2322,18 @@ askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listeni
     withBoth $ do
       waitFor "the server that has the RPC of the node" (up asking)
       waitFor "the server whose node does not answer" (up unanswered)
-      unsentFree env >>= publishTx asking >>= refused "min relay fee not met"
+      unsentFree env >>= publishTx asking >>= refusedWith ["min relay fee not met"]
       unsent env >>= publishTx asking >>= \(code, v) -> do
         code `shouldBe` 202
         fmap (T.isInfixOf "full node took") (textField "message" v) `shouldBe` Just True
-      -- not judged by the store: over RPC only
+      -- its script run by the mempool of the fleet: to the peers without
+      -- the RPC, or when it does not answer
       first <- unjudged env
-      publishTx env first >>= refused "cannot verify"
-      publishTx unanswered first >>= refused "cannot verify"
+      publishTx env first >>= handed
+      publishTx unanswered first >>= handed
       publishTx asking first >>= \(code, _) -> code `shouldBe` 202
       -- verified by the store: to the peers when the RPC does not answer
-      unsent env >>= publishTx unanswered >>= \(code, v) -> do
-        code `shouldBe` 202
-        fmap (T.isInfixOf "Handed over") (textField "message" v) `shouldBe` Just True
+      unsent env >>= publishTx unanswered >>= handed
 
 -- | Pay a script from the wallet of the node, and give the coin: where it
 -- is, and the output that holds it.
@@ -2388,8 +2412,7 @@ multisigTest env = do
       twoOfThree = H.PayMulSig (map (H.wrapPubKey True) points) 2
       right = either (fail . ("Could not make the transaction: " <>)) return
       published tx = do
-        publishTx env (cheaper tx) >>= \(code, v) ->
-          (code, fmap (T.isInfixOf "cannot verify") (textField "message" v)) `shouldBe` (400, Just True)
+        publishTx env (cheaper tx) >>= refusedWith scriptFails
         handedOver env tx
       -- signed by the first two keys, the old way
       old locked hashType = do
@@ -2491,9 +2514,7 @@ tokenTest env = do
   spendTx <-
     rpc env.node "createrawtransaction" [spending (txHashToHex (txHash genesis)), toJSON [holding 0.002]]
       >>= signed env Nothing
-  publishTx env (cheaper spendTx) >>= \(code, v) -> do
-    code `shouldBe` 400
-    fmap (T.isInfixOf "does not verify") (textField "message" v) `shouldBe` Just True
+  publishTx env (cheaper spendTx) >>= refusedWith scriptFails
   published spendTx
   category <- case coin ! "txid" of
     String t | Just c <- hexToTxHash t -> return c

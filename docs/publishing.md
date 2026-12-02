@@ -16,6 +16,14 @@ only when a node announces it back to the store. The cost: a 202 does not
 say that the network took the transaction, and without the RPC of a node
 the store publishes only what it can verify.
 
+When the fleet has a keeper, which holds the mempool of the node
+([mempool.md](mempool.md)), the transaction is judged by that mempool
+first, as `sendrawtransaction` of the node judges it, every script run.
+What the node would refuse is answered 400 with the node's message, and
+nothing is sent. What it takes enters the pool, and is handed over from
+step 3 on, a spend of any script included. The checks of step 2 are for
+a store that no keeper answers.
+
 ## Words used here
 
 The shared words, such as store, peer and the pool, are in
@@ -292,8 +300,8 @@ closes the store's connections over a transaction.
 | --- | --- |
 | haskoin-core, `VerdictSpec` and `SignatureSpec` | The Schnorr signatures of Bitcoin Cash Node and transactions signed by its wallet. Inputs of each kind in the tables above: verified, forged and unseen. |
 | `Haskoin.Store.Web.PublishSpec` | The checks of step 2 and the rules of tokens. Publishing to peers that do as they are told: take it, refuse it, close the connection, cannot be reached. Publishing over RPC. A transaction the store has in a block or unconfirmed. The schedule of asking for it back. |
-| `IntegrationSpec`, "hands what it verified to its peers" | Against Bitcoin Core and Bitcoin Cash Node. A good transaction is answered 202, is in the node's mempool, and comes to the store. A forged one, an unknown or spent output and a body that is too long are refused. One that pays no fee is refused with the reason on Bitcoin Cash, handed over on Bitcoin, and never shows. One in a block is answered 200. |
-| `IntegrationSpec`, "that does not whitelist the store" | Three things are refused: what the store cannot verify, a push in a longer form than it needs and, on Bitcoin Cash, more tokens out than in. The store keeps the connection it had to its node all along, and hands over the next good one. |
+| `IntegrationSpec`, "hands what it verified to its peers" | Against Bitcoin Core and Bitcoin Cash Node, with a keeper. A good transaction is answered 202, is in the node's mempool, and comes to the store. A forged one, an unknown or spent output and one that pays no fee are refused with the node's message, and never show; a body that is too long is refused. One in a block is answered 200. |
+| `IntegrationSpec`, "that does not whitelist the store" | A good spend of a coin that a script locks is handed over. Three things are refused with the node's message: a spend that shows another script than the coin's, a push in a longer form than it needs and, on Bitcoin Cash, more tokens out than in. The store keeps the connection it had to its node all along, and hands over the next good one. |
 | `IntegrationSpec`, four more tests | "publishes over the RPC of its node", "publishes spends of a multisig", "publishes transactions that make and spend tokens" and "sends again a payment that the nodes forgot". |
 
 Not tested: a store with several peers.

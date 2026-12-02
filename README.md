@@ -1024,7 +1024,12 @@ The store does not check scripts, so a transaction that a client posts
 never goes into its mempool directly: anyone could show a payment that will
 never confirm. It is handed over, and comes in when a node announces it.
 
-- **Checked first**: that the inputs exist and are not spent, that a
+- **Judged by the mempool of the fleet first**, when the fleet has a
+  keeper: as `sendrawtransaction` of the node judges it, every script
+  run. What the node would refuse is answered 400 with the node's
+  message, and nothing is sent; what it takes enters the pool and is
+  handed over as below, without the checks of the next point.
+- **Checked otherwise**: that the inputs exist and are not spent, that a
   coinbase is old enough, the amounts, the lock time, the version, that
   the input scripts only push data in its shortest form, the tokens of
   Bitcoin Cash, the size and the dust rule of relay, and the signature of
@@ -1041,10 +1046,11 @@ never confirm. It is handed over, and comes in when a node announces it.
   answer, the transaction goes to the peers.
 - **To a peer, only what the store verified.** A peer that is sent a
   transaction it finds invalid may close every connection of the store,
-  and Bitcoin Cash Node does. So a transaction with an input that the store
-  cannot verify, a script that is not a key or a multisig, is refused
-  unless there is an RPC to send it over; and so are the transactions that
-  were measured to cost the store its connections.
+  and Bitcoin Cash Node does. So, when no keeper judged it, a transaction
+  with an input that the store cannot verify, a script that is not a key
+  or a multisig, is refused unless there is an RPC to send it over; and so
+  are the transactions that were measured to cost the store its
+  connections.
 - **Whitelist the store on your nodes** (`-whitelist` in Bitcoin Core and
   Bitcoin Cash Node), and tell the store what they grant
   (`--peer-permission`). A node announces to a whitelisted peer without

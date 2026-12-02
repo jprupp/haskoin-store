@@ -15,6 +15,13 @@
 --
 -- = What it does
 --
+-- 0. __Ask the mempool of the fleet__ ('Publishing'.@pool@), where a store
+--    of the fleet keeps it: it judges the transaction as
+--    @sendrawtransaction@ of the node does, every script run. What it
+--    refuses is answered with the node's message ('NotPooled'), and
+--    nothing is sent; what it takes skips step 1. A store that no keeper
+--    answers goes on with step 1.
+--
 -- 1. __Check__ what the store can decide from its own index ('judge'): the
 --    coins, the amounts, the lock time, the rules of relay that do not
 --    change, the form of the input scripts, the tokens of Bitcoin Cash, and
@@ -75,8 +82,9 @@
 --
 -- = What it cannot do
 --
--- Only a full node runs a script. The store refuses a spend of a coin that
--- a script locks unless it has the RPC of a node to send it over. It does
+-- Only a full node, or the mempool of the fleet, runs a script. Without a
+-- keeper, the store refuses a spend of a coin that a script locks unless
+-- it has the RPC of a node to send it over. It does
 -- not know whether the network took a transaction until it sees it: a
 -- client that wants to know watches for it, or posts it again.
 module Haskoin.Store.Web.Publish
