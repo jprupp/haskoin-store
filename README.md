@@ -709,7 +709,11 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   the raw blocks (`/block/.../raw`), and the blocks of the Blockchain.info
   API (`/blockchain/rawblock/:block`, `/blockchain/block-height/:height`).
   The first byte leaves sooner and the server holds two hundred
-  transactions, not the whole answer. These answers have no
+  transactions, not the whole answer. A block is the exception: its
+  transactions are read with one read of the block, from the settled
+  files or from the block files, and then sent a hundred at a time, so
+  the server holds the block (`docs/settled-api.md`, "The transactions
+  of a block"). These answers have no
   `Content-Length`. What can refuse a request is checked before the first
   byte; a failure after it ends the answer before it is complete. Lists
   that the client names, such as `/transactions?txids=`, are read whole

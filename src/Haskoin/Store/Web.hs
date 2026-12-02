@@ -1942,19 +1942,34 @@ handleTxsRaw st (GetTxsRaw txids) = do
     listOf items = "[" <> mconcat (intersperse "," items) <> "]"
     quoted bytes = "\"" <> rawHex bytes <> "\""
 
--- | The hashes of the transactions of a block. Responds with an error if
--- not found.
-getTxsBlock :: WebState -> H.BlockHash -> IO [TxHash]
-getTxsBlock st h = st.query.getBlock h >>= maybe (raise st ThingNotFound) (return . (.txs))
+-- | A block by hash. Responds with an error if not found.
+getTxsBlock :: WebState -> H.BlockHash -> IO BlockData
+getTxsBlock st h = st.query.getBlock h >>= maybe (raise st ThingNotFound) return
 
 -- | Handler for @GET \/transactions\/block\/:block@: the transactions of a block, in pieces.
+--
+-- = One read of a settled block
+--
+-- The transactions of a settled block are read with one read of the
+-- whole block, which gives them with the outputs that they spend and the
+-- spenders of their outputs ('getBlockTransactions'), and are then
+-- encoded a piece at a time, so that the first bytes still leave early.
+-- Read one at a time, each transaction cost a lookup of its id, a read of
+-- its own, a read of the undo data of the block and one of the spenders,
+-- and a read of the database and of the pool. The price is memory: the
+-- whole block is held until its last piece is written, up to 32 MB of
+-- block on Bitcoin Cash, and several times that decoded. A block of the
+-- tip layer, or any block of a store without settled files, is read by
+-- key a piece at a time, as before.
 handleTxsBlock :: WebState -> GetTxsBlock -> IO [(Int, IO [Transaction])]
-handleTxsBlock st (GetTxsBlock h) = transactionPieces st.query <$> getTxsBlock st h
+handleTxsBlock st (GetTxsBlock h) = st.query.getBlockTransactions pieceSize =<< getTxsBlock st h
 
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
+-- A settled block is read once, and its transactions are cut out of it
+-- ('getBlockTxBytes'), with the memory that 'handleTxsBlock' says.
 handleTxsBlockRaw :: WebState -> GetTxsBlockRaw -> IO [Piece]
 handleTxsBlockRaw st (GetTxsBlockRaw h) =
-  listPieces hex . pieced pieceSize (fmap catMaybes . st.query.getManyTxBytes) =<< getTxsBlock st h
+  listPieces hex =<< st.query.getBlockTxBytes pieceSize =<< getTxsBlock st h
   where
     hex bytes = unsafeToEncoding ("\"" <> rawHex bytes <> "\"")
 
@@ -3600,7 +3615,8 @@ handleBinfoBlockHeight st req =
       concat [around comma mempty block | (comma, block) <- zip ("" : repeat ",") blocks]
 
 -- | The pieces of a block as Blockchain.info, with its transactions as
--- they are read.
+-- they are read: of a settled block, from one read of the whole block,
+-- as 'handleTxsBlock' says.
 --
 -- The block is encoded without its transactions, which are the last thing
 -- in it, and they are put where the empty list was. Should the encoding of
@@ -3609,9 +3625,9 @@ handleBinfoBlockHeight st req =
 binfoBlockPieces :: WebState -> Bool -> BlockData -> IO [Piece]
 binfoBlockPieces st numtxid b = do
   nhs <- fmap catMaybes $ st.query.getBlocksAtHeight (b.height + 1) >>= mapM (st.query.getBlock)
+  txs <- st.query.getBlockTransactions pieceSize b
   let h x = H.headerHash x.header
       nxt = [h n | n <- nhs, n.header.prev == h b]
-      txs = transactionPieces st.query b.txs
       -- as 'toBinfoBlock' makes it, with the number of the transactions
       -- that are not in it yet
       bare =

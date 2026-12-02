@@ -87,6 +87,7 @@ module Haskoin.Store.Settled.Read
     settledHash,
     blockByHash,
     blockTransactions,
+    blockTxBytes,
     rawBlock,
 
     -- * Transactions
@@ -154,7 +155,7 @@ import Haskoin.Store.Settled.Read.Addresses
     settledUnspent,
     unspentTxs,
   )
-import Haskoin.Store.Settled.Read.Blocks (TxList (..), blockData, blockTxs)
+import Haskoin.Store.Settled.Read.Blocks (TxList (..), blockData, blockRawTxs, blockTxs)
 import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..), settledOnly)
 import Haskoin.Store.Settled.Read.Index
   ( Failure (..),
@@ -261,6 +262,16 @@ blockTransactions :: Generation -> BlockHash -> IO (Either Failure (Maybe [(TxHa
 blockTransactions generation hash = case generation.chain.heightOfHash hash of
   Nothing -> pure (Right Nothing)
   Just height -> runLookup (blockTxs generation.chain height)
+
+-- | The transactions of a settled block as the bytes of the network, in
+-- their order in it, cut out of one read of the whole block, whose merkle
+-- root is compared with its header. 'Nothing' for a block that is not
+-- settled. A transaction read alone ('rawTx') costs a lookup of its id
+-- and a read of its own: this is for all the transactions of a block.
+blockTxBytes :: Generation -> BlockHash -> IO (Either Failure (Maybe [ByteString]))
+blockTxBytes generation hash = runLookup $ case generation.chain.heightOfHash hash >>= generation.chain.entryAt of
+  Nothing -> pure Nothing
+  Just entry -> Just <$> blockRawTxs generation.index entry
 
 -- | A settled block as the bytes of the network, with one read of the
 -- block files. Its header is compared with the table of blocks.
