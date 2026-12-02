@@ -134,6 +134,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   processor, and not at all for a folder without a key. The coins step
   grouped its blocks by file in a quadratic way, as two places of the
   REST source did: the first file of Bitcoin holds 120,000 blocks.
+- The third round on the bootstrap (`docs/bootstrap.md`, "The third
+  round"). The sort kernel starts its digits after the bits that every
+  key shares and sorts out of place each group that fits a spare of
+  1 MiB (`haskoin_store_sort_spare`): the funding records of the
+  addresses 55 to 49 ns a record, the records of the ids 38 to 33, four
+  sorts at once. The headers run beside the coins, and the coins beside
+  the address file when the budget is three times what they hold
+  (`coinsBeside`; `reserved` of the settings of the first build gives
+  that memory to them).
+  `--bench` prints the threads of the join, the ids and the addresses,
+  and `--keep` keeps the files of the steps of the settled files too.
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
   -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
   ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.

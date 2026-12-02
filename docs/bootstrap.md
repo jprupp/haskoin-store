@@ -84,7 +84,9 @@ at a random place, in a file or in a database.
 
 Steps 2 to 6 are the first build of
 [haskoin-indexer](https://github.com/jprupp/haskoin-indexer), taken into
-the store: see "What comes from haskoin-indexer".
+the store: see "What comes from haskoin-indexer". The steps run in this
+order, but for two that run beside others: the coins beside the
+addresses, when the memory holds both, and the headers beside the coins.
 
 ### 1. Take
 
@@ -272,7 +274,8 @@ later transaction: its blocks are sorted by id. The join does not care.
 ### 5 and 6. Ids and addresses
 
 Both are bucket sorts of hashes, so the buckets are even. The address file
-is written last: it needs the bits of step 4.
+is written last: it needs the bits of step 4. The coins (step 8) run
+beside it when the memory holds both: see there.
 
 ### 7. Headers
 
@@ -281,12 +284,25 @@ the headers of the chain, in order, through `connectBlocks` of
 haskoin-core: each must have the work that the difficulty rules ask of it,
 and the chain must be the one of the anchor of the network.
 
-It takes a second for 3,000 blocks, on one core. It is not measured on a
-main network.
+It takes a second for 3,000 blocks, on one core, and 46 seconds for the
+978,376 blocks of Bitcoin on the owner's server. It runs beside the coins,
+in a thread of its own: neither reads what the other writes, and the
+coins keep some 2.8 cores of 4 busy.
 
 ### 8. Coins
 
-The bits of step 4 say which outputs are unspent. This step reads the
+The bits of step 4 say which outputs are unspent. This step needs them,
+`txs.dat` and `blocks.dat`, and nothing else of the settled files: all
+three are there once the ids (step 5) are complete, and no step after
+those scans again. So it starts then, beside the address file (step 6),
+when the budget of memory is three times what the coins hold at least
+(`coinsBeside`: 512 MiB for each task and 512 MiB more, 2.5 GiB on 4
+cores, so 7.5 GiB). The address file is then planned with the budget less
+that. With less memory the coins wait for the settled files. The marker
+of the coins names the block that they end at, so a marker of a chain
+that a later start left is not taken.
+
+This step reads the
 block files once more, one task for each file, read ahead as the scan
 reads them. For a block it reads the places of its transactions in
 `txs.dat` and gives them with the bits to the coins kernel
@@ -503,6 +519,7 @@ user. A start looks at the folders and goes on.
 | no marker of the take | removes the block files that a take left, and takes again |
 | the marker of the take | maps the store's files, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
 | the manifest, and no marker of the coins | reads the coins again |
+| no manifest, and a marker of the coins of the same end block | goes on with the settled files, and takes the coins of the marker: the coins ran beside the addresses and were complete |
 | the marker of the coins | checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
 
 The chain is the chain of the first start. A build that starts again never
@@ -545,8 +562,8 @@ haskoin-store-bootstrap \
 | `--cores N` | `CORES` | the cores to use (all) |
 | `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
 | `--margin BLOCKS` | `MARGIN` | how far below the best block of the files the bootstrap ends (100) |
-| `--keep` | `KEEP` | keep the temporary files |
-| `--bench` | `BENCH` | print, for each step, its seconds on the clock and of processor, the bytes read and written, the most memory and the heap allocated; and where the threads of the scan spent their time |
+| `--keep` | `KEEP` | keep the temporary files, those of the steps of the settled files too, so that a step can be run again alone |
+| `--bench` | `BENCH` | print, for each step, its seconds on the clock and of processor, the bytes read and written, the most memory and the heap allocated; and where the threads of the scan, the join, the ids and the addresses spent their time |
 
 Each option has an environment variable, named as those of
 `haskoin-store`: the long name in capitals, dashes as underscores. The
@@ -900,6 +917,76 @@ little margin.
   place at places that the caches do not hold, is the first suspect.
 - The reads: their time is the time of the drive and of its decryption,
   which the system does on threads outside the unit.
+
+### The third round
+
+The second round left an estimate of 57 to 59 minutes on the owner's
+server, too close to the hour. This round looked at the steps after the
+scan: the addresses (1,358 seconds of processor), the join (547) and the
+ids (161), then at what can run at once. Each change gave the same coins
+(`11cce306...f01b`) and the same settled files, byte for byte, on the
+made-up chain.
+
+**Where the steps after the scan spend their time.** `--bench` now prints
+the threads of the join, the ids and the addresses, as it did those of
+the scan, and `--keep` keeps the files of each step, so that one step can
+be run again alone, from a cold cache. On the made-up chain inside 4
+cores, in seconds on the clock summed over the threads: the addresses
+read 2.2, mark 0.3, sort 3.2, pack 5.2; the join reads 3.9, indexes 0.5,
+joins 0.8; the ids sort 0.6. The join is the time of the drive and, on
+the server, of the memory: its kernel takes about 34 ns a spend on one
+core here, 47 with four at once, each a miss in a table of 456 MB that
+no cache holds.
+
+**What changed:**
+
+1. The sort kernel (`cbits/haskoin_store_sort.c`) starts its digits
+   after the bits that every key shares, where the first byte of a bucket
+   of the addresses split it in two only; sorts out of place, in a spare
+   of 1 MiB that each task holds, every group that fits in it; and sorts
+   the groups of 32 records or fewer of those by the first 8 bytes of
+   their keys and their ranks, then copies each record once. Four sorts
+   at once on four cores: the funding records of the addresses 55 to 49
+   ns a record, the records of the ids 38 to 33, the history records 44
+   unchanged. The ids plan the spares in their memory
+   (`TxidsPlan.planMemory`).
+2. The headers run beside the coins, in a thread of their own: 46 seconds
+   on one core on the server, which the coins, at 2.8 cores, left free.
+3. The coins run beside the addresses when the memory holds both (step
+   8): on the made-up chain inside 4 cores, the addresses and the coins
+   took 31.8 seconds one after the other and 31.3 at once (`--memory
+   8G`, in a run that held 2.1 GB at most). On the server, the addresses and the
+   coins took 1,570 seconds and 4,413 seconds of processor: four cores
+   cannot do that in less than 1,103.
+
+`--bench` counts the processor and the heap of the whole process: when
+the coins run beside the addresses, the cost that it prints for each
+includes the other.
+
+**Tried, and not kept:**
+
+- A spare of 8 MiB, or as large as the bucket: faster for one sort alone,
+  no faster with four at once, and memory that a task of the addresses
+  does not have.
+- Huge pages (`MADV_HUGEPAGE`) for the table of the join, and a pipeline
+  of prefetches in its kernel: no gain on this machine, where the table
+  misses the caches either way. The server is another processor
+  (Skylake, with fewer entries for pages): its setting of transparent
+  huge pages is to be read in its next run.
+- The join and the ids at once: the ids would have less memory, so more
+  passes over their input, and the file of ids, 13 GB on Bitcoin, would
+  be on the drive before the records of the join are deleted. With the
+  cores already busy on the server, it would gain at most a minute.
+
+**Extrapolated, not measured.** The sorts take some 20 to 30 seconds off
+the addresses and the ids; the headers beside the coins up to 46
+seconds, if a core is free; the coins beside the addresses 2 to 6
+minutes, as the cores and the drive allow. So the run of the second
+round, estimated at 57 to 59 minutes, should take 52 to 56.
+
+**The next suspects:** the packing of the addresses, in Haskell, is the
+largest share of their threads (5.2 of 11 seconds); and the join on the
+server took four times what its kernel takes here for each spend.
 
 ## Not written yet
 
