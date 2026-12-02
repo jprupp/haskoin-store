@@ -167,6 +167,7 @@ import Haskoin
     nullOutPoint,
     scriptToAddressBS,
     txHash,
+    txHashToHex,
   )
 import Haskoin.Node (LogLevel (..))
 import Haskoin.Store.Common (Limits (..), Replaced (..), StoreRead (..), loopForever)
@@ -601,7 +602,10 @@ wayFor m from to =
     Way b -> Path (map (.tx) b.abandoned) (map (.tx) b.added)
     NoWay -> Lost
     TooFar -> Lost
-    Unreadable -> NotYet
+    -- the view of the tip that the keeper was at is gone: the keeper
+    -- never sees it again, and starts from the pool, which the move of
+    -- the tip brought to the new tip
+    Unreadable -> Lost
     Unsettled -> NotYet
 
 -- | Find out whether Redis lost its data since this store's last turn.
@@ -1443,6 +1447,8 @@ memberOffer'' timed refuse m vouched time tx =
           -- another store keeps the pool: it judges, through the inbox
           j <- maybe (forwarded h') return judged
           mapM_ refuse j.refusal
+          m.config.note LevelDebug . T.unwords $
+            ["Pool verdict on", txHashToHex h, ":", T.pack (show j.verdict), maybe "" (.reason) j.refusal]
           return j.verdict
         _ -> plainOffer at tip
   where

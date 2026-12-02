@@ -80,7 +80,7 @@ module Haskoin.Store.Fleet.Keeper
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Monad (foldM, forM, forM_, unless, void)
+import Control.Monad (foldM, forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -199,7 +199,10 @@ data Holding = Holding
     waiting :: !(HashMap.HashMap TxHash Tx),
     -- | children whose package with a parent refused for its fee was
     -- refused too: they are not tried again
-    failed :: !(HashSet.HashSet TxHash)
+    failed :: !(HashSet.HashSet TxHash),
+    -- | turns in a row at which the mempool could not be brought to the
+    -- fleet tip
+    stuck :: !Int
   }
 
 -- | The keeper of a store: the mempool while the store keeps the pool.
@@ -272,7 +275,19 @@ keeperTurn h wayTo tip = do
     (True, Nothing, Just t) -> do
       h.env.note LevelInfo ("This store keeps the pool now, at " <> blockHashToHex t)
       Just <$> load h.env t
-    (True, Just hd, Just t) -> Just <$> (catchUp h.env wayTo t hd >>= flush h.env)
+    (True, Just hd, Just t) -> do
+      hd' <- catchUp h.env wayTo t hd
+      if hd'.at == t
+        then Just <$> flush h.env hd' {stuck = 0}
+        else
+          -- a keeper that cannot follow the tip for a few turns judges
+          -- nothing meanwhile, and writes nothing that the pool takes:
+          -- it starts again from the pool at the tip
+          if hd'.stuck >= 5
+            then do
+              h.env.note LevelInfo "The keeper could not follow the tip: it starts from the pool again"
+              Just <$> load h.env t
+            else return (Just hd' {stuck = hd'.stuck + 1})
     (True, held, Nothing) -> return held
   where
     -- a turn that fails changes nothing, and the next one tries again
@@ -286,7 +301,10 @@ catchUp env wayTo tip hd
   | hd.at == tip = return hd
   | otherwise =
       wayTo hd.at tip >>= \case
-        NotYet -> return hd
+        NotYet -> do
+          env.note LevelDebug $
+            "The keeper cannot follow the tip yet, from " <> blockHashToHex hd.at <> " to " <> blockHashToHex tip
+          return hd
         Lost -> do
           env.note LevelInfo "The pool started again: the keeper starts from it"
           load env tip
@@ -470,6 +488,10 @@ resync env hd = do
 -- it entered, and what is refused leaves Redis.
 load :: KeeperEnv -> BlockHash -> IO Holding
 load env tip = do
+  -- without a view of the tip nothing could be judged, and the view in
+  -- Redis would be emptied: the turn fails, and the next tries again
+  viewed <- withViewAt env.views tip (\_ -> return ())
+  when (viewed == Nothing) $ fail ("no view of the database at " <> show (blockHashToHex tip))
   now <- seconds
   let pool = env.poolAt (encode tip)
   ids <- map snd <$> pool.page 0 0
@@ -495,7 +517,8 @@ load env tip = do
         dirty = True,
         lowFee = HashMap.empty,
         waiting = HashMap.empty,
-        failed = HashSet.empty
+        failed = HashSet.empty,
+        stuck = 0
       }
   where
     entered td = case td.block of
