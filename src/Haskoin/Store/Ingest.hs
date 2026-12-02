@@ -44,6 +44,13 @@
 --   connects; when a peer that is none connects, the sources are read
 --   again.
 --
+-- * __A source has answered when it says so, or when it had the time.__
+--   A peer cannot say that it has named its whole mempool: the protocol
+--   has no word for it, so it is given a time ('sweepWait'). The RPC of a
+--   node can ('SourceUp', 'Answered'), and is not waited for. What the
+--   store says of its mempool ('standing') depends on it, and nothing
+--   that the machine does.
+--
 -- * __Giving up is allowed, and remembered.__ When there is no room, when
 --   a peer goes, when a request gets no answer, the id is given up with a
 --   reason and the machine is /dirty/. A dirty machine reads the whole
@@ -158,6 +165,11 @@ data Config = Config
     maxWindow :: !Int,
     -- | how long a request waits for its answer
     patience :: !Tick,
+    -- | how long a source that does not say when it has named its whole
+    -- mempool is given to name it, from when it was asked, before the
+    -- machine says that the pool has caught up ('standing'): a peer,
+    -- whose protocol has no word for that
+    sweepWait :: !Tick,
     -- | how long a transaction is held for transactions that it spends
     -- from and that do not come
     orphanLife :: !Tick,
@@ -177,7 +189,8 @@ data Config = Config
 
 -- | The bounds of a store: room for the ids of two full mempools of
 -- Bitcoin Core, a hundred thousand bodies, windows from 16 to 4,096, a
--- request given twenty seconds and an orphan twenty minutes, offered again
+-- request and a peer asked for its mempool each given twenty seconds,
+-- an orphan twenty minutes, offered again
 -- after two seconds and then twice as long each time, and a reading of the
 -- sources at most every ten seconds, every thirty while transactions
 -- come, and at least every minute.
@@ -189,6 +202,7 @@ defaultConfig =
       minWindow = 16,
       maxWindow = 4096,
       patience = 20000,
+      sweepWait = 20000,
       orphanLife = 1200000,
       retry = 2000,
       sweepGap = 10000,
@@ -226,7 +240,20 @@ data Link h = Link
     -- have missed something of it ('missed'): a reading from which
     -- nothing is known to be missing, and which is whole once the peer
     -- had the time to answer ('standing')
-    since :: !(Maybe Tick)
+    since :: !(Maybe Tick),
+    -- | whether it says when it has named its whole mempool ('Answered'):
+    -- the RPC of a node can, a peer of the protocol cannot
+    tells :: !Bool,
+    -- | of a source that says so, how many readings asked of it it has
+    -- not yet said that it answered: it answers them in the order asked
+    unanswered :: !Int,
+    -- | of those, how many were asked before the store last may have
+    -- missed something of it ('missed'): what they name says nothing of
+    -- what was missed
+    stale :: !Int,
+    -- | whether it said that it answered a reading asked since 'since':
+    -- it has answered, and no time need pass ('settleUp')
+    answered :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -275,12 +302,22 @@ data Input p h b
     Tick !Tick
   | -- | a peer connected; whether it is a source
     PeerUp !p !Bool
+  | -- | a source connected that says when it has named its whole mempool
+    -- ('Answered'): the RPC of a node
+    SourceUp !p
+  | -- | a source that says so has named all that the oldest reading that
+    -- it had not answered asked for
+    Answered !p
   | -- | a peer that is there is a node of the operator
     Own !p
   | -- | a peer is gone
     PeerDown !p
   | -- | whether the store has the blocks of its nodes
     Synced !Bool
+  | -- | the chain moved by more than a block or two, and the store does
+    -- not have the blocks of its nodes: until it has them, what the pool
+    -- has is not the mempool of the nodes
+    Moved
   | -- | a peer named transactions (@inv@)
     Named !p ![h]
   | -- | a transaction came: from a peer, or from a client of the store
@@ -406,24 +443,34 @@ trusted s = filter (\l -> l.source && l.own) (Map.elems s.links)
 
 -- | Note that the machine caught up, when it did: it is in sync, a node
 -- of the operator gives its mempool, each such node was asked for it and
--- had the time to answer, none owes a reading, nothing was given up that
+-- answered, none owes a reading, nothing was given up that
 -- a node may still have, no question to the pool is on its way, and
 -- nothing that a node of the operator vouched for has a place.
 --
 -- Nothing in the protocol says that the answer of a source is all there.
 -- A node names its mempool in as many messages as it takes, and in none
 -- when it has nothing; and what it names while it is asked may be a
--- transaction that it just took, and no part of the answer. So a source
--- has answered when as long passed as a request is given: a node that
--- named nothing by then is taken to have nothing. The ids that it named
--- are then on their way, and the machine has caught up when none is
--- left. A store therefore says that it is syncing for that long at
--- least, twenty seconds, after it starts.
+-- transaction that it just took, and no part of the answer. So a peer
+-- has answered when as long passed as it is given ('sweepWait'): a node
+-- that named nothing by then is taken to have nothing. The ids that it
+-- named are then on their way, and the machine has caught up when none
+-- is left. A store whose nodes are peers therefore says that it is
+-- syncing for that long at least, twenty seconds by default, after it
+-- starts.
+--
+-- A source that says when it has named all of its mempool ('SourceUp',
+-- 'Answered') has answered when it says so, and no time need pass. The
+-- RPC of a node does: what @getrawmempool@ returns is the whole mempool
+-- at once. A store whose node of the operator is its RPC is in sync as
+-- soon as it has taken in what the node named, a second after it starts
+-- on a regtest, where it waited the twenty seconds of a peer before. An
+-- answer counts only for a reading asked since the store last may have
+-- missed something of the node, as the time does ('missed').
 --
 -- The time is counted from the first reading since the store last may
 -- have missed something of the node ('since', 'missed'), and not from
--- the last reading: a node that is read more often than a request is
--- given would otherwise never have answered. A reading that is owed for
+-- the last reading: a node that is read more often than it is given to
+-- answer would otherwise never have answered. A reading that is owed for
 -- a node of the operator to vouch for what a stranger named ('oweOwn')
 -- does not start the count again: nothing of the node was missed, and a
 -- store that strangers kept naming such transactions to would never
@@ -445,14 +492,29 @@ settleUp s
   | otherwise = s
   where
     nodes = trusted s
-    heard l = case l.since of
-      Just at -> s.now - at >= s.config.patience
-      Nothing -> False
+    heard l
+      | l.answered = True
+      | otherwise = case l.since of
+          Just at -> s.now - at >= s.config.sweepWait
+          Nothing -> False
 
 -- | The store may have missed something that a source has: it owes a
 -- reading, and what it read before is no longer all that the source has.
+-- The readings that it has not answered yet were asked before: their
+-- answers are no longer whole either.
 missed :: Link h -> Link h
-missed l = l {owed = True, since = Nothing}
+missed l = l {owed = True, since = Nothing, stale = l.unanswered, answered = False}
+
+-- | A source that says when it has named its whole mempool said so, for
+-- the oldest reading that it had not answered. It answers in the order
+-- asked, so that reading is known. One asked before the store last may
+-- have missed something answers nothing ('missed'). Of a peer that does
+-- not say so, or that owes no answer, it is no word at all.
+answer :: Link h -> Link h
+answer l
+  | not l.tells || l.unanswered <= 0 = l
+  | l.stale > 0 = l {unanswered = l.unanswered - 1, stale = l.stale - 1}
+  | otherwise = l {unanswered = l.unanswered - 1, answered = True}
 
 -- | Whether a peer gives its whole mempool when asked. Without one, what
 -- the store misses stays missed.
@@ -487,41 +549,25 @@ type Acc p h b = (Ingest p h b, [Output p h b])
 react :: (Ord p, Ord h) => (b -> [h]) -> Input p h b -> Ingest p h b -> (Ingest p h b, [Output p h b])
 react parents input s = case input of
   Tick t -> done (onTick (max s.now t) (s {now = max s.now t}, []))
-  PeerUp p src
-    | Map.member p s.links -> (s, [])
-    | otherwise ->
-        let link =
-              Link
-                { source = src,
-                  window = s.config.minWindow,
-                  out = 0,
-                  queue = Set.empty,
-                  asks = Set.empty,
-                  swept = Nothing,
-                  owed = False,
-                  every = max s.config.sweepGap s.config.sweepFast,
-                  lively = False,
-                  own = False,
-                  since = Nothing
-                }
-            -- A node names to a peer nothing that it took before the peer
-            -- connected (A1). A peer that is a source is asked for its
-            -- mempool, which has it. One that is none is not, so what its
-            -- node took until now is owed by the sources: one of them may
-            -- be that node, as its RPC is, and was read before.
-            --
-            -- Without this, a store that had the RPC of a node and was
-            -- its peer read the RPC, connected a moment later, and never
-            -- had what the node took in between: one test in many ended
-            -- with four transactions lost, one for each of four that were
-            -- sent at once, and all that spent from them waiting.
-            others
-              | src = s.links
-              | otherwise = Map.map (\l -> if l.source then missed l else l) s.links
-         in (s {links = Map.insert p link others}, [])
+  PeerUp p src -> (connect p src False s, [])
+  SourceUp p -> (connect p True True s, [])
+  Answered p -> (s {links = Map.adjust answer p s.links}, [])
   Own p -> (s {links = Map.adjust (\l -> l {own = True}) p s.links}, [])
   PeerDown p -> done (peerDown p (s, []))
   Synced b -> (s {synced = b, begun = s.begun || b}, [])
+  -- A long move of the chain: the blocks that the store does not have yet
+  -- confirm transactions that the pool still has, or put back in the
+  -- mempool of a node those of the blocks that it left, which a node does
+  -- not announce. The store says that it is syncing from that moment,
+  -- and not only once it is a few blocks behind, and its health had the
+  -- time to say so. Every source is read again as soon as the store has
+  -- the blocks, without the gap after its last reading: the move is
+  -- reason enough. The store has caught up again when they answered and
+  -- the pool decided on what they named ('settleUp'): on a regtest with
+  -- the RPC of its node, a moment after it has the blocks.
+  Moved -> (s {synced = False, caughtUp = False, links = Map.map moved s.links}, [])
+    where
+      moved l = if l.source then (missed l) {swept = Nothing} else l
   -- Until the store first has the blocks of its nodes, nothing that a
   -- peer names or sends is taken in. The store could not place it: the
   -- pool decides on a transaction from the outputs that it spends, and
@@ -576,6 +622,47 @@ also p h s = case Map.lookup h (places s) of
   _ -> s
   where
     put place = edit (retarget h place) s
+
+-- | A peer connects: whether it is a source, and whether it says when it
+-- has named its whole mempool. A peer that is there already is left as
+-- it is.
+connect :: (Ord p) => p -> Bool -> Bool -> Ingest p h b -> Ingest p h b
+connect p src tells s
+  | Map.member p s.links = s
+  | otherwise =
+      let link =
+            Link
+              { source = src,
+                window = s.config.minWindow,
+                out = 0,
+                queue = Set.empty,
+                asks = Set.empty,
+                swept = Nothing,
+                owed = False,
+                every = max s.config.sweepGap s.config.sweepFast,
+                lively = False,
+                own = False,
+                since = Nothing,
+                tells,
+                unanswered = 0,
+                stale = 0,
+                answered = False
+              }
+          -- A node names to a peer nothing that it took before the peer
+          -- connected (A1). A peer that is a source is asked for its
+          -- mempool, which has it. One that is none is not, so what its
+          -- node took until now is owed by the sources: one of them may
+          -- be that node, as its RPC is, and was read before.
+          --
+          -- Without this, a store that had the RPC of a node and was
+          -- its peer read the RPC, connected a moment later, and never
+          -- had what the node took in between: one test in many ended
+          -- with four transactions lost, one for each of four that were
+          -- sent at once, and all that spent from them waiting.
+          others
+            | src = s.links
+            | otherwise = Map.map (\l -> if l.source then missed l else l) s.links
+       in s {links = Map.insert p link others}
 
 -- | Put an id, wanted of a peer since now, among those to ask it for.
 queued :: (Ord p, Ord h) => p -> h -> Ingest p h b -> Ingest p h b
@@ -1068,7 +1155,15 @@ sweep s0
         map Sweep due
       )
   where
-    asked l = l {swept = Just s.now, owed = False, lively = False, every = after l, since = first l}
+    asked l =
+      l
+        { swept = Just s.now,
+          owed = False,
+          lively = False,
+          every = after l,
+          since = first l,
+          unanswered = if l.tells then l.unanswered + 1 else l.unanswered
+        }
     -- the first reading since something may have been missed
     first l = case l.since of
       Nothing -> Just s.now
@@ -1118,6 +1213,20 @@ wellFormed s =
       | s.config.sweepEvery > 0,
         l <- Map.elems s.links,
         l.every > max (max s.config.sweepGap s.config.sweepFast) s.config.sweepEvery
+      ],
+      [ "a peer that does not say when it answered owes answers"
+      | l <- Map.elems s.links,
+        not l.tells,
+        l.unanswered /= 0
+      ],
+      [ "more readings asked before a miss than readings unanswered"
+      | l <- Map.elems s.links,
+        l.stale < 0 || l.stale > l.unanswered
+      ],
+      [ "a reading was answered and none was asked since a miss"
+      | l <- Map.elems s.links,
+        l.answered,
+        l.since == Nothing
       ],
       ["a peer that is gone is still named" | ps <- namers, not (ps `Set.isSubsetOf` Map.keysSet s.links)],
       ["an id that nobody named is waiting to be asked for" | Wanted ms <- map snd placed, Map.null ms],
@@ -1192,11 +1301,11 @@ rebase bound s =
   where
     rel t = max (negate bound) (t - s.now)
     link l = l {queue = times l.queue, asks = times l.asks, swept = rel <$> l.swept, since = first <$> l.since}
-    -- 'since' is only asked whether it is as long ago as a request is
-    -- given, and not at all by a machine that caught up, which forgets it
+    -- 'since' is only asked whether it is as long ago as a source is
+    -- given to answer, and not at all by a machine that caught up, which forgets it
     -- before it asks again ('missed'): longer ago is all the same
     first t
       | s.caughtUp = long
       | otherwise = max long (t - s.now)
-    long = negate s.config.patience
+    long = negate s.config.sweepWait
     times = Set.map (\(t, h) -> (rel t, h))

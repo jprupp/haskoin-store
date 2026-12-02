@@ -94,8 +94,8 @@ release of a node that changes one of them is noticed.
 | A7 | A node that has a transaction has those that it spends from, unless a block has confirmed them. Asked for one of them that it never named to the peer, Bitcoin Core sends it, and Bitcoin Cash Node says `notfound`, though it has it. Neither drops the peer for asking. |
 | A8 | A node names transactions to a peer no faster than it chooses to. Bitcoin Core 32 names about five hundred at once and then seventy every five seconds, fourteen a second, even to a peer that it whitelists. Bitcoin Cash Node 29 names 800 at once to a peer that it whitelists. Asked for its mempool, a node names all of it at once (A2). |
 | A9 | A node of the operator ran every script of what it names or sends: the store takes its word. A stranger may name and send anything, a forged transaction too. |
-| A10 | A node that is asked for its mempool names it within the time that a request is given, twenty seconds. Nothing in the protocol says that it has named all of it: it names it in as many messages as it takes, and in none when it has nothing. |
-| F1 | The RPC of a node is a source as a peer is one. `getrawmempool` gives the id of **every** transaction in the mempool, each after those that it spends from. `getrawtransaction` gives a transaction, or the error -5 for one that the node does not have. Any other answer, or none, says nothing of what the node has. |
+| A10 | A peer that is asked for its mempool names it within the time that it is given: twenty seconds by default, `--mempool-wait`. Nothing in the protocol says that it has named all of it: it names it in as many messages as it takes, and in none when it has nothing. |
+| F1 | The RPC of a node is a source as a peer is one. `getrawmempool` gives the id of **every** transaction in the mempool, each after those that it spends from, all at once: the reading is whole when the call returns. `getrawtransaction` gives a transaction, or the error -5 for one that the node does not have. Any other answer, or none, says nothing of what the node has. |
 | F2 | A node publishes over ZeroMQ the id of each transaction that it takes, as it takes it, and again when a block that has it becomes the tip; and the hash of that block. Each topic has a counter that goes up by one with each message. The socket only publishes: a subscriber that is late or slow misses messages, and can tell from the counter that it did, not which. |
 | R1 | A Redis script runs alone, start to end. |
 | R2 | Redis may lose all its data, and the store finds out (the epoch). It may be away for any time. |
@@ -193,11 +193,13 @@ The model checker has a world that shows this, and that world must fail.
    | `synced` | It has |
    | `unknown` | The store has no such node, only strangers or nobody, and cannot tell |
 
-   It says `syncing` from its start, and again when the pool lost what
-   it had, until every node of the operator was asked for its mempool
-   and had the time to answer (A10), the store has not since missed
-   anything that such a node may have, and the pool has decided on all
-   that they named. This is something that the store says, and nothing
+   It says `syncing` from its start, again when the pool lost what it
+   had, and again when the chain moved by more than two blocks at once,
+   until the store has the blocks of its nodes, every node of the
+   operator was asked for its mempool and answered, the store has not
+   since missed anything that such a node may have, and the pool has
+   decided on all that they named. The RPC of a node answered when it
+   says so (F1); a peer when it had the time to (A10). This is something that the store says, and nothing
    that it does depends on it: its health least of all.
 
 ## What is not promised
@@ -245,9 +247,9 @@ The model checker has a world that shows this, and that world must fail.
   gives it up as forged. It is back when a peer names it again, at the
   next reading at the latest. A node of the operator that names it
   vouches for it, and then nothing is looked at.
-- **A node that takes longer than twenty seconds to name its mempool.**
-  The store then says that its mempool is full before that node has
-  answered (A10). What the node names afterwards is taken in as always:
+- **A peer that takes longer than it is given to name its mempool**,
+  twenty seconds by default (`--mempool-wait`). The store then says that
+  its mempool is full before that node has answered (A10). What the node names afterwards is taken in as always:
   only what the store said was early.
 - **Time.** T3 bounds steps, not seconds. A node or a Redis that answers
   slowly makes the store slow, never wrong. One bound in seconds is
@@ -468,16 +470,43 @@ Otherwise it has caught up, and says `synced`, when all of this is true
 at once:
 
 1. the store has the blocks of its nodes;
-2. each node of the operator was asked for its mempool at least twenty
-   seconds ago, counted from the first reading since the store last may
-   have missed something of it;
+2. each node of the operator answered for its mempool, counted from the
+   first reading since the store last may have missed something of it:
+   its RPC said that it named all of it, or a peer was asked at least as
+   long ago as it is given, twenty seconds by default;
 3. nothing was given up that a node may still have;
 4. no question to the pool is on its way, and nothing that a node of
    the operator vouched for has a place.
 
-The twenty seconds are because nothing says when a node has finished
-naming its mempool (A10). So a store says `syncing` for twenty seconds
-at least.
+The wait is because nothing in the protocol says when a peer has
+finished naming its mempool (A10). So a store whose nodes are peers
+says `syncing` for twenty seconds at least, or what `--mempool-wait`
+says.
+
+The RPC of a node has an end to its answer: `getrawmempool` returns all
+of it (F1). The store reaches the RPC as a peer
+(`Haskoin.Store.NodePeer`), a thread that answers one message after the
+other, by construction. So the store sends it a ping after `mempool`, and
+the pong comes after the whole answer: the machine is told that this
+source has answered (`SourceUp`, `Answered`). Bitcoin Core answers a ping
+before a `mempool` that came first, so this is done for the RPC only. A
+store with the RPC of its node says `synced` as soon as the pool has
+what the node named: about a second after a start on a regtest, where it
+was twenty. An answer counts only for a reading asked since the store
+last may have missed something of the node: the readings are answered in
+the order asked, and those asked before a miss are counted out
+(`stale`).
+
+A long move of the chain also makes the store say `syncing`, at once
+(`Moved`): when the store has to take back and take in more than two
+blocks to reach the best header of its node. The blocks that it does
+not have yet confirm transactions that the pool still has, or put back
+in the mempool of the node those of the blocks that it left, which a
+node does not announce. Before, a store said `synced` all through such a
+move, and its health said that it was behind only once it was more than
+`--max-lagging-blocks` behind and its next check ran: a client that
+asked in between took it for ready. The sources are read again as soon
+as the store has the blocks, without the gap after the last reading.
 
 Three earlier versions of this rule were wrong, and each is a reason
 for a line above:
@@ -597,7 +626,7 @@ property of the machine in a world and not of a function.
 A model checker in the test suite (`Haskoin.Store.Ingest.Model`) runs
 `step` itself in worlds of one to three transactions and one or two
 peers, with nodes that follow A1 to A7 and A9, through every order of
-events: 27 worlds, about 3,040,000 states.
+events: 31 worlds, about 3,430,000 states.
 [the-19-worlds.md](the-19-worlds.md) says in plain terms what a world
 is and how it is gone through.
 
@@ -618,9 +647,9 @@ is and how it is gone through.
     has decided on all that each such node named when it was last asked
     and has had since; it says that it cannot tell exactly when no node
     of the operator that gives its mempool is connected; and a pool
-    that lost what it had is not in sync (T9). The worlds in which
-    requests get no answer in time break A10 on purpose, and are not
-    held to the first;
+    that lost what it had, or whose chain moved far, is not in sync
+    (T9). The worlds in which requests get no answer in time break A10
+    on purpose, and are not held to the first;
   - until the store first has its blocks, nothing that a peer names or
     sends gets a place, and nothing is asked for it;
   - a forged transaction is never offered as vouched for, and is given
@@ -640,6 +669,11 @@ is and how it is gone through.
   says `notfound` for what it did not name is not in them. The store
   then waits for the next reading, as it did before it asked for
   parents, and the worlds passed without that rule.
+- **The RPC's word.** Two more worlds have the same with the node one
+  of the operator, as the RPC that a store is given always is, so that
+  T9 is checked of it: the RPC says when it has named its whole mempool
+  (F1), and the store does not wait for it. Two worlds have long moves
+  of the chain, one with a node that is a peer and one with the RPC.
 - **The RPC.** Two worlds have one node with its RPC and a peer that is
   no source, one mempool between them, the RPC announcing nothing. In
   them, a machine that does not read its sources when a peer connects
@@ -676,7 +710,12 @@ is and how it is gone through.
   lost what it had; one that measures the pool against strangers; one
   that does not look at what is on its way; and one that does not
   start the count again when it may have missed something. These
-  checks say that the store does not say `synced` too soon. That it
+  checks say that the store does not say `synced` too soon. Two more,
+  each found: a machine that takes the RPC's answer to a reading asked
+  before it may have missed something, in the world of the RPC with long
+  moves of the chain; and one that does not read its sources again after
+  a long move, in the world of a node of the operator with long moves.
+  That it
   does come to say it is **not checked** by the model: it is tested, in
   examples of the spec, and against both nodes with transactions
   coming without a pause (`underTraffic`).

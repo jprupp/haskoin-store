@@ -77,6 +77,7 @@ import Haskoin.Node
     WithConnection,
     chainGetBest,
     chainGetBlock,
+    chainGetSplitBlock,
     chainHasHeaders,
     chainNewTip,
     nodeNewTip,
@@ -139,7 +140,7 @@ import Haskoin.Store.Fleet.Member
     memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Ingest (defaultConfig)
+import Haskoin.Store.Ingest (Config (sweepWait), defaultConfig)
 import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
 import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
@@ -154,6 +155,7 @@ import Haskoin.Store.Ingest.Run
     ingestNamedWitnessSTM,
     ingestPeerDownSTM,
     ingestPeerUpSTM,
+    ingestPongSTM,
     ingestTxSTM,
     withIngest,
   )
@@ -280,6 +282,14 @@ data StoreConfig = StoreConfig
     -- | a peer is asked for blocks if it answers a ping within this long,
     -- or if none does
     blockPing :: !NominalDiffTime,
+    -- | how long a peer asked for its mempool is given to name all of it,
+    -- before the store takes its answer to be whole and may say that its
+    -- mempool is in sync ('Haskoin.Store.Ingest.sweepWait'). The protocol
+    -- has no word for the end of the answer, so the store can only wait.
+    -- The node through its RPC ('nodePeerRpc') says when it has named
+    -- all of it, and is not waited for. Twenty seconds in
+    -- 'Haskoin.Store.Ingest.defaultConfig'.
+    mempoolWait :: !NominalDiffTime,
     -- | disconnect peer if it has been connected this long
     maxPeerLife :: !NominalDiffTime,
     -- | connect to peers using the function 'Haskoin.Node.withConnection'
@@ -651,8 +661,10 @@ blockStoreCfg cfg node pub db member ingest validation =
 -- the member of the fleet, whether the best block of the database is the
 -- best header of the node, and the first time whether the node has the
 -- headers of its peers too, which peers give their mempools when asked,
--- as the model of each peer's node says ('judgeMessage'), and which are
--- nodes of the operator ('ownPeer').
+-- as the model of each peer's node says ('judgeMessage'), which are
+-- nodes of the operator ('ownPeer'), which answer in order (the node
+-- through its RPC), and how far the chain moved, back to where the best
+-- block of the database and the best header split and on to the header.
 ingestCfg ::
   IORef Bool ->
   StoreConfig ->
@@ -664,7 +676,7 @@ ingestCfg ::
 ingestCfg begun cfg node db member validation =
   IngestConfig
     { net = cfg.net,
-      config = defaultConfig,
+      config = defaultConfig {sweepWait = max 1 (round (cfg.mempoolWait * 1000))},
       member,
       -- The first time, the headers too: while the node still takes
       -- them, two thousand at a time, the database catches up with the
@@ -688,6 +700,20 @@ ingestCfg begun cfg node db member validation =
             return headers,
       source = \p -> (== Allowed) <$> judgeMessage p MMempool,
       own = ownPeer cfg,
+      -- the thread of the node through its RPC answers one message after
+      -- the other ("Haskoin.Store.NodePeer")
+      inOrder = return . isNodePeer,
+      behind = do
+        top <- chainGetBest node.chain
+        here <- maybe (return Nothing) (chainGetBlock node.chain) =<< Q.getBestBlock db
+        case here of
+          -- no block yet: the whole chain is ahead
+          Nothing -> return (fromIntegral top.height)
+          Just b ->
+            chainGetSplitBlock node.chain b top >>= \case
+              Just split -> return (fromIntegral (top.height - split.height) + fromIntegral (b.height - split.height))
+              -- no block in common: all of both
+              Nothing -> return (fromIntegral top.height + fromIntegral b.height),
       stats = cfg.stats,
       logger = withSource "Ingest" cfg.logger
     }
@@ -803,6 +829,7 @@ storeDispatch b ing pub (PeerEvent pe) =
         MPong (Pong n) -> do
           publishSTM (StorePeerPong p n) pub
           blockStorePongSTM p n b
+          ingestPongSTM p n ing
         -- the headers of a message are a chain: the last says what the
         -- peer has
         MHeaders (Headers hs)

@@ -227,6 +227,7 @@ storeConfig net dir redis blocks mock logger cache buffer =
       peerTimeout = 60,
       blockStall = 10,
       blockPing = 5,
+      mempoolWait = 20,
       maxPeerLife = 48 * 3600,
       connect = mockPeer blocks mock net ad,
       peering = noPeering,

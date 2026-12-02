@@ -203,6 +203,7 @@ withStoreOf nodes seen stall go =
           peerTimeout = 60,
           blockStall = stall,
           blockPing = 5,
+          mempoolWait = 20,
           maxPeerLife = 48 * 3600,
           connect = tapped seen,
           nodePeerRpc = Nothing,
