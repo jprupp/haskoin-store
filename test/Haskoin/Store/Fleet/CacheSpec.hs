@@ -21,7 +21,6 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (find, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -315,22 +314,24 @@ strangerTest bed = do
       sign n = either error id (H.signTx bed.net (pay n) [H.SigInput toKey 100000 (out n) allOf Nothing] [key])
       good = sign 0
       -- signed, and then made to pay a satoshi less
-      forged = (sign 1) {outputs = [TxOut 89999 script]} :: Tx
+      forged =
+        let signed = sign 1
+         in Tx signed.version signed.inputs [TxOut 89999 script] signed.witness signed.locktime
       scripted = pay 2
-      offer vouched tx = fst <$> memberOfferTimed bed.a vouched now tx
+      offerTo vouched tx = fst <$> memberOfferTimed bed.a vouched now tx
   settle bed
   memberOffer bed.a now fund `shouldReturn` Settled
-  offer False forged `shouldReturn` Forged
-  offer False scripted `shouldReturn` Unverified
+  offerTo False forged `shouldReturn` Forged
+  offerTo False scripted `shouldReturn` Unverified
   mapM (inPool bed) [forged, scripted] `shouldReturn` [False, False]
-  offer False good `shouldReturn` Settled
+  offerTo False good `shouldReturn` Settled
   inPool bed good `shouldReturn` True
   -- vouched for, they are taken as they are
-  offer True scripted `shouldReturn` Settled
-  offer True forged `shouldReturn` Settled
+  offerTo True scripted `shouldReturn` Settled
+  offerTo True forged `shouldReturn` Settled
   mapM (inPool bed) [forged, scripted] `shouldReturn` [True, True]
   -- and what the pool has is not doubted, whoever names it again
-  offer False scripted `shouldReturn` Settled
+  offerTo False scripted `shouldReturn` Settled
 
 -- | A transaction offered before the one that it spends from is an
 -- orphan, and the member says which transaction it lacks: what the path
@@ -610,14 +611,17 @@ withBedOn net (conn, fresh) go = do
           depth = 10,
           expiry = 0,
           cacheMax = 100,
+          maxMempool = 0,
           indexer = defaultSettings {workers = 2},
           stats = Nothing,
-          note = \_ _ -> return ()
+          note = \_ _ -> return (),
+          -- the pool alone: these transactions are made up
+          validation = Nothing
         }
 
 -- | A key of the tests.
 xpub :: Word8 -> XPubSpec
-xpub n = XPubSpec {key = deriveXPubKey (makeXPrvKey (B.replicate 32 n)), deriv = DeriveNormal}
+xpub n = XPubSpec {key = deriveXPubKey (either error id (makeXPrvKey (B.replicate 32 n))), deriv = DeriveNormal}
 
 -- | The best block of the database.
 best :: Bed -> IO BlockHash
@@ -699,7 +703,7 @@ conflictTest bed = do
   settle bed
   inPool bed loser `shouldReturn` True
   sameAsChain bed bed.a x
-  before <- expected bed x
+  earlier <- expected bed x
   -- the block with the other spend of the same coin, and a move of the
   -- tip with nothing after it
   mineBlock bed [winner]
@@ -717,8 +721,8 @@ conflictTest bed = do
   inPool bed loser `shouldReturn` False
   inPool bed staying `shouldReturn` True
   -- and the key no longer has what the transaction paid it
-  after <- expected bed x
-  after `shouldNotBe` before
+  later <- expected bed x
+  later `shouldNotBe` earlier
   settle bed
   sameAsChain bed bed.b x
 

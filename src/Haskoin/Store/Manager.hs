@@ -18,6 +18,10 @@
 -- starts them in dependency order and stops them all together.
 module Haskoin.Store.Manager
   ( StoreConfig (..),
+    SettledConfig (..),
+    settledConfig,
+    defaultJoinAt,
+    minimumFoldDepth,
     cachePrefix,
     Store (..),
     withStore,
@@ -25,15 +29,15 @@ module Haskoin.Store.Manager
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, retry)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, retry, writeTVar)
 import Control.Exception (throwIO)
+import Haskoin.Store.Exception (bracket)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Serialize (Serialize, decode)
-import Data.String.Conversions (cs)
 import Data.Time.Clock (NominalDiffTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
@@ -54,11 +58,12 @@ import Haskoin
     TxHash (..),
     VarString (..),
     headerHash,
-    sockToHostAddress,
+    inetHostAddress,
   )
 import Haskoin.Node
   ( Chain,
     ChainEvent (..),
+    Grants,
     Judgement (..),
     LogLevel (..),
     Logger,
@@ -66,13 +71,15 @@ import Haskoin.Node
     NodeConfig (..),
     NodeEvent (..),
     OnlinePeer (..),
-    Peer,
+    Peer (..),
     PeerEvent (..),
     PeerMgr,
-    Permissions,
     WithConnection,
     chainGetBest,
+    chainGetBlock,
     chainHasHeaders,
+    chainNewTip,
+    nodeNewTip,
     getPeers,
     judgeMessage,
     logAt,
@@ -80,6 +87,7 @@ import Haskoin.Node
     withSource,
   )
 import Haskoin.Node.Address (toSockAddr)
+import Haskoin.Node.Application (noApplication)
 import Haskoin.Store.BlockStore
   ( BlockStore,
     BlockStoreConfig (..),
@@ -96,13 +104,27 @@ import Haskoin.Store.Common
   ( StoreEvent (..),
     loopForever,
   )
-import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.Migrate (Migration (..), upgradeDatabase)
+import Data.Set qualified as Set
+import Haskoin.Store.Data (BlockData (..), DatabaseHealth)
+import Haskoin.Store.Database.Views (retiredGenerations)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
+import Haskoin.Store.TipLayer.Fold
+  ( FoldFailed (..),
+    SettledConfig (..),
+    checkSettledConfig,
+    defaultJoinAt,
+    minimumFoldDepth,
+    settledConfig,
+  )
+import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     createDataMetrics,
     withLayeredReader,
+    withGenerations,
   )
 import Haskoin.Store.Database.Stalls (noStall, watchStalls)
 import Haskoin.Store.Fleet.Member
@@ -111,11 +133,17 @@ import Haskoin.Store.Fleet.Member
     memberCacheLoop,
     memberEvents,
     memberLoop,
+    memberKeeperLoop,
     newMember,
     noteBest,
+    memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Ingest (defaultConfig)
+import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
+import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
+import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
+import Haskoin.Store.Validate.Coins (ensureCoinHash)
 import Haskoin.Store.Ingest.Run
   ( IngestConfig (..),
     Ingester,
@@ -123,6 +151,7 @@ import Haskoin.Store.Ingest.Run
     ingestLookSTM,
     ingestMissingSTM,
     ingestNamedSTM,
+    ingestNamedWitnessSTM,
     ingestPeerDownSTM,
     ingestPeerUpSTM,
     ingestTxSTM,
@@ -181,7 +210,10 @@ data Store = Store
     -- | the state of the database: whether RocksDB lets writes through,
     -- and its work in the background, polled every five seconds
     -- ("Haskoin.Store.Database.Stalls"); @\/health@ reports it
-    writes :: !(TVar DatabaseHealth)
+    writes :: !(TVar DatabaseHealth),
+    -- | the validation of the store, and the chain of the blocks that
+    -- passed it; 'Nothing' for one that validates nothing
+    validation :: !(Maybe (Validation, ValidChain))
   }
 
 -- | Configuration for a 'Store'.
@@ -192,8 +224,10 @@ data StoreConfig = StoreConfig
     initPeers :: ![String],
     -- | the permissions that the nodes of 'initPeers' grant the store with
     -- @-whitelist@ or @-whitebind@, such as 'Haskoin.Node.PermMempool', which lets the
-    -- store ask them for their mempools ('Haskoin.Node.NodeConfig')
-    peerPermissions :: !Permissions,
+    -- store ask them for their mempools ('Haskoin.Node.NodeConfig'): a set
+    -- for each kind of node, since Bitcoin Core has a permission that
+    -- Bitcoin Cash Node does not
+    peerPermissions :: !Grants,
     -- | whether the nodes of 'initPeers' are nodes of somebody else. They
     -- are taken for nodes of the operator otherwise, and the store takes
     -- what such a node took: a transaction that only strangers named is
@@ -204,6 +238,14 @@ data StoreConfig = StoreConfig
     discover :: !Bool,
     -- | RocksDB database path
     db :: !FilePath,
+    -- | the folder of the block files of the store
+    -- ("Haskoin.Store.BlockFiles"), which it owns as it owns its database
+    blocks :: !FilePath,
+    -- | the settled files: their folder, where a bootstrap leaves its
+    -- hand-over ("Haskoin.Store.TipLayer.Start"), and the depth and the
+    -- interval of the folds ('settledConfig' has the defaults); 'Nothing'
+    -- for a store that holds the whole chain in its database
+    settled :: !(Maybe SettledConfig),
     -- | network constants
     net :: !Network,
     -- | Redis URL of the fleet: its tip, pool and cache of extended public
@@ -226,6 +268,10 @@ data StoreConfig = StoreConfig
     blockWindow :: !Int,
     -- | delete mempool transactions older than this number of days
     mempoolTimeout :: !Int,
+    -- | the most memory of the mempool of the keeper, in megabytes, as
+    -- @-maxmempool@ of the node; 0 for the default of the node of the
+    -- network: 300 on Bitcoin, 320 on Bitcoin Cash ("Haskoin.Store.Keeper")
+    maxMempool :: !Int,
     -- | disconnect peer if message not received for this many seconds
     peerTimeout :: !NominalDiffTime,
     -- | the longest that the syncing peer may deliver nothing before another
@@ -251,6 +297,13 @@ data StoreConfig = StoreConfig
     nodePeerZmq :: !(Maybe String),
     -- | StatsD
     stats :: !(Maybe Stats),
+    -- | what the store chooses of its validation of blocks and of
+    -- transactions ("Haskoin.Store.Validate", @docs\/validation.md@):
+    -- 'Haskoin.Store.Validate.defaultValidationConfig' for a store.
+    -- 'Nothing' validates nothing, and takes whatever a peer sends: for a
+    -- benchmark or a test on a chain of made-up blocks, never for a store
+    -- of a real network
+    validation :: !(Maybe ValidationConfig),
     -- | Bloom filters on the column families that are read by key
     bloom :: !Bool,
     -- | RocksDB max_open_files ('Nothing' = unlimited: a file that is not
@@ -273,6 +326,11 @@ data StoreConfig = StoreConfig
     -- data blocks; index and filter blocks stay outside it, with their open
     -- tables ('Nothing' = RocksDB default: 32 MiB per column family)
     blockCache :: !(Maybe Int),
+    -- | what the store does as a peer beyond the connections it opens:
+    -- whether it serves, where it listens, how many may connect, the
+    -- encrypted transport ("Haskoin.Store.Peer"). 'Haskoin.Store.Peer.noPeering' for the
+    -- store of before, which serves nothing and accepts no connection
+    peering :: !Peering,
     -- | log messages here
     logger :: !Logger
   }
@@ -301,18 +359,21 @@ withStore cfg0 action = do
     withStalls cfg db $ \writes ->
       withPublisher $ \pub ->
         withPublisher $ \node_pub ->
-          withSubscription node_pub $ \node_sub ->
-            withNode (nodeCfg cfg db node_pub) $ \node -> do
+          withSubscription node_pub $ \node_sub -> do
+            serving <- newServing cfg.net db
+            withNode (nodeCfg cfg db node_pub serving) $ \node -> do
               writeIORef alone (onlyNodePeer cfg node)
-              member <- storeMember cfg redis db
+              validation <- storeValidation cfg node db
+              member <- storeMember cfg redis db (fst <$> validation)
               -- whether the store ever had the blocks of its nodes
               begun <- newIORef False
-              withIngest (ingestCfg begun cfg node db member) $ \ingest ->
-                withBlockStore (blockStoreCfg cfg node pub db member ingest) $ \block_store ->
+              withIngest (ingestCfg begun cfg node db member validation) $ \ingest ->
+                withBlockStore (blockStoreCfg cfg node pub db member ingest validation) $ \block_store ->
                   withAsync (nodeForwarder block_store ingest pub node_sub) $ \fwd -> do
                     link fwd
                     withStoreFleet member ingest $
                       withFleetEvents cfg pub member $ \events ->
+                        withServing cfg serving node block_store member events $
                         action $
                           Store
                             { peerMgr = node.peerMgr,
@@ -325,7 +386,8 @@ withStore cfg0 action = do
                               pub = pub,
                               net = cfg.net,
                               connect = cfg.connect,
-                              writes = writes
+                              writes = writes,
+                              validation = validation
                             }
 
 -- | The configuration of a store that has the RPC of a node, with that
@@ -408,8 +470,8 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 -- name of its own, with a lease of
 -- ten seconds, views of its last six blocks, and the store's limit on the
 -- age of unconfirmed transactions.
-storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> IO (Maybe Member)
-storeMember cfg redis db = case redis of
+storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> Maybe Validation -> IO (Maybe Member)
+storeMember cfg redis db validation = case redis of
   Just conn -> do
     name <- C.pack . show <$> (randomIO :: IO Word64)
     Just
@@ -420,15 +482,31 @@ storeMember cfg redis db = case redis of
             lease = 10000,
             depth = 6,
             expiry = fromIntegral cfg.mempoolTimeout * 24 * 3600,
+            maxMempool = cfg.maxMempool,
             cacheMax = max 1 cfg.redisMaxXPubs,
             indexer = cfg.xpubs.indexer,
             stats = cfg.stats,
-            note = \level -> logAt level (withSource "Fleet" cfg.logger)
+            note = \level -> logAt level (withSource "Fleet" cfg.logger),
+            validation
           }
         conn
         db
   -- without Redis the store syncs blocks, but is unhealthy and answers 503
   Nothing -> return Nothing
+
+-- | The validation of a store that validates, with the chain of the blocks
+-- that passed it: the header chain of the node, which keeps the marks of
+-- the blocks that failed ("Haskoin.Store.Validate.Chain"). A store that
+-- carries the hash of its coin set and has none for its best block works
+-- it out here, from every unspent output of the database
+-- ('Haskoin.Store.Validate.Coins.ensureCoinHash'), before any block is
+-- imported.
+storeValidation :: StoreConfig -> Node -> DatabaseReader -> IO (Maybe (Validation, ValidChain))
+storeValidation cfg node db = forM cfg.validation $ \settings -> do
+  vc <- newValidChain node.chain db
+  v <- newValidation cfg.net settings (validHeaders vc)
+  ensureCoinHash (logAt LevelInfo (withSource "Validation" cfg.logger)) db settings.commitment
+  return (v, vc)
 
 -- | Take the store's turns as a member of its fleet while an action runs,
 -- if it is one: every two seconds, whenever the best block changes, and
@@ -440,7 +518,8 @@ withStoreFleet Nothing _ action = action
 withStoreFleet (Just member) ingest action =
   withAsync (memberLoop member) $ \a ->
     withAsync (memberCacheLoop member) $ \b ->
-      withAsync (emptied 0) $ \c -> link a >> link b >> link c >> action
+      withAsync (emptied 0) $ \c ->
+        withAsync (memberKeeperLoop member) $ \d -> link a >> link b >> link c >> link d >> action
   where
     -- each time the member finds that the pool lost what it had, the path
     -- into the pool is told, and reads its sources again
@@ -474,16 +553,18 @@ withFleetEvents _ _ (Just member) action =
     hash :: (Serialize x) => ByteString -> Maybe x
     hash = either (const Nothing) Just . decode
 
--- | Open the database described by the configuration, bring it to the
--- layout that the store runs on ('upgradeDatabase'), and run an action with
--- its reader. A database of version 20 has its mempool taken out here,
--- once, before anything reads it ("Haskoin.Store.Database.Migrate"); older
--- stores refuse the database from then on.
+-- | Open the database described by the configuration, check its version
+-- ('upgradeDatabase'), open the block files with what the database holds
+-- of them ("Haskoin.Store.Database.BlockIndex"), and run an action with
+-- the reader. A database of another version is refused before the folder
+-- of the block files is touched, and is left as it was.
 connectDB ::
   StoreConfig ->
   (DatabaseReader -> IO a) ->
   IO a
 connectDB cfg f = do
+  -- tip layer: a fold depth below the least is refused before anything
+  forM_ cfg.settled (either (throwIO . SettledConfigWrong) (\_ -> pure ()) . checkSettledConfig)
   stats <- mapM createDataMetrics cfg.stats
   withLayeredReader
     cfg.net
@@ -498,16 +579,24 @@ connectDB cfg f = do
     cfg.blockCache
     stats
     $ \db -> do
-      done <- upgradeDatabase (logAt LevelInfo (withSource "Database" cfg.logger)) db
-      when (done.moved > 0) $
-        logAt LevelInfo (withSource "Database" cfg.logger) $
-          "Took "
-            <> cs (show done.moved)
-            <> " mempool transactions out of the chain; the pool gets them again from the peers"
-      when (done.rewritten > 0) $
-        logAt LevelInfo (withSource "Database" cfg.logger) $
-          "Wrote the records of " <> cs (show done.rewritten) <> " confirmed transactions again, to be written once"
-      f db
+      upgradeDatabase (logAt LevelInfo (withSource "Database" cfg.logger)) db
+      withBlockFiles db (withSettled f)
+  where
+    -- settled-api: the generations of the settled files, opened when a
+    -- request first names one ("Haskoin.Store.Settled.Generations")
+    withSettled g db = case cfg.settled of
+      Nothing -> g db
+      Just settled ->
+        bracket
+          (newGenerations cfg.net settled.folder cfg.blocks)
+          closeGenerations
+          (\gens -> g (withGenerations gens db))
+    withBlockFiles db g = do
+      let report = logAt LevelWarn (withSource "Database" cfg.logger)
+      bracket
+        (openStoreBlockFiles report (blockFilesConfig cfg.net cfg.blocks) db)
+        (mapM_ closeBlockFiles . (.blockFiles))
+        g
 
 -- | Configuration of the block store, from the store configuration.
 blockStoreCfg ::
@@ -517,22 +606,44 @@ blockStoreCfg ::
   DatabaseReader ->
   Maybe Member ->
   Ingester ->
+  Maybe (Validation, ValidChain) ->
   BlockStoreConfig
-blockStoreCfg cfg node pub db member ingest =
+blockStoreCfg cfg node pub db member ingest validation =
   BlockStoreConfig
     { chain = node.chain,
       peerMgr = node.peerMgr,
       pub = pub,
       db = db,
       net = cfg.net,
-      -- the member takes its view of the block, and the path into the
-      -- pool looks at whether the store is in sync now
-      onBest = \h -> mapM_ (`noteBest` h) member >> atomically (ingestLookSTM ingest),
+      -- the member takes its view of the block, the path into the pool
+      -- looks at whether the store is in sync now, and the chain of the
+      -- node learns the tip that the store validated, from which the
+      -- anti-DoS threshold of its header sync counts
+      onBest = \h -> do
+        mapM_ (`noteBest` h) member
+        atomically (ingestLookSTM ingest)
+        -- a store that serves tells its peers of the block too
+        if cfg.peering.serve then tellTip node db else chainNewTip node.chain h,
       blockWindow = cfg.blockWindow,
       peerTimeout = cfg.peerTimeout,
       blockStall = cfg.blockStall,
       blockPing = cfg.blockPing,
       stats = cfg.stats,
+      validation,
+      settled = cfg.settled,
+      -- the tip of the fleet, by its record in the database; a tip that
+      -- the store does not have counts as the lowest, and holds a fold
+      fleetHeight = case member of
+        Nothing -> return Nothing
+        Just m ->
+          memberTip m >>= \case
+            Nothing -> return Nothing
+            Just tip -> case decode tip of
+              Left _ -> return (Just 0)
+              Right h -> Just . maybe 0 (.height) <$> Q.getBlock db h,
+      retired = \current files -> case member of
+        Nothing -> return (Set.delete current files)
+        Just m -> retiredGenerations m.views current files,
       logger = withSource "BlockStore" cfg.logger
     }
 
@@ -542,8 +653,15 @@ blockStoreCfg cfg node pub db member ingest =
 -- headers of its peers too, which peers give their mempools when asked,
 -- as the model of each peer's node says ('judgeMessage'), and which are
 -- nodes of the operator ('ownPeer').
-ingestCfg :: IORef Bool -> StoreConfig -> Node -> DatabaseReader -> Maybe Member -> IngestConfig
-ingestCfg begun cfg node db member =
+ingestCfg ::
+  IORef Bool ->
+  StoreConfig ->
+  Node ->
+  DatabaseReader ->
+  Maybe Member ->
+  Maybe (Validation, ValidChain) ->
+  IngestConfig
+ingestCfg begun cfg node db member validation =
   IngestConfig
     { net = cfg.net,
       config = defaultConfig,
@@ -559,7 +677,7 @@ ingestCfg begun cfg node db member =
       -- when its database is at its best header, as it always was.
       inSync = do
         best <- Q.getBestBlock db
-        top <- chainGetBest node.chain
+        top <- maybe (chainGetBest node.chain) (validBest . snd) validation
         let level = best == Just (headerHash top.header)
         had <- readIORef begun
         if had || not level
@@ -574,14 +692,41 @@ ingestCfg begun cfg node db member =
       logger = withSource "Ingest" cfg.logger
     }
 
+-- | Serve the peers of the node while an action runs, if the store
+-- serves (t'Haskoin.Store.Peer.Peering'): the application of the store learns the block
+-- store and the member, the node learns the tip of the store, and every
+-- transaction that enters the pool of the fleet is passed to the node to
+-- announce ('relayPool').
+withServing :: StoreConfig -> Serving -> Node -> BlockStore -> Maybe Member -> Publisher StoreEvent -> IO a -> IO a
+withServing cfg serving node block_store member events action
+  | not cfg.peering.serve = action
+  | otherwise = do
+      atomically (writeTVar serving.late (Just Late {chain = node.chain, block = block_store, member}))
+      tellTip node db'
+      withSubscription events $ \sub ->
+        withAsync (relayPool serving node sub) $ \a -> link a >> action
+  where
+    db' = serving.db
+
+-- | Tell the node of the best block of the store, if its header chain has
+-- it, as the tip of the application has moved ('nodeNewTip'): its peers
+-- are told as each asked to be, and the chain counts its anti-DoS
+-- threshold from it.
+tellTip :: Node -> DatabaseReader -> IO ()
+tellTip node db =
+  Q.getBestBlock db >>= mapM_ (\h -> chainGetBlock node.chain h >>= mapM_ (\n -> nodeNewTip node [n.header]))
+
 -- | Configuration of the node, from the store configuration. The node keeps its
--- headers in the default column family of the store database.
+-- headers in the default column family of the store database. A store
+-- that serves gives the node its application ("Haskoin.Store.Peer"),
+-- its listeners and its slots for inbound peers.
 nodeCfg ::
   StoreConfig ->
   DatabaseReader ->
   Publisher NodeEvent ->
+  Serving ->
   NodeConfig
-nodeCfg cfg db pub =
+nodeCfg cfg db pub serving =
   NodeConfig
     { maxPeers = cfg.maxPeers,
       db = db.db,
@@ -592,13 +737,17 @@ nodeCfg cfg db pub =
       address =
         NetworkAddress
           0
-          (sockToHostAddress (SockAddrInet 0 0)),
+          (inetHostAddress 0 0),
       net = cfg.net,
       timeout = cfg.peerTimeout,
       maxPeerLife = cfg.maxPeerLife,
       connect = cfg.connect,
       logger = cfg.logger,
-      permissions = cfg.peerPermissions
+      permissions = cfg.peerPermissions,
+      listen = if cfg.peering.serve then cfg.peering.listen else [],
+      maxInbound = if cfg.peering.serve then cfg.peering.maxInbound else 0,
+      v2Transport = cfg.peering.v2Transport,
+      application = if cfg.peering.serve then storeApplication serving else noApplication cfg.net
     }
 
 -- | Forward every node event to the block store and the store publisher, forever.
@@ -611,7 +760,8 @@ nodeForwarder ::
 nodeForwarder b ing pub sub =
   loopForever $ receive sub >>= atomically . storeDispatch b ing pub
 
--- | Dispatcher of node events. Peer connections, blocks, transactions,
+-- | Dispatcher of node events. Of the peers that the store connected to,
+-- connections, blocks, transactions,
 -- inventories and not-found messages go to the block store; peer events,
 -- pongs, transaction announcements and rejections are published as store
 -- events; new best headers go to the block store.
@@ -621,6 +771,23 @@ storeDispatch ::
   Publisher StoreEvent ->
   NodeEvent ->
   STM ()
+storeDispatch _ _ pub (PeerEvent pe)
+  -- A peer that connected to the store is run whole by the protocol
+  -- machine of its connection: it takes the blocks and transactions of
+  -- that peer through the application ("Haskoin.Store.Peer"), and the
+  -- block store and the path into the pool, which fetch from the peers
+  -- that the store chose, never see it.
+  | Just p <- peerOf pe,
+    not p.chained =
+      case pe of
+        PeerConnected _ -> publishSTM (StorePeerConnected p) pub
+        PeerDisconnected _ -> publishSTM (StorePeerDisconnected p) pub
+        _ -> return ()
+  where
+    peerOf = \case
+      PeerConnected p -> Just p
+      PeerDisconnected p -> Just p
+      PeerMessage p _ -> Just p
 storeDispatch b ing pub (PeerEvent pe) =
   case pe of
     PeerConnected p -> do
@@ -650,10 +817,12 @@ storeDispatch b ing pub (PeerEvent pe) =
                 | InvVector t h <- is,
                   t == InvBlock || t == InvWitnessBlock
                 ]
+              -- with the witness ids of a peer that relays by them,
+              -- which the path into the pool asked for as they are
               txs =
                 [ TxHash h
                 | InvVector t h <- is,
-                  t == InvTx || t == InvWitnessTx
+                  t == InvTx || t == InvWitnessTx || t == InvWTx
                 ]
           unless (null blocks) $ blockStoreNotFoundSTM p blocks b
           unless (null txs) $ ingestMissingSTM p txs ing
@@ -668,9 +837,13 @@ storeDispatch b ing pub (PeerEvent pe) =
                 | InvVector t h <- is,
                   t == InvBlock || t == InvWitnessBlock
                 ]
-          publishSTM (StoreTxAnnounce p txs) pub
+              -- a peer that negotiated wtxidrelay (BIP 339) names
+              -- transactions by witness id
+              witnessed = [TxHash h | InvVector InvWTx h <- is]
+          publishSTM (StoreTxAnnounce p (txs <> witnessed)) pub
           unless (null blocks) $ blockStoreAnnouncedSTM p blocks b
           unless (null txs) $ ingestNamedSTM p txs ing
+          unless (null witnessed) $ ingestNamedWitnessSTM p witnessed ing
         -- A reject that names no transaction hash cannot be attributed to a
         -- transaction and falls through to the catch-all below.
         MReject Reject {message = MCTx, extra = Just h, code, reason} ->

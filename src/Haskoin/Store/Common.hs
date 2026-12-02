@@ -40,6 +40,9 @@ module Haskoin.Store.Common
     getDefaultBalance,
     getTransaction,
     getTransactions,
+    blockTxPieces,
+    blockBytePieces,
+    sharesCoinbaseId,
     getNumTransaction,
     blockAtOrAfter,
     blockAtOrBefore,
@@ -47,6 +50,10 @@ module Haskoin.Store.Common
     xPubSummary,
     deriveAddresses,
     deriveFunction,
+    networkDerive,
+    networkXPubSpec,
+    childKey,
+    xPubDerivable,
     scanXPubBals,
     txRefKey,
     unspentKey,
@@ -70,13 +77,14 @@ import Conduit
   ( ConduitT,
     await,
     dropC,
+    lift,
     mapC,
     sealConduitT,
     takeC,
     yield,
     ($$++),
   )
-import Control.Monad.Trans (lift)
+import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Default (Default (..))
 import Data.Functor ((<&>))
@@ -119,9 +127,12 @@ import Haskoin.Store.Data
     toTransactionWithId,
     zeroBalance,
   )
+import Haskoin.Store.Web.Pieces (pieced)
 
--- | Function to derive the address at an index of an extended public key.
-type DeriveAddr = XPubKey -> KeyIndex -> Address
+-- | The address of one kind of an extended public key: of its own public
+-- key, which is the key of a child when the child is derived first
+-- ('childKey'). It cannot fail: the derivation, which can, is apart.
+type DeriveAddr = XPubKey -> Address
 
 -- | Number of items to skip.
 type Offset = Word32
@@ -191,6 +202,22 @@ data StoreRead = StoreRead
     -- 'getManyTxData' leaves them out. Nothing of them is decoded, and the
     -- spenders of their outputs are not read: this is for raw answers
     getManyTxBytes :: [TxHash] -> IO [Maybe ByteString],
+    -- | a block as the bytes of the network, as the block files of the
+    -- store hold it, if they do ("Haskoin.Store.BlockFiles"): one read,
+    -- for raw answers
+    getBlockBytes :: BlockHash -> IO (Maybe ByteString),
+    -- | the transactions of a block, in its order, in pieces of at most
+    -- the size given, each with how many hashes it has: what 'pieced'
+    -- gives, for an answer written as it is read
+    -- ("Haskoin.Store.Web.Pieces"). A piece leaves out what
+    -- 'getTransactions' leaves out. The outer action does what has to
+    -- be done before the first piece: for a settled block, the one read
+    -- of the whole block ('blockTxPieces' says when a store reads by key)
+    getBlockTransactions :: Int -> BlockData -> IO [(Int, IO [Transaction])],
+    -- | the transactions of a block as stored, in the format of the
+    -- network, in pieces as 'getBlockTransactions' has them, each
+    -- leaving out what 'getManyTxBytes' leaves out
+    getBlockTxBytes :: Int -> BlockData -> IO [(Int, IO [ByteString])],
     -- | transaction input that spends an output, if it is spent
     getSpender :: OutPoint -> IO (Maybe Spender),
     -- | balance of an address, or 'Nothing' if it was never used
@@ -322,18 +349,88 @@ getActiveTxData r th =
 getDefaultBalance :: StoreRead -> Address -> IO Balance
 getDefaultBalance r a = fromMaybe (zeroBalance a) <$> r.getBalance a
 
--- | Infinite list of the addresses of an extended public key, with their
--- indices, from the given index on.
-deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
-deriveAddresses derive xpub start = map (\i -> (i, derive xpub i)) [start ..]
+-- | The child of an extended public key at an index, or 'Nothing' where
+-- it has none: the index is 2^31 or more, which would be a hardened child,
+-- the key is at depth 255, or BIP 32 calls the child invalid, less than once
+-- in 2^127 derivations. haskoin-core 3 threw an exception in each case.
+childKey :: XPubKey -> Word32 -> Maybe XPubKey
+childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 
--- | Address derivation function for a type of address: legacy pay-to-public-key
--- hash, pay-to-witness-public-key-hash nested in pay-to-script-hash, or native
--- pay-to-witness-public-key-hash.
-deriveFunction :: DeriveType -> DeriveAddr
-deriveFunction DeriveNormal i = fst . deriveAddr i
-deriveFunction DeriveP2SH i = fst . deriveCompatWitnessAddr i
-deriveFunction DeriveP2WPKH i = fst . deriveWitnessAddr i
+-- | The addresses of an extended public key, with their indices, from the
+-- given index on, up to the last index of a child that is not hardened,
+-- 2^31 - 1: a list that no query reads to the end.
+--
+-- An index whose child BIP 32 calls invalid is left out, and the list goes on
+-- with the next one, as BIP 32 asks of a wallet; with haskoin-core 3 the
+-- derivation threw an exception there. A key at depth 255 has no child, and
+-- so an empty list: the requests refuse such a key before they read it
+-- ('xPubDerivable'), and the test of the depth keeps the list from trying
+-- two billion indices in vain.
+deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
+deriveAddresses derive xpub start
+  | xpub.depth == maxBound = []
+  | otherwise =
+      [ (i, derive child)
+      | i <- [start .. 0x7fffffff],
+        Just child <- [childKey xpub i]
+      ]
+
+-- | Whether the store can derive the addresses of an extended public key,
+-- and why not when it cannot. The store derives an address two levels below
+-- the key, chain then index (@m\/0\/i@ and @m\/1\/i@), so each of the two
+-- chains must have a key, below depth 255. A key at depth 254 or 255 does
+-- not; nor does one of the keys for which BIP 32 calls a chain invalid, too
+-- rare to meet.
+--
+-- haskoin-core 3 threw an exception when the store first derived from such
+-- a key, and the request failed with it. The requests that take an xpub
+-- now refuse it as they refuse any key that they cannot read, with 400.
+xPubDerivable :: XPubKey -> Either String ()
+xPubDerivable key = mapM_ chain [idx 0, idx 1]
+  where
+    chain m = do
+      c <- pubSubKey key m
+      when (c.depth == maxBound) $
+        Left "The extended public key is too deep to derive addresses: depth 254 at most"
+
+-- | The address of each type of a key on a network: legacy
+-- pay-to-public-key hash, pay-to-witness-public-key-hash nested in
+-- pay-to-script-hash, or native pay-to-witness-public-key-hash, after the
+-- type is made one that the network has ('networkDerive').
+--
+-- = Bitcoin Cash: the type is ignored
+--
+-- A network without SegWit has no SegWit address, nested or native, so on
+-- it every type derives the legacy addresses: the parameter @derive@ is
+-- taken and does nothing there. Until version 3.0.0 the store made the
+-- nested address by hand on such a network, as the pay-to-script-hash
+-- address of a witness program that the network does not know: an address
+-- that no wallet of the network derives, and whose coins no rule of the
+-- network protects as SegWit. haskoin-core 4 makes none, and the store
+-- follows it.
+deriveFunction :: Network -> DeriveType -> DeriveAddr
+deriveFunction net d = case networkDerive net d of
+  DeriveNormal -> xPubAddr
+  -- always an address: a network with SegWit has the nested form, and
+  -- 'networkDerive' gives no other type on a network without it
+  DeriveP2SH -> \k -> fromMaybe (xPubAddr k) (xPubCompatWitnessAddr net k)
+  DeriveP2WPKH -> xPubWitnessAddr
+
+-- | The type of address that a network derives for a type asked: the same
+-- on a network with SegWit, and the legacy type on one without, where
+-- @derive@ does nothing ('deriveFunction'). Every request normalises the
+-- type with this before anything uses it, so that the three types of one
+-- key are one key on such a network: one entry of the cache, one watch of
+-- the events, the same answer.
+networkDerive :: Network -> DeriveType -> DeriveType
+networkDerive net d
+  | net.segWit = d
+  | otherwise = DeriveNormal
+
+-- | An extended public key with its type normalised for the network
+-- ('networkDerive').
+networkXPubSpec :: Network -> XPubSpec -> XPubSpec
+networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 
 -- | Balances of the addresses of an extended public key, derived up to the
 -- gap: every address of each chain up to the last used one, followed by
@@ -435,6 +532,33 @@ getTransaction r h = fmap (toTransactionWithId r.net h) <$> r.getTxData h
 getTransactions :: StoreRead -> [TxHash] -> IO [Maybe Transaction]
 getTransactions r hs = zipWith (fmap . toTransactionWithId r.net) hs <$> r.getManyTxData hs
 
+-- | The transactions of a block in pieces of at most the size given, each
+-- read by key with 'getTransactions' when it is run: one multi-get of the
+-- database, and one read of the pool, a piece. This is how a store reads
+-- a block of the tip layer, and any block when it has no settled files.
+--
+-- It holds nothing of the block until a piece is run, and a piece is let
+-- go once it is written, so a slow client of a large block costs a few
+-- pieces of memory. The settled files read a block another way: see
+-- 'Haskoin.Store.Database.Query.Settled.settledRead'.
+blockTxPieces :: StoreRead -> Int -> BlockData -> [(Int, IO [Transaction])]
+blockTxPieces r size b = pieced size (fmap catMaybes . getTransactions r) b.txs
+
+-- | The transactions of a block as stored, in pieces as 'blockTxPieces'
+-- reads them, each with 'getManyTxBytes'.
+blockBytePieces :: StoreRead -> Int -> BlockData -> [(Int, IO [ByteString])]
+blockBytePieces r size b = pieced size (fmap catMaybes . r.getManyTxBytes) b.txs
+
+-- | Whether a block of the main chain of Bitcoin, which Bitcoin Cash
+-- shares up to its fork, has a coinbase whose id is the id of the
+-- coinbase of another (BIP 30): blocks 91,722 and 91,880, and 91,812 and
+-- 91,842. The database keeps one transaction of such an id, of the later
+-- block, and the settled files find the first; a block read whole has
+-- its own. So the queries of the transactions of these four blocks read
+-- them by key, as for every block before, and answer as before.
+sharesCoinbaseId :: Network -> BlockHeight -> Bool
+sharesCoinbaseId net height = net.name `elem` ["btc", "bch"] && height `elem` [91722, 91812, 91842, 91880]
+
 -- | Transactions that match a short numeric identifier; see 'getNumTxData'.
 getNumTransaction :: StoreRead -> Word64 -> IO [Transaction]
 getNumTransaction r i = map (toTransaction r.net) <$> r.getNumTxData i
@@ -467,16 +591,26 @@ blockAtOrBefore r ch q =
 
 -- | First block in the main chain whose median time past is at or after the given
 -- time, or 'Nothing' if there is none.
+--
+-- The median time past of a block is read from the ten blocks below it, and
+-- haskoin-core 4 gives an error value where the database of headers lacks
+-- one of them, which haskoin-node, its only writer, never lets happen. Such
+-- a block counts as after the time, and an answer whose own median time
+-- cannot be read is 'Nothing', as the search of haskoin-core gives when the
+-- database lacks a block that it reads.
 blockAtOrAfterMTP :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
 blockAtOrAfterMTP r ch q =
-  chainRunHeaders ch (firstGreaterOrEqual r.net f) >>= \case
+  chainRunHeaders ch search >>= \case
     Nothing -> return Nothing
     Just x -> r.getBlock (headerHash x.header)
   where
+    search :: (BlockHeaders n) => n (Maybe BlockNode)
+    search =
+      firstGreaterOrEqual r.net f >>= \case
+        Just x -> either (const Nothing) (const (Just x)) <$> mtp x
+        Nothing -> return Nothing
     f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x = do
-      t <- fromIntegral <$> mtp x
-      return $ t `compare` q
+    f x = either (const GT) (\t -> fromIntegral t `compare` q) <$> mtp x
 
 -- | Events that the store can generate.
 data StoreEvent

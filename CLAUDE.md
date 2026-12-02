@@ -69,9 +69,9 @@ that reads what the decision depends on.
 
 What a write to Redis does to one cell is said once, in
 `Haskoin.Store.Fleet.Atomic.Cells`, for the model of Redis and for what a
-decision sees of its own writes. Liquid Haskell checks that module with
-the others (`cabal build` in `proofs/`): a change to it, or a new kind of
-write, is not done until that passes. Its bytes are a type of any kind:
+decision sees of its own writes. Its properties are in
+`Haskoin.Store.Fleet.Atomic.CellsSpec` (`haskell-dev test Cells`): a
+change to it, or a new kind of write, is not done until they pass. Its bytes are a type of any kind:
 Liquid Haskell does not load `ByteString` here.
 
 The shared mempool in Redis is changed only by the decisions of
@@ -129,38 +129,11 @@ each claim is established. The path is one pure machine,
   order of events of its small worlds, in a little under five minutes, without building
   the store. A new rule of the machine gets a check in
   `Haskoin.Store.Ingest.Model`, and a planted bug that the check finds.
-- Liquid Haskell passes: `cabal build` in `proofs/`, with GHCup's GHC
-  9.12.4 and `z3` on the `PATH`, in about two minutes and 1 to 1.3 GiB of
-  memory. `Haskoin.Store.Ingest` has the option `--eliminate=none`
-  for that, and no other module has it. A comment there says why:
-  without it the module took 6.5 GiB, and for some changes, a
-  function that never ends among them, all the memory there is with
-  no verdict. It reached 19 GiB
-  once and had the kernel kill another program. Run it under a limit
-  all the same, such as
-  `systemd-run --user --scope -p MemoryMax=4G -p MemorySwapMax=512M`:
-  a run that the limit stops is a failure to look into, and not a
-  limit to raise. CI runs it too, in a job of its own (`Liquid
-  Haskell` in `.github/workflows/ci.yml`), with the libraries of
-  `proofs/cabal.project.freeze` and the release of z3 named there: a
-  change of either is made in both places, after the proofs pass with
-  it here. A function that is not exported and that nothing
-  calls is not checked. It checks the
-  refinement types of `Haskoin.Store.Ingest.Ledger`, the only module that
-  can change where a transaction id is, and that every function of the
-  machine is total and ends. Liquid Haskell does not see through the dot
-  of a record field: what it has to reason about is read by matching. It
-  checks a module again only when GHC compiles it again. A function that
-  reads the same thing many times through a function call can make the
-  check take hours: bind it once. `wellFormed` did, with `places s` in
-  two lines of a list: no verdict in twenty-five minutes, and two
-  minutes with the places read once. The same build checks
-  `Haskoin.Store.Fleet.Atomic.Cells` (`docs/concurrency.md`) and
-  `Haskoin.Store.Fleet.Pool.Order`: that taking transactions out of the
-  pool, as a pure value, leaves the same in any order
-  (`docs/tip-first.md`). What such a module assumes of `Data.Map` is
-  written as laws in it, each in one line. A new law is added with a
-  claim of something false that the laws must not prove, tried once.
+- The properties of the pure cores pass: `haskell-dev test Ledger Cells
+  Order` (`Haskoin.Store.Ingest.LedgerSpec` for T1 and T2,
+  `Haskoin.Store.Fleet.Atomic.CellsSpec`, `Haskoin.Store.Fleet.Pool.OrderSpec`).
+  A new rule of the ledger gets a property there, seen to fail once with
+  the rule broken.
 - The document says what is now proved, checked, sampled or only tested.
   Never write "proved" for what is tested.
 

@@ -1,0 +1,162 @@
+-- | What the block files of the store change for a raw block: how long the
+-- import of a full block takes with them and without them, and how long
+-- the route of a raw block takes to answer from the files and from the
+-- database.
+--
+-- > haskoin-store-bench rawblock [TXS [READS [DIR]]] +RTS -N4
+--
+-- It builds a regtest database with a block whose coinbase has TXS outputs
+-- (7,000), then imports a block of TXS transactions, each spending one of
+-- them with an input script of 107 bytes, as a signature and a key take,
+-- and paying two outputs: about 1.6 MB, a full block of Bitcoin by its
+-- bytes. It does so twice, in two databases: one with block files, which
+-- the import writes and syncs, and one without, as before them.
+--
+-- Then it answers the raw block of that block READS times (100) as the
+-- route @\/block\/:hash\/raw@ does ('Haskoin.Store.Web.rawBlock'): from
+-- the files in the first database, and from the transactions in the
+-- second. Each answer is made whole, and the two must be the same bytes.
+-- The files and the database are in the page cache after the first
+-- answer, so this measures the work of the store, not of the disk.
+--
+-- DIR is where the databases go: a temporary directory unless given. Give
+-- a directory on the disk of a store to time the syncs of the import on
+-- that disk: @\/dev\/shm@ or a tmpfs sync nothing.
+module RawBlock (rawBlockBench) where
+
+import Control.Monad (forM, unless, void)
+import Data.ByteString qualified as B
+import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Lazy qualified as L
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (find, sort)
+import Data.Maybe (fromMaybe)
+import Data.Serialize (encode)
+import Data.Word (Word64)
+import GHC.Clock (getMonotonicTime)
+import Haskoin
+import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.Data (BlockData)
+import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Writer (runWriter)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
+import Haskoin.Store.Logic (importBlock, initBest)
+import Haskoin.Store.Web (rawBlock)
+import Haskoin.Store.Web.Pieces (piecesResponse)
+import Network.Wai.Internal (Response (..))
+import System.FilePath ((</>))
+import Text.Printf (printf)
+
+net :: Network
+net = btcRegTest
+
+quiet :: Logger
+quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+
+rawBlockBench :: [String] -> IO ()
+rawBlockBench args = do
+  let number i d = maybe d read (lookup i (zip [0 :: Int ..] args))
+      txs = number 0 7000
+      reads' = number 1 100
+      inDir = case drop 2 args of
+        dir : _ -> withTempDirectory dir "haskoin-store-rawblock-"
+        [] -> withSystemTempDirectory "haskoin-store-rawblock-"
+  inDir $ \dir -> do
+    let (funding, full) = blocks txs
+    printf "block: %d transactions, %d bytes\n" txs (B.length (encode (fst full)))
+    (withFiles, fromFiles) <- measure reads' (dir </> "files") True funding full
+    (without, fromDb) <- measure reads' (dir </> "plain") False funding full
+    printf "import of the block, with the block files: %8.1f ms\n" (withFiles * 1000)
+    printf "import of the block, without them:         %8.1f ms\n" (without * 1000)
+    report "raw block from the block files" fromFiles
+    report "raw block from the database   " fromDb
+    unless (fst fromFiles == fst fromDb) (fail "the files and the database answer differently")
+  where
+    report :: String -> (L.ByteString, [Double]) -> IO ()
+    report what (_, times) = do
+      let sorted = sort times
+          n = length sorted
+          at q = sorted !! min (n - 1) (floor (q * fromIntegral n :: Double))
+      printf "%s: median %7.2f ms, 90%% %7.2f ms, %d answers\n" what (at 0.5 * 1000) (at 0.9 * 1000) n
+
+-- | Import the two blocks into a new database, with block files or not,
+-- timing the second; then answer its raw block a number of times.
+measure :: Int -> FilePath -> Bool -> (Block, BlockNode) -> (Block, BlockNode) -> IO (Double, (L.ByteString, [Double]))
+measure reads' dir files funding full =
+  withLayeredReader net 20 32 (dir </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \db0 -> do
+    upgradeDatabase (\_ -> return ()) db0
+    db <-
+      if files
+        then openStoreBlockFiles (\_ -> return ()) (blockFilesConfig net (dir </> "blocks")) db0
+        else return db0
+    void (runWriter net db quiet initBest)
+    void (runWriter net db quiet (\w -> importBlock w (fst funding) (snd funding)))
+    start <- getMonotonicTime
+    void (runWriter net db quiet (\w -> importBlock w (fst full) (snd full)))
+    imported <- subtract start <$> getMonotonicTime
+    Just bd <- Q.getBlock db (headerHash (fst full).header)
+    answers <- forM [1 .. reads'] $ \_ -> answer db bd
+    mapM_ closeBlockFiles db.blockFiles
+    case answers of
+      (bytes, _) : _
+        | all ((== bytes) . fst) answers -> return (imported, (bytes, map snd answers))
+      _ -> fail "two answers differ"
+
+-- | The raw block as the route makes it, whole, and how long it took.
+answer :: DatabaseReader -> BlockData -> IO (L.ByteString, Double)
+answer db bd = do
+  start <- getMonotonicTime
+  pieces <- rawBlock (pooledRead db emptyPool) bd
+  out <- newIORef mempty
+  piecesResponse 4 [] (return ()) pieces >>= \case
+    ResponseStream _ _ body -> body (\b -> modifyIORef' out (<> b)) (return ())
+    _ -> fail "not a stream"
+  bytes <- toLazyByteString <$> readIORef out
+  _ <- return $! L.length bytes
+  took <- subtract start <$> getMonotonicTime
+  return (bytes, took)
+
+-- | A block whose coinbase has an output for each transaction of the next,
+-- and the next.
+blocks :: Int -> ((Block, BlockNode), (Block, BlockNode))
+blocks n = (funding, full)
+  where
+    funding = mine net.genesisHeader 1 (coinbaseOf 1 n) []
+    fundingTx = coinbaseOf 1 n
+    spender i =
+      Tx
+        1
+        [TxIn (OutPoint (txHash fundingTx) (fromIntegral i)) (B.replicate 107 0x51) maxBound]
+        [TxOut 1000 (p2pkh i), TxOut 2000 (p2pkh (i + n))]
+        []
+        0
+    full = mine (fst funding).header 2 (coinbaseOf 2 1) (map spender [0 .. n - 1])
+
+-- | A script that pays a hash made of a number.
+p2pkh :: Int -> B.ByteString
+p2pkh i = "\x76\xa9\x14" <> B.take 20 (encode (sha256 (encode (fromIntegral i :: Word64)))) <> "\x88\xac"
+
+-- | A coinbase at a height with a number of outputs.
+coinbaseOf :: BlockHeight -> Int -> Tx
+coinbaseOf height outs =
+  Tx
+    1
+    [TxIn nullOutPoint (encode height <> "bench") maxBound]
+    [TxOut 5000 (p2pkh (1000000 + i)) | i <- [0 .. max 1 outs - 1]]
+    []
+    0
+
+-- | A block on a parent, with a coinbase in front of the transactions.
+mine :: BlockHeader -> BlockHeight -> Tx -> [Tx] -> (Block, BlockNode)
+mine parent height cb txs = (Block header all', BlockNode header height 0 prev)
+  where
+    prev = headerHash parent
+    all' = cb : txs
+    merkle = either error id (buildMerkleRoot (map txHash all'))
+    candidate = BlockHeader 0x20000000 prev merkle (parent.timestamp + 600) parent.bits
+    header = fromMaybe (error "no nonce") (find (isValidPOW net) (map candidate [0 ..]))

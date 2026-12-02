@@ -52,8 +52,8 @@ import Haskoin
     doubleSHA256,
     encodeHex,
     getMessage,
+    inetHostAddress,
     putMessage,
-    sockToHostAddress,
     txHash,
     txHashToHex,
   )
@@ -62,7 +62,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, submit, withBed, withBedOf)
 import Haskoin.Store.NodeRpc (RpcFailure (..), nodeFeed, nodeSession)
 import Haskoin.Store.NodeZmq (ZmqMessage (..), parseZmqAddress, zmqSubscribe)
-import Network.Socket (SockAddr (..), Socket, close)
+import Network.Socket (Socket, close)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -329,6 +329,21 @@ data Heard = Heard !Message | Quiet | Closed
 -- | Connect to the node of a bed as a peer, shake hands, and run an action
 -- on the connection. The peer says of itself what the network's own
 -- constants say.
+--
+-- The handshake is over for the probe when it has the node's @version@
+-- and @verack@, but for the node only when it has read the probe's
+-- @verack@. Until then the node counts the probe as no peer, and a
+-- transaction that it takes meanwhile is never announced to it: Bitcoin
+-- Core 32.1 hands its backlog only to peers whose handshake is complete
+-- (@ProcessInvBacklog@, which skips a peer with no time of its next
+-- announcement, set by @SendMessages@ after the handshake), and Bitcoin
+-- Cash Node relays only to peers fully connected (@RelayTransaction@).
+-- On a busy machine the node read the @verack@ late, and the tests of A1
+-- and A8 lost the first transactions that they sent. So the probe sends a
+-- @ping@ after its @verack@ and waits for the @pong@: a node reads the
+-- messages of a peer in order, one at a time, and runs @SendMessages@
+-- for the peer after each, so the @pong@ comes after the node counted
+-- the probe ('settled').
 withProbe :: Bed -> (Probe -> IO a) -> IO a
 withProbe bed f = bracket (connectTo (address bed.pod "p2p")) close $ \sock -> do
   unread <- newIORef B.empty
@@ -336,9 +351,10 @@ withProbe bed f = bracket (connectTo (address bed.pod "p2p")) close $ \sock -> d
   now <- round <$> getPOSIXTime
   tell p (MVersion (version now))
   shake p False False
+  settled p
   f p
   where
-    nobody = NetworkAddress 0 (sockToHostAddress (SockAddrInet 0 0))
+    nobody = NetworkAddress 0 (inetHostAddress 0 0)
     version now =
       Version
         { version = 70015,
@@ -358,6 +374,20 @@ withProbe bed f = bracket (connectTo (address bed.pod "p2p")) close $ \sock -> d
         Heard MVerAck -> shake p theirs True
         Heard _ -> shake p theirs ack
         _ -> fail "The node did not shake hands"
+
+-- | Wait until the node has read everything that the probe sent so far:
+-- a @ping@, and the @pong@ that answers it, within twenty seconds.
+settled :: Probe -> IO ()
+settled p = do
+  tell p (MPing (Ping nonce))
+  let await =
+        hear p 20000000 >>= \case
+          Heard (MPong (Pong n)) | n == nonce -> return ()
+          Heard _ -> await
+          _ -> fail "The node did not answer a ping after the handshake"
+  await
+  where
+    nonce = 0x736574746c6564
 
 -- | Send a message.
 tell :: Probe -> Message -> IO ()

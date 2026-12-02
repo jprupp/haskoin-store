@@ -45,6 +45,7 @@ import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Network.Socket (SockAddr)
 import System.Mem (performMajorGC)
+import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), pod, podmanUsable, withPod)
@@ -185,8 +186,11 @@ withStoreOf nodes seen stall go =
           initPeers = map (.peer) nodes,
           peerPermissions = mempty,
           foreignPeers = False,
+          validation = Just defaultValidationConfig,
           discover = False,
           db = dir,
+          blocks = dir </> "blocks",
+          settled = Nothing,
           net = net,
           redis = Nothing,
           gap = 32,
@@ -195,6 +199,7 @@ withStoreOf nodes seen stall go =
           xpubs = defaultXPubConfig,
           blockWindow = 64,
           mempoolTimeout = 14,
+          maxMempool = 0,
           peerTimeout = 60,
           blockStall = stall,
           blockPing = 5,
@@ -203,6 +208,7 @@ withStoreOf nodes seen stall go =
           nodePeerRpc = Nothing,
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
+          peering = noPeering,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,

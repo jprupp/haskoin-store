@@ -1,3 +1,4 @@
+{-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -11,7 +12,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Data.Word (Word32, Word64, Word8)
+import Data.Word (Word32, Word64)
 import Haskoin hiding (Coin (..))
 import Haskoin.Store.Web.Publish
 import Network.Socket (SockAddr (..))
@@ -68,7 +69,7 @@ node n = SockAddrUnix ("peer-" <> show n)
 desk :: Int -> (Int -> Tx -> Delivery) -> (Publishing -> IO [Int] -> IO [TxHash] -> IO a) -> IO a
 desk n does go = do
   sent <- newTVarIO (replicate n 0)
-  asked <- newIORef []
+  askedFor <- newIORef []
   let count k = atomically (modifyTVar' sent (\cs' -> [if j == k then c + 1 else c | (j, c) <- zip [0 ..] cs']))
       p =
         Publishing
@@ -76,14 +77,15 @@ desk n does go = do
             direct = \_ -> return Unavailable,
             holds = \_ -> return Absent,
             coin = \_ -> return (held 1000),
+            pool = \_ -> return PoolCannot,
             peers = return [node k | k <- [0 .. n - 1]],
             courier = \sa tx -> case [k | k <- [0 .. n - 1], node k == sa] of
               k : _ -> count k >> return (does k tx)
               [] -> return NoConnection,
-            fetch = \h -> modifyIORef' asked (h :),
+            fetch = \h -> modifyIORef' askedFor (h :),
             note = \_ _ -> return ()
           }
-  go p (readTVarIO sent) (reverse <$> readIORef asked)
+  go p (readTVarIO sent) (reverse <$> readIORef askedFor)
 
 -- | Every peer takes what it is handed.
 taking :: Int -> Tx -> Delivery
@@ -97,40 +99,56 @@ spec = do
   describe "publishing" $ do
     let tx = spending [output 1] 900
     it "hands a transaction to every peer and answers at once, then asks for it" $
-      desk 3 taking $ \p sent asked -> do
+      desk 3 taking $ \p sent askedFor -> do
         publish p tx `shouldReturn` ToPeers 3
         sent `shouldReturn` [1, 1, 1]
-        asked `shouldReturn` [txHash tx]
+        askedFor `shouldReturn` [txHash tx]
     it "sends again, each time, what the store has unconfirmed" $
       desk 2 taking $ \p sent _ -> do
         replicateM_ 2 $ publish p {holds = \_ -> return Pending} tx `shouldReturn` ToPeers 2
         sent `shouldReturn` [2, 2]
     it "sends nothing for what the store has in a block, or cannot be valid" $
-      desk 2 taking $ \p sent asked -> do
+      desk 2 taking $ \p sent askedFor -> do
         publish p {holds = \_ -> return Confirmed} tx `shouldReturn` InBlock
-        publish p {coin = \_ -> return Missing} tx `shouldReturn` Invalid (UnknownOutput (output 1))
+        publish (let Publishing {..} = p in Publishing {coin = \_ -> return Missing, ..}) tx `shouldReturn` Invalid (UnknownOutput (output 1))
         let young = Coin {output = TxOut 1000 "", mined = Just 950, coinbase = True}
         publish p {holds = \_ -> return Pending, coin = \_ -> return young} tx
           `shouldReturn` Invalid (Immature (output 1))
         sent `shouldReturn` [0, 0]
-        asked `shouldReturn` []
+        askedFor `shouldReturn` []
+    it "sends nothing that the mempool of the fleet refuses, and answers with its words" $
+      desk 2 taking $ \p sent askedFor -> do
+        let why = "insufficient fee, rejecting replacement"
+        publish p {pool = \_ -> return (PoolRefused why)} tx `shouldReturn` NotPooled why
+        publish p {pool = \_ -> return PoolInBlock} tx `shouldReturn` InBlock
+        sent `shouldReturn` [0, 0]
+        askedFor `shouldReturn` []
+    it "sends what the mempool of the fleet took, without its own checks" $
+      desk 2 taking $ \p sent _ -> do
+        let base = spending [output 1] 900
+            scripted = [TxIn (output 1) (saying "script") maxBound]
+            unjudged = Tx base.version scripted base.outputs base.witness base.locktime
+        publish p {pool = \_ -> return PoolTook} unjudged `shouldReturn` ToPeers 2
+        sent `shouldReturn` [1, 1]
     it "refuses a transaction larger than nodes relay" $
       desk 1 taking $ \p sent _ -> do
-        let long = (spending [output 1] 1) {outputs = [TxOut 1 (B.replicate 200000 1)]} :: Tx
+        let base = spending [output 1] 1
+            long = Tx base.version base.inputs [TxOut 1 (B.replicate 200000 1)] base.witness base.locktime
         publish p long >>= \case
           Invalid (TooHeavy _) -> return ()
           other -> expectationFailure (show other)
         sent `shouldReturn` [0]
     it "gives it to a node over RPC where it can, and to no peer then" $
-      desk 2 taking $ \p sent asked -> do
+      desk 2 taking $ \p sent askedFor -> do
         publish p {direct = \_ -> return Sent} tx `shouldReturn` ToNode
         publish p {direct = \_ -> return (Declined "min relay fee not met")} tx
           `shouldReturn` Refused "min relay fee not met"
         sent `shouldReturn` [0, 0]
-        asked `shouldReturn` [txHash tx]
+        askedFor `shouldReturn` [txHash tx]
     it "sends to the peers only what it verified, and the rest over RPC only" $
       desk 2 taking $ \p sent _ -> do
-        let unjudged = (spending [output 1] 900) {inputs = [TxIn (output 1) (saying "script") maxBound]} :: Tx
+        let base = spending [output 1] 900
+            unjudged = Tx base.version [TxIn (output 1) (saying "script") maxBound] base.outputs base.witness base.locktime
         publish p unjudged `shouldReturn` Unverified 0
         sent `shouldReturn` [0, 0]
         publish p {direct = \_ -> return Sent} unjudged `shouldReturn` ToNode
@@ -138,18 +156,18 @@ spec = do
         publish p tx `shouldReturn` ToPeers 2
         sent `shouldReturn` [1, 1]
     it "says so when it has no peer, or reaches none" $ do
-      desk 0 taking $ \p _ asked -> do
+      desk 0 taking $ \p _ askedFor -> do
         publish p tx `shouldReturn` NoPeers
-        asked `shouldReturn` []
+        askedFor `shouldReturn` []
       desk 2 (\_ _ -> NoConnection) $ \p sent _ -> do
         publish p tx `shouldReturn` NoPeers
         sent `shouldReturn` [1, 1]
     it "counts the peers that took it, and gives the reason when every one refused it" $ do
       desk 3 (\k _ -> if k == 1 then Rejected "too cheap" else NoAnswer) $ \p _ _ ->
         publish p tx `shouldReturn` ToPeers 2
-      desk 2 (\_ _ -> Rejected "too cheap") $ \p _ asked -> do
+      desk 2 (\_ _ -> Rejected "too cheap") $ \p _ askedFor -> do
         publish p tx `shouldReturn` Refused "too cheap"
-        asked `shouldReturn` []
+        askedFor `shouldReturn` []
       desk 2 (\k _ -> if k == 0 then Closed else NoConnection) $ \p _ _ ->
         publish p tx >>= (`shouldSatisfy` \case Refused _ -> True; _ -> False)
 
@@ -158,14 +176,14 @@ spec = do
         h n = txHash (spending [output n] 1)
     it "asks for what is due, and keeps it on the schedule for later" $ do
       let m = HashMap.fromList [(h 1, (at 10, [25])), (h 2, (at 20, []))]
-          (ready, after) = due (at 10) m
+          (ready, later) = due (at 10) m
       ready `shouldBe` [h 1]
-      HashMap.lookup (h 1) after `shouldBe` Just (at 35, [])
-      HashMap.lookup (h 2) after `shouldBe` Just (at 20, [])
+      HashMap.lookup (h 1) later `shouldBe` Just (at 35, [])
+      HashMap.lookup (h 2) later `shouldBe` Just (at 20, [])
     it "forgets a transaction after its last time" $ do
-      let (ready, after) = due (at 30) (HashMap.fromList [(h 1, (at 30, []))])
+      let (ready, later) = due (at 30) (HashMap.fromList [(h 1, (at 30, []))])
       ready `shouldBe` [h 1]
-      after `shouldBe` HashMap.empty
+      later `shouldBe` HashMap.empty
     it "moves a transaction on its schedule only once it was asked for" $ do
       let m = HashMap.fromList [(h 1, (at 10, [25])), (h 2, (at 10, []))]
           once = asked (at 10) (h 1) m

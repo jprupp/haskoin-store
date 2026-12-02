@@ -3,13 +3,13 @@ module Haskoin.Store.Fleet.AtomicSpec (spec) where
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Exception (throwIO, try)
 import Control.Monad (forM_, replicateM_, void)
-import Control.Monad.State.Strict (runState, state)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
-import Data.Functor.Identity (runIdentity)
-import Data.IORef (atomicModifyIORef', newIORef)
+import Data.Functor.Identity (Identity, runIdentity)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
 import Database.Redis qualified as Redis
+import Haskoin.Store.Explicit
 import Haskoin.Store.Fleet.Atomic
 import Haskoin.Store.Fleet.Atomic.Redis
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
@@ -59,19 +59,19 @@ spec = do
           marked = perform (HSet mark "t" "") emptyDb
           writing :: (Monad m) => Atomic m ()
           writing = guarding mark >> write (HSet "h1" "f" "v") >> write (HSet "h1" "g" "w")
-          after = perform (HSet "h1" "g" "w") . perform (HSet "h1" "f" "v")
+          written = perform (HSet "h1" "g" "w") . perform (HSet "h1" "f" "v")
           inModel db = Backend {fetch = return . map (answer db), time = return 0}
       -- no mark: written, and the decision depends on there being none
-      runPure 0 writing emptyDb `shouldBe` Right ((), after emptyDb)
+      runPure 0 writing emptyDb `shouldBe` Right ((), written emptyDb)
       case runIdentity (runAtomic (inModel emptyDb) writing) of
         Decided () depends _ _ -> depends `shouldBe` [(Exists mark, Flag False)]
         Stuck why -> expectationFailure (show why)
       -- a mark: the decision is stopped, with nothing written
       either heldByMark (const False) (runPure 0 writing marked) `shouldBe` True
       -- a decision that says that it writes among marks does
-      runPure 0 (unguarded >> writing) marked `shouldBe` Right ((), after marked)
+      runPure 0 (unguarded >> writing) marked `shouldBe` Right ((), written marked)
       -- and the decision that wrote the mark itself goes on writing
-      runPure 0 (write (HSet mark "t" "") >> writing) emptyDb `shouldBe` Right ((), after marked)
+      runPure 0 (write (HSet mark "t" "") >> writing) emptyDb `shouldBe` Right ((), written marked)
     it "depends on what it asked, and not on what it only had fetched" $ do
       let decision :: (Monad m) => Atomic m ()
           decision = prefetch [Get "s1", Get "n1"] >> void (get "s1")
@@ -92,9 +92,9 @@ spec = do
           ticking =
             Backend
               { fetch = return . map (answer (perform (Set "s1" "x") (perform (Set "s3" "y") emptyDb))),
-                time = state (\t -> (t, t + 10000))
+                time = Explicit (\t -> (t, t + 10000))
               }
-      case runState (runAtomic ticking decision) 1000 of
+      case runExplicit (runAtomic ticking decision) 1000 of
         (Decided times _ _ rounds, _) -> (times, rounds) `shouldBe` ((1000, 1000), 3)
         (Stuck why, _) -> expectationFailure (show why)
     -- three keys, each holding the name of the next
@@ -114,6 +114,54 @@ spec = do
         Decided result depends _ rounds ->
           (result, map fst depends, rounds) `shouldBe` ((Just "x", 1), [Get "s3"], 3)
         Stuck why -> expectationFailure (show why)
+  describe "the monad of a decision" $ do
+    -- a decision that asks, writes, reads the clock and may stop, given by a
+    -- number: the same number is the same decision in any monad
+    let step :: (Monad m) => Int -> Atomic m Int
+        step n = case n `mod` 5 of
+          0 -> maybe 0 (const 1) <$> get (C.pack ("s" <> show (n `mod` 3)))
+          1 -> write (Set (C.pack ("s" <> show (n `mod` 3))) "v") >> return n
+          2 -> fromInteger <$> clock
+          3 -> write (ZAdd "z1" 1 "a") >> query (ZCard "z1") >> return n
+          _ -> return (n + 1)
+        runs :: Atomic Identity Int -> String
+        runs m = case runIdentity (runAtomic model m) of
+          Decided a depends ops rounds -> show (a, map fst depends, ops, rounds)
+          Stuck why -> show why
+        model = Backend {fetch = return . map (answer (perform (Set "s1" "x") emptyDb)), time = return 7}
+    prop "has a left and a right identity, and is associative" $ \(a :: Int) (b :: Int) (c :: Int) ->
+      let k n = step (n + b)
+          h n = step (n + c)
+       in runs (pure a >>= k) === runs (k a)
+            .&&. runs (step a >>= pure) === runs (step a)
+            .&&. runs ((step a >>= k) >>= h) === runs (step a >>= (\x -> k x >>= h))
+    prop "applies as it binds, and maps as it binds" $ \(a :: Int) (b :: Int) ->
+      runs (((+) <$> step a <*> step b)) === runs (step a >>= \x -> step b >>= \y -> return (x + y))
+        .&&. runs (fmap (* 2) (step a)) === runs (step a >>= return . (* 2))
+    -- the state of a pass that stops is the state at the stop: what it asked
+    -- before the stop is kept, so Redis is asked it before the next pass
+    it "keeps the state at a stop" $ do
+      let mark = "m1"
+          db = perform (HSet mark "t" "") (perform (Set "s1" "x") emptyDb)
+          decision :: (Monad m) => Atomic m ()
+          decision = do
+            a <- get "s1"
+            case a of
+              Nothing -> guarding mark
+              -- the pass that stops, with a question that Redis was not asked
+              Just _ -> void (get "s2") >> guarding mark
+            write (Set "s3" "w")
+      rounds <- newIORef (0 :: Int)
+      let counting =
+            Backend
+              { fetch = \qs -> atomicModifyIORef' rounds (\n -> (n + 1, ())) >> return (map (answer db) qs),
+                time = return 0
+              }
+      outcome <- runAtomic counting decision
+      n <- readIORef rounds
+      case outcome of
+        Stuck _ -> n `shouldBe` 2
+        Decided {} -> expectationFailure "a stopped decision decided"
   usable <- runIO podmanUsable
   describe "a decision, in Redis" $ case usable of
     Left why -> it "is carried out in one step" (pendingWith why)

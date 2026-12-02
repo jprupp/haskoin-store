@@ -30,6 +30,29 @@
 -- about it, is the pure state machine of "Haskoin.Store.BlockStore.Sync";
 -- this module carries out what its transitions decide.
 --
+-- = Validation
+--
+-- A store is a full node: each block is validated before it changes the
+-- database ('Haskoin.Store.Logic.acceptBlock', @docs\/validation.md@),
+-- and the chain that the block store follows is the best chain of headers
+-- with no block that failed: the best header of the node, which keeps the
+-- marks of the blocks that the store refused
+-- ("Haskoin.Store.Validate.Chain", 'Haskoin.Node.chainMarkInvalid'). A
+-- block that fails writes nothing. What happens next depends on its class
+-- ('Haskoin.Store.Validate.blockRefusal'), as in the nodes:
+--
+-- * it breaks a rule: it is marked invalid for good, the peer that sent
+--   it is disconnected, and the store goes to the best tip that is left,
+--   back to the branch that it came from if that has the most work;
+-- * what came is not what its header commits to: the peer is
+--   disconnected, and the block is asked for again from another;
+-- * the refusal is the store's own, about its coin set: the block store
+--   stops, since no block can fix that.
+--
+-- A block that the store has in its own block files, one of a branch that
+-- it left and goes back to, is read from there and not asked of a peer
+-- (@connectStored@). It is validated again like any other.
+--
 -- = Transactions
 --
 -- The block store has nothing to do with the transactions that peers
@@ -76,6 +99,8 @@ module Haskoin.Store.BlockStore
     blockStoreNotFoundSTM,
     blockStoreAnnounced,
     blockStoreAnnouncedSTM,
+    Offer (..),
+    blockStoreOffer,
     blockStorePong,
     blockStorePongSTM,
     needsMoreBlocks,
@@ -83,17 +108,20 @@ module Haskoin.Store.BlockStore
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (link, withAsync)
+import Control.Concurrent.Async (Async, async, cancel, link, poll, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TVar,
     atomically,
+    swapTVar,
+    writeTVar,
     modifyTVar',
     newTVarIO,
     readTVarIO,
     stateTVar,
   )
-import Control.Exception (Exception, throwIO, try)
+import Control.Exception (Exception, SomeException, finally, throwIO, try)
+import Data.Serialize (decode)
 import Control.Monad
   ( filterM,
     forM,
@@ -108,9 +136,29 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Maybe
   ( catMaybes,
+    fromMaybe,
     isJust,
+    isNothing,
   )
 import Data.Serialize (encode)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
+import Haskoin.Store.Validate
+  ( BlockClass (..),
+    BlockRefused (..),
+    Refusal (..),
+    Totals (..),
+    Validation,
+    Work (..),
+    blockRefusal,
+    readTotals,
+  )
+import Haskoin.Store.Validate.Chain
+  ( ValidChain,
+    markInvalid,
+    onValidChain,
+    validBest,
+  )
+import Haskoin.Validation (InvalidBlock (..))
 import Data.String (fromString)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
@@ -128,6 +176,7 @@ import Data.Time.Format
   ( defaultTimeLocale,
     formatTime,
   )
+import Data.Set qualified as Set
 import Data.Word (Word64)
 import Haskoin
   ( Block (..),
@@ -153,7 +202,6 @@ import Haskoin.Node
     Owner,
     Peer (..),
     PeerMgr,
-    chainBlockMain,
     chainGetAncestor,
     chainGetBest,
     chainGetBlock,
@@ -177,6 +225,7 @@ import Haskoin.Store.Common (StoreEvent (..), loopForever)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
+import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer
   ( BatchReport (..),
     BlockTimes (..),
@@ -184,8 +233,27 @@ import Haskoin.Store.Database.Writer
     runWriterReport,
   )
 import Haskoin.Store.Database.Writer qualified as W
+import Haskoin.Store.Settled.Fold (generationsOnDrive, manifestOf, removeGeneration, settleStart)
+import Haskoin.Store.TipLayer.Fold
+  ( FoldFailed (..),
+    FoldPlan (..),
+    finishFold,
+    finishJoin,
+    joinDue,
+    prepareJoin,
+    SettledConfig (..),
+    foldDue,
+    prepareFold,
+  )
+import Haskoin.Store.Settled.Build.Drive (readDecoded)
+import Haskoin.Store.Settled.Files.Manifest (decodeManifest)
+import Haskoin.Store.Settled.Generations (forgetGeneration, generationAt)
+import Haskoin.Store.Settled.Read (Generation (..))
+import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Store.Logic
   ( ImportException (..),
+    acceptBlock,
+    disconnectBlock,
     importBlock,
     initBest,
     revertBlock,
@@ -225,6 +293,30 @@ data BlockStoreMessage
     BlockPong !Peer !Word64
   | -- | clock tick for housekeeping; reply when done
     BlockPing !(Listen ())
+  | -- | the node offers a block that a peer sent to its protocol machine
+    -- ('blockStoreOffer'); reply with what became of it
+    BlockOffered !Block !(Listen Offer)
+
+-- | What the block store did with a block that the node offered
+-- ('blockStoreOffer'): what the node turns into the verdict of the
+-- reference node ("Haskoin.Store.Peer").
+data Offer
+  = -- | it was the next block of the chain that the store follows: it
+    -- passed validation and is the new best block
+    Taken
+  | -- | the store has it in its block files already
+    Had
+  | -- | the node has no header for it
+    NoHeader
+  | -- | it is not the next block of the chain that the store follows, or
+    -- the store waits for headers (@awaitsHeaders@): the block download of
+    -- the store fetches it in its order, if it is on that chain
+    NotNow
+  | -- | it failed validation, with the reject string of the node: 'True'
+    -- when it breaks a rule, and was marked invalid; 'False' when it is
+    -- not what its header commits to, which may be the fault of the relay
+    Refused !Bool !Text
+  deriving (Eq, Show)
 
 -- | Fatal errors of the block store.
 data BlockException
@@ -252,8 +344,28 @@ data BlockStore = BlockStore
     -- only for blocks that it announced
     knows :: !(TVar (HashMap Text Known)),
     -- | who reserves the syncing peer, so that no one else releases it
-    owner :: !Owner
+    owner :: !Owner,
+    -- | tip layer: whether the chain that is followed left the block of
+    -- the fold height, a reorganisation that the store refuses
+    -- ('awaitsHeaders'), so that it is told once
+    belowFold :: !(TVar Bool),
+    -- | tip layer: the part of a fold or of a join that runs beside the
+    -- block store, if one runs ('foldIfDue')
+    folding :: !(TVar (Maybe Pending))
   }
+
+-- | Tip layer: what runs beside the block store and makes the next
+-- generation of the settled files: the files and the plan of a fold, or
+-- the new base of a join. One at a time: both make the next generation.
+data Pending
+  = Folding !(Async FoldPlan)
+  | Joining !(Async (SettledVal, SettledVal))
+
+-- | The thread of what runs beside the block store.
+pendingThread :: Pending -> Async ()
+pendingThread = \case
+  Folding a -> void a
+  Joining a -> void a
 
 -- | The blocks that a peer said it has. A peer is asked for a block only
 -- if it has announced it, or a block that comes after it: one that is
@@ -299,6 +411,16 @@ data StoreMetrics = StoreMetrics
     blockApply :: !StatTiming,
     -- | writing the batch to RocksDB (@store.block_write@)
     blockWrite :: !StatTiming,
+    -- | validating the block, its scripts too (@store.block_validate@),
+    -- and of that the scripts alone (@store.block_scripts@)
+    blockValidate :: !StatTiming,
+    blockScripts :: !StatTiming,
+    -- | scripts of inputs run for blocks (@store.scripts_run@), and inputs
+    -- whose scripts the script cache spared (@store.scripts_cached@)
+    scriptsRun :: !StatCounter,
+    scriptsCached :: !StatCounter,
+    -- | blocks refused by validation (@store.blocks_refused@)
+    blocksRefused :: !StatCounter,
     -- | the same times of the latest block, as gauges that keep their value
     -- until the next block (@store.last_block_ms@, @store.last_block_prepare_ms@,
     -- @store.last_block_prefetch_ms@, @store.last_block_apply_ms@ and
@@ -333,6 +455,11 @@ newStoreMetrics cfg =
     blockReadBalances <- t s "block_read_balances"
     blockApply <- t s "block_apply"
     blockWrite <- t s "block_write"
+    blockValidate <- t s "block_validate"
+    blockScripts <- t s "block_scripts"
+    scriptsRun <- newStatCounter s "store.scripts_run" 1
+    scriptsCached <- newStatCounter s "store.scripts_cached" 1
+    blocksRefused <- newStatCounter s "store.blocks_refused" 1
     lastBlock <- g s "last_block_ms" 0
     lastPrepare <- g s "last_block_prepare_ms" 0
     lastPrefetch <- g s "last_block_prefetch_ms" 0
@@ -411,6 +538,25 @@ data BlockStoreConfig = BlockStoreConfig
     blockPing :: !NominalDiffTime,
     -- | StatsD client, if metrics are enabled
     stats :: !(Maybe Stats),
+    -- | the validation of blocks, and the chain of the blocks that passed
+    -- it ("Haskoin.Store.Validate", "Haskoin.Store.Validate.Chain").
+    -- 'Nothing' imports whatever a peer sends, without a check: for a
+    -- benchmark or a test on a chain of made-up blocks, never for a store
+    validation :: !(Maybe (Validation, ValidChain)),
+    -- | the settled files, for a store that has them: a database that a
+    -- bootstrap filled is taken over from its hand-over in their folder
+    -- ("Haskoin.Store.TipLayer.Start"), and the tip layer is folded into
+    -- them by the depth and the interval of the configuration
+    settled :: !(Maybe SettledConfig),
+    -- | the height of the tip of the fleet, if the store is a member of
+    -- one that has a tip: a fold moves no block that a view of the fleet
+    -- can be of ("Haskoin.Store.TipLayer.Fold")
+    fleetHeight :: !(IO (Maybe BlockHeight)),
+    -- | of the generations of the settled files that have files, given
+    -- the current one, those that no view names any more
+    -- ('Haskoin.Store.Database.Views.retiredGenerations'): their files
+    -- are deleted
+    retired :: !(Word64 -> Set.Set Word64 -> IO (Set.Set Word64)),
     -- | log messages here
     logger :: !Logger
   }
@@ -489,6 +635,8 @@ withBlockStore cfg action = do
   metrics <- newStoreMetrics cfg
   owner <- (newOwner "block store")
   knows <- newTVarIO HashMap.empty
+  belowFold <- newTVarIO False
+  folding <- newTVarIO Nothing
   let r =
         BlockStore
           { mailbox = inboxToMailbox inbox,
@@ -496,11 +644,15 @@ withBlockStore cfg action = do
             sync = pb,
             metrics = metrics,
             knows = knows,
-            owner = owner
+            owner = owner,
+            belowFold = belowFold,
+            folding = folding
           }
   withAsync ((go r inbox)) $ \a -> do
     link a
-    action r
+    -- a fold that runs beside the block store stops with it: the next
+    -- start undoes what its files got
+    action r `finally` (readTVarIO folding >>= mapM_ (cancel . pendingThread))
   where
     go self inbox = do
       ini
@@ -508,12 +660,16 @@ withBlockStore cfg action = do
       where
         ini = do
           net <- getNetwork self
-          runImport self net initBest >>= \case
+          -- tip layer: a database that a bootstrap filled is taken over at
+          -- its end height, in place of the import of the genesis block
+          runImport self net (\wr -> forM_ cfg.settled (takeOver wr . (.folder)) >> initBest wr) >>= \case
             Left e -> do
               logError self $
                 "Could not initialize: " <> cs (show e)
               throwIO e
-            Right () -> getBestBlock self >>= mapM_ cfg.onBest
+            Right () -> do
+              settleFiles self
+              getBestBlock self >>= mapM_ cfg.onBest
         run =
           withAsync (pingMe (inboxToMailbox inbox)) $ \a ->
             link a >> runBlockStoreLoop self inbox
@@ -535,10 +691,183 @@ isInSync self =
       logError self "Block database uninitialized"
       throwIO Uninitialized
     Just bb -> do
-      cb <- chainGetBest self.config.chain
+      cb <- followed self
       if headerHash cb.header == bb
         then clearSyncingState self >> return True
         else return False
+
+-- | The tip that the block store syncs to: the best chain of headers with
+-- no block that failed validation
+-- ('Haskoin.Store.Validate.Chain.validBest'), or the best header of the
+-- node for a store that does not validate.
+followed :: BlockStore -> IO BlockNode
+followed self = case self.config.validation of
+  Just (_, vc) -> validBest vc
+  Nothing -> chainGetBest self.config.chain
+
+-- | Whether a block is on the chain of the tip that is 'followed'.
+onTarget :: BlockStore -> BlockHash -> IO Bool
+onTarget self h = case self.config.validation of
+  Just (_, vc) -> onValidChain vc h
+  Nothing -> do
+    top <- chainGetBest self.config.chain
+    chainGetBlock self.config.chain h >>= \case
+      Nothing -> return False
+      Just bn -> (== Just bn) <$> chainGetAncestor self.config.chain bn.height top
+
+-- | Import a block, validated if the store validates, and tell of it. A
+-- block that fails validation gives v'BlockRefused', and wrote nothing.
+connect :: BlockStore -> Block -> BlockNode -> IO (Either BlockRefused (Either ImportException ()))
+connect self block node = do
+  ret <-
+    try . withBlockTiming self . runImportNotify self (Just (headerHash node.header)) $ \wr ->
+      case self.config.validation of
+        Just (v, _) -> void (acceptBlock v wr block node)
+        Nothing -> void (importBlock wr block node)
+  case ret of
+    Right (Right ()) -> noteValidation self >> foldIfDue self
+    _ -> return ()
+  return ret
+
+-- | Tip layer: the settled files of a start, for a store that has them:
+-- a fold that stopped before the database named its generation is
+-- undone, and the files of every other generation are deleted
+-- ('settleStart'). No view is taken yet.
+settleFiles :: BlockStore -> IO ()
+settleFiles self =
+  forM_ ((.folder) <$> self.config.settled) $ \folder ->
+    Q.getSettled self.config.db >>= mapM_ (\now ->
+      settleStart folder now.generation >>= \case
+        Right _ -> return ()
+        Left why -> do
+          logError self $ "The settled files cannot be used: " <> cs why
+          throwIO (FilesFailed why))
+
+-- | Tip layer: fold the oldest blocks of the tip layer into the settled
+-- files when a fold is due ('foldDue'), checked after each block that the
+-- block store connects. Then delete the files of the generations that no
+-- view names any more.
+--
+-- A fold takes minutes on a main network, so the block store does not
+-- wait for it. The files of the next generation and the plan of the
+-- batch are made in a thread of their own ('prepareFold'): they read only
+-- blocks a fold depth below the tip, which no import or revert changes.
+-- The block store goes on importing and answering. After a later block,
+-- when that thread is done, the block store writes the batch, which reads
+-- the balances as they are then ('finishFold'): it is the one that writes
+-- to the database. A fold that fails is logged, and tried again after the
+-- next block: the database is on the generation of before.
+foldIfDue :: BlockStore -> IO ()
+foldIfDue self =
+  forM_ self.config.settled $ \settled -> do
+    let folder = settled.folder
+        cfg = self.config
+    Q.getSettled cfg.db >>= mapM_ (\now -> do
+      current <-
+        readTVarIO self.folding >>= \case
+          Just (Folding running) ->
+            poll running >>= \case
+              Nothing -> return now
+              Just done -> do
+                atomically (writeTVar self.folding Nothing)
+                finished now done $ \plan -> do
+                  new <- finishFold cfg.net cfg.db cfg.logger folder plan
+                  logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
+                  return new
+          Just (Joining running) ->
+            poll running >>= \case
+              Nothing -> return now
+              Just done -> do
+                atomically (writeTVar self.folding Nothing)
+                finished now done $ \names -> do
+                  new <- finishJoin cfg.net cfg.db cfg.logger names
+                  logInfo self $
+                    "Joined the recent settled files into a new base, generation " <> cs (show new.generation)
+                  return new
+          Nothing -> do
+            manifest <- readDecoded decodeManifest (manifestOf folder now.generation)
+            own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
+            fleet <- cfg.fleetHeight
+            let ownHeight = maybe 0 (.height) own
+            case (manifest, cfg.db.settled) of
+              -- the join first: it makes the next fold small
+              (Just m, Just gens) | joinDue settled m -> do
+                logInfo self "Joining the recent settled files into a new base"
+                running <- async (generationAt gens now.generation >>= prepareJoin folder now . (.index))
+                atomically (writeTVar self.folding (Just (Joining running)))
+              _ -> do
+                let due = foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)
+                forM_ due $ \newFold -> do
+                  logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
+                  running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
+                  atomically (writeTVar self.folding (Just (Folding running)))
+            return now
+      -- a generation above the current one is that of a fold or a join
+      -- whose files are being made: it is not retired, it is not named yet
+      onDrive <- Set.fromList . filter (<= current.generation) <$> generationsOnDrive folder
+      gone <- cfg.retired current.generation onDrive
+      -- the generations that requests opened are closed first: no view
+      -- names them, so no request reads them
+      forM_ (Set.toList gone) $ \g -> do
+        forM_ cfg.db.settled (`forgetGeneration` g)
+        removeGeneration folder g)
+  where
+    -- the end of what ran beside the block store, in its batch
+    finished :: SettledVal -> Either SomeException x -> (x -> IO SettledVal) -> IO SettledVal
+    finished now done finish = case done of
+      Left e -> failed e >> return now
+      Right x -> try (finish x) >>= either (\e -> failed e >> return now) return
+    failed (e :: SomeException) = logError self $ "The fold or the join failed: " <> cs (show e)
+
+-- | The metrics of the validation of the block that was just connected.
+noteValidation :: BlockStore -> IO ()
+noteValidation self =
+  forM_ self.config.validation $ \(v, _) ->
+    forM_ self.metrics $ \m -> do
+      totals <- readTotals v
+      forM_ totals.lastBlock $ \w -> do
+        addTiming m.blockValidate (round ((w.rulesTime + w.scriptsTime) * 1000))
+        addTiming m.blockScripts (round (w.scriptsTime * 1000))
+        incrementCounter m.scriptsRun w.scripts
+        incrementCounter m.scriptsCached w.cached
+
+-- | A block failed validation: nothing of it was written. Log the reject
+-- string of the node, and do what the class of the refusal asks
+-- ('Haskoin.Store.Validate.blockRefusal') to the block and to the peer
+-- that sent it, if a peer did. Then sync again, to the best tip that is
+-- left.
+blockRefused :: BlockStore -> Maybe Peer -> BlockNode -> BlockRefused -> IO ()
+blockRefused self peer node refused = do
+  let r = blockRefusal refused.why
+      hexhash = blockHashToHex refused.hash
+      from = maybe "the block files" (\p -> "peer " <> p.label) peer
+  logError self $
+    "Block "
+      <> hexhash
+      <> " at height "
+      <> cs (show refused.height)
+      <> " from "
+      <> from
+      <> " refused: "
+      <> r.reason
+  forM_ self.metrics $ \m -> incrementCounter m.blocksRefused 1
+  let mark = forM_ self.config.validation $ \(_, vc) -> do
+        markInvalid vc node
+        logWarn self $ "Block " <> hexhash <> " is marked invalid: neither it nor what builds on it is followed"
+      punish = forM_ peer $ \p -> do
+        logWarn self $ "Disconnecting peer " <> p.label <> ": it sent a block that the store refuses"
+        killPeer p
+  case (r.kind, refused.why) of
+    (BreaksRules, _) -> mark >> punish
+    (Mutated, _) -> punish
+    -- the chain left a block that the network pins: no fault of the peer
+    (NotTheNodes, PinnedBlockMismatch {}) -> mark
+    -- the coins of the store are not those of the chain, or the store
+    -- lacks a fact about its own chain: no block will pass
+    (NotTheNodes, _) -> throwIO refused
+  transition self $ \st -> ((), Sync.forgetRequests st)
+  syncMe self
+
 
 -- | Import a block from the syncing peer, then ask for more blocks or, if now in
 -- sync, sync the mempool. Disconnects the peer if it is not the syncing peer, if
@@ -560,7 +889,7 @@ processBlock self peer block =
               <> blockHashToHex blockhash
           killPeer peer
         Just node ->
-          chainBlockMain self.config.chain blockhash >>= \case
+          onTarget self blockhash >>= \case
             -- the node moved to another chain since the block was asked
             -- for: it is no fault of the peer's, and importing it would
             -- move the store, and the fleet with it, to a block that is
@@ -576,24 +905,39 @@ processBlock self peer block =
                   <> blockText node Nothing
                   <> " from peer "
                   <> peer.label
-              ret <-
-                withBlockTiming self $
-                  runImportNotify self (Just blockhash) (\wr -> importBlock wr block node)
-              case ret of
-                Left e -> failure e
-                Right _ -> success node
+              -- the node may have offered it first, from a peer that
+              -- connected ('processOffer')
+              had <- maybe False (.main) <$> getBlock self blockhash
+              if had then success node else connect self block node >>= \case
+                Left refused -> blockRefused self (Just peer) node refused
+                Right (Left e) -> failure e
+                Right (Right ()) -> success node
   where
     header = block.header
     blockhash = headerHash header
     hexhash = blockHashToHex blockhash
+    -- A block that the block store did not ask of this peer is offered
+    -- as a block that the node passes on ('processOffer'): imported if it
+    -- is the next block of the chain followed, left to the sync otherwise.
+    -- The peer is kept, and noted as having the block. The downloader of
+    -- haskoin-node asks for the blocks that a peer announces, in a compact
+    -- block too, which the block store never hears of: a store that left
+    -- such a block to the sync found no peer that had it, and stayed a
+    -- block behind while the downloader fetched it again and again. And
+    -- the nodes do not disconnect a peer for a block that they did not
+    -- ask for; disconnecting it cost every transaction that the peer had
+    -- named and not yet sent.
     refuse who = do
-      logWarn self $
+      getBlockNode self blockhash >>= mapM_ (\n -> processAnnounced self peer [headerHash n.header])
+      offer <- processOffer self block
+      logDebug self $
         who
           <> " "
           <> peer.label
-          <> " sent a block that was not requested: "
+          <> " sent a block that the block store did not ask of it ("
+          <> cs (show offer)
+          <> "): "
           <> hexhash
-      killPeer peer
     success node = do
       logInfo self $
         "Best block: " <> blockText node (Just block)
@@ -611,6 +955,42 @@ processBlock self peer block =
           <> ": "
           <> cs (show e)
       killPeer peer
+
+-- | A block that the node offers ('blockStoreOffer'): imported if it is
+-- the next block of the chain that the store follows. No peer is
+-- disconnected here: the protocol machine of the connection judges the
+-- peer by the verdict that the 'Offer' becomes.
+processOffer :: BlockStore -> Block -> IO Offer
+processOffer self block =
+  getBlockNode self h >>= \case
+    Nothing -> return NoHeader
+    Just node ->
+      getBlockFileVal self.config.db h >>= \case
+        Just _ -> return Had
+        Nothing -> do
+          waits <- awaitsHeaders self
+          best <- getBestBlock self
+          target <- onTarget self h
+          if waits || best /= Just node.header.prev || not target
+            then return NotNow
+            else
+              connect self block node >>= \case
+                Left refused -> do
+                  let r = blockRefusal refused.why
+                  blockRefused self Nothing node refused
+                  return (Refused (r.kind /= Mutated) r.reason)
+                Right (Left e) -> do
+                  logError self $
+                    "Error importing block " <> blockHashToHex h <> " offered by the node: " <> cs (show e)
+                  return NotNow
+                Right (Right ()) -> do
+                  logInfo self $ "Best block: " <> blockText node (Just block) <> " offered by the node"
+                  isInSync self >>= \case
+                    False -> syncMe self
+                    True -> return ()
+                  return Taken
+  where
+    h = headerHash block.header
 
 -- | Change the state of the block download with a transition of
 -- "Haskoin.Store.BlockStore.Sync", atomically, and give its result.
@@ -700,12 +1080,15 @@ needed :: BlockStore -> IO (Maybe BlockNode)
 needed self =
   Sync.lastRequested <$> readTVarIO self.sync >>= \case
     Just h -> getBlockNode self h
-    Nothing -> do
-      bb <- getBest self
-      bh <- chainGetBest self.config.chain
-      if bb.height < bh.height
-        then Just <$> findAncestor self (bb.height + 1) bh
-        else return Nothing
+    Nothing ->
+      awaitsHeaders self >>= \case
+        True -> return Nothing
+        False -> do
+          bb <- getBest self
+          bh <- followed self
+          if bb.height < bh.height
+            then Just <$> findAncestor self (bb.height + 1) bh
+            else return Nothing
 
 -- | Whether a peer said that it has a block: it gave a height at least
 -- that of the block when it connected, or it announced the block or one
@@ -793,13 +1176,15 @@ passOver self now p =
 revertToMainChain :: BlockStore -> IO ()
 revertToMainChain self = do
   h <- headerHash . (.header) <$> getBest self
-  let ch = self.config.chain
   net <- getNetwork self
-  (chainBlockMain ch h) >>= \x -> unless x $ do
+  onTarget self h >>= \x -> unless x $ do
     logWarn self $
       "Reverting best block: "
         <> blockHashToHex h
-    runImport self net (\wr -> revertBlock wr h) >>= \case
+    let revert wr = case self.config.validation of
+          Just (v, _) -> disconnectBlock v wr h
+          Nothing -> revertBlock wr h
+    runImport self net revert >>= \case
       Left e -> do
         logError self $
           "Could not revert block "
@@ -865,13 +1250,14 @@ blockWindow self = max 1 self.config.blockWindow
 
 -- | Ask the syncing peer for the next batch of blocks, if the window has room.
 syncMe :: BlockStore -> IO ()
-syncMe self = do
+syncMe self = awaitsHeaders self >>= \waits -> unless waits $ do
   revertToMainChain self
+  connectStored self
   shouldSync self >>= \case
     Nothing -> return ()
     Just p -> do
       bb <- getSyncBest self
-      bh <- chainGetBest self.config.chain
+      bh <- followed self
       when (bb /= bh) $ do
         bns <- sel bb bh >>= reach p
         idle <- null . Sync.outstanding <$> readTVarIO self.sync
@@ -912,6 +1298,37 @@ syncMe self = do
       top <- findAncestor self (min (bb.height + fromIntegral (blockWindow self)) bh.height) bh
       ps <- chainGetParents self.config.chain (bb.height + 1) top
       return $ ps <> [top]
+
+-- | Connect the next blocks of the chain that the store has in its own
+-- block files, for as long as it has them: the blocks of a branch that it
+-- left and now goes back to, since the branch that it left it for failed,
+-- or the node moved back. They are validated like any other block, and no
+-- peer is asked for them. Nothing is done while blocks are asked of a
+-- peer, which then delivers them in their order.
+connectStored :: BlockStore -> IO ()
+connectStored self = forM_ self.config.validation $ \_ -> go
+  where
+    go = do
+      idle <- null . Sync.outstanding <$> readTVarIO self.sync
+      bb <- getBest self
+      bh <- followed self
+      when (idle && bb.height < bh.height) $ do
+        next <- findAncestor self (bb.height + 1) bh
+        let h = headerHash next.header
+        raw <- getRawBlock self.config.db h
+        case decode <$> raw of
+          Just (Right block) | next.header.prev == headerHash bb.header -> do
+            logDebug self $ "Connecting block " <> blockText next Nothing <> " from the block files"
+            connect self block next >>= \case
+              Left refused -> blockRefused self Nothing next refused
+              Right (Left e) -> do
+                logError self $
+                  "Error importing block " <> blockHashToHex h <> " from the block files: " <> cs (show e)
+                throwIO e
+              Right (Right ()) -> do
+                logInfo self $ "Best block: " <> blockText next (Just block)
+                go
+          _ -> return ()
 
 -- | Ancestor of a header at a height. Throws 'AncestorNotInChain' if missing.
 findAncestor :: BlockStore -> BlockHeight -> BlockNode -> IO BlockNode
@@ -974,7 +1391,71 @@ trySyncing self =
     False ->
       isJust . Sync.syncingPeer <$> readTVarIO self.sync >>= \case
         True -> return ()
-        False -> revertToMainChain self >> search self []
+        False -> awaitsHeaders self >>= \waits -> unless waits (revertToMainChain self >> search self [])
+
+-- | Whether the store must neither ask for blocks nor revert any. A store
+-- with no settled files waits while the header chain of the node does not
+-- have its best block: the node purges a header database of an older
+-- version when it starts (haskoin-node 2.9.0 keeps version 2) and syncs
+-- the headers again from its peers, and until they reach the best block of
+-- the store, the store would find it on no chain and revert it.
+--
+-- Tip layer: a store with settled files waits too when the block of its
+-- fold height, the last settled block, is not on the chain that it
+-- follows. Two cases:
+--
+-- * The header chain does not have that block yet. A store that took over
+--   from a bootstrap ("Haskoin.Store.TipLayer.Start") has the block of the
+--   end height as its best block before the node has synced its headers
+--   that far. A look at whether its best block is on the chain that is
+--   followed would find that it is not, and revert a settled block.
+-- * The header chain has it, on a branch that the chain followed has left:
+--   a reorganisation below the fold height. The settled files cannot be
+--   reverted, so the store refuses it (@docs\/tip-layer.md@,
+--   "Reorganisations"): it says so once, with what an operator must do,
+--   follows no block, and goes on answering from the chain that it has.
+--   Should the followed chain come back to the settled block, the store
+--   follows it again.
+--
+-- The fold keeps the fold depth of blocks above the fold height
+-- ('foldDue'), so every reorganisation up to that depth is a revert of
+-- the tip layer, and this does not stop it.
+awaitsHeaders :: BlockStore -> IO Bool
+awaitsHeaders self =
+  Q.getSettled self.config.db >>= \case
+    Nothing ->
+      getBestBlock self >>= \case
+        Nothing -> return False
+        Just best -> isNothing <$> chainGetBlock self.config.chain best
+    Just settled ->
+      chainGetBlock self.config.chain settled.hash >>= \case
+        Nothing -> return True
+        Just _ ->
+          onTarget self settled.hash >>= \case
+            True -> do
+              was <- atomically (swapTVar self.belowFold False)
+              when was . logWarn self $
+                "The chain followed is back on the settled block " <> blockHashToHex settled.hash <> ": following it"
+              return False
+            False -> do
+              was <- atomically (swapTVar self.belowFold True)
+              unless was $ do
+                top <- followed self
+                logError self . cs $
+                  unwords
+                    [ "The best chain, at block",
+                      T.unpack (blockHashToHex (headerHash top.header)),
+                      "of height",
+                      show top.height <> ",",
+                      "leaves the chain of this store below its fold height",
+                      show settled.height,
+                      "(block " <> T.unpack (blockHashToHex settled.hash) <> "):",
+                      "the settled files cannot follow a reorganisation that deep.",
+                      "The store follows no block and goes on answering from its own chain.",
+                      "To follow the new chain, make a new bootstrap (haskoin-store-bootstrap)",
+                      "from a node on that chain and start the store on it."
+                    ]
+              return True
 
 -- | Note the height that a newly connected peer gave, then start syncing if
 -- needed.
@@ -1026,6 +1507,7 @@ processBlockStoreMessage self (BlockNotFound p bs) = do
   processNoBlocks self p bs
 processBlockStoreMessage self (BlockAnnounced p bs) = processAnnounced self p bs
 processBlockStoreMessage self (BlockPong p n) = processPong self p n
+processBlockStoreMessage self (BlockOffered b r) = processOffer self b >>= atomically . r
 processBlockStoreMessage self (BlockPing r) = do
   logDebug self "Internal clock event"
   setStoreHeight self
@@ -1033,6 +1515,9 @@ processBlockStoreMessage self (BlockPing r) = do
   setPeersConnected self
   trySyncing self
   checkTime self
+  -- tip layer: the batch of a fold whose files are made, without waiting
+  -- for the next block
+  readTVarIO self.folding >>= mapM_ (\_ -> foldIfDue self)
   atomically (r ())
 
 -- | Send a clock tick to the block store every 0.1 to 1 second, waiting for each to be handled.
@@ -1042,6 +1527,13 @@ pingMe mbox =
     BlockPing `query` mbox
     delay <- randomRIO (100 * 1000, 1000 * 1000)
     threadDelay delay
+
+-- | Offer the block store a block that a peer sent to the protocol machine
+-- of its connection, and wait for what became of it. The block goes
+-- through the one import of the store, validated, in the thread of the
+-- block store, as the blocks that the store fetches itself.
+blockStoreOffer :: Block -> BlockStore -> IO Offer
+blockStoreOffer block store = BlockOffered block `query` store.mailbox
 
 -- | Tell the block store that a peer connected.
 blockStorePeerConnect :: Peer -> BlockStore -> IO ()

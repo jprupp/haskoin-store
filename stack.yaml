@@ -26,14 +26,29 @@ extra-deps:
   - base16-2.0
   - hashtables-1.4.2
   - statsd-rupp-0.6.0
-  - secp256k1-haskell-3.0.0
-  - rocksdb-haskell-jprupp-2.8.0
+  # secp256k1-haskell with ElligatorSwift for BIP 324, as haskoin-core
+  # takes it
+  - secp256k1-haskell-3.1.1
+  # rocksdb-haskell-jprupp 2.8.1, not on Hackage yet (branch sst-ingest):
+  # table files written apart and ingested, for the load of the bootstrap
+  # build. It must become its Hackage release before this package is
+  # released.
+  - github: jprupp/rocksdb-haskell
+    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
   - rocksdb-query-0.7.0
   - nqe-0.7.0
-  - haskoin-core-3.0.0
   - podman-test-0.1.0
-  - haskoin-node-2.7.0
-  - haskoin-store-data-4.0.0
+  # haskoin-core 4.0.0, haskoin-node 2.8.0 and haskoin-store-data 5.0.0 are
+  # not on Hackage yet: these commits of their repositories stand in for
+  # them, and each must become its Hackage release (haskoin-core-4.0.0,
+  # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
+  # released.
+  - github: jprupp/haskoin-core
+    commit: cce0c3f9a5ddacc7e14b4517517485d02537dfcc
+  - github: jprupp/haskoin-node
+    commit: fa286e5b7ee3f00f8c7ad9eec5970935ffdd259d
+  - github: jprupp/haskoin-store-data
+    commit: cb4790cb984c6a27a934120b418afd0a61f5a9d9
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every

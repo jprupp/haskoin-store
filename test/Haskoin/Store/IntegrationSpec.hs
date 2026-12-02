@@ -1,3 +1,5 @@
+{-# LANGUAGE RecordWildCards #-}
+
 -- |
 -- Module      : Haskoin.Store.IntegrationSpec
 -- Copyright   : (c) Haskoin Developers
@@ -45,6 +47,7 @@ module Haskoin.Store.IntegrationSpec
     -- * For the other specs that run a store against a node
     Server (..),
     arr,
+    difference,
     getJSON,
     grantedBy,
     listening,
@@ -55,29 +58,26 @@ module Haskoin.Store.IntegrationSpec
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel, forConcurrently, link, withAsync)
+import Control.Concurrent.Async (async, cancel, link, withAsync)
 import Control.Exception (throwIO, try)
 import Control.Lens ((&), (.~), (?~), (^.))
-import Control.Monad (forM_, forever, replicateM_, unless, void, when)
+import Control.Monad (forM, forM_, forever, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), eitherDecode, object, toJSON, (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
 import Data.Default (def)
-import Data.Either (isRight)
 import Data.Foldable (toList)
-import Data.HashMap.Strict qualified as HashMap
-import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.IntMap.Strict qualified as IntMap
-import Data.List (isInfixOf, nub, sort, sortOn)
-import Data.List.NonEmpty qualified as NonEmpty
+import Data.Char (isDigit)
+import Data.List (isInfixOf, nub, sort, sortOn, stripPrefix)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Sequence qualified as Seq
 import Data.Serialize (decode, encode)
@@ -88,7 +88,6 @@ import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
-import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
   ( Address (..),
     BloomFlags (..),
@@ -100,6 +99,7 @@ import Haskoin
     TxIn (..),
     TxOut (..),
     XPrvKey,
+    XPubKey (..),
     addrToText,
     addressToScriptBS,
     blockHashToHex,
@@ -113,6 +113,7 @@ import Haskoin
     hexToTxHash,
     makeXPrvKey,
     marshalJSON,
+    pathIndex,
     prvSubKey,
     pubSubKey,
     sha256,
@@ -126,22 +127,31 @@ import Haskoin
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
-import Haskoin.Node (LogLevel (..), Logger (..), Permission (..), Permissions, getPeers, withConnection, withLogger)
+import Haskoin.Node
+  ( Grants (..),
+    LogLevel (..),
+    Logger (..),
+    Permission (..),
+    grants,
+    withConnection,
+    withLogger,
+  )
 import Haskoin.Store
-  ( DeriveType (..),
+  ( defaultValidationConfig,
+    DeriveType (..),
     Store (..),
     StoreConfig (..),
     WebConfig (..),
-    WebLimits (..),
     XPubSpec (..),
     cachePrefix,
+    noPeering,
     decodeTxBody,
     defaultXPubConfig,
     runWebSocket,
     unixSocketManager,
     withStore,
   )
-import Haskoin.Store.Common (Limits (..), StoreEvent (..))
+import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -155,10 +165,8 @@ import Haskoin.Store.Data
     MempoolHealth (..),
     RawResult (..),
     SerialList (..),
-    Spender (..),
     TokenBalance (..),
     Transaction (..),
-    TxData (..),
     TxRef (..),
     Unspent (..),
     XPubBal (..),
@@ -169,38 +177,54 @@ import Haskoin.Store.Exception (bracket, tryAny)
 import Haskoin.Store.Fleet.Member (memberTip)
 import Haskoin.Store.Fleet.Redis (fleetKeys)
 import Haskoin.Store.Fleet.XPub (cacheHave, xpubId)
-import Haskoin.Store.Integration.Image (testImage)
+import Haskoin.Store.BlockFiles (Kind (..), fileName)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
+import Haskoin.Validation.NodeFiles
+  ( BlockRecord (..),
+    Place (..),
+    UndoRecord (..),
+    Walk (..),
+    blockRecords,
+    bytesFile,
+    diskMagic,
+    noXorKey,
+    undoRecords,
+    unmask,
+    xorKey,
+  )
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
 import Haskoin.Store.Startup (redisConnectInfo)
+import Haskoin.Store.Records (anonymous, loggingTo)
 import Haskoin.Store.WebClient qualified as Client
 import Haskoin.Store.WebCommon (ApiResource, LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
-import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Service (XPubConfig (..))
-import NQE (publish, receive, withSubscription)
+import NQE (receive, withSubscription)
 import Network.HTTP.Client (Manager, newManager)
-import Network.HTTP.Types (ResponseHeaders)
 import Network.Socket qualified as Socket
 import Network.WebSockets qualified as WS
 import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
-import System.Exit (ExitCode (..))
+import System.Directory (doesFileExist, listDirectory)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
-import System.Process (readProcessWithExitCode)
 import Test.Hspec
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
+    Pod,
     PodSpec (..),
     PodmanError,
     address,
     container,
+    containerName,
     execWithin,
     pod,
     podmanUsable,
@@ -208,7 +232,8 @@ import Test.Podman
     socketInside,
     withPod,
   )
-import Test.Podman qualified as Podman (Address (..))
+import Test.Podman qualified as Podman (Address (..), address, exec)
+import Test.Podman.Command (podman)
 import Text.Read (readMaybe)
 
 -- | Each environment, a node, a Redis and a store of its own, is a group at
@@ -228,7 +253,7 @@ spec = do
       forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
         aroundAll (withEnvOf False kind) $
           describe ("Regtest " <> name kind <> " that does not whitelist the store") $
-            it "publishes what it verified, and keeps its node when sent what it cannot verify" strangerTest
+            it "publishes what the mempool took, and keeps its node when sent what a node refuses" strangerTest
       aroundAll (withEnvAt True (Just (30 * 24 * 3600)) BitcoinCore) $
         describe "Regtest Bitcoin Core with blocks of a month ago" $
           it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
@@ -253,6 +278,9 @@ chainSpec kind = do
   when (kind == BitcoinCore) $ do
     it "derives native and nested SegWit addresses" segwitTest
     it "refuses the wrong kind of address for an xpub" deriveTest
+    it "answers each kind of address of an xpub apart" derivationsApartTest
+  when (kind == BitcoinCashNode) $
+    it "takes the kind of address of an xpub and ignores it, with one entry in the cache" deriveIgnoredTest
   it "refuses unknown parameters and values it cannot read" strictTest
   it "answers an error in JSON, whatever was asked for" errorFormatTest
   it "answers the Haskell client of haskoin-store-data" clientTest
@@ -268,6 +296,8 @@ chainSpec kind = do
   it "drops a transaction double-spent in a reorganisation" reorgTest
   it "sends again a payment that the nodes forgot and the store lists" resendTest
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
+  it "writes the block and undo records of the node, which the node reindexes, and serves raw blocks from them"
+    blockFilesTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -295,7 +325,11 @@ data Env = Env
     -- | the same for a store that is a member of a fleet
     memberIn :: FilePath -> StoreConfig,
     -- | the last lines of the log of the store ('withTestLog')
-    logTail :: IO [String]
+    logTail :: IO [String],
+    -- | the pod of the node and Valkey
+    envPod :: !Pod,
+    -- | the folder of the block files of the store
+    blocksDir :: !FilePath
   }
 
 -- | Initial gap and gap of the store under test, the defaults.
@@ -363,7 +397,9 @@ withEnvAt whitelisted ago kind go = do
                         redis = conn,
                         configIn = \d -> storeConfig net logger d redisURL node.peer granted,
                         memberIn = \d -> storeConfig net logger d redisURL node.peer granted,
-                        logTail
+                        logTail,
+                        envPod = p,
+                        blocksDir = cfg.blocks
                       }
               waitSynced env
               go env
@@ -416,10 +452,10 @@ withTestLog :: (Logger -> IO [String] -> IO a) -> IO a
 withTestLog f = do
   kept <- newIORef Seq.empty
   said <- newIORef Seq.empty
-  let after ref line = atomicModifyIORef' ref $ \q -> (Seq.drop (Seq.length q + 1 - tailLines) (q Seq.|> line), ())
+  let remember ref line = atomicModifyIORef' ref $ \q -> (Seq.drop (Seq.length q + 1 - tailLines) (q Seq.|> line), ())
       keep line = do
-        after kept line
-        unless ("[Debug" `isInfixOf` line) (after said line)
+        remember kept line
+        unless ("[Debug" `isInfixOf` line) (remember said line)
       recent = do
         above <- toList <$> readIORef said
         every <- toList <$> readIORef kept
@@ -429,8 +465,8 @@ withTestLog f = do
           { level = LevelDebug,
             source = "",
             push = \line -> do
-              at <- stamp
-              let stamped = at <> line
+              time <- stamp
+              let stamped = time <> line
               keep (cs (fromLogStr stamped))
               printed stamped
           }
@@ -449,11 +485,11 @@ withTestLog f = do
 -- @-whitelist@ gives @noban@, @mempool@ and @relay@ ('nodeContainer'), and
 -- the node that does not whitelist the store gives Bitcoin Core's
 -- @mempool@ alone ('strangerContainer').
-grantedBy :: Bool -> NodeKind -> Permissions
+grantedBy :: Bool -> NodeKind -> Grants
 grantedBy whitelisted kind
-  | whitelisted = Set.fromList [PermNoBan, PermMempool, PermRelay]
-  | kind == BitcoinCore = Set.singleton PermMempool
-  | otherwise = Set.empty
+  | whitelisted = grants (Set.fromList [PermNoBan, PermMempool, PermRelay])
+  | kind == BitcoinCore = Grants {core = Set.singleton PermMempool, bchn = Set.empty}
+  | otherwise = mempty
 
 -- | How many of the last lines of the log of a store a test keeps.
 tailLines :: Int
@@ -461,15 +497,18 @@ tailLines = 400
 
 -- | Store with the default gaps, caching every used xpub, with small RocksDB
 -- buffers and caches.
-storeConfig :: Network -> Logger -> FilePath -> String -> String -> Permissions -> StoreConfig
+storeConfig :: Network -> Logger -> FilePath -> String -> String -> Grants -> StoreConfig
 storeConfig net logger dir redisURL peer granted =
   StoreConfig
     { maxPeers = 1,
       initPeers = [peer],
       peerPermissions = granted,
       foreignPeers = False,
+      validation = Just defaultValidationConfig,
       discover = False,
       db = dir,
+      blocks = dir </> "blocks",
+      settled = Nothing,
       net = net,
       redis = Just redisURL,
       initGap = initGap,
@@ -480,6 +519,7 @@ storeConfig net logger dir redisURL peer granted =
       xpubs = defaultXPubConfig {indexer = defaultXPubConfig.indexer {wait = 3000000}},
       blockWindow = 64,
       mempoolTimeout = 14,
+      maxMempool = 0,
       peerTimeout = 120,
       blockStall = 10,
       blockPing = 5,
@@ -488,6 +528,7 @@ storeConfig net logger dir redisURL peer granted =
       nodePeerRpc = Nothing,
       nodePeerRpcSocket = Nothing,
       nodePeerZmq = Nothing,
+      peering = noPeering,
       stats = Nothing,
       bloom = True,
       maxOpenFiles = Just 256,
@@ -696,18 +737,20 @@ newXPub env seed deriv =
           ]
     }
   where
-    prv = makeXPrvKey (C8.pack ("haskoin-store integration " <> show env.kind <> " " <> seed))
+    prv = either error id (makeXPrvKey (C8.pack ("haskoin-store integration " <> show env.kind <> " " <> seed)))
     pub = deriveXPubKey prv
     xspec = XPubSpec {key = pub, deriv = deriv}
     x = XPub {prv = prv, spec = xspec, text = "", scripts = Map.empty}
 
 -- | Address at a derivation path, computed with haskoin-core, not the store.
 addrOf :: XPub -> [Word32] -> Address
-addrOf x [m, i] = f (pubSubKey (pubSubKey x.spec.key m) i)
+addrOf x [m, i] = f (child (child x.spec.key m) i)
   where
+    child k n = either error id (pubSubKey k (fromMaybe (error "Hardened index") (pathIndex n)))
     f = case x.spec.deriv of
       DeriveNormal -> xPubAddr
-      DeriveP2SH -> xPubCompatWitnessAddr
+      -- the address is the same on every network that has it
+      DeriveP2SH -> fromMaybe (error "No nested SegWit address") . xPubCompatWitnessAddr H.btc
       DeriveP2WPKH -> xPubWitnessAddr
 addrOf _ p = error ("Bad path: " <> show p)
 
@@ -724,7 +767,9 @@ scriptHex a =
 
 -- | Private key of the address at a path, as WIF.
 wifOf :: Env -> XPub -> [Word32] -> Text
-wifOf env x [m, i] = xPrvWif env.net (prvSubKey (prvSubKey x.prv m) i)
+wifOf env x [m, i] = xPrvWif env.net (child (child x.prv m) i)
+  where
+    child k n = either error id (prvSubKey k (fromMaybe (error "Hardened index") (pathIndex n)))
 wifOf _ _ p = error ("Bad path: " <> show p)
 
 -- | Parameter that selects the derivation of an xpub.
@@ -1016,10 +1061,10 @@ spend env x ref cs' outs = do
 signAndSend :: Env -> [Value] -> [(Text, Word64)] -> [Text] -> [Value] -> IO Text
 signAndSend env ins outs wifs prevs = do
   raw <- rpc env.node "createrawtransaction" [toJSON ins, object [Key.fromText a .= btc v | (a, v) <- outs]]
-  signed <- rpc env.node "signrawtransactionwithkey" [raw, toJSON wifs, toJSON prevs]
-  unless (field "complete" signed == Just (Bool True)) $
-    expectationFailure ("Could not sign: " <> show signed)
-  hex <- maybe (fail "No hex") return (field "hex" signed)
+  reply <- rpc env.node "signrawtransactionwithkey" [raw, toJSON wifs, toJSON prevs]
+  unless (field "complete" reply == Just (Bool True)) $
+    expectationFailure ("Could not sign: " <> show reply)
+  hex <- maybe (fail "No hex") return (field "hex" reply)
   rpc env.node "sendrawtransaction" [hex] >>= \case
     String t -> return t
     v -> fail ("Unexpected answer to sendrawtransaction: " <> show v)
@@ -1290,7 +1335,7 @@ endpointsTest env = do
   field "rbf" tx `shouldBe` Just (Bool False)
   waitFor "the second payment in the store" ((== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs t2))
   unconfirmed <- plainJSON env ("/transaction/" <> cs t2)
-  field "rbf" unconfirmed `shouldBe` Just (Bool env.net.replaceByFee)
+  field "rbf" unconfirmed `shouldBe` Just (Bool (env.net.chain == H.Bitcoin))
   rawNode <- rpc env.node "getrawtransaction" [String t1, Bool False]
   raw <- plainJSON env ("/transaction/" <> cs t1 <> "/raw")
   field "result" raw `shouldBe` Just rawNode
@@ -1387,12 +1432,33 @@ strictTest env = do
           ("/blockchain/rawtx/" <> cs coinbase <> "?format=xml", "Invalid value for parameter format"),
           ("/blockchain/multiaddr?active=" <> x.text <> "&filter=4", "Invalid value for parameter filter"),
           ("/blockchain/unspent?active=" <> cs a <> "&confirmations=-2", "Invalid value for parameter confirmations"),
-          ("/blockchain/rawaddr/" <> cs a <> "?limit=ten", "Invalid value for parameter limit")
+          ("/blockchain/rawaddr/" <> cs a <> "?limit=ten", "Invalid value for parameter limit"),
+          -- 2^32 and more: an offset past what 32 bits hold once lost its
+          -- high bits before it was compared with the maximum, and passed
+          ("/address/" <> cs a <> "/transactions?offset=4294967296", "offset exceeded"),
+          ("/mempool?offset=4294967297", "offset exceeded"),
+          ("/blockchain/rawaddr/" <> cs a <> "?offset=4294967296", "offset exceeded")
         ]
   forM_ refused $ \(p, msg) -> do
     (code, v) <- getJSON env.plain p
     (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
     fmap (T.isInfixOf msg) (textField "message" v) `shouldBe` Just True
+  -- a key at depth 254 has no addresses two levels below it: every request
+  -- that reads the balances of an xpub refuses it, from both servers
+  let k = x.spec.key
+      deeper = XPubKey {depth = 254, parent = k.parent, index = k.index, chain = k.chain, key = k.key}
+      deep = cs (xPubExport env.net deeper)
+      tooDeep =
+        ["/xpub/" <> deep <> e | e <- ["", "/transactions", "/transactions/full", "/balances", "/unspent"]]
+          <> [ "/blockchain/" <> e <> deep
+             | e <- ["multiaddr?active=", "balance?active=", "unspent?active=", "rawaddr/"]
+             ]
+          <> ["/events?xpub=" <> deep]
+  forM_ tooDeep $ \p ->
+    forM_ [env.plain, env.cached] $ \base -> do
+      (code, v) <- getJSON base p
+      (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
+      fmap (T.isInfixOf "too deep to derive addresses") (textField "message" v) `shouldBe` Just True
   -- refused before anything is done: the body is not even read
   (code, v) <- postForm env.plain "/transactions" [("hex", "00")]
   (code, textField "message" v) `shouldBe` (400, Just "Unknown parameter: hex")
@@ -1431,6 +1497,190 @@ deriveTest env = do
     (code, v) <- getJSON env.plain ("/xpub/" <> fresh.text <> q)
     code `shouldBe` 200
     num "confirmed" (v ! "balance") `shouldBe` 0
+
+-- | On Bitcoin the three kinds of address of one key are three wallets:
+-- each answers with the payments to its own addresses.
+derivationsApartTest :: Env -> IO ()
+derivationsApartTest env = do
+  let kinds = [(DeriveNormal, 310000), (DeriveP2SH, 320000), (DeriveP2WPKH, 330000)]
+  forM_ kinds $ \(d, amount) -> do
+    ref <- newLedger
+    void $ pay env (newXPub env "apart" d) ref [([0, 0], amount)]
+  void $ mine env 1
+  waitSynced env
+  forM_ kinds $ \(d, amount) -> do
+    let x = newXPub env "apart" d
+        p = "/xpub/" <> x.text <> "?derive=" <> deriveParam x
+    sameAnswers env [p]
+    v <- plainJSON env p
+    num "confirmed" (v ! "balance") `shouldBe` amount
+
+-- | On Bitcoin Cash the parameter @derive@ does nothing: every kind of
+-- address of a key is its legacy addresses, so every endpoint that takes
+-- an xpub gives one answer whatever the parameter says, the cache holds
+-- one entry for the key, and no SegWit address, nested or native, is ever
+-- derived.
+deriveIgnoredTest :: Env -> IO ()
+deriveIgnoredTest env = do
+  let x = newXPub env "ignored" DeriveNormal
+      kinds = ["", "?derive=legacy", "?derive=normal", "?derive=compat", "?derive=segwit"]
+  ref <- newLedger
+  void $ pay env x ref [([0, 0], 410000), ([1, 2], 420000)]
+  void $ mine env 1
+  waitSynced env
+  checkXPub env x ref
+  let ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
+      xpubUrls = [["/xpub/" <> x.text <> e <> q | q <- kinds] | e <- ends]
+      rawaddr = ["/blockchain/rawaddr/" <> x.text <> q | q <- kinds]
+      binfo =
+        [ ["/blockchain/" <> e <> "?" <> p <> "=" <> x.text | p <- ["active", "activeP2SH", "activeBech32"]]
+        | e <- ["multiaddr", "balance", "unspent"]
+        ]
+      groups = xpubUrls <> [rawaddr] <> binfo
+  forM_ groups $ \paths -> do
+    sameAnswers env paths
+    answers@(first : _) <- mapM (plainJSON env) paths
+    forM_ (zip paths answers) $ \(p, a) -> (p, a) `shouldBe` (p, first)
+  -- one entry, that of the legacy addresses
+  isCached env x `shouldReturn` True
+  forM_ [DeriveP2SH, DeriveP2WPKH] $ \d ->
+    isCached env (newXPub env "ignored" d) `shouldReturn` False
+  -- a name that is no kind of address is still refused
+  (code, _) <- getJSON env.plain ("/xpub/" <> x.text <> "?derive=nested")
+  code `shouldBe` 400
+
+-- | The block files of the store against those of its node, after a
+-- reorganisation of the tip: every block of the main chain has the record
+-- that the node wrote for it, byte for byte, and every block but the
+-- genesis block an undo record that the node wrote too; the reverted block
+-- stays in the files, as in the node's; the raw blocks that the store
+-- serves from them are those that the node gives (@getblock HASH 0@); and
+-- a node of the same kind started on a copy of the store's folder with
+-- @-reindex@ comes to the same tip.
+blockFilesTest :: Env -> IO ()
+blockFilesTest env = do
+  -- blocks that spend coins: coinbases, and change of the same block
+  forM_ [1 .. 3 :: Int] $ \_ -> do
+    to <- getNewAddress env.node
+    forM_ [1 .. 4 :: Int] $ \_ -> void (sendTo env.node to 2000000)
+    void $ mine env 1
+  old <- bestBlockHash env.node
+  void $ rpc env.node "invalidateblock" [String old]
+  elsewhere <- getNewAddress env.node
+  void $ generateTo env.node 2 elsewhere
+  waitSynced env
+  tip <- bestBlockHash env.node
+  count <- rpc env.node "getblockcount" [] >>= \case
+    Number n -> return (round n :: Int)
+    v -> fail ("Unexpected block count: " <> show v)
+  hashes <- forM [0 .. count] $ \i -> rpc env.node "getblockhash" [Number (fromIntegral i)] >>= \case
+    String h -> return h
+    v -> fail ("Unexpected block hash: " <> show v)
+  let magic = fromMaybe (error "No disk magic") (diskMagic env.net)
+      hashOf = fromMaybe (error "Not a block hash") . hexToBlockHash
+  withSystemTempDirectory "haskoin-store-node-blocks-" $ \tmp -> do
+    let nodeDir = tmp </> "node"
+        nodeName' = containerName env.envPod (nodeContainer env.kind).name
+    -- the folder of the node is in a tmpfs, which podman cp does not read
+    -- in every version: a copy on the root file system of the container
+    _ <- Podman.exec env.envPod (nodeContainer env.kind).name ["cp", "-r", "/chain/regtest/blocks", "/tmp/blocks-out"]
+    _ <- podman ["cp", nodeName' <> ":/tmp/blocks-out", nodeDir]
+    nodeKey <- folderKey nodeDir
+    storeKey <- folderKey env.blocksDir
+    names <- listDirectory nodeDir
+    let numbers kind = sort [n | nm <- names, Just n <- [fileNumber kind nm]]
+    nodeBlocks <- fmap (Map.fromList . concat) . forM (numbers "blk") $ \n -> do
+      bytes <- B.readFile (nodeDir </> fileName BlockKind n)
+      Right w <- blockRecords magic nodeKey n 0 (bytesFile bytes)
+      return [(headerHash r.header, nodeRecord nodeKey bytes r.place 0) | r <- w.records]
+    nodeUndos <- fmap (Set.fromList . concat) . forM (numbers "rev") $ \n -> do
+      bytes <- B.readFile (nodeDir </> fileName UndoKind n)
+      Right w <- undoRecords magic nodeKey n 0 (bytesFile bytes)
+      return [nodeRecord nodeKey bytes r.place 32 | r <- w.records]
+    let storeRecord kind place extra = do
+          bytes <- B.readFile (env.blocksDir </> fileName kind place.file)
+          return (nodeRecord storeKey bytes place extra)
+    forM_ (zip [0 :: Int ..] hashes) $ \(i, h) -> do
+      Just v <- getBlockFileVal env.store.db (hashOf h)
+      blk <- storeRecord BlockKind v.block 0
+      B.length blk `shouldBe` v.block.size + 8
+      (h, Just blk == Map.lookup (hashOf h) nodeBlocks) `shouldBe` (h, True)
+      case v.undo of
+        Nothing -> i `shouldBe` 0
+        Just u -> do
+          rev <- storeRecord UndoKind u 32
+          B.length rev `shouldBe` u.size + 40
+          (h, Set.member rev nodeUndos) `shouldBe` (h, True)
+      -- the raw block, from the files, is the node's
+      String raw <- rpc env.node "getblock" [String h, Number 0]
+      (_, answer) <- getJSON env.plain ("/block/" <> cs h <> "/raw")
+      (h, answer) `shouldBe` (h, object ["result" .= raw])
+      (_, binfo) <- getJSON env.plain ("/blockchain/rawblock/" <> cs h <> "?format=hex")
+      (h, binfo == String raw) `shouldBe` (h, True)
+    -- the block that the reorganisation reverted is in both folders
+    Just stale <- getBlockFileVal env.store.db (hashOf old)
+    staleRecord <- storeRecord BlockKind stale.block 0
+    Map.lookup (hashOf old) nodeBlocks `shouldBe` Just staleRecord
+    reindexed env tip
+  where
+    nodeRecord key bytes place extra =
+      let start = place.offset - 8
+       in unmask key start (B.take (place.size + 8 + extra) (B.drop start bytes))
+    fileNumber prefix' nm = do
+      rest <- stripPrefix prefix' nm
+      let (digits, ext) = span isDigit rest
+      if ext == ".dat" then readMaybe digits else Nothing
+    folderKey dir =
+      doesFileExist (dir </> "xor.dat") >>= \case
+        True -> either fail return . xorKey =<< B.readFile (dir </> "xor.dat")
+        False -> return noXorKey
+
+-- | Start a node of the kind of the environment on a copy of the block
+-- files of the store, with @-reindex@ and no peer, and wait for it to come
+-- to a tip.
+reindexed :: Env -> Text -> IO ()
+reindexed env tip = do
+  let bin = case env.kind of
+        BitcoinCore -> coreBin
+        BitcoinCashNode -> bchnBin
+      script =
+        unwords
+          [ "until [ -e /tmp/go ]; do sleep 0.2; done;",
+            "mkdir -p /chain/regtest && cp -r /tmp/in /chain/regtest/blocks &&",
+            "exec " <> bin,
+            "-regtest -datadir=/chain -reindex -server -listen=0 -connect=0",
+            "-rpcuser=test -rpcpassword=test -rpcbind=0.0.0.0 -rpcallowip=0.0.0.0/0 -rpcport=18443",
+            if env.kind == BitcoinCashNode then "-expire=0" else ""
+          ]
+      spec' =
+        (container "reindex" testImage)
+          { entrypoint = Just "/bin/sh",
+            command = ["-c", script],
+            memory = Just "1g",
+            tmpfs = [("/chain", "512m")],
+            endpoints = [Bridged "rpc" 18443]
+          }
+  withPod (pod "reindex" [spec']) {ready = []} $ \p -> do
+    let name' = containerName p "reindex"
+    _ <- podman ["cp", env.blocksDir, name' <> ":/tmp/in"]
+    withSystemTempDirectory "haskoin-store-go-" $ \d -> do
+      writeFile (d </> "go") ""
+      void $ podman ["cp", d </> "go", name' <> ":/tmp/go"]
+    rpcSocket <- case Podman.address p "rpc" of
+      Podman.UnixSocket path -> return path
+      a -> fail ("Not a socket: " <> show a)
+    manager <- newManager (unixSocketManager rpcSocket)
+    let node = env.node {rpcSocket, manager}
+    waitRpc node
+    let go :: Int -> IO ()
+        go n = do
+          best <- tryAny (bestBlockHash node)
+          case best of
+            Right b | b == tip -> return ()
+            _
+              | n <= 0 -> expectationFailure ("The reindexed node did not come to " <> show tip <> ": " <> show best)
+              | otherwise -> threadDelay 250000 >> go (n - 1)
+    go 480
 
 -- | A transaction confirmed in a block that a reorganisation removes, and
 -- double-spent in the new chain, must disappear from the store and from the
@@ -1640,7 +1890,7 @@ clientTest env = do
   let x = newXPub env "client" DeriveNormal
       -- the client puts the name of the network in the path, as
       -- api.haskoin.com has it, and the server of the tests has none
-      conf = Client.ApiConfig {net = env.net {name = ""}, host = env.plain.url, socket = Just env.plain.socket}
+      conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
       call :: (ApiResource a b) => a -> IO b
       call r = Client.apiCall conf r >>= either (fail . show) return
   heard <- newIORef []
@@ -1648,11 +1898,11 @@ clientTest env = do
   -- the client is listening once it hears of a block. Its stream may not
   -- be open yet when a block comes, and the event of that block is then
   -- gone, so another block is mined at each look until it hears one.
-  let listening =
+  let heardOne =
         readIORef heard >>= \case
           [] -> False <$ mine env 1
           _ -> return True
-  waitFor "the client to listen" listening
+  waitFor "the client to listen" heardOne
   ref <- newLedger
   paid <- pay env x ref [([0, 0], 100000)]
   txid <- maybe (fail "Not a hash") return (hexToTxHash paid)
@@ -1695,7 +1945,7 @@ clientTest env = do
 tlsTest :: Env -> IO ()
 tlsTest env = withTestLogger $ \logger -> withPod (pod "tls" [tools]) {ready = []} $ \p -> do
   path <- case address p "web" of
-    Podman.UnixSocket at -> return at
+    Podman.UnixSocket sock -> return sock
     a -> fail ("The endpoint of the server is not a socket: " <> show a)
   -- the folder of the pod, as the tests and as the container see it
   let here = takeDirectory path
@@ -1775,12 +2025,12 @@ httpTest env = do
 
 -- | Transactions posted to the store. A good one is handed to the node
 -- and answered 202 at once; the store asks for it back, and has it a few
--- seconds later. Posted again, it is handed over again. What the store can
--- tell is wrong is refused with the reason: an output it does not know or
--- that is spent, and a signature of a key that does not verify. One that
--- only a node can refuse, here for paying no fee, is refused with the
--- node's reason on Bitcoin Cash, handed over on Bitcoin, and never shows;
--- after it the store still has its node, and publishes the next.
+-- seconds later. Posted again, it is handed over again. What the node
+-- would refuse is refused by the mempool of the fleet, with the message of
+-- @sendrawtransaction@ of the node, and sent to no peer: an output that
+-- nothing has or that a block spent, a signature that does not verify,
+-- and one that pays no fee, which never shows; after them the store still
+-- has its node, and publishes the next.
 publishTest :: Env -> IO ()
 publishTest env = do
   first <- unsent env
@@ -1791,27 +2041,20 @@ publishTest env = do
   publishTx env first >>= \(code, _) -> code `shouldBe` 202
   -- an output that the store does not know
   let nowhere = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) 0
-      orphan = first {inputs = [i {outpoint = nowhere} | i <- take 1 first.inputs], witness = []} :: Tx
-  publishTx env orphan >>= \(code, v) -> do
-    code `shouldBe` 400
-    fmap (T.isInfixOf "does not know") (textField "message" v) `shouldBe` Just True
+      orphan =
+        Tx first.version [TxIn nowhere i.script i.sequence | i <- take 1 first.inputs] first.outputs [] first.locktime
+  publishTx env orphan >>= refusedWith missing
   -- a forged one: the outputs are not those that were signed. The wallets
   -- of both nodes pay to one key, so the store can tell by itself
   second <- unsent env
   let forged = cheaper second
-  publishTx env forged >>= \(code, v) -> do
-    code `shouldBe` 400
-    fmap (T.isInfixOf "does not verify") (textField "message" v) `shouldBe` Just True
+  publishTx env forged >>= refusedWith scriptFails
   (unseen, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash forged)))
   unseen `shouldBe` 404
   -- one that pays no fee, which only a node refuses: Bitcoin Cash Node
   -- says why, Bitcoin Core takes it in silence and does not keep it
   free <- unsentFree env
-  publishTx env free >>= \(code, v) -> case env.node.kind of
-    BitcoinCashNode -> do
-      code `shouldBe` 400
-      fmap (T.isInfixOf "refused") (textField "message" v) `shouldBe` Just True
-    BitcoinCore -> code `shouldBe` 202
+  publishTx env free >>= refusedWith ["min relay fee not met"]
   threadDelay 4000000
   (unpaid, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash free)))
   unpaid `shouldBe` 404
@@ -1821,11 +2064,13 @@ publishTest env = do
   publishBody env (C8.replicate (most + 1) '0') >>= \(c, _) -> c `shouldBe` 413
   -- an output that a block has spent
   void $ mine env 1
-  publishTx env (cheaper first) >>= \(c, e) -> do
-    c `shouldBe` 400
-    fmap (T.isInfixOf "confirmed transaction has spent") (textField "message" e) `shouldBe` Just True
+  publishTx env (cheaper first) >>= refusedWith missing
   -- and the transaction in that block is answered 200: nothing to send
   publishTx env first >>= \(code, v) -> (code, textField "txid" v) `shouldBe` (200, Just firstId)
+  where
+    -- the message of an input that is missing or spent: Bitcoin Core and
+    -- Bitcoin Cash Node say it differently
+    missing = ["bad-txns-inputs-missingorspent", "Missing inputs"]
 
 -- | Post a good transaction: it is answered 202 with its id and a message,
 -- and the store has it a few seconds later, when it has asked for it back.
@@ -1845,8 +2090,8 @@ unsent env = do
   raw <-
     rpc env.node "createrawtransaction" [toJSON ([] :: [Value]), object [Key.fromText to .= btc 300000]]
   funded <- rpc env.node "fundrawtransaction" [raw]
-  signed <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
-  case signed ! "hex" of
+  reply <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
+  case reply ! "hex" of
     String h -> either fail return (decodeTxBody env.net (cs h))
     other -> fail ("No transaction: " <> show other)
 
@@ -1876,7 +2121,19 @@ unsentFree env = do
 -- | The same transaction paying one satoshi less: another transaction,
 -- with signatures that are not of it.
 cheaper :: Tx -> Tx
-cheaper tx = tx {outputs = [o {value = o.value - 1} | o <- tx.outputs]}
+cheaper tx = withOutputs tx [TxOut (o.value - 1) o.script | o <- tx.outputs]
+
+-- | A transaction with other outputs, other inputs, and an input with another
+-- script. Functions and not record updates, because the names of the fields
+-- are also those of other types.
+withOutputs :: Tx -> [TxOut] -> Tx
+withOutputs tx outs = Tx tx.version tx.inputs outs tx.witness tx.locktime
+
+withInputs :: Tx -> [TxIn] -> Tx
+withInputs tx ins = Tx tx.version ins tx.outputs tx.witness tx.locktime
+
+withScript :: B.ByteString -> TxIn -> TxIn
+withScript script i = TxIn i.outpoint script i.sequence
 
 -- | Post a transaction to publish.
 publishTx :: Env -> Tx -> IO (Int, Value)
@@ -1887,13 +2144,40 @@ publishBody env bytes = do
   r <- Wreq.postWith (through env.plain) (env.plain.url <> "/transactions") bytes
   return (r ^. Wreq.responseStatus . Wreq.statusCode, body (r ^. Wreq.responseBody))
 
--- | A good transaction whose input the store cannot judge, because it
--- would have to run a script: it spends a coin locked by a script of its
--- own, here one that anyone can spend, which the wallet of the node pays
--- first. The script is in a witness script hash on Bitcoin, and in a
--- script hash on Bitcoin Cash.
-unjudged :: Env -> IO Tx
-unjudged env = do
+-- | The answer to a post is a refusal, 400, whose message holds one of
+-- these pieces. A failure shows the code and the whole message.
+refusedWith :: [Text] -> (Int, Value) -> Expectation
+refusedWith whys (code, v) =
+  (code, textField "message" v)
+    `shouldSatisfy` \(c, m) -> c == 400 && maybe False (\t -> any (`T.isInfixOf` t) whys) m
+
+-- | The pieces of the message of a refusal for a script that fails, as
+-- the mempool of the fleet says it after the node, which names the rule
+-- of the script that failed: Bitcoin Core says
+-- @block-script-verify-flag-failed@ for a rule of the chain and
+-- @mempool-script-verify-flag-failed@ for one of relay, Bitcoin Cash
+-- Node @mandatory-script-verify-flag-failed@ and
+-- @non-mandatory-script-verify-flag@.
+scriptFails :: [Text]
+scriptFails = ["script-verify-flag"]
+
+-- | A spend of a coin locked by a script of its own, here one that anyone
+-- can spend, which the wallet of the node pays first. The script is in a
+-- witness script hash on Bitcoin, and in a script hash on Bitcoin Cash.
+-- Only a full node, or the mempool of the fleet, which runs every script,
+-- can judge it: the checks of the store alone run none.
+--
+-- 'unjudged' is good. 'misscripted' shows another script than the one
+-- that the coin is locked to, which every node refuses, and Bitcoin Core
+-- and Bitcoin Cash Node punish the peer that sent it for.
+unjudged, misscripted :: Env -> IO Tx
+unjudged env = spendShowing env "\x51"
+misscripted env = spendShowing env "\x52"
+
+-- | A spend of a coin locked to the script that anyone can spend, which
+-- shows this script.
+spendShowing :: Env -> C8.ByteString -> IO Tx
+spendShowing env shown = do
   let script = "\x51" :: C8.ByteString
       locked
         | env.net.segWit = H.PayWitnessScriptHash (sha256 script)
@@ -1902,38 +2186,41 @@ unjudged env = do
   tx <- spendingTo env coin
   return $
     if env.net.segWit
-      then tx {witness = [[script]]}
-      else tx {inputs = [i {script = encode (H.Script [H.opPushData script])} | i <- tx.inputs]}
+      then tx {witness = [[shown]]}
+      else withInputs tx (map (withScript (encode (H.Script [H.opPushData shown]))) tx.inputs)
 
 -- | A node that does not whitelist the store, which is what a node makes
 -- of any peer it did not choose.
 --
 -- Such a node may close every connection of a peer that sends it a
 -- transaction it finds invalid, and Bitcoin Cash Node does. So the store
--- sends a peer only what it has verified, and refuses what was measured to
--- cost it its connections: a transaction whose signature it cannot judge,
--- a push in a longer form than it needs, and on Bitcoin Cash more tokens
--- out than in. None reaches the node; the store keeps the connection it
--- had to it, and publishes the next good transaction.
+-- sends a peer only what the mempool of the fleet took, which judges a
+-- transaction as @sendrawtransaction@ of the node does and runs every
+-- script: a spend of a coin that a script locks is published when it is
+-- good, and refused when it shows another script. A push in a longer form
+-- than it needs, and on Bitcoin Cash more tokens out than in, which were
+-- measured to cost the store its connections, are refused too. None of
+-- those reaches the node; the store keeps the connection it had to it, and
+-- publishes the next good transaction.
 strangerTest :: Env -> IO ()
 strangerTest env = do
-  before <- peerIds
+  peersBefore <- peerIds
   unsent env >>= published
-  -- a spend of a coin that a script locks: the store cannot tell a good
-  -- one from one that the node would close its connections over
-  forged <- unjudged env
-  refused "cannot verify" forged
+  -- a spend of a coin that a script locks: the mempool of the fleet runs
+  -- the script, as the node would
+  unjudged env >>= published
+  misscripted env >>= refused scriptFails
   -- a signature pushed in a longer form than it needs, which Bitcoin Cash
   -- Node closes every connection over, and Bitcoin Core does not relay
   legacy <- legacySpend env
-  refused "longer form" (legacy {inputs = [i {script = longer i.script} | i <- legacy.inputs]} :: Tx)
+  refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
   -- more tokens out than in, which Bitcoin Cash Node closes them over too
-  when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused "inputs do not hold"
+  when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused ["token"]
   unsent env >>= published
   -- the store kept the connection that it had to the node all along
   threadDelay 1000000
-  after <- peerIds
-  all (`elem` after) before `shouldBe` True
+  peersAfter <- peerIds
+  all (`elem` peersAfter) peersBefore `shouldBe` True
   -- the store follows the chain
   void $ mine env 1
   where
@@ -1944,9 +2231,7 @@ strangerTest env = do
       publishTx env tx >>= \(code, _) -> code `shouldBe` 202
       waitFor "the node to have the transaction" $
         elem (txHashToHex (txHash tx)) <$> rawMempool env.node
-    refused why tx =
-      publishTx env tx >>= \(code, v) ->
-        (code, fmap (T.isInfixOf why) (textField "message" v)) `shouldBe` (400, Just True)
+    refused whys tx = publishTx env tx >>= refusedWith whys
     -- every push with a byte of length, even where the opcode says it
     longer bytes = case decode bytes of
       Right (H.Script ops) -> encode (H.Script (map lengthened ops))
@@ -2013,10 +2298,13 @@ inflatedTokens env = do
 -- | A store that was given the RPC of its node publishes through it. A
 -- transaction that the node does not take is refused with the node's
 -- reason, on Bitcoin Core too, which says nothing to a peer. A good
--- transaction whose signature the store cannot judge is published, where
--- a store without the RPC refuses it. And when the RPC does not answer,
--- what the store verified goes to the peers. Each that is published is
--- answered 202.
+-- spend of a coin that a script locks is published by each server: the
+-- mempool of the fleet ran its script, so a server without the RPC, or
+-- whose RPC does not answer, hands it to the peers. (A store that keeps
+-- no mempool of the fleet publishes such a spend over RPC only, which
+-- "Haskoin.Store.Web.PublishSpec" tests.) And when the RPC does not
+-- answer, what the store verified goes to the peers. Each that is
+-- published is answered 202.
 askTest :: Env -> IO ()
 askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listening $ \(deaf, deafServer) ->
   withRamDir $ \dir -> do
@@ -2025,7 +2313,7 @@ askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listeni
         asking = env {plain = server} :: Env
         unanswered = env {plain = deafServer} :: Env
         up e = (== 200) . fst <$> getJSON e.plain "/block/best?notx=true"
-        refused why (code, v) = (code, fmap (T.isInfixOf why) (textField "message" v)) `shouldBe` (400, Just True)
+        handed (code, v) = (code, fmap (T.isInfixOf "Handed over") (textField "message" v)) `shouldBe` (202, Just True)
         -- an RPC that does not answer: a socket that nothing listens on
         withBoth go =
           withAsync (runWebSocket (rpc' env.node.rpcSocket) sock) $ \a ->
@@ -2034,32 +2322,31 @@ askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listeni
     withBoth $ do
       waitFor "the server that has the RPC of the node" (up asking)
       waitFor "the server whose node does not answer" (up unanswered)
-      unsentFree env >>= publishTx asking >>= refused "min relay fee not met"
+      unsentFree env >>= publishTx asking >>= refusedWith ["min relay fee not met"]
       unsent env >>= publishTx asking >>= \(code, v) -> do
         code `shouldBe` 202
         fmap (T.isInfixOf "full node took") (textField "message" v) `shouldBe` Just True
-      -- not judged by the store: over RPC only
+      -- its script run by the mempool of the fleet: to the peers without
+      -- the RPC, or when it does not answer
       first <- unjudged env
-      publishTx env first >>= refused "cannot verify"
-      publishTx unanswered first >>= refused "cannot verify"
+      publishTx env first >>= handed
+      publishTx unanswered first >>= handed
       publishTx asking first >>= \(code, _) -> code `shouldBe` 202
       -- verified by the store: to the peers when the RPC does not answer
-      unsent env >>= publishTx unanswered >>= \(code, v) -> do
-        code `shouldBe` 202
-        fmap (T.isInfixOf "Handed over") (textField "message" v) `shouldBe` Just True
+      unsent env >>= publishTx unanswered >>= handed
 
 -- | Pay a script from the wallet of the node, and give the coin: where it
 -- is, and the output that holds it.
 payScript :: Env -> H.ScriptOutput -> IO (OutPoint, TxOut)
 payScript env so = do
-  address <- maybe (fail "No address for the script") return (H.outputAddress env.net so)
-  txid <- sendMany env.node [(addrText env address, 300000)]
+  payee <- maybe (fail "No payee for the script") return (H.outputAddress env.net so)
+  txid <- sendMany env.node [(addrText env payee, 300000)]
   waitSynced env
   funding <- getRawTx env.node txid
   vout <- case [ numV n
                | o <- arr (funding ! "vout"),
                  Just n <- [field "n" o],
-                 (textField "hex" =<< field "scriptPubKey" o) == Just (scriptHex address)
+                 (textField "hex" =<< field "scriptPubKey" o) == Just (scriptHex payee)
                ] of
     v : _ -> return v
     [] -> fail "No output to the script"
@@ -2092,7 +2379,7 @@ cashSchnorr k h = case [sig | Just sig <- map attempt [1 ..]] of
   where
     n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141 :: Integer
     p = 2 ^ (256 :: Int) - 2 ^ (32 :: Int) - 977 :: Integer
-    word256 i = let b = H.integerToBS i in C8.replicate (32 - C8.length b) '\0' <> b
+    word256 i = let b = H.integerToBS (fromInteger i) in C8.replicate (32 - C8.length b) '\0' <> b
     public = H.exportPubKey True (H.derivePubKey k)
     attempt nonce = do
       r <- H.derivePubKey <$> H.secKey (word256 nonce)
@@ -2119,13 +2406,13 @@ cashSchnorr k h = case [sig | Just sig <- map attempt [1 ..]] of
 multisigTest :: Env -> IO ()
 multisigTest env = do
   let secret n = fromMaybe (error "Not a secret key") (H.secKey (C8.replicate 31 '\0' <> C8.singleton n))
-      secrets = map secret "\x0b\x0c\x0d"
+      (key1, key2, key3) = (secret '\x0b', secret '\x0c', secret '\x0d')
+      secrets = [key1, key2, key3]
       points = map H.derivePubKey secrets
       twoOfThree = H.PayMulSig (map (H.wrapPubKey True) points) 2
       right = either (fail . ("Could not make the transaction: " <>)) return
       published tx = do
-        publishTx env (cheaper tx) >>= \(code, v) ->
-          (code, fmap (T.isInfixOf "cannot verify") (textField "message" v)) `shouldBe` (400, Just True)
+        publishTx env (cheaper tx) >>= refusedWith scriptFails
         handedOver env tx
       -- signed by the first two keys, the old way
       old locked hashType = do
@@ -2148,7 +2435,7 @@ multisigTest env = do
       let xOnly = C8.drop 1 . H.exportPubKey True
           leaf =
             H.Script $
-              [H.opPushData (xOnly (head points)), H.OP_CHECKSIG]
+              [H.opPushData (xOnly (H.derivePubKey key1)), H.OP_CHECKSIG]
                 <> concat [[H.opPushData (xOnly k), H.OP_CHECKSIGADD] | k <- drop 1 points]
                 <> [H.OP_2, H.OP_NUMEQUAL]
           internal = H.derivePubKey (secret '\x0e')
@@ -2158,12 +2445,12 @@ multisigTest env = do
       let leafOf = Just (H.leafHash H.tapscriptLeafVersion leaf, 0xffffffff)
       digest <- right (H.taprootSigHash unsigned [out] 0 H.sigHashDefault Nothing leafOf)
       let sign k = (H.signSchnorr k (H.hashToMsg digest)).get
-          spend =
+          scriptSpend =
             H.ScriptPathSpend
               H.ScriptPathData
                 { annex = Nothing,
                   -- an item for each key, that of the last key first
-                  stack = [sign (secrets !! 2), "", sign (head secrets)],
+                  stack = [sign key3, "", sign key1],
                   script = leaf,
                   extIsOdd = odd (H.keyParity (either error id (H.taprootOutputKey tree))),
                   leafVersion = H.tapscriptLeafVersion,
@@ -2171,7 +2458,7 @@ multisigTest env = do
                   control = [],
                   opaqueScript = Nothing
                 }
-      witness <- right (H.encodeTaprootWitness spend)
+      witness <- right (H.encodeTaprootWitness scriptSpend)
       published (unsigned {witness = [witness]} :: Tx)
     BitcoinCashNode -> do
       inScript <- right (H.payToScriptAddress twoOfThree)
@@ -2183,9 +2470,9 @@ multisigTest env = do
       code <- right (H.encodeOutput twoOfThree)
       digest <- right (H.txSigHashForkId env.net unsigned code out.value 0 (H.setForkIdFlag H.sigHashAll))
       let sign k = cashSchnorr k digest <> "\x41"
-          pushed = [sign (head secrets), sign (secrets !! 2), H.encodeSerial twoOfThree]
+          pushed = [sign key1, sign key3, H.encodeSerial twoOfThree]
           items = [H.OP_5] <> map H.opPushData pushed
-      published (unsigned {inputs = [i {script = encode (H.Script items)} | i <- unsigned.inputs]} :: Tx)
+      published (withInputs unsigned (map (withScript (encode (H.Script items))) unsigned.inputs))
 
 -- | Tokens of Bitcoin Cash. A transaction of the node's wallet that makes
 -- tokens, and one that spends the output that holds them, are published:
@@ -2224,18 +2511,16 @@ tokenTest env = do
     rpc env.node "createrawtransaction" [spending (coin ! "txid"), toJSON [holding 0.001]]
       >>= signed env Nothing
   published genesis
-  spend <-
+  spendTx <-
     rpc env.node "createrawtransaction" [spending (txHashToHex (txHash genesis)), toJSON [holding 0.002]]
       >>= signed env Nothing
-  publishTx env (cheaper spend) >>= \(code, v) -> do
-    code `shouldBe` 400
-    fmap (T.isInfixOf "does not verify") (textField "message" v) `shouldBe` Just True
-  published spend
+  publishTx env (cheaper spendTx) >>= refusedWith scriptFails
+  published spendTx
   category <- case coin ! "txid" of
     String t | Just c <- hexToTxHash t -> return c
     other -> fail ("Not a category: " <> show other)
   owner <- maybe (fail "Not an address") return (textToAddr env.net to)
-  let conf = Client.ApiConfig {net = env.net {name = ""}, host = env.plain.url, socket = Just env.plain.socket}
+  let conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
       call :: (ApiResource a b) => a -> IO b
       call r = Client.apiCall conf r >>= either (fail . show) return
       everything = LimitsParam Nothing (OffsetParam 0) Nothing
@@ -2255,11 +2540,11 @@ tokenTest env = do
         call (Client.GetAddrTokens owner) `shouldReturn` SerialList [expected]
         call (Client.GetTokenHolders category Nothing (OffsetParam 0)) `shouldReturn` SerialList [expected]
         SerialList outs <- call (Client.GetTokenUnspent category everything)
-        map (.outpoint) outs `shouldBe` [OutPoint (txHash spend) 0]
+        map (.outpoint) outs `shouldBe` [OutPoint (txHash spendTx) 0]
         map (fmap (\t -> (t.category, t.amount)) . scriptTokens env.net . (.script)) outs
           `shouldBe` [Just (category, 1000)]
         SerialList refs <- call (Client.GetTokenTxs category everything)
-        map (.txid) refs `shouldMatchList` [txHash genesis, txHash spend]
+        map (.txid) refs `shouldMatchList` [txHash genesis, txHash spendTx]
         -- the JSON gives the amounts as strings, as the API reference says
         (_, holders) <- getJSON env.plain (catPath <> "/holders")
         map (field "confirmed") (arr holders) `shouldBe` [Just (String (cs (show confirmed)))]
@@ -2299,16 +2584,16 @@ eventsTest env = do
         PubKeyAddress h -> runPutS (serialize h)
         _ -> error "Not the hash of a key"
       bloom = bloomInsert (bloomCreate 10 0.0000001 0 BloomUpdateNone) (element (addrOf y [0, 1]))
-  [all', key, address, filtered, quiet, keyFirst, addressFirst] <- mapM (const (newIORef [])) [1 .. 7 :: Int]
+  [all', key, addressLog, filtered, quiet, keyFirst, addressFirst] <- mapM (const (newIORef [])) [1 .. 7 :: Int]
   listeners <-
     mapM
       async
       [ hearing "/events" [] all',
         hearing "/events" [json (EventWatchXPub x.spec)] key,
-        hearing "/events" [json (EventWatch [addrOf y [0, 0]])] address,
+        hearing "/events" [json (EventWatch [addrOf y [0, 0]])] addressLog,
         hearing "/events" [json (EventFilterLoad bloom)] filtered,
         -- chosen in the URL, before the first event: blocks alone, a key
-        -- under a type of address, an address
+        -- under a type of addressLog, an addressLog
         hearing "/events?quiet=true" [] quiet,
         hearing ("/events?derive=legacy&xpub=" <> x.text) [] keyFirst,
         hearing ("/events?addresses=" <> T.unpack (at env y [0, 0])) [] addressFirst
@@ -2332,7 +2617,7 @@ eventsTest env = do
   block <- maybe (fail "Not a hash") (return . EventBlock) (hexToBlockHash mined)
   told all' 5
   told key 3
-  told address 2
+  told addressLog 2
   told filtered 2
   told quiet 1
   told keyFirst 3
@@ -2341,7 +2626,7 @@ eventsTest env = do
   mapM_ cancel listeners
   (reverse <$> readIORef all') `shouldReturn` [one, two, three, four, block]
   (reverse <$> readIORef key) `shouldReturn` [one, four, block]
-  (reverse <$> readIORef address) `shouldReturn` [two, block]
+  (reverse <$> readIORef addressLog) `shouldReturn` [two, block]
   (reverse <$> readIORef filtered) `shouldReturn` [three, block]
   (reverse <$> readIORef quiet) `shouldReturn` [block]
   (reverse <$> readIORef keyFirst) `shouldReturn` [one, four, block]
@@ -2411,12 +2696,12 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   one <- maybe (fail "The store is not a member of a fleet") return a.fleet
   let x = newXPub env "fleet" DeriveNormal
       q = "?derive=" <> deriveParam x
-      address = "/address/" <> T.unpack (at env x [0, 0])
+      addr = "/address/" <> T.unpack (at env x [0, 0])
       xpub = "/xpub/" <> x.text
       paths txid =
-        [ address <> "/balance",
-          address <> "/transactions/full",
-          address <> "/unspent",
+        [ addr <> "/balance",
+          addr <> "/transactions/full",
+          addr <> "/unspent",
           xpub <> q,
           xpub <> "/transactions/full" <> q,
           xpub <> "/unspent" <> q,
@@ -2434,7 +2719,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
       inPool txid = do
         let h = fromMaybe (error "bad txid") (hexToTxHash txid)
         redisRun env (Redis.hexists (cachePrefix env.net <> "pool:spends") (encode h))
-      listed url = length . arr . snd <$> getJSON url (address <> "/transactions")
+      listed url = length . arr . snd <$> getJSON url (addr <> "/transactions")
       about =
         [ xpub <> q,
           xpub <> "/balances" <> q,
@@ -2525,7 +2810,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
       String t -> not (T.null t)
       _ -> False
   -- a payment that a reorganisation replaced, as in 'reorgTest': both
-  -- stores answer 410 alike, from what the pool kept as the tip moved
+  -- stores answer alike, from what the pool kept as the tip moved
   let y = newXPub env "fleet-replaced" DeriveNormal
   (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "fleet-coinbase" DeriveNormal)
   txA <- coinbaseSpend (at env y [0, 0]) (cbValue - 100000)
@@ -2535,6 +2820,11 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   atTip
   header <- rpc env.node "getblockheader" [String blockX]
   parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
+  parentHeader <- rpc env.node "getblockheader" [String parent]
+  fork <- maybe (fail "No fork") return (textField "previousblockhash" parentHeader)
+  -- the blocks at which the fleet tip stops on the way to the new chain
+  stops <- newIORef []
+  stopsA <- async (listen a stops)
   void $ rpc env.node "invalidateblock" [String parent]
   other <- getNewAddress env.node
   void $ generateTo env.node 1 other
@@ -2543,39 +2833,56 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   waitStore env a
   waitStore env b
   atTip
+  -- The payment spends a coinbase that is too young at the fork. The tip
+  -- may stop there when the stores revert to it before they have the new
+  -- blocks (docs/fleet-mempool.md, "What the blocks replaced"). The keeper
+  -- then judges the payment again at the fork, as the node did, and takes
+  -- it out of the pool: it left unconfirmed, and no block replaced it, so
+  -- it is forgotten and answered 404 (swagger.yaml, "Unconfirmed
+  -- transactions"). Only a tip that never stopped at the fork must answer
+  -- 410, with the payment of the block that replaced it.
   let path = "/transaction/" <> T.unpack txA
       answers = (,) <$> getJSON urlA path <*> getJSON urlB path
-  agreed <- tryAny . waitFor "both stores to answer that the payment was replaced" $ do
-    (fromA, fromB) <- answers
-    return (fromA == fromB && fst fromA == 410)
+      atFork = elem ("block " <> fork) <$> readIORef stops
+      settled = do
+        (fromA, fromB) <- answers
+        stopped <- atFork
+        return (fromA == fromB && (fst fromA == 410 || (stopped && fst fromA == 404)))
+  agreed <- tryAny (waitFor "both stores to answer alike that the payment is gone" settled)
+  cancel stopsA
+  stopped <- atFork
   case agreed of
     Right () -> return ()
     Left _ -> do
       got <- answers
       kept <- redisRun env (Redis.hgetall (cachePrefix env.net <> "pool:rep"))
       local <- mapM (\st -> Q.getReplaced st.db (fromMaybe (error "txid") (hexToTxHash txA))) [a, b]
-      expectationFailure ("Not replaced alike: " <> show got <> "; pool: " <> show kept <> "; stores: " <> show local)
-  (_, gone) <- getJSON urlA ("/transaction/" <> T.unpack txA)
-  textField "replaced-by" gone `shouldBe` Just txB
+      told <- reverse <$> readIORef stops
+      expectationFailure . unwords $
+        [ "Not replaced alike:",
+          show got <> "; pool:",
+          show kept <> "; stores:",
+          show local <> "; the tip stopped at:",
+          show told <> "; the fork:",
+          show fork
+        ]
+  (code, gone) <- getJSON urlA ("/transaction/" <> T.unpack txA)
+  unless (stopped && code == 404) $
+    textField "replaced-by" gone `shouldBe` Just txB
   where
     -- Both members and their web servers log through the logger of the
     -- tests, each with its name in front of its lines. A logger of their
     -- own would keep its lines in a buffer of its own, and they would be
     -- printed out of step with the rest: when the fleet test failed, that
     -- made a health check that was prompt look seconds late.
-    member name f = withRamDir $ \dir -> do
+    member who f = withRamDir $ \dir -> do
       let config = env.memberIn dir
           shared = config.logger
-          named = shared {push = \line -> shared.push (name <> " " <> line)} :: Logger
-      withStore ((config :: StoreConfig) {logger = named}) $ \s ->
+          named = shared {push = \line -> shared.push (who <> " " <> line)} :: Logger
+      withStore (loggingTo named config) $ \s ->
         listening $ \(sock, server) ->
           withAsync (runWebSocket (webConfig named s) sock) $ \web ->
             link web >> f s server
-
--- | Run a second store, with its own database, syncing from the same node
--- and sharing the same Redis, while an action runs.
-withOther :: Env -> (Store -> IO a) -> IO a
-withOther env f = withRamDir $ \dir -> withStore (env.configIn dir) f
 
 -- | Wait until a store has the best block of the node.
 waitStore :: Env -> Store -> IO ()
@@ -2584,19 +2891,3 @@ waitStore env st =
     best <- bestBlockHash env.node
     ours <- Q.getBestBlock st.db
     return (fmap blockHashToHex ours == Just best)
-
--- | GET a path, with the status, the headers and the body of the answer.
-getWithHeaders :: Server -> String -> IO (Int, ResponseHeaders, Value)
-getWithHeaders server path = do
-  r <- Wreq.getWith (through server) (server.url <> path)
-  return
-    ( r ^. Wreq.responseStatus . Wreq.statusCode,
-      r ^. Wreq.responseHeaders,
-      body (r ^. Wreq.responseBody)
-    )
-
--- | The clock of Redis, in milliseconds.
-redisNowMs :: Env -> IO Integer
-redisNowMs env = do
-  (seconds, micros) <- redisRun env Redis.time
-  return (seconds * 1000 + micros `div` 1000)

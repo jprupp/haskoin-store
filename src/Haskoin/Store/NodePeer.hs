@@ -160,11 +160,11 @@ import Haskoin
     getMessage,
     hexToBlockHash,
     hexToTxHash,
+    inetHostAddress,
     nodeBloom,
     nodeNetwork,
     nodeWitness,
     putMessage,
-    sockToHostAddress,
     txHashToHex,
   )
 import Haskoin.Node (Conduits (..), LogLevel (..), Logger, WithConnection, logAt)
@@ -317,7 +317,7 @@ answer cfg send sendRaw whole = \case
     -- any, and that gives its mempool when asked: what a node says when it
     -- serves Bloom filters
     let services = nodeNetwork .|. nodeBloom .|. (if cfg.net.segWit then nodeWitness else 0)
-        here = NetworkAddress services (sockToHostAddress (SockAddrInet 0 0))
+        here = NetworkAddress services (inetHostAddress 0 0)
     send . MVersion $
       Version
         { version = 70016,

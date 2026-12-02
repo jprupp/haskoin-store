@@ -22,4 +22,7 @@ slow-specs = [
   "Haskoin.Store.Fleet.Decide",
   # each world of the checker of the pool after a move is a group
   "Haskoin.Store.Fleet.Leaving",
+  # each bootstrap from the peers of a chain is a group with a pod of
+  # three nodes, minutes each
+  "Haskoin.Store.Bootstrap.Peers",
 ]

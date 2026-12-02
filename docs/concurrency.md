@@ -98,6 +98,9 @@ owns:
 | `knows`, what each peer said it has | read and written by the owner | single owner |
 | the reservation of the syncing peer | haskoin-node's `Lock`, by the store's own `owner` | single owner |
 | the database | the writer, one RocksDB batch per block | single owner |
+| the block files: where the next record goes, the open files to write | `Haskoin.Store.BlockFiles`, under one lock that only the import of a block takes | single owner |
+| the marks of the blocks that failed | the chain of haskoin-node, in its header database; the block store marks (`chainMarkInvalid`) | single owner: the chain process of the node |
+| what the database says that it validated, the state of the rules after each block, the hash of the coin set | `Haskoin.Store.Validate.State`, in the batch of the block | single owner |
 
 The store asks one peer at a time for blocks, the syncing peer. A peer
 that is too slow is passed over, and the next is asked. The rules of the
@@ -112,9 +115,50 @@ machine (`Sync`), each a property of `SyncSpec`:
   still connected, and keeps what it owes.
 - **Once each.** A peer owes each block once, and a block is wanted once.
 
+A block that no peer was asked for is not accepted by the machine, but it
+is not thrown away either: the downloader of haskoin-node fetches the
+blocks that a peer announces in a compact block, which the block store
+never hears of. Such a block goes through the import of the blocks that
+the node offers (`processOffer`): imported if it is the next block of the
+chain followed, on the block store's thread, and left to the sync
+otherwise. Its peer is kept, and noted as having the block, so that the
+sync can ask it. A store that left it to the sync alone found no peer
+that had announced the block, and stayed a block behind.
+
+**Validation shares two things with other threads**
+([validation.md](validation.md)), and both are one value swapped whole:
+
+- **The marks of the blocks that failed** are written by the block
+  store's thread alone, to the database first and then to a `TVar`.
+  Others read the `TVar` to know the followed tip: the path into the
+  pool, which asks whether the store is in sync, and `/health`. A reader
+  that sees the set a moment before a mark sees the tip of a moment
+  before, as with any new block.
+- **The script cache** is one `IORef` of an immutable value. The path
+  into the pool adds a transaction to it, and the block store's thread
+  reads it and takes out what a block confirmed, each with one atomic
+  swap. The import of a block takes the value once, before it validates,
+  and works with that. An entry that arrives during the block is not
+  seen by it, and the block runs those scripts: slower, never wrong. An
+  entry that the block takes out while the path adds it again stays, and
+  is true: an entry says only that the scripts of a transaction pass.
+
+The counts of what was validated are an `IORef` changed with
+`atomicModifyIORef'` from both threads.
+
 A reader of the database never sees half a block: a batch is one write,
 and the web server reads through a snapshot that the block store's
 thread takes right after the write (`noteBest`).
+
+A reader of the block files never sees half a record either, and takes
+no lock ([block-files.md](block-files.md)). It reads at a place that the
+database gave it, and the block store wrote and synced that place before
+the batch that names it: so a place that a snapshot has is whole on the
+disk, and nothing writes it again. Readers share descriptors that are
+open for reading, with `pread`, which reads at an offset without moving
+anything that another reader uses. Sampled: `BlockFilesSpec` reads with
+eight threads, checking every byte, while one writer appends 200 blocks
+across many files.
 
 ## The path of a transaction into the pool
 
@@ -217,8 +261,8 @@ Redis is told anything.
 | --- | --- |
 | A decision does nothing but ask and write | By its type: it is run as `forall m. Monad m => Atomic m a`. |
 | The script compares before it writes, and decides nothing | By reading it: a hundred lines, with no rule of the fleet in them. |
-| A decision sees its own writes as the model of Redis says them (`replay`) | What a write does to one cell is written once, in `Haskoin.Store.Fleet.Atomic.Cells`, and both use it. **Proved** by Liquid Haskell (`proofs/`) for every cell function, key and list of writes: the cell of a key in the model after the writes is the answer that the decision works out from the cell before. The proof assumes four facts of `Data.Map`, and does not look into the arithmetic of `INCRBY`. Six bugs planted in it are each rejected. For all the fields of a hash and all the members of a set, the decision changes its answer by the function that changes the model. |
-| The rest of what a decision sees of its own writes: the names of the fields of a hash, a range and a count of a sorted set, whether a key is there, and that a write goes to the map of its own kind | Not proved. **Sampled** on 5,000 random cases against the model of Redis, and **tested** on 300 against a Valkey. Where a decision cannot tell, it stops with an error and guesses nothing. |
+| A decision sees its own writes as the model of Redis says them (`replay`) | What a write does to one cell is written once, in `Haskoin.Store.Fleet.Atomic.Cells`, and both use it. **Sampled** by the properties of `Haskoin.Store.Fleet.Atomic.CellsSpec`, over random keys, marks and lists of writes of every kind: the cell of a key in the model after the writes is the answer that the decision works out from the cell before. They do not look into the arithmetic of `INCRBY`. For all the fields of a hash and all the members of a set, the decision changes its answer by the function that changes the model. |
+| The rest of what a decision sees of its own writes: the names of the fields of a hash, a range and a count of a sorted set, whether a key is there, and that a write goes to the map of its own kind | **Sampled** on 5,000 random cases against the model of Redis, and **tested** on 300 against a Valkey. Where a decision cannot tell, it stops with an error and guesses nothing. |
 | The model of Redis says what Redis says | Tested against a Valkey: any writes, then every question. |
 | A decision whose answers changed writes nothing | Tested against a Valkey, with a set and a hash of 200 members in whatever order Redis lists them. |
 | No change is lost when many decide at once | Tested: eight threads, four hundred additions to one number. |
@@ -439,6 +483,28 @@ again. `FleetSpec` replays any sequence of blocks, health changes and
 timers through it, and holds that a well store leaves nothing waiting. A
 turn offers no transaction. The path into the pool does, each as it
 comes (`memberOffer`).
+
+### The keeper of the mempool
+
+One store of the fleet holds the mempool of the node and decides what the
+pool holds ([mempool.md](mempool.md)). What runs at once, and why it
+holds:
+
+| State | Owner | Rule |
+| --- | --- | --- |
+| `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Keeper`): set if absent or held by the caller, for ten seconds; it says which, and a keeper that finds it set anew lets its mempool go and loads the pool again |
+| the mempool of the keeper | the keeper alone | one `MVar` (`holding`): a judgement, a turn and a load each take it whole, so the mempool, the tip that it is on and what the view is owed change together |
+| the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdraw`, which give way to the floor and to what a move left marked; what they do not write stays owed |
+| `fleet:inbox` | written by the stores that do not keep the pool, read by the keeper | each request is one `RPUSH`, taken whole by one `BLPOP` or `LPOP`: a request is judged once, by whoever keeps the pool when it is taken |
+| `fleet:answer:<number>` | the keeper writes it, the one store that asked reads it | a number drawn at random for each request; the list expires after half a minute |
+
+Two keepers at once can happen only if one stalls past its lease and
+goes on: the old one can then write once more. Its write is a decision
+of the pool like any other, so it breaks no invariant of the pool (I1
+to I6); it can only leave the view holding a transaction that the new
+keeper's mempool lacks, until the new keeper compares the two again.
+Not checked by the model checker: `LeavingModel` does not know the
+keeper, which writes only with decisions that it already tries.
 
 ### After the move: the pool lets go
 

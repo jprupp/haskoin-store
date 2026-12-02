@@ -1,7 +1,6 @@
 module Haskoin.Store.CommonSpec (spec) where
 
 import Conduit (runConduit, runConduitPure, sinkList, takeC, yieldMany, (.|))
-import Control.Monad.State.Strict (State, evalState, execState, modify', runState)
 import Data.ByteString.Char8 qualified as C8
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
@@ -32,6 +31,7 @@ import Haskoin.Store.Data
     XPubBal (..),
     zeroBalance,
   )
+import Haskoin.Store.Explicit
 import Test.Hspec
 import Test.QuickCheck
 
@@ -68,7 +68,7 @@ spec = do
          in paths === modelPaths igap gap ext chg
     it "reads no address past the gap, beyond the initial block" $
       property $ \(Wallet igap gap ext chg) ->
-        let seen = execState (scanXPubBals (countReads ext chg) igap gap (chain 0) (chain 1)) []
+        let seen = execExplicit (scanXPubBals (countReads ext chg) igap gap (chain 0) (chain 1)) []
             limit m used
               | m == 0 = max (fromIntegral igap - 1) (lastReached igap gap used + fromIntegral gap)
               | otherwise = lastReached 0 gap used + fromIntegral gap
@@ -76,7 +76,7 @@ spec = do
          in counterexample (show seen) (all ok seen)
     it "reads only the initial block of an unused xpub" $
       property $ \(NonNegative igap) (Positive gap) ->
-        let seen = execState (scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) (chain 0) (chain 1)) []
+        let seen = execExplicit (scanXPubBals (countReads [] []) (igap `mod` 40) (gap `mod` 40) (chain 0) (chain 1)) []
          in sortOn id seen === [(0, n) | n <- [0 .. fromIntegral (igap `mod` 40) - 1]]
     it "counts the unused addresses at the end of the initial block" $
       -- index 0 used, initial gap 20, gap 32: the store looks at indices 1 to
@@ -141,12 +141,12 @@ balancesOf ext chg = map f
 
 scan :: Word32 -> Word32 -> [Int] -> [Int] -> [XPubBal]
 scan igap gap ext chg =
-  evalState (scanXPubBals (return . balancesOf ext chg) igap gap (chain 0) (chain 1)) ()
+  evalExplicit (scanXPubBals (return . balancesOf ext chg) igap gap (chain 0) (chain 1)) ()
 
 -- | Read balances, recording the paths read.
-countReads :: [Int] -> [Int] -> [Address] -> State [(Word32, Int)] [Balance]
+countReads :: [Int] -> [Int] -> [Address] -> Explicit [(Word32, Int)] [Balance]
 countReads ext chg as = do
-  modify' ([p | a <- as, Just p <- [HashMap.lookup a pathOf]] <>)
+  modifyExplicit ([p | a <- as, Just p <- [HashMap.lookup a pathOf]] <>)
   return (balancesOf ext chg as)
 
 -- | Path of each fake address, derived once.
@@ -232,12 +232,12 @@ instance Arbitrary Streams where
 -- counting those it skipped to reach the offset of each page.
 paged :: Word32 -> [Int] -> Maybe Int -> ([Int], Int)
 paged page xs n =
-  flip runState 0 . runConduit $
+  flip runExplicit 0 . runConduit $
     streamThings getit Nothing (Limits page 0 Nothing)
       .| maybe sinkList (\k -> takeC k .| sinkList) n
   where
-    getit :: Limits -> State Int [Int]
+    getit :: Limits -> Explicit Int [Int]
     getit l = do
       let ys = applyLimits l xs
-      modify' (+ (fromIntegral l.offset + length ys))
+      modifyExplicit (+ (fromIntegral l.offset + length ys))
       return ys

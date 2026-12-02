@@ -180,7 +180,8 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (From (..), PoolReads (..), applySummary, emptyPool, pooledRead)
+import Haskoin.Store.Database.Query.Pooled (From (..), PoolReads (..), applySummary, emptyPool)
+import Haskoin.Store.Database.Query.Settled (layeredRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
 import Haskoin.Store.Database.Types (MemSummary (..))
 import Haskoin.Store.Fleet.Atomic (Atomic)
@@ -391,13 +392,13 @@ cachedUnspents conn keys tip spec e from limits =
       s <- integer sc
       let (value, more) = C.break (== ' ') kept
           (size, rest) = C.break (== ' ') (B.drop 1 more)
-          (a, script) = B.splitAt (number size) (B.drop 1 rest)
+          (a, pk) = B.splitAt (number size) (B.drop 1 rest)
       address <- either (const Nothing) Just (decode a)
       path <- HashMap.lookup address e.paths
       return
         XPubUnspent
           { path,
-            unspent = Unspent {block = position s, outpoint, value = number value, script, address = Just address}
+            unspent = Unspent {block = position s, outpoint, value = number value, script = pk, address = Just address}
           }
     output _ = Nothing
 
@@ -491,7 +492,10 @@ cacheDrop conn keys spec = insist conn (X.drop (X.cacheKeys keys.prefix) (xpubId
 -- and the addresses of the entry are what this store found.
 cacheBuild :: Connection -> FleetKeys -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO Built
 cacheBuild conn keys tip r pool spec = do
-  bals <- (pooledRead r pool).xPubBals spec >>= lookahead r pool spec
+  -- settled-api: the settled files under the view, when it names them
+  pooled <- layeredRead r pool
+  chain <- layeredRead r emptyPool
+  bals <- pooled.xPubBals spec >>= lookahead r pool spec
   let wanted m = [b | b@XPubBal {path = m' : _} <- bals, m' == m]
       (w0, w1) = (length (wanted 0), length (wanted 1))
   (h0, h1) <- cacheHave conn keys spec
@@ -500,12 +504,11 @@ cacheBuild conn keys tip r pool spec = do
       then cacheDrop conn keys spec >> return (0, 0)
       else return (h0, h1)
   let new = drop n0 (wanted 0) <> drop n1 (wanted 1)
-  go (n0, n1) 0 =<< mapM chainOf new
+  go (n0, n1) 0 =<< mapM (chainOf chain) new
   where
-    chain = pooledRead r emptyPool
-    chainOf b = do
+    chainOf chain b = do
       let a = b.balance.address
-      bal <- Q.getBalance r a
+      bal <- chain.getBalance a
       txs <- chain.getAddressTxs a def
       outs <- chain.getAddressUnspents a def
       return (b, bal, txs, outs)
@@ -566,7 +569,7 @@ lookahead r pool spec bals = do
   more <- forM [(0, ext), (1, chg)] $ \(m, derived) -> do
     let have = length [() | XPubBal {path = m' : _} <- bals, m' == m]
         next = take (fromIntegral r.maxGap) (drop have derived)
-    found <- (pooledRead r pool).getBalances (map snd next)
+    found <- (\q -> q.getBalances (map snd next)) =<< layeredRead r pool
     return
       . takeWhile ((== 0) . (.balance.txs))
       $ zipWith (\(n, _) b -> XPubBal {path = [m, n], balance = b}) next found

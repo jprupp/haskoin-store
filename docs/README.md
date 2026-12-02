@@ -23,12 +23,20 @@ Read these three, in this order. Together they are the whole design.
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [tip-first.md](tip-first.md) | What happens to the mempool when a block arrives, and how is it checked? (`scripts/check-pool.sh`) |
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
+| [mempool.md](mempool.md) | Which store decides what the mempool holds, by which rules, and how does the pool in Redis follow? |
 | [mempool-ingestion.md](mempool-ingestion.md) | How does a store end up with exactly the mempool of its node, and how do we know? |
 | [node-peer.md](node-peer.md) | How can a store take everything from my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection? |
 | [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
+| [coverage.md](coverage.md) | What must never happen in each part of the store, and is it held by a type, by a property, or neither? (`scripts/coverage.sh`) |
 | [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered fast? |
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
+| [block-files.md](block-files.md) | Where does the store keep its blocks, why in the files of a node, and what survives a crash? |
+| [full-node.md](full-node.md) | What does a store serve to other nodes, what does it take from them, and how do I run it as a peer? |
+| [validation.md](validation.md) | What does the store check of a block and of a transaction before it takes them, what does it not check, and how does it say so? |
+| [bootstrap.md](bootstrap.md) | How does a new store get the whole chain from a node in an hour, and how does it know that it is right? |
+| [tip-layer.md](tip-layer.md) | What does the database hold once the history is in flat files, and how is an answer made from both? |
+| [settled-api.md](settled-api.md) | Where does each answer of the API come from once the history is in flat files, and what can they not answer yet? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
 | [cashtokens.md](cashtokens.md) | How does the store read, index and serve the tokens of Bitcoin Cash? |
@@ -45,7 +53,7 @@ A page lists the words of its own subject. These are the ones they share.
 | **node** | A full node of the network that a store connects to: Bitcoin Core or Bitcoin Cash Node. |
 | **peer** | A node, seen from the store, over the peer-to-peer protocol. |
 | **fleet** | The stores that share one Redis. A store alone is a fleet of one. |
-| **the chain** | The blocks, in a store's own database (RocksDB). Nothing else is in it. |
+| **the chain** | The blocks, in a store's own database (RocksDB), with the blocks themselves in its block files. Nothing else is in them. |
 | **mempool** | The transactions that no block has confirmed yet. Each node has one. |
 | **the pool** | The mempool of a fleet: one, in Redis, shared by its stores. |
 | **the tip** | The block that requests are answered from. It is kept in Redis, so every store of a fleet answers from the same block. It is also called the fleet tip. |
@@ -64,7 +72,7 @@ weakest. They are never mixed up.
 | Word | What was done |
 | --- | --- |
 | **by construction** | The code cannot be written any other way: the types, or the one function that everything goes through, leave no other possibility. |
-| **proved** | A tool (Liquid Haskell) checked it for every possible state and input. |
+| **proved** | A tool checked it for every possible state and input. Nothing in the store is proved this way any more: what Liquid Haskell proved is now held by a type (by construction) or sampled by a property. |
 | **checked** | A program went through every possible order of events in a small example. |
 | **sampled** | Random cases were tried, hundreds or thousands of them. The page says how many. |
 | **tested** | Particular cases were tried, often against a real node or a real Redis. |

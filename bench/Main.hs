@@ -6,14 +6,16 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Five other things are measured without a server: @haskoin-store-bench
+-- Six other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench import@ the import of full blocks ("Import"),
 -- @haskoin-store-bench merge@ what the merge records of those blocks cost
 -- the readers of the database ("Merge"), @haskoin-store-bench
 -- admission@ how the limit on long requests behaves under load
--- ("Admission"), and @haskoin-store-bench decide@ what the move of the
--- fleet tip over a block costs to decide ("Decide").
+-- ("Admission"), @haskoin-store-bench decide@ what the move of the
+-- fleet tip over a block costs to decide ("Decide"), and
+-- @haskoin-store-bench rawblock@ a raw block from the block files and from
+-- the database ("RawBlock").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store, such as to see why it
 -- does not sync.
@@ -70,10 +72,13 @@ import Haskoin
 import Haskoin.Node
 import Haskoin.Node.Address (peerHostAddress)
 import Haskoin.Store
+import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Import (importBench)
 import Merge (mergeBench)
+import RawBlock (rawBlockBench)
+import Validate (validateBench)
 import NQE
 import Network.Socket (SockAddr (..))
 import System.Environment (getArgs, lookupEnv)
@@ -89,6 +94,8 @@ main = do
     "merge" : more -> mergeBench more
     "admission" : more -> admissionBench more
     "decide" : more -> decideBench more
+    "rawblock" : more -> rawBlockBench more
+    "validate" : more -> validateBench more
     _ -> server args
 
 server :: [String] -> IO ()
@@ -201,8 +208,13 @@ storeConfig net dir redis blocks mock logger cache buffer =
       initPeers = ["unix:mock-peer"],
       peerPermissions = mempty,
       foreignPeers = False,
+      -- the chain of the benchmark is made up: its blocks have no work
+      -- and its transactions no signatures
+      validation = Nothing,
       discover = False,
       db = dir,
+      blocks = dir <> "/blocks",
+      settled = Nothing,
       net = net,
       redis = redis,
       gap = 32,
@@ -211,11 +223,13 @@ storeConfig net dir redis blocks mock logger cache buffer =
       xpubs = defaultXPubConfig,
       blockWindow = 64,
       mempoolTimeout = 14,
+      maxMempool = 0,
       peerTimeout = 60,
       blockStall = 10,
       blockPing = 5,
       maxPeerLife = 48 * 3600,
       connect = mockPeer blocks mock net ad,
+      peering = noPeering,
       nodePeerRpc = Nothing,
       nodePeerRpcSocket = Nothing,
       nodePeerZmq = Nothing,
@@ -229,7 +243,7 @@ storeConfig net dir redis blocks mock logger cache buffer =
       logger = logger
     }
   where
-    ad = NetworkAddress nodeNetwork (sockToHostAddress (SockAddrInet 0 0))
+    ad = NetworkAddress nodeNetwork (inetHostAddress 0 0)
 
 quiet :: Logger
 quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
@@ -264,10 +278,10 @@ webConfig store port =
 ---------------------
 
 benchXPub :: XPubKey
-benchXPub = deriveXPubKey (makeXPrvKey "haskoin-store benchmark seed")
+benchXPub = deriveXPubKey (either error id (makeXPrvKey "haskoin-store benchmark seed"))
 
-xpubAddr :: KeyIndex -> KeyIndex -> Address
-xpubAddr m i = fst (deriveAddr (pubSubKey benchXPub m) i)
+xpubAddr :: Word32 -> Word32 -> Address
+xpubAddr m i = maybe (error "No child key") xPubAddr (childKey benchXPub m >>= (`childKey` i))
 
 hotAddr :: Address
 hotAddr = pubKeyAddr (derivePublicKey (wrapSecKey True key))
@@ -369,7 +383,7 @@ micro = do
   _ <- evaluate (force (tds, tdbytes, ts, addrs))
   bench "addrToText cashaddr" (addrToText net . pick addrs)
   bench "addrToText base58" (addrToText btc . pick addrs)
-  bench "Address JSON (cashaddr)" (encodingToLazyByteString . marshalEncoding net . pick addrs)
+  bench "Address JSON (cashaddr)" (fmap encodingToLazyByteString . addrToEncoding net . pick addrs)
   bench "txHash" (txHash . pick txs)
   bench "TxData decode" (\i -> either error id (decode (pick tdbytes i)) :: TxData)
   bench "toTransaction" (toTransaction net . pick tds)

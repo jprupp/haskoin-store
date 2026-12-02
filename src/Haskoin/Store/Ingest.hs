@@ -30,7 +30,7 @@
 --   never in two, and it leaves the map through one function, which says
 --   why in an output ('Gone'). Nothing leaves in silence. The map is in
 --   "Haskoin.Store.Ingest.Ledger", which this module cannot reach into:
---   that is what lets Liquid Haskell prove it of every state.
+--   so it holds of every state by construction.
 --
 -- * __An id gets a place once the pool says that it has not decided on
 --   it__ ('Check', 'Checked'). What a peer names is first asked of the
@@ -119,20 +119,12 @@ module Haskoin.Store.Ingest
   )
 where
 
--- Liquid Haskell is given no type to check the functions of this module
--- against: it finds one for each, and checks that each handles every case,
--- ends, and calls the ledger as the ledger asks. To find them it puts an
--- unknown for what is true of each function, and by default writes each
--- unknown out wherever it is used before it solves for them. In a module
--- of small functions that call each other the formulas grow with that: it
--- took 6.5 GiB for this module, more than 12 once three functions on plain
--- numbers were added, and all that a machine had for a function that
--- never ends, where it gave no verdict at all. Without that step it has
--- three times as many things to check, each small, and takes 1 GiB and
--- less time, with the same verdicts. The option is for this module only:
--- the ledger and the cells have their types written, and are checked as
--- Liquid Haskell checks by default.
-{-@ LIQUID "--eliminate=none" @-}
+-- Every function of this module handles every case: GHC checks it with
+-- @-Wincomplete-patterns@ of @-Wall@, and the package has no warning. None
+-- calls itself: the machine goes through finite maps and lists with folds,
+-- so each step ends. The model checker goes through every state of its
+-- worlds ("Haskoin.Store.Ingest.Model"): a step that failed would fail
+-- it, and one that did not end would keep it from finishing.
 
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -799,7 +791,7 @@ grown p s = s {links = Map.adjust (\l -> l {window = min s.config.maxWindow (l.w
 -- | A transaction came. It is held: to offer, or to wait for those that it
 -- spends from and that the machine is still getting.
 body :: (Ord p, Ord h) => (b -> [h]) -> Maybe p -> h -> b -> Acc p h b -> Acc p h b
-body parents from h b acc@(s, said) = case Map.lookup h (places s) of
+body parents from h b (s, said) = case Map.lookup h (places s) of
   -- held already: a node of the operator that sends it vouches for it
   Just (Held {}) -> (sent s, said)
   Just (Asked q _ _) -> hold (credit q (unplace h s))

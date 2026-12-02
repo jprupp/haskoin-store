@@ -11,7 +11,7 @@ store that misses one announcement lacks that transaction until a block
 confirms it. The store therefore asks a node for its whole mempool, and
 asks again whenever it may have missed something. Every decision on the
 way is made by one pure function (`step` in `Haskoin.Store.Ingest`), so
-that it can be proved, checked and tested. The promise: once the node's
+that it can be checked and tested. The promise: once the node's
 mempool stops changing, the pool comes to hold all of it, whatever state
 the store was in. The cost: whole mempools are read again, every thirty
 seconds while transactions come.
@@ -105,6 +105,16 @@ release of a node that changes one of them is noticed.
 **An example of A1.** A node takes a transaction at noon. A store
 connects to it a second later. The node never announces that transaction
 to the store. Only a reading finds it.
+
+**When a peer has connected**, for A1, is when the node has read its
+`verack`, not when the peer has the node's: the nodes announce nothing to
+a peer before. On a busy machine the two are apart, and a transaction
+taken in between is announced to nobody. A test peer waits for the
+answer to a `ping` after its `verack` (`withProbe` of
+`Haskoin.Store.NodeAxiomsSpec`). A store reads its sources again when a
+peer that is none connects; a reading that comes before the node has
+read the `verack` misses what the node takes in that gap, and the next
+reading, a minute at most later, has it.
 
 **What A5 is needed for.** The machine fetches and offers a chain in any
 order of arrival. So with room to spare, the order of the names does not
@@ -364,7 +374,48 @@ and the store showed it, as a payment to a wallet that was never made
 or as coins spent that were not.
 
 So the machine knows which peers are nodes of the operator (`Own`), and
-which transactions those vouch for. The runner looks at any other
+which transactions those vouch for.
+
+A transaction with a witness that comes on a network without SegWit is
+dropped by the runner before the machine hears of it: its id is not the
+one that a node of that network gives its bytes
+([validation.md](validation.md)).
+
+**Witness ids.** A peer that negotiated `wtxidrelay` (BIP 339), as
+Bitcoin Core does with the node of the store, names transactions by
+their witness ids, which differ from their ids for a transaction with a
+witness. The machine is not changed: it keeps one id for each
+transaction. The runner (`Witnessed` in `Haskoin.Store.Ingest.Run`)
+gives it the id of a transaction whose witness id it has seen, and a
+witness id it has not seen as it is; it asks for that one by witness id
+(`MSG_WTX`) of a peer that names by witness id, and gives the transaction
+that comes for it under that witness id. Every other id, and every id
+asked of a peer that does not name by witness id, is asked for by id,
+with the witness on a network with SegWit, as Bitcoin Core asks for the
+parents of an orphan. A transaction without a witness has one id for
+both: the node through its RPC names it too, and asked by witness id,
+which BIP 339 does not allow to a peer that did not negotiate it, it
+answered nothing, and the store waited twenty seconds for it.
+So a transaction can be known to the machine under both of its names for
+a while, once from each kind of peer; the pool takes it once, and the
+second offer is settled. Bitcoin Cash Node has no witness, and names by
+id. Tested against Bitcoin Core: a transaction with a witness that the
+node names by witness id reaches the pool (`Haskoin.Store.KeeperNodeSpec`).
+Not in the model of the machine.
+
+**A store validates every transaction before it offers it**, whoever
+named it ([validation.md](validation.md)): the relay rules of the node
+and the script of every input (`memberOfferJudged`). The machine is not
+changed by this. It is told `Forged` for a transaction that validation
+refuses, and never `Unverified`, since the store now runs the scripts
+that it could not. The runner logs the reject string of the node, and on
+Bitcoin Cash disconnects a stranger whose transaction breaks a rule of
+the chain. So the table below is what a member without validation does,
+which is now only a member of the tests of the pool alone: with
+validation the first row has every transaction that passes, the second
+every one that does not, and the third is empty.
+
+Without validation, the runner looks at any other
 transaction before it offers it (`judgeRelayed` of haskoin-core, in
 `memberOfferTimed`), when the outputs that it spends are there:
 
@@ -515,37 +566,31 @@ and what is not done yet is said.
   which gives the machine five functions and nothing else to change it
   with.
 
-### Proved for every state and every input
+### By construction, and sampled
 
-By Liquid Haskell (`proofs/`, `cabal build` there, two minutes and
-1.3 GiB of memory at most). CI runs it at every push, as the job
-"Liquid Haskell".
+[coverage.md](coverage.md) lists every invariant of the store and what
+holds it.
 
-- **Nothing leaves in silence (T1).** Of the five functions of the
-  ledger, four keep every id in its place. The fifth, `leave`, takes one
-  id away and puts the output that says so at the head of the outputs,
-  in the same call. So whatever the machine does with them, an id that
-  it had and no longer has was said to be gone.
+- **Nothing leaves in silence (T1).** The ledger is an abstract type:
+  the machine can change it only through its five functions. Four keep
+  every id in its place. The fifth, `leave`, takes one id away and puts
+  the output that says so at the head of the outputs, in the same call.
+  By construction, and sampled by a property of
+  `Haskoin.Store.Ingest.LedgerSpec` over random calls of all five.
 - **The two bounds on memory (T2).** A ledger never has more ids than
   its room, and never counts more transactions held than its room for
-  those. `put` is the one function that adds, and it refuses when there
-  is no room.
-- **`step` is total and always ends.** It has an answer for every input
-  in every state, well formed or not, and no loop of it depends on the
-  indexes being right. Its loops are folds over a snapshot: the first
-  version had three that would have spun for ever with a wrong index.
-- **Four planted bugs** in the ledger, one for each of its claims, are
-  each rejected.
+  those; the count of transactions held is the number of places that
+  hold one. `put` is the one function that adds, and it refuses when
+  there is no room. Sampled by a property of the same spec.
+- **`step` handles every input and ends.** Every function of the
+  machine covers every case, which GHC checks (`-Wall`, and the package
+  has no warning). No function of the machine calls itself: its loops
+  are folds over a snapshot of finite maps and lists. The first version
+  had three loops that would have spun for ever with a wrong index.
 
-What those proofs assume: seven facts about `Data.Map`, written as
-`assume` lines in the ledger module, such as that an insert adds its key
-and at most one to the size.
-
-**Not proved, and resting on the level below, the checks:** that the
-count of transactions held is the number of places that hold one; that
-the other indexes say what the map says; the windows (T4); and
-convergence (T3), which is a property of the machine in a world and not
-of a function.
+**Resting on the level below, the checks:** that the other indexes say
+what the map says; the windows (T4); and convergence (T3), which is a
+property of the machine in a world and not of a function.
 
 ### Checked for every order of events, in small worlds
 

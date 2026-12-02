@@ -141,7 +141,9 @@ Whatever leaves takes along everything that spends from it, since those
 would spend outputs that no longer exist. A confirmed transaction leaves
 alone: what spends from it now spends a confirmed output.
 
-A store has no mempool of its own, so there is nothing for it to withdraw.
+A store withdraws only what the mempool of the keeper let go: evicted
+from a full pool, expired, or no longer valid after a reorganisation
+([mempool.md](mempool.md)).
 What it holds and has not offered yet is in the machine
 (`Haskoin.Store.Ingest`), with the orphans. An orphan is let go 20 minutes
 after the store had it, as Bitcoin Core lets go of its own: a parent that
@@ -238,7 +240,13 @@ The pool also keeps what the blocks replaced, so that every store answers
   height; the pool is restarted.
 
 Not kept: a transaction of the pool that was replaced by fee, or that
-expired. Those answer 404.
+expired. Those answer 404. So does a payment of an abandoned block that
+is not valid at the fork, such as a spend of a coinbase that is too young
+there, when the tip stops at the fork: the keeper judges it again, as the
+node does, and takes it out before any block replaces it. Whether the tip
+stops there depends on when the stores revert, so such a payment answers
+404 or 410, alike on every store (`fleetTest` in
+`Haskoin.Store.IntegrationSpec`).
 
 ## When nobody can say what the blocks did
 
@@ -473,7 +481,7 @@ row is **checked**: every case of its small worlds, and one is
 
 | Where | What is held to what | How sure |
 | --- | --- | --- |
-| `Haskoin.Store.Fleet.Pool.Order`, in `proofs/` | The pool as a pure value: taking one transaction out and then another leaves the same pool as the other way round, so any order does. From five stated facts about the library's maps. | proved, for every pool and every two transactions |
+| `Haskoin.Store.Fleet.Pool.OrderSpec` | The pool as a pure value: taking one transaction out and then another leaves the same pool as the other way round, and so does any order of a few. | sampled: 100 random pools for each property |
 | `Haskoin.Store.Fleet.LeavingSpec`, and `scripts/check-pool.sh` | The pool after a move of the tip: every pool, block and order of taking out of four small worlds, with the decisions themselves. Writers wait, every read is exact, and any order ends as the move in one step ([tip-first.md](tip-first.md)). | checked: 7,168 pools and blocks, 22,866 states |
 | `Haskoin.Store.Fleet.PoolSpec` | The rules as a pure model. The pool stays valid on top of the chain, whatever is offered, mined and unwound. | sampled: 3,000 histories |
 | `Haskoin.Store.Fleet.RedisSpec` | The pool in a real Redis, step by step against the model, the tokens included. | sampled: 300 histories |

@@ -191,12 +191,17 @@ info:
 
     ## What the server trusts
 
-    The server follows the chain with the most proof of work, as the network
-    reports it, and checks what it needs to keep its indices consistent: that
-    inputs exist and are not spent twice. It does not validate scripts or every
-    consensus rule, as a full node does. Its answers are what the network says;
-    for payments where a mistake would be costly, wait for confirmations, as with
-    any wallet.
+    The server is a full node. It validates every block before the block
+    changes its database, and every transaction before it enters the mempool,
+    with the rules of the reference node of its chain: Bitcoin Core 32.1 on
+    Bitcoin, Bitcoin Cash Node 29.2.0 on Bitcoin Cash. Two things are left
+    out. The scripts of a block that is under more than 100 blocks of valid
+    proof of work are not run, and neither are those of blocks older than the
+    rules of today. And the rules that need a mempool, such as replacement by
+    fee, are not checked yet. `validation` of `/health` says from which height
+    the server itself validated the chain that it answers from. For payments
+    where a mistake would be costly, wait for confirmations, as with any
+    wallet.
 
     ## Extended public keys
 
@@ -216,6 +221,12 @@ info:
     400 with a message that names the right one. A wallet with no transactions
     of any kind is new, and gets an empty answer. The check only runs for
     wallets that look empty, so it costs nothing for wallets in use.
+
+    On a network without SegWit, such as Bitcoin Cash, there is one kind of
+    address, and `derive` is taken and ignored: `legacy`, `compat` and
+    `segwit` all give the legacy addresses of the key, the same answer as
+    without the parameter. No SegWit address, nested or native, is derived
+    there. A value that is no kind of address is refused on every network.
 
     Servers keep wallets ready in a cache, in the Redis that the servers of
     a fleet share. A wallet that is not in the cache is read
@@ -2075,7 +2086,17 @@ paths:
         has it from then on, usually within a second, and seconds with
         nodes that do not whitelist this server.
 
-        The server checks what it can by itself: that the inputs exist and
+        A server that validates gives the transaction first to the mempool
+        of the fleet, which judges it as `sendrawtransaction` of the node of
+        the network does: every relay rule and script, replacement by fee,
+        the limits of chains of unconfirmed transactions and of a full
+        mempool. A transaction that it refuses is answered 400 with the
+        message of the node, such as `insufficient fee, rejecting
+        replacement ...` or `txn-mempool-conflict (code 18)`, and is not
+        sent. One that it takes enters the pool at once, and is handed over
+        as below without the checks of the next paragraph.
+
+        Otherwise the server checks what it can by itself: that the inputs exist and
         are not spent, the amounts, the lock time, the version, that the
         input scripts only push data in its shortest form, the tokens of
         Bitcoin Cash, the size and dust rules of relay, and the signature of
@@ -2134,6 +2155,8 @@ paths:
             The transaction was refused, and `message` says why:
 
             * The body is not one transaction in hexadecimal.
+            * The mempool of the fleet refused it, with the message of
+              `sendrawtransaction` of the node.
             * It spends an output that this server does not know, or that a
               confirmed transaction has spent, or a coinbase that is not a
               hundred blocks old. The output of a transaction that was handed
@@ -2152,6 +2175,15 @@ paths:
               give the transaction to over RPC.
             * A node refused it over RPC and said why, or every peer that
               answered refused it and said why.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: |
+            `no-keeper`: this server validates, and no store of its fleet
+            judged the transaction: none keeps the mempool now, or the one
+            that does did not answer within ten seconds. Nothing was sent.
           content:
             application/json:
               schema:
@@ -2485,6 +2517,98 @@ paths:
                 - c9c50b1f75b4a69319c51ffae3a47df7de99b02089e696b711244fd4591eb51e
                 - 11acbc09285f99d2cc11b707b61952258d554dcffe9a91ab0f6a22d1b06ac618
 
+  '/dsproof':
+    get:
+      tags:
+        - Transaction
+      operationId: getDoubleSpendProofs
+      summary: Double-Spend Proof Ids
+      description: |
+        Bitcoin Cash: the ids of the double-spend proofs of the mempool, as
+        `getdsprooflist` of Bitcoin Cash Node answers with its default
+        verbosity. The store that keeps the mempool makes a proof when it
+        refuses a second spend of a coin, as the node does, and writes it to
+        Redis for every store of the fleet. Empty on Bitcoin, which has no
+        proofs.
+      responses:
+        '200':
+          description: The ids of the proofs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+              example:
+                - 6c5ae5e9a9b2ac4f0b0e3d7e1b56c2d5d6b50e5db2c3b1b7b0f2c7a0d4e1f3a9
+
+  '/dsproof/{id}':
+    get:
+      tags:
+        - Transaction
+      operationId: getDoubleSpendProof
+      summary: Double-Spend Proof
+      description: |
+        Bitcoin Cash: a double-spend proof of the mempool, by its id or by the
+        id of the transaction of the mempool that it is attached to, with the
+        fields of `getdsproof` of Bitcoin Cash Node: the proof in hexadecimal
+        (verbosity 1), its id, the transaction and the coin spent twice (the
+        default verbosity), and the two spenders (verbosity 3). Left out:
+        `descendants`, which the store does not keep, and the assembly of the
+        pushes of a spender (`pushdata.asm`).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the proof, or of the transaction it is attached to.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hex:
+                    type: string
+                  dspid:
+                    type: string
+                  txid:
+                    type: string
+                  outpoint:
+                    type: object
+                    properties:
+                      txid:
+                        type: string
+                      vout:
+                        type: integer
+                  spenders:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        txversion:
+                          type: integer
+                        sequence:
+                          type: integer
+                        locktime:
+                          type: integer
+                        hashprevoutputs:
+                          type: string
+                        hashsequence:
+                          type: string
+                        hashoutputs:
+                          type: string
+                        pushdata:
+                          type: object
+                          properties:
+                            hex:
+                              type: string
+        '404':
+          description: No proof of that id, and none attached to a transaction of that id.
+
   '/events':
     get:
       tags:
@@ -2526,7 +2650,9 @@ paths:
           required: false
           description: |
             Types of the addresses of `xpub`: `legacy`, `compat` or `segwit`,
-            one or several separated by commas. `legacy` when left out.
+            one or several separated by commas. `legacy` when left out. On a
+            network without SegWit, such as Bitcoin Cash, every type is the
+            legacy one, and the key is watched once.
           schema:
             type: string
           example: legacy,segwit
@@ -2635,7 +2761,8 @@ paths:
         `quiet=true`, or, for the HTTP stream, in the form of a `POST`.
 
         - **Keys.** `derive` is `legacy`, `compat` or `segwit`, as on the
-          `/xpub` endpoints, and `legacy` when left out. To watch one key under
+          `/xpub` endpoints, and `legacy` when left out; ignored on a network
+          without SegWit, where every type is `legacy`. To watch one key under
           several types of address, send a message for each. The server
           watches the addresses in use and the gap of unused ones after them,
           and moves the gap on as payments come. At most 100 keys.
@@ -2671,7 +2798,9 @@ paths:
                 type: tx
                 id: 3e225aa5d41b0f7560ee641f86b00728adc626102b348f9d319e0fdfd848a0db
         '400':
-          description: A parameter could not be read, or names too much to watch.
+          description: |
+            A parameter could not be read, or names too much to watch, or an
+            xpub too deep to derive addresses, at depth 254 or 255.
           content:
             application/json:
               schema:
@@ -2910,7 +3039,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3204,7 +3334,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3267,7 +3398,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3346,7 +3478,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3432,7 +3565,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -3680,7 +3814,8 @@ paths:
           description: |
             The wallet has no transactions with this `derive`, but has some with
             another kind of address; the message names it. A query parameter
-            that does not parse also gives 400.
+            that does not parse also gives 400, and so does an xpub at depth
+            254 or 255, which has no addresses two levels below it.
           content:
             application/json:
               schema:
@@ -6844,6 +6979,126 @@ components:
             fails, what that may mean. Programs should read `ok` and the
             numbers: the wording may change.
 
+    ValidationStatus:
+      type: object
+      description: |
+        What the server validates, and from which height it validated the
+        chain that it holds. It is no check of the health of the server.
+
+        A block is validated at one of three levels. `scripts`: every rule
+        of the reference node of the chain, the script of every input
+        included. `rules`: every rule that runs no script, for a block that
+        was under more than `hybrid-depth` blocks of valid proof of work when
+        the server took it. `coins`: its Merkle root, and that every input
+        spends a coin that is there, for a block below the `anchor`.
+      required:
+        - enabled
+        - anchor
+        - hybrid-depth
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the server validates blocks and transactions.
+        anchor:
+          type: object
+          description: |
+            The first block that was mined under the rules of today: blocks
+            below it are taken on their proof of work and their coins alone.
+          properties:
+            height:
+              type: integer
+            hash:
+              type: string
+        hybrid-depth:
+          type: integer
+          description: |
+            How many blocks of valid proof of work on top of a block spare its
+            scripts: 100.
+        validated-from:
+          type: object
+          description: |
+            The height from which this server validated the chain that it
+            holds, up to its best block, at each level. `null` where its best
+            block did not reach the level. A database that an older server
+            wrote was not validated below the block where this one took over.
+          properties:
+            coins:
+              type: integer
+              nullable: true
+            rules:
+              type: integer
+              nullable: true
+            scripts:
+              type: integer
+              nullable: true
+        tip:
+          type: object
+          nullable: true
+          description: The best block of the database, the last that passed.
+          properties:
+            height:
+              type: integer
+            hash:
+              type: string
+        following:
+          type: object
+          description: |
+            The tip that the server syncs to: the best chain of headers with
+            no block that failed validation.
+          properties:
+            height:
+              type: integer
+            hash:
+              type: string
+        invalid-blocks:
+          type: integer
+          description: Tips of the tree of headers on a branch marked as failed, which is never followed again.
+        commitment:
+          type: boolean
+          description: Whether the server carries the running hash of its coin set.
+        script-cache:
+          type: integer
+          description: |
+            Transactions of the mempool whose scripts are remembered as run.
+        since-start:
+          type: object
+          description: What the server validated since it started.
+          properties:
+            blocks-full:
+              type: integer
+              description: Blocks connected with every rule, their scripts too.
+            blocks-buried:
+              type: integer
+              description: Blocks connected without their scripts.
+            blocks-refused:
+              type: integer
+            scripts-run:
+              type: integer
+            scripts-cached:
+              type: integer
+              description: Inputs of blocks whose scripts the script cache spared.
+            txs-refused:
+              type: integer
+              description: Transactions refused for the mempool.
+            refused:
+              type: array
+              description: |
+                The last blocks refused, the newest first, sixteen at most.
+              items:
+                type: object
+                properties:
+                  hash:
+                    type: string
+                  reason:
+                    type: string
+                    description: |
+                      The reject string of the reference node, such as
+                      `bad-cb-amount`.
+            last-block:
+              type: string
+              nullable: true
+              enum: [coins, rules, scripts]
+              description: The level of the last block connected.
     HealthCheck:
       type: object
       description: |
@@ -6859,7 +7114,8 @@ components:
         `sync` says in one word how it stands.
 
         `warnings`, when there are any, are not checks either: `ok` and the
-        status do not depend on them.
+        status do not depend on them. Nor is `validation`, which says what
+        the server validates.
       required:
         - blocks
         - last-block
@@ -6874,6 +7130,8 @@ components:
         - ok
         - text
       properties:
+        validation:
+          $ref: '#/components/schemas/ValidationStatus'
         blocks:
           description: |
             Whether the imported blocks have caught up with the headers.
@@ -7907,7 +8165,8 @@ components:
       description: |
         How many items to skip after the start. Above the server's maximum (50,000
         unless the operator changed it), the request fails with 400; use `height` to
-        go further back.
+        go further back. A server without a maximum refuses an offset above
+        4,294,967,295 the same way.
       required: false
       schema:
         type: integer
@@ -8052,6 +8311,13 @@ components:
         transactions with this kind but has some with another, the request
         fails with 400 and a message that names the right kind, rather than
         answering with an empty wallet.
+
+        On a network without SegWit, such as BCH, the parameter is taken and
+        ignored: `compat` and `segwit` give the legacy addresses, the same
+        answer as `legacy` or no parameter, from the same entry of the cache.
+        Up to version 3.0.0 the `/xpub` endpoints refused them there, and the
+        events and the Blockchain.info endpoints derived SegWit addresses that
+        the network does not have.
       required: false
       schema:
         type: string
@@ -8085,7 +8351,8 @@ components:
       in: query
       description: |
         Extended public keys that derive SegWit addresses nested in
-        pay-to-script-hash (P2SH-P2WPKH), separated by `|` or `,`.
+        pay-to-script-hash (P2SH-P2WPKH), separated by `|` or `,`. On a
+        network without SegWit, such as BCH, the same as `active`.
       required: false
       schema:
         type: string
@@ -8095,7 +8362,8 @@ components:
       in: query
       description: |
         Extended public keys that derive native SegWit (P2WPKH) addresses, separated
-        by `|` or `,`.
+        by `|` or `,`. On a network without SegWit, such as BCH, the same as
+        `active`.
       required: false
       schema:
         type: string

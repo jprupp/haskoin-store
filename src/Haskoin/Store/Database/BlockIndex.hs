@@ -1,0 +1,165 @@
+-- |
+-- Module      : Haskoin.Store.Database.BlockIndex
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The block files of the store ("Haskoin.Store.BlockFiles") and the
+-- database that says where everything in them is: opening the files with
+-- what the database holds of them, the writes that go into the batch of a
+-- block, and the read of a raw block.
+--
+-- = What the database keeps
+--
+-- * for each block written, the places of its block record and of its
+--   undo record, keys t'BlockFileKey' with values t'BlockFileVal', in the column family
+--   of the blocks, beside its t'Haskoin.Store.Data.BlockData';
+-- * for each pair of files, its sizes and the heights and times of its
+--   blocks, keys t'FileInfoKey', and the number of the last file, key
+--   t'LastFileKey', in the default column family.
+--
+-- They are written in the batch of the import of a block
+-- ('Haskoin.Store.Logic.importBlock'), after the files are synced: the
+-- database never names a byte that is not on the disk. On a reorganisation
+-- nothing changes: the records of a reverted block stay where they are,
+-- as in the nodes, and a block imported again finds them there.
+--
+-- A key of its own in an existing column family, and no new column family:
+-- opening a database adds the column families that it lacks, and a store
+-- that refuses an older database must leave it as it was.
+module Haskoin.Store.Database.BlockIndex
+  ( openStoreBlockFiles,
+    readCommitted,
+    getBlockFileVal,
+    getRawBlock,
+    blockFileOps,
+  )
+where
+
+import Control.Exception (throwIO)
+import Control.Monad (forM, unless)
+import Data.ByteString (ByteString)
+import Data.IntMap.Strict qualified as IntMap
+import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
+import Data.String.Conversions (cs)
+import Data.Text (Text)
+import Database.RocksDB (BatchOp, DB)
+import Database.RocksDB.Query
+  ( deleteOpCF,
+    insertOp,
+    insertOpCF,
+    matchingAsListCF,
+    retrieve,
+    retrieveCF,
+    writeBatch,
+  )
+import Data.Word (Word32)
+import Haskoin (BlockHash)
+import Haskoin.Store.BlockFiles
+import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF)
+import Haskoin.Store.Database.Types
+  ( BlockFileKey (..),
+    BlockFileVal (..),
+    FileInfoKey (..),
+    LastFileKey (..),
+  )
+import Haskoin.Validation.NodeFiles (Place (..))
+
+-- | What the database holds of the block files: 'Nothing' for a database
+-- that has none yet.
+readCommitted :: DatabaseReader -> IO (Maybe Committed)
+readCommitted r =
+  retrieve r.db LastFileKey >>= \case
+    Nothing -> return Nothing
+    Just lastFile -> do
+      infos <- forM [0 .. lastFile] $ \n -> fmap ((,) (fromIntegral n)) <$> retrieve r.db (FileInfoKey n)
+      return (Just Committed {lastFile = fromIntegral lastFile, infos = IntMap.fromList (catMaybes infos)})
+
+-- | Open the block files with what the database holds of them, repair what
+-- a crash left (see "Haskoin.Store.BlockFiles"), and give the reader with
+-- them. A file found shorter than the database says has the entries that
+-- point past its new end dropped, in one batch, with its new size: those
+-- blocks are then served from the database, as before the files. Throws
+-- an 'OpenError' if the folder cannot be the store's. The function given
+-- is told of each repair.
+--
+-- The version of the database must have been checked first
+-- ('Haskoin.Store.Database.Migrate.upgradeDatabase').
+openStoreBlockFiles :: (Text -> IO ()) -> BlockFilesConfig -> DatabaseReader -> IO DatabaseReader
+openStoreBlockFiles report cfg r = do
+  committed <- readCommitted r
+  (bf, repairs) <- openBlockFiles cfg committed >>= either throwIO return
+  mapM_ (report . describe) repairs
+  let shortened = [(kind, n, size) | Shortened kind n size <- repairs]
+  unless (null shortened) $ do
+    entries <- matchingAsListCF r.db (blockCF r.db) BlockFileKeyS
+    let infos = maybe IntMap.empty (.infos) committed
+        past (kind, n, size) p = p.file == n && end kind p > size
+        end BlockKind p = p.offset + p.size
+        end UndoKind p = p.offset + p.size + 32
+        fixes (BlockFileKey h, v)
+          | any (\s@(k, _, _) -> k == BlockKind && past s v.block) shortened = [Left h]
+          | Just u <- v.undo, any (\s@(k, _, _) -> k == UndoKind && past s u) shortened =
+              [Right (h, v {undo = Nothing})]
+          | otherwise = []
+        fixes (BlockFileKeyS, _) = []
+        found = concatMap fixes entries
+        sized =
+          Map.toList . Map.fromListWith (\new old -> new . old) $
+            [ (n, if kind == BlockKind then withSize s else withUndoSize s)
+            | (kind, n, s) <- shortened
+            ]
+        infoOps =
+          [ insertOp (FileInfoKey (fromIntegral n)) (f (IntMap.findWithDefault emptyFileInfo n infos))
+          | (n, f) <- sized
+          ]
+    report $
+      "Block files: "
+        <> cs (show (length [() | Left _ <- found]))
+        <> " blocks and "
+        <> cs (show (length [() | Right _ <- found]))
+        <> " undo records lost; those blocks are served from the database"
+    writeBatch r.db $
+      infoOps
+        <> [deleteOpCF (blockCF r.db) (BlockFileKey h) | Left h <- found]
+        <> [insertOpCF (blockCF r.db) (BlockFileKey h) v | Right (h, v) <- found]
+  return r {blockFiles = Just bf}
+  where
+    describe = \case
+      Truncated kind n from to ->
+        "Block files: cut " <> name kind n <> " from " <> num from <> " to " <> num to <> " bytes"
+      Removed kind n -> "Block files: removed " <> name kind n <> ", which the database does not know"
+      Shortened kind n size ->
+        "Block files: " <> name kind n <> " was shorter than the database says; cut at " <> num size <> " bytes"
+    name kind n = cs (fileName kind n)
+    num :: Int -> Text
+    num = cs . show
+
+-- | Where the records of a block are, if the store wrote them.
+getBlockFileVal :: DatabaseReader -> BlockHash -> IO (Maybe BlockFileVal)
+getBlockFileVal r h = retrieveCF r.db (blockCF r.db) (BlockFileKey h)
+
+-- | A block as the bytes of the network, read from the block files with
+-- one read: 'Nothing' if the reader has no block files, or they do not
+-- hold the block.
+getRawBlock :: DatabaseReader -> BlockHash -> IO (Maybe ByteString)
+getRawBlock r h = case r.blockFiles of
+  Nothing -> return Nothing
+  Just bf ->
+    getBlockFileVal r h >>= \case
+      Nothing -> return Nothing
+      Just v -> readBlockBytes bf v.block
+
+-- | The writes of the batch of a block whose records were written: where
+-- they are, the new records of the files, and the last file.
+blockFileOps :: DB -> BlockHash -> BlockFileVal -> [Written] -> [BatchOp]
+blockFileOps db h v written =
+  insertOpCF (blockCF db) (BlockFileKey h) v
+    : [insertOp (FileInfoKey (fromIntegral n)) i | (n, i) <- Map.toList infos]
+      <> [insertOp LastFileKey (fromIntegral (maximum (map (.lastFile) written)) :: Word32) | not (null written)]
+  where
+    -- the later record of a file is the one after every write
+    infos = Map.fromList (concatMap (.changed) written)

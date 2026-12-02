@@ -15,6 +15,13 @@
 --
 -- = What it does
 --
+-- 0. __Ask the mempool of the fleet__ ('Publishing'.@pool@), where a store
+--    of the fleet keeps it: it judges the transaction as
+--    @sendrawtransaction@ of the node does, every script run. What it
+--    refuses is answered with the node's message ('NotPooled'), and
+--    nothing is sent; what it takes skips step 1. A store that no keeper
+--    answers goes on with step 1.
+--
 -- 1. __Check__ what the store can decide from its own index ('judge'): the
 --    coins, the amounts, the lock time, the rules of relay that do not
 --    change, the form of the input scripts, the tokens of Bitcoin Cash, and
@@ -75,14 +82,16 @@
 --
 -- = What it cannot do
 --
--- Only a full node runs a script. The store refuses a spend of a coin that
--- a script locks unless it has the RPC of a node to send it over. It does
+-- Only a full node, or the mempool of the fleet, runs a script. Without a
+-- keeper, the store refuses a spend of a coin that a script locks unless
+-- it has the RPC of a node to send it over. It does
 -- not know whether the network took a transaction until it sees it: a
 -- client that wants to know watches for it, or posts it again.
 module Haskoin.Store.Web.Publish
   ( -- * Publishing
     Publishing (..),
     Answer (..),
+    PoolSaid (..),
     Direct (..),
     Held (..),
     publish,
@@ -121,46 +130,30 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently, race, waitCatch, withAsync)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
-import Control.Monad (forM_, forever, unless, when)
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
+import Control.Monad (forM_, forever)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
-import Data.List (partition)
-import Data.Maybe (isJust, listToMaybe)
-import Data.Serialize (decode, encode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Time.Clock (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
-import Data.Word (Word32, Word64, Word8)
 import Haskoin
-  ( BlockHeight,
-    InputVerdict (..),
-    Message (..),
+  ( Message (..),
     MessageCommand (..),
-    NFToken (..),
     Network (..),
     NetworkAddress (..),
     OutPoint (..),
     Ping (..),
     Pong (..),
     Reject (..),
-    Script (..),
-    TokenData (..),
     Tx (..),
     TxHash,
     TxIn (..),
-    TxOut (..),
     VarString (..),
     genesisNode,
-    isMinimalPush,
-    isPushOp,
-    nullOutPoint,
-    sockToHostAddress,
-    splitTokenData,
+    inetHostAddress,
     txHash,
     txHashToHex,
   )
@@ -217,6 +210,26 @@ data Direct
     Unavailable
   deriving (Eq, Show)
 
+-- | What the mempool of the fleet said of a transaction that a client
+-- submits, when the store that keeps it judged it
+-- ("Haskoin.Store.Fleet.Keeper"): what @sendrawtransaction@ of the node
+-- answers.
+data PoolSaid
+  = -- | it took it, or had it
+    PoolTook
+  | -- | a block has it
+    PoolInBlock
+  | -- | it refused it, with the message of the node
+    PoolRefused !Text
+  | -- | the store validates, and no store of the fleet judged it: no
+    -- store keeps the pool, or the keeper did not answer in time. Nothing
+    -- is sent: what the mempool did not judge is not published
+    PoolDown !Text
+  | -- | the store does not validate: it publishes as it did before it had
+    -- the mempool of the node
+    PoolCannot
+  deriving (Eq, Show)
+
 -- | The answer to a request to publish.
 data Answer
   = -- | the store has it in a block: nothing was sent
@@ -228,6 +241,11 @@ data Answer
   | -- | a full node refused it over its RPC and said why, or every peer
     -- that answered refused it
     Refused !Text
+  | -- | refused by the mempool of the fleet, with the message of
+    -- @sendrawtransaction@ of the node, before anything was sent
+    NotPooled !Text
+  | -- | not sent: no store of the fleet judged it, and why
+    Unjudged !Text
   | -- | refused by the store, before anything was sent
     Invalid !Refusal
   | -- | not sent: the store could not verify the signature of this input,
@@ -269,6 +287,9 @@ data Publishing = Publishing
     holds :: !(TxHash -> IO Held),
     -- | the coin of an output, from the queries of the request ('coinOf')
     coin :: !(OutPoint -> IO Coin),
+    -- | judge the transaction with the mempool of the fleet, and put it
+    -- in if the node would
+    pool :: !(Tx -> IO PoolSaid),
     -- | the addresses of the peers that the store has now, that take
     -- transactions
     peers :: !(IO [SockAddr]),
@@ -286,9 +307,24 @@ publish p tx =
   p.holds txid >>= \case
     Confirmed -> return InBlock
     _ ->
-      (judge <$> p.rules <*> pure tx <*> mapM (p.coin . (.outpoint)) tx.inputs) >>= \case
-        Left r -> return (Invalid r)
-        Right unverified ->
+      p.pool tx >>= \case
+        PoolInBlock -> return InBlock
+        PoolDown why -> do
+          p.note LevelWarn ("Not published, as the mempool did not judge " <> name <> ": " <> why)
+          return (Unjudged why)
+        PoolRefused why -> do
+          p.note LevelInfo ("The mempool refused " <> name <> ": " <> why)
+          return (NotPooled why)
+        -- the mempool ran every script: nothing is left to verify
+        PoolTook -> send Nothing
+        PoolCannot ->
+          (judge <$> p.rules <*> pure tx <*> mapM (p.coin . (.outpoint)) tx.inputs) >>= \case
+            Left r -> return (Invalid r)
+            Right unverified -> send unverified
+  where
+    txid = txHash tx
+    name = txHashToHex txid
+    send unverified =
           p.direct tx >>= \case
             Sent -> do
               p.note LevelDebug ("A node took " <> name <> " over its RPC")
@@ -320,9 +356,6 @@ publish p tx =
                   | otherwise -> do
                       p.note LevelWarn ("No peer to hand " <> name <> " to")
                       return NoPeers
-  where
-    txid = txHash tx
-    name = txHashToHex txid
 
 -- | The transactions that were handed over and that the store asks for
 -- until it has them, each with when to ask next and the delays after that
@@ -471,9 +504,11 @@ deliver c sa tx =
               logger = c.logger,
               lookupBlock = const (return Nothing),
               bestBlock = return (genesisNode c.net),
-              remote = newRemote c.net mempty addrNet local opened seed
+              remote = newRemote c.net mempty addrNet local opened seed,
+              -- the courier speaks for itself: no protocol machine drives it
+              drive = Nothing
             }
-        nowhere = NetworkAddress 0 (sockToHostAddress (SockAddrInet 0 0))
+        nowhere = NetworkAddress 0 (inetHostAddress 0 0)
         -- the zero address for a peer on a Unix socket, which has none
         there = NetworkAddress 0 (peerHostAddress sa)
         version = buildVersion c.net nonce 0 nowhere there (floor (utcTimeToPOSIXSeconds now))

@@ -60,8 +60,9 @@
 -- given yet when it subscribed. The same key may be watched under each
 -- type of address, with a command for each.
 --
--- The Bloom filter is tested as a node tests it for an SPV client
--- ('bloomRelevantUpdate'), except that the server does not add the
+-- The Bloom filter is tested as the node of the network tests it for an
+-- SPV client ('bloomRelevantUpdate'), Bitcoin Core or Bitcoin Cash Node,
+-- which differ on tokens and multisig, except that the server does not add the
 -- outputs of a matching transaction to the filter: the filter stays as the
 -- client made it, and the client adds what it wants to follow
 -- ('EventFilterAdd'). A filter that changed behind the back of the client
@@ -123,10 +124,9 @@ import Haskoin
     TxOut (..),
     bloomInsert,
     bloomRelevantUpdate,
-    pubSubKey,
     scriptToAddressBS,
   )
-import Haskoin.Store.Common (deriveFunction)
+import Haskoin.Store.Common (childKey, deriveFunction, networkXPubSpec, xPubDerivable)
 import Haskoin.Store.Data
   ( Event (..),
     EventCommand (..),
@@ -306,45 +306,67 @@ maxWatchXPubs = 100
 -- unused addresses to watch after the last one used.
 --
 -- A client that has not chosen is told of everything, and every client is
--- told of a block and of a transaction that the server does not know.
-relevant :: Word32 -> Maybe Seen -> Watch -> (Bool, Watch)
-relevant _ Nothing w = (True, w)
-relevant gap (Just s) w
+-- told of a block and of a transaction that the server does not know. The
+-- network says how the Bloom filter matches, which differs on Bitcoin Cash.
+relevant :: Network -> Word32 -> Maybe Seen -> Watch -> (Bool, Watch)
+relevant _ _ Nothing w = (True, w)
+relevant net gap (Just s) w
   | not w.filtered = (True, w)
   | otherwise = (named || not (null hits) || matched, foldl' moved w hits)
   where
     touched = HashSet.toList s.addresses
     named = any (`HashSet.member` w.plain) touched
     hits = mapMaybe (`HashMap.lookup` w.derived) touched
-    matched = maybe False (\f -> isJust (bloomRelevantUpdate f s.tx)) w.bloom
-    moved now (spec, chain, index) = extend spec chain (index + 1 + gap) now
+    matched = maybe False (\f -> isJust (bloomRelevantUpdate net f s.tx)) w.bloom
+    moved now (spec, chain, index) = extend net spec chain (index + 1 + gap) now
 
 -- | Derive the addresses of a watched key on one chain up to a number of
 -- them, if there are fewer.
-extend :: XPubSpec -> Word32 -> Word32 -> Watch -> Watch
-extend spec chain upto w = case HashMap.lookup spec w.keys of
+extend :: Network -> XPubSpec -> Word32 -> Word32 -> Watch -> Watch
+extend net spec chain upto w = case HashMap.lookup spec w.keys of
   Just (external, change)
     | upto > have ->
         w
           { keys = HashMap.insert spec (if chain == 0 then (upto, change) else (external, upto)) w.keys,
-            derived = foldl' (\m i -> HashMap.insert (derive i) (spec, chain, i) m) w.derived [have .. upto - 1]
+            derived = foldl' add w.derived [have .. upto - 1]
           }
     where
       have = if chain == 0 then external else change
-      derive = deriveFunction spec.deriv (pubSubKey spec.key chain)
+      add m i = maybe m (\a -> HashMap.insert a (spec, chain, i) m) (derive i)
+      -- no address where BIP 32 calls the child invalid, as in
+      -- 'deriveAddresses', nor for a key that cannot derive any, which the
+      -- request refused ('xPubDerivable')
+      derive i = deriveFunction net spec.deriv <$> (childKey spec.key chain >>= (`childKey` i))
   _ -> w
 
 -- | Do what a client asked with a command, and say why not when it cannot
 -- be done, in which case the connection is to be closed. The function
--- reads the balances of an extended public key from the database.
-command :: Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
-command gap balances var = \case
+-- reads the balances of an extended public key from the database, after it
+-- refuses a key whose addresses cannot be derived ('xPubDerivable').
+--
+-- The type of address of a key is normalised for the network first
+-- ('networkXPubSpec'): on Bitcoin Cash the three types of a key are one
+-- key, watched once, with its legacy addresses.
+command :: Network -> Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
+command net gap balances var = run . normal
+  where
+    normal = \case
+      EventWatchXPub spec -> EventWatchXPub (networkXPubSpec net spec)
+      EventUnwatchXPub spec -> EventUnwatchXPub (networkXPubSpec net spec)
+      other -> other
+    run = commandOn net gap balances var
+
+-- | 'command', for a command whose key is normalised.
+commandOn :: Network -> Word32 -> (XPubSpec -> IO [XPubBal]) -> TVar Watch -> EventCommand -> IO (Either String ())
+commandOn net gap balances var = \case
   EventWatch as -> change $ \w ->
     let plain = foldl' (flip HashSet.insert) w.plain as
      in if HashSet.size plain > maxWatchAddresses
           then Left "Too many addresses"
           else Right (chosen w) {plain}
   EventUnwatch as -> change $ \w -> Right (chosen w) {plain = foldl' (flip HashSet.delete) w.plain as}
+  EventWatchXPub spec
+    | Left why <- xPubDerivable spec.key -> return (Left why)
   EventWatchXPub spec -> do
     -- read before the choice changes: nothing is held while the database
     -- is read
@@ -356,7 +378,7 @@ command gap balances var = \case
         | HashMap.size w.keys >= maxWatchXPubs -> Left "Too many extended public keys"
         | otherwise ->
             let named = (chosen w) {keys = HashMap.insert spec (0, 0) w.keys}
-             in Right (extend spec 1 (upto 1) (extend spec 0 (upto 0) named))
+             in Right (extend net spec 1 (upto 1) (extend net spec 0 (upto 0) named))
   EventUnwatchXPub spec -> change $ \w ->
     Right
       (chosen w)

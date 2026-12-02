@@ -34,9 +34,8 @@
 --
 -- Two column families, @mempool@ and @mempool-addr@, held the mempool of
 -- the store until version 1.16.0. The mempool is now the pool that the
--- fleet shares in Redis, and nothing reads or writes them, but for the
--- migration of a database of version 20 ("Haskoin.Store.Database.Migrate"),
--- which reads the list of its mempool there. They are still opened:
+-- fleet shares in Redis, and nothing reads or writes them. They are still
+-- opened:
 -- RocksDB opens a database only with all of its column families, and
 -- keeping them lets an older store open the database again.
 --
@@ -76,10 +75,12 @@ module Haskoin.Store.Database.Reader
 
     -- * Snapshots
     snapshotReader,
+    withGenerations,
     withSnapshotReader,
   )
 where
 
+import Haskoin.Store.Settled.Generations (Generations)
 import Control.Monad (forM)
 import Data.ByteString.Char8 qualified as BS8
 import Data.Default (def)
@@ -92,6 +93,7 @@ import Data.Text qualified as T
 import Data.Word (Word32)
 import Database.RocksDB hiding (withDB)
 import Haskoin
+import Haskoin.Store.BlockFiles (BlockFiles)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
@@ -111,7 +113,18 @@ data DatabaseReader = DatabaseReader
     -- | StatsD metrics, if enabled
     metrics :: !(Maybe DataMetrics),
     -- | addresses derived from recently queried xpubs
-    derived :: !(IORef DerivedCache)
+    derived :: !(IORef DerivedCache),
+    -- | the block files of the store, where the blocks that it imports are
+    -- written and raw blocks are read ("Haskoin.Store.BlockFiles"), once
+    -- they are opened ("Haskoin.Store.Database.BlockIndex"); 'Nothing'
+    -- before, and for the tests and benchmarks that do without them
+    blockFiles :: !(Maybe BlockFiles),
+    -- | the settled files, for a store that has them
+    -- ("Haskoin.Store.Settled.Generations"): the queries of
+    -- "Haskoin.Store.Database.Query.Settled" read the generation that a
+    -- snapshot names from here. 'Nothing' for a store that holds the whole
+    -- chain in the database
+    settled :: !(Maybe Generations)
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -137,12 +150,12 @@ derivedCacheSize = 512
 derivedAddrs :: DatabaseReader -> XPubSpec -> IO Derived
 derivedAddrs r xpub = do
   let ref = r.derived
+      -- none for a key that cannot derive its addresses, which the
+      -- requests refuse first ('xPubDerivable')
       fresh =
         let addrs m =
-              deriveAddresses
-                (deriveFunction xpub.deriv)
-                (pubSubKey xpub.key m)
-                0
+              maybe [] (\c -> deriveAddresses (deriveFunction r.net xpub.deriv) c 0) $
+                childKey xpub.key m
          in Derived (addrs 0) (addrs 1)
   atomicModifyIORef' ref $ \c ->
     case HashMap.lookup xpub c.newer of
@@ -210,8 +223,9 @@ createDataMetrics s = do
 --
 -- It neither checks nor sets the version of the database:
 -- 'Haskoin.Store.Database.Migrate.upgradeDatabase' does, and has to be
--- called before anything reads the database. The store opens its database
--- with the two.
+-- called before anything reads the database. Nor does it open the block
+-- files: "Haskoin.Store.Database.BlockIndex" does, after the version.
+-- The store opens its database with the three ("Haskoin.Store.Manager").
 --
 -- Opening a database this way adds the column families of the layout to
 -- it. RocksDB only opens a database when given all its column families, so
@@ -274,7 +288,9 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
               net = net,
               initGap = igap,
               metrics = stats,
-              derived = derived
+              derived = derived,
+              blockFiles = Nothing,
+              settled = Nothing
             }
     check bdb
     m bdb
@@ -506,6 +522,11 @@ catTxCF db = columnFamilies db !! 13
 -- | Column family of the unspent outputs of each category ('CatOutKey').
 catOutCF :: DB -> ColumnFamily
 catOutCF db = columnFamilies db !! 14
+
+-- | A reader that reads the settled files of these generations where a
+-- snapshot names them ("Haskoin.Store.Database.Query.Settled").
+withGenerations :: Generations -> DatabaseReader -> DatabaseReader
+withGenerations gens r = r {settled = Just gens}
 
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.

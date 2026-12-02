@@ -7,12 +7,13 @@ module Main (main) where
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
 import Control.Exception (SomeException, fromException, handle, throwIO)
-import Control.Monad (when)
+import Control.Monad (forM, when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
+import Data.Word (Word32)
 import Data.String.Conversions (cs)
 import Data.Text qualified as T
 import GHC.Conc (getNumProcessors)
@@ -22,20 +23,29 @@ import Haskoin
     netByName,
   )
 import Haskoin.Node
-  ( LogLevel (..),
+  ( Grants (..),
+    LogLevel (..),
     Permission (..),
+    grants,
+    listenOn,
     logInfo,
     withConnection,
     withLogger,
     withSource,
   )
+import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
+    SettledConfig (..),
+    defaultJoinAt,
+    ValidationConfig (..),
+    defaultValidationConfig,
     WebConfig (..),
     WebLimits (..),
     XPubConfig (..),
     defaultXPubConfig,
+    Peering (..),
     runWeb,
     runWebSocket,
     withStore,
@@ -107,6 +117,9 @@ haskoinStoreVersion = "Unavailable"
 -- the list.
 data Config = Config
   { dir :: !FilePath,
+    -- | the folder of the block files; empty for @blocks@ in the folder
+    -- of the network in 'dir'
+    blocksDir :: !FilePath,
     host :: !String,
     port :: !Int,
     socketPath :: !FilePath,
@@ -114,8 +127,15 @@ data Config = Config
     net :: !String,
     discover :: !Bool,
     peers :: ![String],
-    peerPermissions :: ![Permission],
+    peerPermissions :: ![Grants],
     foreignPeers :: !Bool,
+    serve :: !Bool,
+    listen :: ![String],
+    noListen :: !Bool,
+    maxInbound :: !Int,
+    v2Transport :: !Bool,
+    utxoCommitment :: !Bool,
+    scriptCache :: !Int,
     version :: !Bool,
     debug :: !Bool,
     maxPendingTxs :: !Int,
@@ -129,11 +149,14 @@ data Config = Config
     xpubHorizon :: !Int,
     xpubQueue :: !Int,
     blockWindow :: !Int,
+    foldDepth :: !Word32,
+    foldEvery :: !Word32,
     peerTimeout :: !Int,
     blockStall :: !Int,
     blockPing :: !Int,
     maxPeerLife :: !Int,
     mempoolTimeout :: !Int,
+    maxMempool :: !Int,
     maxPeers :: !Int,
     statsd :: !Bool,
     statsdHost :: !String,
@@ -172,6 +195,8 @@ defConfig :: IO Config
 defConfig = do
   dir <-
     getDir
+  blocksDir <-
+    env "BLOCKS_DIR" "" pure
   host <-
     env "HOST" "*" pure
   port <-
@@ -190,6 +215,20 @@ defConfig = do
     env "PEER_PERMISSIONS" [] (mapM parsePermission . words . map (\x -> if x == ',' then ' ' else x))
   foreignPeers <-
     env "FOREIGN_PEERS" False parseBool
+  serve <-
+    env "SERVE" True parseBool
+  listen <-
+    env "LISTEN" [] (pure . words)
+  noListen <-
+    env "NO_LISTEN" False parseBool
+  maxInbound <-
+    env "MAX_INBOUND" 114 readMaybe
+  v2Transport <-
+    env "V2_TRANSPORT" True parseBool
+  utxoCommitment <-
+    env "UTXO_COMMITMENT" False parseBool
+  scriptCache <-
+    env "SCRIPT_CACHE" defaultValidationConfig.scriptCache readMaybe
   debug <-
     env "DEBUG" False parseBool
   maxPendingTxs <-
@@ -214,8 +253,14 @@ defConfig = do
     env "XPUB_QUEUE" 1000 readMaybe
   blockWindow <-
     env "BLOCK_WINDOW" 64 readMaybe
+  foldDepth <-
+    env "FOLD_DEPTH" 144 readMaybe
+  foldEvery <-
+    env "FOLD_EVERY" 6 readMaybe
   mempoolTimeout <-
     env "MEMPOOL_TIMEOUT" 14 readMaybe
+  maxMempool <-
+    env "MAX_MEMPOOL" 0 readMaybe
   peerTimeout <-
     env "PEER_TIMEOUT" 30 readMaybe
   blockStall <-
@@ -343,16 +388,18 @@ parseBool str = case map toLower str of
   _ -> Nothing
 
 -- | A permission that a node grants with @-whitelist@ or @-whitebind@, by
--- the name that Bitcoin Core and Bitcoin Cash Node give it there.
-parsePermission :: String -> Maybe Permission
+-- the name that Bitcoin Core and Bitcoin Cash Node give it there. The store
+-- does not know yet which node its peers run, so it is granted by both,
+-- except @download@, which only Bitcoin Core has.
+parsePermission :: String -> Maybe Grants
 parsePermission str = case map toLower str of
-  "bloomfilter" -> Just PermBloomFilter
-  "relay" -> Just PermRelay
-  "forcerelay" -> Just PermForceRelay
-  "download" -> Just PermDownload
-  "noban" -> Just PermNoBan
-  "mempool" -> Just PermMempool
-  "addr" -> Just PermAddr
+  "bloomfilter" -> Just (grants (Set.singleton PermBloomFilter))
+  "relay" -> Just (grants (Set.singleton PermRelay))
+  "forcerelay" -> Just (grants (Set.singleton PermForceRelay))
+  "download" -> Just Grants {core = Set.singleton PermDownload, bchn = mempty}
+  "noban" -> Just (grants (Set.singleton PermNoBan))
+  "mempool" -> Just (grants (Set.singleton PermMempool))
+  "addr" -> Just (grants (Set.singleton PermAddr))
   _ -> Nothing
 
 -- | The help of an option, with the environment variable that sets its
@@ -372,6 +419,18 @@ config c = do
         <> helpEnv "DIR" "Data directory"
         <> showDefault
         <> value c.dir
+  blocksDir <-
+    strOption $
+      metavar "DIRECTORY"
+        <> long "blocks-dir"
+        <> helpEnv
+          "BLOCKS_DIR"
+          ( unwords
+              [ "Folder of the block files of the store, in the format of the nodes",
+                "(default: blocks in the folder of the network)"
+              ]
+          )
+        <> value c.blocksDir
   host <-
     strOption $
       metavar "ADDRESS"
@@ -446,6 +505,70 @@ config c = do
           ( unwords
               [ "The nodes of --peer are not the operator's own: a transaction that only they name",
                 "and that the store cannot verify is not taken"
+              ]
+          )
+  noServe <-
+    switch $
+      long "no-serve"
+        <> helpEnv
+          "SERVE=false"
+          ( unwords
+              [ "Serve nothing to peers, and accept no connection: the store then takes blocks and",
+                "transactions only from the peers that it connects to. It serves as a full node by default"
+              ]
+          )
+  listen <-
+    fmap (mappend c.listen) $
+      many $
+        strOption $
+          metavar "HOST:PORT"
+            <> long "listen"
+            <> helpEnv
+              "LISTEN"
+              ( unwords
+                  [ "Accept connections from other nodes here (as many as required), or on a Unix socket",
+                    "written unix:PATH; 0.0.0.0 on the port of the reference node of the network by default"
+                  ]
+              )
+  noListen <-
+    flag c.noListen True $
+      long "no-listen"
+        <> helpEnv "NO_LISTEN" "Accept no connection from other nodes; still serve those that the store connects to"
+  maxInbound <-
+    option auto $
+      metavar "COUNT"
+        <> long "max-inbound"
+        <> helpEnv "MAX_INBOUND" "The most peers that may be connected to the store at a time, with --listen"
+        <> showDefault
+        <> value c.maxInbound
+  noV2Transport <-
+    switch $
+      long "no-v2-transport"
+        <> helpEnv
+          "V2_TRANSPORT=false"
+          "On Bitcoin, no encrypted transport (BIP 324), which is on by default, both ways"
+  utxoCommitment <-
+    flag c.utxoCommitment True $
+      long "utxo-commitment"
+        <> helpEnv
+          "UTXO_COMMITMENT"
+          ( unwords
+              [ "Carry the running hash of the coin set and check it at the heights where the network",
+                "pins a commitment: 10 to 18 microseconds more for each coin of a block, and one read",
+                "of every coin when it is first turned on"
+              ]
+          )
+  scriptCache <-
+    option auto $
+      metavar "TXS"
+        <> long "script-cache"
+        <> value c.scriptCache
+        <> showDefault
+        <> helpEnv
+          "SCRIPT_CACHE"
+          ( unwords
+              [ "Most transactions of the mempool whose scripts are remembered as run,",
+                "so that a block does not run them again; about 100 bytes each"
               ]
           )
   version <-
@@ -643,6 +766,20 @@ config c = do
         <> helpEnv "BLOCK_WINDOW" "Blocks to request from the syncing peer at a time"
         <> showDefault
         <> value c.blockWindow
+  foldDepth <-
+    option auto $
+      metavar "BLOCKS"
+        <> long "fold-depth"
+        <> helpEnv "FOLD_DEPTH" "Blocks the tip layer keeps above the settled files, 100 at least"
+        <> showDefault
+        <> value c.foldDepth
+  foldEvery <-
+    option auto $
+      metavar "BLOCKS"
+        <> long "fold-every"
+        <> helpEnv "FOLD_EVERY" "Blocks that each fold moves into the settled files"
+        <> showDefault
+        <> value c.foldEvery
   mempoolTimeout <-
     option auto $
       metavar "DAYS"
@@ -650,6 +787,13 @@ config c = do
         <> helpEnv "MEMPOOL_TIMEOUT" "Cull old mempool transactions"
         <> showDefault
         <> value c.mempoolTimeout
+  maxMempool <-
+    option auto $
+      metavar "MB"
+        <> long "max-mempool"
+        <> helpEnv "MAX_MEMPOOL" "Memory of the mempool, as -maxmempool of the node (0 = its default)"
+        <> showDefault
+        <> value c.maxMempool
   peerTimeout <-
     option auto $
       metavar "SECONDS"
@@ -867,7 +1011,13 @@ config c = do
           )
         <> showDefault
         <> value c.blockCacheMB
-  pure Config {bloom = c.bloom && not noBloom, ..}
+  pure
+    Config
+      { bloom = c.bloom && not noBloom,
+        serve = c.serve && not noServe,
+        v2Transport = c.v2Transport && not noV2Transport,
+        ..
+      }
 
 -- | Network by name.
 networkReader :: String -> Either String Network
@@ -945,21 +1095,56 @@ run cfg =
       logInfo (withSource "haskoin-store" logger) $
         "Creating working directory (if not found): " <> cs dir
       makeDataDirectory dir
-      run_store logger net stats dir $ \store ->
+      peering <- peeringOf net
+      run_store logger net stats dir peering $ \store ->
         if cfg.noWeb
           then withSubscription store.pub $ \sub ->
             loopForever (receive sub)
           else run_web logger stats store
   where
-    run_store logger net stats dir =
+    -- each address of --listen as haskoin-node reads a peer: a host and
+    -- a port, or unix:PATH; one that names nothing stops the store
+    peeringOf net = do
+      let wanted
+            | not cfg.serve || cfg.noListen = []
+            | null cfg.listen = ["0.0.0.0:" <> show net.defaultPort]
+            | otherwise = cfg.listen
+      places <- forM wanted $ \a ->
+        toSockAddr net a >>= \case
+          [] -> throwIO (StartupError ("--listen names no address: " <> T.pack a))
+          sa : _ -> return sa
+      return
+        Peering
+          { serve = cfg.serve,
+            listen = map listenOn places,
+            maxInbound = cfg.maxInbound,
+            v2Transport = cfg.v2Transport
+          }
+    run_store logger net stats dir peering =
       withStore
         StoreConfig
           { maxPeers = cfg.maxPeers,
             initPeers = cfg.peers,
-            peerPermissions = Set.fromList cfg.peerPermissions,
+            peerPermissions = mconcat cfg.peerPermissions,
             foreignPeers = cfg.foreignPeers,
+            validation =
+              Just
+                defaultValidationConfig
+                  { commitment = cfg.utxoCommitment,
+                    scriptCache = cfg.scriptCache
+                  },
             discover = cfg.discover,
             db = dir </> "db",
+            blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
+            -- where haskoin-store-bootstrap leaves the settled files
+            settled =
+              Just
+                SettledConfig
+                  { folder = dir </> "settled",
+                    depth = cfg.foldDepth,
+                    every = cfg.foldEvery,
+                    joinAt = defaultJoinAt
+                  },
             net = net,
             redis = Just cfg.redisURL,
             gap = cfg.webLimits.xpubGap,
@@ -977,6 +1162,7 @@ run cfg =
                 },
             blockWindow = cfg.blockWindow,
             mempoolTimeout = cfg.mempoolTimeout,
+            maxMempool = cfg.maxMempool,
             peerTimeout = fromIntegral cfg.peerTimeout,
             blockStall = fromIntegral cfg.blockStall,
             blockPing = fromIntegral cfg.blockPing,
@@ -985,6 +1171,7 @@ run cfg =
             nodePeerRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
             nodePeerRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
             nodePeerZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
+            peering = peering,
             stats = stats,
             bloom = cfg.bloom,
             maxOpenFiles = if cfg.maxOpenFiles > 0 then Just cfg.maxOpenFiles else Nothing,

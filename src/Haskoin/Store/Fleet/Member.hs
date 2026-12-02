@@ -67,6 +67,10 @@ module Haskoin.Store.Fleet.Member
     setHealthy,
     memberTick,
     memberLoop,
+    memberKeeperLoop,
+    memberSubmit,
+    memberProofIds,
+    memberProof,
     memberAlive,
     memberEvents,
     noteEpoch,
@@ -99,6 +103,7 @@ module Haskoin.Store.Fleet.Member
     memberSettled,
     memberOffer,
     memberOfferTimed,
+    memberOfferJudged,
     OfferCost (..),
     memberPoolBody,
     memberNewest,
@@ -150,6 +155,7 @@ import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
+    ChainFamily (..),
     Network (..),
     OutPoint (..),
     TokenData (..),
@@ -163,6 +169,7 @@ import Haskoin
     nullOutPoint,
     scriptToAddressBS,
     txHash,
+    txHashToHex,
   )
 import Haskoin.Node (LogLevel (..))
 import Haskoin.Store.Common (Limits (..), Replaced (..), StoreRead (..), loopForever)
@@ -178,14 +185,35 @@ import Haskoin.Store.Data
     scriptTokens,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart, pooledRead)
+import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart)
+import Haskoin.Store.Database.Query.Settled (layeredRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), txCF, withSnapshotReader)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket, handleAny, tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Redis
+import Haskoin.Store.Fleet.Keeper
+  ( Judged (..),
+    KeeperEnv (..),
+    KeeperH,
+    Path (..),
+    ProofEntry (..),
+    Unjudged (..),
+    drainInbox,
+    forward,
+    isKeeper,
+    judgedOf,
+    keeperOffer,
+    keeperSubmit,
+    keeperTurn,
+    newKeeperH,
+    readProof,
+    readProofIds,
+  )
 import Haskoin.Store.Fleet.XPub
+import Haskoin.Store.Keeper (Origin (..), defaultKeeperConfig)
+import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Outage (Outage, attempt, newOutage)
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
@@ -201,7 +229,18 @@ import Haskoin.Store.XPub.Indexer
   )
 import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
+import Haskoin.Store.Validate
+  ( TxClass (..),
+    TxRefusal (..),
+    TxVerdict (..),
+    Validation (..),
+    ChainFacts (..),
+    checkTransaction,
+    notOfTheNetwork,
+    storeCoin,
+  )
 import Haskoin.Transaction.Judge (judgeRelayed)
+import Haskoin.Validation (Utxo (..), lockTimeHeights)
 import System.IO (fixIO)
 import System.Metrics.StatsD
   ( StatCounter,
@@ -234,6 +273,9 @@ data MemberConfig = MemberConfig
     -- | seconds after which a transaction leaves the pool unconfirmed, or 0
     -- for never
     expiry :: !Word64,
+    -- | the most memory of the mempool of the keeper, in megabytes, or 0
+    -- for the default of the node ("Haskoin.Store.Keeper")
+    maxMempool :: !Int,
     -- | how many extended public keys the fleet's cache of them may hold
     -- ("Haskoin.Store.Fleet.XPub"), evicted by GreedyDual: at least 1, as
     -- the cache cannot be turned off
@@ -247,7 +289,12 @@ data MemberConfig = MemberConfig
     -- | where to say what a log should have: that the cache was emptied
     -- and why, as information, and each entry built and each move of the
     -- cache, for debugging
-    note :: !(LogLevel -> Text -> IO ())
+    note :: !(LogLevel -> Text -> IO ()),
+    -- | the validation of the store ("Haskoin.Store.Validate"): every
+    -- transaction that is offered to the pool is judged by it first
+    -- ('memberOfferJudged'). 'Nothing', in tests of the pool alone, offers
+    -- as the store did before it validated.
+    validation :: !(Maybe Validation)
   }
 
 -- | StatsD metrics of the fleet's cache of extended public keys, as this
@@ -356,7 +403,11 @@ data Member = Member
     -- 'getMonotonicTimeNSec': a request that read nothing of the pool
     -- takes it for the tip for 'seenFor', instead of asking Redis
     -- ('answeringWith')
-    seen :: !(IORef (ByteString, Word64))
+    seen :: !(IORef (ByteString, Word64)),
+    -- | the keeping of the pool, for a store that validates: the mempool
+    -- of the node, held while this store keeps the pool of the fleet
+    -- ("Haskoin.Store.Fleet.Keeper")
+    keeper :: !(Maybe KeeperH)
   }
 
 -- | For how long, in nanoseconds, a tip that Redis was seen to have is
@@ -385,6 +436,26 @@ newMember config redis db = do
   refills <- newTVarIO 0
   refused <- newTVarIO 0
   seen <- newIORef ("", 0)
+  keeper <- forM config.validation $ \v ->
+    newKeeperH
+      KeeperEnv
+        { net = db.net,
+          redis,
+          keys = fleetKeys config.prefix 32,
+          name = config.name,
+          lease = config.lease,
+          config =
+            defaultKeeperConfig
+              { K.expiry = if config.expiry > 0 then Just (fromIntegral config.expiry) else Nothing,
+                K.maxBytes = if config.maxMempool > 0 then Just (fromIntegral config.maxMempool * 1000000) else Nothing
+              },
+          db,
+          views,
+          validation = v,
+          poolAt = \t -> redisPool db.net redis (fleetKeys config.prefix 32) t (return ()),
+          poolTxOf = poolTx db.net,
+          note = config.note
+        }
   lock <- redisLock (defaultLockConfig (config.prefix <> "fleet:") config.name) redis xpubId
   fixIO $ \m -> do
     let runner = (plainRunner (\_ x () -> buildFor m x)) {ready = isJust <$> readTVarIO m.tip}
@@ -471,9 +542,89 @@ memberTick m = do
   atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
   cacheGauges m
-  unless moved (expirePool m)
+  -- with a keeper, the mempool of the node expires what is too old
+  unless (moved || isJust m.keeper) (expirePool m)
   where
     decoded = either (const Nothing) Just . decode
+
+-- | The turns of the keeping of the pool, for as long as the store runs,
+-- if the store validates: every second, take or renew the keeping, and
+-- while this store keeps the pool, follow the fleet tip and write to the
+-- pool in Redis what it is owed ("Haskoin.Store.Fleet.Keeper"). A thread
+-- of its own: the first turn of a store that takes the keeping judges
+-- the whole pool again, which must not hold up its reports.
+--
+-- Between turns, the keeper judges what the other stores of the fleet
+-- send to its inbox ('Haskoin.Store.Fleet.Keeper.drainInbox').
+memberKeeperLoop :: Member -> IO a
+memberKeeperLoop m = case m.keeper of
+  Nothing -> loopForever (threadDelay 60000000)
+  Just h -> go h 0
+  where
+    go h before = do
+      now <- getMonotonicTimeNSec
+      when (now - before >= 1000000000) $ do
+        well <- readTVarIO m.healthy
+        tip <- readTVarIO m.tip
+        when well $
+          void (attempt m.outage m.config.note "keep the pool" (keeperTurn h (wayFor m) tip))
+      keeping <- isKeeper h
+      if keeping
+        then do
+          tip <- readTVarIO m.tip
+          void (attempt m.outage m.config.note "judge for the fleet" (drainInbox h (wayFor m) tip))
+        else threadDelay 1000000
+      go h (if now - before >= 1000000000 then now else before)
+
+-- | The ids of the double-spend proofs of the pool of the fleet, in
+-- hexadecimal, as the keeper wrote them to Redis (@getdsprooflist@ of
+-- Bitcoin Cash Node). Empty on Bitcoin, which has none, and for a fleet
+-- that does not validate, whose pool has no keeper.
+memberProofIds :: Member -> IO [Text]
+memberProofIds m = readProofIds m.redis m.keys
+
+-- | A double-spend proof of the pool of the fleet, by its id or by the id
+-- of the transaction that it is attached to (@getdsproof@ of Bitcoin Cash
+-- Node).
+memberProof :: Member -> Text -> IO (Maybe ProofEntry)
+memberProof m = readProof m.redis m.keys
+
+-- | Judge a transaction that a client of the web server submits with the
+-- mempool of the fleet, as @sendrawtransaction@ of the node does, and put
+-- it in the pool if the node would: here if this store keeps the pool,
+-- through the inbox of the keeper if another store keeps it
+-- ('Haskoin.Store.Fleet.Keeper.forward'). 'Nothing' for a store that does
+-- not validate; why there is no verdict if no keeper gave one within some
+-- seconds.
+memberSubmit :: Member -> Tx -> IO (Maybe (Either Unjudged K.Verdict))
+memberSubmit m tx = case m.keeper of
+  Nothing -> return Nothing
+  Just h -> Just <$> go h (10 :: Int)
+  where
+    go h tries =
+      readTVarIO m.tip >>= \case
+        Nothing -> return (Left NoAnswer)
+        Just tip ->
+          keeperSubmit h (wayFor m) tip tx >>= \case
+            Just (Just v) -> return (Right v)
+            Just Nothing
+              | tries > 0 -> threadDelay 500000 >> go h (tries - 1)
+              | otherwise -> return (Left NoAnswer)
+            Nothing -> forward h FromClient tx
+
+-- | The way between two tips for the keeper of the pool, from
+-- 'wayBetween'.
+wayFor :: Member -> BlockHash -> BlockHash -> IO Path
+wayFor m from to =
+  wayBetween m.views m.db (Just from) to <&> \case
+    Way b -> Path (map (.tx) b.abandoned) (map (.tx) b.added)
+    NoWay -> Lost
+    TooFar -> Lost
+    -- the view of the tip that the keeper was at is gone: the keeper
+    -- never sees it again, and starts from the pool, which the move of
+    -- the tip brought to the new tip
+    Unreadable -> Lost
+    Unsettled -> NotYet
 
 -- | Find out whether Redis lost its data since this store's last turn.
 -- Redis keeps an epoch, a random number that the first store to find it
@@ -1016,7 +1167,7 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
         fmap (named h) <$> Q.getReplaced r h
       let pool =
             PoolChange
-              { returned = [poolTx r.net (td :: TxData) {block = MemRef now} | (_, Just td) <- old, not (coinbase td)],
+              { returned = [poolTx r.net (withBlock td (MemRef now)) | (_, Just td) <- old, not (coinbase td)],
                 gone = [encode h | (h, found) <- old, maybe True coinbase found],
                 confirmed = map (encode . txHash . (.tx)) new,
                 -- with what spends each output and where, for what
@@ -1218,8 +1369,51 @@ instance Monoid OfferCost where
 -- the word of its node, and showed an unconfirmed transaction that could
 -- never confirm.
 memberOfferTimed :: Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost)
-memberOfferTimed m vouched time tx = do
+memberOfferTimed m vouched time tx = (\(verdict, cost, _) -> (verdict, cost)) <$> memberOfferJudged m vouched time tx
+
+-- | 'memberOfferTimed' for a store that validates, with why the
+-- transaction was refused if validation refused it.
+--
+-- = Every transaction is validated
+--
+-- A member that has the validation of its store
+-- ('Haskoin.Store.Fleet.Member.MemberConfig') judges every transaction
+-- before it is offered, whoever named it, a node of the operator too:
+-- the relay rules of the node of the network and the script of every
+-- input ('Haskoin.Store.Validate.checkTransaction'), which is what the
+-- mempool of that node answers without the rules that need a mempool.
+-- It is judged once the outputs that it spends are all there, with:
+--
+-- * __its coins__: the unspent outputs of the database at the fleet tip,
+--   each with the height of its block and whether a coinbase made it,
+--   and the outputs of the transactions of the pool that it spends, at
+--   the height of the next block, as the nodes count a coin of their
+--   mempool;
+--
+-- * __the context of the next block__: its height and the median time
+--   past of the tip, read from the header chain.
+--
+-- What the verdict does:
+--
+-- * accepted: the transaction is offered to the pool, as before, and
+--   enters the script cache
+--   ("Haskoin.Store.Validate.ScriptCache");
+--
+-- * refused: it is not offered. The machine is told
+--   'Haskoin.Store.Ingest.Forged', its word for what no node takes, and
+--   the refusal is given back with the reject string of the node, for
+--   the caller to log and to hold against the peer if the node would;
+--
+-- * a coin that is not there: 'Haskoin.Store.Ingest.Orphan', as before
+--   validation, since the outputs are looked for first.
+--
+-- With validation, what a stranger sent is no longer looked at apart
+-- ('Haskoin.Transaction.Judge.judgeRelayed'), and nothing is
+-- 'Haskoin.Store.Ingest.Unverified': the store runs the scripts itself.
+memberOfferJudged :: Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
+memberOfferJudged m vouched time tx = do
   cost <- newIORef mempty
+  refusal <- newIORef Nothing
   let timed :: (Word64 -> OfferCost) -> IO a -> IO a
       timed part act = do
         t0 <- getMonotonicTimeNSec
@@ -1227,18 +1421,36 @@ memberOfferTimed m vouched time tx = do
         t1 <- getMonotonicTimeNSec
         modifyIORef' cost (<> part (t1 - t0))
         return r
-  verdict <- memberOffer' timed m vouched time tx
-  (,) verdict <$> readIORef cost
+  verdict <- memberOffer' timed (writeIORef refusal . Just) m vouched time tx
+  (,,) verdict <$> readIORef cost <*> readIORef refusal
 
 -- | The offer itself, given what times each of its parts.
 memberOffer' ::
   (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
+  (TxRefusal -> IO ()) ->
   Member ->
   Bool ->
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer' timed m vouched time tx =
+memberOffer' timed refuse m vouched time tx
+  -- not a transaction of this network: refused before anything is looked
+  -- up under an id that is not its own ('notOfTheNetwork')
+  | notOfTheNetwork m.db.net tx = do
+      refuse TxRefusal {kind = TxBreaksRules, reason = "bad-txns-vin-empty", punish = False}
+      return I.Forged
+  | otherwise = memberOffer'' timed refuse m vouched time tx
+
+-- | The offer of a transaction in the form of its network.
+memberOffer'' ::
+  (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
+  (TxRefusal -> IO ()) ->
+  Member ->
+  Bool ->
+  UnixTime ->
+  Tx ->
+  IO (I.Verdict TxHash)
+memberOffer'' timed refuse m vouched time tx =
   readTVarIO m.tip >>= \case
     Nothing -> return I.Again
     Just tip -> fmap (fromMaybe I.Again) . withViewAt m.views tip $ \at ->
@@ -1246,15 +1458,32 @@ memberOffer' timed m vouched time tx =
         Just td | not td.deleted -> return I.Settled
         -- only a block has a coinbase: no mempool does, whoever named it
         _ | any ((== nullOutPoint) . (.outpoint)) tx.inputs -> return I.Forged
-        _ -> do
+        _ | Just h' <- m.keeper -> do
+          -- the store that keeps the pool judges with the mempool of the
+          -- node; another store offers as before
+          judged <- timed (\d -> mempty {decided = d}) (keeperOffer h' (wayFor m) tip tx)
+          -- another store keeps the pool: it judges, through the inbox
+          j <- maybe (forwarded h') return judged
+          mapM_ refuse j.refusal
+          m.config.note LevelDebug . T.unwords $
+            ["Pool verdict on", txHashToHex h, ":", T.pack (show j.verdict), maybe "" (.reason) j.refusal]
+          return j.verdict
+        _ -> plainOffer at tip
+  where
+    forwarded h' =
+      timed (\d -> mempty {decided = d}) (forward h' FromPeer tx) <&> \case
+        Right v -> judgedOf v
+        Left _ -> Judged I.Again Nothing
+    plainOffer at tip = do
           let pool = redisPool m.db.net m.redis m.keys (encode tip) (return ())
           found <- forM (zip [0 :: Int ..] tx.inputs) (spent at pool)
           case lefts found of
             [] -> do
-              doubt <-
-                if vouched
-                  then return Nothing
-                  else timed (\d -> mempty {judged = d}) (evaluate (stranger (rights found)))
+              doubt <- case m.config.validation of
+                Just v -> timed (\d -> mempty {judged = d}) (judge v at tip (catMaybes (rights found)))
+                Nothing
+                  | vouched -> return Nothing
+                  | otherwise -> timed (\d -> mempty {judged = d}) (evaluate (stranger (rights found)))
               case doubt of
                 -- what the pool has is not doubted: a node of the operator
                 -- of another store of the fleet vouched for it
@@ -1269,7 +1498,7 @@ memberOffer' timed m vouched time tx =
                         TxData
                           { block = MemRef time,
                             tx,
-                            prevs = IntMap.fromList (catMaybes (rights found)),
+                            prevs = IntMap.fromList [(n, prev) | Just (n, prev, _) <- rights found],
                             deleted = False,
                             rbf = False,
                             timestamp = time,
@@ -1286,27 +1515,52 @@ memberOffer' timed m vouched time tx =
                           | otherwise -> return I.Again
                   timed (\d -> mempty {decided = d}) (offer [] >>= answered False)
             missing -> return (I.Orphan (nub missing))
-  where
     h = txHash tx
     -- what is wrong with a transaction that only strangers named, given
     -- the outputs that it spends, if anything is
-    stranger prevs = case judgeRelayed m.db.net tx [TxOut value script | Just (_, Prev script value) <- prevs] of
+    stranger prevs = case judgeRelayed m.db.net tx [TxOut value pk | Just (_, Prev pk value, _) <- prevs] of
       Left _ -> Just I.Forged
       Right (Just _) -> Just I.Unverified
       Right Nothing -> Nothing
+    -- the verdict of validation, given the coins of the inputs: nothing
+    -- for a transaction that passed, and for one that did not what the
+    -- machine is told, with the refusal noted. A coin of the pool counts
+    -- at the height of the next block.
+    judge v at tip coins = do
+      height <- maybe 0 (.height) <$> Q.getBlock at tip
+      let table =
+            HashMap.fromList
+              [ (i.outpoint, either (\o -> Utxo {output = o, height = height + 1, coinbase = False}) id coin)
+              | (i, (_, _, Just coin)) <- zip (filter ((/= nullOutPoint) . (.outpoint)) tx.inputs) coins
+              ]
+          view op = HashMap.lookup op table
+      v.headers.contextAfter tip (lockTimeHeights (height + 1) view [tx]) >>= \case
+        -- the header chain does not have the fleet tip: ask again
+        Left _ -> return (Just I.Again)
+        Right ctx ->
+          checkTransaction v ctx view tx >>= \case
+            TxAccepted _ -> return Nothing
+            TxRefused r -> do
+              refuse r
+              return . Just $ case r.kind of
+                TxNotJudged -> I.Again
+                _ -> I.Forged
     -- the output that an input spends, from the view at the tip or from
     -- the pool, or the transaction that should have it
     spent at pool (n, i)
       | i.outpoint == nullOutPoint = return (Right Nothing)
       | otherwise =
           timed (\d -> mempty {readDb = d}) (Q.getUnspent at i.outpoint) >>= \case
-            Just u -> return (Right (Just (n, Prev u.script u.value)))
+            Just u ->
+              -- an output that is no coin of the nodes is left out, and
+              -- validation says of it what the node does: it is missing
+              return (Right (Just (n, Prev u.script u.value, Right <$> storeCoin m.db.net u)))
             Nothing ->
               timed (\d -> mempty {readPool = d}) (pool.bodies [i.outpoint.hash]) >>= \case
                 [(Just parent, _)]
                   | fromIntegral i.outpoint.index < length parent.tx.outputs ->
                       let o = parent.tx.outputs !! fromIntegral i.outpoint.index
-                       in return (Right (Just (n, Prev o.script o.value)))
+                       in return (Right (Just (n, Prev o.script o.value, Just (Left o))))
                 _ -> return (Left i.outpoint.hash)
 
 -- | The body of a transaction of the pool, for the filters of @/events@.
@@ -1340,7 +1594,7 @@ expirePool :: Member -> IO ()
 expirePool m = when (m.config.expiry > 0) $ do
   (now, _) <- R.runRedis m.redis R.time >>= either (fail . show) return
   -- chosen and withdrawn in one call ('poolExpire')
-  void (poolExpire m.redis m.keys 32 (fromIntegral now - fromIntegral m.config.expiry) 1000)
+  void (poolExpire m.redis m.keys 32 (now - fromIntegral m.config.expiry) 1000)
 
 -- | Where a store stands when a request comes.
 data Standing a
@@ -1428,7 +1682,9 @@ answeringWith m tip action = case decode tip of
 answeringCached :: Member -> ByteString -> (StoreRead -> Session -> IO () -> IO a) -> IO (Maybe a)
 answeringCached m tip action = answeringWith m tip $ \r pool found confirm -> do
   sess <- fleetSession m tip r pool found
-  action (pooledRead r pool) sess confirm
+  -- settled-api: the settled files under the view, when it names them
+  query <- layeredRead r pool
+  action query sess confirm
 
 -------------------------------------------------------------------------------
 -- The cache of extended public keys
@@ -1755,7 +2011,12 @@ redisPool net conn keys tip checked =
     -- and kept that right as parents were confirmed and came back.
     body bytes
       | B.null bytes = Nothing
-      | otherwise = either (const Nothing) (\td -> Just (td :: TxData) {rbf = net.replaceByFee}) (decode bytes)
+      | otherwise = either (const Nothing) (\td -> Just (td :: TxData) {rbf = net.chain == Bitcoin}) (decode bytes)
     spender t i
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decode t)
+
+-- | A transaction with another position. A function, not a record update:
+-- the name of the field is also that of other types.
+withBlock :: TxData -> BlockRef -> TxData
+withBlock td ref = TxData ref td.tx td.prevs td.deleted td.rbf td.timestamp td.spenders

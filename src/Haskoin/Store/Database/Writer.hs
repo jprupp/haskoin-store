@@ -89,6 +89,7 @@ module Haskoin.Store.Database.Writer
     BatchReport (..),
     writerNet,
     writerLogger,
+    writerReader,
     withoutReadCache,
 
     -- * Reading ahead
@@ -113,6 +114,11 @@ module Haskoin.Store.Database.Writer
     getBlock,
     getTxData,
     getUnspent,
+    insertSpent,
+    deleteSpent,
+    getSpent,
+    foldHeightOf,
+    tipMade,
     getBalance,
 
     -- * Writes
@@ -130,6 +136,7 @@ module Haskoin.Store.Database.Writer
     insertUnspent,
     deleteUnspent,
     deleteTxData,
+    deleteBlock,
     deleteBalance,
 
     -- * Tokens of Bitcoin Cash
@@ -193,6 +200,7 @@ import Database.RocksDB.Query
     deleteOpCF,
     insertOp,
     insertOpCF,
+    retrieve,
     retrieveCF,
     writeBatch,
   )
@@ -216,6 +224,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Table (Table, TableKey)
+import Haskoin.Store.TipLayer.Rules (Layer (..), layerOf)
 import Haskoin.Store.Database.Table qualified as T
 import Haskoin.Store.Database.Types
 import System.Metrics.StatsD (incrementCounter)
@@ -253,6 +262,11 @@ readsAhead w = w.cached
 -- | Network of the database of a batch.
 writerNet :: Writer -> Network
 writerNet w = w.reader.net
+
+-- | The database of a batch, for reads that do not go through the batch:
+-- what the database held when the batch started.
+writerReader :: Writer -> DatabaseReader
+writerReader w = w.reader
 
 -- | Logger passed to 'runWriter'.
 writerLogger :: Writer -> Logger
@@ -301,6 +315,10 @@ type CatOutTable = Table (TxHash, BlockRef, OutPoint) (Maybe OutVal)
 
 -- | Changed groups of spenders of outputs in the chain.
 type SpenderTable = Table (TxHash, Word32) (IntMap Spender)
+
+-- | Changed places of the outputs that tip blocks spend
+-- (t'SpentKey'): 'Nothing' for a deletion.
+type SpentTable = Table OutPoint (Maybe BlockRef)
 
 -- | Changed records of transactions that blocks replaced: 'Nothing' for a
 -- deletion.
@@ -362,6 +380,11 @@ data Memory = Memory
     spenderMerges :: !SpenderTable,
     -- | what is kept of transactions that blocks replaced
     replacedTable :: !ReplacedTable,
+    -- | where the outputs that tip blocks spend were made
+    spentTable :: !SpentTable,
+    -- | the fold height that the database had when the batch first asked
+    -- ('foldHeightOf')
+    foldHeight :: !(IORef (Maybe (Maybe BlockHeight))),
     -- | writes of keys that no table has, in the order given ('writeRaw')
     raw :: !(IORef [BatchOp]),
     -- | values read from the database
@@ -505,6 +528,50 @@ insertUnspent w u = T.insert w.memory.unspentTable (fst (unspentToVal u)) (Just 
 -- | Remove an unspent output.
 deleteUnspent :: Writer -> OutPoint -> IO ()
 deleteUnspent w p = T.insert w.memory.unspentTable p Nothing
+
+-- | Keep where an output that a tip block spends was made (t'SpentKey').
+insertSpent :: Writer -> OutPoint -> BlockRef -> IO ()
+insertSpent w p made = T.insert w.memory.spentTable p (Just made)
+
+-- | Forget where a spent output was made: its spender is reverted or
+-- folded.
+deleteSpent :: Writer -> OutPoint -> IO ()
+deleteSpent w p = T.insert w.memory.spentTable p Nothing
+
+-- | Where an output that a tip block spends was made, with the changes of
+-- the batch applied.
+getSpent :: Writer -> OutPoint -> IO (Maybe BlockRef)
+getSpent w p =
+  T.lookup w.memory.spentTable p >>= \case
+    Just changed -> return changed
+    Nothing -> retrieve w.reader.db (SpentKey p)
+
+-- | The fold height of the database: the height of the last block that
+-- the settled files hold, or 'Nothing' for a database that holds the whole
+-- chain (t'SettledKey'). It is read once for a batch. A batch that writes
+-- the key, a take-over or a fold, imports and reverts no block.
+foldHeightOf :: Writer -> IO (Maybe BlockHeight)
+foldHeightOf w =
+  readIORef w.memory.foldHeight >>= \case
+    Just known -> return known
+    Nothing -> do
+      found <- fmap (.height) <$> Q.getSettled w.reader
+      writeIORef w.memory.foldHeight (Just found)
+      return found
+
+-- | Whether a block of the tip layer made what is at this place in the
+-- chain: its height is above the fold height, or the database holds the
+-- whole chain ('Haskoin.Store.TipLayer.Rules.layerOf').
+tipMade :: Maybe BlockHeight -> BlockRef -> Bool
+tipMade Nothing _ = True
+tipMade (Just fold) made = case made of
+  BlockRef {height} -> layerOf fold height == TipLayer
+  MemRef {} -> True
+
+-- | Remove the record of a block: of one that a fold moved into the
+-- settled files.
+deleteBlock :: Writer -> BlockHash -> IO ()
+deleteBlock w h = T.insert w.memory.blockTable h Nothing
 
 -- | Remove the data of a transaction.
 deleteTxData :: Writer -> TxHash -> IO ()
@@ -1081,6 +1148,7 @@ hashMapOps db Memory {..} =
         spenderOps db spenderTable,
         spenderMergeOps db spenderMerges,
         replacedOps db replacedTable,
+        spentOps spentTable,
         map Ready . reverse <$> readIORef raw
       ]
 
@@ -1213,6 +1281,13 @@ unspentOps db t = map (uncurry f) <$> (T.toList t)
       setOpCF (unspentCF db) (UnspentKey p) (snd (unspentToVal u))
     f p Nothing =
       dropOpCF (unspentCF db) (UnspentKey p)
+
+-- | Operations for the changed places of spent outputs.
+spentOps :: SpentTable -> IO [Change]
+spentOps t = map (uncurry f) <$> T.toList t
+  where
+    f p (Just made) = Ready (insertOp (SpentKey p) made)
+    f p Nothing = Ready (deleteOp (SpentKey p))
 
 -- | Best block, with the changes of the batch applied.
 getBestBlock :: Writer -> IO (Maybe BlockHash)
@@ -1368,6 +1443,8 @@ newMemory net = do
   spenderTable <- T.new
   spenderMerges <- T.new
   replacedTable <- T.new
+  spentTable <- T.new
+  foldHeight <- newIORef Nothing
   raw <- newIORef []
   cache <- newReadCache
   times <- newIORef Nothing
