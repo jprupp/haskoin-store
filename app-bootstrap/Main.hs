@@ -173,11 +173,11 @@ main = do
   result <- bootstrap settings tell
   when opts.bench $ do
     measured <- reverse <$> readIORef costs
-    printf "%-24s %10s %10s %12s %12s %10s\n" ("step" :: String) ("seconds" :: String) ("cpu s" :: String)
-      ("read MB" :: String) ("written MB" :: String) ("peak MB" :: String)
+    printf "%-24s %10s %10s %12s %12s %10s %10s\n" ("step" :: String) ("seconds" :: String) ("cpu s" :: String)
+      ("read MB" :: String) ("written MB" :: String) ("peak MB" :: String) ("heap GB" :: String)
     forM_ measured $ \(step, cost) ->
-      printf "%-24s %10.1f %10.1f %12.1f %12.1f %10.1f\n" (show step) cost.seconds cost.cpuSeconds
-        (mb cost.readBytes) (mb cost.writtenBytes) (mb cost.peakMemory)
+      printf "%-24s %10.1f %10.1f %12.1f %12.1f %10.1f %10.1f\n" (show step) cost.seconds cost.cpuSeconds
+        (mb cost.readBytes) (mb cost.writtenBytes) (mb cost.peakMemory) (mb cost.allocatedBytes / 1024)
     -- where the threads of the scan spent their time: seconds summed over
     -- the threads, so that reads that wait for the drive show
     readIORef scans >>= mapM_ (\c ->

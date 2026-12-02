@@ -108,6 +108,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.RocksDB.Query (insertOp, insertOpCF, writeBatch)
 import GHC.Conc (getNumCapabilities)
+import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
@@ -264,6 +265,12 @@ data Cost = Cost
     -- decryption of an encrypted drive, the compression and the checksums
     -- of the file system, the writes of the pages to the drive.
     cpuSeconds :: !Double,
+    -- | The bytes that the program allocated in the heap of the runtime,
+    -- as the runtime counted them at its last collection; 0 when the
+    -- program runs without @+RTS -T@. A step that allocates kilobytes for
+    -- each small thing it handles pays for it in collections, during which
+    -- every core waits.
+    allocatedBytes :: !Integer,
     -- | bytes that the process read and wrote through the system
     -- (@rchar@ and @wchar@ of @\/proc\/self\/io@): the reads that the
     -- memory of the system answered are counted too
@@ -280,7 +287,9 @@ data Counters = Counters
   { bytesRead :: !Integer,
     bytesWritten :: !Integer,
     -- | the time of processor of the process so far, in picoseconds
-    cpuTime :: !Integer
+    cpuTime :: !Integer,
+    -- | the bytes allocated in the heap of the runtime so far, or 0
+    allocated :: !Integer
   }
   deriving (Eq, Show)
 
@@ -511,7 +520,9 @@ countersNow = do
   io <- either (const "") id <$> (try (readFile "/proc/self/io") :: IO (Either IOException String))
   cpuTime <- getCPUTime
   let field name = fromMaybe 0 (lookup name [(k, n) | [k, v] <- map words (lines io), Just n <- [readMaybe v]])
-  length io `seq` pure Counters {bytesRead = field "rchar:", bytesWritten = field "wchar:", cpuTime}
+  counted <- getRTSStatsEnabled
+  allocated <- if counted then toInteger . (.allocated_bytes) <$> getRTSStats else pure 0
+  length io `seq` pure Counters {bytesRead = field "rchar:", bytesWritten = field "wchar:", cpuTime, allocated}
 
 -- | The cost of what ran since these counters and for this many seconds.
 --
@@ -530,6 +541,7 @@ costSince before seconds = do
       Cost
         { seconds,
           cpuSeconds = fromIntegral (now.cpuTime - before.cpuTime) / 1e12,
+          allocatedBytes = now.allocated - before.allocated,
           readBytes = now.bytesRead - before.bytesRead,
           writtenBytes = now.bytesWritten - before.bytesWritten,
           peakMemory = max peak (fromIntegral resident)

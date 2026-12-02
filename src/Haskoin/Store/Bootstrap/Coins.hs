@@ -120,7 +120,7 @@ import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (Exception, evaluate, finally, throwIO)
-import Control.Monad (foldM, forM_, replicateM_, unless)
+import Control.Monad (foldM, forM_, replicateM_, unless, void, (>=>))
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -129,7 +129,8 @@ import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Serialize qualified as S
 import Data.Text (Text)
-import Data.ByteString.Unsafe (unsafeIndex, unsafePackCStringLen)
+import Data.ByteString.Internal qualified as BI
+import Data.ByteString.Unsafe (unsafeIndex, unsafePackCStringLen, unsafeUseAsCStringLen)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -161,7 +162,9 @@ import Haskoin.Crypto.MuHash qualified as MuHash
 import Haskoin.Validation.UtxoHash (UtxoCommitment (..), commitmentToHex, isBip30Unspendable)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removePathForcibly)
 import System.FilePath ((</>))
-import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Storable (pokeByteOff)
 import System.Posix.IO (OpenMode (ReadOnly))
 import Text.Printf (printf)
 
@@ -374,40 +377,87 @@ coinCommitment h = commitmentToHex . UtxoCommitment $ case h of
 -- Every number has its least significant byte first.
 coinHashBytes :: ChainFamily -> ByteString -> Word32 -> Word64 -> ByteString -> BlockHeight -> Bool -> ByteString
 coinHashBytes chain txid index value script height coinbase = case chain of
-  Bitcoin -> B.concat [txid, little 4 index, code, little 8 value, size, script]
-  BitcoinCash -> B.concat [txid, compactSize (fromIntegral index), code, compactSize value, size, script]
+  Bitcoin ->
+    filled (B.length txid + 16 + compactWidth size + B.length script) $
+      pokeBytes txid >=> pokeLittle 4 (fromIntegral index) >=> pokeLittle 4 code >=> pokeLittle 8 value >=> rest
+  BitcoinCash ->
+    filled (B.length txid + compactWidth (fromIntegral index) + 4 + compactWidth value + compactWidth size + B.length script) $
+      pokeBytes txid >=> pokeCompact (fromIntegral index) >=> pokeLittle 4 code >=> pokeCompact value >=> rest
   where
-    size = compactSize (fromIntegral (B.length script))
-    code = little 4 ((height `shiftL` 1) .|. (if coinbase then 1 else 0))
+    size = fromIntegral (B.length script) :: Word64
+    rest = pokeCompact size >=> pokeBytes script
+    code = fromIntegral ((height `shiftL` 1) .|. (if coinbase then 1 else 0)) :: Word64
 
--- | So many bytes of a number, least significant first.
-little :: (Integral a) => Int -> a -> ByteString
-little width = B.pack . littleBytes width
+-- | A byte string of this size, filled by a writer that is given where it
+-- starts and gives where it ends.
+--
+-- The bytes of a coin were first made with a builder, whose buffer of 4 kB
+-- is a large object for the runtime; then as 'B.concat' of the bytes of
+-- each number, each of them packed from a list. A list of bytes is a
+-- hundred bytes of heap for each byte: 9 kB for each coin of the coins
+-- step and 4.5 kB for each coin of the load, 240 GB for the 17 million
+-- coins of the chain of the measures, and the collections that it takes
+-- to free them. The writers below put each byte where it goes.
+filled :: Int -> (Ptr Word8 -> IO (Ptr Word8)) -> ByteString
+filled size write = BI.unsafeCreate size (void . write)
 
--- | The bytes of 'little', as a list. Through a 'Word64', which every
--- number here fits in, so that no 'Integer' is made for each byte.
-littleBytes :: (Integral a) => Int -> a -> [Word8]
-littleBytes width n = [fromIntegral (w `shiftR` (8 * i)) | i <- [0 .. width - 1]]
+-- | Writes bytes, and gives where the next ones go.
+pokeBytes :: ByteString -> Ptr Word8 -> IO (Ptr Word8)
+pokeBytes bytes to =
+  unsafeUseAsCStringLen bytes $ \(from, size) -> do
+    copyBytes to (castPtr from) size
+    pure (to `plusPtr` size)
+
+-- | Writes so many bytes of a number, least significant first.
+pokeLittle :: Int -> Word64 -> Ptr Word8 -> IO (Ptr Word8)
+pokeLittle width n to = go 0
   where
-    w = fromIntegral n :: Word64
+    go i
+      | i >= width = pure (to `plusPtr` width)
+      | otherwise = pokeByteOff to i (fromIntegral (n `shiftR` (8 * i)) :: Word8) >> go (i + 1)
 
--- | So many bytes of a number, most significant first.
-big :: (Integral a) => Int -> a -> ByteString
-big width = B.reverse . little width
+-- | Writes so many bytes of a number, most significant first.
+pokeBig :: Int -> Word64 -> Ptr Word8 -> IO (Ptr Word8)
+pokeBig width n to = go 0
+  where
+    go i
+      | i >= width = pure (to `plusPtr` width)
+      | otherwise = pokeByteOff to i (fromIntegral (n `shiftR` (8 * (width - 1 - i))) :: Word8) >> go (i + 1)
 
--- | A number as a compact size of Bitcoin.
-compactSize :: Word64 -> ByteString
-compactSize n
-  | n < 0xfd = B.singleton (fromIntegral n)
-  | n <= 0xffff = B.pack (0xfd : littleBytes 2 n)
-  | n <= 0xffffffff = B.pack (0xfe : littleBytes 4 n)
-  | otherwise = B.pack (0xff : littleBytes 8 n)
+-- | The bytes of a number as a compact size of Bitcoin.
+compactWidth :: Word64 -> Int
+compactWidth n
+  | n < 0xfd = 1
+  | n <= 0xffff = 3
+  | n <= 0xffffffff = 5
+  | otherwise = 9
+
+-- | Writes a number as a compact size of Bitcoin.
+pokeCompact :: Word64 -> Ptr Word8 -> IO (Ptr Word8)
+pokeCompact n to
+  | n < 0xfd = pokeLittle 1 n to
+  | n <= 0xffff = pokeLittle 1 0xfd to >>= pokeLittle 2 n
+  | n <= 0xffffffff = pokeLittle 1 0xfe to >>= pokeLittle 4 n
+  | otherwise = pokeLittle 1 0xff to >>= pokeLittle 8 n
+
+-- | The id of a transaction and the index of an output after it, in 4
+-- bytes: the most significant first in the key of a coin, the least in
+-- an outpoint.
+coinKey, outpointBytes :: ByteString -> Word32 -> ByteString
+coinKey txid index = filled (B.length txid + 4) (pokeBytes txid >=> pokeBig 4 (fromIntegral index))
+outpointBytes txid index = filled (B.length txid + 4) (pokeBytes txid >=> pokeLittle 4 (fromIntegral index))
 
 -- | The bytes of a coin in a bucket file, as 'encodeCoin' writes them,
 -- with no builder.
 coinRecordBytes :: CoinRecord -> ByteString
 coinRecordBytes c =
-  B.concat [c.key, big 4 c.height, big 4 c.position, big 8 c.value, big 4 (B.length c.script), c.script]
+  filled (B.length c.key + 20 + B.length c.script) $
+    pokeBytes c.key
+      >=> pokeBig 4 (fromIntegral c.height)
+      >=> pokeBig 4 (fromIntegral c.position)
+      >=> pokeBig 8 c.value
+      >=> pokeBig 4 (fromIntegral (B.length c.script))
+      >=> pokeBytes c.script
 
 -- | The value of a coin in the database: the bytes of @S.encode@ of its
 -- @UnspentVal@ ("Haskoin.Store.Database.Types"), written with no builder,
@@ -417,14 +467,13 @@ coinRecordBytes c =
 -- script with its length in 8 bytes, the most significant byte first.
 unspentValBytes :: CoinRecord -> ByteString
 unspentValBytes c =
-  B.concat
-    [ B.singleton 0x01,
-      big 4 (maxBound - c.height),
-      big 4 (maxBound - c.position),
-      big 8 c.value,
-      big 8 (B.length c.script),
-      c.script
-    ]
+  filled (25 + B.length c.script) $
+    pokeBig 1 0x01
+      >=> pokeBig 4 (fromIntegral (maxBound - c.height))
+      >=> pokeBig 4 (fromIntegral (maxBound - c.position))
+      >=> pokeBig 8 c.value
+      >=> pokeBig 8 (fromIntegral (B.length c.script))
+      >=> pokeBytes c.script
 
 -- | What an extraction found.
 data Extracted = Extracted
@@ -658,11 +707,11 @@ blockCoins net bits buckets sums height entry places raw start
         digested = case sums of
           Nothing -> part
           Just s ->
-            let (a, b) = outputDigest s.key (out.txid <> little 4 out.index) out.value (out.tx == 0) script
+            let (a, b) = outputDigest s.key (outpointBytes out.txid out.index) out.value (out.tx == 0) script
              in part {unspent = IntMap.insertWith addWords (rangeOf s height) (Words a b) part.unspent}
         emit :: Part -> Part
         emit before =
-          let key = out.txid <> big 4 out.index
+          let key = coinKey out.txid out.index
               record =
                 CoinRecord
                   { key,
