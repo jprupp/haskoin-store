@@ -42,9 +42,7 @@
 module Haskoin.Store.ServeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (finally)
-import Control.Monad (forM_, forever, unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -181,13 +179,17 @@ follower kind =
 relayPort :: Int
 relayPort = 28444
 
--- | The socket that the relay makes when the follower connects.
-relaySocket :: String
-relaySocket = "inbound"
+-- | The socket that the relay makes for the follower's connection of this
+-- number, counted from 1: a new name for each, so that the listener of the
+-- store never mistakes the socket of the next connection for the one that
+-- it had ('relayed').
+relaySocket :: String -> String
+relaySocket n = "inbound-" <> n
 
 -- | The relay: it waits for a node of the pod on 'relayPort', and only
--- then makes the Unix socket 'relaySocket' in the folder of the pod, joins
--- the two, and starts again when they end.
+-- then makes the Unix socket of the connection ('relaySocket') in the
+-- folder of the pod, joins the two, and starts again with the next
+-- number when they end.
 relay :: ContainerSpec
 relay =
   (container "relay" bridgeImage)
@@ -195,33 +197,40 @@ relay =
       entrypoint = Just "sh",
       command =
         [ "-c",
-          "while :; do socat TCP-LISTEN:"
+          "n=0; while :; do n=$((n+1)); socat TCP-LISTEN:"
             <> show relayPort
             <> ",reuseaddr,bind=127.0.0.1 UNIX-LISTEN:"
-            <> socketInside relaySocket
+            <> socketInside (relaySocket "$n")
             <> ",mode=777,unlink-early; done"
         ]
     }
 
--- | A listener of the store that takes each connection of the relay: it
--- waits for the socket to appear, connects to it, hands the connection
--- over as one that it accepted, and waits for the socket to go.
+-- | A listener of the store that takes each connection of the relay, in
+-- order: it waits for the socket of the next one to appear, and hands over
+-- a connection to it as one that it accepted.
+--
+-- The relay once made the same socket for every connection, and the
+-- listener waited for it to go before it took the next. When the store
+-- closed a connection, as it does the first one of Bitcoin Core, which
+-- tries the encrypted transport, the node connected again at once, and
+-- the relay made the socket again within the 20 ms between two looks of
+-- the listener. The listener then waited for ever for a socket to go,
+-- and the follower got nothing from the store: once in a loaded run.
 relayed :: Pod -> Listener
-relayed p handler = forever $ do
-  waitFor True
-  done <- newEmptyMVar
-  handler sa (\f -> withConnection sa f `finally` putMVar done ())
-  takeMVar done
-  waitFor False
+relayed p handler = go (1 :: Int)
   where
+    go n = do
+      let path = dir </> (relaySocket (show n) <> ".sock")
+          sa = SockAddrUnix path
+      appears path
+      handler sa (withConnection sa)
+      go (n + 1)
     dir = case address p "p2p" of
       UnixSocket p2p -> takeDirectory p2p
       _ -> error "the peer-to-peer endpoint of the source is not a socket"
-    path = dir </> (relaySocket <> ".sock")
-    sa = SockAddrUnix path
-    waitFor present = do
+    appears path = do
       there <- doesPathExist path
-      unless (there == present) (threadDelay 20000 >> waitFor present)
+      unless there (threadDelay 20000 >> appears path)
 
 waitUntil :: Int -> String -> IO Bool -> IO ()
 waitUntil secs what check = go (secs * 4)
