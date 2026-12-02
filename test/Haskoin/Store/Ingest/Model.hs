@@ -898,7 +898,7 @@ scenarios =
     (world "a chain of two, a node of the operator, long moves of the chain" chain [(1, True)] [Mempools, Moves] small)
       { owned = [1]
       },
-    (world "one transaction, the RPC of a node of the operator and a peer, long moves" one mixed [Mempools, Moves] small)
+    (world "one transaction, the RPC of a node of the operator and a peer, long moves" one mixed moving small)
       { oneNode = True,
         feeds = [1],
         owned = [1]
@@ -949,6 +949,7 @@ scenarios =
   ]
   where
     losing = [Mempools, PoolEmptied]
+    moving = [Mempools, Moves]
     world name txs peers disturbances config =
       Scenario
         { name,
