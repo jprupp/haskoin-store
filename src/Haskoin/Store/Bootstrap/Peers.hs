@@ -35,15 +35,13 @@
 --    files of the store. Every second or 32 MiB, the files are flushed to
 --    the drive, then a __journal__ of the blocks written is, then the
 --    blocks count as stored: no block waits for a sync of its own. The
---    downloader starts with the node, before the target is known, and
---    no connection is opened before it: it learns only of the peers that
---    connect after it subscribed to their events. A block that
---    it hands over before the target is pinned waits for it, which its
---    memory budget bounds. Once the target is pinned, every peer is
---    disconnected and connected again: the downloader learns how far the
---    chain of a peer goes from the answer to a question it asks at the
---    connection, and that answer is lost when it names a header that the
---    node has not stored yet (a gap of haskoin-node).
+--    bytes written are those the peer sent, not the block encoded again.
+--    The downloader starts with the node, before the target is known; it
+--    takes the peers already online when it starts, and looks again at
+--    each tick for the blocks a peer announced before the chain stored
+--    their headers, so no peer has to connect again once the target is
+--    pinned. A block that it hands over before the target is pinned waits
+--    for it, which its memory budget bounds.
 -- 3. __Records.__ Each block file is read again, a task for each file on
 --    every core. Each output that can be spent leaves a record of what it
 --    is (the start of its id, its index, its height and place, whether a
@@ -189,9 +187,6 @@ import Haskoin.Node
     chainGetBest,
     chainGetParents,
     chainHasHeaders,
-    OnlinePeer (..),
-    getPeers,
-    killPeer,
     noApplication,
     nullApplication,
     withNode,
@@ -405,9 +400,6 @@ maxFileSize = 128 * 1024 * 1024
 download ::
   Network -> PeerSource -> Int -> Word32 -> FilePath -> FilePath -> (Int -> Int -> IO ()) -> IO (V.Vector BlockHash)
 download net source margin magic target build report = do
-  -- The downloader learns of the peers as they connect, not of those
-  -- connected before it subscribed: no connection is opened before it runs.
-  ready <- newEmptyMVar
   withDB (work </> "headers") def {createIfMissing = True} $ \db ->
     withPublisher $ \pub -> do
       let cfg =
@@ -422,7 +414,7 @@ download net source margin magic target build report = do
                 pub,
                 timeout = 120,
                 maxPeerLife = 48 * 3600,
-                connect = \address f -> readMVar ready >> source.connect address f,
+                connect = source.connect,
                 logger = source.logger,
                 permissions = mempty,
                 listen = [],
@@ -444,13 +436,14 @@ download net source margin magic target build report = do
         -- blocks wait for the target, within its budget.
         target' <- newEmptyMVar
         queue <- newTBQueueIO 64
-        let keep height block = do
+        -- the bytes as the peer sent them are the block's serialization:
+        -- written as they are, never encoded again
+        let keep height block bytes = do
               chain <- readMVar target'
               let h = headerHash block.header
                   wanted = V.length chain - 1
-              when (height >= 1 && fromIntegral height <= wanted && chain V.! fromIntegral height == h) $ do
-                let bytes = S.encode block
-                B.length bytes `seq` atomically (writeTBQueue queue (height, h, bytes))
+              when (height >= 1 && fromIntegral height <= wanted && chain V.! fromIntegral height == h) $
+                atomically (writeTBQueue queue (height, h, bytes))
             config =
               DownloadConfig
                 { node,
@@ -467,17 +460,8 @@ download net source margin magic target build report = do
         withAsync (writer writing queue count) $ \w -> do
           link w
           withDownloader config $ \dl -> do
-            putMVar ready ()
-            (chain, fresh) <- pinned node
+            chain <- pinned node
             putMVar target' chain
-            -- A peer is asked how far its chain goes when it connects, and
-            -- once more when the headers are synced; an answer whose last
-            -- header the chain has not stored yet is lost, and a quiet
-            -- peer is then never asked for a block. Connected again now,
-            -- each is asked from a header that the chain has. The static
-            -- peers come back within seconds. A target read from its file
-            -- has its headers stored before any peer connects.
-            when fresh (getPeers node.peerMgr >>= mapM_ (killPeer . (.mailbox)))
             let wanted = V.length chain - 1
             report stored wanted
             unless (stored >= wanted) (waitFor dl count wanted stored)
@@ -486,7 +470,7 @@ download net source margin magic target build report = do
     -- the target, from its file or from the headers of the node
     pinned node =
       readTarget build >>= \case
-        Just chain -> pure (chain, False)
+        Just chain -> pure chain
         Nothing -> do
           best <- synced node (0 :: Int) Nothing
           let height = fromIntegral (max 0 (fromIntegral best.height - margin)) :: BlockHeight
@@ -497,7 +481,7 @@ download net source margin magic target build report = do
           unless (V.length chain == fromIntegral height + 1) $
             throwIO (PeersBadFile "headers" "the chain of the target has a gap")
           writeDurably (targetPath build) (B.concat (map S.encode (V.toList chain)))
-          pure (chain, True)
+          pure chain
     -- the best header, once the node has the headers of its peers and
     -- they did not change for two seconds
     synced node quiet seen = do

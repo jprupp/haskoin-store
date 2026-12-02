@@ -629,12 +629,14 @@ network was downloaded.
 
 What the code says of the limit, read in haskoin-node and not measured:
 
-- Each peer may have 16 messages that the router thread of the node
-  (`peerEvents` in `Haskoin.Node`) has not acknowledged yet. That one
-  thread acknowledges every block of every peer, even though the receivers
-  of the downloader take blocks straight from the events of the peers.
-- The receiver encodes each block again only to know its size, and this
-  package encodes it a third time to write it.
+- These numbers were taken before haskoin-node 41d3073e. Up to then,
+  each peer could have 16 messages that the router thread of the node had
+  not acknowledged yet, and that one thread acknowledged every block of
+  every peer; the receiver encoded each block again to know its size, and
+  this package encoded it a third time to write it. Now the blocks of the
+  download go from each peer's thread to a sink of the downloader, not
+  through the router, and this package writes the bytes the peer sent.
+  Not measured again here.
 - One thread writes the blocks, and syncs at each 32 MiB.
 
 After the download come the join, which writes the undo files and was not

@@ -102,6 +102,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   marked block is judged by the node as the reference node judges it. The
   store's own marks and remembered tips (keys `0x41`, `0x43`) are deleted
   at start; `invalid-blocks` of `/health` counts the invalid tips.
+- haskoin-node at 41d3073e of `node-next` (blocks of the download go to a
+  sink, not through the router; the downloader takes the peers online when
+  it starts and looks again for blocks a peer announced early). The
+  bootstrap from peers writes the bytes the peer sent, not the block
+  encoded again, and no longer holds the connections until the downloader
+  runs, nor disconnects every peer once the target is pinned: the node
+  fixed both gaps that these worked around.
 
 ### Fixed
 - A store whose node announced a block in a compact block stayed a block
