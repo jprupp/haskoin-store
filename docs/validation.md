@@ -150,7 +150,7 @@ way, with no peer to disconnect.
 
 ## The chain that the store follows
 
-haskoin-node keeps the header chain, and since 2.9.0 the marks of the
+haskoin-node keeps the header chain, and since 2.8.0 the marks of the
 invalid blocks too, in its own database, as the reference nodes keep
 them in their block index. When the store refuses a block for breaking a
 rule, it tells the node (`chainMarkInvalid`). From then on:
@@ -170,7 +170,7 @@ its log.
 
 ### A database of an earlier version
 
-Before 2.9.0 of the node, the store kept the marks itself, in its
+Before 2.8.0 of the node, the store kept the marks itself, in its
 database, with the tips it had left (keys `0x41` and `0x43`). The store
 deletes them when it starts. The node purges its old headers at the same
 time, so the headers they named are not there to be marked. A block that

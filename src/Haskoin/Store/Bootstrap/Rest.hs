@@ -105,7 +105,6 @@ import Haskoin
     headerHash,
     txHash,
   )
-import Haskoin.Crypto.Hash (Hash256 (..))
 import Haskoin.Store.Settled.Build.Drive (removeIfThere, syncFolder, writeDurably)
 import Haskoin.Store.Settled.Node.BlocksFolder (Kind (..), fileName, pooled)
 import Haskoin.Validation.Common (Utxo (..))

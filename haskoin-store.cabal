@@ -271,7 +271,7 @@ library
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
@@ -338,7 +338,7 @@ library integration
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -405,7 +405,7 @@ executable haskoin-store
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -473,7 +473,7 @@ executable haskoin-store-bootstrap
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -678,7 +678,7 @@ test-suite spec
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -749,7 +749,7 @@ benchmark bootstrap-chain
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -820,7 +820,7 @@ benchmark haskoin-store-bench
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.9.0 && <2.10
+    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17

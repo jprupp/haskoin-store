@@ -159,7 +159,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
   -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
   ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.
-- haskoin-node 2.9.0 (the commit of its branch `node-next`, until its
+- haskoin-node 2.8.0 (the commit of its branch `node-next`, until its
   release). Its header database is at version 2: the node purges the
   headers of an older database when the store starts, and syncs them again
   from its peers. The blocks and indexes of the store are kept; the store

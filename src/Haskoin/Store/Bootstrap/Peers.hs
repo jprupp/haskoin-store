@@ -173,7 +173,6 @@ import Haskoin
     inetHostAddress,
     txHash,
   )
-import Haskoin.Crypto.Hash (Hash256 (..))
 import Haskoin.Network.Protocol qualified as P
 import Haskoin.Node
   ( Application (..),

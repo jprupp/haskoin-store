@@ -33,22 +33,22 @@ extra-deps:
   # table files written apart and ingested, for the load of the bootstrap
   # build. It must become its Hackage release before this package is
   # released.
-  - git: /home/jprupp/Source/rocksdb-haskell
+  - github: jprupp/rocksdb-haskell
     commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
-  # haskoin-core 4.0.0, haskoin-node 2.9.0 and haskoin-store-data 5.0.0 are
+  # haskoin-core 4.0.0, haskoin-node 2.8.0 and haskoin-store-data 5.0.0 are
   # not on Hackage yet: these commits of their repositories stand in for
   # them, and each must become its Hackage release (haskoin-core-4.0.0,
-  # haskoin-node-2.9.0, haskoin-store-data-5.0.0) before this package is
+  # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
   # released.
-  - git: /home/jprupp/Source/haskoin-core
-    commit: 7d257cccf95df2dc58488a3cc9133582b39ea5e2
-  - git: /home/jprupp/Source/haskoin-node
-    commit: 036f43fce0d574dd38158f911ac2001470cef1f2
-  - git: /home/jprupp/Source/haskoin-store-data
-    commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
+  - github: jprupp/haskoin-core
+    commit: cce0c3f9a5ddacc7e14b4517517485d02537dfcc
+  - github: jprupp/haskoin-node
+    commit: fa286e5b7ee3f00f8c7ad9eec5970935ffdd259d
+  - github: jprupp/haskoin-store-data
+    commit: cb4790cb984c6a27a934120b418afd0a61f5a9d9
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every

@@ -33,16 +33,16 @@ packages:
   original:
     hackage: secp256k1-haskell-3.1.1
 - completed:
-    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
-    git: /home/jprupp/Source/rocksdb-haskell
     name: rocksdb-haskell-jprupp
     pantry-tree:
       sha256: 8d54e2d7a4fb45069a7c40ed8b67c93f5c3d9cddf539f40824c1f14bc6fcddb9
       size: 1497
+    sha256: 8bd7cd1587d5e8ffe58591a0832050d8cfa1dcc7627c42743219774776a2cd14
+    size: 98431
+    url: https://github.com/jprupp/rocksdb-haskell/archive/5ce142a465c1827807c0abedc2be0e9263e1339e.tar.gz
     version: 2.8.1
   original:
-    commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
-    git: /home/jprupp/Source/rocksdb-haskell
+    url: https://github.com/jprupp/rocksdb-haskell/archive/5ce142a465c1827807c0abedc2be0e9263e1339e.tar.gz
 - completed:
     hackage: rocksdb-query-0.7.0@sha256:e5240d85206d4a466ef98db6d205f4e3e5aba530dd09d4f2e5b371a92fdce2b2,1496
     pantry-tree:
@@ -65,38 +65,38 @@ packages:
   original:
     hackage: podman-test-0.1.0
 - completed:
-    commit: 7d257cccf95df2dc58488a3cc9133582b39ea5e2
-    git: /home/jprupp/Source/haskoin-core
     name: haskoin-core
     pantry-tree:
-      sha256: a153281b3864bbeb4e472d4267a4d750c3a63bf518020f88d2557a1433f2fcfe
-      size: 34038
+      sha256: 261cb93fb9302186267948bafa32ae910453417fb2a3b5b102271ca0a86cda11
+      size: 33818
+    sha256: b0ba239207cc03eea460389b3bdf257a75e018336f6c3f551e8bce2ba245018e
+    size: 3689249
+    url: https://github.com/jprupp/haskoin-core/archive/cce0c3f9a5ddacc7e14b4517517485d02537dfcc.tar.gz
     version: 4.0.0
   original:
-    commit: 7d257cccf95df2dc58488a3cc9133582b39ea5e2
-    git: /home/jprupp/Source/haskoin-core
+    url: https://github.com/jprupp/haskoin-core/archive/cce0c3f9a5ddacc7e14b4517517485d02537dfcc.tar.gz
 - completed:
-    commit: 036f43fce0d574dd38158f911ac2001470cef1f2
-    git: /home/jprupp/Source/haskoin-node
     name: haskoin-node
     pantry-tree:
-      sha256: c4781d0ad2662b2dbe68521775438441e51d18dbe090c1c45b1759a59716c0ea
+      sha256: ace9f64e0ec803f87061c667dec15714fb91413f8daaca5bcd7124c19ddaa783
       size: 5647
-    version: 2.9.0
+    sha256: 3090bf3f12f0e42c32112e3cd6f2934d25dce9005ae3432e22d8206ef36f7af0
+    size: 344262
+    url: https://github.com/jprupp/haskoin-node/archive/fa286e5b7ee3f00f8c7ad9eec5970935ffdd259d.tar.gz
+    version: 2.8.0
   original:
-    commit: 036f43fce0d574dd38158f911ac2001470cef1f2
-    git: /home/jprupp/Source/haskoin-node
+    url: https://github.com/jprupp/haskoin-node/archive/fa286e5b7ee3f00f8c7ad9eec5970935ffdd259d.tar.gz
 - completed:
-    commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
-    git: /home/jprupp/Source/haskoin-store-data
     name: haskoin-store-data
     pantry-tree:
-      sha256: c0641b6130886299d977bf80d0b51123c4aef109f30573d4d414a650fac3a2c6
+      sha256: a5da56db0c0553b86a811b57c5e3ba6234669a0fd88ca738b59ecbf072874963
       size: 1263
+    sha256: e8e7de531c8687864a7e49ae2ad2506360e55ef98df0ecf2fefef2383426629e
+    size: 97179
+    url: https://github.com/jprupp/haskoin-store-data/archive/cb4790cb984c6a27a934120b418afd0a61f5a9d9.tar.gz
     version: 5.0.0
   original:
-    commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
-    git: /home/jprupp/Source/haskoin-store-data
+    url: https://github.com/jprupp/haskoin-store-data/archive/cb4790cb984c6a27a934120b418afd0a61f5a9d9.tar.gz
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
     pantry-tree:
