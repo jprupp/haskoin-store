@@ -160,6 +160,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- A store of Bitcoin Cash that synced thousands of blocks after it started
+  missed the next blocks of its peers for minutes: it tells the node of
+  each block it takes, and haskoin-node walked its headers down to the
+  genesis block for each, so the announcements of the peers waited behind
+  them. haskoin-node at `dec5fd8a` (node-next and the fix) walks as Bitcoin
+  Cash Node does. The two tests of a store that never has a peer, on
+  Bitcoin Cash Node, pass again.
 - A keeper of the pool whose Redis was emptied, or started again without
   its data, between two of its turns kept its mempool and wrote nothing
   back: the pool stayed empty while its node had hundreds of
