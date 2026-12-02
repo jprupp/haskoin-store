@@ -140,6 +140,32 @@ the regtest chain and for blocks of a tip layer: blocks with only a
 coinbase, a block of more than two pieces, and outputs spent in the tip
 layer and in the pool.
 
+### Transactions read by id
+
+`/transactions?txids=` and the `full` lists of an address or an xpub
+read settled transactions by their ids
+(`Haskoin.Store.Settled.Read.txDataMany`). Their raw form reads only the
+bytes of each, and no undo data. Each transaction costs a few
+small reads of its own: its id, its place, its bytes, its spenders. The
+undo data of a block, which gives the outputs that its transactions
+spend, is read and decoded once for all the transactions of that block
+in the request (`prevsMany`). Read for each transaction, it made a
+request for many transactions of one block cost their count times the
+size of the block.
+
+Measured as above, with `bootstrap-chain block-read STORE 3`, for ids of
+the settled block of 6,001 transactions:
+
+| Ids | Undo data for each transaction | Once for each block |
+| --- | --- | --- |
+| 1,000 | 3,900 ms, 5,386 read calls | 72 ms, 4,010 read calls |
+| 6,000 | 22,325 ms, 32,282 read calls | 375 ms, 24,045 read calls |
+
+How it is known: tested. `Haskoin.Store.BlockReadSpec` holds the read of
+many to the read of each alone and to the read of its whole block, for
+every settled transaction of the regtest chain at once and for random
+lists with repeats, unknown ids and ids of the tip layer.
+
 ### Transactions
 
 | Route | Source | Through |

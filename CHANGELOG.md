@@ -195,6 +195,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- **Settled transactions read by id decode the undo data of a block once**
+  (`txDataMany`, under `getManyTxData`): each transaction read and decoded
+  the whole undo data of its block, so a request for many transactions of
+  one block cost their count times the size of the block.
+  `/transactions?txids=` for 6,000 transactions of a settled block of
+  6,001 took 22.3 s and now 0.37 s (1,000: 3.9 s, now 72 ms). Address and
+  xpub `/full` lists go the same way; the exact history of a shared
+  address record reads its transactions a thousand at a time.
+  `Haskoin.Store.BlockReadSpec` holds the answers to those read one by
+  one and to those of the whole block.
 - A transaction without a witness that a peer relaying by witness id
   named was asked of every peer by witness id (`MSG_WTX`), the node
   through its RPC too, which answered nothing to it: the store waited the

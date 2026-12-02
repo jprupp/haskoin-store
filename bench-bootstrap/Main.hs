@@ -41,6 +41,9 @@
 -- layer of a store that @fold-prepare@ left: the median of so many rounds,
 -- and the read calls of the process for one (@syscr@ of
 -- @\/proc\/self\/io@). The JSON and the bytes of both must be the same.
+-- It then times @\/transactions?txids=@ ('Haskoin.Store.Common.getTransactions')
+-- for 1,000 and for 6,000 transactions of the settled block, whose JSON
+-- must be that of the same transactions read once.
 module Main (main) where
 
 import Control.Exception (evaluate)
