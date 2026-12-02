@@ -344,23 +344,83 @@ static size_t token_prefix(const uint8_t *script, size_t size)
     return at;
 }
 
-int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
-                                     uint32_t kinds, uint8_t key[ADDRESS_KEY])
+/* Whether the script of an output has an address, and then the bytes that
+ * its address key is the hash of: "script" and "size" are moved to them. */
+static int address_script(const uint8_t **script, size_t *size, uint32_t kinds)
 {
     /* On Bitcoin Cash, the address of an output that holds tokens is the
      * one of the script after its token prefix. A field that starts with
      * ef and has no valid prefix has no address. */
-    if ((kinds & HASKOIN_STORE_SCAN_SCRIPT32) && size > 0 && script[0] == 0xef) {
-        size_t prefix = token_prefix(script, size);
+    if ((kinds & HASKOIN_STORE_SCAN_SCRIPT32) && *size > 0 && (*script)[0] == 0xef) {
+        size_t prefix = token_prefix(*script, *size);
         if (prefix == 0)
             return 0;
-        script += prefix;
-        size -= prefix;
+        *script += prefix;
+        *size -= prefix;
     }
-    if (!has_address(script, size, kinds))
+    return has_address(*script, *size, kinds);
+}
+
+int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
+                                     uint32_t kinds, uint8_t key[ADDRESS_KEY])
+{
+    if (!address_script(&script, &size, kinds))
         return 0;
     key_of(script, size, key);
     return 1;
+}
+
+/* ---- The hashes that wait ---- */
+
+/*
+ * How many hashes of a kind wait to be computed together: the address
+ * keys of the records of a block, and the ids of its transactions. A
+ * processor without the SHA instructions hashes eight messages at once
+ * far faster than one (haskoin_store_sha256.h, "Many messages at once"),
+ * so the scan does not hash where it reads: it notes what is to be
+ * hashed and where the result goes, and hashes when so many wait.
+ *
+ * A power of two: a whole window of ids is a whole subtree of the merkle
+ * tree, of WINDOW_LEVELS levels.
+ */
+#define WINDOW 64
+#define WINDOW_LEVELS 6
+
+/* The address keys that wait: the one block of each script, padded, and
+ * where its key goes, in a record of the block that is being scanned. */
+struct waiting_keys {
+    uint8_t blocks[WINDOW][HASKOIN_STORE_SHA256_BLOCK];
+    uint8_t *keys[WINDOW];
+    unsigned count;
+};
+
+/* Writes the keys that wait. */
+static void write_keys(struct waiting_keys *w)
+{
+    uint8_t digests[WINDOW][HASKOIN_STORE_SHA256_SIZE];
+    haskoin_store_sha256_padded(
+        digests, (const uint8_t (*)[HASKOIN_STORE_SHA256_BLOCK])w->blocks,
+        w->count);
+    for (unsigned i = 0; i < w->count; i++)
+        memcpy(w->keys[i], digests[i], ADDRESS_KEY);
+    w->count = 0;
+}
+
+/* The address key of a script that has an address, written to "key"
+ * later: by the next write_keys at the latest. The script is copied, and
+ * may change after the call. A script with an address is 42 bytes at
+ * most, which is one block. */
+static void key_later(struct waiting_keys *w, const uint8_t *script,
+                      size_t size, uint8_t key[ADDRESS_KEY])
+{
+    if (size > HASKOIN_STORE_SHA256_ONE_BLOCK) {
+        key_of(script, size, key);
+        return;
+    }
+    haskoin_store_sha256_pad(w->blocks[w->count], script, size);
+    w->keys[w->count++] = key;
+    if (w->count == WINDOW)
+        write_keys(w);
 }
 
 /* ---- The undo data ---- */
@@ -418,9 +478,9 @@ static uint64_t decompress_amount(uint64_t compressed)
 
 /*
  * Steps over the script of a spent output, as ScriptCompression of
- * Bitcoin Core wrote it: a VARINT that is its form, then its bytes. Writes
- * its address key and gives 1 when the script has an address, else gives
- * 0.
+ * Bitcoin Core wrote it: a VARINT that is its form, then its bytes. Gives
+ * 1 when the script has an address, with the bytes that its address key
+ * is the hash of, in the undo data or built in "built"; else gives 0.
  *
  * Form 0 is the 20 bytes of a key hash and form 1 those of a script hash:
  * the script is built again to be hashed. Forms 2 to 5 are the 32 bytes
@@ -429,26 +489,29 @@ static uint64_t decompress_amount(uint64_t compressed)
  * script follows as it is.
  */
 static int read_spent_script(struct cursor *c, uint32_t kinds,
-                             uint8_t key[ADDRESS_KEY])
+                             uint8_t built[25], const uint8_t **script,
+                             size_t *size)
 {
     uint32_t form = (uint32_t)read_varint(c, UINT32_MAX);
     const uint8_t *bytes;
     switch (form) {
     case 0:
         if ((bytes = take(c, 20)) != NULL) {
-            uint8_t script[25] = {0x76, 0xa9, 20};
-            memcpy(script + 3, bytes, 20);
-            script[23] = 0x88;
-            script[24] = 0xac;
-            key_of(script, sizeof script, key);
+            built[0] = 0x76, built[1] = 0xa9, built[2] = 20;
+            memcpy(built + 3, bytes, 20);
+            built[23] = 0x88;
+            built[24] = 0xac;
+            *script = built;
+            *size = 25;
         }
         return bytes != NULL;
     case 1:
         if ((bytes = take(c, 20)) != NULL) {
-            uint8_t script[23] = {0xa9, 20};
-            memcpy(script + 2, bytes, 20);
-            script[22] = 0x87;
-            key_of(script, sizeof script, key);
+            built[0] = 0xa9, built[1] = 20;
+            memcpy(built + 2, bytes, 20);
+            built[22] = 0x87;
+            *script = built;
+            *size = 23;
         }
         return bytes != NULL;
     case 2:
@@ -459,8 +522,11 @@ static int read_spent_script(struct cursor *c, uint32_t kinds,
         return 0;
     default:
         bytes = take(c, form - 6);
-        return bytes != NULL &&
-               haskoin_store_scan_address_key(bytes, form - 6, kinds, key);
+        if (bytes == NULL)
+            return 0;
+        *script = bytes;
+        *size = form - 6;
+        return address_script(script, size, kinds);
     }
 }
 
@@ -669,6 +735,8 @@ struct emitter {
     const struct haskoin_store_scan_digests *digests;
     uint64_t made[2];
     uint64_t *taken;
+    /* the address keys of records of the block that are not written yet */
+    struct waiting_keys keys;
 };
 
 /* Whether an array with "count" records of "capacity" has room for one
@@ -698,7 +766,9 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     struct cursor *c = &e->undo;
     struct haskoin_store_scan_records *out = e->out;
     const uint8_t *start = c->at;
-    uint8_t key[ADDRESS_KEY];
+    uint8_t built[25];
+    const uint8_t *script = NULL;
+    size_t script_size = 0;
 
     uint32_t code = (uint32_t)read_varint(c, UINT32_MAX);
     uint32_t height = code >> 1;
@@ -706,7 +776,7 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
         read_varint(c, UINT32_MAX);
     uint64_t amount = decompress_amount(read_varint(c, UINT64_MAX));
     const uint8_t *stored = c->at;
-    int has_key = read_spent_script(c, e->kinds, key);
+    int has_key = read_spent_script(c, e->kinds, built, &script, &script_size);
 
     if (height == 0)
         refuse(c, HASKOIN_STORE_SCAN_UNDO_NO_HEIGHT, start);
@@ -738,7 +808,7 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     if (has_key && has_room(c, out->count.histories, out->capacity.histories)) {
         struct haskoin_store_scan_history *history =
             &out->histories[out->count.histories++];
-        memcpy(history->key, key, ADDRESS_KEY);
+        key_later(&e->keys, script, script_size, history->key);
         write_big_endian(history->tx, e->tx, sizeof history->tx);
     }
 }
@@ -751,35 +821,35 @@ static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
                          uint64_t amount, const uint8_t *script, uint32_t size)
 {
     struct haskoin_store_scan_records *out = e->out;
-    uint8_t key[ADDRESS_KEY];
-    if (!haskoin_store_scan_address_key(script, size, e->kinds, key) ||
+    size_t hashed = size;
+    if (!address_script(&script, &hashed, e->kinds) ||
         !has_room(c, out->count.fundings, out->capacity.fundings))
         return;
     struct haskoin_store_scan_funding *funding =
         &out->fundings[out->count.fundings++];
-    memcpy(funding->key, key, ADDRESS_KEY);
+    key_later(&e->keys, script, hashed, funding->key);
     write_big_endian(funding->tx, e->tx, sizeof funding->tx);
     write_big_endian(funding->position, e->first_output + index,
                      sizeof funding->position);
     write_big_endian(funding->amount, amount, sizeof funding->amount);
 }
 
-/* Writes the place and the start of the id of a transaction that was
- * scanned. "first_output" is the count of the outputs of its block before
- * it. */
-static void emit_tx(struct cursor *c, struct emitter *e,
-                    const struct haskoin_store_scan_tx *tx,
-                    uint32_t first_output)
+/* Writes the place of a transaction that was scanned, and gives where
+ * the start of its id goes once it is hashed, or NULL when the arrays
+ * have no room. "first_output" is the count of the outputs of its block
+ * before it. */
+static uint8_t *emit_tx(struct cursor *c, struct emitter *e,
+                        const struct haskoin_store_scan_tx *tx,
+                        uint32_t first_output)
 {
     struct haskoin_store_scan_records *out = e->out;
     if (!has_room(c, out->count.txs, out->capacity.txs))
-        return;
+        return NULL;
     struct haskoin_store_scan_tx_place *place = &out->tx_places[out->count.txs];
     write_little_endian(place->offset, tx->offset, sizeof place->offset);
     write_little_endian(place->first_output, first_output,
                         sizeof place->first_output);
-    memcpy(out->tx_ids[out->count.txs].prefix, tx->id, ID_PREFIX);
-    out->count.txs++;
+    return out->tx_ids[out->count.txs++].prefix;
 }
 
 /* Adds to "fees" the fee of the transaction at "tx", which spends "spent"
@@ -802,7 +872,7 @@ static void add_fee(struct cursor *c, const uint8_t *tx, uint64_t spent,
  * outputs that the first walk found whole. */
 static void digest_outputs(const struct cursor *c, struct emitter *e,
                            const uint8_t id[HASH], const uint8_t *outputs,
-                           uint32_t count)
+                           uint32_t count, int coinbase)
 {
     struct cursor again = *c;
     uint8_t outpoint[36];
@@ -818,13 +888,28 @@ static void digest_outputs(const struct cursor *c, struct emitter *e,
             return;
         write_little_endian(outpoint + HASH, i, 4);
         haskoin_store_scan_output_digest(e->digests->key, outpoint, value,
-                                         e->coinbase, script, size, digest);
+                                         coinbase, script, size, digest);
         e->made[0] += digest[0];
         e->made[1] += digest[1];
     }
 }
 
 /* ---- A transaction ---- */
+
+/* A transaction that was scanned and whose id is not hashed yet. */
+struct waiting_tx {
+    /* its record, which gets the id */
+    struct haskoin_store_scan_tx *tx;
+    /* the bytes that the id is the double hash of */
+    struct haskoin_store_sha256_message message;
+    /* its outputs, from their count, and their count: for their digests */
+    const uint8_t *outputs;
+    uint32_t output_count;
+    /* the first transaction of its block */
+    int coinbase;
+    /* where the start of the id goes in the records, or NULL */
+    uint8_t *prefix;
+};
 
 /*
  * Steps over the inputs of a transaction, their count first, and gives
@@ -913,10 +998,14 @@ static int skip_witness(struct cursor *c, uint32_t input_count)
  * bit 0, a witness for each input comes before the lock time. The id is
  * the hash of the transaction in the first format: here, of the bytes of
  * the block but the marker, the flags and the witness.
+ *
+ * The id is not written here: "waiting" gets the bytes that it is the
+ * hash of, and the outputs of the transaction, for the hashes of a window
+ * of transactions together (hash_window).
  */
 static void scan_tx(struct cursor *c, const uint8_t *block,
                     struct haskoin_store_scan_tx *tx, uint64_t *amount,
-                    struct emitter *e)
+                    struct emitter *e, struct waiting_tx *waiting)
 {
     const uint8_t *start = c->at;
     take(c, 4);
@@ -965,14 +1054,15 @@ static void scan_tx(struct cursor *c, const uint8_t *block,
     tx->input_count = input_count;
     tx->output_count = output_count;
     if (tx->base_size == tx->size) {
-        haskoin_store_sha256d(tx->id, start, tx->size);
+        waiting->message = (struct haskoin_store_sha256_message){
+            {{start, tx->size}}, 1};
     } else {
-        struct haskoin_store_sha256_range ranges[] = {
-            {start, 4}, {body, distance(body, body_end)}, {lock_time, 4}};
-        haskoin_store_sha256d_ranges(tx->id, ranges, 3);
+        waiting->message = (struct haskoin_store_sha256_message){
+            {{start, 4}, {body, distance(body, body_end)}, {lock_time, 4}}, 3};
     }
-    if (e != NULL && e->digests != NULL && outputs != NULL)
-        digest_outputs(c, e, tx->id, outputs, output_count);
+    waiting->tx = tx;
+    waiting->outputs = outputs;
+    waiting->output_count = output_count;
 }
 
 /* ---- The merkle root ---- */
@@ -1029,6 +1119,35 @@ static void merkle_add(struct merkle *m, const uint8_t id[HASH])
 }
 
 /*
+ * Adds the next WINDOW ids of the block to the tree, when the count of
+ * the ids before them is a multiple of WINDOW: they are then a whole
+ * subtree, whose levels are hashed one after the other, each level
+ * together, and whose root joins the tree as the carry of merkle_add
+ * does. The pairs of nodes that are compared are those that merkle_add
+ * compares. The ids are overwritten.
+ */
+static void merkle_add_window(struct merkle *m, uint8_t ids[WINDOW][HASH])
+{
+    uint8_t other[WINDOW / 2][HASH];
+    uint8_t (*nodes)[HASH] = ids, (*parents)[HASH] = other;
+    for (unsigned count = WINDOW; count > 1; count /= 2) {
+        for (unsigned i = 0; i < count; i += 2)
+            m->mutated |= memcmp(nodes[i], nodes[i + 1], HASH) == 0;
+        haskoin_store_sha256d_pairs(parents, (const uint8_t *)nodes, count / 2);
+        uint8_t (*swap)[HASH] = nodes;
+        nodes = parents;
+        parents = swap;
+    }
+    uint8_t node[HASH];
+    unsigned level = WINDOW_LEVELS;
+    memcpy(node, nodes[0], HASH);
+    for (; m->count >> level & 1; level++)
+        merkle_join(m, m->pending[level], node);
+    memcpy(m->pending[level], node, HASH);
+    m->count += WINDOW;
+}
+
+/*
  * Writes the root of the tree to "root". The tree must have an id.
  *
  * The walk goes up the right edge of the tree, from the lowest pending
@@ -1059,6 +1178,46 @@ static void merkle_root(struct merkle *m, uint8_t root[HASH])
 }
 
 /* ---- A block ---- */
+
+/* The transactions of a block that wait for their ids. */
+struct window {
+    struct waiting_tx txs[WINDOW];
+    /* the records of the transactions, for a scan that keeps none */
+    struct haskoin_store_scan_tx scanned[WINDOW];
+    unsigned count;
+};
+
+/*
+ * Hashes the ids of the transactions that wait, all together, and does
+ * what needs an id, in the order of the block: the record of the
+ * transaction, the start of the id in the records, the digests of the
+ * outputs, the merkle tree.
+ */
+static void hash_window(const struct cursor *c, struct emitter *e,
+                        struct merkle *tree, struct window *w)
+{
+    struct haskoin_store_sha256_message messages[WINDOW];
+    uint8_t ids[WINDOW][HASH];
+    for (unsigned i = 0; i < w->count; i++)
+        messages[i] = w->txs[i].message;
+    haskoin_store_sha256d_many(ids, messages, w->count);
+    for (unsigned i = 0; i < w->count; i++) {
+        const struct waiting_tx *tx = &w->txs[i];
+        memcpy(tx->tx->id, ids[i], HASH);
+        if (tx->prefix != NULL)
+            memcpy(tx->prefix, ids[i], ID_PREFIX);
+        if (e != NULL && e->digests != NULL && tx->outputs != NULL)
+            digest_outputs(c, e, ids[i], tx->outputs, tx->output_count,
+                           tx->coinbase);
+    }
+    if (w->count == WINDOW && tree->count % WINDOW == 0) {
+        merkle_add_window(tree, ids);
+    } else {
+        for (unsigned i = 0; i < w->count; i++)
+            merkle_add(tree, ids[i]);
+    }
+    w->count = 0;
+}
 
 /* Refuses a block: every field of its result is 0 but these two. */
 static void refuse_block(struct haskoin_store_scan_block *result,
@@ -1098,6 +1257,8 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
                        HASKOIN_STORE_SCAN_BAD_SIZE,
                        &refusal};
     struct merkle tree = {.count = 0, .mutated = 0};
+    struct window window;
+    window.count = 0;
     uint64_t amount = 0, fees = 0;
     uint32_t base_size, witness_tx_count = 0, input_count = 0, output_count = 0;
 
@@ -1116,8 +1277,9 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
     base_size = distance(block, c.at);
     for (uint32_t i = 0; i < tx_count && ok(&c); i++) {
         /* The scan with records keeps the start of an id only */
-        struct haskoin_store_scan_tx scanned;
-        struct haskoin_store_scan_tx *tx = txs != NULL ? &txs[i] : &scanned;
+        struct waiting_tx *waiting = &window.txs[window.count];
+        struct haskoin_store_scan_tx *tx =
+            txs != NULL ? &txs[i] : &window.scanned[window.count];
         uint64_t before = amount;
         if (e != NULL) {
             e->tx = first_tx + i;
@@ -1125,21 +1287,29 @@ static void scan_block(const uint8_t *block, uint32_t size, uint32_t tx_count,
             e->coinbase = i == 0;
             e->spent = 0;
         }
-        scan_tx(&c, block, tx, &amount, e);
+        scan_tx(&c, block, tx, &amount, e, waiting);
         if (!ok(&c))
             break;
-        merkle_add(&tree, tx->id);
+        waiting->coinbase = i == 0;
+        waiting->prefix = NULL;
         if (e != NULL) {
             if (!e->coinbase)
                 add_fee(&c, block + tx->offset, e->spent, amount - before,
                         &fees);
-            emit_tx(&c, e, tx, output_count);
+            waiting->prefix = emit_tx(&c, e, tx, output_count);
         }
         base_size += tx->base_size;
         witness_tx_count += tx->base_size != tx->size;
         input_count += tx->input_count;
         output_count += tx->output_count;
+        /* A block that is refused by now has ids that nobody reads */
+        if (++window.count == WINDOW && ok(&c))
+            hash_window(&c, e, &tree, &window);
     }
+    if (ok(&c) && window.count > 0)
+        hash_window(&c, e, &tree, &window);
+    if (ok(&c) && e != NULL)
+        write_keys(&e->keys);
     if (c.at != c.end)
         refuse(&c, HASKOIN_STORE_SCAN_TRAILING, c.at);
     if (e != NULL && e->undo.at != e->undo.end)
