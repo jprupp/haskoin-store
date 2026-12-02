@@ -68,17 +68,20 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Set qualified as Set
 import Data.Word (Word32)
-import Haskoin (Address, BlockHeight)
+import Haskoin (Address, BlockHeight, headerHash)
 import Haskoin.Store.Common
   ( Limits (..),
     Start (..),
     StoreRead (..),
     applyLimits,
+    blockTxPieces,
+    sharesCoinbaseId,
     deOffset,
     scanXPubBals,
   )
 import Haskoin.Store.Data
   ( Balance (..),
+    BlockData (..),
     BlockRef (..),
     Spender,
     TxData (..),
@@ -86,10 +89,20 @@ import Haskoin.Store.Data
     Unspent (..),
     XPubBal (..),
     XPubUnspent (..),
+    toTransactionWithId,
     zeroBalance,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), applySummary, pooledRead, withSpenders)
+import Haskoin.Store.Database.Query.Pooled
+  ( PoolReads (..),
+    applySummary,
+    chunksOf,
+    poolSpenders,
+    pooledRead,
+    tipBlockTransactions,
+    tipBlockTxBytes,
+    withSpenders,
+  )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
 import Haskoin.Store.Database.Types (BalVal (..), SettledVal (..))
 import Haskoin.Store.Settled.Generations (generationAt)
@@ -145,6 +158,8 @@ settledRead g fold r pool =
       getManyTxData = manyTxData,
       getManyTxBytes = manyTxBytes,
       getBlockBytes = \h -> base.getBlockBytes h >>= maybe (settled (S.rawBlock g h)) (pure . Just),
+      getBlockTransactions = blockTransactions,
+      getBlockTxBytes = blockTxBytes,
       getSpender = spender,
       getBalance = balance,
       getBalances = balances,
@@ -162,6 +177,8 @@ settledRead g fold r pool =
     }
   where
     base = pooledRead r pool
+    -- these queries, for those of a block that read by key through them
+    self = settledRead g fold r pool
     only = \case
       [found] -> found
       _ -> Nothing
@@ -189,16 +206,58 @@ settledRead g fold r pool =
           overlaid <- forM [(h, td) | (h, Just td) <- zip missing datas] $ \(h, td) -> do
             atTip <- Q.getChainSpenders r h
             pooled <- pool.bodies [h]
-            let fromPool = HashMap.fromList [(h, s) | (_, s) <- pooled, not (IntMap.null s)]
-            pure (h, withSpenders fromPool h (withChainSpenders td (mergeSpenders atTip td.spenders)))
+            pure (h, overlay atTip (map snd pooled) h td)
           pure (Map.fromList overlaid)
       pure (zipWith (\h f -> maybe (Map.lookup h fromFiles) Just f) hs found)
+    -- a settled transaction with the spenders of the tip layer first (rule
+    -- 2), then those of the settled files, then those of the pool
+    overlay atTip pooled h td =
+      let fromPool = HashMap.fromList [(h, s) | s <- pooled, not (IntMap.null s)]
+       in withSpenders fromPool h (withChainSpenders td (mergeSpenders atTip td.spenders))
     mergeSpenders atTip inFiles =
       IntMap.fromList
         [ (i, s)
         | i <- IntMap.keys (IntMap.union atTip inFiles),
           Just s <- [mergedSpender (IntMap.lookup i atTip) (IntMap.lookup i inFiles)]
         ]
+
+    -- The transactions of a block: of a settled block, from one read of
+    -- the whole block, with the spenders of the tip layer and of the pool
+    -- read for all of them at once, and laid over them as 'manyTxData'
+    -- lays them, which a test holds to it (@BlockReadSpec@); of any other,
+    -- as the tip layer reads one ('tipBlockTransactions')
+    blockTransactions size b =
+      settledTxs b >>= \case
+        Nothing -> tipBlockTransactions r pool self size b
+        Just txs -> do
+          atTip <- Q.chainSpendersOf r [(h, td.tx) | (h, td) <- txs]
+          -- a body in the pool: never, as the pool holds unconfirmed
+          -- transactions; what 'manyTxData' gives, which takes it first
+          poolSpenders pool (map fst txs) >>= \case
+            Nothing -> pure (blockTxPieces self size b)
+            Just pooled ->
+              pure
+                [ (length part, pure part)
+                | part <-
+                    chunksOf size $
+                      zipWith3
+                        (\(h, td) tip inPool -> toTransactionWithId r.net h (overlay tip [inPool] h td))
+                        txs
+                        atTip
+                        pooled
+                ]
+    settledTxs b
+      | sharesCoinbaseId r.net b.height = pure Nothing
+      | otherwise = settled (S.blockTransactions g (headerHash b.header))
+    -- The transactions of a block as stored: of a settled block, cut out
+    -- of one read of it; of any other, as the tip layer reads one. A pool
+    -- holds no settled transaction, and the tip layer none either (a
+    -- transaction is in the layer of its block, @docs\/tip-layer.md@), so
+    -- 'manyTxBytes' would take each from the settled files too
+    blockTxBytes size b =
+      settled (S.blockTxBytes g (headerHash b.header)) >>= \case
+        Nothing -> tipBlockTxBytes r self size b
+        Just txs -> pure [(length part, pure part) | part <- chunksOf size txs]
     manyTxBytes hs = do
       found <- base.getManyTxBytes hs
       forM (zip hs found) $ \case

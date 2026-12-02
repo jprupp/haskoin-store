@@ -41,6 +41,13 @@ module Haskoin.Store.Database.Query.Pooled
     withSpenders,
     summaryBalance,
     applySummary,
+
+    -- * The transactions of a block
+    tipBlockTransactions,
+    tipBlockTxBytes,
+    txSlices,
+    poolSpenders,
+    chunksOf,
   )
 where
 
@@ -58,8 +65,10 @@ import Conduit
     (.|),
   )
 import Control.Applicative ((<|>))
-import Control.Monad (forM)
+import Control.Monad (forM, guard, replicateM)
+import Data.Bifunctor qualified as Bifunctor
 import Data.Bits ((.&.))
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
@@ -71,18 +80,23 @@ import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.List (zip4)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import Data.Serialize (Serialize, encode)
+import Data.Serialize (Get, Serialize, bytesRead, decode, encode, get, runGet, skip)
 import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
 import Haskoin
   ( Address,
+    Block (..),
+    BlockHeader (..),
     OutPoint (..),
     Tx (..),
     TxHash,
     TxOut (..),
+    VarInt (..),
     eitherToMaybe,
+    headerHash,
     scriptToAddressBS,
   )
 import Haskoin.Store.Common
@@ -91,7 +105,11 @@ import Haskoin.Store.Common
     Start (..),
     StoreRead (..),
     applyLimitsC,
+    blockBytePieces,
+    blockTxPieces,
     deOffset,
+    getTransactions,
+    sharesCoinbaseId,
     mergeDescGroups,
     notDeleted,
     scanXPubBals,
@@ -100,19 +118,24 @@ import Haskoin.Store.Common
   )
 import Haskoin.Store.Data
   ( Balance (..),
+    BlockData (..),
     BlockRef (..),
+    Prev (..),
     Spender,
     TokenBalance (..),
+    Transaction,
     TxData (..),
     TxRef (..),
     UnixTime,
     Unspent (..),
     XPubBal (..),
     XPubUnspent (..),
+    toTransactionWithId,
     zeroBalance,
   )
+import Haskoin.Store.BlockFiles (readBlockBytes, readUndoData)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.BlockIndex (getRawBlock)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     Derived (..),
@@ -127,6 +150,7 @@ import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
   ( AddrOutKey (..),
     AddrTxKey (..),
+    BlockFileVal (..),
     CatOutKey (..),
     CatTxKey (..),
     CategorySummary (..),
@@ -138,6 +162,9 @@ import Haskoin.Store.Database.Types
     decodeTxKey,
     toUnspent,
   )
+import Haskoin.Store.Web.Pieces (pieced)
+import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Validation.NodeFiles (decodeUndo)
 
 -- | What a mempool has, as much as the queries need of it. Each function
 -- answers about the pool as it is when asked: one that goes with a block
@@ -203,6 +230,8 @@ pooledRead r pool =
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
       getBlockBytes = getRawBlock r,
+      getBlockTransactions = tipBlockTransactions r pool (pooledRead r pool),
+      getBlockTxBytes = tipBlockTxBytes r (pooledRead r pool),
       getSpender = getSpender r pool,
       getBalance = getBalance r pool,
       getUnspent = getUnspent r pool,
@@ -274,6 +303,11 @@ chainRead r =
       getManyTxData = \hs -> one (\q -> q.getManyTxData hs),
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
       getBlockBytes = \h -> one (\q -> q.getBlockBytes h),
+      -- each piece on a snapshot of its own, as the other queries
+      getBlockTransactions = \size b ->
+        return (pieced size (\hs -> one (\q -> catMaybes <$> getTransactions q hs)) b.txs),
+      getBlockTxBytes = \size b ->
+        return (pieced size (\hs -> one (\q -> catMaybes <$> q.getManyTxBytes hs)) b.txs),
       getSpender = \p -> one (\q -> q.getSpender p),
       getBalance = \a -> one (\q -> q.getBalance a),
       getUnspent = \p -> one (\q -> q.getUnspent p),
@@ -322,6 +356,150 @@ getManyTxData _ _ [] = return []
 getManyTxData r pool hs = do
   found <- known r pool hs
   return [Map.lookup h found | h <- hs]
+
+-- | The transactions of a block, in pieces of at most the size given, as
+-- 'getBlockTransactions' gives them: from the block files when they hold
+-- the block, and by key, through the queries given, when they do not.
+--
+-- = One read of the block files
+--
+-- The store writes every block that it imports to its block files, with
+-- its undo data: the outputs that its transactions spend, in the order of
+-- their inputs ("Haskoin.Store.BlockFiles"). That is all of a
+-- transaction of a block that the database keeps but the spenders of its
+-- outputs: its place is the height of the block and its position, its
+-- time the time of the block, and it is neither deleted nor replaceable
+-- ('Haskoin.Store.Logic.prepareTxData'). So a block of the main chain is
+-- two reads of the files, its bytes and its undo data, and its ids come
+-- from its record, with no hash computed. The spenders are read for the
+-- whole block at once: one multi-get of the database
+-- ('Q.chainSpendersOf'), and the pool in questions of 'poolBatch'
+-- hashes. Read by key, a hundred transactions at a time, each piece was
+-- a read of the pool, a multi-get of the records and one of the spenders.
+--
+-- By key, as before, for a block that is not of the main chain, whose
+-- transactions are not under their keys any more; for one whose records
+-- or undo data the files do not have, or cannot be read; for the blocks
+-- whose coinbase has the id of another ('sharesCoinbaseId'); and for a
+-- block with a transaction whose body the pool has, which never happens,
+-- and where the pool would come first. The answer is the same bytes either
+-- way, which @BlockReadSpec@ tests.
+--
+-- The price is memory: the whole block is held, decoded, until its last
+-- piece is written, where by key a piece at a time was.
+tipBlockTransactions :: DatabaseReader -> PoolReads -> StoreRead -> Int -> BlockData -> IO [(Int, IO [Transaction])]
+tipBlockTransactions r pool byKey size b =
+  blockFileTxs r b >>= \case
+    Nothing -> return (blockTxPieces byKey size b)
+    Just tds -> do
+      chain <- Q.chainSpendersOf r [(h, td.tx) | (h, td) <- tds]
+      poolSpenders pool (map fst tds) >>= \case
+        Nothing -> return (blockTxPieces byKey size b)
+        Just pooled ->
+          return
+            [ (length part, return part)
+            | part <-
+                chunksOf size $
+                  zipWith3
+                    ( \(h, td) atTip inPool ->
+                        toTransactionWithId r.net h $
+                          withSpenders (HashMap.singleton h inPool) h $
+                            TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders atTip)
+                    )
+                    tds
+                    chain
+                    pooled
+            ]
+
+-- | The spenders that the pool has for the outputs of each transaction,
+-- asked in questions of 'poolBatch' hashes, or 'Nothing' if the pool has
+-- the body of any of them.
+poolSpenders :: PoolReads -> [TxHash] -> IO (Maybe [IntMap.IntMap Spender])
+poolSpenders pool hs = do
+  answers <- concat <$> mapM pool.bodies (chunksOf poolBatch hs)
+  return $
+    if any (isJust . fst) answers
+      then Nothing
+      else Just (map snd answers)
+
+-- | The transactions of a block of the main chain from the block files, as
+-- the database has them but for the spenders of their outputs, or
+-- 'Nothing': see 'tipBlockTransactions'.
+blockFileTxs :: DatabaseReader -> BlockData -> IO (Maybe [(TxHash, TxData)])
+blockFileTxs r b
+  | not b.main || sharesCoinbaseId r.net b.height = return Nothing
+  | otherwise = case r.blockFiles of
+      Nothing -> return Nothing
+      Just bf ->
+        getBlockFileVal r h >>= \case
+          Just BlockFileVal {block = place, undo = Just undoPlace} -> do
+            raw <- readBlockBytes bf place
+            undo <- readUndoData bf undoPlace b.header.prev
+            return $ do
+              block :: Block <- eitherToMaybe . decode =<< raw
+              coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)
+              guard (block.header == b.header && length block.txs == length b.txs)
+              guard (length coins + 1 == length block.txs)
+              prevs <- sequence (zipWith prevsOf block.txs ([] : coins))
+              return
+                [ (txid, TxData (BlockRef b.height i) tx ps False False time IntMap.empty)
+                | (i, txid, tx, ps) <- zip4 [0 ..] b.txs block.txs prevs
+                ]
+          -- the genesis block, which has no undo data
+          _ -> return Nothing
+  where
+    h = headerHash b.header
+    time = fromIntegral b.header.timestamp
+    prevsOf tx coins
+      | null coins = Just IntMap.empty
+      | length coins == length tx.inputs =
+          Just (IntMap.fromList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- coins]))
+      | otherwise = Nothing
+
+-- | The transactions of a block as stored, in pieces of at most the size
+-- given, as 'getBlockTxBytes' gives them: cut out of one read of the
+-- block files ('txSlices'), when they hold a block of the main chain, and
+-- by key, through the queries given, when they do not. The bytes of a
+-- transaction under its key are those of its block, and the pool holds no
+-- transaction of a block of the main chain.
+tipBlockTxBytes :: DatabaseReader -> StoreRead -> Int -> BlockData -> IO [(Int, IO [ByteString])]
+tipBlockTxBytes r byKey size b
+  | not b.main = return (blockBytePieces byKey size b)
+  | otherwise =
+      getRawBlock r (headerHash b.header) <&> \raw ->
+        case raw >>= eitherToMaybe . txSlices of
+          Just txs | length txs == length b.txs -> [(length part, return part) | part <- chunksOf size txs]
+          _ -> blockBytePieces byKey size b
+
+-- | The transactions of a block, as the bytes of the network, cut out of
+-- the bytes of the block where the decoder of haskoin-core says that each
+-- starts and ends. Each is a slice of the bytes of the block, which they
+-- keep in memory until the last of them is let go.
+txSlices :: ByteString -> Either String [ByteString]
+txSlices bytes = do
+  places <- runGet spans bytes
+  return [BS.take (end - start) (BS.drop start bytes) | (start, end) <- places]
+  where
+    spans = do
+      skip 80
+      VarInt n <- get
+      replicateM (fromIntegral n) $ do
+        start <- bytesRead
+        _ <- get :: Get Tx
+        end <- bytesRead
+        return (start, end)
+
+-- | The hashes asked of the pool at once for the spenders of the
+-- transactions of a block: a block of thousands of transactions is a few
+-- questions, each of a size that the pool answers in one go.
+poolBatch :: Int
+poolBatch = 1000
+
+-- | A list cut into lists of a size, the last one shorter.
+chunksOf :: Int -> [a] -> [[a]]
+chunksOf size = \case
+  [] -> []
+  xs -> let (part, rest) = splitAt (max 1 size) xs in part : chunksOf size rest
 
 -- | Transactions in the format of the network: those that the pool has,
 -- serialized from what it gives, and those that the chain has, as stored,

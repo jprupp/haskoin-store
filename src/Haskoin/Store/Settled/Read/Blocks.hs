@@ -52,6 +52,7 @@ module Haskoin.Store.Settled.Read.Blocks
     blockData,
     settledBlockData,
     blockTxs,
+    blockRawTxs,
     wholeBlock,
   )
 where
@@ -187,6 +188,16 @@ wholeBlock index height entry = do
     | (position, firstOutput, record) <- zip3 [0 ..] firstOutputs records,
       let raw = slice record bytes
     ]
+
+-- | The transactions of a settled block as the bytes of the network, in
+-- their order in it: one read of the whole block, cut where the kernel of
+-- the scan says that each transaction starts and ends (@scannedBlock@).
+-- Nothing of them is decoded. Each is a slice of the bytes of the block,
+-- which they keep in memory until the last of them is let go.
+blockRawTxs :: Index -> BlockEntry -> Lookup [ByteString]
+blockRawTxs index entry = do
+  (bytes, records) <- scannedBlock index entry
+  pure [slice record bytes | record <- records]
 
 -- | The transactions of a settled block, in their order in it, each with
 -- its id, the output that each input spends and the input that spends

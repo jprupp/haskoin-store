@@ -41,6 +41,7 @@ module Haskoin.Store.Database.Query
     liveTxBytes,
     getChainSpender,
     getChainSpenders,
+    chainSpendersOf,
     withChainSpenders,
     getNumTxData,
     getSpender,
@@ -284,20 +285,31 @@ getChainSpenders r h = do
 -- of SHA-256 over the whole transaction, and cost more than everything
 -- else here together when this was first written without it.
 withChainSpenders :: DatabaseReader -> [(TxHash, TxData)] -> IO [TxData]
-withChainSpenders _ [] = return []
 withChainSpenders r tds = do
-  let groups td = (fromIntegral (length td.tx.outputs) + spenderGroup - 1) `div` spenderGroup
-      keys (h, td) = [SpenderKey h g | g <- take (fromIntegral (groups td)) [0 ..]]
-      narrow (_, td) = groups td <= wideTx
-      asked = concatMap keys (filter narrow tds)
+  chains <- chainSpendersOf r [(h, td.tx) | (h, td) <- tds]
+  return
+    [ TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders chain)
+    | ((_, td), chain) <- zip tds chains
+    ]
+
+-- | The inputs of blocks that spend the outputs of each transaction, by
+-- output, in the order of the transactions: what 'getChainSpenders' gives
+-- for each, read as 'withChainSpenders' says, with one multi-get for all
+-- of them. The transaction gives the number of its outputs, so the keys
+-- of its groups.
+chainSpendersOf :: DatabaseReader -> [(TxHash, Tx)] -> IO [IntMap.IntMap Spender]
+chainSpendersOf _ [] = return []
+chainSpendersOf r txs = do
+  let groups tx = (fromIntegral (length tx.outputs) + spenderGroup - 1) `div` spenderGroup
+      keys (h, tx) = [SpenderKey h g | g <- take (fromIntegral (groups tx)) [0 ..]]
+      narrow (_, tx) = groups tx <= wideTx
+      asked = concatMap keys (filter narrow txs)
   found <- case asked of
     [] -> return []
     _ -> retrieveManyCF r (spenderCF r.db) asked
   let byKey = Map.fromList [(k, m) | (k, Just (SpenderVal m)) <- zip asked found]
       keyed x = IntMap.unions [m | k <- keys x, Just m <- [Map.lookup k byKey]]
-  forM tds $ \x@(h, td) -> do
-    chain <- if narrow x then return (keyed x) else getChainSpenders r h
-    return (TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders chain))
+  forM txs $ \x@(h, _) -> if narrow x then return (keyed x) else getChainSpenders r h
 
 -- | The number of groups of outputs above which the spenders of a
 -- transaction are read with a scan instead of by key.
