@@ -47,6 +47,7 @@ import Control.Exception (evaluate)
 import Control.Monad (foldM, foldM_, forM, forM_, when)
 import Data.Aeson.Encoding (encodingToLazyByteString, list)
 import Data.List (isPrefixOf, sort)
+import Data.Maybe (catMaybes)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString, word64LE)
@@ -76,7 +77,7 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin (BlockNode (..), headerWork)
 import Haskoin.Node (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
-import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces)
+import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Query qualified as Q
@@ -215,21 +216,29 @@ blockRead store rounds = withStore store $ \db -> do
         once = concat <$> (mapM snd =<< q.getBlockTransactions 100 b)
         rawByKey = concat <$> mapM snd (blockBytePieces q 100 b)
         rawOnce = concat <$> (mapM snd =<< q.getBlockTxBytes 100 b)
-        json = BL.toStrict . encodingToLazyByteString . list (marshalEncoding btcRegTest)
     hPutStrLn stderr (printf "%s block at %d: %d transactions" name b.height (length b.txs))
-    let line what (reads', times) = printf "  %-22s %10.1f ms %8d read calls" (what :: String) (median times) reads'
-        measure what act = do
-          (x, reads', times) <- timed rounds act
-          hPutStrLn stderr (line what (reads', times))
-          pure x
     bOnce <- measure "JSON, read once" (json <$> once)
     dOnce <- measure "raw, read once" (B.concat <$> rawOnce)
     aByKey <- measure "JSON, by key" (json <$> byKey)
     cByKey <- measure "raw, by key" (B.concat <$> rawByKey)
     hPutStrLn stderr (printf "  %d bytes of JSON, %d raw" (B.length aByKey) (B.length cByKey))
     when (aByKey /= bOnce || cByKey /= dOnce) (die ("the reads differ for the " <> name <> " block"))
+  -- the route /transactions?txids= on the settled block: one request for
+  -- so many of its transactions, read by key; the JSON must be that of
+  -- the same transactions read once
+  hPutStrLn stderr "settled block, /transactions?txids= (getTransactions):"
+  whole <- concat <$> (mapM snd =<< q.getBlockTransactions 100 settledBlock)
+  forM_ [1000, 6000] $ \n -> do
+    found <- measure (printf "%d txids" n) (json . catMaybes <$> getTransactions q (take n settledBlock.txs))
+    when (found /= json (take n whole)) (die (printf "the transactions of %d ids differ" n))
   closeGenerations gens
   where
+    json = BL.toStrict . encodingToLazyByteString . list (marshalEncoding btcRegTest)
+    line what (reads', times) = printf "  %-22s %10.1f ms %8d read calls" (what :: String) (median times) reads'
+    measure what act = do
+      (x, reads', times) <- timed rounds act
+      hPutStrLn stderr (line what (reads', times))
+      pure x
     blockAt q h = do
       hashes <- q.getBlocksAtHeight h
       case hashes of
