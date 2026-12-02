@@ -108,6 +108,13 @@ memorySpec = describe "the memory of firstBuild" $ do
     withFolderOf [] $ \out ->
       fmap (const ()) <$> grownAt (releaseOf IdStarts) (320 * mebibyte) (buildSettings out) {memory = Just (256 * mebibyte)} blocksFolder
         `shouldReturn` Right ()
+  it "gives step 4 the budget less the memory that the caller reserved beside it, and the steps before it all of it" $
+    builtIndex (\settings -> settings {reserved = 1024 * mebibyte}) blocksFolder $ \_ events ->
+      [ (step, bytes <= budget - 1024 * mebibyte)
+      | MachineRead (Machine _ budget _) <- events,
+        Started step (Machine _ bytes _) <- events
+      ]
+        `shouldBe` [(ScanStep, False), (SpendersStep, False), (TxidsStep, False), (AddressesStep, True)]
   it "stops the build before any step when the setting is no more than what the map took: a setting of no memory" $
     withFolderOf [] $ \out -> do
       (result, events) <- wholeBuild (buildSettings out) {memory = Just 0} blocksFolder
