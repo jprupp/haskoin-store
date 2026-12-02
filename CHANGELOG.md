@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [2.1.0]
+## [2.1.0] - 2026-12-02
 
 A store whose node is given with `--node-rpc` says that its mempool is in
 sync a moment after it has its blocks, where it waited twenty seconds
