@@ -119,6 +119,21 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   read whole are read with the advice `POSIX_FADV_SEQUENTIAL` and
   dropped from the memory of the system once read (`readStart`, with the
   arena of the scan, is now in `Settled.Build.Drive`).
+- The second round on the bootstrap, after its run on Bitcoin took
+  1 h 07 min on the owner's server (`docs/bootstrap.md`, "The second
+  round"). SHA-256 with AVX2 loads the words of eight blocks with one
+  load each and a transposition, takes the round constants from memory
+  and needs one operation less for the majority: 66 to 54 ns a
+  compression. The scan checks the undo records 32 at a time, with the
+  batch functions, where each was one long hash alone; and the numbers
+  of the files are read and written with one load or store, not a loop
+  of bytes (the digest of an output 81 to 47 ns). The scan kernel takes
+  29% less processor time with AVX2 and no SHA instructions. The block
+  files of the scan and of the coins step are unmasked a piece of 1 MiB
+  at a time as they are read (`readStartWith`), in the caches of the
+  processor, and not at all for a folder without a key. The coins step
+  grouped its blocks by file in a quadratic way, as two places of the
+  REST source did: the first file of Bitcoin holds 120,000 blocks.
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
   -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
   ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.

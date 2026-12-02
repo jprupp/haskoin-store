@@ -503,7 +503,8 @@ loadFile run blocks = do
       let unmaskPiece piece offset size = when masked $ do
             ((), time) <- timed (unmaskInPlace run.node.key offset piece size)
             modifyIORef' spent (+ time)
-      ((memory, got), both) <- timed (readStartWith unmaskPiece run.arena (run.node.path </> fileName kind blocks.file) wanted)
+      let path = run.node.path </> fileName kind blocks.file
+      ((memory, got), both) <- timed (readStartWith unmaskPiece run.arena path wanted)
       unmasking <- readIORef spent
       -- No copy: the bytes stay in the memory of the arena
       bytes <- unsafePackCStringLen (castPtr memory, got)
