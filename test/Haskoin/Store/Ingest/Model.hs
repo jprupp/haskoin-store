@@ -131,6 +131,9 @@ data Disturbance
     Blocks
   | -- | the store is out of sync for a while
     Desyncs
+  | -- | the chain moves by more than a block or two, and the store is
+    -- out of sync until it has the blocks
+    Moves
   | -- | a peer goes, and comes back
     PeerDrops
   | -- | the pool does not answer
@@ -160,7 +163,9 @@ data Node = Node
 data ToNode = MGet ![H] | MSweep
   deriving (Eq, Ord, Show)
 
-data ToStore = MInv ![H] | MTx !H | MNotFound ![H]
+-- | What a node sends; 'MDone' is what its RPC says when it has named its
+-- whole mempool, and a peer never sends.
+data ToStore = MInv ![H] | MTx !H | MNotFound ![H] | MDone
   deriving (Eq, Ord, Show)
 
 -- | A question to the pool, or an offer with whether it is vouched for.
@@ -200,7 +205,7 @@ parentsOf (B ps) = ps
 -- | How far back a time matters in the worlds here: beyond the life of an
 -- orphan, every age is the same.
 horizon :: Scenario -> Tick
-horizon sc = sc.config.orphanLife + sc.config.patience + 2
+horizon sc = sc.config.orphanLife + max sc.config.patience sc.config.sweepWait + 2
 
 settled :: World -> Set H
 settled w = w.pool `Set.union` w.confirmed
@@ -336,9 +341,10 @@ feed sc input w = do
   -- decided on all that each such node named when it was last asked and
   -- has had ever since.
   --
-  -- The machine takes a source to have answered when as long passed as
-  -- a request is given (A10). A world in which requests get no answer in
-  -- time breaks that on purpose, and is not held to this.
+  -- The machine takes a peer to have answered when as long passed as it
+  -- is given (A10), and the RPC of a node when it says so. A world in
+  -- which requests get no answer in time breaks A10 on purpose, and is
+  -- not held to this.
   when (Timeouts `notElem` sc.disturbances && standing before /= PoolSynced && standing after == PoolSynced) $ do
     check "the pool is said to be in sync while a node of the operator has not answered for its mempool" $
       and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, trustedHere p]
@@ -355,12 +361,15 @@ feed sc input w = do
   -- between the two it is a stranger to the machine, and this is not asked.
   case input of
     PeerUp p _ | p `elem` sc.owned -> return ()
+    SourceUp p | p `elem` sc.owned -> return ()
     _ ->
       check "the pool is said to be in sync, or syncing, with no node of the operator to measure it against" $
         (standing after == PoolUnknown) == not (or [trustedHere p | p <- Map.keys w.nodes])
-  -- and a pool that lost what it had is not in sync
+  -- and a pool that lost what it had is not in sync, nor one whose chain
+  -- moved far
   case input of
     Emptied -> check "the pool lost what it had and is still said to be in sync" (standing after /= PoolSynced)
+    Moved -> check "the chain moved far and the pool is still said to be in sync" (standing after /= PoolSynced)
     _ -> return ()
   -- Until the store first has its blocks, nothing that a peer names or
   -- sends is taken in, and nothing is asked for it.
@@ -460,20 +469,23 @@ calm sc w = if null moves then idle else moves
       MInv hs -> Named p hs
       MTx h -> Body (Just p) h (B (Map.findWithDefault [] h sc.txs))
       MNotFound hs -> Missing p hs
+      MDone -> Answered p
 
 -- | What a node does with a message of the store (A2, A3).
 nodeReads :: Scenario -> P -> ToNode -> World -> World
 nodeReads sc p msg w = case Map.lookup p w.nodes of
   Nothing -> w
   Just node -> case msg of
+    -- the RPC of a node says when it has named all of it, an empty
+    -- mempool too
     MSweep
-      | Set.null node.has -> w
+      | Set.null node.has -> if rpc then w {toStore = Map.adjust (|> MDone) p w.toStore} else w
       | otherwise ->
           w
             { nodes = Map.insert p node {told = Set.union node.told node.has, answered = node.has} w.nodes,
               -- A5: parents before children, unless the world is one
               -- that breaks it
-              toStore = Map.adjust (|> MInv (sortOn inOrder (Set.toAscList node.has))) p w.toStore
+              toStore = Map.adjust (\q -> done (q |> MInv (sortOn inOrder (Set.toAscList node.has)))) p w.toStore
             }
     MGet hs ->
       let (found, lost) = (filter (`Set.member` node.has) hs, filter (`Set.notMember` node.has) hs)
@@ -481,6 +493,8 @@ nodeReads sc p msg w = case Map.lookup p w.nodes of
           reply = foldl' (|>) (fromMaybe' (Map.lookup p w.toStore)) answers
        in w {toStore = Map.insert p reply w.toStore}
   where
+    rpc = p `elem` sc.feeds
+    done q = if rpc then q |> MDone else q
     fromMaybe' = maybe Seq.empty id
     inOrder h = if sc.backwards then negate (depth h) else depth h
     depth :: H -> Int
@@ -543,6 +557,7 @@ disturbed sc w
           all (`Set.member` w.confirmed) (Map.findWithDefault [] h sc.txs)
         ]
       Desyncs -> [("the store is out of sync", feed sc (Synced False) w {inSync = False}) | w.inSync]
+      Moves -> [("the chain moves far", feed sc Moved w {inSync = False}) | w.inSync]
       PeerDrops ->
         [ ( "peer " <> show p <> " is gone",
             feed
@@ -611,13 +626,18 @@ disturbed sc w
 comes :: Scenario -> World -> [(String, Either String World)]
 comes sc w =
   [ ( "peer " <> show p <> " connects",
-      feed sc (PeerUp p node.source) w {nodes = Map.insert p node {online = True} w.nodes}
+      feed sc (connecting p node) w {nodes = Map.insert p node {online = True} w.nodes}
         >>= \x -> if p `elem` sc.owned then feed sc (Own p) x else Right x
     )
   | (p, node) <- Map.toList w.nodes,
     not node.online,
     null [() | OCheck q _ <- toList w.asked, q == p]
   ]
+  where
+    -- the RPC of a node is a source that says when it has answered
+    connecting p node
+      | p `elem` sc.feeds = SourceUp p
+      | otherwise = PeerUp p node.source
 
 -- | T3 at rest: the pool has every transaction of the mempool of every
 -- source that is connected.
@@ -744,6 +764,7 @@ large =
             minWindow = 1,
             maxWindow = 3,
             patience = 2,
+            sweepWait = 2,
             orphanLife = 6,
             retry = 1,
             sweepGap = 2,
@@ -787,6 +808,7 @@ withoutOrder =
             minWindow = 1,
             maxWindow = 2,
             patience = 1,
+            sweepWait = 1,
             orphanLife = 2,
             retry = 1,
             sweepGap = 1,
@@ -841,6 +863,32 @@ scenarios =
     (world "a chain of two, one node: its RPC and a peer that is no source" chain mixed [Mempools, PeerDrops] small)
       { oneNode = True,
         feeds = [1]
+      },
+    -- the same, with the node one of the operator, as the RPC that a
+    -- store is given always is: its readings count for T9, and they are
+    -- whole when the RPC says so, with no time to wait. A reading asked
+    -- before the store gave something up, and answered after, is not
+    -- whole: with room for one id, the store gives the child up as the
+    -- RPC names it.
+    (world "one transaction, one node of the operator: its RPC and a peer that is no source" one mixed wavering small)
+      { oneNode = True,
+        feeds = [1],
+        owned = [1]
+      },
+    (world "a chain of two, room for one id, the RPC of a node of the operator and a peer" chain mixed wavering tight)
+      { oneNode = True,
+        feeds = [1],
+        owned = [1]
+      },
+    -- a long move of the chain: the store says that it is syncing until
+    -- it has the blocks, and then that it has caught up
+    (world "a chain of two, a node of the operator, long moves of the chain" chain [(1, True)] [Mempools, Moves] small)
+      { owned = [1]
+      },
+    (world "one transaction, the RPC of a node of the operator and a peer, long moves" one mixed [Mempools, Moves] small)
+      { oneNode = True,
+        feeds = [1],
+        owned = [1]
       },
     -- T8: peer 1 is a stranger and peer 2 a node of the operator. The
     -- store cannot verify transaction 1, and 2 spends from it.
@@ -925,6 +973,7 @@ scenarios =
           minWindow = 1,
           maxWindow = 2,
           patience = 1,
+          sweepWait = 1,
           orphanLife = 2,
           retry = 1,
           sweepGap = 1,
