@@ -47,7 +47,7 @@ extra-deps:
   - git: /home/jprupp/Source/haskoin-core
     commit: 647347d5fc314d1cecf2cdc8a591b612a9eec963
   - git: /home/jprupp/Source/haskoin-node
-    commit: f86939b386afe758c5e312a121281bec10f74d74
+    commit: da7ae3d89b592ba551d7e5ac1cce118c1acd174c
   - git: /home/jprupp/Source/haskoin-store-data
     commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
