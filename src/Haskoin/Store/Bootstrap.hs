@@ -241,7 +241,8 @@ data Settings = Settings
     -- node with @-coinstatsindex=1@. 'Nothing' when the node cannot be
     -- asked.
     nodeCommitment :: !(Maybe (BlockHeight -> BlockHash -> IO (Either String Text))),
-    -- | keep the temporary files at the end, for a look or a measure
+    -- | keep the temporary files at the end, for a look or a measure,
+    -- those of the steps of the settled files too
     keepTemporary :: !Bool
   }
 
@@ -769,7 +770,10 @@ settledFiles settings ours tell = do
         { Build.processors = settings.processors,
           Build.memory = settings.memory,
           Build.unsettledBlocks = settings.margin,
-          Build.bestBlock = settings.bestBlock
+          Build.bestBlock = settings.bestBlock,
+          -- with --keep, the files of the steps of the build stay too, so
+          -- that a step can be run again on its own, for a measure
+          Build.temporaryFiles = if settings.keepTemporary then Build.KeepTemporaryFiles else Build.DeleteTemporaryFiles
         }
     hook :: IORef (Maybe Counters) -> Build.Event -> IO ()
     hook started event = do

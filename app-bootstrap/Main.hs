@@ -32,7 +32,12 @@ import Haskoin.Node (withConnection)
 import Haskoin.Store.Bootstrap.Peers (peerSource)
 import Haskoin.Store.Bootstrap.Rest (restNode)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
+import Haskoin.Store.Settled.Build.Addresses (AddressesCost (..))
+import Haskoin.Store.Settled.Build.Addresses qualified as Addresses
 import Haskoin.Store.Settled.Build.Scan (ScanCost (..), Scanned (..))
+import Haskoin.Store.Settled.Build.Spenders (Spent (..), SpendersCost (..))
+import Haskoin.Store.Settled.Build.Txids (TxidsCost (..))
+import Haskoin.Store.Settled.Build.Txids qualified as Txids
 import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Options.Applicative
@@ -238,6 +243,8 @@ main = do
   session <- nodeSession opts.rpcSocket
   costs <- newIORef []
   scans <- newIORef Nothing
+  -- the lines of --bench on the threads of the steps after the scan
+  threads <- newIORef []
   manager <- newManager defaultManagerSettings
   -- The chain of the node, when it can be asked: before its files are taken
   best <- case opts.rpc of
@@ -281,6 +288,25 @@ main = do
         Hashed commitment coins -> say (printf "%d coins, which hash to %s" coins (show commitment))
         Checked confirmed -> say ("The commitment of the coins: " <> show confirmed)
         Building (Build.Complete _ _ (Build.ScanDone scanned)) -> modifyIORef' scans (<> scanned.cost)
+        Building (Build.Complete _ _ (Build.SpendersDone Spent {cost = Just c})) ->
+          modifyIORef' threads . (:) $
+            printf "spenders threads: read %.1f s, index %.1f s, join %.1f s, bits %.1f s, write %.1f s; \
+                   \table %.1f s, end %.1f s; %d ranges, %d at once, largest %.0f MB"
+              c.reading c.indexing c.joining c.packing c.writing c.tabling c.finishing c.ranges c.mostAtOnce
+              (mb (fromIntegral c.largestTask))
+        Building (Build.Complete _ _ (Build.TxidsDone Txids.Written {cost = Just c})) ->
+          modifyIORef' threads . (:) $
+            printf "txids threads: read %.1f s, count %.1f s, spread %.1f s, sort %.1f s, table %.1f s, \
+                   \write %.1f s; passes: count %.1f s, spread %.1f s, sort %.1f s, end %.1f s; %d groups"
+              c.reading c.counting c.spreading c.sorting c.tabling c.writing c.countPass c.spreadPasses
+              c.sortPasses c.finishing c.groups
+        Building (Build.Complete _ _ (Build.AddressesDone Addresses.Written {cost = Just c})) ->
+          modifyIORef' threads . (:) $
+            printf "addresses threads: read %.1f s, mark %.1f s, sort %.1f s, pack %.1f s, wait %.1f s, \
+                   \table %.1f s, write %.1f s; start %.1f s, end %.1f s; %d buckets, %d at once, \
+                   \largest %.0f MB"
+              c.reading c.marking c.sorting c.packing c.waiting c.tabling c.writing c.starting c.finishing
+              c.buckets c.mostAtOnce (mb (fromIntegral c.largestBucket))
         _ -> pure ()
   result <- bootstrap settings tell
   when opts.bench $ do
@@ -295,6 +321,7 @@ main = do
     readIORef scans >>= mapM_ (\c ->
       printf "scan threads: read %.1f s, unmask %.1f s, kernel %.1f s, route %.1f s, write %.1f s; end %.1f s\n"
         c.reading c.unmasking c.scanning c.routing c.writing c.finishing)
+    readIORef threads >>= mapM_ putStrLn . reverse
   case result of
     Left failure -> say (describeFailure failure) >> exitFailure
     Right done -> do
