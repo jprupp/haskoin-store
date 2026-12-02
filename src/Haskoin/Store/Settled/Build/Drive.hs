@@ -266,12 +266,14 @@ release (Arena live) memory = mask_ $ do
 -- once. So the system is told that the file is read from start to end,
 -- which makes it read further ahead, and, once the bytes are in the
 -- memory of the arena, that its pages of the file are not needed
--- ('AdviceSequential', 'AdviceDontNeed' of @posix_fadvise@). Without the
--- second, a bootstrap passes its 1.7 TB of reads through the memory in
--- which the system keeps pages of files, where they push out the pages
--- that the same steps write and read again, and those of every other
--- program of the machine. Both are advice: a file system that takes
--- none answers an error, which is ignored.
+-- ('AdviceSequential', 'AdviceDontNeed' of @posix_fadvise@). A
+-- bootstrap of Bitcoin reads 1.6 TB of block files this way, each byte
+-- once in a pass: pages that the system would keep, count against the
+-- memory limit of the unit, and have to free later for the pages that
+-- the same steps write and read again. The effect of the advice was not
+-- measured apart from the other changes of the read path. Both are
+-- advice: a file system that takes none answers an error, which is
+-- ignored.
 readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
 readStart arena path wanted
   | wanted <= 0 = (,0) <$> allocate arena 0

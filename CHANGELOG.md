@@ -63,12 +63,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the tables of the base files of the one before, and the block store
   closes a generation when no view names it, before it deletes its files.
 - `haskoin-store-bootstrap --bench` prints, for each step, the seconds of
-  processor that the process took beside the seconds of the clock, and
-  for the scan the seconds that its threads spent reading, unmasking, in
-  the kernel, routing and writing: a step that waits for the drive, or
-  for a core, now shows. The most memory of a step was the memory at its
-  end, and is now its peak (`Cost`, `Counters` of
-  `Haskoin.Store.Bootstrap`).
+  processor that the process took beside the seconds of the clock, the
+  heap that it allocated, and for the scan the seconds that its threads
+  spent reading, unmasking, in the kernel, routing and writing: a step
+  that waits for the drive, or for a core, now shows. The most memory of
+  a step was the memory at its end, and is now its peak (`Cost`,
+  `Counters` of `Haskoin.Store.Bootstrap`).
+- SHA-256 of many messages at once, eight lanes with AVX2, for a
+  processor without the SHA instructions (`haskoin_store_sha256d_many`,
+  `_pairs`, `haskoin_store_sha256_padded`), and the coins kernel
+  (`cbits/haskoin_store_coins.h`, `Haskoin.Store.Settled.Kernel.Coins`):
+  the unspent outputs of a block with the ids of their transactions.
+  `HASKOIN_STORE_SHA256=portable|avx2|shani` forces an implementation.
 - `haskoin-store-bootstrap` leaves the running hash of the coins in
   `settled/coinhash`, for a store that carries it.
 - The API over the settled files (`docs/settled-api.md`): the readers of the
@@ -78,6 +84,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs now read through. The REST API does not change.
 
 ### Changed
+- The bootstrap is twice as fast inside 4 cores, after its first run on
+  Bitcoin took 2 h 48 min (`docs/bootstrap.md`, "The first bootstrap of
+  Bitcoin"). The scan hashes the ids, the merkle levels and the address
+  keys of a block in batches: half the processor time on a processor
+  without the SHA instructions. The coins step reads its block files
+  ahead through descriptors, as the scan does, where a read of the
+  runtime stopped every core; walks the transactions in C; gives the
+  coins to MuHash3072 in pieces; and writes the bytes of a coin at their
+  place, as the load does: half the processor time for both. The files
+  read whole are read with the advice `POSIX_FADV_SEQUENTIAL` and
+  dropped from the memory of the system once read (`readStart`, with the
+  arena of the scan, is now in `Settled.Build.Drive`).
 - The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
   -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
   ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.

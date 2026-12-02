@@ -152,7 +152,13 @@ import Haskoin.Store.Database.Reader (unspentCF)
 import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStart, release, withArena, withFd, withMemory)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
-import Haskoin.Store.Settled.Kernel.Coins (CoinsRefusal (..), UnspentOutput (..), outputAt, recordCount, unspentOutputs)
+import Haskoin.Store.Settled.Kernel.Coins
+  ( CoinsRefusal (..),
+    UnspentOutput (..),
+    outputAt,
+    recordCount,
+    unspentOutputs,
+  )
 import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
@@ -271,9 +277,9 @@ bucketsFor :: Int -> Int
 bucketsFor unspent = max 1 (min 4096 (unspent `div` 400000 + 1))
 
 -- | How many tasks of 'extractCoins' fit in this many bytes at once, on
--- this many cores: a task holds its block file, 128 MiB, a second copy
--- when the files are masked, and its coins, and what the collector has
--- not freed yet of the transactions that it decoded. 512 MiB each.
+-- this many cores: a task holds its block file, 128 MiB outside the heap,
+-- and the file that is loaded ahead for it, and its coins, and what the
+-- collector has not freed yet of them. 512 MiB each.
 extractAtOnce :: Int -> Int -> Int
 extractAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
 
@@ -379,12 +385,13 @@ coinHashBytes :: ChainFamily -> ByteString -> Word32 -> Word64 -> ByteString -> 
 coinHashBytes chain txid index value script height coinbase = case chain of
   Bitcoin ->
     filled (B.length txid + 16 + compactWidth size + B.length script) $
-      pokeBytes txid >=> pokeLittle 4 (fromIntegral index) >=> pokeLittle 4 code >=> pokeLittle 8 value >=> rest
+      pokeBytes txid >=> pokeLittle 4 wideIndex >=> pokeLittle 4 code >=> pokeLittle 8 value >=> rest
   BitcoinCash ->
-    filled (B.length txid + compactWidth (fromIntegral index) + 4 + compactWidth value + compactWidth size + B.length script) $
-      pokeBytes txid >=> pokeCompact (fromIntegral index) >=> pokeLittle 4 code >=> pokeCompact value >=> rest
+    filled (B.length txid + compactWidth wideIndex + 4 + compactWidth value + compactWidth size + B.length script) $
+      pokeBytes txid >=> pokeCompact wideIndex >=> pokeLittle 4 code >=> pokeCompact value >=> rest
   where
     size = fromIntegral (B.length script) :: Word64
+    wideIndex = fromIntegral index :: Word64
     rest = pokeCompact size >=> pokeBytes script
     code = fromIntegral ((height `shiftL` 1) .|. (if coinbase then 1 else 0)) :: Word64
 
@@ -683,7 +690,8 @@ blockCoins net bits buckets sums height entry places raw start
   | B.length places < 8 * count = Left (TxUndecoded height 0 "the file of transactions is cut")
   | otherwise = case unspentOutputs raw (B.take (8 * count) places) entry.outputCount bits entry.firstOutput of
       Left (i, why) -> Left (TxUndecoded height i (refusal why))
-      Right records -> Right $! hashed (foldl' (\part n -> coin part (outputAt records n)) start [0 .. recordCount records - 1])
+      Right records ->
+        Right $! hashed (foldl' (\part n -> coin part (outputAt records n)) start [0 .. recordCount records - 1])
   where
     -- the coins of the block into the hash, together
     hashed part = part {hash = addCoinBytes part.fresh part.hash, fresh = []}
