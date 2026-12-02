@@ -98,21 +98,48 @@ static int is_sort_of(const uint8_t *records, const uint8_t *original,
     return same;
 }
 
-/* Sorts a copy of "original" and checks the result. */
-static void check_sort(const uint8_t *original, size_t count, size_t rs,
-                       size_t ko, size_t ks)
+/* Sorts a copy of "original" with a spare of "spare_size" bytes, none
+ * when it is SIZE_MAX, checks the result, and gives the sorted copy. */
+static uint8_t *sorted_copy(const uint8_t *original, size_t count, size_t rs,
+                            size_t ko, size_t ks, size_t spare_size)
 {
     size_t size = count * rs;
     uint8_t *records = array_at_end(size);
     if (size)
         memcpy(records, original, size);
     const char *broken = "";
-    int status = haskoin_store_sort(records, size, rs, ko, ks);
+    int status;
+    if (spare_size == SIZE_MAX) {
+        status = haskoin_store_sort(records, size, rs, ko, ks);
+    } else {
+        uint8_t *spare = array_at_end(spare_size);
+        status = haskoin_store_sort_spare(records, size, rs, ko, ks, spare,
+                                          spare_size);
+        free(spare);
+    }
     if (status != HASKOIN_STORE_SORT_OK)
         fail("refused", rs, ko, ks, count);
     else if (!is_sort_of(records, original, count, rs, ko, ks, &broken))
         fail(broken, rs, ko, ks, count);
-    free(records);
+    return records;
+}
+
+/* Sorts a copy of "original" without a spare and with spares of several
+ * sizes, from none to the whole array, and checks each result. A key
+ * that is the whole record gives one result whatever the spare. */
+static void check_sort(const uint8_t *original, size_t count, size_t rs,
+                       size_t ko, size_t ks)
+{
+    size_t size = count * rs;
+    const size_t spares[] = {0, rs, 3 * rs + 1, size / 7, size / 2, size};
+    uint8_t *alone = sorted_copy(original, count, rs, ko, ks, SIZE_MAX);
+    for (size_t i = 0; i < sizeof spares / sizeof spares[0]; i++) {
+        uint8_t *with = sorted_copy(original, count, rs, ko, ks, spares[i]);
+        if (ko == 0 && ks == rs && size && memcmp(alone, with, size) != 0)
+            fail("a spare changed the result", rs, ko, ks, count);
+        free(with);
+    }
+    free(alone);
 }
 
 static uint8_t *random_records(size_t count, size_t rs, int values)

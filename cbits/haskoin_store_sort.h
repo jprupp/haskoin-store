@@ -42,7 +42,17 @@
  * evenly, so about log256 of the count of records passes sort them: three
  * passes for the 14 million records of a bucket of 170 MB.
  *
- * Speed, on one core of an Intel Core Ultra 9 275HX, with GCC 15 at -O2:
+ * Each digit is 8 bits of the key. The first is the 8 bits after those
+ * that every key of the array shares, which a first pass over the keys
+ * finds: the keys of a bucket share their first bits, and a pass on
+ * them would move records for nothing. A group of records that fits in
+ * a spare of memory that the caller gives (haskoin_store_sort_spare) is
+ * sorted out of place: each pass copies the group to the spare, or
+ * back, in the order of the digits, where a pass in place follows a
+ * chain of swaps. haskoin_store_sort.c has the measures.
+ *
+ * Speed, on one core of an Intel Core Ultra 9 275HX, with GCC 15 at -O2,
+ * before the digits at a bit offset and the spare:
  * 29 to 42 million records a second on random keys, and 28 to 37 million
  * on keys whose first 12 bits are the same, as in a bucket, for records
  * of 12 bytes with keys of 8 and 12 bytes and records of 24 bytes with
@@ -59,7 +69,8 @@
  * on a machine with 8 GB, that memory is better spent on buckets twice
  * as large.
  *
- * Memory: the kernel allocates nothing. Its stack is about 6 KB for a
+ * Memory: the kernel allocates nothing. The spare, when the caller
+ * gives one, is memory of the caller. Its stack is about 6 KB for a
  * pass, and 80 bytes for each byte of the key, with GCC 15 at -O2. The key
  * is at most HASKOIN_STORE_SORT_MAX_KEY bytes, twice the 32 bytes of the
  * largest record that the first build plans, so the stack stays under 12
@@ -103,5 +114,19 @@ enum haskoin_store_sort_status {
  */
 int haskoin_store_sort(void *records, size_t size, size_t record_size,
                          size_t key_offset, size_t key_size);
+
+/*
+ * The same sort, faster, with "spare_size" bytes of memory at "spare"
+ * that the call may write anything to: a few MiB are enough
+ * (haskoin_store_sort.c). The same array and the same size of spare
+ * give the same result. Records with equal keys and other bytes may
+ * come out in another order with another size: a caller whose keys
+ * are unique, or are the whole record, gets one result whatever the
+ * spare. "spare" may be NULL, and then the call is haskoin_store_sort.
+ * The spare must not overlap the records.
+ */
+int haskoin_store_sort_spare(void *records, size_t size, size_t record_size,
+                             size_t key_offset, size_t key_size, void *spare,
+                             size_t spare_size);
 
 #endif

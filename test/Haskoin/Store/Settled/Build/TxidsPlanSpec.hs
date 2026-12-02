@@ -23,22 +23,26 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "planTxids" $ do
-    it "gives 4 processors with 8 GiB 4 threads, 267 buckets and groups of 7,258,173,196 bytes: three passes" $
+    it "gives 4 processors with 8 GiB 4 threads, 267 buckets and groups of 7,253,978,892 bytes: three passes" $
       -- 8,589,934,592 less an eighth, 1,073,741,824, less 4 chunks of
-      -- 33,554,432, twice 61,140,506 and 1,520,832
+      -- 33,554,432 and 4 spares of 1,048,576, twice 61,140,506 and
+      -- 1,520,832
       planTxids (Machine 4 (8 * gib) 1024) mainnet
-        `shouldBe` Plan {tasks = 4, buckets = 267, chunkStarts = 4194304, groupBytes = 7258173196}
+        `shouldBe` Plan {tasks = 4, buckets = 267, chunkStarts = 4194304, groupBytes = 7253978892}
     it "says that this plan holds 7 GiB: all the memory but the eighth that it leaves" $
-      -- 4 × 33,554,432 + 7,258,173,196 + 2 × 61,140,506 + 1,520,832
+      -- 4 × (33,554,432 + 1,048,576) + 7,253,978,892 + 2 × 61,140,506
+      -- + 1,520,832
       planMemory (planTxids (Machine 4 (8 * gib) 1024) mainnet) mainnet `shouldBe` 7516192768
     it "gives 24 processors with 32 GiB groups larger than all the records: one pass" $
       -- 34,359,738,368 less 4,294,967,296, less 24 chunks of
-      -- 33,554,432, twice 61,140,506 and 1,520,832
+      -- 33,554,432 and 24 spares of 1,048,576, twice 61,140,506 and
+      -- 1,520,832
       planTxids (Machine 24 (32 * gib) 1024) mainnet
-        `shouldBe` Plan {tasks = 24, buckets = 267, chunkStarts = 4194304, groupBytes = 29135662860}
-    it "says that this plan holds the chunks, all the records, the tables and the counts" $
-      -- 24 × 33,554,432 + 17,870,493,108 + 2 × 61,140,506 + 1,520,832
-      planMemory (planTxids (Machine 24 (32 * gib) 1024) mainnet) mainnet `shouldBe` 18799601320
+        `shouldBe` Plan {tasks = 24, buckets = 267, chunkStarts = 4194304, groupBytes = 29110497036}
+    it "says that this plan holds the chunks, the spares, all the records, the tables and the counts" $
+      -- 24 × (33,554,432 + 1,048,576) + 17,870,493,108 + 2 × 61,140,506
+      -- + 1,520,832
+      planMemory (planTxids (Machine 24 (32 * gib) 1024) mainnet) mainnet `shouldBe` 18824767144
     it "keeps buckets of 64 MiB, two to a group, with a memory too small for two of them" $
       -- 268,435,456 less 33,554,432, less 2 chunks, twice 61,140,506 and
       -- 1,520,832 leaves 43,970,316 bytes, below 2 × 67,108,864
@@ -51,13 +55,14 @@ spec = do
       -- 4 chunks of 33,554,432 are a quarter of 512 MiB
       (planTxids (Machine 24 (512 * mib) 1024) mainnet).tasks `shouldBe` 4
     it "gives the 530 transactions of the regtest chain one bucket and chunks of their size" $
-      -- 530 × 12 = 6,360 bytes. A chunk of 530 × 8 = 4,240 bytes. 1 GiB
-      -- less 134,217,728, less 4 × 4,240, twice 2 × 14 and 2 × 8
+      -- 530 × 12 = 6,360 bytes. A chunk of 530 × 8 = 4,240 bytes, a
+      -- spare of 3,180. 1 GiB less 134,217,728, less 4 × (4,240 +
+      -- 3,180), twice 2 × 14 and 2 × 8
       planTxids (Machine 4 gib 1024) 530
-        `shouldBe` Plan {tasks = 4, buckets = 1, chunkStarts = 4194304, groupBytes = 939507064}
-    it "says that the regtest plan holds 23,392 bytes" $
-      -- 4 × 4,240 + 6,360 + 2 × 28 + 2 × 8 × 1 × 1
-      planMemory (planTxids (Machine 4 gib 1024) 530) 530 `shouldBe` 23392
+        `shouldBe` Plan {tasks = 4, buckets = 1, chunkStarts = 4194304, groupBytes = 939494344}
+    it "says that the regtest plan holds 36,112 bytes" $
+      -- 4 × (4,240 + 3,180) + 6,360 + 2 × 28 + 2 × 8 × 1 × 1
+      planMemory (planTxids (Machine 4 gib 1024) 530) 530 `shouldBe` 36112
     it "gives a chain of no transaction one bucket" $
       (planTxids (Machine 1 gib 1024) 0).buckets `shouldBe` 1
 
