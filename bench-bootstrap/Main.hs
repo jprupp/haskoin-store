@@ -32,10 +32,21 @@
 -- takes over and imports the blocks above the end height, without
 -- validation; @fold@ folds so many of them, in a process of its own, and
 -- prints its seconds and the most memory of the process.
+--
+-- @block-read@ times the transactions of a block, as the routes
+-- @\/transactions\/block\/:hash@ and its raw form read them
+-- ('Haskoin.Store.Common.getBlockTransactions',
+-- 'Haskoin.Store.Common.getBlockTxBytes'), against the reads by key of
+-- before, for the largest settled block and the largest block of the tip
+-- layer of a store that @fold-prepare@ left: the median of so many rounds,
+-- and the read calls of the process for one (@syscr@ of
+-- @\/proc\/self\/io@). The JSON and the bytes of both must be the same.
 module Main (main) where
 
-import Control.Monad (foldM, foldM_, forM_, when)
-import Data.List (isPrefixOf)
+import Control.Exception (evaluate)
+import Control.Monad (foldM, foldM_, forM, forM_, when)
+import Data.Aeson.Encoding (encodingToLazyByteString, list)
+import Data.List (isPrefixOf, sort)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString, word64LE)
@@ -65,9 +76,12 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin (BlockNode (..), headerWork)
 import Haskoin.Node (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
+import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (emptyPool)
+import Haskoin.Store.Database.Query.Settled (settledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader, withLayeredReader)
 import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer (runWriter)
@@ -81,11 +95,14 @@ import Haskoin.Store.Settled.Node.BlocksFolder
     withNodeFile,
   )
 import Haskoin.Store.Settled.Generations (closeGenerations, generationAt, newGenerations)
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
 import Haskoin.Store.Settled.Join (baseBytes, recentBytes)
 import Haskoin.Store.Settled.Read (Generation (..))
+import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..))
 import Haskoin.Store.Settled.Read.Index (Index (..))
 import Haskoin.Store.TipLayer.Fold (finishJoin, foldStore, prepareJoin)
 import Haskoin.Store.TipLayer.Start (takeOver)
+import Haskoin.Util.Marshal (MarshalJSON (..))
 import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
 import Haskoin.Validation.NodeFiles (Place (..), blockRecordBytes, readBlock, undoRecordBytes)
@@ -133,12 +150,14 @@ main =
     ["fold-prepare", store, node] -> foldPrepare store node
     ["fold", store, blockCount] | Just n <- readMaybe blockCount -> foldMeasure store n
     ["join", store] -> joinMeasure store
+    ["block-read", store, rounds] | Just n <- readMaybe rounds -> blockRead store n
     _ ->
       die . unlines $
         [ "usage: bootstrap-chain FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
           "       bootstrap-chain fold-prepare STORE-FOLDER NODE-BLOCKS-FOLDER",
           "       bootstrap-chain fold STORE-FOLDER BLOCKS",
-          "       bootstrap-chain join STORE-FOLDER"
+          "       bootstrap-chain join STORE-FOLDER",
+          "       bootstrap-chain block-read STORE-FOLDER ROUNDS"
         ]
 
 -- | The database of a bootstrapped store (the folder of its network, with
@@ -174,6 +193,71 @@ foldPrepare store node = do
     foldM_ next top.work [b | b <- chain, b.block.height > taken.height]
     done <- getMonotonicTime
     hPutStrLn stderr (printf "imported the blocks above %d in %.1f s" taken.height (done - started))
+
+-- | Times the transactions of the largest settled block and of the
+-- largest block of the tip layer, read once and read by key: see the head
+-- of the module.
+blockRead :: FilePath -> Int -> IO ()
+blockRead store rounds = withStore store $ \db -> do
+  now <- Q.getSettled db >>= maybe (die "no settled files") pure
+  gens <- newGenerations btcRegTest (store </> "settled") (store </> "blocks")
+  generation <- generationAt gens now.generation
+  best <- Q.getBestBlock db >>= maybe (die "no best block") pure
+  top <- Q.getBlock db best >>= maybe (die "no best block data") pure
+  let q = settledRead generation now.height db emptyPool
+      count h = maybe 0 (\e -> e.txCount) (generation.chain.entryAt h)
+      settledTop = snd (maximum [(count h, h) | h <- [1 .. now.height]])
+  settledBlock <- blockAt q settledTop
+  tips <- mapM (blockAt q) [now.height + 1 .. top.height]
+  let tipBlock = snd (maximum [(length b.txs, b) | b <- tips])
+  forM_ [("settled", settledBlock), ("tip layer", tipBlock)] $ \(name, b) -> do
+    let byKey = concat <$> mapM snd (blockTxPieces q 100 b)
+        once = concat <$> (mapM snd =<< q.getBlockTransactions 100 b)
+        rawByKey = concat <$> mapM snd (blockBytePieces q 100 b)
+        rawOnce = concat <$> (mapM snd =<< q.getBlockTxBytes 100 b)
+        json = BL.toStrict . encodingToLazyByteString . list (marshalEncoding btcRegTest)
+    (a, aReads, aTimes) <- timed rounds (json <$> byKey)
+    (b', bReads, bTimes) <- timed rounds (json <$> once)
+    (c, cReads, cTimes) <- timed rounds (B.concat <$> rawByKey)
+    (d, dReads, dTimes) <- timed rounds (B.concat <$> rawOnce)
+    when (a /= b' || c /= d) (die ("the reads differ for the " <> name <> " block"))
+    hPutStrLn stderr $
+      printf "%s block at %d: %d transactions, %d bytes of JSON, %d raw" name b.height (length b.txs) (B.length a)
+        (B.length c)
+    let line what (reads', times) = printf "  %-22s %8.1f ms %7d read calls" (what :: String) (median times) reads'
+    mapM_ (hPutStrLn stderr . uncurry line)
+      [ ("JSON, by key", (aReads, aTimes)),
+        ("JSON, read once", (bReads, bTimes)),
+        ("raw, by key", (cReads, cTimes)),
+        ("raw, read once", (dReads, dTimes))
+      ]
+  closeGenerations gens
+  where
+    blockAt q h = do
+      hashes <- q.getBlocksAtHeight h
+      case hashes of
+        hash : _ -> q.getBlock hash >>= maybe (die ("no block at " <> show h)) pure
+        [] -> die ("no block at " <> show h)
+    -- the result of an action, the read calls of its first run, and the
+    -- milliseconds of each run
+    timed n act = do
+      before <- readCalls
+      first' <- act >>= \x -> B.length x `seq` pure x
+      after <- readCalls
+      times <- forM [1 .. n] $ \_ -> do
+        started <- getMonotonicTime
+        x <- act
+        _ <- evaluate (B.length x)
+        done <- getMonotonicTime
+        pure ((done - started) * 1000)
+      pure (first', after - before, times :: [Double])
+    median xs = case drop (length xs `div` 2) (sort xs) of
+      x : _ -> x
+      [] -> 0
+    readCalls :: IO Int
+    readCalls = do
+      io <- readFile "/proc/self/io"
+      length io `seq` pure (sum [read n | l <- lines io, ["syscr:", n] <- [words l]])
 
 -- | The peak of the resident set of the process, as the system says it.
 peakMemory :: IO String
