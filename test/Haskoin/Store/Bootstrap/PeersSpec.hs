@@ -153,7 +153,7 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
               }
       -- stopped a third of the way through the blocks
       stoppedAt <- newIORef 0
-      first <- bootstrap (viaPeers 2000 "peers") $ \case
+      first <- bootstrap (viaPeers 500 "peers") $ \case
         Progress TakeStep n total | total > 0, 3 * n >= total -> writeIORef stoppedAt n >> throwIO StopHere
         _ -> pure ()
       either describeFailure (const "taken whole") first `shouldSatisfy` isInfixOf "StopHere"
@@ -169,7 +169,7 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
               done <- readIORef frozen
               when (not done && n < total) (writeIORef frozen True >> freezeNode p 2 kind)
             _ -> pure ()
-      second <- bootstrap (viaPeers 2000 "peers") freeze `finally` thawNode p 2 kind
+      second <- bootstrap (viaPeers 500 "peers") freeze `finally` thawNode p 2 kind
       viaPeers' <- either (fail . describeFailure) pure second
       viaPeers' `shouldBe` fromFiles
       readIORef frozen `shouldReturn` True
@@ -238,7 +238,7 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
                   show (round (fromIntegral n / secs) :: Int),
                   "blocks/s,",
                   show (fromIntegral bytes / secs / 1e6),
-                  "MB/s (the last second of polling included)"
+                  "MB/s"
                 ]
           _ -> expectationFailure "no progress of the download"
   [] -> expectationFailure "no node"
@@ -274,18 +274,19 @@ withThree kind go =
        in c {command = c.command <> if i == (0 :: Int) then ["-coinstatsindex=1"] else ["-addnode=127.0.0.1:18444"]}
 
 -- | Three thousand blocks on the first node: those of 'varied', forty
--- blocks of ten payments to three hundred addresses each, about 100 kB a
--- block, empty blocks, and payments near the tip; then the two other
--- nodes synced to it.
+-- blocks of eight payments to 2,500 addresses each, about 700 kB a block
+-- (a payment of 85 kB, under the 100 kB of a standard transaction), empty
+-- blocks, and payments near the tip; then the two other nodes synced to
+-- it.
 chainOfThree :: NodeKind -> Node -> [Node] -> IO ()
 chainOfThree kind n0 nodes = do
   let net = nodeNetwork kind
   ensureWallet n0
   void (varied kind n0)
   miner <- getNewAddress n0
-  let addresses = mapMaybe (\i -> addrToText net (PubKeyAddress (ripemd160 (C8.pack (show i))))) [1 .. 300 :: Int]
+  let addresses = mapMaybe (\i -> addrToText net (PubKeyAddress (ripemd160 (C8.pack (show i))))) [1 .. 2500 :: Int]
   forM_ [1 .. 40 :: Int] $ \b -> do
-    replicateM_ 10 (void (sendMany n0 [(a, 1000) | a <- addresses]))
+    replicateM_ 8 (void (sendMany n0 [(a, 1000) | a <- addresses]))
     void (generateTo n0 1 miner)
     void (generateTo n0 (b `mod` 7) miner)
   height <- blockCount n0

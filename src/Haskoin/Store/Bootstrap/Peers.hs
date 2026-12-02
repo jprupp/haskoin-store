@@ -39,7 +39,11 @@
 --    no connection is opened before it: it learns only of the peers that
 --    connect after it subscribed to their events. A block that
 --    it hands over before the target is pinned waits for it, which its
---    memory budget bounds.
+--    memory budget bounds. Once the target is pinned, every peer is
+--    disconnected and connected again: the downloader learns how far the
+--    chain of a peer goes from the answer to a question it asks at the
+--    connection, and that answer is lost when it names a header that the
+--    node has not stored yet (a gap of haskoin-node).
 -- 3. __Records.__ Each block file is read again, a task for each file on
 --    every core. Each output that can be spent leaves a record of what it
 --    is (the start of its id, its index, its height and place, whether a
@@ -122,8 +126,10 @@ import Control.Concurrent.STM
     modifyTVar',
     newTBQueueIO,
     newTVarIO,
+    check,
     readTBQueue,
-    readTVarIO,
+    readTVar,
+    registerDelay,
     tryReadTBQueue,
     writeTBQueue,
   )
@@ -183,6 +189,9 @@ import Haskoin.Node
     chainGetBest,
     chainGetParents,
     chainHasHeaders,
+    OnlinePeer (..),
+    getPeers,
+    killPeer,
     noApplication,
     nullApplication,
     withNode,
@@ -461,6 +470,13 @@ download net source margin magic target build report = do
             putMVar ready ()
             chain <- pinned node
             putMVar target' chain
+            -- A peer is asked how far its chain goes when it connects, and
+            -- once more when the headers are synced; an answer whose last
+            -- header the chain has not stored yet is lost, and a quiet
+            -- peer is then never asked for a block. Connected again now,
+            -- each is asked from a header that the chain has. The static
+            -- peers come back within seconds.
+            getPeers node.peerMgr >>= mapM_ (killPeer . (.mailbox))
             let wanted = V.length chain - 1
             report stored wanted
             unless (stored >= wanted) (waitFor dl count wanted stored)
@@ -517,9 +533,14 @@ download net source margin magic target build report = do
     work = build </> "peers"
     waitFor dl count wanted from = go from =<< getMonotonicTime
       where
+        -- at each sync of the writer, or each second without one
         go before since = do
-          threadDelay 1000000
-          now <- readTVarIO count
+          timer <- registerDelay 1000000
+          now <- atomically $ do
+            n <- readTVar count
+            late <- readTVar timer
+            check (n /= before || late)
+            pure n
           downloadStats dl >>= source.watch
           report now wanted
           clock <- getMonotonicTime
