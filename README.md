@@ -342,6 +342,7 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--mempool-timeout` | `MEMPOOL_TIMEOUT` | `14` | Days after which unconfirmed transactions are deleted (0 = never) |
+| `--mempool-wait` | `MEMPOOL_WAIT` | `20` | Seconds that a peer asked for its mempool is given to name all of it, at least 1. The protocol has no word for the end of the answer, so the store waits this long before it says that its mempool is `synced` (`/health`). The node of `--node-rpc` says when it has named all of it and is not waited for. A regtest whose only node is a peer may set 1 or 2 |
 
 ### Web server and limits
 
@@ -486,7 +487,7 @@ What to know of the mempool is in the `mempool` object of `/health`:
 | Field | What it says |
 | --- | --- |
 | `sources` | How many nodes the store can read a whole mempool from |
-| `sync` | How the mempool stands with the mempools of your nodes, in one word. `syncing`: the store has not yet read your node and taken in all that it named, since it started or since Redis lost its data, and shows fewer unconfirmed transactions than the node meanwhile; for twenty seconds at least after a start. `synced`: it has. `unknown`: the store has no node of yours to read a whole mempool from, only strangers or nobody, and cannot tell |
+| `sync` | How the mempool stands with the mempools of your nodes, in one word. `syncing`: the store has not yet read your node and taken in all that it named, since it started, since Redis lost its data, or since the chain moved by more than two blocks at once, and shows other unconfirmed transactions than the node meanwhile. After a start, a node that is a peer is given `--mempool-wait`, twenty seconds by default, to name its mempool; the node of `--node-rpc` says when it has, and a store on a regtest with it says `synced` a moment after it has its blocks. `synced`: it has. `unknown`: the store has no node of yours to read a whole mempool from, only strangers or nobody, and cannot tell |
 | `known`, `held` | How many transactions are on their way to the mempool, and how many of them the store holds |
 | `dirty` | Whether the store gave something up and is about to read its sources again |
 

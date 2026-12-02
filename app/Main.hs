@@ -133,6 +133,7 @@ data Config = Config
     blockStall :: !Int,
     blockPing :: !Int,
     maxPeerLife :: !Int,
+    mempoolWait :: !Int,
     mempoolTimeout :: !Int,
     maxPeers :: !Int,
     statsd :: !Bool,
@@ -224,6 +225,8 @@ defConfig = do
     env "BLOCK_PING" 5 readMaybe
   maxPeerLife <-
     env "MAX_PEER_LIFE" (48 * 3600) readMaybe
+  mempoolWait <-
+    env "MEMPOOL_WAIT" 20 readMaybe
   maxPeers <-
     env "MAX_PEERS" 20 readMaybe
   statsd <-
@@ -684,6 +687,19 @@ config c = do
         <> helpEnv "MAX_PEER_LIFE" "Longest connection to a peer found by discovery; the peers of --peer are kept"
         <> showDefault
         <> value c.maxPeerLife
+  mempoolWait <-
+    option auto $
+      metavar "SECONDS"
+        <> long "mempool-wait"
+        <> helpEnv
+          "MEMPOOL_WAIT"
+          ( unwords
+              [ "How long a peer asked for its mempool is given to name all of it, before the store",
+                "says that its mempool is in sync; the node of --node-rpc says when it has, and is not waited for"
+              ]
+          )
+        <> showDefault
+        <> value c.mempoolWait
   maxPeers <-
     option auto $
       metavar "COUNT"
@@ -894,6 +910,9 @@ main = handle startupError $ do
   -- the cache of xpubs cannot be turned off: its size is all that is set
   when (c.redisMaxXPubs < 1) $
     misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be at least 1"
+  -- a peer that is given no time has named nothing
+  when (c.mempoolWait < 1) $
+    misconfigured "--mempool-wait (or MEMPOOL_WAIT) must be at least 1 second"
   -- the ZeroMQ socket announces, and what it announces is fetched over
   -- the RPC: one without the other is no peer
   when (not (null c.nodeZmq) && null c.nodeRpc) $
@@ -981,6 +1000,7 @@ run cfg =
             blockStall = fromIntegral cfg.blockStall,
             blockPing = fromIntegral cfg.blockPing,
             maxPeerLife = fromIntegral cfg.maxPeerLife,
+            mempoolWait = fromIntegral cfg.mempoolWait,
             connect = withConnection,
             nodePeerRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
             nodePeerRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
