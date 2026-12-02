@@ -709,9 +709,11 @@ ingestCfg begun cfg node db member validation =
         case here of
           -- no block yet: the whole chain is ahead
           Nothing -> return (fromIntegral top.height)
-          Just b -> do
-            split <- chainGetSplitBlock node.chain b top
-            return (fromIntegral (top.height - split.height) + fromIntegral (b.height - split.height)),
+          Just b ->
+            chainGetSplitBlock node.chain b top >>= \case
+              Just split -> return (fromIntegral (top.height - split.height) + fromIntegral (b.height - split.height))
+              -- no block in common: all of both
+              Nothing -> return (fromIntegral top.height + fromIntegral b.height),
       stats = cfg.stats,
       logger = withSource "Ingest" cfg.logger
     }
