@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   one only: `Settled.Generations` opens a later one by its manifest, on
   the tables of the base files of the one before, and the block store
   closes a generation when no view names it, before it deletes its files.
+- `haskoin-store-bootstrap --bench` prints, for each step, the seconds of
+  processor that the process took beside the seconds of the clock, and
+  for the scan the seconds that its threads spent reading, unmasking, in
+  the kernel, routing and writing: a step that waits for the drive, or
+  for a core, now shows. The most memory of a step was the memory at its
+  end, and is now its peak (`Cost`, `Counters` of
+  `Haskoin.Store.Bootstrap`).
 - `haskoin-store-bootstrap` leaves the running hash of the coins in
   `settled/coinhash`, for a store that carries it.
 - The API over the settled files (`docs/settled-api.md`): the readers of the

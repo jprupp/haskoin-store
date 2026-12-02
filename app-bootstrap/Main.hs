@@ -27,6 +27,8 @@ import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf)
 import Haskoin.Store.Bootstrap.Rest (restNode)
+import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
+import Haskoin.Store.Settled.Build.Scan (ScanCost (..), Scanned (..))
 import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Options.Applicative
@@ -126,6 +128,7 @@ main = do
   opts <- execParser (info (options <**> helper) (fullDesc <> progDesc "Bootstrap a Haskoin Store from a node"))
   session <- nodeSession opts.rpcSocket
   costs <- newIORef []
+  scans <- newIORef Nothing
   manager <- newManager defaultManagerSettings
   -- The chain of the node, when it can be asked: before its files are taken
   best <- case opts.rpc of
@@ -165,15 +168,21 @@ main = do
         EndHeight height hash -> say ("The bootstrap ends at block " <> show height <> ", " <> show hash)
         Hashed commitment coins -> say (printf "%d coins, which hash to %s" coins (show commitment))
         Checked confirmed -> say ("The commitment of the coins: " <> show confirmed)
+        Building (Build.Complete _ _ (Build.ScanDone scanned)) -> modifyIORef' scans (<> scanned.cost)
         _ -> pure ()
   result <- bootstrap settings tell
   when opts.bench $ do
     measured <- reverse <$> readIORef costs
-    printf "%-24s %10s %12s %12s %10s\n" ("step" :: String) ("seconds" :: String) ("read MB" :: String)
-      ("written MB" :: String) ("peak MB" :: String)
+    printf "%-24s %10s %10s %12s %12s %10s\n" ("step" :: String) ("seconds" :: String) ("cpu s" :: String)
+      ("read MB" :: String) ("written MB" :: String) ("peak MB" :: String)
     forM_ measured $ \(step, cost) ->
-      printf "%-24s %10.1f %12.1f %12.1f %10.1f\n" (show step) cost.seconds (mb cost.readBytes)
-        (mb cost.writtenBytes) (mb cost.peakMemory)
+      printf "%-24s %10.1f %10.1f %12.1f %12.1f %10.1f\n" (show step) cost.seconds cost.cpuSeconds
+        (mb cost.readBytes) (mb cost.writtenBytes) (mb cost.peakMemory)
+    -- where the threads of the scan spent their time: seconds summed over
+    -- the threads, so that reads that wait for the drive show
+    readIORef scans >>= mapM_ (\c ->
+      printf "scan threads: read %.1f s, unmask %.1f s, kernel %.1f s, route %.1f s, write %.1f s; end %.1f s\n"
+        c.reading c.unmasking c.scanning c.routing c.writing c.finishing)
   case result of
     Left failure -> say (describeFailure failure) >> exitFailure
     Right done -> putStrLn (printf "height %d, %d coins, commitment %s" done.height done.coins (show done.commitment))

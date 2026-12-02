@@ -62,6 +62,7 @@ module Haskoin.Store.Bootstrap
     Event (..),
     StepName (..),
     Cost (..),
+    Counters (..),
     readCounters,
     costSince,
 
@@ -184,6 +185,7 @@ import System.Directory
     doesFileExist,
     removePathForcibly,
   )
+import System.CPUTime (getCPUTime)
 import System.FilePath ((</>))
 import System.Posix.Files (createLink)
 import Text.Read (readMaybe)
@@ -254,6 +256,14 @@ data StepName
 -- | What a step cost.
 data Cost = Cost
   { seconds :: !Double,
+    -- | The seconds of processor that the threads of the process took, in
+    -- the program and in the system for it, on all cores together
+    -- (@getCPUTime@). Divided by 'seconds', it says how many cores the step
+    -- kept busy: a step that waits for the drive is far below its cores.
+    -- What the system does on its own threads is not counted: the
+    -- decryption of an encrypted drive, the compression and the checksums
+    -- of the file system, the writes of the pages to the drive.
+    cpuSeconds :: !Double,
     -- | bytes that the process read and wrote through the system
     -- (@rchar@ and @wchar@ of @\/proc\/self\/io@): the reads that the
     -- memory of the system answered are counted too
@@ -261,6 +271,16 @@ data Cost = Cost
     writtenBytes :: !Integer,
     -- | the most memory that the process held during the step, in bytes
     peakMemory :: !Integer
+  }
+  deriving (Eq, Show)
+
+-- | The counters of the process at one moment, which a t'Cost' is the
+-- difference of.
+data Counters = Counters
+  { bytesRead :: !Integer,
+    bytesWritten :: !Integer,
+    -- | the time of processor of the process so far, in picoseconds
+    cpuTime :: !Integer
   }
   deriving (Eq, Show)
 
@@ -474,22 +494,33 @@ describeFailure = \case
   NodeFailed e -> "The node did not say what its coins hash to: " <> e
   DatabaseFailed e -> "The database could not be written: " <> e
 
--- | The counters of the process that a cost is made of: the bytes read
--- and written, and a time. The peak of the memory is set back to what the
--- process holds now.
-readCounters :: IO (Integer, Integer)
+-- | The counters of the process at the start of a step: the bytes read
+-- and written and the time of processor so far. The peak of the memory is
+-- set back to what the process holds now, so that 'costSince' gives the
+-- peak of the step.
+readCounters :: IO Counters
 readCounters = do
   -- The most memory starts again from here; a system without the file
   -- keeps the peak of the whole run
   _ <- try (writeFile "/proc/self/clear_refs" "5") :: IO (Either IOException ())
+  countersNow
+
+-- | The counters of the process now, with nothing set back.
+countersNow :: IO Counters
+countersNow = do
   io <- either (const "") id <$> (try (readFile "/proc/self/io") :: IO (Either IOException String))
+  cpuTime <- getCPUTime
   let field name = fromMaybe 0 (lookup name [(k, n) | [k, v] <- map words (lines io), Just n <- [readMaybe v]])
-  length io `seq` pure (field "rchar:", field "wchar:")
+  length io `seq` pure Counters {bytesRead = field "rchar:", bytesWritten = field "wchar:", cpuTime}
 
 -- | The cost of what ran since these counters and for this many seconds.
-costSince :: (Integer, Integer) -> Double -> IO Cost
-costSince (read0, written0) seconds = do
-  (read1, written1) <- readCounters
+--
+-- The peak of the memory is read before anything sets it back: it was
+-- once read after 'readCounters', which sets it back, and every step then
+-- told what the process held at its end, not its peak.
+costSince :: Counters -> Double -> IO Cost
+costSince before seconds = do
+  now <- countersNow
   status <- either (const "") id <$> (try (readFile "/proc/self/status") :: IO (Either IOException String))
   resident <- residentBytes
   let fields = [(k, n * 1024) | k : v : _ <- map words (lines status), Just n <- [readMaybe v]]
@@ -498,8 +529,9 @@ costSince (read0, written0) seconds = do
     pure
       Cost
         { seconds,
-          readBytes = read1 - read0,
-          writtenBytes = written1 - written0,
+          cpuSeconds = fromIntegral (now.cpuTime - before.cpuTime) / 1e12,
+          readBytes = now.bytesRead - before.bytesRead,
+          writtenBytes = now.bytesWritten - before.bytesWritten,
           peakMemory = max peak (fromIntegral resident)
         }
 
@@ -695,7 +727,7 @@ settledFiles settings ours tell = do
           Build.unsettledBlocks = settings.margin,
           Build.bestBlock = settings.bestBlock
         }
-    hook :: IORef (Maybe (Integer, Integer)) -> Build.Event -> IO ()
+    hook :: IORef (Maybe Counters) -> Build.Event -> IO ()
     hook started event = do
       tell (Building event)
       case event of
