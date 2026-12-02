@@ -388,9 +388,14 @@ witness. The machine is not changed: it keeps one id for each
 transaction. The runner (`Witnessed` in `Haskoin.Store.Ingest.Run`)
 gives it the id of a transaction whose witness id it has seen, and a
 witness id it has not seen as it is; it asks for that one by witness id
-(`MSG_WTX`), and gives the transaction that comes for it under that
-witness id. Every other id is asked for by id, with the witness on a
-network with SegWit, as Bitcoin Core asks for the parents of an orphan.
+(`MSG_WTX`) of a peer that names by witness id, and gives the transaction
+that comes for it under that witness id. Every other id, and every id
+asked of a peer that does not name by witness id, is asked for by id,
+with the witness on a network with SegWit, as Bitcoin Core asks for the
+parents of an orphan. A transaction without a witness has one id for
+both: the node through its RPC names it too, and asked by witness id,
+which BIP 339 does not allow to a peer that did not negotiate it, it
+answered nothing, and the store waited twenty seconds for it.
 So a transaction can be known to the machine under both of its names for
 a while, once from each kind of peer; the pool takes it once, and the
 second offer is settled. Bitcoin Cash Node has no witness, and names by
