@@ -51,6 +51,15 @@ The store says what it serves in its version message, and nothing more:
 - `NODE_P2P_V2`, on Bitcoin, when the encrypted transport is on.
 - Never `NODE_NETWORK_LIMITED`, Bloom filters or compact block filters.
 
+Its `feefilter` comes from the minimum fee rate of its mempool, 0 while the
+mempool has room, which the node raises to the relay minimum of the
+reference node. A store that gave the relay minimum itself had the node
+round it up, to 1071 one time in three on Bitcoin Cash, and Bitcoin Cash
+Node then announced none of the transactions that pay the minimum to it,
+neither as they came nor in its answer to `mempool`. A full pool of the
+keeper does not raise the filter yet: the store is told of transactions
+that it refuses, and is never kept from one that it takes.
+
 ## What a store takes, and checks
 
 A peer can send the store a block or a transaction.
@@ -62,7 +71,11 @@ A peer can send the store a block or a transaction.
    block on top of it is followed again.
 2. **A transaction** goes to the shared pool through the same admission
    as every other: validated against the store's coins and the pool, and
-   taken if it is good.
+   taken if it is good. One that the pool cannot judge yet (the keeper is
+   following a block, `docs/mempool.md`) or that lacks a parent is offered
+   again every half second for a minute, 100 at once at most, as the
+   orphanage of Bitcoin Core keeps 100: the protocol machine gives a
+   transaction once, and would not give it again when its parent comes.
 3. What the store says of each becomes the verdict of the reference node:
    accepted, already known, invalid, missing a parent. The node then does
    to the peer what the reference node would: nothing, or a ban score, or

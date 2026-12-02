@@ -146,7 +146,10 @@ to the tip (`catchUp`), with the blocks between, read from its database:
    mempool then holds less than the move gave back to the view, so the
    view is compared with it and follows (`resync`).
 3. **Too far, or the pool was started again.** The keeper loads again
-   from the view.
+   from the view. So it does when the view of the database at its former
+   tip is gone, which it would never see again, and after five turns that
+   could not reach the tip. A load waits for a view of the tip: without
+   one it would judge nothing and empty the view.
 
 The blocks of a move are given to the mempool as one list on each side,
 where the node gives them one block at a time. What leaves and what

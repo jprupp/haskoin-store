@@ -96,6 +96,28 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   store's own marks and remembered tips (keys `0x41`, `0x43`) are deleted
   at start; `invalid-blocks` of `/health` counts the invalid tips.
 
+### Fixed
+- A store whose node announced a block in a compact block stayed a block
+  behind: the downloader of haskoin-node fetched the block, ten times a
+  second, and the block store left it to its sync, which found no peer
+  that had announced it. A block that the block store did not ask for is
+  now imported if it is the next one (`processOffer`), and its peer is
+  kept and noted as having it. Its mempool held every transaction
+  meanwhile: the Bitcoin Cash end-to-end test missed the last pool step.
+- The `feefilter` of a store came from a mempool minimum of 1000, which the
+  node rounds up to 1071 one time in three on Bitcoin Cash: Bitcoin Cash
+  Node then announced none of the transactions that pay the relay minimum
+  to that store, neither as they came nor in its answer to `mempool`. The
+  minimum is 0, as for a mempool with room; the node raises it to the relay
+  minimum.
+- A transaction of a peer that the pool could not judge yet (the keeper
+  following a block) or that lacked a parent was given up by the
+  connection; it is offered again every half second for a minute, 100 at
+  once at most.
+- A keeper whose former tip lost its view of the database waited for it
+  for ever; it starts from the pool at the tip, as after five turns that
+  could not reach the tip.
+
 ## [3.0.0] - Unreleased
 
 **The store becomes a full node**, on haskoin-core 4.0, haskoin-node 2.8
