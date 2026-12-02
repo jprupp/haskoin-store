@@ -113,8 +113,8 @@ import Control.Concurrent.Async (concurrently, mapConcurrently_, replicateConcur
 import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (Exception, bracket, finally, mask_, throwIO, try)
-import Control.Monad (filterM, forM_, replicateM_, unless, void, when)
+import Control.Exception (Exception, bracket, finally, throwIO, try)
+import Control.Monad (filterM, forM_, replicateM_, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
@@ -124,19 +124,28 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub, sort, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Set qualified as Set
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word8)
-import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (Storable, sizeOf)
 import Data.Serialize (decode)
 import Haskoin.Block.Common (Block, BlockHash, BlockHeight, blockHashToHex)
 import Haskoin.Store.Settled.Build.BucketFiles
 import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, holdsClaims, settleUndo)
-import Haskoin.Store.Settled.Build.Drive (createFlat, syncFile, syncFolder, timed, writeAt, writeDurably)
+import Haskoin.Store.Settled.Build.Drive
+  ( Arena,
+    createFlat,
+    readStart,
+    release,
+    syncFile,
+    syncFolder,
+    timed,
+    withArena,
+    writeAt,
+    writeDurably,
+  )
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan
 import Haskoin.Store.Settled.Build.Step (Settings (..), Step (ScanStep), startOver)
@@ -156,8 +165,7 @@ import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
 import System.Directory (removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), withBinaryFile)
-import System.Posix.Files (fileSize, getFdStatus)
-import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, openFd)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 import Text.Printf (printf)
@@ -706,55 +714,6 @@ finish run transactions = do
       unless (VU.all ((== 0) . (`mod` recordSize kind)) sizes) . throwIO . FilesDiffer $
         "a file of " <> show kind <> " does not hold whole records"
       pure (VU.map (`div` recordSize kind) sizes)
-
--- | Memory of the C heap that is freed when the run ends, however it
--- ends: the files that the readers load pass from thread to thread, and
--- a run that fails stops its threads wherever they are.
-newtype Arena = Arena (IORef (Set.Set (Ptr Word8)))
-
--- | Runs an action with an arena, and frees what it still holds.
-withArena :: (Arena -> IO a) -> IO a
-withArena = bracket (Arena <$> newIORef Set.empty) (\(Arena live) -> readIORef live >>= mapM_ free)
-
--- | This count of bytes of an arena.
-allocate :: Arena -> Int -> IO (Ptr Word8)
-allocate (Arena live) size = mask_ $ do
-  memory <- mallocBytes (max 1 size)
-  atomicModifyIORef' live (\held -> (Set.insert memory held, ()))
-  pure memory
-
--- | Frees memory of an arena. Nothing may read it after the call.
-release :: Arena -> Ptr Word8 -> IO ()
-release (Arena live) memory = mask_ $ do
-  held <- atomicModifyIORef' live (\held -> (Set.delete memory held, Set.member memory held))
-  when held (free memory)
-
--- | Reads the first bytes of a file, this count at most, into memory of
--- an arena: the memory and the count of the bytes read. A file that
--- nothing is wanted from is not opened: a chain of one block has no undo
--- record, and its folder may have no undo file.
---
--- The file is read through its descriptor, with calls that leave the
--- other threads of the program free: a read through a
--- 'System.IO.Handle' holds one of the few threads of the runtime for as
--- long as the drive takes.
-readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
-readStart arena path wanted
-  | wanted <= 0 = (,0) <$> allocate arena 0
-  | otherwise =
-      bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor -> do
-        size <- min wanted . fromIntegral . fileSize <$> getFdStatus descriptor
-        memory <- allocate arena size
-        -- A read may give fewer bytes than it was asked for before the
-        -- end of the file: only a read that gives none says that the
-        -- file ends
-        let fill got
-              | got >= size = pure got
-              | otherwise =
-                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (size - got)) >>= \case
-                    0 -> pure got
-                    more -> fill (got + fromIntegral more)
-        (memory,) <$> fill 0
 
 -- | The file of the sums of the digests of the outputs, which the scan
 -- leaves in its folder ("Haskoin.Store.Settled.Kernel.Digest").

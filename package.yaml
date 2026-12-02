@@ -119,6 +119,7 @@ library:
   c-sources:
     - cbits/haskoin_store_merge.c
     - cbits/haskoin_store_probe.c
+    - cbits/haskoin_store_coins.c
     - cbits/haskoin_store_copy.c
     - cbits/haskoin_store_ids.c
     - cbits/haskoin_store_mark.c
