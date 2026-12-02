@@ -101,7 +101,7 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.ForeignPtr (newForeignPtr_)
-import Foreign.Marshal.Alloc (allocaBytes, free)
+import Foreign.Marshal.Alloc (allocaBytes, callocBytes, free)
 import Foreign.Marshal.Array (advancePtr, allocaArray, mallocArray, newArray, peekArray, pokeArray)
 import Foreign.Ptr (Ptr, WordPtr, castPtr, nullPtr, plusPtr, ptrToWordPtr)
 import Haskoin.Store.Settled.Kernel.Digest (Digests, digestsPtr)
@@ -242,13 +242,27 @@ withDigestScans digests (AddressKinds kinds) asked blockBytes undoBytes jobs act
     unsafeUseAsCStringLen undoBytes $ \(undoData, undoSize) ->
       -- Memory of the C heap, as the call is safe
       bracket (newArray kernelJobs) free $ \jobArray ->
+        -- What the kernel found of the checksum of each undo record,
+        -- kept from one call to the next: 0 until it is checked
+        bracket (callocBytes count) free $ \checked ->
         bracket (mallocArray count) free $ \results ->
           withBuffers capacity $ \buffers ->
             let batchesFrom from
                   | from >= count = pure []
                   | otherwise = do
                       (done, counts) <- callKernel buffers $ \records ->
-                        c_scanRecords (castPtr blockData) (fromIntegral blockSize) (castPtr undoData) (fromIntegral undoSize) (jobArray `advancePtr` from) (fromIntegral (count - from)) kinds records (maybe nullPtr digestsPtr digests) (results `advancePtr` from)
+                        c_scanRecords
+                          (castPtr blockData)
+                          (fromIntegral blockSize)
+                          (castPtr undoData)
+                          (fromIntegral undoSize)
+                          (jobArray `advancePtr` from)
+                          (fromIntegral (count - from))
+                          kinds
+                          records
+                          (maybe nullPtr digestsPtr digests)
+                          (checked `plusPtr` from)
+                          (results `advancePtr` from)
                       -- A call that does no job could not fit its first
                       -- block, and gave it a refusal: the scan takes it
                       -- as done, and goes on. This never happens, as
@@ -489,6 +503,7 @@ foreign import ccall safe "haskoin_store_scan_records_digests"
     Word32 ->
     Ptr KernelRecords ->
     Ptr () ->
+    Ptr Word8 ->
     Ptr KernelBlock ->
     IO CSize
 

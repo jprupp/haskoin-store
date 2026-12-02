@@ -601,9 +601,20 @@ void haskoin_store_scan_output_digest(const uint8_t key[16],
                                       const uint8_t *script, size_t size,
                                       uint64_t out[2]);
 
-/* haskoin_store_scan_records, which also adds the digests of the blocks
+/*
+ * haskoin_store_scan_records, which also adds the digests of the blocks
  * that it accepts to the sums of "digests". A block that is refused adds
- * nothing. With "digests" NULL, it is haskoin_store_scan_records. */
+ * nothing.
+ *
+ * "checked" is NULL, or an array of one byte for each job, which the
+ * caller sets to 0 before the first call and gives again, at the same
+ * place as the jobs, to the calls that do the jobs that are left: the
+ * call notes there the checksums of the undo records that it checked,
+ * many at once, so that a record is hashed once. With NULL, each record
+ * is checked alone, when its block is scanned.
+ *
+ * With "digests" and "checked" NULL, it is haskoin_store_scan_records.
+ */
 size_t haskoin_store_scan_records_digests(
     const uint8_t *block_data, size_t block_size,
     const uint8_t *undo_data, size_t undo_size,
@@ -611,6 +622,7 @@ size_t haskoin_store_scan_records_digests(
     uint32_t kinds,
     struct haskoin_store_scan_records *records,
     const struct haskoin_store_scan_digests *digests,
+    uint8_t *checked,
     struct haskoin_store_scan_block *results);
 
 #endif

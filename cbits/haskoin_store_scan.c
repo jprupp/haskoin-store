@@ -175,33 +175,61 @@ static const uint8_t *take(struct cursor *c, uint64_t count)
     return bytes;
 }
 
-/* A little-endian number of "width" bytes, 8 at most, read byte by byte:
- * right for any byte order and any alignment. Compilers make one load of
- * it where the processor allows. */
-static uint64_t little_endian(const uint8_t *bytes, unsigned width)
+/*
+ * The numbers of the files, read and written. Byte by byte is right for
+ * any byte order and any alignment, but GCC makes a loop of it, a byte
+ * at a time, and the scan reads and writes several numbers for each
+ * input and output: on a processor whose order is the files' order, the
+ * bytes are copied with memcpy, which compiles to one load or store for
+ * a width that is known where the function is inlined.
+ */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    (defined(__GNUC__) || defined(__clang__))
+#define LITTLE_ENDIAN_HOST 1
+#endif
+
+/* A little-endian number of "width" bytes, 1 to 8. */
+static inline uint64_t little_endian(const uint8_t *bytes, unsigned width)
 {
     uint64_t number = 0;
+#ifdef LITTLE_ENDIAN_HOST
+    memcpy(&number, bytes, width);
+#else
     for (unsigned i = 0; i < width; i++)
         number |= (uint64_t)bytes[i] << (8 * i);
+#endif
     return number;
 }
 
-/* Writes a number in "width" bytes, 8 at most, with its least significant
+/* Writes a number in "width" bytes, 1 to 8, with its least significant
  * byte first: the order of the numbers of the node's files, and of the
  * flat files of the index. */
-static void write_little_endian(uint8_t *bytes, uint64_t number, unsigned width)
+static inline void write_little_endian(uint8_t *bytes, uint64_t number,
+                                       unsigned width)
 {
+#ifdef LITTLE_ENDIAN_HOST
+    memcpy(bytes, &number, width);
+#else
     for (unsigned i = 0; i < width; i++)
         bytes[i] = (uint8_t)(number >> (8 * i));
+#endif
 }
 
-/* Writes a number in "width" bytes, 8 at most, with its most significant
+/* Writes a number in "width" bytes, 1 to 8, with its most significant
  * byte first: the order of the numbers of a record of a bucket file,
  * which a sort by bytes then sorts as numbers. */
-static void write_big_endian(uint8_t *bytes, uint64_t number, unsigned width)
+static inline void write_big_endian(uint8_t *bytes, uint64_t number,
+                                    unsigned width)
 {
+#ifdef LITTLE_ENDIAN_HOST
+    /* The number at the top of 64 bits, its bytes reversed: its most
+     * significant byte is then the first in memory */
+    uint64_t reversed = __builtin_bswap64(number << (8 * (8 - width)));
+    memcpy(bytes, &reversed, width);
+#else
     for (unsigned i = 0; i < width; i++)
         bytes[i] = (uint8_t)(number >> (8 * (width - 1 - i)));
+#endif
 }
 
 /* The next "width" bytes as a little-endian number, or 0 after a refusal. */
@@ -1449,14 +1477,66 @@ static int checksum_is_right(const uint8_t previous[HASH], const uint8_t *undo,
     return memcmp(checksum, undo + size, CHECKSUM_SIZE) == 0;
 }
 
+/*
+ * The checksums of the undo records, many at once. Each is the double
+ * SHA-256 of one long message, about an eighth of the bytes of its
+ * block. A processor without the SHA instructions hashes eight messages
+ * at once far faster than one (haskoin_store_sha256.h), and one at a time
+ * they were a tenth of the scan there. So the scan checks the records of
+ * the next CHECK_AHEAD jobs together, and notes the answers in an array
+ * of the caller ("checked"), which outlives a call that stops for room:
+ * a record is never hashed twice.
+ */
+#define CHECK_AHEAD 32
+
+/* What "checked" says of the undo record of a job. */
+enum { UNDO_UNCHECKED = 0, UNDO_RIGHT = 1, UNDO_WRONG = 2 };
+
+/* Checks together the undo records of the jobs from "from" on that are
+ * not checked yet, CHECK_AHEAD at most, and notes the answers. A job
+ * with no undo record, or that job_status refuses, is left as it is. */
+static void check_ahead(const uint8_t *undo_data, size_t block_size,
+                        size_t undo_size,
+                        const struct haskoin_store_scan_job *jobs,
+                        size_t from, size_t job_count, uint8_t *checked)
+{
+    struct haskoin_store_sha256_message messages[CHECK_AHEAD];
+    size_t which[CHECK_AHEAD];
+    uint8_t sums[CHECK_AHEAD][CHECKSUM_SIZE];
+    size_t count = 0;
+    for (size_t i = from; i < job_count && count < CHECK_AHEAD; i++) {
+        const struct haskoin_store_scan_job *job = &jobs[i];
+        if (checked[i] != UNDO_UNCHECKED || !job->has_undo ||
+            job_status(job, block_size, undo_size) != HASKOIN_STORE_SCAN_OK)
+            continue;
+        messages[count] = (struct haskoin_store_sha256_message){
+            {{job->previous, HASH},
+             {undo_data + job->undo_offset, job->undo_size}},
+            2};
+        which[count++] = i;
+    }
+    if (count == 0)
+        return;
+    haskoin_store_sha256d_many(sums, messages, count);
+    for (size_t k = 0; k < count; k++) {
+        const struct haskoin_store_scan_job *job = &jobs[which[k]];
+        const uint8_t *sum = undo_data + job->undo_offset + job->undo_size;
+        checked[which[k]] =
+            memcmp(sums[k], sum, CHECKSUM_SIZE) == 0 ? UNDO_RIGHT : UNDO_WRONG;
+    }
+}
+
 /* Scans the block of a job that job_status accepted, with its undo
- * record, into arrays that have the room of the block left. A block that
- * is refused leaves the counts of the arrays as they were. */
+ * record, into arrays that have the room of the block left. "checked" is
+ * what check_ahead found of its undo record, or UNDO_UNCHECKED, and the
+ * checksum is then computed here. A block that is refused leaves the
+ * counts of the arrays as they were. */
 static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
                      const struct haskoin_store_scan_job *job,
                      uint32_t kinds,
                      struct haskoin_store_scan_records *records,
                      const struct haskoin_store_scan_digests *digests,
+                     uint8_t checked,
                      struct haskoin_store_scan_block *result)
 {
     /* The sums of the block, until it is accepted */
@@ -1468,7 +1548,11 @@ static void scan_job(const uint8_t *block_data, const uint8_t *undo_data,
      * that is never read */
     const uint8_t *undo = job->has_undo ? undo_data + job->undo_offset : block;
     uint32_t undo_size = job->has_undo ? job->undo_size : 0;
-    if (job->has_undo && !checksum_is_right(job->previous, undo, undo_size)) {
+    if (checked == UNDO_UNCHECKED && job->has_undo)
+        checked = checksum_is_right(job->previous, undo, undo_size)
+                      ? UNDO_RIGHT
+                      : UNDO_WRONG;
+    if (job->has_undo && checked != UNDO_RIGHT) {
         refuse_block(result, HASKOIN_STORE_SCAN_UNDO_CHECKSUM, 0);
         return;
     }
@@ -1524,7 +1608,7 @@ size_t haskoin_store_scan_records(
     return haskoin_store_scan_records_digests(block_data, block_size,
                                               undo_data, undo_size, jobs,
                                               job_count, kinds, records, NULL,
-                                              results);
+                                              NULL, results);
 }
 
 size_t haskoin_store_scan_records_digests(
@@ -1534,6 +1618,7 @@ size_t haskoin_store_scan_records_digests(
     uint32_t kinds,
     struct haskoin_store_scan_records *records,
     const struct haskoin_store_scan_digests *digests,
+    uint8_t *checked,
     struct haskoin_store_scan_block *results)
 {
     if (digests != NULL && digests->ranges > HASKOIN_STORE_SCAN_DIGEST_RANGES)
@@ -1543,8 +1628,13 @@ size_t haskoin_store_scan_records_digests(
         uint32_t status = job_status(&jobs[i], block_size, undo_size);
         if (status == HASKOIN_STORE_SCAN_OK && !fits(records, jobs[i].block.size))
             status = HASKOIN_STORE_SCAN_NO_ROOM;
+        if (status == HASKOIN_STORE_SCAN_OK && checked != NULL &&
+            jobs[i].has_undo && checked[i] == UNDO_UNCHECKED)
+            check_ahead(undo_data, block_size, undo_size, jobs, i, job_count,
+                        checked);
         if (status == HASKOIN_STORE_SCAN_OK)
             scan_job(block_data, undo_data, &jobs[i], kinds, records, digests,
+                     checked != NULL ? checked[i] : UNDO_UNCHECKED,
                      &results[i]);
         else
             refuse_block(&results[i], status, 0);
