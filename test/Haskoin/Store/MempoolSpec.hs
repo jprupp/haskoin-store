@@ -137,6 +137,9 @@ spec = do
         on "A store whose only peer is its node through its RPC and its ZeroMQ socket" $
           it "has its blocks, its mempool, what the node takes next and its next block, with no other connection" $
             withBed kind (alone . \bed -> bed {viaRpc = True, viaZmq = True})
+        on "A store whose only peer is its node through its RPC and its ZeroMQ socket, started again" $
+          it "says that its mempool is in sync within seconds, and syncing at once after a long move" $
+            withBed kind (readyAtOnce . \bed -> bed {viaRpc = True, viaZmq = True})
         on "A store whose only peer is its node through its RPC and its ZeroMQ socket, when the node stops" $
           it "has no peer and says so, and has its node again when the node goes on" $
             withBed kind (nodeStops . \bed -> bed {viaRpc = True, viaZmq = True})
@@ -349,6 +352,27 @@ alone bed = withRamDir $ \dir -> do
     converges bed server 30
     void (generateTo bed.node 1 bed.miner)
     converges bed server 30
+
+-- | A store whose only peer is its node through its RPC, started again
+-- on a database at the tip. The RPC says when it has named the whole
+-- mempool of the node ("Haskoin.Store.Ingest"): the store says that its
+-- mempool is in sync as soon as it has taken in what the node named, and
+-- not after the time that a peer is given to name it, twenty seconds by
+-- default. A regtest that waited for that before each of its tests took
+-- four times as long. It prints the time, which the report of the change
+-- quotes.
+readyAtOnce :: Bed -> IO ()
+readyAtOnce bed = withRamDir $ \dir -> do
+  roots <- fund bed 4
+  submit bed (map (chainOf 2) roots)
+  let only = withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir
+  only $ \_ server -> converges bed server 120 >> standing server "synced" 120
+  begun <- getPOSIXTime
+  only $ \_ server -> do
+    standing server "synced" 120
+    ready <- getPOSIXTime
+    hPutStrLn stderr ("The store said that its mempool is in sync " <> show (ready - begun) <> " after it started")
+    (ready - begun) `shouldSatisfy` (< 10)
 
 -- | A node publishes over ZeroMQ the id of every transaction of a block
 -- that stops being part of its chain, the coinbase too, as it does of one
