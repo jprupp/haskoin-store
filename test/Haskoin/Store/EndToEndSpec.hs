@@ -26,10 +26,11 @@ import Control.Concurrent.Async (link, withAsync)
 import Control.Monad (forM, forM_, void, when)
 import Data.Aeson (Value (..), decodeStrict, object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (intercalate, isInfixOf, nub, sort)
+import Data.List (intercalate, isInfixOf, nub, sort, sortOn)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -188,7 +189,8 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
             forM_ evB (\e -> hPutStrLn stderr ("    " <> take 200 (show e)))
           -- a short list: never the values of the answers whole
           [describe' r | r <- take 20 differing] `shouldBe` []
-          (length evA, take 3 [(a, b) | (a, b) <- zip evA evB, a /= b]) `shouldBe` (length evB, [])
+          let (arrivedA, arrivedB) = (concurrent evA, concurrent evB)
+          (length evA, take 3 [(a, b) | (a, b) <- zip arrivedA arrivedB, a /= b]) `shouldBe` (length evB, [])
           length evA `shouldSatisfy` (> 0)
   where
     c = nodeContainer kind
@@ -197,6 +199,26 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
     name' = show kind <> ":"
     describe' (path, (sa, a), (sb, b)) =
       path <> ": " <> show sa <> " / " <> show sb <> ": " <> take 300 (difference "" a b)
+
+-- | Events as two stores must agree on them: the transactions between two
+-- blocks in one order, by their event, and the blocks where they are.
+--
+-- @\/events@ says what entered the pool of a store as it entered. Two
+-- stores that each have a pool of their own, as these do, hear of
+-- transactions that a node takes at once in the order that the node
+-- announces them to each, which it does not keep from peer to peer, and
+-- judge them in that order: one run of the end-to-end test on Bitcoin
+-- Cash had two wallet payments in one order on one store and in the other
+-- on the other, all else equal. The routes of the pool do not depend on
+-- it: they give transactions of the same time in the order of their ids.
+concurrent :: [Value] -> [Value]
+concurrent evs = case break isBlock evs of
+  (txs, []) -> sortOn show txs
+  (txs, b : rest) -> sortOn show txs <> [b] <> concurrent rest
+  where
+    isBlock = \case
+      Object o -> KeyMap.lookup "type" o == Just (String "block")
+      _ -> False
 
 -- | The events of a store (@\/events@), followed while an action runs; the
 -- action is given the events so far, oldest first.
