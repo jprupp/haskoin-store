@@ -511,6 +511,7 @@ test-suite spec
   other-modules:
       Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
+      Haskoin.Store.BlockReadSpec
       Haskoin.Store.BlockStore.SyncSpec
       Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.Model

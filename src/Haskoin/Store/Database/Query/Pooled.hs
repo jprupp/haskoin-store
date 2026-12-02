@@ -404,7 +404,8 @@ tipBlockTransactions r pool byKey size b =
                     ( \(h, td) atTip inPool ->
                         toTransactionWithId r.net h $
                           withSpenders (HashMap.singleton h inPool) h $
-                            TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders atTip)
+                            TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp $
+                              IntMap.union td.spenders atTip
                     )
                     tds
                     chain
