@@ -2810,7 +2810,7 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
       String t -> not (T.null t)
       _ -> False
   -- a payment that a reorganisation replaced, as in 'reorgTest': both
-  -- stores answer 410 alike, from what the pool kept as the tip moved
+  -- stores answer alike, from what the pool kept as the tip moved
   let y = newXPub env "fleet-replaced" DeriveNormal
   (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "fleet-coinbase" DeriveNormal)
   txA <- coinbaseSpend (at env y [0, 0]) (cbValue - 100000)
@@ -2820,6 +2820,11 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   atTip
   header <- rpc env.node "getblockheader" [String blockX]
   parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
+  parentHeader <- rpc env.node "getblockheader" [String parent]
+  fork <- maybe (fail "No fork") return (textField "previousblockhash" parentHeader)
+  -- the blocks at which the fleet tip stops on the way to the new chain
+  stops <- newIORef []
+  stopsA <- async (listen a stops)
   void $ rpc env.node "invalidateblock" [String parent]
   other <- getNewAddress env.node
   void $ generateTo env.node 1 other
@@ -2828,20 +2833,42 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   waitStore env a
   waitStore env b
   atTip
+  -- The payment spends a coinbase that is too young at the fork. The tip
+  -- may stop there when the stores revert to it before they have the new
+  -- blocks (docs/fleet-mempool.md, "What the blocks replaced"). The keeper
+  -- then judges the payment again at the fork, as the node did, and takes
+  -- it out of the pool: it left unconfirmed, and no block replaced it, so
+  -- it is forgotten and answered 404 (swagger.yaml, "Unconfirmed
+  -- transactions"). Only a tip that never stopped at the fork must answer
+  -- 410, with the payment of the block that replaced it.
   let path = "/transaction/" <> T.unpack txA
       answers = (,) <$> getJSON urlA path <*> getJSON urlB path
-  agreed <- tryAny . waitFor "both stores to answer that the payment was replaced" $ do
-    (fromA, fromB) <- answers
-    return (fromA == fromB && fst fromA == 410)
+      atFork = elem ("block " <> fork) <$> readIORef stops
+      settled = do
+        (fromA, fromB) <- answers
+        stopped <- atFork
+        return (fromA == fromB && (fst fromA == 410 || (stopped && fst fromA == 404)))
+  agreed <- tryAny (waitFor "both stores to answer alike that the payment is gone" settled)
+  cancel stopsA
+  stopped <- atFork
   case agreed of
     Right () -> return ()
     Left _ -> do
       got <- answers
       kept <- redisRun env (Redis.hgetall (cachePrefix env.net <> "pool:rep"))
       local <- mapM (\st -> Q.getReplaced st.db (fromMaybe (error "txid") (hexToTxHash txA))) [a, b]
-      expectationFailure ("Not replaced alike: " <> show got <> "; pool: " <> show kept <> "; stores: " <> show local)
-  (_, gone) <- getJSON urlA ("/transaction/" <> T.unpack txA)
-  textField "replaced-by" gone `shouldBe` Just txB
+      told <- reverse <$> readIORef stops
+      expectationFailure . unwords $
+        [ "Not replaced alike:",
+          show got <> "; pool:",
+          show kept <> "; stores:",
+          show local <> "; the tip stopped at:",
+          show told <> "; the fork:",
+          show fork
+        ]
+  (code, gone) <- getJSON urlA ("/transaction/" <> T.unpack txA)
+  unless (stopped && code == 404) $
+    textField "replaced-by" gone `shouldBe` Just txB
   where
     -- Both members and their web servers log through the logger of the
     -- tests, each with its name in front of its lines. A logger of their

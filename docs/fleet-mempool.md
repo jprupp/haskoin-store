@@ -240,7 +240,13 @@ The pool also keeps what the blocks replaced, so that every store answers
   height; the pool is restarted.
 
 Not kept: a transaction of the pool that was replaced by fee, or that
-expired. Those answer 404.
+expired. Those answer 404. So does a payment of an abandoned block that
+is not valid at the fork, such as a spend of a coinbase that is too young
+there, when the tip stops at the fork: the keeper judges it again, as the
+node does, and takes it out before any block replaces it. Whether the tip
+stops there depends on when the stores revert, so such a payment answers
+404 or 410, alike on every store (`fleetTest` in
+`Haskoin.Store.IntegrationSpec`).
 
 ## When nobody can say what the blocks did
 
