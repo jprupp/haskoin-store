@@ -35,8 +35,9 @@
 --    files of the store. Every second or 32 MiB, the files are flushed to
 --    the drive, then a __journal__ of the blocks written is, then the
 --    blocks count as stored: no block waits for a sync of its own. The
---    downloader starts with the node, before the target is known: it
---    learns only of the peers that connect after it starts. A block that
+--    downloader starts with the node, before the target is known, and
+--    no connection is opened before it: it learns only of the peers that
+--    connect after it subscribed to their events. A block that
 --    it hands over before the target is pinned waits for it, which its
 --    memory budget bounds.
 -- 3. __Records.__ Each block file is read again, a task for each file on
@@ -395,6 +396,9 @@ maxFileSize = 128 * 1024 * 1024
 download ::
   Network -> PeerSource -> Int -> Word32 -> FilePath -> FilePath -> (Int -> Int -> IO ()) -> IO (V.Vector BlockHash)
 download net source margin magic target build report = do
+  -- The downloader learns of the peers as they connect, not of those
+  -- connected before it subscribed: no connection is opened before it runs.
+  ready <- newEmptyMVar
   withDB (work </> "headers") def {createIfMissing = True} $ \db ->
     withPublisher $ \pub -> do
       let cfg =
@@ -409,7 +413,7 @@ download net source margin magic target build report = do
                 pub,
                 timeout = 120,
                 maxPeerLife = 48 * 3600,
-                connect = source.connect,
+                connect = \address f -> readMVar ready >> source.connect address f,
                 logger = source.logger,
                 permissions = mempty,
                 listen = [],
@@ -427,8 +431,7 @@ download net source margin magic target build report = do
                 { blockStatus = \h -> pure (if Set.member h have then P.HaveData else P.HeaderOnly)
                 }
         count <- newTVarIO stored
-        -- The downloader learns of the peers as they connect, not of those
-        -- connected before it starts: it starts with the node, and its
+        -- The downloader starts with the node, before the headers: its
         -- blocks wait for the target, within its budget.
         target' <- newEmptyMVar
         queue <- newTBQueueIO 64
@@ -455,6 +458,7 @@ download net source margin magic target build report = do
         withAsync (writer writing queue count) $ \w -> do
           link w
           withDownloader config $ \dl -> do
+            putMVar ready ()
             chain <- pinned node
             putMVar target' chain
             let wanted = V.length chain - 1

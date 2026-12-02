@@ -1,8 +1,8 @@
 -- | The bootstrap from the peer-to-peer network: the join that makes the
 -- spent outputs, alone; then against three real nodes in Podman, a
 -- regtest chain of three thousand blocks taken from the peers, stopped a
--- third of the way and started again while one of the nodes stops
--- answering, which must give what the bootstrap from the files of the
+-- third of the way and started again while one of the nodes withholds
+-- the blocks that it is asked for, which must give what the bootstrap from the files of the
 -- first node gives. The download is then timed with one, two and three
 -- peers.
 module Haskoin.Store.Bootstrap.PeersSpec (spec) where
@@ -14,7 +14,7 @@ import Control.Monad (forM_, replicateM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -30,7 +30,7 @@ import Haskoin
     ripemd160,
   )
 import Data.Aeson (Value (..))
-import Haskoin.Node (Conduits (..), withConnection)
+import Haskoin.Node (Conduits (..), LogLevel (..), Logger (..), withConnection)
 import Haskoin.Node.Download (DownloadStats (..))
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model (coinsOfDb)
@@ -42,6 +42,7 @@ import Haskoin.Validation.Common (Utxo (..))
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import Network.Socket (SockAddr)
+import System.Log.FastLogger (fromLogStr)
 import System.IO (hFlush, stdout)
 import Test.Hspec
 import Test.Podman
@@ -152,22 +153,23 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
               }
       -- stopped a third of the way through the blocks
       stoppedAt <- newIORef 0
-      first <- bootstrap (viaPeers 3000 "peers") $ \case
+      first <- bootstrap (viaPeers 2000 "peers") $ \case
         Progress TakeStep n total | total > 0, 3 * n >= total -> writeIORef stoppedAt n >> throwIO StopHere
         _ -> pure ()
       either describeFailure (const "taken whole") first `shouldSatisfy` isInfixOf "StopHere"
       stopped <- readIORef stoppedAt
-      stopped `shouldSatisfy` (> 0)
-      -- started again; at half way, the third node stops answering and
-      -- keeps its connections
+      stopped `shouldSatisfy` (\n -> n > 0 && n < fromIntegral fromFiles.height)
+      -- started again; as soon as the target is pinned, with blocks asked
+      -- of every node, the third node stops answering and keeps its
+      -- connections: it withholds what it was asked for
       writeIORef seen Nothing
       frozen <- newIORef False
       let freeze = \case
-            Progress TakeStep n total | 2 * n >= total -> do
+            Progress TakeStep n total -> do
               done <- readIORef frozen
               when (not done && n < total) (writeIORef frozen True >> freezeNode p 2 kind)
             _ -> pure ()
-      second <- bootstrap (viaPeers 3000 "peers") freeze `finally` thawNode p 2 kind
+      second <- bootstrap (viaPeers 2000 "peers") freeze `finally` thawNode p 2 kind
       viaPeers' <- either (fail . describeFailure) pure second
       viaPeers' `shouldBe` fromFiles
       readIORef frozen `shouldReturn` True
@@ -191,10 +193,18 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
       -- the download alone, timed, with one, two and three peers
       forM_ [1, 2, 3] $ \k -> do
         marks <- newIORef []
+        logged <- newIORef []
         writeIORef seen Nothing
-        let settings =
+        let keepLog line = atomicModifyIORef' logged (\ls -> (take 80 (C8.unpack (fromLogStr line) : ls), ()))
+            timedSource =
+              (peerSource withConnection (map (.peer) (take k nodes)) False)
+                { patience = 60,
+                  watch = writeIORef seen . Just,
+                  logger = Logger {level = LevelInfo, source = "", push = keepLog}
+                }
+            settings =
               (settingsIn net (dir </> "node") (dir </> ("timed" <> show k)) Nothing)
-                { source = NodePeers (peerSource withConnection (map (.peer) (take k nodes)) False) {patience = 120},
+                { source = NodePeers timedSource,
                   margin = testMargin
                 }
             mark = \case
@@ -204,7 +214,12 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
                 writeIORef marks ((now, n, total) : old)
               _ -> pure ()
         timed <- bootstrap settings mark
-        timed `shouldSatisfy` either (const False) (const True)
+        case timed of
+          Right _ -> pure ()
+          Left failure -> do
+            readIORef logged >>= mapM_ putStr . reverse
+            readIORef seen >>= print
+            expectationFailure (describeFailure failure)
         points <- reverse <$> readIORef marks
         bytes <- maybe 0 (.bytes) <$> readIORef seen
         case (points, reverse points) of
@@ -233,12 +248,17 @@ report :: NodeKind -> String -> IO ()
 report kind s = putStrLn ("      [" <> show kind <> "] " <> s) >> hFlush stdout
 
 -- | 'withConnection', with a pause of so many microseconds before each
--- piece of what the peer sends: a slow link, so that a download takes
+-- kilobyte of what the peer sends: a slow link, so that a download takes
 -- seconds and can be stopped in its middle.
 throttled :: Int -> SockAddr -> (Conduits -> IO ()) -> IO ()
 throttled pause sa f =
   withConnection sa $ \c ->
-    f c {inboundConduit = c.inboundConduit .| awaitForever (\b -> liftIO (threadDelay pause) >> yield b)}
+    f c {inboundConduit = c.inboundConduit .| awaitForever (mapM_ slowly . pieces)}
+  where
+    slowly piece = liftIO (threadDelay pause) >> yield piece
+    pieces bytes
+      | B.null bytes = []
+      | otherwise = let (piece, rest) = B.splitAt 1024 bytes in piece : pieces rest
 
 -- | A pod of three nodes of a kind: the first with the index of the
 -- statistics of its coins, the others its peers.
