@@ -160,6 +160,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- A transaction without a witness that a peer relaying by witness id
+  named was asked of every peer by witness id (`MSG_WTX`), the node
+  through its RPC too, which answered nothing to it: the store waited the
+  twenty seconds of its patience for each, and the test of a store that
+  hears its node over ZeroMQ, on Bitcoin Core, failed three runs in four.
+  Only a peer that names by witness id is asked by one, as BIP 339
+  allows.
 - A store of Bitcoin Cash that synced thousands of blocks after it started
   missed the next blocks of its peers for minutes: it tells the node of
   each block it takes, and haskoin-node walked its headers down to the

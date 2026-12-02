@@ -229,12 +229,15 @@ data Witnessed = Witnessed
     -- differ
     ids :: !(HashMap TxHash TxHash),
     -- | the witness ids that the machine holds as ids
-    asked :: !(HashSet TxHash)
+    asked :: !(HashSet TxHash),
+    -- | the peers that named transactions by witness id, and so relay by
+    -- them: the only ones asked for one (BIP 339)
+    relaying :: ![Peer]
   }
 
 -- | Nothing known of witness ids.
 noWitnessed :: Witnessed
-noWitnessed = Witnessed HashMap.empty HashSet.empty
+noWitnessed = Witnessed HashMap.empty HashSet.empty []
 
 -- | The ids to give the machine for witness ids that a peer named, and
 -- what the runner then knows.
@@ -260,12 +263,20 @@ witnessCame tx w
     w' = w {ids = HashMap.insert wid tid known}
 
 -- | How to ask a peer for an id that the machine holds: by witness id
--- (@MSG_WTX@) for one that a peer named so, by id with the witness
--- (@MSG_WITNESS_TX@) on a network with SegWit, as Bitcoin Core asks for the
--- parents of an orphan, and by id (@MSG_TX@) on one without.
-witnessKind :: Network -> Witnessed -> TxHash -> InvType
-witnessKind net w h
-  | HashSet.member h w.asked = InvWTx
+-- (@MSG_WTX@) for one that a peer named so, if the peer asked relays by
+-- witness id; by id with the witness (@MSG_WITNESS_TX@) on a network with
+-- SegWit, as Bitcoin Core asks for the parents of an orphan, and by id
+-- (@MSG_TX@) on one without.
+--
+-- A peer that does not relay by witness id is never asked by one: BIP 339
+-- allows @MSG_WTX@ only between peers that negotiated it, and the node of
+-- the operator through its RPC ("Haskoin.Store.NodePeer") answered nothing
+-- to it, so that a transaction without a witness, whose witness id is its
+-- id, that the node published and a peer named by witness id, waited
+-- twenty seconds for the patience of the machine.
+witnessKind :: Network -> Bool -> Witnessed -> TxHash -> InvType
+witnessKind net relays w h
+  | relays && HashSet.member h w.asked = InvWTx
   | net.segWit = InvWitnessTx
   | otherwise = InvTx
 
@@ -627,11 +638,14 @@ loopWith senders witness costs saidAt cfg ing metrics run0 t0 = go False t0 run0
               ( run {peers = Map.insert run.next p run.peers, next = run.next + 1},
                 PeerUp run.next src : [Own run.next | ours]
               )
-          PeerLeft p -> case keyOf run p of
+          PeerLeft p -> forgetRelaying p >> case keyOf run p of
             Just k -> return (run {peers = Map.delete k run.peers}, [PeerDown k])
             Nothing -> return (run, [])
           Names p hs -> return (run, [Named k hs | Just k <- [keyOf run p]])
           NamesWitness p ws -> do
+            case p of
+              Wire q -> modifyIORef' witness (\w -> if q `elem` w.relaying then w else w {relaying = q : w.relaying})
+              Fed {} -> return ()
             hs <- atomicModifyIORef' witness (\w -> let (hs, w') = witnessName ws w in (w', hs))
             return (run, [Named k hs | Just k <- [keyOf run p]])
           Came from tx
@@ -659,6 +673,9 @@ loopWith senders witness costs saidAt cfg ing metrics run0 t0 = go False t0 run0
           Look -> return (run, [])
           PoolLost -> return (run, [Emptied])
     coinbase tx = any ((== nullOutPoint) . (.outpoint)) tx.inputs
+    forgetRelaying = \case
+      Wire q -> modifyIORef' witness (\w -> w {relaying = filter (/= q) w.relaying})
+      Fed {} -> return ()
     droppable = \case
       Names {} -> True
       NamesWitness {} -> True
@@ -684,7 +701,8 @@ loopWith senders witness costs saidAt cfg ing metrics run0 t0 = go False t0 run0
         forM_ (Map.lookup k peers) $ \case
           Wire p -> do
             w <- readIORef witness
-            MGetData (GetData [InvVector (witnessKind cfg.net w h) h.get | h <- hs]) `sendMessage` p
+            let relays = p `elem` w.relaying
+            MGetData (GetData [InvVector (witnessKind cfg.net relays w h) h.get | h <- hs]) `sendMessage` p
           Fed _ _ jobs -> atomically (writeTQueue jobs (Fetch hs))
         return []
       Sweep k -> do
