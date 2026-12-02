@@ -33,13 +33,13 @@ import Data.Aeson (Value (..))
 import Haskoin.Node (Conduits (..), LogLevel (..), Logger (..), withConnection)
 import Haskoin.Node.Download (DownloadStats (..))
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Model (coinsOfDb)
+import Haskoin.Store.Bootstrap.Model (coinsOfDb, copyFolder)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Bootstrap.Peers
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Validation.Common (Utxo (..))
-import System.Directory (listDirectory)
+import System.Directory (copyFile, listDirectory)
 import System.FilePath ((</>))
 import Network.Socket (SockAddr)
 import System.Log.FastLogger (fromLogStr)
@@ -190,58 +190,71 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
       coinsFiles <- coinsOfDb net (dir </> "files" </> "db")
       coinsPeers <- coinsOfDb net (dir </> "peers" </> "db")
       (length coinsPeers, sort coinsPeers == sort coinsFiles) `shouldBe` (length coinsFiles, True)
-      -- the download alone, timed, with one, two and three peers
+      -- the download alone, timed, with one, two and three peers: the
+      -- headers and the target of a first run are copied, so that the
+      -- download starts at once and the time is that of the blocks
+      _ <- timedRun kind net dir nodes "warm" 3 True
       forM_ [1, 2, 3] $ \k -> do
-        marks <- newIORef []
-        logged <- newIORef []
-        writeIORef seen Nothing
-        let keepLog line = atomicModifyIORef' logged (\ls -> (take 80 (C8.unpack (fromLogStr line) : ls), ()))
-            timedSource =
-              (peerSource withConnection (map (.peer) (take k nodes)) False)
-                { patience = 60,
-                  watch = writeIORef seen . Just,
-                  logger = Logger {level = LevelInfo, source = "", push = keepLog}
-                }
-            settings =
-              (settingsIn net (dir </> "node") (dir </> ("timed" <> show k)) Nothing)
-                { source = NodePeers timedSource,
-                  margin = testMargin
-                }
-            mark = \case
-              Progress TakeStep n total -> do
-                now <- getMonotonicTime
-                old <- readIORef marks
-                writeIORef marks ((now, n, total) : old)
-              _ -> pure ()
-        timed <- bootstrap settings mark
-        case timed of
-          Right _ -> pure ()
-          Left failure -> do
-            readIORef logged >>= mapM_ putStr . reverse
-            readIORef seen >>= print
-            expectationFailure (describeFailure failure)
-        points <- reverse <$> readIORef marks
-        bytes <- maybe 0 (.bytes) <$> readIORef seen
-        case (points, reverse points) of
-          ((t0, _, _) : _, (t1, n, _) : _) -> do
-            let secs = max 1e-3 (t1 - t0)
-            report kind $
-              unwords
-                [ show k,
-                  "peer(s):",
-                  show n,
-                  "blocks,",
-                  show bytes,
-                  "bytes in",
-                  show secs,
-                  "s:",
-                  show (round (fromIntegral n / secs) :: Int),
-                  "blocks/s,",
-                  show (fromIntegral bytes / secs / 1e6),
-                  "MB/s"
-                ]
-          _ -> expectationFailure "no progress of the download"
+        let out = dir </> ("timed" <> show k)
+        copyFolder (dir </> "warm" </> "build" </> "peers" </> "headers") (out </> "build" </> "peers" </> "headers")
+        copyFile (dir </> "warm" </> "build" </> "peers-target") (out </> "build" </> "peers-target")
+        (n, bytes, secs) <- timedRun kind net dir nodes ("timed" <> show k) k False
+        report kind $
+          unwords
+            [ show k,
+              "peer(s):",
+              show n,
+              "blocks,",
+              show bytes,
+              "bytes in",
+              show secs,
+              "s:",
+              show (round (fromIntegral n / secs) :: Int),
+              "blocks/s,",
+              show (fromIntegral bytes / secs / 1e6),
+              "MB/s"
+            ]
   [] -> expectationFailure "no node"
+
+-- | A bootstrap from so many of the nodes into a folder, keeping its
+-- temporary files or not: the blocks of the download, their bytes, and
+-- the seconds from its first report of progress to its last. Its log is
+-- printed if it fails.
+timedRun :: NodeKind -> Network -> FilePath -> [Node] -> String -> Int -> Bool -> IO (Int, Int, Double)
+timedRun kind net dir nodes out k keep = do
+  marks <- newIORef []
+  logged <- newIORef []
+  seen <- newIORef Nothing
+  let keepLog line = atomicModifyIORef' logged (\ls -> (take 80 (C8.unpack (fromLogStr line) : ls), ()))
+      timedSource =
+        (peerSource withConnection (map (.peer) (take k nodes)) False)
+          { patience = 60,
+            watch = writeIORef seen . Just,
+            logger = Logger {level = LevelInfo, source = "", push = keepLog}
+          }
+      settings =
+        (settingsIn net (dir </> "node") (dir </> out) Nothing)
+          { source = NodePeers timedSource,
+            margin = testMargin,
+            keepTemporary = keep
+          }
+      mark = \case
+        Progress TakeStep n total -> do
+          now <- getMonotonicTime
+          atomicModifyIORef' marks (\old -> ((now, n, total) : old, ()))
+        _ -> pure ()
+  timed <- bootstrap settings mark
+  case timed of
+    Right _ -> pure ()
+    Left failure -> do
+      readIORef logged >>= mapM_ putStr . reverse
+      readIORef seen >>= print
+      expectationFailure (show kind <> ": " <> describeFailure failure)
+  points <- reverse <$> readIORef marks
+  bytes <- maybe 0 (.bytes) <$> readIORef seen
+  case (points, reverse points) of
+    ((t0, _, _) : _, (t1, n, _) : _) -> pure (n, bytes, max 1e-3 (t1 - t0))
+    _ -> (0, bytes, 0) <$ expectationFailure "no progress of the download"
 
 -- | Print a line of measurement.
 report :: NodeKind -> String -> IO ()

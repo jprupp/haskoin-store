@@ -468,15 +468,16 @@ download net source margin magic target build report = do
           link w
           withDownloader config $ \dl -> do
             putMVar ready ()
-            chain <- pinned node
+            (chain, fresh) <- pinned node
             putMVar target' chain
             -- A peer is asked how far its chain goes when it connects, and
             -- once more when the headers are synced; an answer whose last
             -- header the chain has not stored yet is lost, and a quiet
             -- peer is then never asked for a block. Connected again now,
             -- each is asked from a header that the chain has. The static
-            -- peers come back within seconds.
-            getPeers node.peerMgr >>= mapM_ (killPeer . (.mailbox))
+            -- peers come back within seconds. A target read from its file
+            -- has its headers stored before any peer connects.
+            when fresh (getPeers node.peerMgr >>= mapM_ (killPeer . (.mailbox)))
             let wanted = V.length chain - 1
             report stored wanted
             unless (stored >= wanted) (waitFor dl count wanted stored)
@@ -485,7 +486,7 @@ download net source margin magic target build report = do
     -- the target, from its file or from the headers of the node
     pinned node =
       readTarget build >>= \case
-        Just chain -> pure chain
+        Just chain -> pure (chain, False)
         Nothing -> do
           best <- synced node (0 :: Int) Nothing
           let height = fromIntegral (max 0 (fromIntegral best.height - margin)) :: BlockHeight
@@ -496,7 +497,7 @@ download net source margin magic target build report = do
           unless (V.length chain == fromIntegral height + 1) $
             throwIO (PeersBadFile "headers" "the chain of the target has a gap")
           writeDurably (targetPath build) (B.concat (map S.encode (V.toList chain)))
-          pure chain
+          pure (chain, True)
     -- the best header, once the node has the headers of its peers and
     -- they did not change for two seconds
     synced node quiet seen = do
