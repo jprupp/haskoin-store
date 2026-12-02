@@ -28,9 +28,10 @@
 --
 -- A block file is read whole, by a thread that does nothing else, into
 -- memory outside the heap of the runtime, ahead of the task that works on
--- it, and unmasked where it is (@loadedAhead@,
--- 'Haskoin.Store.Settled.Build.Drive.readStart'). The first version read
--- each file inside its task with 'Data.ByteString.readFile'. Such a read
+-- it, and unmasked where it is, a piece at a time as it is read
+-- (@loadedAhead@, 'Haskoin.Store.Settled.Build.Drive.readStartWith'). The
+-- first version read each file inside its task with
+-- 'Data.ByteString.readFile'. Such a read
 -- is one call of the system that the runtime cannot interrupt: the next
 -- collection waits for it, and every core with the collection. In the
 -- memory of the system a file is read in 30 ms and nobody saw it; from a
@@ -120,7 +121,7 @@ import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (Exception, evaluate, finally, throwIO)
-import Control.Monad (foldM, forM_, replicateM_, unless, void, (>=>))
+import Control.Monad (foldM, forM_, replicateM_, unless, void, when, (>=>))
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -149,7 +150,7 @@ import Haskoin
   )
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Database.Reader (unspentCF)
-import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStart, release, withArena, withFd, withMemory)
+import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStartWith, release, withArena, withFd, withMemory)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), outputDigest, rangeOf)
 import Haskoin.Store.Settled.Kernel.Coins
@@ -543,14 +544,20 @@ extractCoins atOnce node blocks txsPath bits build buckets sums report = do
   createDirectoryIfMissing True (coinsFolder build)
   locks <- IntMap.fromList <$> mapM (\b -> (,) b <$> newMVar ()) [0 .. buckets - 1]
   entries <- mapM entryAt [0 .. blockCount blocks - 1]
-  let byFile = IntMap.toList (IntMap.fromListWith (flip (<>)) [(e.block.file, [(h, e)]) | (h, e) <- entries])
+  -- Each list is built last first and turned once: appending each block
+  -- to the end of its file's list was quadratic, and the first file of
+  -- Bitcoin holds 120,000 blocks (some 640 GB allocated, 100 seconds)
+  let byFile =
+        IntMap.toList . IntMap.map reverse $
+          IntMap.fromListWith (<>) [(e.block.file, [(h, e)]) | (h, e) <- entries]
   done <- newIORef (0 :: Int)
   let masked = B.any (/= 0) (unmask node.key 0 (B.replicate 8 0))
-      -- A block file whole, in memory of the arena, unmasked where it is
-      load arena (file, _) = do
-        (memory, size) <- readStart arena (node.path </> fileName BlockFile file) maxBound
-        if masked then unmaskInPlace node.key 0 memory size else pure ()
-        pure (memory, size)
+      -- A block file whole, in memory of the arena, unmasked where it is:
+      -- each piece as soon as it is read, in the caches of the processor
+      -- ('readStartWith')
+      load arena (file, _) =
+        readStartWith unmaskPiece arena (node.path </> fileName BlockFile file) maxBound
+      unmaskPiece piece offset size = when masked (unmaskInPlace node.key offset piece size)
   parts <- loadedAhead atOnce load byFile $ \(_, inFile) bytes -> do
     !part <- fileCoins node txsPath bits build buckets sums locks inFile bytes
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))

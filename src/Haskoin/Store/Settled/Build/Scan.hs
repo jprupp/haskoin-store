@@ -114,7 +114,7 @@ import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (Exception, bracket, finally, throwIO, try)
-import Control.Monad (filterM, forM_, replicateM_, unless, void)
+import Control.Monad (filterM, forM_, replicateM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafePackCStringLen)
@@ -137,7 +137,7 @@ import Haskoin.Store.Settled.Build.Doubt (Claim (..), Settled (..), claims, hold
 import Haskoin.Store.Settled.Build.Drive
   ( Arena,
     createFlat,
-    readStart,
+    readStartWith,
     release,
     syncFile,
     syncFolder,
@@ -151,7 +151,7 @@ import Haskoin.Store.Settled.Build.ScanPlan
 import Haskoin.Store.Settled.Build.Step (Settings (..), Step (ScanStep), startOver)
 import Haskoin.Store.Settled.Build.Tip (chainPlaces)
 import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, Selector (..), drain, route, withBuckets)
-import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmaskInPlace)
+import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withDigestScans)
 import Haskoin.Store.Settled.Kernel.Digest (Digests, encodeSums, readSums, withDigests)
 import Haskoin.Validation.NodeFiles (Place (..))
@@ -494,12 +494,20 @@ loadFile run blocks = do
         cost = blockCost {blocksRead = BS.length blockBytes} <> undoCost {undoRead = BS.length undoBytes}
       }
   where
+    -- A folder with no key masks nothing
+    masked = BS.any (/= 0) (unmask run.node.key 0 (BS.replicate 8 0))
     start kind wanted = do
-      ((memory, got), reading) <- timed (readStart run.arena (run.node.path </> fileName kind blocks.file) wanted)
-      ((), unmasking) <- timed (unmaskInPlace run.node.key 0 memory got)
+      spent <- newIORef 0
+      -- Each piece is unmasked as soon as it is read, while it is in the
+      -- caches of the processor ('readStartWith')
+      let unmaskPiece piece offset size = when masked $ do
+            ((), time) <- timed (unmaskInPlace run.node.key offset piece size)
+            modifyIORef' spent (+ time)
+      ((memory, got), both) <- timed (readStartWith unmaskPiece run.arena (run.node.path </> fileName kind blocks.file) wanted)
+      unmasking <- readIORef spent
       -- No copy: the bytes stay in the memory of the arena
       bytes <- unsafePackCStringLen (castPtr memory, got)
-      pure (memory, bytes, mempty {reading, unmasking})
+      pure (memory, bytes, mempty {reading = both - unmasking, unmasking})
 
 -- | One scan: takes loaded files until there is none, scans each, and
 -- then writes out what its buffers still hold. The second action is
