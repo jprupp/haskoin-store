@@ -128,6 +128,7 @@ import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, ru
 import Haskoin.Store.Attempt qualified as Attempt
 import Haskoin.Validation.BitcoinCashNode.Abla (AblaState (..), blockAblaState)
 import Haskoin.Store.Bootstrap.Coins
+import Haskoin.Store.Bootstrap.Peers (PeerSource, PeersError, fetchFromPeers, peersMarker)
 import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
@@ -197,6 +198,12 @@ data Source
     -- ("Haskoin.Store.Bootstrap.Rest"): for a node whose files this
     -- machine cannot read
     NodeRest !RestNode !Int
+  | -- | The peer-to-peer network ("Haskoin.Store.Bootstrap.Peers"): the
+    -- blocks of the best header chain less the margin, from every peer at
+    -- once, with undo records that the bootstrap makes itself. The end
+    -- block is that of the margin below the best header; no margin is
+    -- taken off again below the blocks fetched.
+    NodePeers !PeerSource
   | -- | A folder that already holds the block and undo files of the store,
     -- which another program wrote there: nothing is taken.
     OwnFiles
@@ -422,6 +429,9 @@ data Failure
     CommitmentDiffers !String !BlockHeight !Text !Text
   | -- | the node did not answer the question about its coins
     NodeFailed !String
+  | -- | the blocks of the peers could not be taken, or what they spend
+    -- is not on their chain ("Haskoin.Store.Bootstrap.Peers")
+    PeersFailed !PeersError
   | -- | the database could not be written
     DatabaseFailed !String
   deriving (Eq, Show)
@@ -472,6 +482,7 @@ describeFailure = \case
         "Nothing was written to the database, and the temporary files are kept."
       ]
   NodeFailed e -> "The node did not say what its coins hash to: " <> e
+  PeersFailed e -> "The blocks of the peers could not be taken: " <> show e
   DatabaseFailed e -> "The database could not be written: " <> e
 
 -- | The counters of the process that a cost is made of: the bytes read
@@ -535,29 +546,50 @@ bootstrap settings tell =
       runAttempt (steps settings (\event -> withMVar turn (\() -> tell event)))
 
 steps :: Settings -> (Event -> IO ()) -> Attempt Failure HandOver
-steps settings tell = do
-  cores <- Attempt.io (maybe getNumCapabilities pure settings.processors)
+steps settings0 tell = do
+  cores <- Attempt.io (maybe getNumCapabilities pure settings0.processors)
   -- the memory of the steps of this module: the budget of the settings, or
   -- what the settled files would take, half of what the system has free
-  budget <- Attempt.io ((.memory) <$> readMachine settings.processors settings.memory 0)
-  Attempt.io (mapM_ (createDirectoryIfMissing True) [settings.blocksDir, settings.indexDir, settings.buildDir])
+  budget <- Attempt.io ((.memory) <$> readMachine settings0.processors settings0.memory 0)
+  Attempt.io (mapM_ (createDirectoryIfMissing True) [settings0.blocksDir, settings0.indexDir, settings0.buildDir])
   -- 1. the files
-  case settings.source of
-    OwnFiles -> pure ()
-    NodeRest node connections ->
-      Attempt.io (doesFileExist (restMarker settings.buildDir)) >>= \case
+  settings <- case settings0.source of
+    OwnFiles -> pure settings0
+    NodeRest node connections -> do
+      Attempt.io (doesFileExist (restMarker settings0.buildDir)) >>= \case
         True -> Attempt.io (tell (StepDone TakeStep Nothing))
         False ->
           measured tell TakeStep . guarded FileFailed $
-            fetchToFiles settings.net node connections settings.blocksDir settings.buildDir $
+            fetchToFiles settings0.net node connections settings0.blocksDir settings0.buildDir $
               \n -> tell . Progress TakeStep n
-    NodeFolder path ->
-      Attempt.io (readTaken settings.buildDir) >>= \case
+      pure settings0
+    NodePeers source -> do
+      done <- Attempt.io (doesFileExist (peersMarker settings0.buildDir))
+      let fetch =
+            fetchFromPeers
+              settings0.net
+              source
+              settings0.margin
+              cores
+              budget
+              settings0.blocksDir
+              settings0.buildDir
+              (\n -> tell . Progress TakeStep n)
+          -- what the peers did wrong, apart from the failures of files
+          caught = guarded FileFailed (try fetch) >>= either (failWith . PeersFailed) pure
+      target <- if done then caught else measured tell TakeStep caught
+      when done (Attempt.io (tell (StepDone TakeStep Nothing)))
+      -- the margin is below the best header already
+      pure settings0 {bestBlock = Just target, margin = 0}
+    NodeFolder path -> do
+      Attempt.io (readTaken settings0.buildDir) >>= \case
         Just _ -> Attempt.io (tell (StepDone TakeStep Nothing))
         Nothing -> measured tell TakeStep . guarded FileFailed $ do
-          node <- openBlocksFolder settings.net path
+          node <- openBlocksFolder settings0.net path
           -- a copy waits for the drive: more copies than cores
-          () <$ takeNodeFolder (2 * cores) node settings.blocksDir settings.buildDir (\n -> tell . Progress TakeStep n)
+          let progress n = tell . Progress TakeStep n
+          () <$ takeNodeFolder (2 * cores) node settings0.blocksDir settings0.buildDir progress
+      pure settings0
   ours <- guarded FileFailed (openBlocksFolder settings.net settings.blocksDir)
   -- 2. the settled files
   best <- guarded FileFailed (pinnedBest settings)
@@ -598,7 +630,7 @@ steps settings tell = do
   Attempt.io (tell (Finished handOver))
   pure handOver
   where
-    loadedMarker = settings.buildDir </> "loaded"
+    loadedMarker = settings0.buildDir </> "loaded"
 
 -- | The best block of the node as the first start was given it, kept in
 -- the folder of the temporary files: a later start is given the best

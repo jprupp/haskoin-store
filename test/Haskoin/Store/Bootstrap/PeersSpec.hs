@@ -1,0 +1,322 @@
+-- | The bootstrap from the peer-to-peer network: the join that makes the
+-- spent outputs, alone; then against three real nodes in Podman, a
+-- regtest chain of three thousand blocks taken from the peers, stopped a
+-- third of the way and started again while one of the nodes withholds
+-- the blocks that it is asked for, which must give what the bootstrap from the files of the
+-- first node gives. The download is then timed with one, two and three
+-- peers.
+module Haskoin.Store.Bootstrap.PeersSpec (spec) where
+
+import Conduit (awaitForever, yield, (.|))
+import Control.Concurrent (threadDelay)
+import Control.Exception (Exception, finally, throwIO)
+import Control.Monad (forM_, replicateM_, unless, void, when)
+import Control.Monad.IO.Class (liftIO)
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C8
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isInfixOf, sort)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
+import Data.Word (Word32)
+import GHC.Clock (getMonotonicTime)
+import Haskoin
+  ( Address (..),
+    Network (..),
+    TxOut (..),
+    addrToText,
+    btcRegTest,
+    headerHash,
+    ripemd160,
+  )
+import Data.Aeson (Value (..))
+import Haskoin.Node (Conduits (..), LogLevel (..), Logger (..), withConnection)
+import Haskoin.Node.Download (DownloadStats (..))
+import Haskoin.Store.Bootstrap
+import Haskoin.Store.Bootstrap.Model (coinsOfDb)
+import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
+import Haskoin.Store.Bootstrap.Peers
+import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Validation.Common (Utxo (..))
+import System.Directory (listDirectory)
+import System.FilePath ((</>))
+import Network.Socket (SockAddr)
+import System.Log.FastLogger (fromLogStr)
+import System.IO (hFlush, stdout)
+import Test.Hspec
+import Test.Podman
+
+spec :: Spec
+spec = do
+  describe "the join of a bootstrap from peers" joinSpec
+  usable <- runIO podmanUsable
+  forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
+    describe ("bootstrap from the peers of " <> name kind) $ case usable of
+      Left why -> it "runs three nodes in Podman" (pendingWith why)
+      Right () ->
+        it "gives what the files of a node give, after a stop and with a peer that stops answering" $
+          peersTest kind
+  where
+    name BitcoinCore = "Bitcoin Core"
+    name BitcoinCashNode = "Bitcoin Cash Node"
+
+-- | A key of the join for a transaction named by one byte, and an index.
+keyOf :: Word32 -> Word32 -> B.ByteString
+keyOf tx index = B.replicate 11 0 <> B.singleton (fromIntegral tx) <> B.pack (bytes index)
+  where
+    bytes n = [fromIntegral (n `div` (256 ^ k)) | k <- [3, 2, 1, 0 :: Int]]
+
+made :: Word32 -> Word32 -> Word32 -> Bool -> Made
+made tx height position coinbase = Made (keyOf tx 0) height position coinbase 5000 "script"
+
+spend :: Word32 -> Word32 -> Word32 -> Word32 -> Wanted
+spend tx height position input = Wanted (keyOf tx 0) height 7 position input
+
+joinSpec :: Spec
+joinSpec = do
+  it "gives each input the output that it spends" $
+    joinBucket False [made 1 10 1 False] [spend 1 11 2 0]
+      `shouldBe` Right [Resolved 7 11 2 0 10 False 5000 "script"]
+  it "takes an output earlier in the same block, and not a later one on Bitcoin" $ do
+    joinBucket False [made 1 10 1 False] [spend 1 10 2 0] `shouldSatisfy` either (const False) ((== 1) . length)
+    joinBucket False [made 1 10 3 False] [spend 1 10 2 0] `shouldBe` Left (SpentBeforeCreated 10 2 0 10)
+  it "takes a later output of the same block on Bitcoin Cash" $
+    fmap length (joinBucket True [made 1 10 3 False] [spend 1 10 2 0]) `shouldBe` Right 1
+  it "refuses a missing output, and one made only later" $ do
+    joinBucket False [made 2 10 1 False] [spend 1 11 2 0] `shouldBe` Left (MissingOutput 11 2 0)
+    joinBucket False [made 1 12 1 False] [spend 1 11 2 0] `shouldBe` Left (SpentBeforeCreated 11 2 0 12)
+  it "refuses a double spend, naming the first spend and the second" $
+    joinBucket False [made 1 10 1 False] [spend 1 13 1 0, spend 1 11 2 0]
+      `shouldBe` Left (DoubleSpend (11, 2, 0) (13, 1, 0))
+  it "takes the later of two outputs of the same id (BIP 30), and each once" $
+    joinBucket False [made 1 10 0 True, made 1 200 0 True] [spend 1 150 1 0, spend 1 400 1 0]
+      `shouldBe` Right
+        [ Resolved 7 400 1 0 200 True 5000 "script",
+          Resolved 7 150 1 0 10 True 5000 "script"
+        ]
+  it "refuses a coinbase spent before 100 blocks, and takes it at 100" $ do
+    joinBucket False [made 1 10 0 True] [spend 1 109 1 0] `shouldBe` Left (ImmatureCoinbase 109 1 0 10)
+    fmap length (joinBucket False [made 1 10 0 True] [spend 1 110 1 0]) `shouldBe` Right 1
+  it "writes and reads its records" $ do
+    let r = Resolved 3 4 5 6 7 True 8 (B.replicate 300 9)
+        r' = Resolved 3 4 5 6 7 False 8 ""
+    decodeResolved (encodeResolved r <> encodeResolved r') `shouldBe` Right [r, r']
+  describe "the amounts of a block" $ do
+    let net = btcRegTest
+        prev = headerHash net.genesisHeader
+        found value = Map.fromList [((5, 1, 0), Resolved 0 5 1 0 1 False value "s")]
+        shape claim out = Shape 5 prev [(1, claim), (1, out)]
+    it "gives the spent outputs, with a fee" $
+      undoOf net (found 3000) (shape (5000000000 + 1000) 2000)
+        `shouldBe` Right [[Utxo (TxOut 3000 "s") 1 False]]
+    it "refuses a transaction that pays more than it spends" $
+      undoOf net (found 1000) (shape 5000000000 2000) `shouldBe` Left (NegativeFee 5 1)
+    it "refuses a coinbase that claims more than the subsidy and the fees" $
+      undoOf net (found 3000) (shape (5000000000 + 1001) 2000)
+        `shouldBe` Left (CoinbaseTooLarge 5 5000001001 5000001000)
+    it "refuses an amount out of the range of money" $
+      undoOf net (found 3000) (shape 0 (21000000 * 100000000 + 1)) `shouldBe` Left (AmountOutOfRange 5 1)
+    it "refuses an input that the join did not resolve" $
+      undoOf net Map.empty (shape 0 0) `shouldBe` Left (MissingOutput 5 1 0)
+
+-- | Thrown from the progress of a bootstrap, to stop it.
+data StopHere = StopHere
+  deriving (Show)
+
+instance Exception StopHere
+
+-- | The margin of the tests: the bootstrap ends ten blocks below the tip.
+testMargin :: Int
+testMargin = 10
+
+peersTest :: NodeKind -> IO ()
+peersTest kind = withThree kind $ \p nodes -> case nodes of
+  n0 : _ -> do
+    let net = nodeNetwork kind
+    chainOfThree kind n0 nodes
+    withSystemTempDirectory "haskoin-store-peers" $ \dir -> do
+      copyBlocks p kind (dir </> "node")
+      let files = (settingsIn net (dir </> "node") (dir </> "files") (asked net n0)) {margin = testMargin}
+      fromFiles <- either (fail . describeFailure) pure =<< bootstrap files (\_ -> pure ())
+      fromFiles.confirmed `shouldBe` ByNode
+      seen <- newIORef Nothing
+      let source slow =
+            (peerSource (throttled slow) (map (.peer) nodes) False)
+              { patience = 120,
+                watch = writeIORef seen . Just
+              }
+          viaPeers slow out =
+            (settingsIn net (dir </> "node") (dir </> out) (asked net n0))
+              { source = NodePeers (source slow),
+                margin = testMargin
+              }
+      -- stopped a third of the way through the blocks
+      stoppedAt <- newIORef 0
+      first <- bootstrap (viaPeers 500 "peers") $ \case
+        Progress TakeStep n total | total > 0, 3 * n >= total -> writeIORef stoppedAt n >> throwIO StopHere
+        _ -> pure ()
+      either describeFailure (const "taken whole") first `shouldSatisfy` isInfixOf "StopHere"
+      stopped <- readIORef stoppedAt
+      stopped `shouldSatisfy` (\n -> n > 0 && n < fromIntegral fromFiles.height)
+      -- started again; as soon as the target is pinned, with blocks asked
+      -- of every node, the third node stops answering and keeps its
+      -- connections: it withholds what it was asked for
+      writeIORef seen Nothing
+      frozen <- newIORef False
+      let freeze = \case
+            Progress TakeStep n total -> do
+              done <- readIORef frozen
+              when (not done && n < total) (writeIORef frozen True >> freezeNode p 2 kind)
+            _ -> pure ()
+      second <- bootstrap (viaPeers 500 "peers") freeze `finally` thawNode p 2 kind
+      viaPeers' <- either (fail . describeFailure) pure second
+      viaPeers' `shouldBe` fromFiles
+      readIORef frozen `shouldReturn` True
+      -- the blocks written before the stop were not asked for again: at
+      -- most those after them, and those above the end, are handed over
+      stats <- readIORef seen
+      let wanted = fromIntegral fromFiles.height
+      fmap (.handed) stats `shouldSatisfy` maybe False (<= wanted - stopped + testMargin + 1)
+      -- the same settled files, byte for byte, but for the table of the
+      -- blocks, which says where each block is in files laid out otherwise
+      let settled out = do
+            names <- filter (/= "blocks.dat") . sort <$> listDirectory (dir </> out </> "index")
+            mapM (\file -> (,) file <$> B.readFile (dir </> out </> "index" </> file)) names
+      ofFiles <- settled "files"
+      ofPeers <- settled "peers"
+      (map fst ofPeers, ofPeers == ofFiles) `shouldBe` (map fst ofFiles, True)
+      -- and the same coins in the database
+      coinsFiles <- coinsOfDb net (dir </> "files" </> "db")
+      coinsPeers <- coinsOfDb net (dir </> "peers" </> "db")
+      (length coinsPeers, sort coinsPeers == sort coinsFiles) `shouldBe` (length coinsFiles, True)
+      -- the download alone, timed, with one, two and three peers
+      forM_ [1, 2, 3] $ \k -> do
+        marks <- newIORef []
+        logged <- newIORef []
+        writeIORef seen Nothing
+        let keepLog line = atomicModifyIORef' logged (\ls -> (take 80 (C8.unpack (fromLogStr line) : ls), ()))
+            timedSource =
+              (peerSource withConnection (map (.peer) (take k nodes)) False)
+                { patience = 60,
+                  watch = writeIORef seen . Just,
+                  logger = Logger {level = LevelInfo, source = "", push = keepLog}
+                }
+            settings =
+              (settingsIn net (dir </> "node") (dir </> ("timed" <> show k)) Nothing)
+                { source = NodePeers timedSource,
+                  margin = testMargin
+                }
+            mark = \case
+              Progress TakeStep n total -> do
+                now <- getMonotonicTime
+                old <- readIORef marks
+                writeIORef marks ((now, n, total) : old)
+              _ -> pure ()
+        timed <- bootstrap settings mark
+        case timed of
+          Right _ -> pure ()
+          Left failure -> do
+            readIORef logged >>= mapM_ putStr . reverse
+            readIORef seen >>= print
+            expectationFailure (describeFailure failure)
+        points <- reverse <$> readIORef marks
+        bytes <- maybe 0 (.bytes) <$> readIORef seen
+        case (points, reverse points) of
+          ((t0, _, _) : _, (t1, n, _) : _) -> do
+            let secs = max 1e-3 (t1 - t0)
+            report kind $
+              unwords
+                [ show k,
+                  "peer(s):",
+                  show n,
+                  "blocks,",
+                  show bytes,
+                  "bytes in",
+                  show secs,
+                  "s:",
+                  show (round (fromIntegral n / secs) :: Int),
+                  "blocks/s,",
+                  show (fromIntegral bytes / secs / 1e6),
+                  "MB/s"
+                ]
+          _ -> expectationFailure "no progress of the download"
+  [] -> expectationFailure "no node"
+
+-- | Print a line of measurement.
+report :: NodeKind -> String -> IO ()
+report kind s = putStrLn ("      [" <> show kind <> "] " <> s) >> hFlush stdout
+
+-- | 'withConnection', with a pause of so many microseconds before each
+-- kilobyte of what the peer sends: a slow link, so that a download takes
+-- seconds and can be stopped in its middle.
+throttled :: Int -> SockAddr -> (Conduits -> IO ()) -> IO ()
+throttled pause sa f =
+  withConnection sa $ \c ->
+    f c {inboundConduit = c.inboundConduit .| awaitForever (mapM_ slowly . pieces)}
+  where
+    slowly piece = liftIO (threadDelay pause) >> yield piece
+    pieces bytes
+      | B.null bytes = []
+      | otherwise = let (piece, rest) = B.splitAt 1024 bytes in piece : pieces rest
+
+-- | A pod of three nodes of a kind: the first with the index of the
+-- statistics of its coins, the others its peers.
+withThree :: NodeKind -> (Pod -> [Node] -> IO ()) -> IO ()
+withThree kind go =
+  withPod (pod "peers" (map spec' [0, 1, 2])) {readyWithin = 120} $ \p -> do
+    nodes <- mapM (\i -> nodeAt i kind p) [0, 1, 2]
+    mapM_ waitRpc nodes
+    go p nodes
+  where
+    spec' i =
+      let c = nodeContainerAt i kind
+       in c {command = c.command <> if i == (0 :: Int) then ["-coinstatsindex=1"] else ["-addnode=127.0.0.1:18444"]}
+
+-- | Three thousand blocks on the first node: those of 'varied', forty
+-- blocks of eight payments to 2,500 addresses each, about 700 kB a block
+-- (a payment of 85 kB, under the 100 kB of a standard transaction), empty
+-- blocks, and payments near the tip; then the two other nodes synced to
+-- it.
+chainOfThree :: NodeKind -> Node -> [Node] -> IO ()
+chainOfThree kind n0 nodes = do
+  let net = nodeNetwork kind
+  ensureWallet n0
+  void (varied kind n0)
+  miner <- getNewAddress n0
+  let addresses = mapMaybe (\i -> addrToText net (PubKeyAddress (ripemd160 (C8.pack (show i))))) [1 .. 2500 :: Int]
+  forM_ [1 .. 40 :: Int] $ \b -> do
+    replicateM_ 8 (void (sendMany n0 [(a, 1000) | a <- addresses]))
+    void (generateTo n0 1 miner)
+    void (generateTo n0 (b `mod` 7) miner)
+  height <- blockCount n0
+  forM_ (chunks (2950 - height)) (\n -> void (generateTo n0 n miner))
+  forM_ [1 .. 5 :: Int] $ \_ -> do
+    other <- getNewAddress n0
+    void (sendTo n0 other 150000)
+    void (generateTo n0 10 miner)
+  tip <- bestBlockHash n0
+  forM_ (drop 1 nodes) $ \n -> waitFor 180 ((== tip) <$> bestBlockHash n)
+  where
+    chunks left
+      | left <= 0 = []
+      | otherwise = min 500 left : chunks (left - 500)
+
+blockCount :: Node -> IO Int
+blockCount node = do
+  answer <- rpc node "getblockcount" []
+  maybe (fail "no block count") pure (fromJSONInt answer)
+  where
+    fromJSONInt v = case v of
+      Number n -> Just (round n)
+      _ -> Nothing
+
+waitFor :: Int -> IO Bool -> IO ()
+waitFor secs check = go (secs * 4)
+  where
+    go n = do
+      ok <- check
+      unless ok $ do
+        when (n <= 0) (expectationFailure "a node did not sync")
+        threadDelay 250000
+        go (n - 1)

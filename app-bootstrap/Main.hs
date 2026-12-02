@@ -26,6 +26,8 @@ import Data.Maybe (fromMaybe)
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf)
+import Haskoin.Node (withConnection)
+import Haskoin.Store.Bootstrap.Peers (peerSource)
 import Haskoin.Store.Bootstrap.Rest (restNode)
 import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Haskoin.Store.NodeRpc (nodeSession)
@@ -41,6 +43,8 @@ data Options = Options
   { net :: !Network,
     nodeBlocks :: !(Maybe FilePath),
     nodeRest :: !(Maybe String),
+    peers :: ![String],
+    discover :: !Bool,
     dir :: !FilePath,
     blocksDir :: !(Maybe FilePath),
     buildDir :: !(Maybe FilePath),
@@ -73,6 +77,14 @@ options =
               <> help "The REST interface of the node (-rest=1), such as http://127.0.0.1:8332, instead of its files"
           )
       )
+    <*> many
+      ( strOption
+          ( long "peer"
+              <> metavar "HOST:PORT"
+              <> help "A peer of the network to take the blocks from, instead of a node (repeat for more)"
+          )
+      )
+    <*> switch (long "discover" <> help "Take the blocks from peers of the network found on its seeds")
     <*> strOption (long "dir" <> metavar "DIR" <> help "Data directory of the store, as --dir of haskoin-store")
     <*> optional
       ( strOption
@@ -141,7 +153,10 @@ main = do
             source = case (opts.nodeBlocks, opts.nodeRest) of
               (Just path, _) -> NodeFolder path
               (Nothing, Just url) -> NodeRest (restNode manager url) 16
-              (Nothing, Nothing) -> OwnFiles,
+              (Nothing, Nothing)
+                | opts.discover || not (null opts.peers) ->
+                    NodePeers (peerSource withConnection opts.peers opts.discover)
+                | otherwise -> OwnFiles,
             blocksDir = fromMaybe (base </> "blocks") opts.blocksDir,
             indexDir = base </> "settled",
             buildDir = fromMaybe (base </> "bootstrap") opts.buildDir,
@@ -176,7 +191,13 @@ main = do
         (mb cost.writtenBytes) (mb cost.peakMemory)
   case result of
     Left failure -> say (describeFailure failure) >> exitFailure
-    Right done -> putStrLn (printf "height %d, %d coins, commitment %s" done.height done.coins (show done.commitment))
+    Right done -> do
+      putStrLn (printf "height %d, %d coins, commitment %s" done.height done.coins (show done.commitment))
+      when (done.confirmed == Unconfirmed) . putStrLn $
+        unwords
+          [ "The coins are UNVERIFIED: this version pins no commitment at that height,",
+            "and no node was asked (--node-rpc). They are what the blocks say, and nobody agreed."
+          ]
   where
     mb :: Integer -> Double
     mb n = fromIntegral n / 1048576

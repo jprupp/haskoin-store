@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reorganisations, and makes the pool in Redis its view
   (`Haskoin.Store.Fleet.Keeper`). A store that takes the keeping judges
   the pool in Redis again, as a node loads `mempool.dat`.
+- **A bootstrap from the peer-to-peer network** (`Haskoin.Store.Bootstrap.Peers`,
+  source `NodePeers`, `--peer` and `--discover` of `haskoin-store-bootstrap`):
+  the headers through haskoin-node, the blocks to the best header less the
+  margin from every peer at once with its bulk downloader, written by one
+  thread with batched syncs and a journal (a restart asks for no block it
+  has), then the undo records made by a bucketed join of every input with
+  its output (missing outputs, spends before creation, double spends,
+  coinbase maturity, the amounts and the fee of each block), and the rest
+  of the bootstrap unchanged. `Haskoin.Store.Bootstrap.PeersSpec`.
 - **The store as a peer** (`Haskoin.Store.Peer`, `docs/full-node.md`): with
   `--serve` the store is the `Application` of haskoin-node: it serves
   headers, blocks from its block files, compact blocks and its mempool, and
