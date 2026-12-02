@@ -10,6 +10,7 @@
  */
 
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "haskoin_store_sha256.h"
@@ -225,6 +226,121 @@ static int processor_has_shani(void)
     return known;
 }
 
+/* ---- Eight messages at once, with AVX2 ---- */
+
+#define AVX2_TARGET __attribute__((target("avx2")))
+
+/* The answer of the processor and of the system about AVX2, asked once:
+ * -1 until asked. */
+static atomic_int has_avx2 = -1;
+
+static int processor_has_avx2(void)
+{
+    int known = atomic_load_explicit(&has_avx2, memory_order_relaxed);
+    if (known < 0) {
+        /* also asks whether the system keeps the 256-bit registers */
+        known = __builtin_cpu_supports("avx2") ? 1 : 0;
+        atomic_store_explicit(&has_avx2, known, memory_order_relaxed);
+    }
+    return known;
+}
+
+AVX2_TARGET static inline __m256i rotr8(__m256i x, int n)
+{
+    return _mm256_or_si256(_mm256_srli_epi32(x, n), _mm256_slli_epi32(x, 32 - n));
+}
+
+AVX2_TARGET static inline __m256i add8(__m256i a, __m256i b)
+{
+    return _mm256_add_epi32(a, b);
+}
+
+AVX2_TARGET static inline __m256i xor3(__m256i a, __m256i b, __m256i c)
+{
+    return _mm256_xor_si256(_mm256_xor_si256(a, b), c);
+}
+
+/* Word "word" of each of eight blocks, as the eight lanes of a register,
+ * as the bytes are in memory. */
+AVX2_TARGET static inline __m256i gather_word(const uint8_t *const blocks[8],
+                                              int word)
+{
+    int32_t lanes[8];
+    for (int lane = 0; lane < 8; lane++)
+        memcpy(&lanes[lane], blocks[lane] + 4 * word, 4);
+    return _mm256_loadu_si256((const __m256i *)lanes);
+}
+
+/*
+ * The compression function on eight states at once, each with a block of
+ * its own. state[w][lane] is word w of the state of a lane: the eight
+ * lanes of a word lie together, as a register loads them.
+ */
+AVX2_TARGET static void compress8(uint32_t state[8][8],
+                                  const uint8_t *const blocks[8])
+{
+    /* Reverses the bytes of each 32-bit word: the message is big-endian */
+    const __m256i byteswap =
+        _mm256_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL,
+                          0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
+    __m256i w[16];
+    for (int t = 0; t < 16; t++)
+        w[t] = _mm256_shuffle_epi8(gather_word(blocks, t), byteswap);
+
+    __m256i a = _mm256_loadu_si256((const __m256i *)state[0]);
+    __m256i b = _mm256_loadu_si256((const __m256i *)state[1]);
+    __m256i c = _mm256_loadu_si256((const __m256i *)state[2]);
+    __m256i d = _mm256_loadu_si256((const __m256i *)state[3]);
+    __m256i e = _mm256_loadu_si256((const __m256i *)state[4]);
+    __m256i f = _mm256_loadu_si256((const __m256i *)state[5]);
+    __m256i g = _mm256_loadu_si256((const __m256i *)state[6]);
+    __m256i h = _mm256_loadu_si256((const __m256i *)state[7]);
+
+#pragma GCC unroll 64
+    for (int t = 0; t < 64; t++) {
+        __m256i word;
+        if (t < 16) {
+            word = w[t];
+        } else {
+            __m256i w15 = w[(t + 1) & 15], w2 = w[(t + 14) & 15];
+            __m256i s0 = xor3(rotr8(w15, 7), rotr8(w15, 18),
+                              _mm256_srli_epi32(w15, 3));
+            __m256i s1 = xor3(rotr8(w2, 17), rotr8(w2, 19),
+                              _mm256_srli_epi32(w2, 10));
+            word = add8(add8(w[t & 15], s0), add8(w[(t + 9) & 15], s1));
+            w[t & 15] = word;
+        }
+        __m256i sigma1 = xor3(rotr8(e, 6), rotr8(e, 11), rotr8(e, 25));
+        /* choose: (e & f) ^ (~e & g) */
+        __m256i ch = _mm256_xor_si256(_mm256_and_si256(e, f),
+                                      _mm256_andnot_si256(e, g));
+        __m256i t1 = add8(add8(add8(h, sigma1), add8(ch, word)),
+                          _mm256_set1_epi32((int)round_constants[t]));
+        __m256i sigma0 = xor3(rotr8(a, 2), rotr8(a, 13), rotr8(a, 22));
+        /* majority: (a & b) | (c & (a | b)) */
+        __m256i maj = _mm256_or_si256(_mm256_and_si256(a, b),
+                                      _mm256_and_si256(c, _mm256_or_si256(a, b)));
+        __m256i t2 = add8(sigma0, maj);
+        h = g;
+        g = f;
+        f = e;
+        e = add8(d, t1);
+        d = c;
+        c = b;
+        b = a;
+        a = add8(t1, t2);
+    }
+
+    _mm256_storeu_si256((__m256i *)state[0], add8(a, _mm256_loadu_si256((const __m256i *)state[0])));
+    _mm256_storeu_si256((__m256i *)state[1], add8(b, _mm256_loadu_si256((const __m256i *)state[1])));
+    _mm256_storeu_si256((__m256i *)state[2], add8(c, _mm256_loadu_si256((const __m256i *)state[2])));
+    _mm256_storeu_si256((__m256i *)state[3], add8(d, _mm256_loadu_si256((const __m256i *)state[3])));
+    _mm256_storeu_si256((__m256i *)state[4], add8(e, _mm256_loadu_si256((const __m256i *)state[4])));
+    _mm256_storeu_si256((__m256i *)state[5], add8(f, _mm256_loadu_si256((const __m256i *)state[5])));
+    _mm256_storeu_si256((__m256i *)state[6], add8(g, _mm256_loadu_si256((const __m256i *)state[6])));
+    _mm256_storeu_si256((__m256i *)state[7], add8(h, _mm256_loadu_si256((const __m256i *)state[7])));
+}
+
 #endif /* HAVE_SHANI */
 
 /* An implementation with the SHA-256 instructions of 64-bit ARM
@@ -243,6 +359,10 @@ static haskoin_store_sha256_compress compressor(int impl)
 #ifdef HAVE_SHANI
     case HASKOIN_STORE_SHA256_SHANI:
         return processor_has_shani() ? compress_shani : NULL;
+    case HASKOIN_STORE_SHA256_AVX2:
+        /* one message at a time is the portable function: the eight
+         * lanes are for the batch functions */
+        return processor_has_avx2() ? compress_portable : NULL;
 #endif
     default:
         return NULL;
@@ -254,10 +374,52 @@ int haskoin_store_sha256_available(int impl)
     return compressor(impl) != NULL;
 }
 
+/* The implementation that the environment names and the processor can
+ * run, or -1: HASKOIN_STORE_SHA256 of the header. Read once; -2 until
+ * then. Two threads that read at once store the same answer. */
+static atomic_int named = -2;
+
+static int named_impl(void)
+{
+    int known = atomic_load_explicit(&named, memory_order_relaxed);
+    if (known == -2) {
+        const char *name = getenv("HASKOIN_STORE_SHA256");
+        known = -1;
+        if (name != NULL && strcmp(name, "portable") == 0)
+            known = HASKOIN_STORE_SHA256_PORTABLE;
+        else if (name != NULL && strcmp(name, "avx2") == 0)
+            known = HASKOIN_STORE_SHA256_AVX2;
+        else if (name != NULL && strcmp(name, "shani") == 0)
+            known = HASKOIN_STORE_SHA256_SHANI;
+        if (known >= 0 && !haskoin_store_sha256_available(known))
+            known = -1;
+        atomic_store_explicit(&named, known, memory_order_relaxed);
+    }
+    return known;
+}
+
 int haskoin_store_sha256_best(void)
 {
+    int asked = named_impl();
+    /* one message with AVX2 is one message with plain C */
+    if (asked == HASKOIN_STORE_SHA256_AVX2)
+        return HASKOIN_STORE_SHA256_PORTABLE;
+    if (asked >= 0)
+        return asked;
     return haskoin_store_sha256_available(HASKOIN_STORE_SHA256_SHANI)
                ? HASKOIN_STORE_SHA256_SHANI
+               : HASKOIN_STORE_SHA256_PORTABLE;
+}
+
+int haskoin_store_sha256_best_batch(void)
+{
+    int asked = named_impl();
+    if (asked >= 0)
+        return asked;
+    if (haskoin_store_sha256_available(HASKOIN_STORE_SHA256_SHANI))
+        return HASKOIN_STORE_SHA256_SHANI;
+    return haskoin_store_sha256_available(HASKOIN_STORE_SHA256_AVX2)
+               ? HASKOIN_STORE_SHA256_AVX2
                : HASKOIN_STORE_SHA256_PORTABLE;
 }
 
@@ -398,4 +560,363 @@ void haskoin_store_sha256d(uint8_t out[HASKOIN_STORE_SHA256_SIZE],
 {
     struct haskoin_store_sha256_range range = {data, size};
     haskoin_store_sha256d_ranges(out, &range, 1);
+}
+
+/* ---- Many messages at once ---- */
+
+/* A block of zeros, for a lane with no message. */
+static const uint8_t no_block[HASKOIN_STORE_SHA256_BLOCK];
+
+/* The second block of a message of 64 bytes: its padding. */
+static const uint8_t padding_of_64[HASKOIN_STORE_SHA256_BLOCK] = {
+    [0] = 0x80, [62] = 0x02};
+
+void haskoin_store_sha256_pad(uint8_t block[HASKOIN_STORE_SHA256_BLOCK],
+                                const void *data, size_t size)
+{
+    if (size > HASKOIN_STORE_SHA256_ONE_BLOCK)
+        size = HASKOIN_STORE_SHA256_ONE_BLOCK;
+    memset(block, 0, HASKOIN_STORE_SHA256_BLOCK);
+    if (size > 0)
+        memcpy(block, data, size);
+    block[size] = 0x80;
+    store_be64(block + HASKOIN_STORE_SHA256_BLOCK - 8, (uint64_t)size * 8);
+}
+
+/* One message at a time, with a compression function for one. */
+
+static void many_one_by_one(haskoin_store_sha256_compress compress,
+                            uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+                            const struct haskoin_store_sha256_message *messages,
+                            size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        haskoin_store_sha256_ctx ctx;
+        memcpy(ctx.state, initial_state, sizeof initial_state);
+        ctx.size = 0;
+        ctx.compress = compress;
+        update_ranges(&ctx, messages[i].ranges, messages[i].count);
+        haskoin_store_sha256d_final(&ctx, out[i]);
+    }
+}
+
+static void pairs_one_by_one(haskoin_store_sha256_compress compress,
+                             uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+                             const uint8_t *in, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        struct haskoin_store_sha256_message message = {
+            {{in + i * HASKOIN_STORE_SHA256_BLOCK, HASKOIN_STORE_SHA256_BLOCK}},
+            1};
+        many_one_by_one(compress, out + i, &message, 1);
+    }
+}
+
+static void padded_one_by_one(haskoin_store_sha256_compress compress,
+                              uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+                              const uint8_t (*blocks)[HASKOIN_STORE_SHA256_BLOCK],
+                              size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        uint32_t state[8];
+        memcpy(state, initial_state, sizeof initial_state);
+        compress(state, blocks[i], 1);
+        store_state(state, out[i]);
+    }
+}
+
+#ifdef HAVE_SHANI
+
+/* Sets every lane of eight states to the start of a hash. */
+static void start_lanes(uint32_t state[8][8])
+{
+    for (int word = 0; word < 8; word++)
+        for (int lane = 0; lane < 8; lane++)
+            state[word][lane] = initial_state[word];
+}
+
+/* Writes the digest of one lane of eight states. */
+static void store_lane(uint32_t state[8][8], int lane,
+                       uint8_t out[HASKOIN_STORE_SHA256_SIZE])
+{
+    for (int word = 0; word < 8; word++)
+        store_be32(out + 4 * word, state[word][lane]);
+}
+
+/* Replaces each of "count" digests, 8 at most, with its SHA-256: the
+ * second hash of a double hash, one block for each. */
+AVX2_TARGET static void hash_again8(uint8_t (*digests)[HASKOIN_STORE_SHA256_SIZE],
+                                    size_t count)
+{
+    uint8_t staged[8][HASKOIN_STORE_SHA256_BLOCK];
+    const uint8_t *blocks[8];
+    _Alignas(32) uint32_t state[8][8];
+    for (size_t lane = 0; lane < 8; lane++) {
+        if (lane < count) {
+            haskoin_store_sha256_pad(staged[lane], digests[lane],
+                                       HASKOIN_STORE_SHA256_SIZE);
+            blocks[lane] = staged[lane];
+        } else {
+            blocks[lane] = no_block;
+        }
+    }
+    start_lanes(state);
+    compress8(state, blocks);
+    for (size_t lane = 0; lane < count; lane++)
+        store_lane(state, (int)lane, digests[lane]);
+}
+
+AVX2_TARGET static void padded_avx2(
+    uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const uint8_t (*blocks)[HASKOIN_STORE_SHA256_BLOCK], size_t count)
+{
+    for (size_t done = 0; done < count; done += 8) {
+        size_t now = count - done < 8 ? count - done : 8;
+        const uint8_t *lanes[8];
+        _Alignas(32) uint32_t state[8][8];
+        for (size_t lane = 0; lane < 8; lane++)
+            lanes[lane] = lane < now ? blocks[done + lane] : no_block;
+        start_lanes(state);
+        compress8(state, lanes);
+        for (size_t lane = 0; lane < now; lane++)
+            store_lane(state, (int)lane, out[done + lane]);
+    }
+}
+
+AVX2_TARGET static void pairs_avx2(uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+                                   const uint8_t *in, size_t count)
+{
+    for (size_t done = 0; done < count; done += 8) {
+        size_t now = count - done < 8 ? count - done : 8;
+        const uint8_t *lanes[8];
+        _Alignas(32) uint32_t state[8][8];
+        for (size_t lane = 0; lane < 8; lane++)
+            lanes[lane] = lane < now
+                              ? in + (done + lane) * HASKOIN_STORE_SHA256_BLOCK
+                              : no_block;
+        start_lanes(state);
+        compress8(state, lanes);
+        for (size_t lane = 0; lane < 8; lane++)
+            lanes[lane] = padding_of_64;
+        compress8(state, lanes);
+        for (size_t lane = 0; lane < now; lane++)
+            store_lane(state, (int)lane, out[done + lane]);
+        hash_again8(out + done, now);
+    }
+}
+
+/* A message that a lane hashes: where its next block is. */
+struct lane {
+    const struct haskoin_store_sha256_range *ranges;
+    size_t range_count;
+    /* the range that the next byte is in, and its place there */
+    size_t range, offset;
+    /* the bytes of the message, and those not given yet */
+    uint64_t size, left;
+    /* 1 when the last block of the padding waits in the second half of
+     * "tail" */
+    int second_tail;
+    /* which message of the call */
+    size_t message;
+    /* a block that crosses two ranges, and the end of the message with
+     * its padding, in one block or two */
+    uint8_t tail[2 * HASKOIN_STORE_SHA256_BLOCK];
+};
+
+/* The next block of the message of a lane, where it is or in the tail of
+ * the lane, and whether it is the last one. */
+static const uint8_t *next_block(struct lane *l, int *last)
+{
+    *last = 0;
+    if (l->second_tail) {
+        l->second_tail = 0;
+        *last = 1;
+        return l->tail + HASKOIN_STORE_SHA256_BLOCK;
+    }
+    while (l->range < l->range_count && l->offset == l->ranges[l->range].size) {
+        l->range++;
+        l->offset = 0;
+    }
+    if (l->left >= HASKOIN_STORE_SHA256_BLOCK &&
+        l->ranges[l->range].size - l->offset >= HASKOIN_STORE_SHA256_BLOCK) {
+        const uint8_t *block = (const uint8_t *)l->ranges[l->range].data + l->offset;
+        l->offset += HASKOIN_STORE_SHA256_BLOCK;
+        l->left -= HASKOIN_STORE_SHA256_BLOCK;
+        return block;
+    }
+    /* A block that crosses ranges, or the end of the message */
+    size_t got = 0;
+    while (got < HASKOIN_STORE_SHA256_BLOCK && l->left > 0) {
+        while (l->offset == l->ranges[l->range].size) {
+            l->range++;
+            l->offset = 0;
+        }
+        size_t room = HASKOIN_STORE_SHA256_BLOCK - got;
+        size_t there = l->ranges[l->range].size - l->offset;
+        size_t take = there < room ? there : room;
+        memcpy(l->tail + got, (const uint8_t *)l->ranges[l->range].data + l->offset, take);
+        got += take;
+        l->offset += take;
+        l->left -= take;
+    }
+    if (got == HASKOIN_STORE_SHA256_BLOCK)
+        return l->tail;
+    memset(l->tail + got, 0, sizeof l->tail - got);
+    l->tail[got] = 0x80;
+    if (got < HASKOIN_STORE_SHA256_BLOCK - 8) {
+        store_be64(l->tail + HASKOIN_STORE_SHA256_BLOCK - 8, l->size * 8);
+        *last = 1;
+    } else {
+        store_be64(l->tail + 2 * HASKOIN_STORE_SHA256_BLOCK - 8, l->size * 8);
+        l->second_tail = 1;
+    }
+    return l->tail;
+}
+
+/* Gives a lane a message, and its state the start of a hash. */
+static void start_lane(struct lane *l, uint32_t state[8][8], int lane,
+                       const struct haskoin_store_sha256_message *messages,
+                       size_t message)
+{
+    l->ranges = messages[message].ranges;
+    l->range_count = messages[message].count;
+    l->range = 0;
+    l->offset = 0;
+    l->size = 0;
+    for (size_t i = 0; i < l->range_count; i++)
+        l->size += l->ranges[i].size;
+    l->left = l->size;
+    l->second_tail = 0;
+    l->message = message;
+    for (int word = 0; word < 8; word++)
+        state[word][lane] = initial_state[word];
+}
+
+/*
+ * The messages go through eight lanes: a lane that ends its message takes
+ * the next one of the call. When one lane is left with a message, which
+ * happens at the end of a call, and for long with a message far larger
+ * than the others, it is completed with the function for one message:
+ * eight lanes for one message cost more than one.
+ */
+AVX2_TARGET static void many_avx2(
+    uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const struct haskoin_store_sha256_message *messages, size_t count)
+{
+    struct lane lanes[8];
+    int busy[8] = {0};
+    _Alignas(32) uint32_t state[8][8];
+    size_t next = 0, active = 0;
+    for (int lane = 0; lane < 8 && next < count; lane++) {
+        start_lane(&lanes[lane], state, lane, messages, next++);
+        busy[lane] = 1;
+        active++;
+    }
+    while (active > 1) {
+        const uint8_t *blocks[8];
+        int last[8] = {0};
+        for (int lane = 0; lane < 8; lane++)
+            blocks[lane] = busy[lane] ? next_block(&lanes[lane], &last[lane]) : no_block;
+        compress8(state, blocks);
+        for (int lane = 0; lane < 8; lane++) {
+            if (!last[lane])
+                continue;
+            store_lane(state, lane, out[lanes[lane].message]);
+            if (next < count) {
+                start_lane(&lanes[lane], state, lane, messages, next++);
+            } else {
+                busy[lane] = 0;
+                active--;
+            }
+        }
+    }
+    for (int lane = 0; lane < 8; lane++) {
+        if (!busy[lane])
+            continue;
+        uint32_t one[8];
+        int last = 0;
+        for (int word = 0; word < 8; word++)
+            one[word] = state[word][lane];
+        while (!last)
+            compress_portable(one, next_block(&lanes[lane], &last), 1);
+        store_state(one, out[lanes[lane].message]);
+    }
+    for (size_t done = 0; done < count; done += 8)
+        hash_again8(out + done, count - done < 8 ? count - done : 8);
+}
+
+#endif /* HAVE_SHANI */
+
+int haskoin_store_sha256d_many_impl(
+    int impl, uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const struct haskoin_store_sha256_message *messages, size_t count)
+{
+    haskoin_store_sha256_compress compress = compressor(impl);
+    if (compress == NULL)
+        return 0;
+#ifdef HAVE_SHANI
+    if (impl == HASKOIN_STORE_SHA256_AVX2) {
+        many_avx2(out, messages, count);
+        return 1;
+    }
+#endif
+    many_one_by_one(compress, out, messages, count);
+    return 1;
+}
+
+int haskoin_store_sha256d_pairs_impl(
+    int impl, uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE], const uint8_t *in,
+    size_t count)
+{
+    haskoin_store_sha256_compress compress = compressor(impl);
+    if (compress == NULL)
+        return 0;
+#ifdef HAVE_SHANI
+    if (impl == HASKOIN_STORE_SHA256_AVX2) {
+        pairs_avx2(out, in, count);
+        return 1;
+    }
+#endif
+    pairs_one_by_one(compress, out, in, count);
+    return 1;
+}
+
+int haskoin_store_sha256_padded_impl(
+    int impl, uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const uint8_t (*blocks)[HASKOIN_STORE_SHA256_BLOCK], size_t count)
+{
+    haskoin_store_sha256_compress compress = compressor(impl);
+    if (compress == NULL)
+        return 0;
+#ifdef HAVE_SHANI
+    if (impl == HASKOIN_STORE_SHA256_AVX2) {
+        padded_avx2(out, blocks, count);
+        return 1;
+    }
+#endif
+    padded_one_by_one(compress, out, blocks, count);
+    return 1;
+}
+
+void haskoin_store_sha256d_many(
+    uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const struct haskoin_store_sha256_message *messages, size_t count)
+{
+    haskoin_store_sha256d_many_impl(haskoin_store_sha256_best_batch(), out,
+                                      messages, count);
+}
+
+void haskoin_store_sha256d_pairs(uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+                                   const uint8_t *in, size_t count)
+{
+    haskoin_store_sha256d_pairs_impl(haskoin_store_sha256_best_batch(), out,
+                                       in, count);
+}
+
+void haskoin_store_sha256_padded(
+    uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const uint8_t (*blocks)[HASKOIN_STORE_SHA256_BLOCK], size_t count)
+{
+    haskoin_store_sha256_padded_impl(haskoin_store_sha256_best_batch(), out,
+                                       blocks, count);
 }

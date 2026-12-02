@@ -52,16 +52,25 @@ module Haskoin.Store.Settled.Build.Drive
 
     -- * Memory
     withMemory,
+    Arena,
+    withArena,
+    allocate,
+    release,
+
+    -- * A file read whole
+    readStart,
 
     -- * Time
     timed,
   )
 where
 
-import Control.Exception (IOException, bracket, onException, throwIO, try)
-import Control.Monad (when)
+import Control.Exception (IOException, bracket, mask_, onException, throwIO, try)
+import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Set qualified as Set
 import Data.Word (Word64, Word8)
 import Foreign.C.Error (throwErrnoPathIfMinus1_)
 import Foreign.C.String (CString, withCString)
@@ -74,8 +83,8 @@ import System.Directory (doesFileExist, removeFile, renameFile)
 import System.FilePath (takeDirectory)
 import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), withBinaryFile)
 import System.IO.Error (isFullError)
-import System.Posix.Fcntl (fileAllocate)
-import System.Posix.Files (FileStatus, fileSize, getFileStatus, setFdSize)
+import System.Posix.Fcntl (Advice (..), fileAdvise, fileAllocate)
+import System.Posix.Files (FileStatus, fileSize, getFdStatus, getFileStatus, setFdSize)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
 import System.Posix.IO qualified as Posix (OpenMode)
 import System.Posix.Types (Fd)
@@ -219,6 +228,75 @@ freeBytes path = withCString path $ \name -> alloca $ \bytes -> do
 -- | @haskoin_store_free_bytes@ of @cbits\/haskoin_store_room.h@.
 foreign import ccall safe "haskoin_store_free_bytes"
   c_freeBytes :: CString -> Ptr Word64 -> IO CInt
+
+-- | Memory of the C heap that is freed when the run ends, however it
+-- ends: the files that the readers load pass from thread to thread, and
+-- a run that fails stops its threads wherever they are.
+newtype Arena = Arena (IORef (Set.Set (Ptr Word8)))
+
+-- | Runs an action with an arena, and frees what it still holds.
+withArena :: (Arena -> IO a) -> IO a
+withArena = bracket (Arena <$> newIORef Set.empty) (\(Arena live) -> readIORef live >>= mapM_ free)
+
+-- | This count of bytes of an arena.
+allocate :: Arena -> Int -> IO (Ptr Word8)
+allocate (Arena live) size = mask_ $ do
+  memory <- mallocBytes (max 1 size)
+  atomicModifyIORef' live (\held -> (Set.insert memory held, ()))
+  pure memory
+
+-- | Frees memory of an arena. Nothing may read it after the call.
+release :: Arena -> Ptr Word8 -> IO ()
+release (Arena live) memory = mask_ $ do
+  held <- atomicModifyIORef' live (\held -> (Set.delete memory held, Set.member memory held))
+  when held (free memory)
+
+-- | Reads the first bytes of a file, this count at most, into memory of
+-- an arena: the memory and the count of the bytes read. A file that
+-- nothing is wanted from is not opened: a chain of one block has no undo
+-- record, and its folder may have no undo file.
+--
+-- The file is read through its descriptor, with calls that leave the
+-- other threads of the program free: a read through a
+-- 'System.IO.Handle' holds one of the few threads of the runtime for as
+-- long as the drive takes, and every other thread with it at the next
+-- collection.
+--
+-- This is how the steps read a block file of a node, 128 MiB, whole and
+-- once. So the system is told that the file is read from start to end,
+-- which makes it read further ahead, and, once the bytes are in the
+-- memory of the arena, that its pages of the file are not needed
+-- ('AdviceSequential', 'AdviceDontNeed' of @posix_fadvise@). A
+-- bootstrap of Bitcoin reads 1.6 TB of block files this way, each byte
+-- once in a pass: pages that the system would keep, count against the
+-- memory limit of the unit, and have to free later for the pages that
+-- the same steps write and read again. The effect of the advice was not
+-- measured apart from the other changes of the read path. Both are
+-- advice: a file system that takes none answers an error, which is
+-- ignored.
+readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
+readStart arena path wanted
+  | wanted <= 0 = (,0) <$> allocate arena 0
+  | otherwise =
+      bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor -> do
+        size <- min wanted . fromIntegral . fileSize <$> getFdStatus descriptor
+        memory <- allocate arena size
+        advise descriptor AdviceSequential
+        -- A read may give fewer bytes than it was asked for before the
+        -- end of the file: only a read that gives none says that the
+        -- file ends
+        let fill got
+              | got >= size = pure got
+              | otherwise =
+                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (size - got)) >>= \case
+                    0 -> pure got
+                    more -> fill (got + fromIntegral more)
+        got <- fill 0
+        advise descriptor AdviceDontNeed
+        pure (memory, got)
+  where
+    advise descriptor advice =
+      void (try (fileAdvise descriptor 0 0 advice) :: IO (Either IOException ()))
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

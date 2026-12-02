@@ -26,6 +26,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_store_coins.h
     cbits/haskoin_store_copy.h
     cbits/haskoin_store_ids.h
     cbits/haskoin_store_mark.h
@@ -174,6 +175,7 @@ library
       Haskoin.Store.Settled.Fold
       Haskoin.Store.Settled.Generations
       Haskoin.Store.Settled.Join
+      Haskoin.Store.Settled.Kernel.Coins
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
       Haskoin.Store.Settled.Kernel.Mark
@@ -239,6 +241,7 @@ library
   c-sources:
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
+      cbits/haskoin_store_coins.c
       cbits/haskoin_store_copy.c
       cbits/haskoin_store_ids.c
       cbits/haskoin_store_mark.c
@@ -601,6 +604,7 @@ test-suite spec
       Haskoin.Store.Settled.Files.TxsSpec
       Haskoin.Store.Settled.Files.VlqSpec
       Haskoin.Store.Settled.Hex
+      Haskoin.Store.Settled.Kernel.CoinsSpec
       Haskoin.Store.Settled.Kernel.IdsSpec
       Haskoin.Store.Settled.Kernel.MarkSpec
       Haskoin.Store.Settled.Kernel.RouteSpec

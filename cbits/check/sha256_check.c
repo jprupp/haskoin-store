@@ -10,8 +10,14 @@
  * implementations must agree with each other, and every way of giving a
  * message must give the digest of the message in one piece.
  *
- * Prints what failed and exits with 1, or exits with 0.
+ * The batch functions are checked against the hash of each message alone.
+ *
+ * Prints what failed and exits with 1, or exits with 0. With the argument
+ * "bench" it prints the rate of each implementation instead.
  */
+
+/* for clock_gettime of the bench */
+#define _POSIX_C_SOURCE 200809L
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,7 +169,7 @@ static void check_message(size_t size, size_t offset)
     if (memcmp(twice, again, DIGEST) != 0)
         fail("double hash", HASKOIN_STORE_SHA256_PORTABLE, size, offset);
 
-    for (int impl = 0; impl <= HASKOIN_STORE_SHA256_SHANI; impl++) {
+    for (int impl = 0; impl <= HASKOIN_STORE_SHA256_AVX2; impl++) {
         if (!haskoin_store_sha256_available(impl))
             continue;
         uint8_t out[DIGEST];
@@ -179,16 +185,143 @@ static void check_message(size_t size, size_t offset)
     free(m - offset);
 }
 
-int main(void)
+/*
+ * The batch functions, with each implementation: batches of every count
+ * from 0 to 40 of messages of sizes that differ much, each in one, two or
+ * three ranges, against the double hash of each message alone; then the
+ * pairs of a level of a merkle tree and the padded blocks.
+ */
+static void check_batches(int impl)
 {
+    enum { MOST = 40 };
+    static const size_t sizes[] = {0,  1,   31,  32,  55,  56,   63,  64,
+                                   65, 119, 120, 127, 128, 129,  250, 300,
+                                   64, 64,  700, 9,   33,  5000, 100, 191};
+    for (size_t count = 0; count <= MOST; count++) {
+        uint8_t *data[MOST];
+        struct haskoin_store_sha256_message messages[MOST];
+        uint8_t want[MOST][DIGEST], got[MOST + 1][DIGEST];
+        memset(messages, 0, sizeof messages);
+        for (size_t i = 0; i < count; i++) {
+            size_t size = sizes[(i * 7 + count) % (sizeof sizes / sizeof sizes[0])];
+            size_t a = size / 3, b = size - size / 5;
+            data[i] = message(size, i % 5);
+            hash_with(HASKOIN_STORE_SHA256_PORTABLE, 1, data[i], size, want[i]);
+            switch ((i + count) % 3) {
+            case 0:
+                messages[i] = (struct haskoin_store_sha256_message){
+                    {{data[i], size}}, 1};
+                break;
+            case 1:
+                messages[i] = (struct haskoin_store_sha256_message){
+                    {{data[i], a}, {data[i] + a, size - a}}, 2};
+                break;
+            default:
+                messages[i] = (struct haskoin_store_sha256_message){
+                    {{data[i], a}, {data[i] + a, b - a}, {data[i] + b, size - b}},
+                    3};
+            }
+        }
+        memset(got, 0xee, sizeof got);
+        if (!haskoin_store_sha256d_many_impl(impl, got, messages, count))
+            fail("sha256d_many refused", impl, count, 0);
+        for (size_t i = 0; i < count; i++)
+            if (memcmp(got[i], want[i], DIGEST) != 0)
+                fail("sha256d_many", impl, count, i);
+        for (size_t i = 0; i < DIGEST; i++)
+            if (got[count][i] != 0xee)
+                fail("sha256d_many wrote past its digests", impl, count, i);
+        for (size_t i = 0; i < count; i++)
+            free(data[i] - i % 5);
+
+        /* pairs: "count" messages of 64 bytes, end to end */
+        uint8_t *nodes = message(64 * count, 3);
+        memset(got, 0xee, sizeof got);
+        if (!haskoin_store_sha256d_pairs_impl(impl, got, nodes, count))
+            fail("sha256d_pairs refused", impl, count, 0);
+        for (size_t i = 0; i < count; i++) {
+            uint8_t parent[DIGEST];
+            hash_with(HASKOIN_STORE_SHA256_PORTABLE, 1, nodes + 64 * i, 64, parent);
+            if (memcmp(got[i], parent, DIGEST) != 0)
+                fail("sha256d_pairs", impl, count, i);
+        }
+        if (got[count][0] != 0xee)
+            fail("sha256d_pairs wrote past its digests", impl, count, 0);
+
+        /* padded blocks: messages of 0 to 55 bytes */
+        uint8_t blocks[MOST][HASKOIN_STORE_SHA256_BLOCK];
+        for (size_t i = 0; i < count; i++)
+            haskoin_store_sha256_pad(blocks[i], nodes + i, (i * 11 + count) % 56);
+        memset(got, 0xee, sizeof got);
+        if (!haskoin_store_sha256_padded_impl(
+                impl, got, (const uint8_t (*)[HASKOIN_STORE_SHA256_BLOCK])blocks,
+                count))
+            fail("sha256_padded refused", impl, count, 0);
+        for (size_t i = 0; i < count; i++) {
+            uint8_t single[DIGEST];
+            hash_with(HASKOIN_STORE_SHA256_PORTABLE, 0, nodes + i,
+                      (i * 11 + count) % 56, single);
+            if (memcmp(got[i], single, DIGEST) != 0)
+                fail("sha256_padded", impl, count, i);
+        }
+        if (got[count][0] != 0xee)
+            fail("sha256_padded wrote past its digests", impl, count, 0);
+        free(nodes - 3);
+    }
+}
+
+/* With "bench" as argument: the bytes a second of each implementation,
+ * on messages of 64 bytes (the nodes of a merkle tree) and of 500 (a
+ * transaction), in batches of 64. Not a check. */
+#include <time.h>
+static double seconds_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+static void bench(void)
+{
+    enum { BATCH = 64, ROUNDS = 20000 };
+    static const size_t sizes[] = {64, 500};
+    uint8_t *data = message(BATCH * 500, 0);
+    for (int impl = 0; impl <= HASKOIN_STORE_SHA256_AVX2; impl++) {
+        if (!haskoin_store_sha256_available(impl))
+            continue;
+        for (size_t s = 0; s < 2; s++) {
+            struct haskoin_store_sha256_message messages[BATCH];
+            uint8_t out[BATCH][DIGEST];
+            for (size_t i = 0; i < BATCH; i++)
+                messages[i] = (struct haskoin_store_sha256_message){
+                    {{data + i * sizes[s], sizes[s]}}, 1};
+            double start = seconds_now();
+            for (int round = 0; round < ROUNDS; round++)
+                haskoin_store_sha256d_many_impl(impl, out, messages, BATCH);
+            double took = seconds_now() - start;
+            printf("implementation %d, double hash of %zu bytes: %.0f MB/s, %.0f ns a message (%02x)\n",
+                   impl, sizes[s], (double)(BATCH * ROUNDS) * (double)sizes[s] / took / 1e6,
+                   took / (BATCH * ROUNDS) * 1e9, out[0][0]);
+        }
+    }
+    free(data);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "bench") == 0) {
+        bench();
+        return 0;
+    }
     haskoin_store_sha256_ctx ctx;
     if (haskoin_store_sha256_init_impl(&ctx, 99) != 0)
         fail("an unknown implementation is refused", 99, 0, 0);
 
-    for (int impl = 0; impl <= HASKOIN_STORE_SHA256_SHANI; impl++) {
+    for (int impl = 0; impl <= HASKOIN_STORE_SHA256_AVX2; impl++) {
         if (haskoin_store_sha256_available(impl)) {
             printf("implementation %d: checked\n", impl);
             check_vectors(impl);
+            check_batches(impl);
         } else {
             printf("implementation %d: this processor cannot run it\n", impl);
         }

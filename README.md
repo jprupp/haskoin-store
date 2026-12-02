@@ -1121,11 +1121,12 @@ NODE_RPC=http://user:password@127.0.0.1:8332 \
 ```
 
 It takes the node's block and undo files as the store's own (at no cost on
-btrfs or XFS), reads every block once on every core, in no order, and
+btrfs or XFS), reads every block on every core, in no order, and
 writes the *settled files*: flat files with the place of every
 transaction, the spender of every output, the transaction ids and the
-record of every address. Then it reads the outputs that nothing spends,
-hashes them into the commitment that both nodes compute
+record of every address. Then it reads the blocks a second time for the
+outputs that nothing spends, hashes them into the commitment that both
+nodes compute
 (`gettxoutsetinfo muhash` or `ecmh`, with `-coinstatsindex=1`), compares,
 and only then writes them to the database, with the place of every block.
 

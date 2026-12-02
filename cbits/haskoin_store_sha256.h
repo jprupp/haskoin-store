@@ -42,6 +42,10 @@ enum haskoin_store_sha256_impl {
     HASKOIN_STORE_SHA256_PORTABLE = 0,
     /* the SHA instructions of x86-64, with SSSE3 and SSE4.1 */
     HASKOIN_STORE_SHA256_SHANI = 1,
+    /* Eight messages at once, one in each 32-bit lane of the 256-bit
+     * registers of AVX2: for the batch functions only. A context made
+     * with it hashes its one message with the portable function. */
+    HASKOIN_STORE_SHA256_AVX2 = 2,
 };
 
 /* A compression function: hashes "count" blocks of 64 bytes into
@@ -76,8 +80,20 @@ struct haskoin_store_sha256_range {
 /* 1 when this processor can run the implementation "impl", else 0. */
 int haskoin_store_sha256_available(int impl);
 
-/* The fastest implementation this processor can run. */
+/* The fastest implementation of one message that this processor can run:
+ * the SHA instructions, else plain C. */
 int haskoin_store_sha256_best(void);
+
+/*
+ * The fastest implementation of many messages that this processor can
+ * run: the SHA instructions, else AVX2, else plain C.
+ *
+ * The variable HASKOIN_STORE_SHA256 of the environment, read once, names
+ * another choice for both: "portable", "avx2" or "shani". It is for
+ * measures and tests on one machine of what another machine runs; a
+ * choice that the processor cannot run is ignored.
+ */
+int haskoin_store_sha256_best_batch(void);
 
 /* sizeof(haskoin_store_sha256_ctx), for a caller that cannot read this
  * file, such as Haskell. Its alignment is at most 16. */
@@ -123,5 +139,66 @@ void haskoin_store_sha256_ranges(
 void haskoin_store_sha256d_ranges(
     uint8_t out[HASKOIN_STORE_SHA256_SIZE],
     const struct haskoin_store_sha256_range *ranges, size_t count);
+
+/*
+ * ---- Many messages at once ----
+ *
+ * Why: a processor without the SHA instructions hashes one message at
+ * about 300 MB a second, and the scan of a chain is then mostly SHA-256:
+ * the id of each transaction, each node of each merkle tree, the address
+ * key of each output. These are many short messages that do not depend
+ * on each other, so eight of them can go through the compression function
+ * together, one in each lane of a register of AVX2, at three to four
+ * times the rate. With the SHA instructions, one message at a time is
+ * faster still, and these functions then hash each message in turn.
+ *
+ * Each function gives the same digests whatever the implementation. The
+ * "_impl" functions take the implementation, for a test of each on one
+ * machine, and return 0 and write nothing when the processor cannot run
+ * it. The others use haskoin_store_sha256_best_batch().
+ */
+
+/* A message in at most three parts, as the id of a SegWit transaction
+ * needs. */
+struct haskoin_store_sha256_message {
+    struct haskoin_store_sha256_range ranges[3];
+    /* how many of the ranges are used */
+    size_t count;
+};
+
+/* The double SHA-256 of each of "count" messages, of any sizes. */
+void haskoin_store_sha256d_many(
+    uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const struct haskoin_store_sha256_message *messages, size_t count);
+int haskoin_store_sha256d_many_impl(
+    int impl, uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const struct haskoin_store_sha256_message *messages, size_t count);
+
+/* The double SHA-256 of each of "count" messages of 64 bytes, one after
+ * the other at "in": the parents of the pairs of nodes of a level of a
+ * merkle tree. "out" must not overlap "in". */
+void haskoin_store_sha256d_pairs(uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+                                   const uint8_t *in, size_t count);
+int haskoin_store_sha256d_pairs_impl(
+    int impl, uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE], const uint8_t *in,
+    size_t count);
+
+/* The SHA-256 of each of "count" messages of at most 55 bytes, each given
+ * as its one block of 64 bytes with the padding written:
+ * haskoin_store_sha256_pad writes it. */
+void haskoin_store_sha256_padded(
+    uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const uint8_t (*blocks)[HASKOIN_STORE_SHA256_BLOCK], size_t count);
+int haskoin_store_sha256_padded_impl(
+    int impl, uint8_t (*out)[HASKOIN_STORE_SHA256_SIZE],
+    const uint8_t (*blocks)[HASKOIN_STORE_SHA256_BLOCK], size_t count);
+
+/* The largest message that is one block with its padding. */
+#define HASKOIN_STORE_SHA256_ONE_BLOCK 55
+
+/* Writes to "block" a message of "size" bytes, 55 at most, with its
+ * padding. */
+void haskoin_store_sha256_pad(uint8_t block[HASKOIN_STORE_SHA256_BLOCK],
+                                const void *data, size_t size);
 
 #endif

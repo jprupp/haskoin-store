@@ -21,12 +21,23 @@ trap 'rm -rf "$build"' EXIT
 flags="-std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer
   -fsanitize=address,undefined -fno-sanitize-recover=all"
 
+# The kernels, without haskoin_store_probe.c: it includes Rts.h and calls
+# GHC's runtime, which a plain C program does not have. The specs of
+# Haskoin.Store.Web.Congestion test it.
+kernels=""
+for kernel in "$cbits"/haskoin_store_*.c; do
+  case $(basename "$kernel") in
+    haskoin_store_probe.c) ;;
+    *) kernels="$kernels $kernel" ;;
+  esac
+done
+
 status=0
 for check in "$check_dir"/*_check.c; do
   name=$(basename "$check" .c)
   echo "== $name"
-  # shellcheck disable=SC2086 # the flags are words
-  ${CC:-cc} $flags -I"$cbits" -o "$build/$name" "$check" "$cbits"/haskoin_store_*.c
+  # shellcheck disable=SC2086 # the flags and the kernels are words
+  ${CC:-cc} $flags -I"$cbits" -o "$build/$name" "$check" $kernels
   "$build/$name" || status=1
 done
 exit $status
