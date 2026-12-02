@@ -26,16 +26,12 @@ packages:
   original:
     hackage: statsd-rupp-0.6.0
 - completed:
-    commit: 9d34172c3fec1804f295e68609a340853d440099
-    git: /home/jprupp/Source/secp256k1-haskell
-    name: secp256k1-haskell
+    hackage: secp256k1-haskell-3.1.1@sha256:c2b902d7080331223534c7fbb6b631f161de5b6b648e3f29c05e9d0cc030b181,4331
     pantry-tree:
-      sha256: 100eac1de77169d263124e05e1dfbedb49c7c1409d4a782adf0472beb23317eb
-      size: 2415
-    version: 3.1.0
+      sha256: 5854e488e1cbbde41b11bec40c5485cb5f0b29207c6432b5b0ca12c20e6d7d1b
+      size: 2043
   original:
-    commit: 9d34172c3fec1804f295e68609a340853d440099
-    git: /home/jprupp/Source/secp256k1-haskell
+    hackage: secp256k1-haskell-3.1.1
 - completed:
     commit: 5ce142a465c1827807c0abedc2be0e9263e1339e
     git: /home/jprupp/Source/rocksdb-haskell
@@ -69,26 +65,26 @@ packages:
   original:
     hackage: podman-test-0.1.0
 - completed:
-    commit: 647347d5fc314d1cecf2cdc8a591b612a9eec963
+    commit: 7d257cccf95df2dc58488a3cc9133582b39ea5e2
     git: /home/jprupp/Source/haskoin-core
     name: haskoin-core
     pantry-tree:
-      sha256: 23d0018a94381959e1a0390e7b9f5ba720f063e0ab0eb00b054de904be9941d1
-      size: 33849
+      sha256: a153281b3864bbeb4e472d4267a4d750c3a63bf518020f88d2557a1433f2fcfe
+      size: 34038
     version: 4.0.0
   original:
-    commit: 647347d5fc314d1cecf2cdc8a591b612a9eec963
+    commit: 7d257cccf95df2dc58488a3cc9133582b39ea5e2
     git: /home/jprupp/Source/haskoin-core
 - completed:
-    commit: dec5fd8a3fc46e04b34ec8b0b062338af81cbcfb
+    commit: 036f43fce0d574dd38158f911ac2001470cef1f2
     git: /home/jprupp/Source/haskoin-node
     name: haskoin-node
     pantry-tree:
-      sha256: cec8fc6bc39ba2d2ba4e571987c23a747175a066d47c0d47cf053079b6697a7a
+      sha256: c4781d0ad2662b2dbe68521775438441e51d18dbe090c1c45b1759a59716c0ea
       size: 5647
     version: 2.9.0
   original:
-    commit: dec5fd8a3fc46e04b34ec8b0b062338af81cbcfb
+    commit: 036f43fce0d574dd38158f911ac2001470cef1f2
     git: /home/jprupp/Source/haskoin-node
 - completed:
     commit: 7c864e3d45df87f853b1a4c5e558cccccf845eb3
