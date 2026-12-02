@@ -138,9 +138,11 @@ measure net dir chain how =
     void (runWriter net db quiet initBest)
     forM_ (init chain) $ \(b, n) -> runWriter net db quiet (\w -> importBlock w b n)
     let (full, node) = last chain
+        -- the tip of the headers: the last block, or a node 101 blocks above
+        -- it, so that the hybrid rule takes the block as buried
         tip = case how of
-          Buried -> node.height + 101
-          _ -> node.height
+          Buried -> BlockNode {header = node.header, height = node.height + 101, work = node.work, skip = node.skip}
+          _ -> node
         threads = case how of
           Validated t -> t
           _ -> BoundThreads
@@ -159,8 +161,8 @@ measure net dir chain how =
     return (total, times, if how == NotValidated then Nothing else totals.lastBlock)
 
 -- | The headers of the benchmark: where its chain stands for a child of
--- each of its blocks, and a tip at a height.
-headersOf :: [(Block, BlockNode)] -> BlockHeight -> ChainFacts
+-- each of its blocks, and a tip node.
+headersOf :: [(Block, BlockNode)] -> BlockNode -> ChainFacts
 headersOf chain tip =
   ChainFacts
     { contextAfter = \prev _ -> return $ case Map.lookup prev table of
@@ -172,7 +174,7 @@ headersOf chain tip =
                 medianTimePast = n.header.timestamp,
                 medianTimeAt = const Nothing
               },
-      tipHeight = return tip
+      tipNode = return tip
     }
   where
     table = Map.fromList [(headerHash n.header, n) | (_, n) <- chain]
