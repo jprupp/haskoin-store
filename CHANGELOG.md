@@ -174,6 +174,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   them. haskoin-node at `dec5fd8a` (node-next and the fix) walks as Bitcoin
   Cash Node does. The two tests of a store that never has a peer, on
   Bitcoin Cash Node, pass again.
+- Pins: haskoin-core `7d257ccc` (the 4.0.0 release candidate),
+  haskoin-node `036f43fc` (the same walk, now tested), and
+  secp256k1-haskell 3.1.1 from Hackage in place of 3.1.0 from git. The
+  store builds against them unchanged.
 - A keeper of the pool whose Redis was emptied, or started again without
   its data, between two of its turns kept its mempool and wrote nothing
   back: the pool stayed empty while its node had hundreds of
