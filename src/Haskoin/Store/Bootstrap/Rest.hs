@@ -354,7 +354,10 @@ fetchToFiles net node atOnce target build report = do
       wanted <- map getWanted . records 28 <$> readIfThere (work </> "wanted" </> show bucket)
       resolved <- either throwIO pure (resolveBucket made wanted)
       let fileOf (Resolved file _ _ _ _ _) = fromIntegral file
-          byFile = IntMap.fromListWith (flip (<>)) [(fileOf r, [putResolved r]) | r <- resolved]
+          -- built last first and turned once: an append to the end of
+          -- each list is quadratic
+          byFile =
+            IntMap.map reverse (IntMap.fromListWith (<>) [(fileOf r, [putResolved r]) | r <- resolved])
       forM_ (IntMap.toList byFile) $ \(file, bytes) ->
         appendTo appends (work </> "resolved" </> show file) (B.concat bytes)
     -- 3. the undo file of each block file, in the order of the heights
@@ -432,7 +435,8 @@ fetchToFiles net node atOnce target build report = do
               let prefix = prefixOf input.outpoint.hash
             ]
           flush folder pairs =
-            forM_ (IntMap.toList (IntMap.fromListWith (flip (<>)) pairs)) $ \(bucket, bytes) ->
-              appendTo appends (work </> folder </> show bucket) (B.concat bytes)
+            forM_ (IntMap.toList (IntMap.map reverse (IntMap.fromListWith (<>) pairs))) $
+              \(bucket, bytes) ->
+                appendTo appends (work </> folder </> show bucket) (B.concat bytes)
       flush "made" made
       flush "wanted" wanted

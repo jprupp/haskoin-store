@@ -59,6 +59,8 @@ module Haskoin.Store.Settled.Build.Drive
 
     -- * A file read whole
     readStart,
+    readStartWith,
+    pieceSize,
 
     -- * Time
     timed,
@@ -275,7 +277,20 @@ release (Arena live) memory = mask_ $ do
 -- advice: a file system that takes none answers an error, which is
 -- ignored.
 readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
-readStart arena path wanted
+readStart = readStartWith (\_ _ _ -> pure ())
+
+-- | 'readStart', with an action on each piece of the file as soon as it
+-- is read: its memory, its offset in the file and its count of bytes.
+-- A piece is what one read gave, 'pieceSize' bytes at most, and the
+-- action sees the pieces in the order of the file.
+--
+-- For the unmasking of the files of a node: done on the whole file
+-- after the read, it reads and writes 128 MiB that have left the caches
+-- of the processor, a pass over the memory as long as the read itself
+-- on the owner's server (180 seconds of the scan of Bitcoin). On a piece
+-- that was just read, it works in the cache.
+readStartWith :: (Ptr Word8 -> Int -> Int -> IO ()) -> Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
+readStartWith action arena path wanted
   | wanted <= 0 = (,0) <$> allocate arena 0
   | otherwise =
       bracket (openFd path ReadOnly defaultFileFlags) closeFd $ \descriptor -> do
@@ -288,15 +303,22 @@ readStart arena path wanted
         let fill got
               | got >= size = pure got
               | otherwise =
-                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (size - got)) >>= \case
+                  fdReadBuf descriptor (memory `plusPtr` got) (fromIntegral (min pieceSize (size - got))) >>= \case
                     0 -> pure got
-                    more -> fill (got + fromIntegral more)
+                    more -> do
+                      action (memory `plusPtr` got) got (fromIntegral more)
+                      fill (got + fromIntegral more)
         got <- fill 0
         advise descriptor AdviceDontNeed
         pure (memory, got)
   where
     advise descriptor advice =
       void (try (fileAdvise descriptor 0 0 advice) :: IO (Either IOException ()))
+
+-- | The bytes of a read of 'readStartWith': 1 MiB, which stays in the
+-- caches of the processor until the action has seen it.
+pieceSize :: Int
+pieceSize = 1024 * 1024
 
 -- | Runs an action with this count of bytes of memory of the C heap,
 -- which the collector does not manage and does not move, and frees

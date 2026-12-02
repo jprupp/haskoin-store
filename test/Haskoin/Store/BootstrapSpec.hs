@@ -42,6 +42,19 @@ settingsIn node out margin =
 
 spec :: Spec
 spec = describe "bootstrap from the folder of a node" $ do
+  it "leaves the same coins with the coins beside the address file, at 8 GiB, as after it, at 2 GiB" $
+    -- The coins run beside step 4 of the settled files when the budget
+    -- is three times what they hold (coinsBeside): 2.5 GiB on 2 cores
+    withFolderOf regtestFiles $ \node -> do
+      let run gibibytes = withFolderOf [] $ \out -> do
+            let settings = (settingsIn node out 100) {memory = Just (gibibytes * 1024 * 1024 * 1024)}
+            result <- bootstrap settings (\_ -> pure ())
+            handOver <- either (fail . describeFailure) pure result
+            inDb <- coinsOfDb btcRegTest settings.dbDir
+            pure (handOver.height, handOver.commitment, handOver.coins, sort inDb)
+      beside <- run 8
+      after <- run 2
+      (beside == after) `shouldBe` True
   it "leaves the coins of a replay, their commitment, and files that the store opens" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       blocks <- chainOf btcRegTest node
@@ -94,11 +107,15 @@ spec = describe "bootstrap from the folder of a node" $ do
       result <- bootstrap (settingsIn node out 100) (\_ -> pure ())
       either (const True) (const False) result `shouldBe` True
   describe "a false undo record with a right checksum" $
-    forM_ lies $ \(name, lie, digests) ->
-      it ("is caught and named when it gives " <> name) $
+    -- with the coins after the settled files (2 GiB), and beside the
+    -- address file (8 GiB), where the coins look for the spend when the
+    -- settled files fail
+    forM_ [(lie, gibibytes) | lie <- lies, gibibytes <- [2, 8 :: Int]] $ \((name, lie, digests), gibibytes) ->
+      it ("is caught and named when it gives " <> name <> ", at " <> show gibibytes <> " GiB") $
         withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
           (height, spender) <- plantUndo btcRegTest node 140 lie
-          result <- bootstrap (settingsIn node out 100) (\_ -> pure ())
+          let settings = (settingsIn node out 100) {memory = Just (gibibytes * 1024 * 1024 * 1024)}
+          result <- bootstrap settings (\_ -> pure ())
           case result of
             Right _ -> expectationFailure "the false record was taken"
             Left failure@(SpentDiffers _ found) -> do

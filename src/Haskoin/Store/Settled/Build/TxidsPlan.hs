@@ -89,6 +89,7 @@ where
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word64)
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
+import Haskoin.Store.Settled.Kernel.Sort (spareSize)
 
 -- | The plan of step 5.
 data Plan = Plan
@@ -122,7 +123,8 @@ chunkTarget = 4 * 1024 * 1024
 --
 -- Each processor gets a thread, with a chunk of 'chunkTarget' starts,
 -- unless the chunks would take more than a quarter of the memory. A
--- group gets the memory that is left after the chunks, the table of
+-- group gets the memory that is left after the chunks and the spares of
+-- the sorts ('Haskoin.Store.Settled.Kernel.Sort.spareSize'), the table of
 -- first keys (twice: the tables of the buckets, and the table that joins
 -- them) and the counts of each chunk, less one part in 8, which is left
 -- to the runtime and to the pages of the files that the system writes.
@@ -136,16 +138,20 @@ planTxids machine transactions =
     chunk = chunkBytes chunkTarget transactions
     tasks = max 1 (min machine.processors (machine.memory `div` (4 * chunk)))
     buckets = txidBuckets transactions
-    held = tasks * chunk + 2 * tableBytes transactions + countsBytes transactions chunkTarget buckets
+    held =
+      tasks * (chunk + spareSize (12 * transactions))
+        + 2 * tableBytes transactions
+        + countsBytes transactions chunkTarget buckets
     groupBytes = max (2 * bucketTarget) (machine.memory - machine.memory `div` 8 - held)
 
 -- | The memory, in bytes, that step 5 holds with a plan for a count of
--- transactions: the chunks of the threads, the largest group, the tables
+-- transactions: the chunks of the threads and the spares of their sorts,
+-- the largest group, the tables
 -- of first keys and the counts. The largest group is the smaller of
 -- 'groupBytes' and all the records.
 planMemory :: Plan -> Int -> Int
 planMemory plan transactions =
-  plan.tasks * chunkBytes plan.chunkStarts transactions
+  plan.tasks * (chunkBytes plan.chunkStarts transactions + spareSize (12 * transactions))
     + min plan.groupBytes (12 * transactions)
     + 2 * tableBytes transactions
     + countsBytes transactions plan.chunkStarts plan.buckets

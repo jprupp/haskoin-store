@@ -33,12 +33,13 @@
 -- The sort is not stable: records with equal keys come out in an order
 -- that is not specified. A caller that needs an order among them makes the
 -- key longer, up to the whole record. The same array always gives the
--- same result.
+-- same result: the spare depends on the size of the array only.
 --
--- The kernel is a radix sort from the first byte of the key, in place:
--- it needs no memory but its array, and its time grows with the count of
--- records times the size of the key, whatever the keys: it is never
--- quadratic. The C header says why, and what it rejected.
+-- The kernel is a radix sort from the first bits of the key where the
+-- records differ: in place while a group is large, and out of place with
+-- a spare of a few MiB once it fits ('spareSize'). Its time grows with
+-- the count of records times the size of the key, whatever the keys: it
+-- is never quadratic. The C header says why, and what it rejected.
 --
 -- == The foreign call
 --
@@ -63,9 +64,11 @@ module Haskoin.Store.Settled.Kernel.Sort
     sortRecords,
     sortVector,
     sortBuffer,
+    spareSize,
   )
 where
 
+import Control.Exception (bracket)
 import Data.ByteString (ByteString)
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
@@ -73,6 +76,7 @@ import Data.Vector.Storable.Mutable qualified as VSM
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.ForeignPtr (withForeignPtr)
+import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import System.IO.Unsafe (unsafeDupablePerformIO)
@@ -133,18 +137,37 @@ sortVector layout records =
 -- Nothing else may read or write the memory before the call ends. A
 -- negative count of bytes is never a whole number of records, so it is
 -- refused as a 'PartialRecord'.
+--
+-- The call takes a spare of 'spareSize' bytes of the C heap for its
+-- time, and the kernel sorts a group of records that fits in it out of
+-- place, which is faster than in place (@cbits\/haskoin_store_sort.c@
+-- has the measures). The spare is at most half of the array, so a
+-- caller that counts its memory and keeps room as large as half of what
+-- it sorts, as the address records of step 4, holds no more at once.
 sortBuffer :: Layout -> Ptr Word8 -> Int -> IO (Either SortError ())
 sortBuffer layout bytes size
   | any (< 0) [layout.recordSize, layout.keyOffset, layout.keySize] = pure (Left BadLayout)
   | size < 0 = pure (Left PartialRecord)
   | otherwise =
-      result
-        <$> c_sort
-          bytes
-          (fromIntegral size)
-          (fromIntegral layout.recordSize)
-          (fromIntegral layout.keyOffset)
-          (fromIntegral layout.keySize)
+      bracket (mallocBytes (max 1 spare)) free $ \memory ->
+        result
+          <$> c_sort_spare
+            bytes
+            (fromIntegral size)
+            (fromIntegral layout.recordSize)
+            (fromIntegral layout.keyOffset)
+            (fromIntegral layout.keySize)
+            memory
+            (fromIntegral spare)
+  where
+    spare = spareSize size
+
+-- | The bytes of the spare of 'sortBuffer' for an array of this many
+-- bytes: half of the array, and 1 MiB at most. With four sorts at once
+-- on four cores, a spare of 1 MiB was as fast as one of 8 MiB, or
+-- faster: the spares of four sorts stay in the caches of the processor.
+spareSize :: Int -> Int
+spareSize size = max 0 (min (1024 * 1024) (size `div` 2))
 
 -- | The answer of the kernel: 0, or a status of the C header from 1. A
 -- status that is added to the header and not here reads as the last
@@ -159,5 +182,5 @@ result status
 
 -- | @haskoin_store_sort@: sorts the records of an array in place, and
 -- answers 0 or the status of an error.
-foreign import ccall safe "haskoin_store_sort"
-  c_sort :: Ptr Word8 -> CSize -> CSize -> CSize -> CSize -> IO CInt
+foreign import ccall safe "haskoin_store_sort_spare"
+  c_sort_spare :: Ptr Word8 -> CSize -> CSize -> CSize -> CSize -> Ptr Word8 -> CSize -> IO CInt

@@ -84,7 +84,9 @@ at a random place, in a file or in a database.
 
 Steps 2 to 6 are the first build of
 [haskoin-indexer](https://github.com/jprupp/haskoin-indexer), taken into
-the store: see "What comes from haskoin-indexer".
+the store: see "What comes from haskoin-indexer". The steps run in this
+order, but for two that run beside others: the coins beside the
+addresses, when the memory holds both, and the headers beside the coins.
 
 ### 1. Take
 
@@ -219,7 +221,11 @@ of the tasks, through the descriptor (`readStart` of
 start to end, and, once it is read, that its pages are not needed: 1.6 TB
 pass through a bootstrap of Bitcoin, each byte once in a pass, and the
 memory of the system is better kept for the files that the steps write
-and read again. A file is unmasked where it is.
+and read again. A file is unmasked where it is, a piece of 1 MiB at a
+time, as soon as the piece is read and while it is in the caches of the
+processor (`readStartWith`): unmasked whole after the read, it was one
+more pass over 128 MiB of memory for each file. A folder without a key
+is not unmasked.
 
 **How the hashes are computed.** A block of Bitcoin costs the scan some
 twenty compressions of SHA-256 for each transaction, by the sizes of the
@@ -234,9 +240,10 @@ a whole window is a subtree of the merkle tree and is hashed level by
 level, the address keys of the records wait in a list; and each batch is
 hashed eight messages at once with AVX2 (`haskoin_store_sha256d_many`,
 `_pairs`, `haskoin_store_sha256_padded` of `cbits/haskoin_store_sha256.h`),
-at 65 ns a compression: 3.5 times faster than one at a time. The
-checksum of the undo data of a block is one long message, and stays one
-at a time. With the SHA instructions the
+at 54 ns a compression: 4 times faster than one at a time. The checksum
+of the undo data of a block is one long message; the scan checks those
+of the next 32 blocks together, and keeps the answers from one call of
+the kernel to the next (`checked`). With the SHA instructions the
 batches change nothing. `HASKOIN_STORE_SHA256=portable`, `avx2` or
 `shani` in the environment forces one implementation, for measures.
 
@@ -267,7 +274,8 @@ later transaction: its blocks are sorted by id. The join does not care.
 ### 5 and 6. Ids and addresses
 
 Both are bucket sorts of hashes, so the buckets are even. The address file
-is written last: it needs the bits of step 4.
+is written last: it needs the bits of step 4. The coins (step 8) run
+beside it when the memory holds both: see there.
 
 ### 7. Headers
 
@@ -276,12 +284,25 @@ the headers of the chain, in order, through `connectBlocks` of
 haskoin-core: each must have the work that the difficulty rules ask of it,
 and the chain must be the one of the anchor of the network.
 
-It takes a second for 3,000 blocks, on one core. It is not measured on a
-main network.
+It takes a second for 3,000 blocks, on one core, and 46 seconds for the
+978,376 blocks of Bitcoin on the owner's server. It runs beside the coins,
+in a thread of its own: neither reads what the other writes, and the
+coins keep some 2.8 cores of 4 busy.
 
 ### 8. Coins
 
-The bits of step 4 say which outputs are unspent. This step reads the
+The bits of step 4 say which outputs are unspent. This step needs them,
+`txs.dat` and `blocks.dat`, and nothing else of the settled files: all
+three are there once the ids (step 5) are complete, and no step after
+those scans again. So it starts then, beside the address file (step 6),
+when the budget of memory is three times what the coins hold at least
+(`coinsBeside`: 512 MiB for each task and 512 MiB more, 2.5 GiB on 4
+cores, so 7.5 GiB). The address file is then planned with the budget less
+that. With less memory the coins wait for the settled files. The marker
+of the coins names the block that they end at, so a marker of a chain
+that a later start left is not taken.
+
+This step reads the
 block files once more, one task for each file, read ahead as the scan
 reads them. For a block it reads the places of its transactions in
 `txs.dat` and gives them with the bits to the coins kernel
@@ -498,6 +519,7 @@ user. A start looks at the folders and goes on.
 | no marker of the take | removes the block files that a take left, and takes again |
 | the marker of the take | maps the store's files, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
 | the manifest, and no marker of the coins | reads the coins again |
+| no manifest, and a marker of the coins of the same end block | goes on with the settled files, and takes the coins of the marker: the coins ran beside the addresses and were complete |
 | the marker of the coins | checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
 
 The chain is the chain of the first start. A build that starts again never
@@ -540,8 +562,8 @@ haskoin-store-bootstrap \
 | `--cores N` | `CORES` | the cores to use (all) |
 | `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
 | `--margin BLOCKS` | `MARGIN` | how far below the best block of the files the bootstrap ends (100) |
-| `--keep` | `KEEP` | keep the temporary files |
-| `--bench` | `BENCH` | print, for each step, its seconds on the clock and of processor, the bytes read and written, the most memory and the heap allocated; and where the threads of the scan spent their time |
+| `--keep` | `KEEP` | keep the temporary files, those of the steps of the settled files too, so that a step can be run again alone |
+| `--bench` | `BENCH` | print, for each step, its seconds on the clock and of processor, the bytes read and written, the most memory and the heap allocated; and where the threads of the scan, the join, the ids and the addresses spent their time |
 
 Each option has an environment variable, named as those of
 `haskoin-store`: the long name in capitals, dashes as underscores. The
@@ -799,6 +821,172 @@ join and the addresses were not looked at; MuHash3072 is in haskoin-core.
 What is not known at all: Bitcoin Cash at scale (its blocks are 220 GB,
 its coin set smaller, its hash 1.5 times slower for each coin); the node
 writing to the same drive during the bootstrap.
+
+### The second round
+
+**Measured, 2 December 2026, on the owner's server**, with the changes
+above: 1 h 07 min 33 s, and the coins EQUAL to the node's at block
+978,376. The bootstrap had the four cores at a normal weight, beside
+the live stores (a load average of 8.9). It used 2.76 cores on average.
+
+| Step | Seconds | Seconds of processor |
+| --- | --- | --- |
+| Scan | 1,972 | 5,722 |
+| Join | 209 | 547 |
+| Ids | 75 | 161 |
+| Addresses | 458 | 1,358 |
+| Headers | 46 | 46 |
+| Coins | 1,112 | 3,055 |
+| Load | 71 | 201 |
+| Block index | 12 | 13 |
+
+The times of the threads of the scan that `--bench` prints are seconds
+on the clock, summed over the threads, and not seconds of processor:
+"read 2,442 s" is the time that the readers waited for their reads,
+which includes the decryption of the drive by the system; "kernel 7,222
+s" is more than the processor time of the whole step, because the
+threads waited for a core.
+
+**Where the scan kernel spends its time**, measured on one thread here
+(`HASKOIN_STORE_SHA256=avx2`, four files of the made-up chain, the
+cycles of each SHA-256 function counted apart): the ids 27%, the
+digests of the outputs 23%, the address keys 17%, the merkle tree 12%,
+the checksums of the undo records 9%, the walk over the bytes 11%.
+No transaction is hashed twice: an id is hashed once, the merkle tree
+takes the ids, and no witness id is computed. Each level of the tree under a window of 64 ids is
+one batch of AVX2; the few levels above are hashed one pair at a time.
+
+**What changed**, each with the same coins before and after
+(`11cce306...f01b`) and the same files (`Settled` and
+`Store.Bootstrap` specs):
+
+1. SHA-256 with AVX2: the words of the eight blocks are loaded with one
+   load for each block and a transposition in registers, where they were
+   gathered 4 bytes at a time through memory; the round constants are
+   read from a table, where the compiler built each in a register; the
+   majority takes one operation less. 66 to 54 ns a compression.
+2. The checksums of the undo records, 32 at a time with the batch
+   functions, where each was one long hash with the code for one message.
+3. The numbers of the files read and written with one load or store:
+   GCC compiled the byte loops of `little_endian` to loops of bytes. The
+   digest of an output went from 81 to 47 ns.
+4. The block files unmasked a piece of 1 MiB at a time as they are read,
+   in the caches of the processor (`readStartWith`), and not at all when
+   the folder has no key. A cached file of 128 MiB is read and unmasked
+   in 30 ms, against 41.
+5. The coins step grouped its blocks by file by appending each to the
+   end of a list: quadratic. 30,000 blocks took 6 seconds and 40 GB of
+   heap; the first block file of Bitcoin holds 120,000 blocks, which
+   makes about 100 seconds and 640 GB, close to the 1,100 GB of heap that
+   the coins step allocated on the server beyond what its coins explain.
+
+The scan kernel alone, on one thread: 2.66 to 1.90 seconds with AVX2
+(29% less), 5.93 to 5.63 with plain C, 1.87 to 1.57 with the SHA
+instructions. Inside 4 cores, from the drive, the scan of the made-up
+chain (seconds on the clock, then of processor):
+
+| Step | Before, AVX2 | After, AVX2 | Before, plain C | After, plain C |
+| --- | --- | --- | --- | --- |
+| Scan | 18.7 s, 48.3 | 13.8 s, 37.8 | 25.2 s, 92.7 | 27.3 s, 88.6 |
+| Coins | 35.0 s, 98.1 | 34.9 s, 92.3 | 42.0 s, 123.2 | 40.2 s, 122.2 |
+
+The made-up chain has no key in `xor.dat` and early files of 55 blocks:
+neither the unmasking of the server nor the quadratic grouping show
+here. The machine was shared during the runs.
+
+**Extrapolated, not measured.** The server picks AVX2. A fifth less
+processor for the scan is about 1,250 seconds of processor there, 7
+minutes at the 2.9 cores that the scan had; the unmasking in the caches
+and the linear grouping take 1 to 2 minutes off the scan and the coins.
+So the same run should take 57 to 59 minutes: under the hour, with
+little margin.
+
+**Not changed, and why:**
+
+- MuHash3072 of haskoin-core: 2.51 µs for each coin in its C kernel
+  here (`haskoin_muhash_mul_keys`, 256 coins a call), plus a SHA-256 of
+  the coin in Haskell. A product as fast as GMP's (0.9 µs against 1.7,
+  measured in haskoin-core) and the SHA-256 of the coins in batches would
+  save some 1.5 µs a coin, about 4 minutes of processor and 1.5 minutes
+  on the clock on the server. It belongs to haskoin-core.
+- The join and the addresses: their kernels already ask for memory
+  ahead (join) or sort in place (addresses); neither was profiled on the
+  real chain, which this machine does not have. The addresses step took
+  2.5 times as long on the server as haskoin-indexer measured for it
+  inside 4 cores of another machine: its sort, which moves records in
+  place at places that the caches do not hold, is the first suspect.
+- The reads: their time is the time of the drive and of its decryption,
+  which the system does on threads outside the unit.
+
+### The third round
+
+The second round left an estimate of 57 to 59 minutes on the owner's
+server, too close to the hour. This round looked at the steps after the
+scan: the addresses (1,358 seconds of processor), the join (547) and the
+ids (161), then at what can run at once. Each change gave the same coins
+(`11cce306...f01b`) and the same settled files, byte for byte, on the
+made-up chain.
+
+**Where the steps after the scan spend their time.** `--bench` now prints
+the threads of the join, the ids and the addresses, as it did those of
+the scan, and `--keep` keeps the files of each step, so that one step can
+be run again alone, from a cold cache. On the made-up chain inside 4
+cores, in seconds on the clock summed over the threads: the addresses
+read 2.2, mark 0.3, sort 3.2, pack 5.2; the join reads 3.9, indexes 0.5,
+joins 0.8; the ids sort 0.6. The join is the time of the drive and, on
+the server, of the memory: its kernel takes about 34 ns a spend on one
+core here, 47 with four at once, each a miss in a table of 456 MB that
+no cache holds.
+
+**What changed:**
+
+1. The sort kernel (`cbits/haskoin_store_sort.c`) starts its digits
+   after the bits that every key shares, where the first byte of a bucket
+   of the addresses split it in two only; sorts out of place, in a spare
+   of 1 MiB that each task holds, every group that fits in it; and sorts
+   the groups of 32 records or fewer of those by the first 8 bytes of
+   their keys and their ranks, then copies each record once. Four sorts
+   at once on four cores: the funding records of the addresses 55 to 49
+   ns a record, the records of the ids 38 to 33, the history records 44
+   unchanged. The ids plan the spares in their memory
+   (`TxidsPlan.planMemory`).
+2. The headers run beside the coins, in a thread of their own: 46 seconds
+   on one core on the server, which the coins, at 2.8 cores, left free.
+3. The coins run beside the addresses when the memory holds both (step
+   8): on the made-up chain inside 4 cores, the addresses and the coins
+   took 31.8 seconds one after the other and 31.3 at once (`--memory
+   8G`, in a run that held 2.1 GB at most). On the server, the addresses and the
+   coins took 1,570 seconds and 4,413 seconds of processor: four cores
+   cannot do that in less than 1,103.
+
+`--bench` counts the processor and the heap of the whole process: when
+the coins run beside the addresses, the cost that it prints for each
+includes the other.
+
+**Tried, and not kept:**
+
+- A spare of 8 MiB, or as large as the bucket: faster for one sort alone,
+  no faster with four at once, and memory that a task of the addresses
+  does not have.
+- Huge pages (`MADV_HUGEPAGE`) for the table of the join, and a pipeline
+  of prefetches in its kernel: no gain on this machine, where the table
+  misses the caches either way. The server is another processor
+  (Skylake, with fewer entries for pages): its setting of transparent
+  huge pages is to be read in its next run.
+- The join and the ids at once: the ids would have less memory, so more
+  passes over their input, and the file of ids, 13 GB on Bitcoin, would
+  be on the drive before the records of the join are deleted. With the
+  cores already busy on the server, it would gain at most a minute.
+
+**Extrapolated, not measured.** The sorts take some 20 to 30 seconds off
+the addresses and the ids; the headers beside the coins up to 46
+seconds, if a core is free; the coins beside the addresses 2 to 6
+minutes, as the cores and the drive allow. So the run of the second
+round, estimated at 57 to 59 minutes, should take 52 to 56.
+
+**The next suspects:** the packing of the addresses, in Haskell, is the
+largest share of their threads (5.2 of 11 seconds); and the join on the
+server took four times what its kernel takes here for each spend.
 
 ## Not written yet
 

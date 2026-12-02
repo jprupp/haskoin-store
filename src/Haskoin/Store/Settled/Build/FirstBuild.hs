@@ -164,7 +164,13 @@ data Settings = Settings
     unsettledBlocks :: !Int,
     -- | The best block of the node, when the node says. Without it, a
     -- build that starts takes the best chain of the node's files.
-    bestBlock :: !(Maybe BlockHash)
+    bestBlock :: !(Maybe BlockHash),
+    -- | The memory, in bytes, that the caller takes for work of its own
+    -- from the end of step 5 on, beside step 4: the coins of the
+    -- bootstrap ("Haskoin.Store.Bootstrap"). Step 4 has the budget less
+    -- this much, or less what the process grew by since the build read
+    -- the machine, whichever is more ('stepMemory'). 0 for none.
+    reserved :: !Int
   }
   deriving (Eq, Show)
 
@@ -188,7 +194,8 @@ settingsFor folders =
       memory = Nothing,
       temporaryFiles = DeleteTemporaryFiles,
       unsettledBlocks = unsettled,
-      bestBlock = Nothing
+      bestBlock = Nothing,
+      reserved = 0
     }
 
 -- | What the build tells its caller, in the order in which it happens.
@@ -376,18 +383,50 @@ stepsOnce :: Run -> Attempt Stop Manifest
 stepsOnce run = do
   scanned <-
     (.marker)
-      <$> runStep run ScanStep 0 (const (length (filesOfChain run.chain))) (\step -> Scan.scanToFiles step run.node run.chain run.survey.pairing.doubts) (Failed . ScanFailed) ScanDone
+      <$> runStep
+        run
+        ScanStep
+        0
+        0
+        (const (length (filesOfChain run.chain)))
+        (\step -> Scan.scanToFiles step run.node run.chain run.survey.pairing.doubts)
+        (Failed . ScanFailed)
+        ScanDone
   spent <-
     (.marker)
-      <$> runStep run SpendersStep 0 (const (VU.length scanned.spendCounts)) (\step -> Spenders.spendersToFiles step run.node run.survey.tree run.survey.pairing) spendersStop SpendersDone
+      <$> runStep
+        run
+        SpendersStep
+        0
+        0
+        (const (VU.length scanned.spendCounts))
+        (\step -> Spenders.spendersToFiles step run.node run.survey.tree run.survey.pairing)
+        spendersStop
+        SpendersDone
   release run SpendRecords
   ids <-
     (.marker)
-      <$> runStep run TxidsStep 0 (\machine -> (planTxids machine scanned.transactions).buckets) Txids.buildTxids txidsStop TxidsDone
+      <$> runStep
+        run
+        TxidsStep
+        0
+        0
+        (\machine -> (planTxids machine scanned.transactions).buckets)
+        Txids.buildTxids
+        txidsStop
+        TxidsDone
   release run IdStarts
   written <-
     (.marker)
-      <$> runStep run AddressesStep (addressesLeast scanned) (const (VU.length scanned.fundingCounts)) (`Addresses.addressesToFiles` run.node) (Failed . AddressesFailed) AddressesDone
+      <$> runStep
+        run
+        AddressesStep
+        run.settings.reserved
+        (addressesLeast scanned)
+        (const (VU.length scanned.fundingCounts))
+        (`Addresses.addressesToFiles` run.node)
+        (Failed . AddressesFailed)
+        AddressesDone
   manifest <- either (failWith . Failed . IndexDiffers) pure (manifestOf run.step.folders scanned spent ids written)
   io (sizesDiffer (indexSizes run.step.folders scanned spent ids written)) >>= mapM_ (failWith . Failed . IndexDiffers)
   io (writeDurably (manifestPath run.step.folders.index) (encodeManifest manifest))
@@ -401,12 +440,22 @@ stepsOnce run = do
       failure@(Txids.InputDeleted part) -> Rescan (InputGone TxidsStep part) (TxidsFailed failure)
       failure -> Failed (TxidsFailed failure)
 
--- | Runs a step that needs this memory at least, and reports this many
--- parts, with the machine that it is given ('stepSettings'), and tells
--- when it starts, each part that it did, and when it is complete.
-runStep :: Run -> Step -> Int -> (Machine -> Int) -> (Step.Settings -> (Int -> IO ()) -> IO (Either failure done)) -> (failure -> Stop) -> (done -> Outcome) -> Attempt Stop done
-runStep run step least parts action stop outcome = do
-  given <- io (stepSettings run least)
+-- | Runs a step, beside work of the caller that holds this memory, that
+-- needs this memory at least, and reports this many parts, with the
+-- machine that it is given ('stepSettings'), and tells when it starts,
+-- each part that it did, and when it is complete.
+runStep ::
+  Run ->
+  Step ->
+  Int ->
+  Int ->
+  (Machine -> Int) ->
+  (Step.Settings -> (Int -> IO ()) -> IO (Either failure done)) ->
+  (failure -> Stop) ->
+  (done -> Outcome) ->
+  Attempt Stop done
+runStep run step reserved least parts action stop outcome = do
+  given <- io (stepSettings run reserved least)
   io (run.tell (Started step given.machine))
   count <- io (newIORef (0 :: Int))
   let report _ = atomicModifyIORef' count (\n -> (n + 1, n + 1)) >>= \n -> run.tell (Progress step n (parts given.machine))
@@ -415,13 +464,22 @@ runStep run step least parts action stop outcome = do
   io (run.tell (Complete step time (outcome done)))
   pure done
 
--- | What a step that needs this memory at least is given: the machine
--- of the build, with the memory of 'stepMemory'.
-stepSettings :: Run -> Int -> IO Step.Settings
-stepSettings run least = do
+-- | What a step that needs this memory at least is given, beside work
+-- of the caller that holds this memory: the machine of the build, with
+-- the memory of 'stepMemory', for what the process grew by or what the
+-- caller holds, whichever is more. The work of the caller is in the
+-- process, so what it holds is counted once.
+stepSettings :: Run -> Int -> Int -> IO Step.Settings
+stepSettings run reserved least = do
   resident <- residentBytes
   let whole = run.step.machine
-      machine = Machine {processors = whole.processors, memory = stepMemory whole.memory (resident - run.resident) least, openFiles = whole.openFiles}
+      grown = max reserved (resident - run.resident)
+      machine =
+        Machine
+          { processors = whole.processors,
+            memory = stepMemory whole.memory grown least,
+            openFiles = whole.openFiles
+          }
   pure Step.Settings {folders = run.step.folders, machine}
 
 -- | The memory of a step, from the budget of the build, what the process

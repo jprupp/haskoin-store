@@ -260,16 +260,84 @@ AVX2_TARGET static inline __m256i xor3(__m256i a, __m256i b, __m256i c)
     return _mm256_xor_si256(_mm256_xor_si256(a, b), c);
 }
 
-/* Word "word" of each of eight blocks, as the eight lanes of a register,
- * as the bytes are in memory. */
-AVX2_TARGET static inline __m256i gather_word(const uint8_t *const blocks[8],
-                                              int word)
+/*
+ * Eight words of each of eight blocks, from word "first" on, as eight
+ * registers: register i holds word first + i of every block, lane L that
+ * of block L, with the bytes of each word reversed. One load of 32 bytes
+ * for each block, and a transposition of the 8 x 8 words in registers:
+ * loading the words one at a time and gathering them through memory cost
+ * a fifth of the compression.
+ */
+AVX2_TARGET static inline void load_words(const uint8_t *const blocks[8],
+                                          int first, __m256i words[8])
 {
-    int32_t lanes[8];
+    /* Reverses the bytes of each 32-bit word: the message is big-endian */
+    const __m256i byteswap =
+        _mm256_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL,
+                          0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
+    __m256i r[8], t[8], u[8];
     for (int lane = 0; lane < 8; lane++)
-        memcpy(&lanes[lane], blocks[lane] + 4 * word, 4);
-    return _mm256_loadu_si256((const __m256i *)lanes);
+        r[lane] = _mm256_shuffle_epi8(
+            _mm256_loadu_si256((const __m256i *)(blocks[lane] + 4 * first)),
+            byteswap);
+    /* pairs of lanes, word by word: t[2k] has words 0, 1 and 4, 5 of
+     * lanes 2k and 2k + 1, t[2k + 1] words 2, 3 and 6, 7 */
+    for (int k = 0; k < 4; k++) {
+        t[2 * k] = _mm256_unpacklo_epi32(r[2 * k], r[2 * k + 1]);
+        t[2 * k + 1] = _mm256_unpackhi_epi32(r[2 * k], r[2 * k + 1]);
+    }
+    /* four lanes: u[4h + j] has word j and word j + 4 of lanes 4h to
+     * 4h + 3, in its two halves */
+    for (int h = 0; h < 2; h++) {
+        u[4 * h + 0] = _mm256_unpacklo_epi64(t[4 * h], t[4 * h + 2]);
+        u[4 * h + 1] = _mm256_unpackhi_epi64(t[4 * h], t[4 * h + 2]);
+        u[4 * h + 2] = _mm256_unpacklo_epi64(t[4 * h + 1], t[4 * h + 3]);
+        u[4 * h + 3] = _mm256_unpackhi_epi64(t[4 * h + 1], t[4 * h + 3]);
+    }
+    for (int j = 0; j < 4; j++) {
+        words[j] = _mm256_permute2x128_si256(u[j], u[4 + j], 0x20);
+        words[j + 4] = _mm256_permute2x128_si256(u[j], u[4 + j], 0x31);
+    }
 }
+
+/* The round constants, each in the eight lanes of a register: a round
+ * adds its constant from memory, with no instruction to broadcast it. */
+#define K8(k) {k, k, k, k, k, k, k, k}
+static _Alignas(32) const uint32_t round_constants8[64][8] = {
+    K8(0x428a2f98), K8(0x71374491),
+    K8(0xb5c0fbcf), K8(0xe9b5dba5),
+    K8(0x3956c25b), K8(0x59f111f1),
+    K8(0x923f82a4), K8(0xab1c5ed5),
+    K8(0xd807aa98), K8(0x12835b01),
+    K8(0x243185be), K8(0x550c7dc3),
+    K8(0x72be5d74), K8(0x80deb1fe),
+    K8(0x9bdc06a7), K8(0xc19bf174),
+    K8(0xe49b69c1), K8(0xefbe4786),
+    K8(0x0fc19dc6), K8(0x240ca1cc),
+    K8(0x2de92c6f), K8(0x4a7484aa),
+    K8(0x5cb0a9dc), K8(0x76f988da),
+    K8(0x983e5152), K8(0xa831c66d),
+    K8(0xb00327c8), K8(0xbf597fc7),
+    K8(0xc6e00bf3), K8(0xd5a79147),
+    K8(0x06ca6351), K8(0x14292967),
+    K8(0x27b70a85), K8(0x2e1b2138),
+    K8(0x4d2c6dfc), K8(0x53380d13),
+    K8(0x650a7354), K8(0x766a0abb),
+    K8(0x81c2c92e), K8(0x92722c85),
+    K8(0xa2bfe8a1), K8(0xa81a664b),
+    K8(0xc24b8b70), K8(0xc76c51a3),
+    K8(0xd192e819), K8(0xd6990624),
+    K8(0xf40e3585), K8(0x106aa070),
+    K8(0x19a4c116), K8(0x1e376c08),
+    K8(0x2748774c), K8(0x34b0bcb5),
+    K8(0x391c0cb3), K8(0x4ed8aa4a),
+    K8(0x5b9cca4f), K8(0x682e6ff3),
+    K8(0x748f82ee), K8(0x78a5636f),
+    K8(0x84c87814), K8(0x8cc70208),
+    K8(0x90befffa), K8(0xa4506ceb),
+    K8(0xbef9a3f7), K8(0xc67178f2),
+};
+#undef K8
 
 /*
  * The compression function on eight states at once, each with a block of
@@ -279,13 +347,9 @@ AVX2_TARGET static inline __m256i gather_word(const uint8_t *const blocks[8],
 AVX2_TARGET static void compress8(uint32_t state[8][8],
                                   const uint8_t *const blocks[8])
 {
-    /* Reverses the bytes of each 32-bit word: the message is big-endian */
-    const __m256i byteswap =
-        _mm256_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL,
-                          0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
     __m256i w[16];
-    for (int t = 0; t < 16; t++)
-        w[t] = _mm256_shuffle_epi8(gather_word(blocks, t), byteswap);
+    load_words(blocks, 0, w);
+    load_words(blocks, 8, w + 8);
 
     __m256i a = _mm256_loadu_si256((const __m256i *)state[0]);
     __m256i b = _mm256_loadu_si256((const __m256i *)state[1]);
@@ -295,6 +359,12 @@ AVX2_TARGET static void compress8(uint32_t state[8][8],
     __m256i f = _mm256_loadu_si256((const __m256i *)state[5]);
     __m256i g = _mm256_loadu_si256((const __m256i *)state[6]);
     __m256i h = _mm256_loadu_si256((const __m256i *)state[7]);
+    __m256i bc = _mm256_xor_si256(b, c);
+    /* The compiler would build each constant in a register from its
+     * number, with two instructions of the vector port: hidden behind
+     * this empty statement, the table is read from memory instead. */
+    const uint32_t (*constants)[8] = round_constants8;
+    __asm__("" : "+r"(constants));
 
 #pragma GCC unroll 64
     for (int t = 0; t < 64; t++) {
@@ -315,11 +385,13 @@ AVX2_TARGET static void compress8(uint32_t state[8][8],
         __m256i ch = _mm256_xor_si256(_mm256_and_si256(e, f),
                                       _mm256_andnot_si256(e, g));
         __m256i t1 = add8(add8(add8(h, sigma1), add8(ch, word)),
-                          _mm256_set1_epi32((int)round_constants[t]));
+                          _mm256_load_si256((const __m256i *)constants[t]));
         __m256i sigma0 = xor3(rotr8(a, 2), rotr8(a, 13), rotr8(a, 22));
-        /* majority: (a & b) | (c & (a | b)) */
-        __m256i maj = _mm256_or_si256(_mm256_and_si256(a, b),
-                                      _mm256_and_si256(c, _mm256_or_si256(a, b)));
+        /* majority: ((a ^ b) & (b ^ c)) ^ b, where b ^ c is the a ^ b
+         * of the round before */
+        __m256i ab = _mm256_xor_si256(a, b);
+        __m256i maj = _mm256_xor_si256(_mm256_and_si256(ab, bc), b);
+        bc = ab;
         __m256i t2 = add8(sigma0, maj);
         h = g;
         g = f;

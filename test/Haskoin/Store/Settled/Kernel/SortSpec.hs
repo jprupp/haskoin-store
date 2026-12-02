@@ -13,7 +13,8 @@ import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort, sortOn)
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32, Word8)
+import Data.Bits (shiftR)
+import Data.Word (Word32, Word64, Word8)
 import Haskoin.Store.Settled.Hex (hex)
 import Haskoin.Store.Settled.Kernel.Sort
 import System.Timeout (timeout)
@@ -121,6 +122,16 @@ spec = do
       fmap (sort . split (Layout 12 0 8)) (sortRecords (Layout 12 0 8) (numbered [199999, 199998 .. 0]))
         `shouldBe` Right (split (Layout 12 0 8) (numbered [0 .. 199999]))
 
+  describe "sortRecords on a bucket of funding records" $ do
+    -- 300,000 records of 28 bytes, 8.4 MB, keyed by their first 20 bytes,
+    -- which share their first 7 bits as in a bucket of step 4: the
+    -- kernel passes in place over the whole array, then sorts its groups
+    -- out of place in the spare of 4.2 MB
+    it "gives the order of sort, as each record has a key of its own" $ do
+      let records = fundingLike 300000
+      fmap (split (Layout 28 0 20)) (sortRecords (Layout 28 0 20) (BS.concat records))
+        `shouldBe` Right (sortOn (BS.take 20) records)
+
   describe "sortRecords is not quadratic" $ do
     -- A quadratic sort makes about 2 million squared steps: hours
     it "sorts 2 million records with equal keys in less than 10 seconds" $
@@ -160,6 +171,30 @@ numbered :: [Word32] -> ByteString
 numbered numbers =
   BL.toStrict . Builder.toLazyByteString $
     foldMap (\n -> Builder.word64BE 0x5a5a5a5a5a5a5a5a <> Builder.word32BE n) numbers
+
+-- | Records of 28 bytes from a fixed sequence of numbers that look
+-- random, whose first byte is 5a or 5b: their first 7 bits are the same.
+-- The record at rank i holds i in 4 bytes at byte 12, after the 12 bytes
+-- of an address key, so that no two keys of 20 bytes are equal; one
+-- record in 8 has the address key of the record before it.
+fundingLike :: Int -> [ByteString]
+fundingLike count = zipWith3 record [0 ..] numbers (first : numbers)
+  where
+    first = 0x243f6a8885a308d3
+    numbers = take count (iterate step first)
+    step :: Word64 -> Word64
+    step x = x * 6364136223846793005 + 1442695040888963407
+    record :: Int -> Word64 -> Word64 -> ByteString
+    record rank x previous =
+      let key = if rank `mod` 8 == 7 then previous else x
+       in BL.toStrict . Builder.toLazyByteString $
+            Builder.word8 (0x5a + fromIntegral (key `shiftR` 63))
+              <> Builder.word64BE key
+              <> Builder.word16BE (fromIntegral (key `shiftR` 16))
+              <> Builder.word8 0x11
+              <> Builder.word32BE (fromIntegral rank)
+              <> Builder.word64BE (step x)
+              <> Builder.word32BE (fromIntegral (x `shiftR` 32))
 
 -- | A layout of 1 to 40 bytes with a key anywhere in it, and up to 1,000
 -- records. The bytes are spread, or of two values, or all the same, so

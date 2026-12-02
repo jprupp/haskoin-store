@@ -23,7 +23,11 @@
 --    ends at the __end height__: the best block of the files less a margin,
 --    pinned by the first start.
 -- 3. __The coins__ ("Haskoin.Store.Bootstrap.Coins"): the outputs that the
---    join left unspent, read from the block files and hashed.
+--    join left unspent, read from the block files and hashed. They start
+--    beside the last step of the settled files, the address file, when
+--    the memory holds both (@coinsBeside@), and the headers of the chain
+--    go through the header chain of haskoin-core at the same time, on
+--    one core.
 -- 4. __The check__: the hash of the coins against the commitment that
 --    haskoin-core pins at that height, if it pins one, and against what
 --    the node answers to @gettxoutsetinfo@, if the caller can ask it. A
@@ -81,7 +85,8 @@ module Haskoin.Store.Bootstrap
   )
 where
 
-import Control.Concurrent.MVar (newMVar, withMVar)
+import Control.Concurrent.Async (wait, waitEither, withAsync)
+import Control.Concurrent.MVar (MVar, isEmptyMVar, newEmptyMVar, newMVar, readMVar, tryPutMVar, withMVar)
 import Control.Exception
   ( IOException,
     SomeAsyncException,
@@ -95,7 +100,8 @@ import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Functor ((<&>))
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Maybe (fromMaybe)
@@ -241,7 +247,8 @@ data Settings = Settings
     -- node with @-coinstatsindex=1@. 'Nothing' when the node cannot be
     -- asked.
     nodeCommitment :: !(Maybe (BlockHeight -> BlockHash -> IO (Either String Text))),
-    -- | keep the temporary files at the end, for a look or a measure
+    -- | keep the temporary files at the end, for a look or a measure,
+    -- those of the steps of the settled files too
     keepTemporary :: !Bool
   }
 
@@ -637,14 +644,40 @@ steps settings0 tell = do
   ours <- guarded FileFailed (openBlocksFolder settings.net settings.blocksDir)
   -- 2. the settled files
   best <- guarded FileFailed (pinnedBest settings)
-  manifest <- settledFiles settings {bestBlock = best} ours tell
-  Attempt.io (tell (EndHeight manifest.height manifest.hash))
-  Attempt.io giveBackFreeMemory
-  -- the headers of the chain, which the settled files took as the files
-  -- gave them: their work, and the anchor of the network
-  abla <- measured tell HeadersStep (headersOf settings manifest)
-  -- 3. the coins
-  found <- coinsOf settings (extractAtOnce cores budget) ours manifest tell
+  -- 3. the coins need the bits of the join of the settled files, the
+  -- places of the transactions and the table of the blocks: all of them
+  -- are there at the end of the join. So the coins start beside the
+  -- last step of the settled files, the address file, when the memory
+  -- holds both ('coinsBeside'): after the file of ids, as the steps
+  -- before it can scan the blocks again and write the files that the
+  -- coins read. The end height and its block come from the join.
+  let atOnce = extractAtOnce cores budget
+      reserve = coinsMemory atOnce
+      beside = coinsBeside budget reserve
+  ends <- Attempt.io newEmptyMVar
+  let settled = do
+        manifest <- settledFiles settings {bestBlock = best} (if beside then reserve else 0) ends ours tell
+        -- a build that was complete before this start told no join
+        _ <- Attempt.io (tryPutMVar ends (manifest.height, manifest.hash))
+        Attempt.io (tell (EndHeight manifest.height manifest.hash))
+        Attempt.io giveBackFreeMemory
+        pure manifest
+      -- the headers of the chain, which the settled files took as the
+      -- files gave them: their work, and the anchor of the network. They
+      -- take one core for a minute on Bitcoin, beside the coins, which
+      -- kept 2.8 cores of 4 busy on the owner's server. Neither reads
+      -- what the other writes.
+      headers manifest = measured tell HeadersStep (headersOf settings manifest)
+      coins = do
+        (height, hash) <- Attempt.io (readMVar ends)
+        coinsOf settings atOnce ours height hash tell
+  ((manifest, abla), found) <-
+    if beside
+      then besideCoins ends (settled >>= \manifest -> (manifest,) <$> headers manifest) coins
+      else do
+        manifest <- settled
+        (abla, found) <- both (headers manifest) coins
+        pure ((manifest, abla), found)
   -- 4. the check
   confirmed <- check settings manifest found
   Attempt.io (tell (Checked confirmed))
@@ -720,6 +753,64 @@ headersOf settings manifest = do
     BitcoinCash -> (\s -> (s.blockSize, s.controlBlockSize, s.elasticBufferSize)) <$> state
     Bitcoin -> Nothing
 
+-- | Two attempts at once, each in a thread of its own: both results, or
+-- the failure of the first one that fails, which stops the other. An
+-- exception of either is thrown again, and stops the other too.
+both :: Attempt e a -> Attempt e b -> Attempt e (a, b)
+both first second =
+  attempt $
+    withAsync (runAttempt first) $ \one ->
+      withAsync (runAttempt second) $ \two ->
+        waitEither one two >>= \case
+          Left (Left failure) -> pure (Left failure)
+          Right (Left failure) -> pure (Left failure)
+          Left (Right a) -> fmap (a,) <$> wait two
+          Right (Right b) -> fmap (,b) <$> wait one
+
+-- | The settled files and the coins at once, each in a thread of its
+-- own, as 'both' runs them, but for a failure of the settled files once
+-- the coins have started: then the coins end, and a difference that
+-- they find in the spent outputs is the failure, as 'settledFiles'
+-- would look for it with the coins after the settled files. The coins
+-- start when the end height and its block are in the variable.
+besideCoins ::
+  MVar (BlockHeight, BlockHash) ->
+  Attempt Failure a ->
+  Attempt Failure Found ->
+  Attempt Failure (a, Found)
+besideCoins ends settled coins =
+  attempt $
+    withAsync (runAttempt settled) $ \one ->
+      withAsync (runAttempt coins) $ \two ->
+        waitEither one two >>= \case
+          Right (Left failure) -> pure (Left failure)
+          Right (Right found) -> fmap (,found) <$> wait one
+          Left (Right a) -> fmap (a,) <$> wait two
+          Left (Left failure) -> do
+            started <- not <$> isEmptyMVar ends
+            if not started
+              then pure (Left failure)
+              else
+                wait two <&> \case
+                  Left found@(SpentDiffers _ _) -> Left found
+                  _ -> Left failure
+
+-- | The memory, in bytes, that the coins step holds with this many tasks
+-- at once: 512 MiB for each ('extractAtOnce'), and 512 MiB for the bits
+-- of the outputs, the table of the blocks and the heap of the step.
+coinsMemory :: Int -> Int
+coinsMemory atOnce = (atOnce + 1) * 512 * 1024 * 1024
+
+-- | Whether the coins step runs beside the address file, from the budget
+-- of the bootstrap and what the coins step holds:
+-- when the budget is three times that at least, so that the two steps
+-- of the settled files keep most of their memory. With 13 GB and 4
+-- cores, the coins take 2.5 GiB, and the address file 4 buckets of
+-- Bitcoin at once in the rest. A smaller budget runs the coins after
+-- the settled files.
+coinsBeside :: Int -> Int -> Bool
+coinsBeside budget reserve = budget >= 3 * reserve
+
 -- | A list in pieces of so many.
 chunksOf :: Int -> [a] -> [[a]]
 chunksOf n xs = case splitAt n xs of
@@ -742,17 +833,29 @@ bitsPath settings = settings.buildDir </> "unspent"
 digestsPath :: Settings -> FilePath
 digestsPath settings = settings.buildDir </> "digests"
 
--- | Step 2: the settled files, with the cost of each of their steps.
-settledFiles :: Settings -> BlocksFolder -> (Event -> IO ()) -> Attempt Failure Manifest
-settledFiles settings ours tell = do
-  started <- Attempt.io (newIORef Nothing)
+-- | Step 2: the settled files, with the cost of each of their steps,
+-- beside work of the caller that takes this memory from the start of
+-- the address file on (0 for none), and with the variable where the end
+-- height and its block go then.
+settledFiles ::
+  Settings ->
+  Int ->
+  MVar (BlockHeight, BlockHash) ->
+  BlocksFolder ->
+  (Event -> IO ()) ->
+  Attempt Failure Manifest
+settledFiles settings reserved ends ours tell = do
+  started <- Attempt.io (newIORef [])
   Attempt.io (Build.firstBuild buildSettings ours (hook started)) >>= \case
     Right manifest -> pure manifest
     Left failure -> do
       -- A later step can stumble on what a false undo record said, with
-      -- no word of the spend: when the join is complete, look for it
+      -- no word of the spend: when the join is complete, look for it.
+      -- When the coins started beside the settled files, they look for
+      -- it ('besideCoins').
+      beside <- Attempt.io (not <$> isEmptyMVar ends)
       joined <- Attempt.io (readSpendersMarker folders)
-      forM_ joined $ \marker -> do
+      forM_ (if beside then Nothing else joined) $ \marker -> do
         cores <- Attempt.io (maybe getNumCapabilities pure settings.processors)
         budget <- Attempt.io ((.memory) <$> readMachine settings.processors settings.memory 0)
         let quiet _ _ = pure ()
@@ -769,24 +872,41 @@ settledFiles settings ours tell = do
         { Build.processors = settings.processors,
           Build.memory = settings.memory,
           Build.unsettledBlocks = settings.margin,
-          Build.bestBlock = settings.bestBlock
+          Build.bestBlock = settings.bestBlock,
+          -- with --keep, the files of the steps of the build stay too, so
+          -- that a step can be run again on its own, for a measure
+          Build.temporaryFiles =
+            if settings.keepTemporary then Build.KeepTemporaryFiles else Build.DeleteTemporaryFiles,
+          Build.reserved = reserved
         }
-    hook :: IORef (Maybe Counters) -> Build.Event -> IO ()
+    -- the counters at the start of each step: the coins can run beside
+    -- step 4, and its steps tell from their own threads
+    hook :: IORef [(Step, Counters)] -> Build.Event -> IO ()
     hook started event = do
       tell (Building event)
       case event of
-        Build.Started _ _ -> readCounters >>= writeIORef started . Just
+        Build.Started step _ -> do
+          counters <- readCounters
+          atomicModifyIORef' started (\list -> ((step, counters) : list, ()))
         Build.Progress step done total -> tell (Progress (BuildStep step) done total)
-        Build.Complete step seconds _ -> do
+        Build.Complete step seconds outcome -> do
           -- The bits outlive the folders of the steps under a second name
           when (step == SpendersStep) $ do
             removeIfThere (bitsPath settings)
             createLink (unspentFile folders) (bitsPath settings)
+          -- and the coins can start beside step 4, once step 5 is complete:
+          -- no step after it scans again. The coins that wait for the
+          -- settled files instead start when the settled files end.
+          case outcome of
+            Build.TxidsDone _ | reserved > 0 ->
+              readSpendersMarker folders
+                >>= mapM_ (\marker -> tryPutMVar ends (marker.tipHeight, marker.tipHash))
+            _ -> pure ()
           -- and so do the sums of the digests of the scan
           when (step == ScanStep) $ do
             removeIfThere (digestsPath settings)
             createLink (Scan.digestsFile folders) (digestsPath settings)
-          before <- readIORef started
+          before <- lookup step <$> readIORef started
           cost <- forM before (`costSince` seconds)
           tell (StepDone (BuildStep step) cost)
         _ -> pure ()
@@ -841,13 +961,13 @@ checkedCoins settings cores ours height progress = do
     folders = foldersOf settings
 
 -- | Step 3: the coins, from their marker or from the block files.
-coinsOf :: Settings -> Int -> BlocksFolder -> Manifest -> (Event -> IO ()) -> Attempt Failure Found
-coinsOf settings cores ours manifest tell = do
+coinsOf :: Settings -> Int -> BlocksFolder -> BlockHeight -> BlockHash -> (Event -> IO ()) -> Attempt Failure Found
+coinsOf settings cores ours height hash tell = do
   marked <- Attempt.io readMarker
   found <- case marked of
     Just found -> found <$ Attempt.io (tell (StepDone CoinsStep Nothing))
     Nothing -> measured tell CoinsStep $ do
-      (extracted, buckets) <- checkedCoins settings cores ours manifest.height progress
+      (extracted, buckets) <- checkedCoins settings cores ours height progress
       let found =
             Found
               { commitment = coinCommitment extracted.hash,
@@ -867,7 +987,7 @@ coinsOf settings cores ours manifest tell = do
     encodeMarker found =
       C.unlines
         [ coinsMagic,
-          TE.encodeUtf8 (blockHashToHex manifest.hash),
+          TE.encodeUtf8 (blockHashToHex hash),
           TE.encodeUtf8 found.commitment,
           C.pack (show found.coins),
           C.pack (show found.amount),
@@ -877,8 +997,10 @@ coinsOf settings cores ours manifest tell = do
       there <- doesFileExist marker
       if there then decodeMarker . C.lines <$> B.readFile marker else pure Nothing
     decodeMarker = \case
-      [line, hash, commitment, coins, amount, buckets]
-        | line == coinsMagic && hash == TE.encodeUtf8 (blockHashToHex manifest.hash) ->
+      -- a marker of the coins of another end, as of a chain that a
+      -- start of the settled files left since, is no marker
+      [line, ofBlock, commitment, coins, amount, buckets]
+        | line == coinsMagic && ofBlock == TE.encodeUtf8 (blockHashToHex hash) ->
             Found (TE.decodeUtf8 commitment) <$> number coins <*> number amount <*> number buckets
       _ -> Nothing
     number :: (Read a) => B.ByteString -> Maybe a
