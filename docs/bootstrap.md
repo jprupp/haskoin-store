@@ -607,6 +607,39 @@ coin as a pinned `ByteString` (4 kB for each coin). No test of this
 package runs the steps of this page under a small heap: these three were
 found by hand.
 
+### The download from peers
+
+The Podman test of `Bootstrap.PeersSpec` times the download from one, two
+and three nodes in a pod: 2,990 blocks of regtest, 28 MB, debug build
+(`haskell-dev`), from the first progress report to the last. The headers
+and the target come from a first run, so the time is that of the blocks.
+
+| Nodes | Bitcoin Core | Bitcoin Cash Node |
+| --- | --- | --- |
+| 1 | 2,710 blocks/s, 25.4 MB/s | 3,177 blocks/s, 29.5 MB/s |
+| 2 | 2,741 blocks/s, 25.7 MB/s | 2,936 blocks/s, 27.3 MB/s |
+| 3 | 2,548 blocks/s, 23.9 MB/s | 3,098 blocks/s, 28.8 MB/s |
+
+**These are lower bounds, and they do not show the limit.** Every run took
+about one second whatever the number of nodes. That second is the step at
+which the writer syncs and reports progress (each 32 MiB or each second),
+so the chain of the test is too small to time. A test of the limit needs a
+chain of gigabytes and nodes on other machines; none was run, and no main
+network was downloaded.
+
+What the code says of the limit, read in haskoin-node and not measured:
+
+- Each peer may have 16 messages that the router thread of the node
+  (`peerEvents` in `Haskoin.Node`) has not acknowledged yet. That one
+  thread acknowledges every block of every peer, even though the receivers
+  of the downloader take blocks straight from the events of the peers.
+- The receiver encodes each block again only to know its size, and this
+  package encodes it a third time to write it.
+- One thread writes the blocks, and syncs at each 32 MiB.
+
+After the download come the join, which writes the undo files and was not
+timed apart, and then the steps of the bootstrap from a node's files.
+
 ### What this says of a main network
 
 **Extrapolated, not measured.** No main network was bootstrapped, and the
