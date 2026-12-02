@@ -363,7 +363,25 @@ readyAtOnce bed = withRamDir $ \dir -> do
   roots <- fund bed 4
   submit bed (map (chainOf 2) roots)
   let only = withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir
-  only $ \_ server -> converges bed server 120 >> standing server "synced" 120
+  only $ \_ server -> do
+    converges bed server 120
+    standing server "synced" 120
+    -- Twenty blocks at once. When the store learns of them in one piece
+    -- it says that it is syncing at once, and reads its node again as
+    -- soon as it has them; in pieces of a block or two, it goes on saying
+    -- that it is in sync. Either way it is in sync a moment after it has
+    -- them, with no wait for a peer, nor for the gap between readings.
+    -- This is before the store is started again: the store that was
+    -- stopped keeps its report in the fleet for the ten seconds of its
+    -- lease, and the tip of the fleet waits for it.
+    hs <- generateTo bed.node 20 bed.miner
+    mined <- getPOSIXTime
+    converges bed server 60
+    standing server "synced" 20
+    back <- getPOSIXTime
+    hPutStrLn stderr ("It was in sync again " <> show (back - mined) <> " after twenty blocks were found")
+    (back - mined) `shouldSatisfy` (< 10)
+    length hs `shouldBe` 20
   begun <- getPOSIXTime
   only $ \_ server -> do
     standing server "synced" 120

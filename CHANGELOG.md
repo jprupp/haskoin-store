@@ -6,6 +6,40 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.1.0]
+
+A store whose node is given with `--node-rpc` says that its mempool is in
+sync a moment after it has its blocks, where it waited twenty seconds
+after each start. A regtest that waited for that before each of its tests
+took four times as long.
+
+### Added
+- **`--mempool-wait` (`MEMPOOL_WAIT`)**: the seconds that a peer asked for
+  its mempool is given to name all of it, before the store says that its
+  mempool is `synced`; twenty by default, as before, and at least one. The
+  protocol has no word for the end of the answer, so for a peer the store
+  can only wait (`Haskoin.Store.Ingest.sweepWait`).
+
+### Changed
+- **The node of `--node-rpc` is not waited for.** Its answer to `mempool`
+  is all of `getrawmempool` at once, and it answers one message after the
+  other: the store sends it a ping after `mempool`, and its pong is the end
+  of the answer. The machine of the path into the pool takes such a source
+  to have answered when it says so (`SourceUp`, `Answered` in
+  `Haskoin.Store.Ingest`), and not when twenty seconds passed. A reading
+  asked before the store may have missed something counts no more than it
+  did. Measured on a regtest, from the start of a store at the tip to
+  `synced`, on Bitcoin Core and on Bitcoin Cash Node: 20.1 seconds before,
+  1.0 after (`readyAtOnce` in `Haskoin.Store.MempoolSpec`).
+- **A long move of the chain makes the store say `syncing` at once.** When
+  the store finds that it has to take back and take in more than two blocks
+  to reach the best header of its node, its mempool is `syncing` from that
+  moment (`Moved`), and not only once its health noticed that it is
+  behind, which let a client that asked in between take it for ready. It
+  reads its sources again as soon as it has the blocks, without the gap
+  after the last reading, and is `synced` when they answered. The health
+  check is also run again at once when that word changes.
+
 ## [2.0.0] - 2026-11-25
 
 This release brings the tokens of Bitcoin Cash (CashTokens,
