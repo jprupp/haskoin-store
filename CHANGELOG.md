@@ -524,6 +524,23 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   of haskoin-core, until haskoin-core drops its `StateT` instance.
 
 ### Fixed
+- **No `synced` before a long move empties the pool** (2.1.1). After a
+  move of more than 50 blocks the store had its blocks, read its node and
+  said `synced`; a second later its member moved the fleet tip and started
+  the shared mempool again there, and the store said `syncing` for ten
+  seconds more. The store now does not say `synced` before the fleet tip
+  is at its best block (`AtTip` in `Haskoin.Store.Ingest`). The member
+  counts a restart of the pool before it notes the tip that the restart
+  moved to (`memberTick`), and the path into the pool reads the tip and
+  then that count (`FleetPool` in `Haskoin.Store.Ingest.Run`), so it is
+  told of the emptying first. In a fleet of several stores, a store that
+  comes back says `syncing` until every live store has its blocks.
+- **`syncing`, not `unknown`, while the store's node is away** (2.1.1). A
+  store whose options name a node of the operator (`--node-rpc`, or
+  `--peer` with `--peer-permission mempool`) says `syncing` while no such
+  node is connected, as when the node restarts, and from its start until
+  one is. `unknown` is for a store whose options name none (`operated` in
+  `Haskoin.Store.Ingest.Config`).
 - **An offset or a limit of 2^32 or more is no longer taken for a small
   one.** The parameters `offset`, `limit` and `n` are read as natural
   numbers of any size and were cut to 32 bits before they were compared

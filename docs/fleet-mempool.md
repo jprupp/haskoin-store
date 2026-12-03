@@ -265,6 +265,15 @@ gone, and counts the restart (`fleet:restarts`). Each store sees the count
 change at its turn (`noteRestarts`), and fills the pool again as after a
 loss of Redis, below.
 
+A store reads the count after it reads the tip, and counts the refill
+before it notes that tip: the store that restarted the pool in the same
+turn, any other at its next. The path into the pool reads the tip and
+then the count, so it never sees the store at the new tip without the
+emptying. That is what keeps a store from saying that its mempool is
+`synced` in the moment between having its blocks and the restart
+(`AtTip` in `Haskoin.Store.Ingest`). Counted at the next turn, as it
+was in 2.1.0, the store said `synced` for that turn.
+
 ## When Redis loses its data
 
 Redis keeps the epoch (`fleet:epoch`, set if missing). A store that finds
