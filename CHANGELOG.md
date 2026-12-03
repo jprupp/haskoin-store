@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [2.2.0] - Unreleased
+## [2.2.0] - 2026-12-03
 
 Two wrong words in `mempool.sync` of `/health`, found by the regtests of
 haskoin-wallet. A new version under the PVP, not a patch: the machine of
