@@ -1074,7 +1074,13 @@ mempoolTest kind = withBed kind $ \bed -> do
         else do
           -- refused, with the words of the node
           (what, (.reason) <$> refusal) `shouldBe` (what, said)
-          (what, verdict) `shouldBe` (what, I.Forged)
+          -- a refusal for the fee alone is settled, so that a child that
+          -- pays for it can bring it in as a package (the reconsiderable
+          -- refusals of Bitcoin Core); any other refusal is forged
+          let expected
+                | maybe False (`elem` ["min relay fee not met", "mempool min fee not met"]) said = I.Settled
+                | otherwise = I.Forged
+          (what, verdict) `shouldBe` (what, expected)
           memberSettled member [txHash tx] `shouldReturn` Just [False]
     (v, _) <- validationOf store
     totals <- readTotals v
