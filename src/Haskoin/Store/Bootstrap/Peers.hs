@@ -182,7 +182,7 @@ import Haskoin.Node
     Node (..),
     NodeConfig (..),
     WithConnection,
-    chainGetAncestor,
+    chainGetAncestorEither,
     chainGetBest,
     chainGetParents,
     chainHasHeaders,
@@ -473,7 +473,11 @@ download net source margin magic target build report = do
         Nothing -> do
           best <- synced node (0 :: Int) Nothing
           let height = fromIntegral (max 0 (fromIntegral best.height - margin)) :: BlockHeight
-          at <- chainGetAncestor node.chain height best >>= maybe (throwIO (PeersBadFile "headers" "no ancestor")) pure
+          at <-
+            chainGetAncestorEither node.chain height best >>= \case
+              Right (Just a) -> pure a
+              Right Nothing -> throwIO (PeersBadFile "headers" "no ancestor")
+              Left e -> throwIO (PeersBadFile "headers" e)
           parents <- chainGetParents node.chain 1 at
           let genesis = headerHash net.genesisHeader
               chain = V.fromList (genesis : map (headerHash . (.header)) (parents <> [at | at.height > 0]))

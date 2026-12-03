@@ -218,7 +218,7 @@ import Haskoin.Node
     Logger (..),
     OnlinePeer (..),
     PeerMgr,
-    chainGetAncestor,
+    chainGetAncestorEither,
     chainGetBest,
     getPeers,
     logAt,
@@ -3546,16 +3546,18 @@ handleFirstSeen st req =
         | z -> go ch bb a mid top
         | otherwise -> return 0
     getblocktime ch bb h =
-      (chainGetAncestor ch h bb) >>= \case
-        Just b -> return b.header.timestamp
-        Nothing -> do
+      chainGetAncestorEither ch h bb >>= \case
+        Right (Just b) -> return b.header.timestamp
+        found -> do
           let logger = st.config.logger
+              why = either (": " <>) (const "") found
           logError logger $
             "Could not get ancestor at height "
               <> cs (show h)
               <> " for block "
               <> H.blockHashToHex (H.headerHash bb.header)
-          error "Block ancestor retreival error"
+              <> cs why
+          error ("Block ancestor retrieval error" <> why)
     hasone a h = do
       let l = Limits 1 0 (Just (AtBlock h))
       not . null <$> st.query.getAddressTxs a l

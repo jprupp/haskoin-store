@@ -203,6 +203,7 @@ import Haskoin.Node
     Peer (..),
     PeerMgr,
     chainGetAncestor,
+    chainGetAncestorEither,
     chainGetBest,
     chainGetBlock,
     chainGetParents,
@@ -1330,20 +1331,26 @@ connectStored self = forM_ self.config.validation $ \_ -> go
                 go
           _ -> return ()
 
--- | Ancestor of a header at a height. Throws 'AncestorNotInChain' if missing.
+-- | Ancestor of a header at a height. Throws 'AncestorNotInChain' if missing:
+-- the height is above that of the header, or the database of headers lacks
+-- a block on the way down, which it does only when corrupt; the log names
+-- the missing block.
 findAncestor :: BlockStore -> BlockHeight -> BlockNode -> IO BlockNode
 findAncestor self height target = do
   let ch = self.config.chain
-  (chainGetAncestor ch height target) >>= \case
-    Just ancestor -> return ancestor
-    Nothing -> do
-      let h = headerHash target.header
-      logError self $
-        "Could not find header for ancestor of block "
-          <> blockHashToHex h
-          <> " at height "
-          <> cs (show target.height)
-      throwIO $ AncestorNotInChain height h
+      h = headerHash target.header
+      missing why = do
+        logError self $
+          "Could not find header for ancestor of block "
+            <> blockHashToHex h
+            <> " at height "
+            <> cs (show target.height)
+            <> why
+        throwIO $ AncestorNotInChain height h
+  chainGetAncestorEither ch height target >>= \case
+    Right (Just ancestor) -> return ancestor
+    Right Nothing -> missing ""
+    Left e -> missing (": " <> cs e)
 
 -- | Forget a peer that disconnected ('Sync.forget'): release it if it was
 -- the syncing peer.
