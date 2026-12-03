@@ -174,7 +174,7 @@ data IngestConfig = IngestConfig
     -- two blocks makes the store say that its mempool is syncing at once
     -- ('Moved').
     behind :: !(IO Int),
-    -- | what the fleet says of its pool ('FleetPool'), read when the
+    -- | what the fleet says of its pool, a t'FleetPool', read when the
     -- runner looks at whether the store is in sync: 'Nothing' without a
     -- fleet, in tests
     fleet :: !(Maybe (IO FleetPool)),
