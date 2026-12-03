@@ -157,7 +157,11 @@ data Keeper = Keeper
     -- | the ids of the pool, with the time each entered: what tells an
     -- eviction from an expiry, and finds what left when the node does not
     -- say
-    known :: !(HashMap TxHash Int64)
+    known :: !(HashMap TxHash Int64),
+    -- | how many ids 'known' holds: @HashMap.size@ walks the whole map,
+    -- which made each judgement cost a walk of the pool, a millisecond
+    -- for 70,000 transactions
+    count :: !Int
   }
 
 -- | The pool of the node of each chain, with its set of the transactions
@@ -168,7 +172,7 @@ data Chained
 
 -- | An empty pool for a network, at a time in seconds.
 newKeeper :: Network -> KeeperConfig -> Int64 -> Keeper
-newKeeper net config now = Keeper {net, config, pool, known = HashMap.empty}
+newKeeper net config now = Keeper {net, config, pool, known = HashMap.empty, count = 0}
   where
     relay = relayPolicy net
     pool = case net.chain of
@@ -213,7 +217,7 @@ keeperNetwork k = k.net
 
 -- | How many transactions the pool holds.
 size :: Keeper -> Int
-size k = HashMap.size k.known
+size k = k.count
 
 -- | Whether the pool holds a transaction.
 member :: TxHash -> Keeper -> Bool
@@ -462,7 +466,7 @@ coreContext trusted chain =
 -- evicted.
 coreGone :: Keeper -> Core.Pool -> [(TxHash, Int64)] -> [TxHash] -> [Departure]
 coreGone k p1 entered replaced
-  | Core.poolSize p1 == HashMap.size k.known + length entered - length replaced = rep
+  | Core.poolSize p1 == k.count + length entered - length replaced = rep
   | otherwise = rep <> others
   where
     rep = [Departure t Replaced | t <- replaced]
@@ -480,10 +484,15 @@ coreGone k p1 entered replaced
 -- | The ids of a pool after a change: what entered is added, what left is
 -- taken out.
 track :: Keeper -> [(TxHash, Int64)] -> [Departure] -> Keeper
-track k entered gone =
-  k {known = foldl' (\m d -> HashMap.delete d.txid m) added gone}
+track k entered gone = k {known, count}
   where
-    added = foldl' (\m (t, at) -> HashMap.insert t at m) k.known entered
+    (known, count) = foldl' out (foldl' new (k.known, k.count) entered) gone
+    new (m, n) (t, at)
+      | HashMap.member t m = (HashMap.insert t at m, n)
+      | otherwise = (HashMap.insert t at m, n + 1)
+    out (m, n) d
+      | HashMap.member d.txid m = (HashMap.delete d.txid m, n - 1)
+      | otherwise = (m, n)
 
 -- | A verdict with nothing that left.
 plain :: Verdict -> Admission
@@ -699,4 +708,4 @@ reorganise chain off on k = case k.pool of
               not (HashMap.member t now)
             ]
           entered = [t | (t, _) <- after, not (HashMap.member t k.known)]
-       in (gone, entered, k {pool, known = now})
+       in (gone, entered, k {pool, known = now, count = HashMap.size now})
