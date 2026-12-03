@@ -11,16 +11,17 @@ module Haskoin.Store.Bootstrap.PeersSpec (spec) where
 import Conduit (awaitForever, yield, (.|))
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (Exception, finally, throwIO)
-import Control.Monad (foldM_, forM_, forever, replicateM_, unless, void, when)
+import Control.Monad (foldM_, forM_, forever, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Foldable (toList)
 import Data.Bits (shiftR)
 import Data.Serialize qualified as S
+import Data.Text (Text)
 import Data.Word (Word32, Word64, Word8)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin qualified as H
@@ -250,10 +251,14 @@ timedRun kind net dir nodes out k keep = do
         Progress TakeStep n total -> do
           now <- getMonotonicTime
           atomicModifyIORef' marks (\old -> ((now, n, total) : old, ()))
+        -- the download is over: what comes after it is not timed, and is
+        -- what the bootstrap of the test did whole, so it stops here
+        PeersProgress {} -> throwIO StopHere
         _ -> pure ()
   timed <- bootstrap settings mark
   case timed of
     Right _ -> pure ()
+    Left failure | "StopHere" `isInfixOf` describeFailure failure -> pure ()
     Left failure -> do
       readIORef logged >>= mapM_ putStr . reverse
       readIORef seen >>= print
@@ -299,15 +304,26 @@ withThree kind go =
 -- (a payment of 85 kB, under the 100 kB of a standard transaction), empty
 -- blocks, and payments near the tip; then the two other nodes synced to
 -- it.
+--
+-- The payments spend outputs that anyone can spend, which the wallet of
+-- the node pays first: made by the wallet, each took from half a second
+-- to four, longer as the wallet grew, and the chain more than a minute
+-- and a half. The transactions of the wallet are those of 'varied' and
+-- those near the tip.
 chainOfThree :: NodeKind -> Node -> [Node] -> IO ()
 chainOfThree kind n0 nodes = do
   let net = nodeNetwork kind
   ensureWallet n0
   void (varied kind n0)
   miner <- getNewAddress n0
-  let addresses = mapMaybe (\i -> addrToText net (PubKeyAddress (ripemd160 (C8.pack (show i))))) [1 .. 2500 :: Int]
-  forM_ [1 .. 40 :: Int] $ \b -> do
-    replicateM_ 8 (void (sendMany n0 [(a, 1000) | a <- addresses]))
+  scripts <-
+    maybe (fail "no script of an address") pure $
+      mapM (\i -> H.addressToScriptBS (PubKeyAddress (ripemd160 (C8.pack (show i))))) [1 .. 2500 :: Int]
+  -- each payment pays 1,000 to each address, and 100,000 to the miner,
+  -- more than the least fee of 85 kB
+  coins <- anyoneCoins kind net n0 miner 320 (2500 * 1000 + 100000)
+  forM_ (zip [1 .. 40 :: Int] (eights coins)) $ \(b, some) -> do
+    forM_ some $ \coin -> sendRaw n0 (spendAnyone coin [TxOut 1000 s | s <- scripts])
     void (generateTo n0 1 miner)
     void (generateTo n0 (b `mod` 7) miner)
   height <- blockCount n0
@@ -322,6 +338,44 @@ chainOfThree kind n0 nodes = do
     chunks left
       | left <= 0 = []
       | otherwise = min 500 left : chunks (left - 500)
+    eights [] = []
+    eights xs = let (a, b) = splitAt 8 xs in a : eights b
+
+-- | The script that anyone can spend, @OP_TRUE@, and the output script
+-- that pays to its hash, as in "Haskoin.Store.MempoolSpec": both nodes
+-- take a spend of it as standard.
+anyone :: B.ByteString
+anyone = B.concat [B.pack [0xa9, 0x14], S.encode (H.addressHash (B.singleton 0x51)), B.singleton 0x87]
+
+-- | A transaction that spends an output locked by 'anyone'.
+spendAnyone :: H.OutPoint -> [TxOut] -> H.Tx
+spendAnyone op outs = H.Tx 2 [H.TxIn op (B.pack [0x01, 0x51]) maxBound] outs [] 0
+
+-- | So many confirmed outputs locked by 'anyone', of so much each: the
+-- wallet of the node pays one output, a transaction splits it, and a block
+-- confirms both.
+anyoneCoins :: NodeKind -> Network -> Node -> Text -> Int -> Word64 -> IO [H.OutPoint]
+anyoneCoins kind net node miner count each = do
+  to <-
+    maybe (fail "no address of the script") pure $
+      either (const Nothing) Just (H.scriptToAddressBS net anyone) >>= addrToText net
+  txid <- sendTo node to (fromIntegral count * each + 100000)
+  paid <- rpc node "getrawtransaction" [String txid, Bool True]
+  let outs = [o | Just (Array os) <- [field "vout" paid], o <- toList os]
+  index <- case [n | o <- outs, isAnyone o, Just (Number n) <- [field "n" o]] of
+    [n] -> pure (round n)
+    _ -> fail ("the wallet of " <> show kind <> " did not pay the script once")
+  hash <- maybe (fail "not a transaction id") pure (H.hexToTxHash txid)
+  let split = spendAnyone (H.OutPoint hash index) (replicate count (TxOut each anyone))
+  sendRaw node split
+  void (generateTo node 1 miner)
+  pure [H.OutPoint (H.txHash split) i | i <- [0 .. fromIntegral count - 1]]
+  where
+    isAnyone o = (field "scriptPubKey" o >>= textField "hex") == Just (H.encodeHex anyone)
+
+-- | Give the node a transaction.
+sendRaw :: Node -> H.Tx -> IO ()
+sendRaw node tx = void (rpc node "sendrawtransaction" [String (H.encodeHex (S.encode tx))])
 
 blockCount :: Node -> IO Int
 blockCount node = do
