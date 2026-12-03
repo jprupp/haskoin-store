@@ -40,8 +40,9 @@ the same question again, until it has visited every situation that can be
 reached.
 
 A world has between 990 and 860,000 such situations. All 36 together have
-about five million, and going through them takes about six minutes. There were 19 until the store told its own nodes from strangers,
-which is where the name of this page comes from.
+about five million, and going through them takes about six minutes.
+There were 19 until the store told its own nodes from strangers, which
+is where the name of this page comes from.
 
 ## What is checked in every situation
 
