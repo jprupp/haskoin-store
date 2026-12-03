@@ -255,7 +255,7 @@ reorgTest bed = do
 
 -- | A reorganisation moves the fleet tip while a member still has the old
 -- one, as the store on testnet4 did at a revert of its best block: its reads
--- of the pool find the tip moved (v'TipMoved'). A read of a body reads again
+-- of the pool throw v'TipMoved'. A read of a body reads again
 -- at the new tip, and an offer is told to come again. Neither throws: the
 -- relay of the pool to the node let the exception out of its thread, which
 -- is linked to the store, and the store stopped.

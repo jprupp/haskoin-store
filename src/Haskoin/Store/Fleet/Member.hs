@@ -1599,8 +1599,8 @@ memberOffer'' timed refuse origin m vouched time tx =
 --
 -- It is read at the tip of the member's last turn, which saves a round
 -- trip. That tip is behind Redis after every move, and at a
--- reorganisation the read finds the tip moved (v'TipMoved'): it is read
--- again at the fleet tip that Redis has now, three times at most. A tip
+-- reorganisation the read throws v'TipMoved'. It is then read again at
+-- the fleet tip that Redis has now, three times at most. A tip
 -- that moved every time is 'Left': the caller says what not knowing
 -- means to it. The threads that call this run as long as the store, and
 -- one of them once let the exception out and stopped the store.
