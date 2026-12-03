@@ -13,6 +13,8 @@ slow-specs = [
   "Haskoin.Store.Download",
   # and each test of the mempool against a node
   "Haskoin.Store.Mempool",
+  # and each test of a pool kept across a loss of Redis
+  "Haskoin.Store.PoolKept",
   # each world of the model checker is a group
   "Haskoin.Store.Ingest",
   # each test of what a node does has a pod of its own

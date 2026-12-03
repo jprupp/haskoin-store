@@ -563,6 +563,7 @@ test-suite spec
       Haskoin.Store.NodeAxiomsSpec
       Haskoin.Store.OutageSpec
       Haskoin.Store.PeerSpec
+      Haskoin.Store.PoolKeptSpec
       Haskoin.Store.Records
       Haskoin.Store.Scripted
       Haskoin.Store.ServeSpec
