@@ -16,15 +16,18 @@ Somebody who runs the node has two better ways to it:
 - its **ZeroMQ socket** says what the node takes, as it takes it.
 
 Together they give all that a peer gives. So a store that is given the
-RPC treats that node as one more peer. The store asks it what it asks
-any peer, and a small thread answers from the RPC and from what the
-node publishes.
+RPC treats that node as one more peer inside: the store asks it what it
+asks any peer, and a small thread answers from the RPC and from what the
+node publishes. To the operator it is no peer: it is not counted among
+the peers, and what it sends is trusted (below).
 
 Such a store needs no peer-to-peer connection at all, from its first
 start with no chain to a store that follows the tip: headers, blocks,
 transactions and the mempool come over the RPC, and what is new is
-heard over ZeroMQ, or asked for every five seconds without it. It may have peers all the same, to that node or to
-others.
+heard over ZeroMQ, or asked for every five seconds without it. It makes
+none unless it is told to: with `--node-rpc`, there is no discovery
+unless `--discover` is given, so no DNS seed and no address that a peer
+relays. It has peers only if it is given `--peer` or `--discover`.
 
 The two are meant to be given together. A store that has the RPC and
 not the ZeroMQ socket still has the node as a peer. It then asks the
@@ -103,12 +106,31 @@ mempool of the node, as an answer to a request for it does.
 | a ping | any call that the node answers |
 | (a new transaction, a new block) | ZeroMQ: `hashtx`, `hashblock` |
 
-Because it is a peer, nothing else of the store changes:
+Because it is a peer inside, the path of blocks and of transactions does
+not change:
 
-- it counts as a peer in `/health`;
 - it is a node of the operator, whose word is taken
   ([mempool-ingestion.md](mempool-ingestion.md), T8);
 - it is a source: the store reads its whole mempool when it needs to.
+
+Three things set it apart from a peer, by a decision of the owner:
+
+- **It is not counted as a peer**, for `--min-peers`, for `--max-peers`
+  (the peer manager gives it a slot of its own), for `/peers` or for
+  the peers of `/health`.
+- **`/health` names its two connections apart**, in `nodes` of the
+  peers section: `{"kind": "json-rpc", "connected": …}` and, if the
+  store was given the socket, `{"kind": "zmq", "connected": …}`. The RPC
+  is connected from the handshake until the pipe closes; the socket from
+  its subscription until it closes. While the RPC is connected the store
+  needs no peer: `min` is then 0 and the check passes whatever the count,
+  and `min-peers` says what `--min-peers` is. While it is not, `min` is
+  `--min-peers`, as for any store.
+- **Its blocks are trusted**: stored with only what storing them needs,
+  the Merkle root and that every coin they spend is there, with no other
+  rule and no script, however near the tip
+  ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
+  Its transactions are still judged by the mempool of the keeper.
 
 The store could have learned a second way to take blocks, beside peers.
 That would be a second path to get right and to keep right. A peer
@@ -129,8 +151,8 @@ Both connections together are the peer.
    seconds the thread asks the node for its best block, and announces
    it if nothing did.
 
-A store whose node is down is a store with no peer, and says so in
-`/health`.
+A store whose node is down says in `/health` that its RPC is not
+connected, and is then held to `--min-peers` like any store.
 
 ## Without the ZeroMQ socket
 
@@ -194,7 +216,8 @@ haskoin-store --net btc --node-rpc http://user:password@127.0.0.1:8332/ \
   --node-zmq tcp://127.0.0.1:28332
 ```
 
-With no `--peer` and no `--discover`, that node is its only peer. The
+With no `--peer` and no `--discover`, the store connects to no peer at
+all, and has everything from that node. The
 store speaks the protocol of ZeroMQ itself and needs no library for it.
 
 ## What it costs
@@ -229,13 +252,16 @@ like any other.
 | Test | What it shows |
 | --- | --- |
 | `publishes` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | The store's own subscriber hears what a node publishes: the id of each transaction, the hash of each block, the counters, and each transaction again when a block has it |
-| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store with no other peer has the node's 150 blocks, its mempool, what the node takes next and its next block, and says that it has one peer |
-| `nodeStops`, both nodes | When the node hangs the store has no peer and says so, and has its node again when the node goes on |
+| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store with no peer has the node's 150 blocks, its mempool, what the node takes next and its next block; it says that it has no peer, names the RPC and the socket as connected, and is healthy |
+| `nodeStops`, both nodes | When the node hangs the store says that its RPC is not connected, and is held to `--min-peers` again; it has its node again when the node goes on |
 | `hears`, Bitcoin Core | With the node as a peer both ways, the store has 800 transactions that the node took in seconds within five seconds of the last, with no reading of the mempool; with the peer-to-peer protocol alone it is late |
-| `polls`, both nodes | A store with the RPC alone and no other peer has one peer, is healthy, and warns of the missing socket. Three batches of transactions thirteen seconds apart, and then a block, are each in the store within twelve seconds. With the thread asking every sixty seconds the test fails |
+| `polls`, both nodes | A store with the RPC alone and no peer names the RPC, and no socket, is healthy, and warns of the missing socket. Three batches of transactions thirteen seconds apart, and then a block, are each in the store within twelve seconds. With the thread asking every sixty seconds the test fails |
 | `strangers True`, Bitcoin Core | A store told that its peer is a stranger, with the RPC of its own node, takes on the word of its node what it cannot verify of the stranger |
-| `noPeerEver`, both nodes, with the ZeroMQ socket and without | A store that never has a peer, started with no chain at all, has a chain of more than 2,500 blocks, which is more than a node gives of headers in one answer; then the mempool, the next block and the next transactions. It says all along that it has one peer |
+| `noPeerEver`, both nodes, with the ZeroMQ socket and without | A store that never has a peer, started with no chain at all, has a chain of more than 2,500 blocks, which is more than a node gives of headers in one answer; then the mempool, the next block and the next transactions. It says all along that it has no peer, and that its RPC is connected |
 | `fresh`, a pure function | What is named is what the mempool has that it had not the last time, in the order of the node |
+| `discoveryOn` in `Haskoin.Store.CommandLineSpec`, a pure function | With `--node-rpc` there is no discovery unless `--discover` is given; `--help` says so |
+| The peers of the health check in `Haskoin.Store.WebSpec`, pure functions | The count leaves the node out; the check passes while the RPC is connected and follows `--min-peers` otherwise; `nodes` and `min-peers` are added and nothing is renamed |
+| `trusted` in `Haskoin.Store.ValidationSpec`, both chains | A block of the node with a bad script and a greedy coinbase is stored, where the same block from a peer is refused; one that spends a coin that is not there, or with a bad Merkle root, writes nothing |
 
 Not tested in this repository: a first sync of a real chain this way,
 which was measured once on a server (above); a node that is down

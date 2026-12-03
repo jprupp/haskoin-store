@@ -193,6 +193,7 @@ guarantees, and whether each guarantee is proved, checked or tested.
 | `state`, what `/health` reads | written by the runner after each step | one STM transaction per write |
 | what is asked of the RPC of the node | written by the runner, read by the feed | a queue for each time the RPC is reached, named in the event that tells the machine of it; what the feed answers goes into the queue of events, and waits for room there |
 | the number of the next feed | the feed | read and added to in the STM transaction that tells the machine of the feed, so no number is used twice (U1) |
+| whether the RPC and the ZeroMQ socket of the node are connected (`NodeLinks`), what `/health` reads | the threads of the connection of the node (`Haskoin.Store.NodePeer`) | one `TVar` each, written alone: true at the handshake or the subscription, false when the pipe or the socket closes, the pipe last. A reader may see one of the two a moment late; nothing decides on both at once |
 
 ## The fleet
 

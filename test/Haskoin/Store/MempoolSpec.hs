@@ -134,16 +134,16 @@ spec = do
           it "asks its node for them, and has them and their children" (withBed kind bereft)
         on "A store whose node takes chains while it finds blocks" $
           it "has every transaction that no block confirmed" (withBed kind busy)
-        on "A store whose only peer is its node through its RPC and its ZeroMQ socket" $
+        on "A store whose only source is its node through its RPC and its ZeroMQ socket" $
           it "has its blocks, its mempool, what the node takes next and its next block, with no other connection" $
             withBed kind (alone . \bed -> bed {viaRpc = True, viaZmq = True})
-        on "A store whose only peer is its node through its RPC and its ZeroMQ socket, started again" $
+        on "A store whose only source is its node through its RPC and its ZeroMQ socket, started again" $
           it "says that its mempool is in sync within seconds, and syncing at once after a long move" $
             withBed kind (readyAtOnce . \bed -> bed {viaRpc = True, viaZmq = True})
-        on "A store whose only peer is its node through its RPC and its ZeroMQ socket, when the node stops" $
-          it "has no peer and says so, and has its node again when the node goes on" $
+        on "A store whose only source is its node through its RPC and its ZeroMQ socket, when the node stops" $
+          it "says that its RPC is down, and has its node again when the node goes on" $
             withBed kind (nodeStops . \bed -> bed {viaRpc = True, viaZmq = True})
-        on "A store whose only peer is its node through its RPC, with no ZeroMQ socket" $
+        on "A store whose only source is its node through its RPC, with no ZeroMQ socket" $
           it "warns of it, and has what its node takes and finds within twelve seconds, three times over" $
             withBed kind (polls . \bed -> bed {viaRpc = True})
         forM_ [False, True] $ \zmq ->

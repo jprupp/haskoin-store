@@ -2825,7 +2825,8 @@ paths:
       description: |
         The nodes of the peer-to-peer network that this server is connected to. It
         is where blocks and transactions come from, and where broadcast transactions
-        go.
+        go. The node of `--node-rpc` is no peer, and is not listed: `/health`
+        names it.
       responses:
         '200':
           description: List of peer objects.
@@ -7158,9 +7159,33 @@ components:
             - $ref: '#/components/schemas/MaxHealth'
         peers:
           description: |
-            Connected peers.
+            Connected peers of the network. The node of `--node-rpc` is no
+            peer and is not counted: its RPC and its ZeroMQ socket are named
+            in `nodes`. While its RPC is connected no peer is needed, and
+            `min` is 0; otherwise `min` is `--min-peers`.
           allOf:
             - $ref: '#/components/schemas/CountHealth'
+            - type: object
+              properties:
+                min-peers:
+                  type: integer
+                  description: |
+                    The fewest peers of `--min-peers`, which `min` is while
+                    the RPC of the node of `--node-rpc` is not connected.
+                nodes:
+                  type: array
+                  description: |
+                    The connections to the node of `--node-rpc`: its RPC, and
+                    its ZeroMQ socket if the store was given one. Empty for a
+                    store without `--node-rpc`.
+                  items:
+                    type: object
+                    properties:
+                      kind:
+                        type: string
+                        enum: [json-rpc, zmq]
+                      connected:
+                        type: boolean
         redis:
           type: object
           description: |

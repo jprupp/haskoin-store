@@ -23,9 +23,10 @@ nothing, is marked for good, and the peer that sent it is disconnected.
 Two things are traded for speed, both by a rule of the owner called
 **hybrid validation**: the scripts of a block are not run when the block
 is below the anchor of its network, or under more than 100 blocks of
-valid proof of work. And one thing is not there yet: the rules of a
-mempool, such as replacement and limits, which are being written in
-haskoin-core.
+valid proof of work. A third is traded by another rule of the owner:
+**the node of the operator is trusted**. A block that comes from it
+through its RPC (`--node-rpc`) is stored with only what storing it
+needs, wherever it is ([below](#what-the-node-of-the-operator-sends)).
 
 ## Words used here
 
@@ -55,6 +56,7 @@ The shared words (store, node, peer, the chain, the pool, the tip) are in
 | A block within 100 of the followed tip | Every rule of the node, the script of every input included. | Before anything is written. |
 | A block buried under more than 100 | Every rule that runs no script: sizes, the coinbase and what it claims, lock times, amounts and fees, the order of transactions and the tokens on Bitcoin Cash, and that every input spends a coin that is there. | Before anything is written. |
 | A block below the anchor | The Merkle root, and that every input spends a coin that is there. | Before anything is written. |
+| A block from the node of `--node-rpc`, at any height | The same as below the anchor: the Merkle root, and that every input spends a coin that is there. | Before anything is written. |
 | A transaction for the mempool | The relay rules of the node and the script of every input. | Before it is offered to the pool. |
 | A block taken out in a reorganisation | That the coins it gives back are those that validation said it spent. | While it is taken out. |
 
@@ -88,6 +90,66 @@ or pay its miner too much: those rules run no script.
 
 On Bitcoin Cash, the limits on signature checks are counted while the
 scripts run, so a buried block is not held to them either.
+
+## What the node of the operator sends
+
+**A block that comes from the node of the operator through its RPC is
+trusted**, by a decision of the owner: "Do not run the script
+interpreter or do full validation on blocks and transactions from
+JSON-RPC and ZMQ. Trust them." The node validated the block before it
+offered it; a store that has the RPC of a node is the operator's own
+window on that node.
+
+Such a block (`FromOwnNode`, `trustBlock` of `Haskoin.Store.Validate`)
+gets what a block below the anchor gets, at any height:
+
+- its transactions must be those of its header: the Merkle root, which
+  haskoin-node checks of every block anyway, and on Bitcoin Cash that the
+  tree is not mutated;
+- it must build on the best block of the store, as every block must;
+- every input must spend a coin of the store or of the block: the import
+  cannot write a block whose coins it does not have;
+- on Bitcoin Cash, the state of the block size limit goes on from its
+  size, which the next block needs;
+- for a store that carries the hash of its coin set, the hash goes on,
+  and is held to a commitment that the network pins at its height: that
+  is the store's check of its own coins, which no word of a node
+  replaces.
+
+Nothing else: no script, not the sizes, the coinbase and what it claims,
+the lock times, the amounts or the fees. A block that fails what is
+left is refused and marked as any other, and the node is disconnected
+and connected again.
+
+**How it fits the hybrid rule.** The two rules do not meet: the hybrid
+rule says how much of a block of the network is checked, from where it
+is in the chain; this one says that a block of the node of the operator
+is not checked, wherever it is. A block of the node 50 blocks from the
+tip is not checked; the same block from a peer gets every rule. The
+rule is of the source of a block, so it cannot be fooled by a chain:
+only the operator's own node is trusted, by the RPC and its password
+that the operator gave the store. A block taken out in a reorganisation
+and put back from the store's own block files has no node to vouch for
+it, and gets the hybrid rule.
+
+What it trades: a store follows its node. A node that takes a bad block,
+by a fault of its own or of its operator, has a store that takes it too,
+where before the store refused it. The cost of a block of the node is
+that of a block below the anchor.
+
+**Transactions are not trusted yet.** Every transaction that a store
+offers to the pool is judged by the mempool of the node that the keeper
+holds ([mempool.md](mempool.md)), which decides what the pool holds; the
+mempools of haskoin-core 4 run the scripts of every transaction that
+they take, with no way to skip them. So a transaction from the node of
+the operator is judged with its scripts, as before. Trusting it needs a
+way in haskoin-core to take a transaction into a mempool without its
+scripts.
+
+The store counts the blocks that it took so in `blocks-trusted` of
+`since-start` (not in `blocks-buried`). Their level in `validated-from`
+is that of the coins: after such a block, `rules` and `scripts` are
+`null`.
 
 ## A block, step by step
 
@@ -349,7 +411,7 @@ others the hash is carried and nothing is checked yet.
 | `invalid-blocks` | How many tips of the tree of headers of the node are on a marked branch, as `getchaintips` lists them `invalid`. |
 | `commitment` | Whether the hash of the coin set is carried. |
 | `script-cache` | Transactions of the script cache. |
-| `since-start` | Blocks connected with and without their scripts, blocks and transactions refused, scripts run and spared, and the last blocks refused with their reject strings. |
+| `since-start` | Blocks connected with and without their scripts, blocks of the node of `--node-rpc` connected on its word (`blocks-trusted`), blocks and transactions refused, scripts run and spared, and the last blocks refused with their reject strings. |
 
 A store that syncs a chain from the start has `rules` at the anchor of
 its network, or at 1 where that is the genesis block, and `scripts` at
@@ -423,6 +485,7 @@ What the figures say:
 Known differences, each small:
 
 - **Scripts of buried blocks**, by the hybrid rule: above.
+- **Blocks of the node of `--node-rpc`**, trusted: above.
 - **The policy of the mempool**: above.
 - **The regtest of Bitcoin Cash.** haskoin-core applies the rules of
   today from block 1 there. Bitcoin Cash Node never asks for the height
@@ -449,7 +512,7 @@ Known differences, each small:
 | The same, a store that syncs | Tested: a store that syncs the chain of a node validates every block, and runs as many scripts as the last block has inputs. |
 | The same, the mempool | Tested, the node as the oracle (`testmempoolaccept`): a transaction that the node takes enters the pool; one with a signature of another key, with dust, with no fee, or that pays more than it has is refused with the string of the node. |
 | The same, a reorganisation | Tested, with a peer that the test scripts: a branch with more work whose third block has a bad script. The store ends on the branch that it came from, with every coin as it was, key for key. |
-| The same, the import | Tested, on a database: the same blocks with one thing wrong, a bad Merkle root and a bad witness commitment too, write nothing; a block taken out leaves the coins and the hash of the coin set as they were; a database with no state works it out. |
+| The same, the import | Tested, on a database: a block of the node of `--node-rpc` with a bad script and a coinbase that pays too much is stored, where the same block from a peer is refused, and one with a missing coin or a bad Merkle root writes nothing (`trusted`); the same blocks with one thing wrong, a bad Merkle root and a bad witness commitment too, write nothing; a block taken out leaves the coins and the hash of the coin set as they were; a database with no state works it out. |
 | The same, the pieces | Tested: which outputs are coins, what a block makes the rules look up, the script cache, what the database says that it validated, the choice of the followed tip. |
 | Every other spec with a node | Tested: the stores of the integration tests all validate, and sync, reorganise and fill their pools as before. |
 
