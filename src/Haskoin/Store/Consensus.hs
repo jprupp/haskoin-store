@@ -7,7 +7,8 @@
 -- Portability : POSIX
 --
 -- Whether the store has refused a block that miners made, and has not yet
--- connected a valid block since: the @consensus@ section of @\/health@.
+-- connected a valid block since: the @consensus@ section of @\/health@
+-- ('consensusHealth').
 --
 -- = Why a refused block is a failure of the health
 --
@@ -48,14 +49,14 @@ module Haskoin.Store.Consensus
     sound,
     refuse,
     validated,
-    consensusJson,
+    consensusHealth,
   )
 where
 
-import Data.Aeson (Value, object, (.=))
 import Data.Text (Text)
 import Data.Time.Clock (UTCTime)
-import Haskoin (BlockHash, BlockHeight, blockHashToHex)
+import Haskoin (BlockHash, BlockHeight)
+import Haskoin.Store.Data (ConsensusHealth (..), RefusalHealth (..))
 
 -- | A block that the store refused for breaking a rule of the chain.
 data Refusal = Refusal
@@ -96,21 +97,22 @@ refuse r _ = Consensus {refused = Just r, cleared = False}
 validated :: Consensus -> Consensus
 validated c = c {cleared = True}
 
--- | The @consensus@ section of @\/health@: @sound@, and the last refusal,
--- or @null@.
-consensusJson :: Consensus -> Value
-consensusJson c =
-  object
-    [ "sound" .= sound c,
-      "last-refusal"
-        .= fmap
+-- | The @consensus@ section of @\/health@, as the t'ConsensusHealth' that
+-- haskoin-store-data defines, so that a client reads it: @sound@, and the
+-- last refusal, if any.
+consensusHealth :: Consensus -> ConsensusHealth
+consensusHealth c =
+  ConsensusHealth
+    { sound = sound c,
+      lastRefusal =
+        fmap
           ( \r ->
-              object
-                [ "hash" .= blockHashToHex r.hash,
-                  "height" .= r.height,
-                  "reason" .= r.reason,
-                  "time" .= r.time
-                ]
+              RefusalHealth
+                { hash = r.hash,
+                  height = r.height,
+                  reason = r.reason,
+                  time = r.time
+                }
           )
           c.refused
-    ]
+    }

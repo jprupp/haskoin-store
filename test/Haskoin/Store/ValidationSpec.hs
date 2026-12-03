@@ -67,12 +67,11 @@ import Haskoin.Store
     noPeering,
     withStore,
   )
-import Data.Aeson.KeyMap qualified as KeyMap
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
 import Haskoin.Store.BlockStore (blockStoreConsensus)
+import Haskoin.Store.Consensus (consensusHealth)
 import Haskoin.Store.Consensus qualified as Consensus
-import Haskoin.Store.Web (withConsensus)
-import Haskoin.Store.Data (BlockData (..), BlockRef (..), Unspent (..))
+import Haskoin.Store.Data (BlockData (..), BlockRef (..), ConsensusHealth (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Query qualified as Q
@@ -881,9 +880,7 @@ consensusTest net = do
     c2 <- state store
     Consensus.sound c2 `shouldBe` False
     fmap (\r -> (r.hash, r.height)) c2.refused `shouldBe` Just (headerHash bad.header, 111)
-    withConsensus c2 (Object mempty) `shouldSatisfy` \case
-      Object o -> KeyMap.lookup "ok" o == Just (Bool False)
-      _ -> False
+    (consensusHealth c2).sound `shouldBe` False
     -- the next block that passes every check clears it, and the refusal
     -- stays for the operator to read
     announce s (base <> [good])

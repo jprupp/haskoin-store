@@ -157,6 +157,7 @@ import Haskoin.Store.Data
     BlockData (..),
     BlockHealth (..),
     BlockRef (..),
+    ConsensusHealth (..),
     DatabaseHealth (..),
     Event (..),
     EventCommand (..),
@@ -1925,6 +1926,12 @@ clientTest env = do
   health.blocks.blocks `shouldSatisfy` (> 0)
   -- the node of the tests whitelists the store, so it is a source
   fmap (\(m :: MempoolHealth) -> m.sources) health.mempool `shouldBe` Just 1
+  -- the mempool says how it stands in booleans, and the consensus is sound
+  fmap (\(m :: MempoolHealth) -> (m.synced, m.sourced, m.primed)) health.mempool
+    `shouldSatisfy` \case
+      Just (_, sourced, _) -> sourced
+      Nothing -> False
+  fmap (\(c :: ConsensusHealth) -> c.sound) health.consensus `shouldBe` Just True
   -- the database is in the check, with what RocksDB said at its last poll
   fmap (\(d :: DatabaseHealth) -> d.errors) health.database `shouldBe` Just 0
   -- an error comes back as the error that it is

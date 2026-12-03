@@ -131,7 +131,7 @@ where
 -- @-Wincomplete-patterns@ of @-Wall@, and the package has no warning. None
 -- calls itself: the machine goes through finite maps and lists with folds,
 -- so each step ends. The model checker goes through every state of its
--- worlds ("Haskoin.Store.Ingest.Model"): a step that failed would fail
+-- worlds (@Haskoin.Store.Ingest.Model@): a step that failed would fail
 -- it, and one that did not end would keep it from finishing.
 
 import Data.Map.Strict (Map)
@@ -253,7 +253,7 @@ data Link h = Link
     -- what was missed
     stale :: !Int,
     -- | whether it said that it answered a reading asked since 'since':
-    -- it has answered, and no time need pass ('settleUp')
+    -- it has answered, and no time need pass (@settleUp@)
     answered :: !Bool
   }
   deriving (Eq, Ord, Show)
@@ -293,7 +293,7 @@ data Ingest p h b = Ingest
     caughtUp :: !Bool,
     -- | whether the fleet tip is the store's best block, as the runner
     -- was last told ('AtTip'): the machine does not catch up before it
-    -- is ('settleUp')
+    -- is (@settleUp@)
     atTip :: !Bool,
     -- | how many questions to the pool about what a peer named have no
     -- answer yet: ids that have no place, and may get one
@@ -435,7 +435,7 @@ isDirty s = s.dirty || any (\l -> l.source && l.owed) (Map.elems s.links)
 -- A /source/ is a peer that gives its whole mempool when asked: a node of
 -- the operator that lets the store ask, a peer that answers @mempool@,
 -- or the RPC of a node. With one, the pool is measured against what the
--- sources have ('settleUp'). With none, there is nothing to measure it
+-- sources have (@settleUp@). With none, there is nothing to measure it
 -- against, and the pool holds what peers announced since they connected:
 -- the store is as synchronised as it can be once it has a peer and the
 -- blocks of its nodes.
@@ -460,7 +460,7 @@ data Standing
 --
 -- With no source, it is synced as soon as the store has a peer, has the
 -- blocks of its nodes, and its fleet tip is at its best block. The last is
--- the rule of a source too ('settleUp'): a store whose tip is far behind
+-- the rule of a source too (@settleUp@): a store whose tip is far behind
 -- empties the pool when it moves the tip there.
 standing :: Ingest p h b -> Standing
 standing s
@@ -472,7 +472,7 @@ standing s
 -- started, given whether it had been before this state of the machine.
 -- The runner keeps it from one step to the next: the machine does not, so
 -- that two states that differ only in their past are one state for the
--- model checker ("Haskoin.Store.Ingest.Model").
+-- model checker (@Haskoin.Store.Ingest.Model@).
 everSynced :: Bool -> Ingest p h b -> Bool
 everSynced before s = before || standing s == PoolSynced
 
@@ -620,7 +620,7 @@ react parents input s = case input of
   -- time to say so. Every source is read again as soon as the store has
   -- the blocks, without the gap after its last reading: the move is
   -- reason enough. The store has caught up again when they answered and
-  -- the pool decided on what they named ('settleUp'): on a regtest with
+  -- the pool decided on what they named (@settleUp@): on a regtest with
   -- the RPC of its node, a moment after it has the blocks.
   Moved -> (s {synced = False, caughtUp = False, links = Map.map moved s.links}, [])
     where

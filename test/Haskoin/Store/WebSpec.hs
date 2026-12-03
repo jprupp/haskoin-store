@@ -25,14 +25,12 @@ import Haskoin.Store.Web
     logIt,
     peerHealth,
     withNodeLinks,
-    withConsensus,
-    withPoolState,
   )
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Haskoin.Store.Consensus (Consensus (..), Refusal (..))
-import Haskoin.Store.Data (Healthy (..))
+import Haskoin.Store.Consensus (Consensus (..), Refusal (..), consensusHealth)
+import Haskoin.Store.Data (ConsensusHealth (..), Healthy (..), RefusalHealth (..))
 import Network.HTTP.Types (status200, status404, status500, status503)
 import Network.Wai (Request (..), defaultRequest, responseLBS)
 import Network.Wai.Internal (ResponseReceived (..))
@@ -103,6 +101,7 @@ well =
       redis = Nothing,
       database = Nothing,
       mempool = Nothing,
+      consensus = Nothing,
       warnings = []
     }
 
@@ -196,24 +195,8 @@ spec = do
       case entry "text" [rpc True] of
         Just (String t) -> t `shouldSatisfy` T.isInfixOf "none needed while the RPC of the node is connected"
         other -> expectationFailure ("No text: " <> show other)
-  describe "the mempool of /health" $ do
-    let pool = object ["sources" .= (0 :: Int), "sync" .= ("synced" :: String)]
-        field k v = case v of
-          Object o -> KeyMap.lookup k o
-          _ -> Nothing
-    it "says how the mempool stands in three booleans, in place of the word sync" $ do
-      let lone = withPoolState True False True pool
-      mapM (`field` lone) ["synced", "sourced", "primed"] `shouldBe` Just (map Bool [True, False, True])
-      field "sync" lone `shouldBe` Nothing
-      field "sources" lone `shouldBe` Just (Number 0)
-      mapM (`field` withPoolState False True False pool) ["synced", "sourced", "primed"]
-        `shouldBe` Just (map Bool [False, True, False])
   describe "the consensus of /health" $ do
-    let body = object ["ok" .= True, "text" .= ("The store is healthy." :: String)]
-        field k v = case v of
-          Object o -> KeyMap.lookup k o
-          _ -> Nothing
-        refusal =
+    let refusal =
           Refusal
             { hash = "0000000000000000000000000000000000000000000000000000000000000000",
               height = 111,
@@ -221,22 +204,15 @@ spec = do
               time = posixSecondsToUTCTime 0
             }
         unsound = Consensus {refused = Just refusal, cleared = False}
-    it "is sound with no refusal, and changes nothing else" $ do
-      let c = withConsensus Consensus {refused = Nothing, cleared = False} body
-      (field "consensus" c >>= field "sound") `shouldBe` Just (Bool True)
-      (field "consensus" c >>= field "last-refusal") `shouldBe` Just Null
-      field "ok" c `shouldBe` Just (Bool True)
-    it "fails the health while a refusal is not resolved, and keeps it once it is" $ do
-      let c = withConsensus unsound body
-      field "ok" c `shouldBe` Just (Bool False)
-      (field "consensus" c >>= field "sound") `shouldBe` Just (Bool False)
-      (field "consensus" c >>= field "last-refusal" >>= field "reason") `shouldBe` Just (String "bad-cb-amount")
-      case field "text" c of
-        Just (String t) -> t `shouldSatisfy` T.isPrefixOf "The store is not healthy"
-        other -> expectationFailure ("No text: " <> show other)
-      let d = withConsensus unsound {cleared = True} body
-      field "ok" d `shouldBe` Just (Bool True)
-      (field "consensus" d >>= field "last-refusal" >>= field "height") `shouldBe` Just (Number 111)
+    it "is sound with no refusal, and has none to show" $ do
+      consensusHealth Consensus {refused = Nothing, cleared = False} `shouldBe` ConsensusHealth True Nothing
+    it "is not sound while a refusal is not resolved, and keeps it once it is" $ do
+      let c = consensusHealth unsound
+      c.sound `shouldBe` False
+      fmap (\r -> (r.height, r.reason)) c.lastRefusal `shouldBe` Just (111, "bad-cb-amount")
+      let d = consensusHealth unsound {cleared = True}
+      d.sound `shouldBe` True
+      fmap (.height) d.lastRefusal `shouldBe` Just 111
   describe "decodeTxBody" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

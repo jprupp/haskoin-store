@@ -94,8 +94,6 @@ module Haskoin.Store.Web
     NodeLink (..),
     nodeLinks,
     withNodeLinks,
-    withPoolState,
-    withConsensus,
 
     -- * Xpubs
     Unindexed (..),
@@ -277,8 +275,7 @@ import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
 import Haskoin.Store.BlockStore (blockStoreConsensus)
-import Haskoin.Store.Consensus (Consensus, consensusJson)
-import Haskoin.Store.Consensus qualified as Consensus
+import Haskoin.Store.Consensus (consensusHealth)
 import Haskoin.Store.Validate.Status (validationStatus)
 import Haskoin.Store.Web.Admission
   ( Admission,
@@ -4021,12 +4018,12 @@ getPeersInformation mgr =
 -- network alone, and names each of the two in a list of its own,
 -- @nodes@, with whether it is connected ('withNodeLinks'). While the RPC
 -- is connected, no peer is needed ('peerHealth'). Those fields are not of
--- 'HealthCheck' either: a client made with haskoin-store-data passes over
+-- t'HealthCheck' either: a client made with haskoin-store-data passes over
 -- them.
 --
 -- = What the store validates
 --
--- The body has one field that is not of 'HealthCheck': @validation@, what
+-- The body has one field that is not of t'HealthCheck': @validation@, what
 -- the store validates and from which height this database validated its
 -- chain ('validationStatus'). The type of the body is in
 -- haskoin-store-data, and a client made with it reads the rest and passes
@@ -4035,92 +4032,47 @@ getPeersInformation mgr =
 -- = How the mempool stands, in three booleans
 --
 -- The @mempool@ object says how the mempool stands in three booleans,
--- each named by one word that says what true means ('withPoolState'):
+-- each named by one word that says what true means, in the
+-- t'Haskoin.Store.Data.MempoolHealth' of haskoin-store-data ('handleHealth'):
 -- @synced@, whether it is as full as the sources, or the peers, let it be
 -- ('Haskoin.Store.Ingest.standing'); @sourced@, whether at least one
 -- source of a whole mempool is connected now; and @primed@, whether it has
--- been synced at least once since the store started. They replace the
--- word @sync@ of the t'Haskoin.Store.Data.MempoolHealth' of the
--- haskoin-store-data that this store is built with, which had a third
--- value, @unknown@, and no clear meaning for a yes or no.
+-- been synced at least once since the store started. They replaced a
+-- word, @sync@, which had a third value, @unknown@, and no clear meaning
+-- for a yes or no.
 --
 -- = Consensus
 --
--- The body has a section that is not of 'HealthCheck': @consensus@
--- ("Haskoin.Store.Consensus"), with @sound@, whether the store has no
--- unresolved refusal of a block that has the work of a miner, and the
--- last such refusal. A store that is not sound fails its health: 503,
--- @ok@ false, and the text says why ('withConsensus'). Miners make valid
+-- The body has a @consensus@ section, the @consensus@ field of
+-- t'HealthCheck' ("Haskoin.Store.Consensus"), with @sound@, whether the
+-- store has no unresolved refusal of a block that has the work of a miner,
+-- and the last such refusal. A store that is not sound fails its health,
+-- by 'isOK' of the type: 503, @ok@ false, and the text says why
+-- ('handleHealth' fills it in). Miners make valid
 -- blocks; a block with their work that the store refuses means that
 -- something went badly wrong, possibly in Haskoin.
 pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
     h <- handleHealth st GetHealth
-    consensus <- atomically (blockStoreConsensus st.config.store.block)
     let (status, extra)
-          | not (isOK h) || not (Consensus.sound consensus) = (status503, [("Retry-After", "5")])
+          | not (isOK h) = (status503, [("Retry-After", "5")])
           | h.redis == Just False = (status503, [("Retry-After", "5"), ("Haskoin-Degraded", "redis")])
           | otherwise = (status200, [])
     -- what the store validates is said with its health, and decides
     -- nothing of it ("Haskoin.Store.Validate.Status")
     validation <- validationStatus st.config.store.net st.config.store.db st.config.store.validation
     links <- nodeLinks st.config.store.nodeLinks
-    -- read after the health: a pool that was synced then is primed
-    primed <- (.everSynced) <$> atomically (ingestState st.config.store.ingest)
     let body = case A.toJSON h of
           A.Object o ->
             let peers = withNodeLinks st.config.minPeers links h.peers.count <$> KeyMap.lookup "peers" o
-                pool = case (h.mempool, KeyMap.lookup "mempool" o) of
-                  (Just m, Just v) -> Just (withPoolState (m.sync == MempoolSynced) (m.sources > 0) primed v)
-                  _ -> Nothing
                 o' = maybe o (\p -> KeyMap.insert "peers" p o) peers
-                o'' = maybe o' (\m -> KeyMap.insert "mempool" m o') pool
-             in withConsensus consensus (A.Object (KeyMap.insert "validation" validation o''))
+             in A.Object (KeyMap.insert "validation" validation o')
           other -> other
     return $
       responseLBS status ((hContentType, "application/json") : extra) (A.encode body)
   where
     proxy = Proxy :: Proxy GetHealth
-
--- | The @mempool@ object of @\/health@ with its three booleans in place of
--- the word @sync@: @synced@ and @sourced@, of the same reading as
--- @sources@, so that they never disagree with it, and @primed@, whether
--- the pool has been synced since the store started.
-withPoolState :: Bool -> Bool -> Bool -> A.Value -> A.Value
-withPoolState synced sourced primed = \case
-  A.Object m ->
-    A.Object
-      . KeyMap.insert "synced" (A.Bool synced)
-      . KeyMap.insert "sourced" (A.Bool sourced)
-      . KeyMap.insert "primed" (A.Bool primed)
-      $ KeyMap.delete "sync" m
-  other -> other
-
--- | The body of @\/health@ with its @consensus@ section. A store that is
--- not sound is not healthy, whatever the other checks say: @ok@ is false,
--- and the text says so first.
-withConsensus :: Consensus -> A.Value -> A.Value
-withConsensus c = \case
-  A.Object o
-    | Consensus.sound c -> A.Object (KeyMap.insert "consensus" (consensusJson c) o)
-    | otherwise ->
-        A.Object
-          . KeyMap.insert "consensus" (consensusJson c)
-          . KeyMap.insert "ok" (A.Bool False)
-          . KeyMap.insert "text" (A.String (unsound <> maybe "" (\t -> " " <> t) (texts o)))
-          $ o
-  other -> other
-  where
-    texts o = case KeyMap.lookup "text" o of
-      Just (A.String t) -> Just t
-      _ -> Nothing
-    unsound =
-      T.unwords
-        [ "The store is not healthy: it refused a block that has the work of a miner,",
-          "and no block that passes every check came since. Miners make valid blocks:",
-          "something went badly wrong, possibly in Haskoin. See consensus."
-        ]
 
 -- | Handler for @GET \/health@: health of the store.
 handleHealth ::
@@ -4133,6 +4085,7 @@ handleHealth st _ =
     up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
     path <- atomically (ingestState st.config.store.ingest)
+    consensus <- atomically (blockStoreConsensus st.config.store.block)
     -- Redis is mandatory: the answer always says whether it answers. The
     -- database is read every five seconds by a thread of its own
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
@@ -4145,11 +4098,19 @@ handleHealth st _ =
               dirty = path.dirty,
               known = fromIntegral path.known,
               held = fromIntegral path.held,
-              sync = case path.standing of
-                PoolSyncing -> MempoolSyncing
-                PoolSynced -> MempoolSynced
+              synced = path.standing == PoolSynced,
+              sourced = path.sources > 0,
+              -- the same state as @synced@: a pool that is synced is primed
+              primed = path.everSynced
             }
-    return HealthCheck {redis = Just up, database = Just database, mempool = Just mempool, ..}
+    return
+      HealthCheck
+        { redis = Just up,
+          database = Just database,
+          mempool = Just mempool,
+          consensus = Just (consensusHealth consensus),
+          ..
+        }
 
 -- | Heights of the best header and best block, and the maximum lag allowed.
 blockHealthCheck :: WebConfig -> IO BlockHealth
@@ -4301,6 +4262,7 @@ healthCheck cfg = do
         redis = Nothing,
         database = Nothing,
         mempool = Nothing,
+        consensus = Nothing,
         -- what the operator should put right, which decides nothing: a
         -- node is expected with its RPC and its ZeroMQ socket both
         warnings = [lacksZmq | isJust cfg.nodeRpc, isNothing cfg.nodeZmq],

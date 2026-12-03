@@ -297,6 +297,15 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 `haskoin-store-data-5.0.0`.
 
 ### Added
+- **The `consensus` of `/health` is a typed field.** `HealthCheck` of
+  haskoin-store-data has `consensus :: Maybe ConsensusHealth`, with `sound`
+  and `lastRefusal`, and `isOK` fails when it is not sound, so a client
+  reads it. The store fills it in `handleHealth` (`consensusHealth` of
+  `Haskoin.Store.Consensus`, which replaces `consensusJson`) and no longer
+  edits the JSON by hand: `withPoolState` and `withConsensus` are gone. The
+  body is what it was, but the order of its fields, and the `text` of a
+  store that is not sound, which now reads "The store is not healthy. It
+  refused a block ..." (the text of the type).
 - **A block that has the work of a miner and breaks a rule fails the
   health check** (the owner's decision; `Haskoin.Store.Consensus`,
   `docs/validation.md`). `/health` gets a section `consensus`: `sound`,
@@ -428,10 +437,9 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   `--peer`, said `unknown` for as long as it ran. A synced mempool is
   complete only as far as its sources allow. `PoolUnknown` of
   `Haskoin.Store.Ingest.Standing` and `operated` of its `Config` are
-  gone; the runner keeps `everSynced` in `IngestState`. Until
-  haskoin-store-data has the booleans in `MempoolHealth`, the store
-  writes them over the JSON of the type, and the `text` of the mempool
-  is still the one of that package.
+  gone; the runner keeps `everSynced` in `IngestState`. The booleans are
+  the fields of `MempoolHealth` of haskoin-store-data 5.0.0, which the
+  store fills in `handleHealth`.
 - **The node of `--node-rpc` is trusted, and is no peer** (the owner's
   decision). With `--node-rpc`, the store makes no peer-to-peer
   connection unless `--peer` or an explicit `--discover` is given
