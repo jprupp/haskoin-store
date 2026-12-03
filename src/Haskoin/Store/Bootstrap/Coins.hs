@@ -320,7 +320,8 @@ bucketPath build = (coinsFolder build </>) . printf "%04d"
 -- ('Haskoin.Validation.UtxoHash.rawCoinHashBytes'), and the bytes are
 -- equal (@CoinsSpec@); this one stays because it starts from the 32 bytes
 -- of the transaction id that the step has, with no @OutPoint@ to make,
--- and adds a batch at once ('MuHash.insertMany', 'Ecmh.changeItems').
+-- and adds a batch at once ('Haskoin.Crypto.MuHash.insertMany',
+-- 'Haskoin.Crypto.EcMultiset.changeItems').
 -- Which of the two is faster has not been measured.
 data CoinHash
   = MuCoins !MuHash.MuHash

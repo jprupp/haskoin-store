@@ -35,7 +35,7 @@
 --
 -- == The same numbers as the import
 --
--- 'txTokens' is 'Haskoin.Store.Logic.addChainTx' for the tokens, with
+-- 'txTokens' is @addChainTx@ of "Haskoin.Store.Logic" for the tokens, with
 -- the spends that the chain made later already known:
 --
 -- * a transaction is in the history of every category that it spends or

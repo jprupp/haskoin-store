@@ -735,7 +735,7 @@ data Resolved = Resolved
 -- | What the undo record of a block needs of the block, and what the
 -- check of its amounts does: its height, the block before, and for each
 -- transaction the count of its inputs and the total of its outputs (one
--- more than 'maxMoney' for any total above it).
+-- more than @maxMoney@ for any total above it).
 data Shape = Shape
   { height :: !Word32,
     previous :: !BlockHash,
