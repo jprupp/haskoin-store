@@ -111,6 +111,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs now read through. The REST API does not change.
 
 ### Changed
+- The check of the comments of `haskell-dev docs` has nothing left to fix:
+  links to names that a module does not export are code, a type and its
+  constructor are told apart (`t'Name'`), slashes are escaped, and the
+  exported declarations that had no Haddock have it. What the check
+  reports wrongly is listed, with why, in `known-doc-problems.txt`.
 - **The transactions of a block are read with one read of the block**
   (`getBlockTransactions` and `getBlockTxBytes` of `StoreRead`): a
   settled block from the settled files, a block of the tip layer from the

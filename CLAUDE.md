@@ -240,15 +240,14 @@ obvious, and no long chains of commands joined with `&&` or `;` on one line.
 
 Build the documentation with `haskell-dev docs` and make sure it has no
 warnings about broken markup. The command ends with a check of the comments:
-a change must add nothing to what that check reports. It reports 165
-problems on master since the rules of the shared mempool are decided in
-Haskell, all older than the check: 49 ambiguous names, 17 names out of
-scope, 77 links to names that their module does not export, 6 links to
-pages or anchors that do not exist, 3 namespace letters written right
-after a parenthesis, and 13 slashes to write `\/`. Keep the
-lines after `Documentation check` in a file before the change, and compare
-with `diff` after it. CI builds the documentation too, with `stack haddock`,
-both with the OS libraries and with `stack --nix`.
+a change must add nothing to what that check reports. It has nothing to
+fix but three types that exported signatures name and their modules do
+not export (`Limit` and `DeriveAddr` of `Haskoin.Store.Common`,
+`DerivedCache` of `Haskoin.Store.Database.Reader`). What it reports
+wrongly is in `known-doc-problems.txt`, each with why; a real problem is
+fixed in the comment, never added there. CI builds the documentation
+too, with `stack haddock`, both with the OS libraries and with
+`stack --nix`.
 
 List the lines of 120 columns or more with
 `git ls-files '*.hs' '*.yaml' '*.cabal' '*.md' | xargs grep -n '.\{120,\}'`,
