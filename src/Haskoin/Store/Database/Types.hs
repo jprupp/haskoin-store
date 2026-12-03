@@ -89,6 +89,11 @@
 -- | 0x19      | t'LastFileKey'   | the number of the last block file         |
 -- +-----------+------------------+-------------------------------------------+
 --
+-- Other modules keep keys of their own in the default column family:
+-- @0x40@ to @0x44@ in "Haskoin.Store.Validate.State", and @0x47@, the
+-- last refusal of a block and whether it is cleared, in
+-- "Haskoin.Store.Consensus".
+--
 -- Since version 23 the values of t'BalKey' and of t'SpenderKey' can also
 -- be written as merge records, which RocksDB combines into the value:
 -- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'

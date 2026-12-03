@@ -142,6 +142,7 @@ import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Bootstrap.Take
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Consensus (forgetConsensusOp)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
@@ -1068,9 +1069,12 @@ load settings cores atOnce ours height found tell = do
                 BlockFileVal {block = b.block.place, undo = b.undo}
         mapM_ (writeBatch reader.db . map op) (chunksOf 20000 entries)
         let infos = fileInfos chain sizes
+        -- a bootstrapped store starts with no refusal of a block, whatever
+        -- an earlier store left in the folder ("Haskoin.Store.Consensus")
         writeBatch reader.db $
           [insertOp (FileInfoKey (fromIntegral n)) info | (n, info) <- infos]
             <> [insertOp LastFileKey (fromIntegral n :: Word32) | n <- take 1 (reverse numbers)]
+            <> [forgetConsensusOp]
       cost' <- costSince before' seconds'
       tell (StepDone IndexStep (Just cost'))
       -- The tokens, on Bitcoin Cash: a few million records at most, so

@@ -652,7 +652,9 @@ withBlockStore cfg action = do
   knows <- newTVarIO HashMap.empty
   belowFold <- newTVarIO False
   folding <- newTVarIO Nothing
-  consensus <- newTVarIO Consensus {refused = Nothing, cleared = False}
+  -- a refusal that was not cleared fails the health from the start, as
+  -- it did before the store stopped ("Haskoin.Store.Consensus")
+  consensus <- newTVarIO =<< Consensus.loadConsensus cfg.db.db
   let r =
         BlockStore
           { mailbox = inboxToMailbox inbox,
@@ -881,6 +883,9 @@ blockRefused self peer node refused = do
       ruled = do
         now <- getCurrentTime
         let c = Consensus.Refusal {hash = refused.hash, height = refused.height, reason = r.reason, time = now}
+        -- in the database first: the health that a restart reads is the
+        -- one that the store last said
+        Consensus.recordConsensus self.config.db.db (Consensus.refuse c Consensus.noRefusal)
         atomically (modifyTVar' self.consensus (Consensus.refuse c))
         logError self $
           "Block " <> hexhash <> " has the work of a miner and breaks a rule: the health check fails \
@@ -914,8 +919,10 @@ noteConnected self =
     forM_ totals.lastBlock $ \w ->
       when (w.level == AllRules && w.source == FromNetwork) $ do
         was <- readTVarIO self.consensus
-        atomically (modifyTVar' self.consensus Consensus.validated)
-        unless (Consensus.sound was) $
+        -- written only when it clears a refusal, not for every block
+        unless (Consensus.sound was) $ do
+          Consensus.recordConsensus self.config.db.db (Consensus.validated was)
+          atomically (modifyTVar' self.consensus Consensus.validated)
           logInfo self "A block passed every check: the health check no longer fails for a refused block"
 
 -- | Import a block from the syncing peer, then ask for more blocks or, if now in

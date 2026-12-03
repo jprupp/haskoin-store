@@ -71,7 +71,7 @@ import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
 import Haskoin.Store.BlockStore (blockStoreConsensus)
 import Haskoin.Store.Consensus (consensusHealth)
 import Haskoin.Store.Consensus qualified as Consensus
-import Haskoin.Store.Data (BlockData (..), BlockRef (..), ConsensusHealth (..), Unspent (..))
+import Haskoin.Store.Data (BlockData (..), BlockRef (..), ConsensusHealth (..), RefusalHealth (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Query qualified as Q
@@ -123,9 +123,11 @@ spec = do
       it "are refused with the words of the node, or enter the pool" (mempoolTest kind)
     describe ("A reorganisation onto a branch whose third block is invalid, on " <> name) $
       it "ends on the branch that the store came from, with the coins that it had" (reorgTest net)
-    describe ("A block that has the work of a miner and breaks a rule, on " <> name) $
+    describe ("A block that has the work of a miner and breaks a rule, on " <> name) $ do
       it "fails the health until a block passes every check, and a header without the work does not" $
         consensusTest net
+      it "keeps a refusal across a restart, unresolved and then cleared, in the database" $
+        consensusRestartTest net
     describe ("The import of a block with validation, on " <> name) $ do
       it "connects a chain with spends, runs their scripts and says what it validated" (connects net)
       forM_ (wrongs net) $ \w ->
@@ -774,8 +776,13 @@ follows net = withRig net defaultValidationConfig $ \rig -> do
 -- | A store whose two peers are the scripted one, with no Redis: it syncs
 -- its blocks, which is all these tests look at.
 withScriptedStore :: Network -> Scripted -> (Store -> IO a) -> IO a
-withScriptedStore net s go =
-  withRamDir $ \dir -> withTestLog $ \logger _ ->
+withScriptedStore net s go = withRamDir $ \dir -> withScriptedStoreIn dir net s go
+
+-- | A store with its database in this folder, which outlives it: what a
+-- restart of the store finds.
+withScriptedStoreIn :: FilePath -> Network -> Scripted -> (Store -> IO a) -> IO a
+withScriptedStoreIn dir net s go =
+  withTestLog $ \logger _ ->
     withStore
       StoreConfig
         { maxPeers = 2,
@@ -888,6 +895,48 @@ consensusTest net = do
     c3 <- state store
     Consensus.sound c3 `shouldBe` True
     fmap (.hash) c3.refused `shouldBe` Just (headerHash bad.header)
+
+-- | The consensus section after a restart ("Haskoin.Store.Consensus"): a
+-- refusal that no block cleared fails the health from the first moment
+-- of the next start, with the same refusal; once a block cleared it, the
+-- next start is sound, and still shows the refusal.
+consensusRestartTest :: Network -> IO ()
+consensusRestartTest net = do
+  let base = grow net 110 []
+      good = mineOn net base []
+      bad = mineOn net base [spendWith net otherKey (firstTx (base !! 1))]
+      state :: Store -> IO Consensus.Consensus
+      state store = atomically (blockStoreConsensus store.block)
+      shown c = fmap (\r -> (r.hash, r.height, r.reason, r.time)) c.refused
+  s <- newScripted net
+  announce s base
+  withRamDir $ \dir -> do
+    refused <- withScriptedStoreIn dir net s $ \store -> do
+      waitBest store (last base)
+      announce s (base <> [bad])
+      _ <- waitRefused "a bad script" store bad
+      c <- state store
+      Consensus.sound c `shouldBe` False
+      return c
+    fmap (\(h, n, _, _) -> (h, n)) (shown refused) `shouldBe` Just (headerHash bad.header, 111)
+    -- the restart: unsound before the store does anything, with the same
+    -- refusal
+    withScriptedStoreIn dir net s $ \store -> do
+      c <- state store
+      (Consensus.sound c, shown c == shown refused) `shouldBe` (False, True)
+      (consensusHealth c).sound `shouldBe` False
+      -- the next block that passes every check clears it
+      announce s (base <> [good])
+      waitBest store good
+      c' <- state store
+      Consensus.sound c' `shouldBe` True
+    -- cleared before the restart, and still cleared after it, with the
+    -- refusal shown
+    withScriptedStoreIn dir net s $ \store -> do
+      c <- state store
+      (Consensus.sound c, shown c == shown refused) `shouldBe` (True, True)
+      let h = consensusHealth c
+      (h.sound, fmap (.hash) h.lastRefusal) `shouldBe` (True, Just (headerHash bad.header))
 
 reorgTest :: Network -> IO ()
 reorgTest net = do
