@@ -6,7 +6,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Six other things are measured without a server: @haskoin-store-bench
+-- Seven other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench import@ the import of full blocks ("Import"),
 -- @haskoin-store-bench merge@ what the merge records of those blocks cost
@@ -15,7 +15,8 @@
 -- ("Admission"), @haskoin-store-bench decide@ what the move of the
 -- fleet tip over a block costs to decide ("Decide"), and
 -- @haskoin-store-bench rawblock@ a raw block from the block files and from
--- the database ("RawBlock").
+-- the database ("RawBlock"), and @haskoin-store-bench reload@ what the
+-- keeper's load of its records of the mempool costs ("Reload").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store, such as to see why it
 -- does not sync.
@@ -78,6 +79,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Import (importBench)
 import Merge (mergeBench)
 import RawBlock (rawBlockBench)
+import Reload (reloadBench)
 import Validate (validateBench)
 import NQE
 import Network.Socket (SockAddr (..))
@@ -96,6 +98,7 @@ main = do
     "decide" : more -> decideBench more
     "rawblock" : more -> rawBlockBench more
     "validate" : more -> validateBench more
+    "reload" : more -> reloadBench more
     _ -> server args
 
 server :: [String] -> IO ()

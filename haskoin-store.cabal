@@ -796,6 +796,7 @@ benchmark haskoin-store-bench
       Import
       Merge
       RawBlock
+      Reload
       Validate
       Paths_haskoin_store
   autogen-modules:

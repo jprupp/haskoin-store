@@ -2116,6 +2116,14 @@ the spenders of a transaction, for keys with no merge record, one, three
 and six, each in a table file of its own, and then the same keys once
 compacted.
 
+`haskoin-store-bench reload [TXS [CHAIN [DIR]]]` (`bench/Reload.hs`)
+times what the records of the mempool cost a keeper that loads them
+(`docs/mempool.md`, "When Redis loses its data"): it signs TXS
+transactions of one or two inputs, P2WPKH and P2PKH, some in chains,
+writes their records one batch each as the keeper does, reads them back,
+and judges them again with every script checked, printing a line every
+10,000. CHAIN is `btc` (the default) or `bch`.
+
 ### Measurements for moving the fleet tip
 
 `haskoin-store-bench decide [TXS [POOL [INPUTS [OUTPUTS [RIVALS [WATCHED]]]]]]`
