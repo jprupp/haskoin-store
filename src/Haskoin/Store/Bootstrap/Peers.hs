@@ -93,6 +93,8 @@ module Haskoin.Store.Bootstrap.Peers
     peerSource,
     PeersError (..),
     fetchFromPeers,
+    Phase (..),
+    phaseName,
     peersMarker,
     readTarget,
 
@@ -149,7 +151,7 @@ import Data.ByteString.Short (fromShort)
 import Data.Bytes.Get (runGetS)
 import Data.Bytes.Serial (deserialize)
 import Data.Default (def)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -332,11 +334,32 @@ readTarget build = do
       bytes <- B.readFile path
       either (throwIO . PeersBadFile path) (pure . Just . V.fromList) (mapM S.decode (records 32 bytes))
 
+-- | The steps of a fetch after the download, which tell their progress
+-- apart: steps 3 to 5 of the head of the module.
+data Phase
+  = -- | step 3: each block file read again, for its records
+    Records
+  | -- | step 4: each bucket of the join
+    Join
+  | -- | step 5: each undo file written
+    Undo
+  deriving (Eq, Show)
+
+-- | What a phase says of itself, with what it counts: @records, files@.
+phaseName :: Phase -> (String, String)
+phaseName = \case
+  Records -> ("records", "files")
+  Join -> ("join", "buckets")
+  Undo -> ("undo files", "files")
+
 -- | Fetches the chain of the peers into block and undo files of a folder:
 -- see the head of the module. Gives the block of the target, which is to
 -- be the end block of the bootstrap. With the marker of a complete fetch,
--- it reads the target and does nothing else. The action is told how many
--- blocks are written, of how many. Throws a 'PeersError', or the
+-- it reads the target and does nothing else. The first action is told how
+-- many blocks are written, of how many. The second is told, after the
+-- download, how many files (or buckets, in the join) of a 'Phase' are
+-- done, of how many: one call for each file, from the thread of the task
+-- that finished it, so from every core, in any order of the counts. Throws a 'PeersError', or the
 -- 'IOError' of a file.
 fetchFromPeers ::
   Network ->
@@ -352,8 +375,9 @@ fetchFromPeers ::
   -- | the folder of the temporary files
   FilePath ->
   (Int -> Int -> IO ()) ->
+  (Phase -> Int -> Int -> IO ()) ->
   IO BlockHash
-fetchFromPeers net source margin cores memory target build report = do
+fetchFromPeers net source margin cores memory target build report phased = do
   magic <- maybe (throwIO PeersNoMagic) pure (diskMagic net)
   mapM_ (createDirectoryIfMissing True) [target, build, work]
   done <- doesFileExist (peersMarker build)
@@ -363,7 +387,7 @@ fetchFromPeers net source margin cores memory target build report = do
       else do
         chain <- download net source margin magic target build report
         entries <- readJournal (work </> "journal")
-        undoFiles net magic cores memory target work entries
+        undoFiles net magic cores memory target work entries phased
         syncFolder target
         removePathForcibly (work </> "join")
         writeDurably (peersMarker build) "haskoin-store peers 1\n"
@@ -942,8 +966,12 @@ drain s = do
   withMVar s.flushing (\() -> writeOut s held)
 
 -- | Steps 3 to 5: the records, the join and the undo files, from nothing.
-undoFiles :: Network -> Word32 -> Int -> Int -> FilePath -> FilePath -> [Entry] -> IO ()
-undoFiles net magic cores memory target work entries = do
+undoFiles ::
+  Network -> Word32 -> Int -> Int -> FilePath -> FilePath -> [Entry] -> (Phase -> Int -> Int -> IO ()) -> IO ()
+undoFiles net magic cores memory target work entries phased = do
+  scanned <- newIORef 0
+  joins <- newIORef 0
+  undos <- newIORef 0
   removePathForcibly join
   let byFile = IntMap.fromListWith (<>) [(fromIntegral e.file, [e]) | e <- entries]
       -- The buckets of a step take a quarter of the memory: two sets of
@@ -956,7 +984,8 @@ undoFiles net magic cores memory target work entries = do
   made <- newSpill (join </> "made") limit
   wanted <- newSpill (join </> "wanted") limit
   createDirectoryIfMissing True (join </> "shape")
-  _ <- pooled (tasks (384 * mib)) (IntMap.toList byFile) $ \(file, es) -> do
+  let countRecords = counting phased scanned Records (IntMap.size byFile)
+  _ <- pooled (tasks (384 * mib)) (IntMap.toList byFile) . countRecords $ \(file, es) -> do
     let path = target </> fileName BlockFile file
     bytes <- B.readFile path
     shapes <- forM (sortOn (.height) [e | e <- es, e.height > 0]) $ \e -> do
@@ -974,14 +1003,14 @@ undoFiles net magic cores memory target work entries = do
   drain wanted
   -- 4. the join
   resolved <- newSpill (join </> "resolved") limit
-  _ <- pooled (tasks (1024 * mib)) [0 .. bucketCount - 1] $ \bucket -> do
+  _ <- pooled (tasks (1024 * mib)) [0 .. bucketCount - 1] . counting phased joins Join bucketCount $ \bucket -> do
     ms <- readIfThere (join </> "made" </> show bucket) >>= decoded (join </> "made") decodeMade
     ws <- readIfThere (join </> "wanted" </> show bucket) >>= decoded (join </> "wanted") decodeWanted
     rs <- either throwIO pure (joinBucket (net.chain == BitcoinCash) ms ws)
     spill resolved [(fromIntegral r.file, encodeResolved r) | r <- rs]
   drain resolved
   -- 5. the undo files
-  _ <- pooled (tasks (512 * mib)) (IntMap.keys byFile) $ \file -> do
+  _ <- pooled (tasks (512 * mib)) (IntMap.keys byFile) . counting phased undos Undo (IntMap.size byFile) $ \file -> do
     rs <- readIfThere (join </> "resolved" </> show file) >>= decoded (join </> "resolved") decodeResolved
     shapes <- readIfThere (join </> "shape" </> show file) >>= decoded (join </> "shape") decodeShapes
     let found = Map.fromList [((r.height, r.position, r.input), r) | r <- rs]
@@ -995,6 +1024,16 @@ undoFiles net magic cores memory target work entries = do
     join = work </> "join"
     mib = 1024 * 1024
     decoded path f bytes = either (throwIO . PeersBadFile path) pure (f bytes)
+
+-- | Runs the action of a task on an item, then tells the phase that one
+-- more item is done, of this many. The count is taken atomically, so the
+-- tasks of every core count without a lock of their own.
+counting :: (Phase -> Int -> Int -> IO ()) -> IORef Int -> Phase -> Int -> (a -> IO b) -> a -> IO b
+counting phased counter phase total action item = do
+  result <- action item
+  n <- atomicModifyIORef' counter (\k -> (k + 1, k + 1))
+  phased phase n total
+  pure result
 
 -- | What a record costs in memory while it waits in a bucket: its bytes,
 -- and the 88 bytes of the objects of the runtime around them (the header

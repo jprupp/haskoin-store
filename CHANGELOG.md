@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- The take from peers tells its progress after the download too: the
+  records, the join and the undo files each report their files done, out of
+  the total (`PeersProgress`; the program prints `TakeStep records: 1200 of
+  4980 files`), where it was silent for hours on mainnet.
 - The pool of the fleet is kept with the mempool of the node: Bitcoin
   Core 32.1's on Bitcoin and Bitcoin Cash Node 29.2.0's on Bitcoin Cash,
   from haskoin-core (`Haskoin.Store.Keeper`). One store of the fleet, the

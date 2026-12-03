@@ -582,7 +582,12 @@ parse stops the program with its name. Give the RPC as `NODE_RPC` rather
 than `--node-rpc`: the password in its URL then stays out of the list of
 processes.
 
-The progress goes to the standard error.
+The progress goes to the standard error. The take from peers tells it
+after the download too, one line for each hundredth of the files, so that
+the hours of steps 3 to 5 are not silent: `TakeStep records: 1200 of 4980
+files`, then `TakeStep join: ... of 4096 buckets`, then `TakeStep undo
+files: ... of 4980 files`. Each is one event for each file, counted
+atomically by the task that finished it.
 
 It is a program of its own, and not a command of `haskoin-store`, because
 it gives the whole process one arena of `malloc`: its steps take and free

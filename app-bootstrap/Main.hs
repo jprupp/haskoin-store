@@ -29,7 +29,7 @@ import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf)
 import Haskoin.Node (withConnection)
-import Haskoin.Store.Bootstrap.Peers (peerSource)
+import Haskoin.Store.Bootstrap.Peers (peerSource, phaseName)
 import Haskoin.Store.Bootstrap.Rest (restNode)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
 import Haskoin.Store.Settled.Build.Addresses (AddressesCost (..))
@@ -280,6 +280,10 @@ main = do
         Progress step done total
           | done == total || done `mod` max 1 (total `div` 20) == 0 ->
               say (printf "%s: %d of %d" (show step) done total)
+        PeersProgress phase done total
+          | done == total || done `mod` max 1 (total `div` 100) == 0 ->
+              let (name, unit) = phaseName phase
+               in say (printf "TakeStep %s: %d of %d %s" name done total unit)
         StepDone step (Just cost) -> do
           modifyIORef' costs ((step, cost) :)
           say (printf "%s: done in %.1f s" (show step) cost.seconds)

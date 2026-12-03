@@ -15,7 +15,7 @@ import Control.Monad (foldM_, forM_, forever, replicateM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
-import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -357,8 +357,16 @@ onDriveSpec =
       tip <- madeUpChain dir 250 1500
       let source = peerSource withConnection [] False
           fetch = fetchFromPeers H.btcRegTest source 0 2 (64 * 1024 * 1024) (dir </> "blocks") (dir </> "build")
-      (got, peak) <- peakDuring (fetch (\_ _ -> pure ()))
+      phases <- newIORef []
+      let phased phase n total = modifyIORef' phases ((phase, n, total) :)
+      (got, peak) <- peakDuring (fetch (\_ _ -> pure ()) phased)
       got `shouldBe` tip
+      -- one event for each file, the last of each phase counting them all
+      told <- reverse <$> readIORef phases
+      forM_ [Records, Join, Undo] $ \phase -> do
+        let counts = [(n, total) | (p, n, total) <- told, p == phase]
+        map fst counts `shouldSatisfy` (\ns -> sort ns == [1 .. length ns])
+        map snd counts `shouldSatisfy` (\ts -> not (null ts) && all (== length ts) ts || phase == Join)
       doesFileExist (peersMarker (dir </> "build")) `shouldReturn` True
       names <- listDirectory (dir </> "blocks")
       sort [drop 3 n | n <- names, take 3 n == "rev"] `shouldBe` sort [drop 3 n | n <- names, take 3 n == "blk"]

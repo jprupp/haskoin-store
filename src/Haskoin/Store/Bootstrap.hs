@@ -136,7 +136,7 @@ import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, ru
 import Haskoin.Store.Attempt qualified as Attempt
 import Haskoin.Validation.BitcoinCashNode.Abla (AblaState (..), blockAblaState)
 import Haskoin.Store.Bootstrap.Coins
-import Haskoin.Store.Bootstrap.Peers (PeerSource, PeersError, fetchFromPeers, peersMarker)
+import Haskoin.Store.Bootstrap.Peers (PeerSource, PeersError, Phase, fetchFromPeers, peersMarker)
 import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
@@ -312,6 +312,10 @@ data Counters = Counters
 data Event
   = -- | a step did this many of its parts, of this many
     Progress !StepName !Int !Int
+  | -- | a phase of the take from peers after the download did this many of
+    -- its files (buckets, for the join), of this many: one event for each
+    -- file, so the hours of those phases are not silent
+    PeersProgress !Phase !Int !Int
   | -- | a step is complete, with its cost, or found its marker
     StepDone !StepName !(Maybe Cost)
   | -- | what the settled files tell
@@ -626,6 +630,7 @@ steps settings0 tell = do
               settings0.blocksDir
               settings0.buildDir
               (\n -> tell . Progress TakeStep n)
+              (\phase n -> tell . PeersProgress phase n)
           -- what the peers did wrong, apart from the failures of files
           caught = guarded FileFailed (try fetch) >>= either (failWith . PeersFailed) pure
       target <- if done then caught else measured tell TakeStep caught
