@@ -117,6 +117,7 @@ library
       Haskoin.Store.Fleet.Pool.Decide
       Haskoin.Store.Fleet.Pool.Order
       Haskoin.Store.Fleet.Pool.Types
+      Haskoin.Store.Fleet.Records
       Haskoin.Store.Fleet.Redis
       Haskoin.Store.Fleet.Script
       Haskoin.Store.Fleet.XPub
@@ -544,6 +545,7 @@ test-suite spec
       Haskoin.Store.Fleet.Oracle
       Haskoin.Store.Fleet.Pool.OrderSpec
       Haskoin.Store.Fleet.PoolSpec
+      Haskoin.Store.Fleet.RecordsSpec
       Haskoin.Store.Fleet.RedisSpec
       Haskoin.Store.Fleet.XPubDecideSpec
       Haskoin.Store.Fleet.XPubSpec

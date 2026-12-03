@@ -196,6 +196,7 @@ import Haskoin.Store.Database.Views (Views, heldViews, keepViews, newViews, take
 import Haskoin.Store.Exception (bracket, handleAny, tryAny)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Redis
+import Haskoin.Store.Fleet.Records (CorruptRecord)
 import Haskoin.Store.Fleet.Keeper
   ( Judged (..),
     KeeperEnv (..),
@@ -218,7 +219,7 @@ import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Keeper (Origin (..), defaultKeeperConfig)
 import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest qualified as I
-import Haskoin.Store.Outage (Outage, attempt, newOutage)
+import Haskoin.Store.Outage (Outage, attempt, attempting, newOutage)
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer
   ( Indexer,
@@ -579,8 +580,12 @@ memberKeeperLoop m = case m.keeper of
       when (now - before >= 1000000000) $ do
         well <- readTVarIO m.healthy
         tip <- readTVarIO m.tip
+        -- a record of the mempool that cannot be read stops the store
+        -- ("Haskoin.Store.Fleet.Records"): it is no outage to go on without
         when well $
-          void (attempt m.outage m.config.note "keep the pool" (keeperTurn h (wayFor m) tip))
+          attempting m.outage m.config.note "keep the pool" (try (keeperTurn h (wayFor m) tip)) >>= \case
+            Just (Left (e :: CorruptRecord)) -> throwIO e
+            _ -> return ()
       keeping <- isKeeper h
       if keeping
         then do

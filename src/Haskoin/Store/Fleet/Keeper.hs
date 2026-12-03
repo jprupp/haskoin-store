@@ -88,7 +88,7 @@ module Haskoin.Store.Fleet.Keeper
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Exception (handle)
+import Control.Exception (handle, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -98,7 +98,6 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Serialize (decode, encode)
@@ -134,10 +133,12 @@ import Haskoin.Node (LogLevel (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..), Unspent (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
-import Haskoin.Store.Database.Reader (DatabaseReader)
+import Database.RocksDB qualified as RocksDB
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Views (Views, withViewAt)
 import Haskoin.Store.Exception (handleAny)
 import Haskoin.Store.Fleet.Pool.Types (Offered (..), PoolTx)
+import Haskoin.Store.Fleet.Records (CorruptRecord, Record (..), changeOps, readRecords, reconcileOps, toJudge)
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), TipMoved (..), poolOffer, poolWithdraw)
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 import Haskoin.Store.Ingest qualified as I
@@ -343,13 +344,17 @@ keeperTurn h wayTo tip = do
   where
     -- a turn that fails changes nothing, and the next one tries again. A
     -- tip that moved under the turn is no failure: it moves at every
-    -- reorganisation, and the next turn follows it
+    -- reorganisation, and the next turn follows it. A record of the
+    -- mempool in the database that cannot be read is no failure of a
+    -- turn: the database is damaged, and the store stops
     modifyMVar_' v f = modifyMVar v $ \cur -> do
       new <-
-        handleAny (\e -> cur <$ h.env.note LevelWarn ("The keeper of the pool: " <> T.pack (show e)))
-          . handle (\TipMoved -> cur <$ h.env.note LevelDebug "The tip moved under the turn of the keeper")
-          $ f cur
-      return (new, ())
+        handleAny (\e -> Right cur <$ h.env.note LevelWarn ("The keeper of the pool: " <> T.pack (show e)))
+          . handle (\TipMoved -> Right cur <$ h.env.note LevelDebug "The tip moved under the turn of the keeper")
+          $ try (f cur)
+      case new of
+        Left (e :: CorruptRecord) -> throwIO e
+        Right held -> return (held, ())
 
 -- | Bring the mempool to the fleet tip.
 catchUp :: KeeperEnv -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Holding -> IO Holding
@@ -366,7 +371,8 @@ catchUp env wayTo tip hd
           load env tip
         Path [] on -> do
           now <- seconds
-          let (_, k) = connect now [on] hd.keeper
+          let (gone, k) = connect now [on] hd.keeper
+          record env [] [d.txid | d <- gone]
           -- the move of the tip took out of Redis what left the mempool
           return hd {keeper = k, at = tip}
         Path off on -> do
@@ -375,6 +381,8 @@ catchUp env wayTo tip hd
             Nothing -> return hd
             Just chain -> do
               let (gone, back, k) = reorganise chain [off] [on] hd.keeper
+                  backSet = HashSet.fromList back
+              record env [e | e@(t, _) <- K.transactions k, HashSet.member (txHash t) backSet] [d.txid | d <- gone]
               env.note LevelInfo $
                 T.unwords
                   [ "A reorganisation gave back",
@@ -427,6 +435,15 @@ chainFor env tip k txs now = fmap join' . withViewAt env.views tip $ \at ->
 -- | The time, in seconds.
 seconds :: IO Int64
 seconds = round <$> getPOSIXTime
+
+-- | Write a step of the mempool to its records in the database
+-- ("Haskoin.Store.Fleet.Records"): what entered, with the time it
+-- entered, and what left, in one batch. Called right after the mempool
+-- took the step, before the view is told, so that the records never lack
+-- what the view was told.
+record :: KeeperEnv -> [(Tx, Int64)] -> [TxHash] -> IO ()
+record _ [] [] = return ()
+record env entered left = RocksDB.write env.db.db (changeOps entered left)
 
 -- | What came of writing one transaction to the view.
 data Written
@@ -539,9 +556,15 @@ resync env hd = do
         dirty = or [True | (_, Differs) <- written]
       }
 
--- | Start keeping the pool at a tip, from what the pool in Redis holds:
--- every transaction of it is judged again, the oldest first, at the time
--- it entered, and what is refused leaves Redis.
+-- | Start keeping the pool at a tip, from what the pool in Redis holds and
+-- what the records of the database hold ("Haskoin.Store.Fleet.Records"):
+-- every transaction of either is judged again, the oldest first, at the
+-- time it entered, and what is refused leaves both. The records are then
+-- the mempool, and the view is made equal to it.
+--
+-- The records are what bring the pool back when Redis lost it: a view
+-- that is empty, or older than the mempool was. A transaction that both
+-- have is read from the records, and not fetched from Redis.
 load :: KeeperEnv -> BlockHash -> IO Holding
 load env tip = do
   -- without a view of the tip nothing could be judged, and the view in
@@ -549,18 +572,25 @@ load env tip = do
   viewed <- withViewAt env.views tip (\_ -> return ())
   when (viewed == Nothing) $ fail ("no view of the database at " <> show (blockHashToHex tip))
   now <- seconds
+  records <- readRecords env.db.db
   let pool = env.poolAt (encode tip)
+      recorded = HashSet.fromList [txHash r.tx | r <- records]
   ids <- map snd <$> pool.page 0 0
-  found <- concat <$> mapM pool.bodies (chunks ids)
-  let held = sortOn fst [(entered td, td.tx) | (Just td, _) <- found]
+  found <- concat <$> mapM pool.bodies (chunks [i | i <- ids, not (HashSet.member i recorded)])
+  let held = toJudge [(td.tx, entered td) | (Just td, _) <- found] records
   k <- passes (newKeeper env.net env.config now) held
+  mapM_ (RocksDB.write env.db.db) (chunks (reconcileOps recorded (K.transactions k)))
   env.note LevelInfo $
     T.unwords
       [ "The keeper took",
         T.pack (show (K.size k)),
         "of the",
         T.pack (show (length held)),
-        "transactions of the pool in Redis, at",
+        "transactions of the pool in Redis and of its records,",
+        T.pack (show (length found)),
+        "of them from Redis only and",
+        T.pack (show (length records)),
+        "recorded, at",
         blockHashToHex tip
       ]
   resync
@@ -919,6 +949,7 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
           Nothing -> return (Just hd, Just Nothing)
           Just chain -> do
             let (adm0, k) = admit chain origin tx hd.keeper
+            record env [(tx, now) | Entered _ <- [adm0.verdict]] [d.txid | d <- adm0.departed]
             counted tx adm0
             hd1 <- remember adm0 <$> written now tx adm0 hd {keeper = k}
             (adm, hd2) <- case pairOf adm0 hd1 of
@@ -958,7 +989,8 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
         Just chain -> do
           let (pkg, k) = admitPackage chain [parent, child] hd.keeper
               verdictOf t = lookup (txHash t) pkg.results
-              cleared =
+          record env [(t, now) | t <- [parent, child], Just (Entered _) <- [verdictOf t]] [d.txid | d <- pkg.departed]
+          let cleared =
                 hd
                   { keeper = k,
                     lowFee = HashMap.delete (txHash parent) hd.lowFee,
