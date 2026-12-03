@@ -47,9 +47,9 @@ extra-deps:
     commit: 65a8944bbe8b162b6b030056bdfc47a64c768222
   # haskoin-node and haskoin-store-data are at commits not pushed yet: the
   # local repositories hold them until they are on GitHub.
-  - git: /home/jprupp/Source/haskoin-node
-    commit: 699887eef2dd0aea068c9992d70f4ac2a478e7d0
-  - git: /home/jprupp/Source/haskoin-store-data
+  - github: jprupp/haskoin-node
+    commit: 3c9402d504801d561105bb0205a4598550910127
+  - github: jprupp/haskoin-store-data
     commit: d8abe53adc552adba881b48ca271dcc872f5eab3
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
