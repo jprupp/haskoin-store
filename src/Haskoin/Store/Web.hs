@@ -94,6 +94,7 @@ module Haskoin.Store.Web
     NodeLink (..),
     nodeLinks,
     withNodeLinks,
+    withPoolState,
 
     -- * Xpubs
     Unindexed (..),

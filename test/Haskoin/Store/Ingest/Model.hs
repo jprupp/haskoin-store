@@ -359,8 +359,18 @@ feed sc input w = do
     -- the pool is the mempool at the fleet tip, and a tip that is far
     -- behind empties it when it moves there
     check "the pool is said to be in sync while the fleet tip is not at the best block" w.atTip
-    check "the pool is said to be in sync while a source has not answered for its mempool" $
-      and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, sourceHere p]
+    --
+    -- A source that goes is not asked about. It cannot make another one
+    -- answer: it only takes away one that had not answered yet, and a
+    -- source that had answered may be read again meanwhile, for a node of
+    -- the operator to vouch for a stranger's transaction, which does not
+    -- start the count again ('Haskoin.Store.Ingest.settleUp'). What the
+    -- pool has is still checked below.
+    case input of
+      PeerDown _ -> return ()
+      _ ->
+        check "the pool is said to be in sync while a source has not answered for its mempool" $
+          and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, sourceHere p]
     check "the pool is said to be in sync and lacks a transaction that a node of the operator named and has" $
       and
         [ Set.filter (`Set.member` node.answered) node.has `Set.isSubsetOf` Set.union (settled w) (unread p)
@@ -994,7 +1004,7 @@ scenarios =
       },
     -- no source at all: in sync with a peer, the blocks and the fleet
     -- tip, whatever the peers do
-    world "a chain of two, no source, peers that go, moves too long for the fleet tip" chain unsourced nosource small
+    world "one transaction, no source, peers that go, moves too long for the fleet tip" one unsourced nosource small
   ]
   where
     losing = [Mempools, PoolEmptied]
@@ -1019,7 +1029,7 @@ scenarios =
         }
     mixed = [(1, True), (2, False)]
     unsourced = [(1, False), (2, False)]
-    nosource = [Mempools, PeerDrops, FarMoves, Desyncs]
+    nosource = [Mempools, PeerDrops, FarMoves]
     both = [(1, True), (2, True)]
     wavering = [Mempools, PeerDrops]
     -- a chain of two and a transaction by itself

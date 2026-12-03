@@ -112,6 +112,9 @@ not change:
 - it is a node of the operator, whose word is taken
   ([mempool-ingestion.md](mempool-ingestion.md), T8);
 - it is a source: the store reads its whole mempool when it needs to.
+  While it is connected, `mempool.source` of `/health` is true, and a
+  `synced` mempool is what this node has, which is not the whole
+  network's either ([mempool-ingestion.md](mempool-ingestion.md), T9).
 
 Three things set it apart from a peer, by a decision of the owner:
 
@@ -154,7 +157,11 @@ Both connections together are the peer.
    it if nothing did.
 
 A store whose node is down says in `/health` that its RPC is not
-connected, and is then held to `--min-peers` like any store.
+connected, and is then held to `--min-peers` like any store. Its
+mempool follows the rule of a store with no source, unless a peer is
+one: `synced` while it has a peer and its blocks, `syncing` with no peer.
+When the node is back, the mempool is `syncing` until the store has read
+it again.
 
 ## Without the ZeroMQ socket
 

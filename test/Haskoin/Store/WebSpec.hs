@@ -18,7 +18,15 @@ import Haskoin.Store.Data
     MaxHealth (..),
     TimeHealth (..),
   )
-import Haskoin.Store.Web (NodeLink (..), ailments, decodeTxBody, logIt, peerHealth, withNodeLinks)
+import Haskoin.Store.Web
+  ( NodeLink (..),
+    ailments,
+    decodeTxBody,
+    logIt,
+    peerHealth,
+    withNodeLinks,
+    withPoolState,
+  )
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Haskoin.Store.Data (Healthy (..))
@@ -185,6 +193,18 @@ spec = do
       case entry "text" [rpc True] of
         Just (String t) -> t `shouldSatisfy` T.isInfixOf "none needed while the RPC of the node is connected"
         other -> expectationFailure ("No text: " <> show other)
+  describe "the mempool of /health" $ do
+    let pool = object ["sources" .= (0 :: Int), "sync" .= ("synced" :: String)]
+        field k v = case v of
+          Object o -> KeyMap.lookup k o
+          _ -> Nothing
+    it "adds whether a source is connected and whether it was ever synced, and renames nothing" $ do
+      let lone = withPoolState False True pool
+      field "source" lone `shouldBe` Just (Bool False)
+      field "ever-synced" lone `shouldBe` Just (Bool True)
+      mapM (`field` lone) ["sources", "sync"] `shouldBe` Just [Number 0, String "synced"]
+      field "source" (withPoolState True False pool) `shouldBe` Just (Bool True)
+      field "ever-synced" (withPoolState True False pool) `shouldBe` Just (Bool False)
   describe "decodeTxBody" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

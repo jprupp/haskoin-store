@@ -402,6 +402,21 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 
 ### Changed
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
+- **`mempool.sync` of `/health` is never `unknown`** (the owner's
+  decision). It is `syncing` or `synced`. With a source (a peer that
+  gives its whole mempool, a stranger that answers `mempool` too, or the
+  RPC of a node), `synced` means what it meant, counted over every
+  source. With no source, it means that the store has a peer, the
+  blocks of its nodes, and the fleet tip at its best block. A store that
+  runs as a full node, with no `--node-rpc` and no `--peer`, said
+  `unknown` for as long as it ran. Two fields are added beside `sync`,
+  and none is renamed: `source`, whether a source is connected now, and
+  `ever-synced`, whether the mempool has been `synced` since the store
+  started. A `synced` mempool is complete only as far as its sources
+  allow. `PoolUnknown` of `Haskoin.Store.Ingest.Standing` and `operated`
+  of its `Config` are gone; the runner keeps `everSynced` in
+  `IngestState`. The `text` of the mempool, written by
+  haskoin-store-data, still says what it said.
 - **The node of `--node-rpc` is trusted, and is no peer** (the owner's
   decision). With `--node-rpc`, the store makes no peer-to-peer
   connection unless `--peer` or an explicit `--discover` is given
@@ -562,8 +577,7 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   store whose options name a node of the operator (`--node-rpc`, or
   `--peer` with `--peer-permission mempool`) says `syncing` while no such
   node is connected, as when the node restarts, and from its start until
-  one is. `unknown` is for a store whose options name none (`operated` in
-  `Haskoin.Store.Ingest.Config`).
+  one is. In 3.0.0 `unknown` is gone, and with it `operated` (above).
 - **An offset or a limit of 2^32 or more is no longer taken for a small
   one.** The parameters `offset`, `limit` and `n` are read as natural
   numbers of any size and were cut to 32 bits before they were compared

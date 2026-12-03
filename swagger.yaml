@@ -445,6 +445,8 @@ paths:
                   known: 0
                   held: 0
                   sync: synced
+                  source: true
+                  ever-synced: true
                   text: >-
                     The store has 1 source to read a whole mempool from again, which it
                     does when it may have missed a transaction.
@@ -519,6 +521,8 @@ paths:
                   known: 0
                   held: 0
                   sync: synced
+                  source: true
+                  ever-synced: true
                   text: >-
                     The store has 1 source to read a whole mempool from again, which it
                     does when it may have missed a transaction.
@@ -7293,6 +7297,8 @@ components:
             - known
             - held
             - sync
+            - source
+            - ever-synced
             - text
           properties:
             sources:
@@ -7324,31 +7330,46 @@ components:
               enum:
                 - syncing
                 - synced
-                - unknown
               description: |
-                How the shared mempool stands with the mempools of the nodes
-                of the operator of the server, in one word.
+                How the shared mempool stands, in one word. It is never
+                `unknown`.
 
-                `syncing`: the server has such a node to read a whole mempool
-                from, and has not yet read it and taken in all that it named,
-                since it started, since the shared mempool lost what it had,
-                or since the chain moved by more than two blocks; or the tip
-                of its fleet has not reached its best block since. It then
-                shows fewer unconfirmed transactions than its node has, or is
-                about to. A peer is given twenty seconds after a start to name
-                its mempool, unless `--mempool-wait` says otherwise; the RPC of
-                a node says when it has. A server whose options name a node of
-                its operator also says `syncing` while that node is away.
+                With a source, `synced` means that the server read every
+                source and took in all that the nodes of its operator named.
+                `syncing` means that it has not yet, since it started, since
+                its last source came after none, since the shared mempool
+                lost what it had, or since the chain moved by more than two
+                blocks; or that the tip of its fleet has not reached its best
+                block since. It then shows fewer unconfirmed transactions than
+                its sources have, or is about to. A peer is given twenty
+                seconds to name its mempool, unless `--mempool-wait` says
+                otherwise; the RPC of a node says when it has.
 
-                `synced`: it has.
+                With no source, `synced` means that the server has a peer,
+                has the blocks of its nodes, and the tip of its fleet is at
+                its best block; `syncing` that one of these is missing.
 
-                `unknown`: the server has no node of its operator to read a
-                whole mempool from, only peers that it does not trust or
-                nobody, its options name none, and it cannot tell.
+                A `synced` mempool is complete only as far as the sources
+                allow. With no source it holds what peers announced since
+                they connected, and lacks what they took before. With the RPC
+                of a node it is that node's view, which is not the whole
+                network's either.
 
-                The server is healthy in all three: wait for `synced` before
+                The server is healthy in both: wait for `synced` before
                 giving a new server traffic, if unconfirmed transactions
                 matter to you.
+            source:
+              type: boolean
+              description: |
+                Whether at least one source is connected now: `sources` is
+                above 0.
+            ever-synced:
+              type: boolean
+              description: |
+                Whether the mempool has been `synced` at least once since the
+                server started. A server that lost its source, or whose
+                shared mempool lost what it had, says `true` here and
+                `syncing` in `sync`.
             text:
               type: string
               description: |

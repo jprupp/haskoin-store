@@ -184,24 +184,36 @@ The model checker has a world that shows this, and that world must fail.
    signature of it, it is taken.
 
 9. **T9, a store does not say that its mempool is in sync before it
-   is.** A store says in `/health` how its mempool stands with the
-   mempools of the nodes of its operator, in one word:
+   is.** A store says in `/health` how its mempool stands, in one word,
+   `syncing` or `synced`. It never says `unknown`. What `synced` means
+   depends on whether the store has a source:
 
-   | Word | What it means |
+   | The store has | `synced` means |
    | --- | --- |
-   | `syncing` | The store has a node of its operator to read a whole mempool from, and has not yet read it and taken in all that it named; or its options name such a node, and none is there |
-   | `synced` | It has |
-   | `unknown` | The store has no such node, only strangers or nobody, its options name none, and it cannot tell |
+   | at least one source | It read every source and the pool decided on all that they named, with the rules below |
+   | no source | It has a peer, the blocks of its nodes, and the fleet tip is at its best block |
 
-   It says `syncing` from its start, again when the pool lost what it
-   had, and again when the chain moved by more than two blocks at once,
+   With a source, it says `syncing` from its start, again when the last
+   source came after none, when the pool lost what it had, and when the
+   chain moved by more than two blocks at once. It goes on saying it
    until the store has the blocks of its nodes, the fleet tip is at the
-   store's best block, every node of the
-   operator was asked for its mempool and answered, the store has not
-   since missed anything that such a node may have, and the pool has
-   decided on all that they named. The RPC of a node answered when it
-   says so (F1); a peer when it had the time to (A10). This is something that the store says, and nothing
-   that it does depends on it: its health least of all.
+   store's best block, every source was asked for its mempool and
+   answered, the store has not since missed anything that a source may
+   have, and the pool has decided on all that the nodes of the operator
+   named. The RPC of a node answered when it says so (F1); a peer when
+   it had the time to (A10).
+
+   `synced` is complete only as far as the sources allow. With no
+   source, the pool holds what peers announced since they connected. A
+   transaction that a node took before is not in it (A1). With the RPC
+   of a node, it is that node's view, and no node can know that it has
+   the whole mempool of the network either.
+
+   Beside the word, `/health` says whether a source is connected now
+   (`source`) and whether the mempool has been `synced` at least once
+   since the store started (`ever-synced`). This is something that the
+   store says, and nothing that it does depends on it: its health least
+   of all.
 
 ## What is not promised
 
@@ -468,35 +480,42 @@ at it, wants to know that it shows fewer transactions than its node. So
 the machine notes when it caught up (`standing`), and `/health` says
 it in one word (`mempool.sync`).
 
-The pool is measured against the nodes of the operator only. What a
-stranger names is not what the pool should have: a stranger may name
-what no honest node took, and keep quiet about what every node has. So
-a store with no node of its operator that gives its mempool says
-`unknown`.
+The pool is measured against the sources: the nodes of the operator
+that give their mempools, the strangers that answer `mempool`, and the
+RPC of a node. A store whose peers are all strangers has nothing else to
+measure it against. A stranger may name what no honest node took, and
+keep quiet about what every node has. So what a stranger names is
+looked at before it is taken (T8), and only what a node of the operator
+vouched for must be settled before the store says `synced`.
 
-Unless its options name one: the RPC of a node (`--node-rpc`), or peers
-of the operator that let the store ask for their mempools
-(`--peer-permission mempool`). Such a store says `syncing` while no such
-node is there, as when the node restarts (`operated` in
-`Haskoin.Store.Ingest`). A store that lost its node a moment ago is not
-a store that never had one: a client that accepts `unknown` from the
-second must not take the first for it. A node that lets the store ask
-because it serves Bloom filters is named by no option: a store whose
-only node of the operator is such a node says `unknown` while it is
-away.
+With no source at all, the store says `synced` as long as it has a peer,
+has the blocks of its nodes, and the fleet tip is at its best block.
+That is all a store without a source can do: what a peer announces from
+now on comes, and what it took before does not (A1). The same holds of a
+store whose only link is the RPC of its node, while that RPC is away.
 
-Otherwise it has caught up, and says `synced`, when all of this is true
-at once:
+It used to say `unknown` in that case, and `syncing` while the node
+that its options named was away (`operated`). A store that runs as a
+full node, with no `--node-rpc` and no `--peer`, said `unknown` for as
+long as it ran. A client could not tell a store that
+was as full as its peers allow from one that was not.
+
+With a source, it has caught up, and says `synced`, when all of this is
+true at once:
 
 1. the store has the blocks of its nodes;
-2. each node of the operator answered for its mempool, counted from the
-   first reading since the store last may have missed something of it:
-   its RPC said that it named all of it, or a peer was asked at least as
-   long ago as it is given, twenty seconds by default;
+2. each source answered for its mempool, counted from the first reading
+   since the store last may have missed something of it: its RPC said
+   that it named all of it, or a peer was asked at least as long ago as
+   it is given, twenty seconds by default;
 3. nothing was given up that a node may still have;
 4. no question to the pool is on its way, and nothing that a node of
    the operator vouched for has a place;
 5. the fleet tip is the store's best block (`AtTip`).
+
+A store that loses its last source has not caught up when one is back:
+what that source took meanwhile is not known. Until then it follows the
+rule of no source.
 
 The wait is because nothing in the protocol says when a peer has
 finished naming its mempool (A10). So a store whose nodes are peers
@@ -550,14 +569,19 @@ has its blocks too.
 How it is known. That the machine does not catch up before the tip is
 there is checked, in every order of events of a world where the chain
 moves farther than the tip goes, whether the pool starts again or not.
+With no source, the word is checked in every state of every world
+where no source is connected: `synced` exactly while a peer, the blocks
+and the tip are there, in a world whose peers are no sources and go,
+and in the worlds whose only source goes.
 That the runner tells the emptying first is by construction: it reads
 both in one pass, the emptying first. That the member counts the
 emptying before it notes the tip is tested against a Valkey (`farTest`
-in `Haskoin.Store.Fleet.CacheSpec`). That a store whose options name its
-node says `syncing` while the node is away is checked too, in a world
-where the RPC of that node goes and comes back.
+in `Haskoin.Store.Fleet.CacheSpec`). That `ever-synced` stays true when
+the source goes is tested, by an example of `Haskoin.Store.IngestSpec`:
+the runner keeps it, and the machine does not, so that the model
+checker does not go through each state twice.
 
-Four earlier versions of this rule were wrong, and each is a reason
+Five earlier versions of this rule were wrong, and each is a reason
 for a line above:
 
 | What the rule said | What was wrong | How it was found |
@@ -566,6 +590,7 @@ for a line above:
 | Nothing at all has a place, with every source counted | A transaction that only strangers named and that the store cannot verify keeps its place for twenty minutes. A store among strangers said that it was filling for ever | A store with only strangers, in service. No world of the model had a stranger's transaction held while the store settled |
 | Twenty seconds since the last reading | A node that is read again for a stranger's transaction to be vouched for started the count again | An example of the spec, before it shipped |
 | Caught up once the store has the blocks, whatever the fleet tip | After a move of more than 50 blocks the store said `synced` for a second, and then emptied its pool | The regtests of haskoin-wallet, in 2.1.0 |
+| `unknown` without a node of the operator that gives its mempool | A store with only strangers, or with no source, said `unknown` for as long as it ran, and a client could not tell whether its mempool was as full as its peers allow | Stores that run as full nodes, in 3.0.0 |
 
 It was a boolean, `filling`, for a few hours. With only strangers
 neither value is true, which is why it is a word now.
@@ -755,11 +780,19 @@ is and how it is gone through.
   node of the worlds sends what it was not asked for, so the checker
   cannot see it. That half of the rule is tested, by an example of the
   spec.
-- **In sync.** Five more planted bugs, each found: a machine that does
+- **In sync.** Four more planted bugs, each found: a machine that does
   not wait for a node to answer; one that stays in sync when the pool
-  lost what it had; one that measures the pool against strangers; one
-  that does not look at what is on its way; and one that does not
-  start the count again when it may have missed something. These
+  lost what it had; one that does not look at what is on its way; and
+  one that does not start the count again when it may have missed
+  something. A fifth, one that measured the pool against strangers, is
+  the rule since 3.0.0: a stranger that gives its mempool is a source.
+  The check that a source has answered is not asked when a source goes:
+  a source that answered may be read again meanwhile, for a node of the
+  operator to vouch for what a stranger named, and that reading does
+  not start the count again. What the pool has is still checked then.
+- **With no source.** Two planted bugs, each found: a machine that says
+  `synced` with no peer, and one that says it before the fleet tip is
+  at its best block. These
   checks say that the store does not say `synced` too soon. Two more,
   each found: a machine that takes the RPC's answer to a reading asked
   before it may have missed something, in the world of the RPC with long

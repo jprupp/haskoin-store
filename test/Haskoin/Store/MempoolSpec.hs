@@ -213,9 +213,13 @@ fromNothing bed = do
     -- and within the time that a node is given to answer, it says that
     -- its mempool is in sync
     standing server "synced" 120
+    -- with its node as a source, and it has been in sync
+    (_, synced) <- getJSON server "/health"
+    (field "mempool" synced >>= field "source") `shouldBe` Just (Bool True)
+    (field "mempool" synced >>= field "ever-synced") `shouldBe` Just (Bool True)
 
 -- | Wait, for so many half seconds, until the health of a store says this
--- of its mempool: @syncing@, @synced@ or @unknown@.
+-- of its mempool: @syncing@ or @synced@.
 standing :: Server -> Text -> Int -> IO ()
 standing server want halves = do
   (_, health) <- getJSON server "/health"

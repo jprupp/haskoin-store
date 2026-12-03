@@ -272,7 +272,8 @@ then the count, so it never sees the store at the new tip without the
 emptying. That is what keeps a store from saying that its mempool is
 `synced` in the moment between having its blocks and the restart
 (`AtTip` in `Haskoin.Store.Ingest`). Counted at the next turn, as it
-was in 2.1.0, the store said `synced` for that turn.
+was in 2.1.0, the store said `synced` for that turn. The rule holds with no source
+too: a store says `synced` only once the fleet tip is at its best block.
 
 ## When Redis loses its data
 
