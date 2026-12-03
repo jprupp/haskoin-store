@@ -1467,9 +1467,10 @@ belowHeaders m = case m.config.validation of
     (/= Just (headerHash best.header)) <$> readTVarIO m.tip
 
 -- | A verdict, given whether it was judged at a fleet tip below the best
--- header ('belowHeaders'): a transaction refused only for coming too
--- early ('prematureRefusal') is offered again ('I.Again') with no
--- refusal, and is judged for good once the fleet tip is the best header.
+-- header (@belowHeaders@): a transaction refused only for coming too
+-- early ('prematureRefusal') is offered again
+-- ('Haskoin.Store.Ingest.Again') with no refusal, and is judged for good
+-- once the fleet tip is the best header.
 --
 -- A wallet sets the lock time of a payment to the height of its node's
 -- tip, and the node announces it at once to a store that is still
