@@ -71,7 +71,12 @@ run args = within $ \dir -> R.withDB dir def {R.createIfMissing = True} $ \db ->
   let held = toJudge [] records
       chain now =
         Chain
-          { next = ChainContext {height = 1000, medianTimePast = fromIntegral base, medianTimeAt = const (Just (fromIntegral base))},
+          { next =
+              ChainContext
+                { height = 1000,
+                  medianTimePast = fromIntegral base,
+                  medianTimeAt = const (Just (fromIntegral base))
+                },
             coins = \op -> HashMap.lookup op coins,
             hashes = IntMap.empty,
             now
@@ -136,7 +141,9 @@ made net count = go 0 []
               ins = 1 + (i `div` 3) `mod` 2
               witness = net.segWit && even (i `div` 7)
               roots =
-                [OutPoint (TxHash (sha256 (encode (fromIntegral i :: Word32, j :: Word32)))) 0 | j <- [0 .. fromIntegral ins - 1]]
+                [ OutPoint (TxHash (sha256 (encode (fromIntegral i :: Word32, j :: Word32)))) 0
+                | j <- [0 .. fromIntegral ins - 1]
+                ]
               key = keyOf i
               txs = chainFrom witness key (zip roots (repeat worth)) (min n (count - i))
            in go (i + length txs) (txs : acc)
