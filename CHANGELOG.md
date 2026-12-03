@@ -6,6 +6,31 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.1.1] - Unreleased
+
+Two wrong words in `mempool.sync` of `/health`, found by the regtests of
+haskoin-wallet.
+
+### Fixed
+- **No `synced` before a long move empties the pool.** After a move of
+  more than 50 blocks the store had its blocks, read its node and said
+  `synced`; a second later its member moved the fleet tip and started the
+  shared mempool again there, and the store said `syncing` for ten
+  seconds more. The store now does not say `synced` before the fleet tip
+  is at its best block (`AtTip` in `Haskoin.Store.Ingest`). The member
+  counts a restart of the pool before it notes the tip that the restart
+  moved to (`memberTick`), and the path into the pool reads the tip and
+  then that count (`FleetPool` in `Haskoin.Store.Ingest.Run`), so it is
+  told of the emptying first. In a fleet of several stores, a store that
+  comes back says `syncing` until every live store has its blocks.
+- **`syncing`, not `unknown`, while the store's node is away.** A store
+  whose options name a node of the operator (`--node-rpc`, or `--peer`
+  with `--peer-permission mempool`) says `syncing` while no such node is
+  connected, as when the node restarts, and from its start until one is.
+  `unknown` is for a store whose options name none (`operated` in
+  `Haskoin.Store.Ingest.Config`). A client that accepted `unknown` from a
+  store with no node could not tell it from one that lost its node.
+
 ## [2.1.0] - 2026-12-02
 
 A store whose node is given with `--node-rpc` says that its mempool is in

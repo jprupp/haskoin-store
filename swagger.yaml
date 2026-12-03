@@ -7048,16 +7048,20 @@ components:
 
                 `syncing`: the server has such a node to read a whole mempool
                 from, and has not yet read it and taken in all that it named,
-                since it started or since the shared mempool lost what it had.
-                It then shows fewer unconfirmed transactions than its node
-                has. It says so for twenty seconds at least after a start, the
-                time that a node is given to name its mempool.
+                since it started, since the shared mempool lost what it had,
+                or since the chain moved by more than two blocks; or the tip
+                of its fleet has not reached its best block since. It then
+                shows fewer unconfirmed transactions than its node has, or is
+                about to. A peer is given twenty seconds after a start to name
+                its mempool, unless `--mempool-wait` says otherwise; the RPC of
+                a node says when it has. A server whose options name a node of
+                its operator also says `syncing` while that node is away.
 
                 `synced`: it has.
 
                 `unknown`: the server has no node of its operator to read a
                 whole mempool from, only peers that it does not trust or
-                nobody, and cannot tell.
+                nobody, its options name none, and it cannot tell.
 
                 The server is healthy in all three: wait for `synced` before
                 giving a new server traffic, if unconfirmed transactions

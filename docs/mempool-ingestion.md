@@ -179,13 +179,14 @@ The model checker has a world that shows this, and that world must fail.
 
    | Word | What it means |
    | --- | --- |
-   | `syncing` | The store has a node of its operator to read a whole mempool from, and has not yet read it and taken in all that it named |
+   | `syncing` | The store has a node of its operator to read a whole mempool from, and has not yet read it and taken in all that it named; or its options name such a node, and none is there |
    | `synced` | It has |
-   | `unknown` | The store has no such node, only strangers or nobody, and cannot tell |
+   | `unknown` | The store has no such node, only strangers or nobody, its options name none, and it cannot tell |
 
    It says `syncing` from its start, again when the pool lost what it
    had, and again when the chain moved by more than two blocks at once,
-   until the store has the blocks of its nodes, every node of the
+   until the store has the blocks of its nodes, the fleet tip is at the
+   store's best block, every node of the
    operator was asked for its mempool and answered, the store has not
    since missed anything that such a node may have, and the pool has
    decided on all that they named. The RPC of a node answered when it
@@ -415,6 +416,17 @@ what no honest node took, and keep quiet about what every node has. So
 a store with no node of its operator that gives its mempool says
 `unknown`.
 
+Unless its options name one: the RPC of a node (`--node-rpc`), or peers
+of the operator that let the store ask for their mempools
+(`--peer-permission mempool`). Such a store says `syncing` while no such
+node is there, as when the node restarts (`operated` in
+`Haskoin.Store.Ingest`). A store that lost its node a moment ago is not
+a store that never had one: a client that accepts `unknown` from the
+second must not take the first for it. A node that lets the store ask
+because it serves Bloom filters is named by no option: a store whose
+only node of the operator is such a node says `unknown` while it is
+away.
+
 Otherwise it has caught up, and says `synced`, when all of this is true
 at once:
 
@@ -425,7 +437,8 @@ at once:
    long ago as it is given, twenty seconds by default;
 3. nothing was given up that a node may still have;
 4. no question to the pool is on its way, and nothing that a node of
-   the operator vouched for has a place.
+   the operator vouched for has a place;
+5. the fleet tip is the store's best block (`AtTip`).
 
 The wait is because nothing in the protocol says when a peer has
 finished naming its mempool (A10). So a store whose nodes are peers
@@ -457,7 +470,36 @@ move, and its health said that it was behind only once it was more than
 asked in between took it for ready. The sources are read again as soon
 as the store has the blocks, without the gap after the last reading.
 
-Three earlier versions of this rule were wrong, and each is a reason
+The fifth is for a long move. The pool is the mempool at the fleet tip,
+and the member of the store moves the tip a moment after the store has
+the blocks. Past 50 blocks (`farthest` in `Haskoin.Store.Fleet.Member`)
+it does not go through them: it starts the pool again at the new tip.
+Before, the store had its blocks, read its node and said `synced`; a
+second later the member emptied the pool, and the store said `syncing`
+for ten seconds more. A client that waited for `synced` acted in that
+second, and then saw fewer transactions than its node had. Now the
+store does not catch up before the tip is there. The runner tells the
+machine that the pool was emptied before it tells it that the tip is
+there (`Haskoin.Store.Ingest.Run.FleetPool`), and the member counts the
+emptying before it notes the new tip, so the store never sees the tip
+at its block without the emptying that took it there. A tip a block
+behind, once the store caught up, changes nothing: a move of a block or
+two empties nothing, and a longer one is a long move, above. In a fleet
+of several stores, the tip is the newest block that every live store
+has: a store that comes back says `syncing` until the slowest live store
+has its blocks too.
+
+How it is known. That the machine does not catch up before the tip is
+there is checked, in every order of events of a world where the chain
+moves farther than the tip goes, whether the pool starts again or not.
+That the runner tells the emptying first is by construction: it reads
+both in one pass, the emptying first. That the member counts the
+emptying before it notes the tip is tested against a Valkey (`farTest`
+in `Haskoin.Store.Fleet.CacheSpec`). That a store whose options name its
+node says `syncing` while the node is away is checked too, in a world
+where the RPC of that node goes and comes back.
+
+Four earlier versions of this rule were wrong, and each is a reason
 for a line above:
 
 | What the rule said | What was wrong | How it was found |
@@ -465,6 +507,7 @@ for a line above:
 | A source has answered when it names something | A node that announces a transaction while it is asked was taken to have answered | The model, at once |
 | Nothing at all has a place, with every source counted | A transaction that only strangers named and that the store cannot verify keeps its place for twenty minutes. A store among strangers said that it was filling for ever | A store with only strangers, in service. No world of the model had a stranger's transaction held while the store settled |
 | Twenty seconds since the last reading | A node that is read again for a stranger's transaction to be vouched for started the count again | An example of the spec, before it shipped |
+| Caught up once the store has the blocks, whatever the fleet tip | After a move of more than 50 blocks the store said `synced` for a second, and then emptied its pool | The regtests of haskoin-wallet, in 2.1.0 |
 
 It was a boolean, `filling`, for a few hours. With only strangers
 neither value is true, which is why it is a word now.

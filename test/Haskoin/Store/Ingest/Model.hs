@@ -439,7 +439,7 @@ feed sc input w = do
 calm :: Scenario -> World -> [(String, Either String World)]
 calm sc w = if null moves then idle else moves
   where
-    moves = concat [toNodes, toStores, answers, resync, tipMoves]
+    moves = concat [toNodes, toStores, answers, resync]
     toNodes =
       [ ( "the node of peer " <> show p <> " reads " <> show msg,
           Right (nodeReads sc p msg w {toNode = Map.insert p rest w.toNode})
@@ -476,17 +476,6 @@ calm sc w = if null moves then idle else moves
               else [("the pool lacks parents of " <> show h, feed sc (Offered h (Orphan missing)) w {asked = rest})]
       _ -> []
     resync = [("the store is in sync", feed sc (Synced True) w {inSync = True, hadBlocks = True}) | not w.inSync]
-    -- the member moves the fleet tip to the best block, through the
-    -- blocks or by starting the pool again there; the runner says the
-    -- emptying first ("Haskoin.Store.Ingest.Run")
-    tipMoves
-      | w.atTip = []
-      | otherwise =
-          [ ("the fleet tip moves to the best block", feed sc (AtTip True) w {atTip = True}),
-            ( "the fleet tip moves to the best block and the pool starts again",
-              feed sc Emptied w {pool = Set.empty} >>= feed sc (AtTip True) . \x -> x {atTip = True}
-            )
-          ]
     -- time passes only when nothing else can happen: a second at a time
     idle = [("a second passes", feed sc (Tick 1) w)]
     storeReads p = \case
@@ -589,6 +578,21 @@ disturbed sc w
         | w.inSync,
           w.atTip
         ]
+          -- The member moves the fleet tip to the best block, through the
+          -- blocks or by starting the pool again there; the runner says
+          -- the emptying first ("Haskoin.Store.Ingest.Run"). It is a
+          -- disturbance and not a step that goes well, so that time can
+          -- pass while the tip is behind: a peer is heard by the time
+          -- that passed, and the machine could catch up meanwhile.
+          <> [ step'
+             | not w.atTip,
+               step' <-
+                 [ ("the fleet tip moves to the best block", feed sc (AtTip True) w {atTip = True}),
+                   ( "the fleet tip moves to the best block and the pool starts again",
+                     feed sc Emptied w {pool = Set.empty} >>= feed sc (AtTip True) . \x -> x {atTip = True}
+                   )
+                 ]
+             ]
       PeerDrops ->
         [ ( "peer " <> show p <> " is gone",
             feed
