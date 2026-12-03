@@ -61,7 +61,7 @@ static void *ring(void *arg)
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     while (!__atomic_load_n(&ps->stop, __ATOMIC_ACQUIRE)) {
-        add_nanos(&next, (int64_t)ps->period_us * 1000);
+        add_nanos(&next, (int64_t)__atomic_load_n(&ps->period_us, __ATOMIC_ACQUIRE) * 1000);
         /* a bell that fell behind starts again from now, rather than
          * ringing many times at once to catch up */
         int64_t now = monotonic();
@@ -128,6 +128,12 @@ struct haskoin_probes *haskoin_probes_start(int n, int period_us, int stats, int
         return NULL;
     }
     return ps;
+}
+
+/* Ring every period from the next bell on. */
+void haskoin_probes_period(struct haskoin_probes *ps, int period_us)
+{
+    __atomic_store_n(&ps->period_us, period_us, __ATOMIC_RELEASE);
 }
 
 /* Stop the bell and let go of everything but the eventfds, which the caller

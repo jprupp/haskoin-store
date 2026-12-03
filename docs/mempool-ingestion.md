@@ -601,6 +601,14 @@ finished naming its mempool (A10). So a store whose nodes are peers
 says `syncing` for twenty seconds at least, or what `--mempool-wait`
 says.
 
+A store that gives something up before it first caught up says
+`syncing` until it read each source again: ten minutes after the last
+reading for a peer of the network (`recoverGap`). Never for ever: the
+reading comes, and a store that keeps giving up while it fills says
+`syncing` for as long, which is true. Once it caught up, a loss does
+not make it say `syncing` again, as before: only the pool emptied, a
+long move, and a source that comes after none do.
+
 The RPC of a node has an end to its answer: `getrawmempool` returns all
 of it (F1). The store reaches the RPC as a peer
 (`Haskoin.Store.NodePeer`), a thread that answers one message after the

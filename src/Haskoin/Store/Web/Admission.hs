@@ -204,6 +204,7 @@ import Haskoin.Store.Web.Congestion
     control,
     cpuTime,
     delays,
+    pace,
     rising,
     snooze,
     window,
@@ -571,7 +572,10 @@ data Report = Report
 -- | Run the controller and its probes, a step every half second for as long
 -- as it runs, giving each t'Report' to the function, and 'sweep' every
 -- interval of CoDel in between. It returns at once when admission control
--- is off, and starts no probe.
+-- is off, and starts no probe. After each step the probes ring every 10 ms
+-- if a long request ran or waited, and every 250 ms if none did
+-- ('Haskoin.Store.Web.Congestion.pace'): an idle store with many cores
+-- spent a tenth of a core on them.
 --
 -- The use of the cores is the time of the cores that the program used, all
 -- of its threads included, over that of its capabilities, smoothed with a
@@ -595,7 +599,9 @@ regulate a report
             let dt = max 1 (t - before)
                 now = fromIntegral (cpu - cpuBefore) / fromIntegral (dt * caps) :: Double
                 used' = used + (1 - exp (negate (fromIntegral dt / 2e9))) * (now - used)
-            (w', rtt', r) <- atomically (step d t dt used' rtt w)
+            (w', rtt', r, busy) <- atomically (step d t dt used' rtt w)
+            -- the probes ring slower while no long request runs
+            pace probes busy
             report r
             go w' used' rtt' t cpu
       go (window settings) 0 0 t0 c0
@@ -627,6 +633,7 @@ regulate a report
       resize a w'.limit t
       writeTVar a.climbing (rising settings seenNow w')
       c <- readTVar a.codel
+      waiting <- readTVar a.line
       return
         ( w',
           rtt',
@@ -637,7 +644,9 @@ regulate a report
               used = round (100 * used),
               roundTrip = round rtt',
               overloaded = c.overloaded
-            }
+            },
+          -- a long request ran in this step, or waits for a slot
+          busy > 0 || ended > 0 || full || not (Seq.null waiting)
         )
 
 -- | How full the server is.
