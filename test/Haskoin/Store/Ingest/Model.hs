@@ -225,8 +225,9 @@ initial sc =
     { machine = start sc.config 0,
       nodes =
         Map.fromList
-          [ (p, Node (if p `elem` sc.liars then Set.fromList sc.forged else Set.empty) Set.empty Set.empty False src False)
-          | (p, src) <- sc.peers
+          [ (p, Node lies Set.empty Set.empty False src False)
+          | (p, src) <- sc.peers,
+            let lies = if p `elem` sc.liars then Set.fromList sc.forged else Set.empty
           ],
       pool = Set.empty,
       confirmed = Set.empty,
@@ -509,7 +510,8 @@ nodeReads sc p msg w = case Map.lookup p w.nodes of
            in if rpc then w' {toStore = Map.adjust (|> MDone) p w.toStore} else w'
       | otherwise ->
           w
-            { nodes = Map.insert p node {told = Set.union node.told node.has, answered = node.has, swept = True} w.nodes,
+            { nodes =
+                Map.insert p node {told = Set.union node.told node.has, answered = node.has, swept = True} w.nodes,
               -- A5: parents before children, unless the world is one
               -- that breaks it
               toStore = Map.adjust (\q -> done (q |> MInv (sortOn inOrder (Set.toAscList node.has)))) p w.toStore
@@ -613,7 +615,11 @@ disturbed sc w
               sc
               (PeerDown p)
               w
-                { nodes = Map.insert p node {online = False, told = Set.empty, answered = Set.empty, swept = False} w.nodes,
+                { nodes =
+                    Map.insert
+                      p
+                      node {online = False, told = Set.empty, answered = Set.empty, swept = False}
+                      w.nodes,
                   toNode = Map.insert p Seq.empty w.toNode,
                   toStore = Map.insert p Seq.empty w.toStore
                 }
