@@ -540,6 +540,15 @@ memberTick m = do
   when moved (clearLeaving m)
   -- the tip is read after the report, as the rule of 'F.keep' asks
   tip <- fmap decoded <$> fleetTip m.redis m.keys
+  -- A move that started the pool again ('fleetRestart'), this store's or
+  -- another's, moved the tip and the count of restarts at once. The count
+  -- is read after the tip, and counted as a refill before the tip is
+  -- noted: the path into the pool reads the tip and then the count, and
+  -- so never sees the store at a tip without the emptying that took it
+  -- there. Counted at the next turn, as it was, the store said for that
+  -- turn that its mempool was in sync, and then that it was syncing
+  -- ("Haskoin.Store.Ingest").
+  noteRestarts m
   atomically (writeTVar m.tip (fromMaybe Nothing tip))
   prune m
   cacheGauges m

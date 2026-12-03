@@ -29,12 +29,13 @@ module Haskoin.Store.Manager
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, retry, writeTVar)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, retry, writeTVar)
 import Control.Exception (throwIO)
 import Haskoin.Store.Exception (bracket)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
+import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust, isNothing)
 import Data.Serialize (Serialize, decode)
@@ -74,6 +75,7 @@ import Haskoin.Node
     Peer (..),
     PeerEvent (..),
     PeerMgr,
+    Permission (..),
     WithConnection,
     chainGetBest,
     chainGetBlock,
@@ -140,7 +142,7 @@ import Haskoin.Store.Fleet.Member
     memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Ingest (Config (sweepWait), defaultConfig)
+import Haskoin.Store.Ingest (Config (operated, sweepWait), defaultConfig)
 import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
 import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
@@ -148,7 +150,7 @@ import Haskoin.Store.Validate.Coins (ensureCoinHash)
 import Haskoin.Store.Ingest.Run
   ( IngestConfig (..),
     Ingester,
-    ingestEmptiedSTM,
+    FleetPool (..),
     ingestLookSTM,
     ingestMissingSTM,
     ingestNamedSTM,
@@ -393,7 +395,7 @@ withStore cfg0 action = do
                 withBlockStore (blockStoreCfg cfg node pub db member ingest validation) $ \block_store ->
                   withAsync (nodeForwarder block_store ingest pub node_sub) $ \fwd -> do
                     link fwd
-                    withStoreFleet member ingest $
+                    withStoreFleet member $
                       withFleetEvents cfg pub member $ \events ->
                         withServing cfg serving node block_store member events $
                         action $
@@ -462,6 +464,23 @@ ownPeer cfg p
   | otherwise = do
       given <- concat <$> mapM (toSockAddr cfg.net) cfg.initPeers
       return (show p `elem` map show given)
+
+-- | Whether the options of the store name a node of the operator that
+-- gives its mempool ('Haskoin.Store.Ingest.operated'): the RPC of a node,
+-- or peers that are nodes of the operator and let the store ask for
+-- their mempools ('Haskoin.Node.PermMempool'). A node may also let a
+-- peer ask for it when it serves Bloom filters, which no option says: a
+-- store that has such a node as its only one says @unknown@ while it is
+-- away, as it did before.
+operatorNode :: StoreConfig -> Bool
+operatorNode cfg =
+  isJust cfg.nodePeerRpc
+    || (not cfg.foreignPeers && not (null cfg.initPeers) && mempoolGranted cfg.peerPermissions)
+
+-- | Whether the permissions that the nodes of 'initPeers' grant let the
+-- store ask for their mempools, on either kind of node.
+mempoolGranted :: Grants -> Bool
+mempoolGranted g = Set.member PermMempool g.core || Set.member PermMempool g.bchn
 
 -- | Whether a peer is the node that the store has through its RPC.
 isNodePeer :: Peer -> Bool
@@ -542,23 +561,17 @@ storeValidation cfg node db = forM cfg.validation $ \settings -> do
 -- an offer as soon as a transaction comes ('memberLoop'). Beside them, in
 -- a thread of its own, the member builds the entries of the fleet's cache
 -- of extended public keys that requests asked for.
-withStoreFleet :: Maybe Member -> Ingester -> IO a -> IO a
-withStoreFleet Nothing _ action = action
-withStoreFleet (Just member) ingest action =
+--
+-- Each time the member finds that the pool lost what it had, the path
+-- into the pool reads its sources again: it reads the count of that
+-- itself ('Haskoin.Store.Ingest.Run.fleet'), in its order with the moves
+-- of the tip.
+withStoreFleet :: Maybe Member -> IO a -> IO a
+withStoreFleet Nothing action = action
+withStoreFleet (Just member) action =
   withAsync (memberLoop member) $ \a ->
     withAsync (memberCacheLoop member) $ \b ->
-      withAsync (emptied 0) $ \c ->
-        withAsync (memberKeeperLoop member) $ \d -> link a >> link b >> link c >> link d >> action
-  where
-    -- each time the member finds that the pool lost what it had, the path
-    -- into the pool is told, and reads its sources again
-    emptied seen = do
-      n <- atomically $ do
-        n <- readTVar member.refills
-        when (n == seen) retry
-        return n
-      atomically (ingestEmptiedSTM ingest)
-      emptied n
+      withAsync (memberKeeperLoop member) $ \d -> link a >> link b >> link d >> action
 
 -- | Run an action with the events that the store tells its clients: those
 -- of the fleet, which a thread reads from Redis for as long as the action
@@ -685,8 +698,9 @@ blockStoreCfg cfg node pub db member ingest validation =
 -- headers of its peers too, which peers give their mempools when asked,
 -- as the model of each peer's node says ('judgeMessage'), which are
 -- nodes of the operator ('ownPeer'), which answer in order (the node
--- through its RPC), and how far the chain moved, back to where the best
--- block of the database and the best header split and on to the header.
+-- through its RPC), how far the chain moved, back to where the best
+-- block of the database and the best header split and on to the header,
+-- and what the fleet says of its pool.
 ingestCfg ::
   IORef Bool ->
   StoreConfig ->
@@ -698,7 +712,11 @@ ingestCfg ::
 ingestCfg begun cfg node db member validation =
   IngestConfig
     { net = cfg.net,
-      config = defaultConfig {sweepWait = max 1 (round (cfg.mempoolWait * 1000))},
+      config =
+        defaultConfig
+          { sweepWait = max 1 (round (cfg.mempoolWait * 1000)),
+            operated = operatorNode cfg
+          },
       member,
       -- The first time, the headers too: while the node still takes
       -- them, two thousand at a time, the database catches up with the
@@ -739,6 +757,20 @@ ingestCfg begun cfg node db member validation =
               Just split -> return (fromIntegral (top.height - split.height) + fromIntegral (b.height - split.height))
               -- no block in common: all of both
               Nothing -> return (fromIntegral top.height + fromIntegral b.height),
+      -- The tip first, then the count of emptyings: the member counts an
+      -- emptying of the pool before it notes the tip that emptied it
+      -- ('memberTick'), so a tip read here comes with its emptying.
+      fleet =
+        member <&> \m -> do
+          tip <- readTVarIO m.tip
+          best <- Q.getBestBlock db
+          emptied <- readTVarIO m.refills
+          let atTip = case (tip, best) of
+                (Just t, Just b) -> t == b
+                -- no tip, or no block: the pool is at no block of this
+                -- store's
+                _ -> False
+          return FleetPool {emptied, atTip},
       stats = cfg.stats,
       logger = withSource "Ingest" cfg.logger
     }

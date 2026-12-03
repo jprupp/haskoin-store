@@ -83,6 +83,7 @@ module Haskoin.Store.Ingest.Run
   ( Ingester,
     IngestConfig (..),
     IngestState (..),
+    FleetPool (..),
     withIngest,
     ingestState,
 
@@ -200,9 +201,31 @@ data IngestConfig = IngestConfig
     -- two blocks makes the store say that its mempool is syncing at once
     -- ('Moved').
     behind :: !(IO Int),
+    -- | what the fleet says of its pool ('FleetPool'), read when the
+    -- runner looks at whether the store is in sync: 'Nothing' without a
+    -- fleet, in tests
+    fleet :: !(Maybe (IO FleetPool)),
     stats :: !(Maybe Stats),
     logger :: !Logger
   }
+
+-- | What the fleet says of its pool, for the path into it: how many
+-- times the store found it emptied ('Haskoin.Store.Fleet.Member.refills'),
+-- and whether the fleet tip is the store's best block.
+--
+-- The runner turns a new count into 'Emptied', and a change of the
+-- second into 'AtTip', in that order, in the same pass. A move of the tip
+-- of more than 'Haskoin.Store.Fleet.Member.farthest' blocks empties the
+-- pool, and the member counts that before it notes the tip that it moved
+-- to. So the action reads the tip first and the count after: a tip read
+-- at the best block comes with the count of the emptying that took it
+-- there, and the machine never hears that the tip is there before it
+-- hears that the pool was emptied on the way.
+data FleetPool = FleetPool
+  { emptied :: !Int,
+    atTip :: !Bool
+  }
+  deriving (Eq, Show)
 
 -- | A way to read the whole mempool of a node that is no peer of the
 -- store, such as its RPC. Both actions throw when the node does not
@@ -407,10 +430,11 @@ ingestPongSTM p n = always (Ponged (Wire p) n)
 ingestLookSTM :: Ingester -> STM ()
 ingestLookSTM = always Look
 
--- | The pool lost what it had: Redis lost its data, or the pool was
--- started again. The machine is told the same when the runner dropped
--- events of peers: in both cases something may be missing that only a
--- reading of the sources brings back.
+-- | The pool lost what it had. The machine is told the same when the
+-- runner dropped events of peers: in both cases something may be missing
+-- that only a reading of the sources brings back. What the fleet empties,
+-- when Redis lost its data or the pool was started again, the runner
+-- reads itself ('fleet'), in its order with the moves of the tip.
 ingestEmptiedSTM :: Ingester -> STM ()
 ingestEmptiedSTM = always PoolLost
 
@@ -468,9 +492,16 @@ withIngest cfg action = do
   metrics <- mapM newMetrics cfg.stats
   feeds <- newTVarIO 0
   now <- milliseconds
+  -- With a fleet, the machine is not at its tip until the runner has
+  -- read that it is: what it reads at its first look.
+  seen <- fmap (\f -> f {atTip = False}) <$> sequence cfg.fleet
   let ing = Ingester {events, waiting, dropped, state, feeds, logger = cfg.logger}
-      run0 = Run {machine = start cfg.config now, peers = Map.empty, next = 0}
-  withAsync (loop cfg ing metrics run0) $ \a -> link a >> action ing
+      fresh = start cfg.config now
+      machine0 = case seen of
+        Just _ -> fst (step parentsOf (AtTip False) fresh)
+        Nothing -> fresh
+      run0 = Run {machine = machine0, peers = Map.empty, next = 0}
+  withAsync (loop cfg ing metrics seen run0) $ \a -> link a >> action ing
 
 -- | The clock of the machine.
 milliseconds :: IO Tick
@@ -504,15 +535,15 @@ data Costs = Costs
 noCosts :: Costs
 noCosts = Costs 0 0 0 0 0 0 0 0 0 mempty
 
-loop :: IngestConfig -> Ingester -> Maybe Metrics -> Run -> IO a
-loop cfg ing metrics run0 = do
+loop :: IngestConfig -> Ingester -> Maybe Metrics -> Maybe FleetPool -> Run -> IO a
+loop cfg ing metrics seen run0 = do
   t <- milliseconds
   costs <- newIORef noCosts
   saidAt <- newIORef t
   senders <- newIORef Map.empty
   witness <- newIORef noWitnessed
   pings <- newIORef Map.empty
-  loopWith senders witness costs pings saidAt cfg ing metrics run0 t
+  loopWith senders witness costs pings saidAt cfg ing metrics seen run0 t
 
 -- | The blocks that a move of the chain may take, back and in, for the
 -- store to go on saying that its mempool is in sync: a block found, or
@@ -539,10 +570,12 @@ loopWith ::
   IngestConfig ->
   Ingester ->
   Maybe Metrics ->
+  -- | what the fleet said of its pool when the runner last looked
+  Maybe FleetPool ->
   Run ->
   Tick ->
   IO a
-loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t0 run0
+loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go False seen0 t0 run0
   where
     -- who sent a transaction, for the last that came: all are dropped
     -- when there are too many, as none is needed for long
@@ -613,8 +646,8 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
             shown (holding m) <> "."
           ]
     -- with whether the machine was last told that the store is in sync,
-    -- and when it was last told the time
-    go wasSynced lastTick run = do
+    -- what the fleet said of its pool, and when it was last told the time
+    go wasSynced seen lastTick run = do
       before <- milliseconds
       timer <- registerDelay (1000 * max 0 (lastTick + 1000 - before))
       event <-
@@ -635,6 +668,15 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
       -- whether the store is in sync is looked at when it may have changed,
       -- and at every tick; and when it is not, how far the chain moved
       synced <- if looks then cfg.inSync else return wasSynced
+      -- and what the fleet says of its pool: an emptying, then where its
+      -- tip is ('FleetPool')
+      fleetNow <- case (looks, cfg.fleet) of
+        (True, Just read') -> Just <$> read'
+        _ -> return seen
+      let fleetInputs = case (seen, fleetNow) of
+            (Just before, Just after) ->
+              [Emptied | after.emptied /= before.emptied] <> [AtTip after.atTip | after.atTip /= before.atTip]
+            _ -> []
       distance <- if looks && not synced then cfg.behind else return 0
       let moved = distance > longMove
       when (moved && standing run'.machine == PoolSynced) . say LevelInfo . T.unwords $
@@ -648,6 +690,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
       lostNow <- newIORef Map.empty
       let all' =
             [Emptied | lost > 0]
+              <> fleetInputs
               <> [Synced synced | synced /= wasSynced]
               <> [Moved | moved]
               <> inputs
@@ -680,7 +723,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
         "Gave up transactions on their way to the pool, and will read the sources again: "
           <> T.intercalate ", " [shown n <> " " <> cs (reasonName why) | (why, n) <- gaveUp]
       account done machine
-      go synced (if tick then now else lastTick) run' {machine}
+      go synced fleetNow (if tick then now else lastTick) run' {machine}
     -- what an event is to the machine, with the peers named
     inputsOf run = \case
       Nothing -> return (run, [])
