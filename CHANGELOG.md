@@ -19,7 +19,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   a new empty Redis, a `FLUSHALL`, a crash with Redis put back to an
   older state, and in a copy of its database taken while it runs, without
   what a block confirmed meanwhile (`Haskoin.Store.PoolKeptSpec`, against
-  Bitcoin Core). No new version of the database: one made before has no
+  Bitcoin Core and Bitcoin Cash Node). The load logs how many it judges
+  from the records and from Redis, and its progress every 10,000; 100,000
+  records load in about 23 seconds on Bitcoin, scripts checked
+  (`haskoin-store-bench reload`). No new version of the database: one made before has no
   records, and gets them at the next load. A record that cannot be read
   stops the store with `CorruptRecord`, which names the key.
 - The take from peers tells its progress after the download too: the
@@ -126,6 +129,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs now read through. The REST API does not change.
 
 ### Changed
+- The size of the keeper's mempool is counted as it changes, where it was
+  counted over the whole map at each transaction judged: a load of 100,000
+  transactions took 175 seconds on Bitcoin, and takes 22.
 - The check of the comments of `haskell-dev docs` has nothing left to fix:
   links to names that a module does not export are code, a type and its
   constructor are told apart (`t'Name'`), slashes are escaped, and the

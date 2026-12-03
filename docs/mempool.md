@@ -156,24 +156,41 @@ with `SIGKILL` loses nothing: the kernel has what it wrote. A copy of the
 database taken while the store runs, as a server takes to upgrade a
 store, holds the mempool of that moment. A crash of the whole machine
 can lose what the kernel had not written to the disk yet, about the last
-half a minute with the settings of Linux. That was chosen: an `fsync` for
+half a minute with the default settings of Linux (the kernel writes back
+what is 30 seconds old; RocksDB is left at its default, and the store
+sets nothing). That was chosen: an `fsync` for
 each of the ten transactions of a second would cost a write to the disk
-each, for transactions that the network still has.
+each, for transactions that the network still has (measured: 1.2 ms for
+each `fdatasync`, 6 ms at the 99th percentile, about 2 % of the time of
+a disk at 15 writes a second).
 
-**What it costs**, measured on a desktop, with the build of development
-and transactions of 220 bytes:
+**What it costs**, measured on a desktop with the release build
+(`haskoin-store-bench reload`, transactions of one or two inputs, P2WPKH
+and P2PKH, real signatures, chains of up to three):
 
 | What | Cost |
 | --- | --- |
-| writing one transaction | 30 microseconds |
-| a block that takes 3,000 transactions out | 12 milliseconds, one batch |
+| writing one transaction, one batch | 12 microseconds |
+| a block that takes 3,000 transactions out | 12 milliseconds, one batch (build of development) |
 | 100,000 transactions on disk | 27 MB |
-| reading 100,000 back, for a load | half a second |
+| reading 100,000 back, for a load | 1 second |
+| judging 100,000 again, scripts checked | 22 seconds on Bitcoin, 11 on Bitcoin Cash |
 
 The load judges what it read as it judges the view, and fetches from
-Redis only what the records lack, so the records add half a second to a
-load that judges for a minute or more. They are never in memory but for
-the length of a load: the mempool is the only copy that the keeper holds.
+Redis only what the records lack, so the records add a second to the
+load. Every script is checked again: a record is taken at its word for
+nothing. The records are never in memory but for the length of a load:
+the mempool is the only copy that the keeper holds.
+
+**During a load** the store serves from Redis as before, and `/health`
+does not change: `synced` and `primed` come from the ingestion. The
+keeper judges nothing else meanwhile: an offer waits for the load, the
+events of the peers wait in the queue of the ingestion (20,000 deep;
+past that, an event of a peer is dropped and the machine told, as at any
+time), and the requests of the other stores time out after ten seconds
+and are asked again. The log says when the load starts, with how many
+transactions come from the records and how many from Redis only, then
+every 10,000 judged, then when it ends.
 
 **An older database** has no records, and needs no new version and no
 migration: the keeper writes them from its next load on. The keys `0x07`
@@ -327,7 +344,7 @@ none from them.
 | One keeper at a time | by construction, for as long as clocks agree within a lease: the lease is set in one call. A keeper that stalls longer than ten seconds and goes on can write once more after another took over; the next load of the new keeper does not see it, the next resync does |
 | The view equals the mempool | not proved: it follows by owed changes and comparisons, tested only |
 | The records read back as written, fail loudly when they cannot be read, and are made equal to the mempool | sampled and tested: `Haskoin.Store.Fleet.RecordsSpec` |
-| The pool of a store with no source comes back after a restart, a new empty Redis, a `FLUSHALL`, a crash with an older Redis, and in a copy of the database taken while it runs, without what a block confirmed meanwhile | tested against Bitcoin Core in Podman: `Haskoin.Store.PoolKeptSpec`; four of the five failed before the records |
+| The pool of a store with no source comes back after a restart, a new empty Redis, a `FLUSHALL`, a crash with an older Redis, and in a copy of the database taken while it runs, without what a block confirmed meanwhile | tested against Bitcoin Core and Bitcoin Cash Node in Podman: `Haskoin.Store.PoolKeptSpec`; four of the five failed before the records |
 
 ## Weak points
 
@@ -336,8 +353,8 @@ none from them.
 - A transaction that the mempool refused is fetched again when a node
   names it again: the store keeps no filter of recent refusals, where
   the nodes do.
-- The keeper's load judges the whole view in one go, a minute or more
-  for a full mempool, during which no transaction is judged.
+- The keeper's load judges the whole view in one go, half a minute or
+  so for a full mempool, during which no other transaction is judged.
 - Only the keeper records. A fleet that loses Redis and the database of
   its keeper at once gets back only what its next keeper recorded the
   last time it kept the pool.
