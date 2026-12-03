@@ -674,8 +674,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
         (True, Just read') -> Just <$> read'
         _ -> return seen
       let fleetInputs = case (seen, fleetNow) of
-            (Just before, Just after) ->
-              [Emptied | after.emptied /= before.emptied] <> [AtTip after.atTip | after.atTip /= before.atTip]
+            (Just was, Just is) -> [Emptied | is.emptied /= was.emptied] <> [AtTip is.atTip | is.atTip /= was.atTip]
             _ -> []
       distance <- if looks && not synced then cfg.behind else return 0
       let moved = distance > longMove

@@ -29,7 +29,7 @@ module Haskoin.Store.Manager
 where
 
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, retry, writeTVar)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (throwIO)
 import Haskoin.Store.Exception (bracket)
 import Control.Monad (forM, forM_, join, unless, when)
@@ -64,7 +64,7 @@ import Haskoin
 import Haskoin.Node
   ( Chain,
     ChainEvent (..),
-    Grants,
+    Grants (..),
     Judgement (..),
     LogLevel (..),
     Logger,
