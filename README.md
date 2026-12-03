@@ -460,8 +460,24 @@ fleet of one. Every key starts with `hs3:<network>:`.
   is gone or changed. Each forgets the fleet tip, reports unhealthy until
   the fleet has a tip again, and fills the pool again. Xpub entries are
   built again as requests ask for them.
+- **The mempool survives it.** The keeper writes its mempool through to
+  its own database, as Bitcoin Core keeps `mempool.dat`: each transaction
+  that enters with the time it entered, and each that leaves, in the batch
+  of the step that changed it. Whenever it starts from the pool (when it
+  takes the keeping, when Redis lost its data, when the pool started
+  again) it judges again what Redis and its records hold together, oldest
+  first, so that what a block confirmed meanwhile leaves. So the pool
+  comes back after a restart, a new empty Redis, a `FLUSHALL`, a Redis put
+  back to an older snapshot, a store killed, and in a copy of the
+  database taken while the store runs, without any source of the
+  mempool. A crash of the whole machine can lose the last half a minute
+  of writes, which RocksDB has not made the kernel write to the disk. Only
+  the store that keeps the pool writes; the others keep the records of
+  the last time they kept it, which a load judges again
+  (`docs/mempool.md`).
 - **When the pool starts again**, after a reorganisation deeper than 50
-  blocks, the stores fill it again too.
+  blocks, the stores fill it again too, and the keeper judges its records
+  again at the new tip.
 - **Filling the pool again** is reading the whole mempool of a
   **source**, which a store does when a source connects, when the pool
   lost what it had, when a block is taken back, and when it gave up a
@@ -1234,6 +1250,11 @@ the store, the store asks for no block, reverts none, and reports itself
 out of sync. On a main network this takes the minutes that a header sync
 takes; nothing has to be done by hand.
 
+**The records of the mempool** (key `0x48` of the default column family,
+`Haskoin.Store.Fleet.Records`) need no new version of the database and no
+migration: a database of version 25 made before them opens as it is, with
+no records, and the keeper writes them from its next load on.
+
 **Upgrading to 3.0.0** means syncing again, as above. The keys of the
 fleet in Redis are the same, but a store of 2.0.0 does not validate, and
 puts into the shared pool transactions that a store of 3.0.0 refuses:
@@ -1428,6 +1449,8 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Fleet.Member`, `Haskoin.Store.Fleet.XPub` | A fleet, and its cache |
 | `Haskoin.Store.Fleet`, `Haskoin.Store.Fleet.Pool` | The rules of the fleet tip and of the pool, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step |
+| `Haskoin.Store.Keeper`, `Haskoin.Store.Fleet.Keeper` | The mempool of the node, held by the one store that keeps the pool, and the pool in Redis made to follow it |
+| `Haskoin.Store.Fleet.Records` | The keeper's mempool written through to its database, so that the pool survives a loss of Redis |
 | `Haskoin.Store.Fleet.Atomic` | A decision made in Haskell from what Redis says, and carried out only if Redis still says the same |
 | `Haskoin.Store.Fleet.Atomic.Cells` | What a write does to one cell, said once, with the proof that a decision sees its own writes as the model of Redis has them |
 | `Haskoin.Store.Fleet.Atomic.Keys` | The questions and writes of a decision, with the kind of each key in its type |

@@ -22,11 +22,23 @@
 -- it, and the next store to ask takes it.
 --
 -- A store that takes the keeping, at its start or from another, starts
--- from the pool in Redis, which is the last keeper's view: it judges
--- every transaction of it again, the oldest first, at the time it entered
--- (@load@), as Bitcoin Core judges the transactions of its file
--- @mempool.dat@ when it starts, and takes out of Redis what it refuses.
--- So Redis is the file of the mempool of the fleet.
+-- from the pool in Redis, which is the last keeper's view, and from its
+-- own records of its mempool in its database
+-- ("Haskoin.Store.Fleet.Records"): it judges every transaction of either
+-- again, the oldest first, at the time it entered (@load@), as Bitcoin
+-- Core judges the transactions of its file @mempool.dat@ when it starts,
+-- and takes out of both what it refuses. Redis outlives any store, and
+-- the records outlive Redis: a new empty Redis, an emptied one, or one put
+-- back to an older snapshot.
+--
+-- = Writing the records
+--
+-- Each step that changes the mempool (a judgement, a package, a block, a
+-- reorganisation, a load) writes what entered and what left to the
+-- records in one batch, right after the mempool decided and before the
+-- view is told (@record@). While a store keeps the pool, its records are
+-- its mempool; a store that does not writes nothing, and its records wait
+-- for its next load.
 --
 -- = Following the tip
 --
@@ -578,8 +590,12 @@ load env tip = do
   ids <- map snd <$> pool.page 0 0
   found <- concat <$> mapM pool.bodies (chunks [i | i <- ids, not (HashSet.member i recorded)])
   let held = toJudge [(td.tx, entered td) | (Just td, _) <- found] records
-  k <- passes (newKeeper env.net env.config now) held
-  mapM_ (RocksDB.write env.db.db) (chunks (reconcileOps recorded (K.transactions k)))
+  (k, unread) <- passes (newKeeper env.net env.config now, HashSet.empty) held
+  -- a record that could not be judged, for want of what the chain says,
+  -- is left as it is, for the next load: only a refusal deletes one
+  mapM_
+    (RocksDB.write env.db.db)
+    (chunks (reconcileOps (recorded `HashSet.difference` unread) (K.transactions k)))
   env.note LevelInfo $
     T.unwords
       [ "The keeper took",
@@ -612,19 +628,22 @@ load env tip = do
       MemRef t -> fromIntegral t
       BlockRef {} -> fromIntegral td.timestamp :: Int64
     -- a child that came before its parent is judged again after it, as
-    -- long as each pass takes one more
+    -- long as each pass takes one more. Gives the mempool, and the
+    -- transactions that could not be judged for want of what the chain
+    -- says (no view of the tip, or headers that cannot say where the
+    -- chain stands)
     passes k [] = return k
     passes k todo = do
-      (k', missing) <- foldM one (k, []) todo
+      ((k', unread), missing) <- foldM one (k, []) todo
       if null missing || length missing == length todo
-        then return k'
-        else passes k' (reverse missing)
-    one (k, missing) (time, tx) =
+        then return (k', unread)
+        else passes (k', unread) (reverse missing)
+    one ((k, unread), missing) (time, tx) =
       chainFor env tip k [tx] time >>= \case
-        Nothing -> return (k, missing)
+        Nothing -> return ((k, HashSet.insert (txHash tx) unread), missing)
         Just chain -> case admit chain FromPeer tx k of
-          (Admission {verdict = Missing _ _}, k') -> return (k', (time, tx) : missing)
-          (_, k') -> return (k', missing)
+          (Admission {verdict = Missing _ _}, k') -> return ((k', unread), (time, tx) : missing)
+          (_, k') -> return ((k', unread), missing)
 
 -- | What the keeper said of a transaction that a peer sent, for the path
 -- into the pool, with the refusal if it refused it.

@@ -7,8 +7,11 @@ describes the code; it is not part of the package.
 ## In short
 
 Stores that answer from the same block must also answer from the same
-mempool. So the fleet keeps one mempool in Redis, the pool, and no store
-keeps one of its own, in RocksDB or in memory. The pool is always valid on
+mempool. So the fleet keeps one mempool in Redis, the pool, and every
+answer reads it. The store that keeps the pool, the keeper, also holds
+the node's mempool in memory and writes it through to its own database,
+so that the pool comes back when Redis loses it ([mempool.md](mempool.md));
+no store answers from those. The pool is always valid on
 top of the tip, and the two change together: each change is a decision,
 applied in one step or not at all ([concurrency.md](concurrency.md),
 "Decisions in one step"). The cost: a store without Redis knows nothing of
@@ -282,6 +285,16 @@ it gone or changed at its turn (`noteEpoch`) forgets its tip, and is
 unhealthy until the fleet has a tip again. The first turn sets one, since
 every live store reports. Then the store fills the pool again.
 
+The keeper finds the key of its lease gone too, and starts from the pool
+again: it judges again what Redis has, which is nothing now, together
+with its **records**, the copy of its mempool in its own database
+([mempool.md](mempool.md), "When Redis loses its data"). So the pool
+comes back from the keeper first, within a few seconds, and needs no
+source; the sources then bring back what the keeper never had. The same
+load brings it back after a restart with a new empty Redis, and after a
+Redis put back to an older snapshot, since the load judges the union of
+the two, oldest first.
+
 This is tested against both nodes: a store whose Valkey is emptied
 while it runs says so once, and has the mempool of its node again
 within fifteen seconds, without being started again (`valkeyFlush` in
@@ -361,10 +374,11 @@ operator says the nodes of `--peer` grant (`--peer-permission mempool`, as
 `whitebind=mempool@…` grants).
 
 **A fleet with no source** has no `--node-rpc`, no peer that serves Bloom
-filters and no `--peer` that grants `mempool`. It gets back only what its
-peers announce from then on: new transactions, and those that wallets
-broadcast again. Each of its stores says in `/health` (`mempool`) that it
-has no source.
+filters and no `--peer` that grants `mempool`. After a loss of Redis it
+gets back what its keeper recorded, and from then on what its peers
+announce: new transactions, and those that wallets broadcast again. What
+the keeper never had stays missing until it is mined. Each of its stores
+says in `/health` (`mempool`) that it has no source.
 
 ## Reading
 
@@ -442,9 +456,11 @@ refuses the offer if the tip is no longer that block.
 
 ## Weak points
 
-**1. Redis losing data.** The epoch tells the stores (see above). Until the
-peers and the node have sent the transactions again, the pool lacks them,
-and xpub entries are built again on demand.
+**1. Redis losing data.** The epoch tells the stores (see above). The
+keeper's records bring back its mempool; what it never had waits for the
+peers and the node to send it again, and xpub entries are built again on
+demand. A fleet whose keeper's database is lost with Redis, or whose new
+keeper kept the pool long ago, gets back only what that store recorded.
 
 **2. Redis eviction would corrupt the pool.** With a memory limit and a
 policy that evicts keys, Redis can drop one key of the pool and keep the
@@ -530,4 +546,5 @@ size.
 | Calling them | `src/Haskoin/Store/Fleet/Redis.hs` |
 | The script that the decisions replace, for the tests | `test/Haskoin/Store/Fleet/pool.lua`, `Oracle.hs` |
 | Offering, moving, restarting, expiring | `src/Haskoin/Store/Fleet/Member.hs` |
+| The keeper's mempool, and its records in the database | `src/Haskoin/Store/Fleet/Keeper.hs`, `src/Haskoin/Store/Fleet/Records.hs` |
 | Answering from view and pool | `src/Haskoin/Store/Database/Query/Pooled.hs` |

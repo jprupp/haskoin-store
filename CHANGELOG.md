@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The mempool survives a loss of Redis.** The keeper writes its mempool
+  through to its own database, as Bitcoin Core keeps `mempool.dat`: each
+  transaction that enters, with the time it entered, and each that
+  leaves, in one RocksDB batch for each step of the mempool, before the
+  view in Redis is told (key `0x48` of the default column family,
+  `Haskoin.Store.Fleet.Records`). Its load judges the records with the
+  view, oldest first, whenever it starts from the pool: when it takes the
+  keeping, when Redis lost its data, when the pool started again. So a
+  store with no source of the mempool has its pool back after a restart,
+  a new empty Redis, a `FLUSHALL`, a crash with Redis put back to an
+  older state, and in a copy of its database taken while it runs, without
+  what a block confirmed meanwhile (`Haskoin.Store.PoolKeptSpec`, against
+  Bitcoin Core). No new version of the database: one made before has no
+  records, and gets them at the next load. A record that cannot be read
+  stops the store with `CorruptRecord`, which names the key.
 - The take from peers tells its progress after the download too: the
   records, the join and the undo files each report their files done, out of
   the total (`PeersProgress`; the program prints `TakeStep records: 1200 of

@@ -495,6 +495,7 @@ holds:
 | --- | --- | --- |
 | `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Keeper`): set if absent or held by the caller, for ten seconds; it says which, and a keeper that finds it set anew lets its mempool go and loads the pool again |
 | the mempool of the keeper | the keeper alone | one `MVar` (`holding`): a judgement, a turn and a load each take it whole, so the mempool, the tip that it is on and what the view is owed change together |
+| the records of the mempool, key `0x48` of the store's own database | the keeper alone, while it holds the `MVar` | each step of the mempool writes what entered and what left in one RocksDB batch, before the view is told; nothing else in the store reads or writes the key, so the batch races with no other writer of it ([mempool.md](mempool.md), "When Redis loses its data") |
 | the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdraw`, which give way to the floor and to what a move left marked; what they do not write stays owed |
 | `fleet:inbox` | written by the stores that do not keep the pool, read by the keeper | each request is one `RPUSH`, taken whole by one `BLPOP` or `LPOP`: a request is judged once, by whoever keeps the pool when it is taken |
 | `fleet:answer:<number>` | the keeper writes it, the one store that asked reads it | a number drawn at random for each request; the list expires after half a minute |

@@ -90,9 +90,12 @@
 -- +-----------+------------------+-------------------------------------------+
 --
 -- Other modules keep keys of their own in the default column family:
--- @0x40@ to @0x44@ in "Haskoin.Store.Validate.State", and @0x47@, the
+-- @0x40@ to @0x44@ in "Haskoin.Store.Validate.State", @0x47@, the
 -- last refusal of a block and whether it is cleared, in
--- "Haskoin.Store.Consensus".
+-- "Haskoin.Store.Consensus", and @0x48@, the records of the mempool of
+-- the keeper, one for each transaction, in "Haskoin.Store.Fleet.Records".
+-- Those records are not the old mempool of @0x07@ and @0x08@: they are
+-- judged again whenever they are read.
 --
 -- Since version 23 the values of t'BalKey' and of t'SpenderKey' can also
 -- be written as merge records, which RocksDB combines into the value:

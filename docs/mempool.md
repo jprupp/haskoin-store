@@ -23,6 +23,11 @@ store read, is its **view**: it is told what entered, and what left and
 why. The cost: one store does the judging for the whole fleet, and a
 transaction waits for a keeper while none is there.
 
+The keeper also writes its mempool through to its own database, as
+Bitcoin Core keeps `mempool.dat`. So the pool survives what Redis does
+not: a new empty Redis, a `FLUSHALL`, a snapshot of Redis that is
+minutes old, a store killed, a machine that crashes.
+
 ## Words used here
 
 The shared words (store, node, fleet, the pool, the tip, view) are in
@@ -36,7 +41,8 @@ The shared words (store, node, fleet, the pool, the tip, view) are in
 | **judge** | Give a transaction to the mempool, which takes it or refuses it as the node does (`acceptToMemoryPool`). |
 | **departure** | A transaction that left the mempool, with the reason of the node: block, conflict, replaced, expiry, sizelimit, reorg. |
 | **owed** | A change to the view that a decision of the pool could not write yet. |
-| **load** | What a new keeper does first: judge again every transaction of the view. |
+| **load** | What a new keeper does first: judge again every transaction of the view and of its records. |
+| **records** | The keeper's mempool in its own database: each transaction with the time it entered (`Haskoin.Store.Fleet.Records`). |
 
 ## Where the mempool lives, and why there
 
@@ -85,20 +91,111 @@ an older one whatever the fee.
 ### When the keeper restarts
 
 Bitcoin Core writes its mempool to `mempool.dat` when it stops, and
-judges it again when it starts. The view is that file for the fleet: it
-outlives any store. A store that takes the keeping, at its start or from
-another, **loads** (`load`):
+judges it again when it starts. The keeper has two such files: the view,
+which outlives any store, and its records, which outlive Redis. A store
+that takes the keeping, at its start or from another, **loads** (`load`):
 
-1. it reads every transaction of the view, with the time each entered;
-2. it judges them again, the oldest first, at the time each entered, as
-   Bitcoin Core does with `mempool.dat`. A child that comes before its
-   parent is judged again after it;
-3. it makes the view equal to the mempool (`resync`): what the mempool
-   refused leaves the view.
+1. it reads its records, and every transaction of the view that the
+   records lack, each with the time it entered;
+2. it judges them all again, the oldest first, at the time each entered,
+   as Bitcoin Core does with `mempool.dat`. A child that comes before its
+   parent is judged again after it. What a block confirmed meanwhile,
+   what conflicts with the chain, what the mempool has no room for, is
+   refused;
+3. it makes the records equal to the mempool, and then the view
+   (`resync`): what the mempool refused leaves both.
 
-What the view never had, a node of the store names again when the path
-into the pool reads its mempool ([mempool-ingestion.md](mempool-ingestion.md)).
-So nothing is lost that a node still has.
+What neither had, a node of the store names again when the path into
+the pool reads its mempool ([mempool-ingestion.md](mempool-ingestion.md)).
+So nothing is lost that the keeper or a source still has.
+
+### When Redis loses its data
+
+A store that serves often has no source of the mempool: peers of
+Bitcoin Core refuse `mempool` to a store that they do not whitelist, and
+a peer announces a transaction once. Before the records, a pool lost
+with Redis came back only as its transactions were mined. On a main
+network most of a mempool is hours old.
+
+**Written through.** Each step of the mempool writes what entered, with
+the time it entered, and what left, in one batch of RocksDB, under the
+key `0x48` and the id of the transaction (`Haskoin.Store.Fleet.Records`):
+
+| Step | What is written |
+| --- | --- |
+| a transaction judged, alone or with its parent as a package | what entered, and what it replaced or evicted |
+| a block that the tip goes up through | what left: the block's transactions and what conflicts with them |
+| a reorganisation | what left, and what came back |
+| a load | the records made equal to the mempool |
+
+The batch is written right after the mempool decided and before the view
+is told. So the records never lack what the view was told by this store.
+
+**Read back** whenever the keeper starts from the pool: when it takes the
+keeping, when it finds its lease gone (Redis emptied, or started again
+without its data), when the pool was started again, and when it could not
+follow the tip. Each time, the load judges the records with the view.
+Nothing is taken at its word: a record that a block confirmed since, that
+conflicts with the chain, or that no longer fits, leaves. Only a refusal
+deletes a record: one that the load could not judge, because the store
+could not read what the chain says at the tip, waits for the next load.
+
+**The invariant.** While a store keeps the pool, its records are its
+mempool after the last step that the mempool took. Only the keeper
+writes them, because only the keeper sees each change of the mempool:
+the other stores read the view when they answer, and are told of no
+change. A store that does not keep the pool has the records of the last
+time it kept it, or none: they wait, unchanged, and its next load judges
+them with the view and makes them equal to the mempool. A step that
+fails after it wrote, because the tip moved under it, leaves the records
+one step ahead of a mempool that will take that step again.
+
+**What a crash loses.** The batches go through the write-ahead log of
+RocksDB without `fsync`, as every write of the store does. A store killed
+with `SIGKILL` loses nothing: the kernel has what it wrote. A copy of the
+database taken while the store runs, as a server takes to upgrade a
+store, holds the mempool of that moment. A crash of the whole machine
+can lose what the kernel had not written to the disk yet, about the last
+half a minute with the settings of Linux. That was chosen: an `fsync` for
+each of the ten transactions of a second would cost a write to the disk
+each, for transactions that the network still has.
+
+**What it costs**, measured on a desktop, with the build of development
+and transactions of 220 bytes:
+
+| What | Cost |
+| --- | --- |
+| writing one transaction | 30 microseconds |
+| a block that takes 3,000 transactions out | 12 milliseconds, one batch |
+| 100,000 transactions on disk | 27 MB |
+| reading 100,000 back, for a load | half a second |
+
+The load judges what it read as it judges the view, and fetches from
+Redis only what the records lack, so the records add half a second to a
+load that judges for a minute or more. They are never in memory but for
+the length of a load: the mempool is the only copy that the keeper holds.
+
+**An older database** has no records, and needs no new version and no
+migration: the keeper writes them from its next load on. The keys `0x07`
+and `0x08` of the mempool of versions before 1.16 are not reused, since
+such a database may still have them. A record that cannot be read is a
+damaged database: the store stops with `CorruptRecord`, which names the
+key, rather than lose a transaction without a word.
+
+**Rejected:**
+
+- **The persistence of Redis alone.** Its snapshots lag by minutes, and
+  a new Valkey, or a deleted dump, has none.
+- **A file written when the store stops**, as `mempool.dat`. A store that
+  is killed, or a machine that crashes, writes nothing, and a copy of the
+  database taken while the store runs would have an old file or none.
+- **Every store records the pool.** A store that does not keep the pool
+  would have to read the whole view again and again to follow it.
+
+`/health` says nothing new. The records bring back a pool that is judged
+again, which `synced`, `sourced` and `primed` already describe: a store
+with no source says `synced` once it has a peer and the chain, whatever
+the records brought back, as the owner decided.
 
 A keeper that finds the key `fleet:keeper` gone, and takes it anew,
 loads too (`holdLease` says that it was taken, not renewed). The key
@@ -229,6 +326,8 @@ none from them.
 | The proofs in Redis are the node's | tested against Bitcoin Cash Node in Podman: `Haskoin.Store.KeeperNodeSpec`, by id and by transaction, field by field with `getdsproof` |
 | One keeper at a time | by construction, for as long as clocks agree within a lease: the lease is set in one call. A keeper that stalls longer than ten seconds and goes on can write once more after another took over; the next load of the new keeper does not see it, the next resync does |
 | The view equals the mempool | not proved: it follows by owed changes and comparisons, tested only |
+| The records read back as written, fail loudly when they cannot be read, and are made equal to the mempool | sampled and tested: `Haskoin.Store.Fleet.RecordsSpec` |
+| The pool of a store with no source comes back after a restart, a new empty Redis, a `FLUSHALL`, a crash with an older Redis, and in a copy of the database taken while it runs, without what a block confirmed meanwhile | tested against Bitcoin Core in Podman: `Haskoin.Store.PoolKeptSpec`; four of the five failed before the records |
 
 ## Weak points
 
@@ -239,3 +338,11 @@ none from them.
   the nodes do.
 - The keeper's load judges the whole view in one go, a minute or more
   for a full mempool, during which no transaction is judged.
+- Only the keeper records. A fleet that loses Redis and the database of
+  its keeper at once gets back only what its next keeper recorded the
+  last time it kept the pool.
+- A store that kept the pool long ago judges its old records with the
+  view when it takes the keeping again. On Bitcoin Cash, where the first
+  seen of two spends wins, an old record can win over a transaction of
+  the view that entered after it left, if it fits again.
+- A machine that crashes can lose the last half a minute of records.

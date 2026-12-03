@@ -252,7 +252,11 @@ The model checker has a world that shows this, and that world must fail.
 - **No source.** T3 does not hold, and cannot: by A1 a transaction that
   the store missed is not announced again. A store whose peers are all
   strangers on Bitcoin, and that was not given the RPC of a node, has no
-  source. T1 and T2 still hold. The store says that it has no source in
+  source. T1 and T2 still hold. What the pool had before Redis lost it
+  is not this path's to bring back: the keeper judges again the copy of
+  its mempool in its database ([mempool.md](mempool.md), "When Redis
+  loses its data"), tested with such a store in
+  `Haskoin.Store.PoolKeptSpec`. The store says that it has no source in
   its log, for each peer that is none, and in `/health` (`mempool`). A
   test shows it: such a store lacks what its node took before it
   connected, and has it once it is given the RPC.
@@ -1116,4 +1120,8 @@ never does (U1).
   node of one store vouches for is in the pool of all.
 - The pool itself. [concurrency.md](concurrency.md), "Decisions in one
   step", says how its changes are made one step and how that is checked.
+- What the keeper brings back of its records after a loss of Redis
+  ([mempool.md](mempool.md)): no world of the model loses Redis, and
+  the machine sees the pool fill again as if the path had offered it.
+  Tested against Bitcoin Core in `Haskoin.Store.PoolKeptSpec`.
 - GHC's runtime.
