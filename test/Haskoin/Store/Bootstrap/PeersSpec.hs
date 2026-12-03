@@ -1,5 +1,6 @@
 -- | The bootstrap from the peer-to-peer network: the join that makes the
--- spent outputs, alone; then against three real nodes in Podman, a
+-- spent outputs, alone; a made-up chain whose blocks are all on the
+-- drive, started again with no peer, within its memory; then against three real nodes in Podman, a
 -- regtest chain of three thousand blocks taken from the peers, stopped a
 -- third of the way and started again while one of the nodes withholds
 -- the blocks that it is asked for, which must give what the bootstrap from the files of the
@@ -8,9 +9,9 @@
 module Haskoin.Store.Bootstrap.PeersSpec (spec) where
 
 import Conduit (awaitForever, yield, (.|))
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (Exception, finally, throwIO)
-import Control.Monad (forM_, replicateM_, unless, void, when)
+import Control.Monad (foldM_, forM_, forever, replicateM_, unless, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
@@ -18,7 +19,13 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
-import Data.Word (Word32)
+import Data.Bits (shiftR)
+import Data.Serialize qualified as S
+import Data.Word (Word32, Word64, Word8)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
+import Haskoin qualified as H
+import Haskoin.Validation.NodeFiles (diskMagic)
+import System.Mem (performMajorGC)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
   ( Address (..),
@@ -39,17 +46,18 @@ import Haskoin.Store.Bootstrap.Peers
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Validation.Common (Utxo (..))
-import System.Directory (copyFile, listDirectory)
+import System.Directory (copyFile, createDirectoryIfMissing, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Network.Socket (SockAddr)
 import System.Log.FastLogger (fromLogStr)
-import System.IO (hFlush, stdout)
+import System.IO (Handle, IOMode (..), hClose, hFlush, openBinaryFile, stdout)
 import Test.Hspec
 import Test.Podman
 
 spec :: Spec
 spec = do
   describe "the join of a bootstrap from peers" joinSpec
+  describe "a fetch from peers with every block on the drive" onDriveSpec
   usable <- runIO podmanUsable
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("bootstrap from the peers of " <> name kind) $ case usable of
@@ -333,3 +341,112 @@ waitFor secs check = go (secs * 4)
         when (n <= 0) (expectationFailure "a node did not sync")
         threadDelay 250000
         go (n - 1)
+
+-- | A fetch started again on a folder whose journal names every block of
+-- the target, as after a stop in the steps that make the undo files: it
+-- asks no peer for anything, makes the undo files, and keeps within its
+-- memory. Before the records step evaluated what it kept, the shapes of
+-- a block file held its blocks decoded: this chain took 435 MB, and
+-- takes 140 MB.
+onDriveSpec :: Spec
+onDriveSpec =
+  it "makes the undo files with no peer, within its memory" $ do
+    enabled <- getRTSStatsEnabled
+    unless enabled $ pendingWith "run with +RTS -T to measure the heap"
+    withSystemTempDirectory "haskoin-store-on-drive" $ \dir -> do
+      tip <- madeUpChain dir 250 1500
+      let source = peerSource withConnection [] False
+          fetch = fetchFromPeers H.btcRegTest source 0 2 (64 * 1024 * 1024) (dir </> "blocks") (dir </> "build")
+      (got, peak) <- peakDuring (fetch (\_ _ -> pure ()))
+      got `shouldBe` tip
+      doesFileExist (peersMarker (dir </> "build")) `shouldReturn` True
+      names <- listDirectory (dir </> "blocks")
+      sort [drop 3 n | n <- names, take 3 n == "rev"] `shouldBe` sort [drop 3 n | n <- names, take 3 n == "blk"]
+      -- 30 MB of blocks, 16 MiB for each of four sets of buckets and
+      -- the undo records of one file: about 140 MB measured
+      peak `shouldSatisfy` (< 200 * 1024 * 1024)
+
+-- | The most live memory above what was live before, while an action runs,
+-- sampled every millisecond from the figures of the last collection.
+peakDuring :: IO a -> IO (a, Word64)
+peakDuring act = do
+  performMajorGC
+  base <- (.gc.gcdetails_live_bytes) <$> getRTSStats
+  top <- newIORef base
+  let sample = forever $ do
+        live <- (.gc.gcdetails_live_bytes) <$> getRTSStats
+        atomicModifyIORef' top (\t -> (max t live, ()))
+        threadDelay 1000
+  sampler <- forkIO sample
+  r <- act `finally` killThread sampler
+  t <- readIORef top
+  pure (r, t - base)
+
+-- | The block and temporary folders of a fetch from peers that wrote so
+-- many blocks of regtest before it stopped: block files, the journal of
+-- every block and the pinned chain, with no peers marker. Each block has a
+-- coinbase of so many outputs and, from the height 101, a transaction
+-- that spends all those of the coinbase 100 blocks below; every amount is
+-- zero. Gives the hash of the last block.
+madeUpChain :: FilePath -> Word32 -> Int -> IO H.BlockHash
+madeUpChain dir count width = do
+  magic <- maybe (throwIO (userError "regtest has no disk magic")) pure (diskMagic net)
+  mapM_ (createDirectoryIfMissing True) [blocks, work]
+  journal <- openBinaryFile (work </> "journal") WriteMode
+  target <- openBinaryFile (dir </> "build" </> "peers-target") WriteMode
+  -- the block file, its handle, and how much of it is used
+  current <- newIORef (0 :: Int, Nothing :: Maybe Handle, 0 :: Int)
+  last' <- newIORef (H.headerHash net.genesisHeader)
+  let put height block = do
+        let bytes = S.encode block
+            size = B.length bytes
+        (file, h, at) <- readIORef current >>= \case
+          (file, Just h, at) | at + size + 8 <= 128 * 1024 * 1024 -> pure (file, h, at)
+          (file, opened, _) -> do
+            mapM_ hClose opened
+            let file' = maybe file (const (file + 1)) opened
+            h <- openBinaryFile (blocks </> ("blk" <> padded file' <> ".dat")) WriteMode
+            pure (file', h, 0)
+        B.hPut h (B.pack (beBytes magic <> reverse (beBytes (fromIntegral size))))
+        B.hPut h bytes
+        writeIORef current (file, Just h, at + 8 + size)
+        let hash = H.headerHash block.header
+            place = map fromIntegral [file, at + 8, size]
+        B.hPut journal (B.pack (concatMap beBytes (height : place)) <> S.encode hash)
+        B.hPut target (S.encode hash)
+        writeIORef last' hash
+        pure hash
+  genesis <- put 0 (H.genesisBlock net)
+  let next prev height = do
+        let txs = coinbase height : [spender height | height > 100]
+        root <- either (throwIO . userError) pure (H.buildMerkleRoot (map H.txHash txs))
+        put height (H.Block (H.BlockHeader 0x20000000 prev root (1700000000 + height) 0x207fffff 0) txs)
+  foldM_ next genesis [1 .. count]
+  readIORef current >>= \(_, h, _) -> mapM_ hClose h
+  hClose journal
+  hClose target
+  readIORef last'
+  where
+    net = H.btcRegTest
+    blocks = dir </> "blocks"
+    work = dir </> "build" </> "peers"
+    padded n = let t = show n in replicate (5 - length t) '0' <> t
+    script height n = B.pack ([0x76, 0xa9, 0x14] <> beBytes height <> beBytes n <> replicate 12 7 <> [0x88, 0xac])
+    coinbase height =
+      H.Tx
+        1
+        [H.TxIn (H.OutPoint nullHash 0xffffffff) (B.pack (beBytes height) <> "made up") 0xffffffff]
+        [H.TxOut 0 (script height (fromIntegral n)) | n <- [0 .. width - 1]]
+        []
+        0
+    spender height =
+      let spent = H.txHash (coinbase (height - 100))
+       in H.Tx
+            1
+            [H.TxIn (H.OutPoint spent (fromIntegral n)) "" 0xffffffff | n <- [0 .. width - 1]]
+            [H.TxOut 0 (script height maxBound)]
+            []
+            0
+    nullHash = "0000000000000000000000000000000000000000000000000000000000000000"
+    beBytes :: Word32 -> [Word8]
+    beBytes n = [fromIntegral (n `shiftR` k) | k <- [24, 16, 8, 0]]
