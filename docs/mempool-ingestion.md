@@ -780,7 +780,7 @@ property of the machine in a world and not of a function.
 A model checker in the test suite (`Haskoin.Store.Ingest.Model`) runs
 `step` itself in worlds of one to three transactions and one or two
 peers, with nodes that follow A1 to A7 and A9, through every order of
-events: 31 worlds, about 3,430,000 states.
+events: 36 worlds, about 5,160,000 states.
 [the-19-worlds.md](the-19-worlds.md) says in plain terms what a world
 is and how it is gone through.
 
