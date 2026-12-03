@@ -38,6 +38,11 @@ import Haskoin.Store.XPub.Indexer (Answer (..), Refusal (..), Settings (..), def
 newtype XPubConfig = XPubConfig {indexer :: Settings}
   deriving (Eq, Show)
 
+-- | The settings that a store starts with when it is given none: those of
+-- 'defaultSettings', one thread a core and a wait of ten seconds. They
+-- suit a store whose cores and disk serve the xpubs of its own requests;
+-- a store that wants its requests to give up sooner, or to leave cores to
+-- other work, sets its own.
 defaultXPubConfig :: XPubConfig
 defaultXPubConfig = XPubConfig {indexer = defaultSettings}
 
@@ -50,6 +55,8 @@ data Backend = Backend
     -- | in how many microseconds the job of an xpub is expected to be done,
     -- from the one estimate in its lock
     eta :: XPubSpec -> IO (Maybe Int),
+    -- | drop the entry of an xpub from the cache; 'True' when the cache
+    -- was there to ask
     delete :: XPubSpec -> IO Bool
   }
 
@@ -85,6 +92,13 @@ unpinned =
       settle = return ()
     }
 
+-- | Drop the entry of an xpub from the cache of the fleet, for
+-- @DELETE \/xpub\/:xpub@. It is for an operator or a client that wants an
+-- xpub indexed again from the database, such as one whose entry it
+-- suspects: the next request that asks for the xpub builds a new entry,
+-- and waits for it as for one never asked for. The entry is dropped for
+-- every store of the fleet, since they share it. 'True' when the cache was
+-- there to ask, whether or not it had the xpub.
 xpubDelete :: XPubs -> XPubSpec -> IO Bool
 xpubDelete xs x = xs.backend.delete x
 

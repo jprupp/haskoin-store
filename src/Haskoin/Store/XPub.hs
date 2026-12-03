@@ -128,7 +128,7 @@ data Budget = Budget
     finish :: IO (),
     -- | the job tells how many transactions it has to read, once it knows:
     -- the indexer tells from it when the job should be done
-    -- ('Haskoin.Store.XPub.Indexer.joinEstimate')
+    -- (@joinEstimate@ of "Haskoin.Store.XPub.Indexer")
     sized :: Int -> IO ()
   }
 
