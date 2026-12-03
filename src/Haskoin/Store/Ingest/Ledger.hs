@@ -24,7 +24,7 @@
 --
 -- That a function keeps every id, adds only its own, or takes away only
 -- its own and says so, and that the counts stay within the room, are
--- QuickCheck properties of "Haskoin.Store.Ingest.LedgerSpec", over random
+-- QuickCheck properties of @Haskoin.Store.Ingest.LedgerSpec@, over random
 -- sequences of every function here; the model checker of the path into
 -- the pool checks 'Haskoin.Store.Ingest.wellFormed' in every state of its
 -- worlds too.
@@ -136,7 +136,7 @@ data Reason
 -- | The places of the ids, with how many of them are transactions held,
 -- within the room for each. Its constructor is not exported: the
 -- functions below are the only ones that build a ledger, and each keeps
--- the size of the map within 'room' and 'held' within 'heldRoom'.
+-- the size of the map within @room@ and @held@ within @heldRoom@.
 data Ledger p h b = Ledger
   { room :: !Int,
     heldRoom :: !Int,

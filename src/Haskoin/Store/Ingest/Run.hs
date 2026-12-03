@@ -262,7 +262,7 @@ data Event
   | Names !Link ![TxHash]
   | -- | a peer that relays by witness id (BIP 339) named these: they are
     -- witness ids, which the machine takes as ids until it has the
-    -- transactions ('Witnessed')
+    -- transactions, as t'Witnessed' says
     NamesWitness !Link ![TxHash]
   | Came !Link !Tx
   | Lacks !Link ![TxHash]
@@ -411,7 +411,8 @@ ingestNamedSTM p hs = bulk (Names (Wire p) hs)
 -- | A peer that relays by witness id (BIP 339, @wtxidrelay@) named these
 -- transactions by their witness ids (@MSG_WTX@): Bitcoin Core does so to a
 -- peer that negotiated it. They are asked for by witness id, and taken
--- for their ids once the store has seen the transactions ('Witnessed').
+-- for their ids once the store has seen the transactions, which
+-- t'Witnessed' records.
 ingestNamedWitnessSTM :: Peer -> [TxHash] -> Ingester -> STM ()
 ingestNamedWitnessSTM p hs = bulk (NamesWitness (Wire p) hs)
 

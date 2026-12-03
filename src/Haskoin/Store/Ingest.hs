@@ -73,7 +73,7 @@
 --
 -- * __A stranger is not taken at its word.__ A peer is a node of the
 --   operator ('Own'), or a stranger. What a node of the operator names or
---   sends is /vouched for/, and the pool takes it as the node did. What
+--   sends is __vouched for__, and the pool takes it as the node did. What
 --   only strangers named is looked at by the runner before it is offered:
 --   forged, it is given up ('Forged'); if the store cannot tell, it is
 --   held until a node of the operator names it, or given up
