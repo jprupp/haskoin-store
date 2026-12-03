@@ -457,6 +457,15 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   that Bitcoin Core names at fourteen a second reaches the store at that
   pace, where it came within half a minute; the
   node through `--node-rpc` and `--node-zmq` is the way not to wait.
+- **An idle store uses a sixth of the CPU that it did.** The probes of
+  admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
+  every capability a hundred times a second, whether requests came or
+  not: on regtest with 24 capabilities, no request and no transaction,
+  a store used 11 % of a core, and 1.4 % with them off. The bell now rings every
+  250 ms while no long request runs, and every 10 ms while one does
+  (`pace`). Measured over five minutes of the release build: 32.3 CPU
+  seconds before, 5.3 after. The collector was 1.1 seconds of it both
+  times, so the RTS options are unchanged.
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
 - **The `mempool` of `/health` says how it stands in booleans, and
   never `unknown`** (the owner's decisions). This breaks clients: the
