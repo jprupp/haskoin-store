@@ -64,14 +64,17 @@
 -- end of its arena; @malloc_trim@ shrinks the end of the main arena
 -- only. The program serves after the build, and held that memory as long
 -- as it ran: 1,414 MiB after a whole build of testnet4 on 24 cores, where
--- a start on the built index holds 329 MiB. So every program that links
--- the library has one arena, which a constructor of
--- @cbits\/haskoin_store_memory.c@ sets when the program loads, before
--- the runtime starts its threads, and the build gives back what @malloc@
--- holds free at its end ('giveBackFreeMemory'): the program then held 375
--- MiB. Between the steps, a step can still take again what the steps
--- before it freed, which its budget takes out ('residentBytes'). The C
--- header says what was measured and rejected.
+-- a start on the built index holds 329 MiB. So the program of the
+-- bootstrap, the only one that builds, has one arena, which a constructor
+-- of @cbits\/haskoin_store_one_arena.c@ sets when the program loads,
+-- before the runtime starts its threads, and the build gives back what
+-- @malloc@ holds free at its end ('giveBackFreeMemory'): the program then
+-- held 375 MiB. In a process with the arenas of glibc, such as the
+-- server or the tests, it gives back less: what a thread freed at the
+-- end of an arena other than the main one stays, below 32 MiB an arena.
+-- Between the steps, a step can still take again what the steps before it
+-- freed, which its budget takes out ('residentBytes'). The C header says
+-- what was measured and rejected.
 module Haskoin.Store.Settled.Build.Machine
   ( readMachine,
     budgetOf,
@@ -153,8 +156,9 @@ residentBytes = do
     Just bytes -> pure bytes
     Nothing -> error "residentBytes: /proc/self/status has no VmRSS field in kB"
 
--- | Gives the system back every whole page that @malloc@ holds free:
--- see the head of the module. With a C library other than the one of
+-- | Gives the system back every whole page that @malloc@ holds free, in
+-- a process of one arena: see the head of the module. With more arenas,
+-- the free end of each arena but the main one stays. With a C library other than the one of
 -- GNU, it does nothing. @haskoin_store_give_back_free_memory@ of
 -- @cbits\/haskoin_store_memory.h@; safe, as it walks every free block.
 foreign import ccall safe "haskoin_store_give_back_free_memory"

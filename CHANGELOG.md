@@ -199,6 +199,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- The test of `giveBackFreeMemory` runs its steps in a process of its
+  own with one arena of `malloc`, as the program of the bootstrap has, in
+  a heap in use (`MachineSpec`). In the suite, a thread could take an arena
+  that other threads had used, whose free end `malloc_trim` does not
+  shrink, and the test failed on the owner's server, 8 KiB given back of
+  16 MiB. The bootstrap, with its one arena, was not affected.
 - **A bootstrap from peers keeps within `--memory` after the last block**
   (`Haskoin.Store.Bootstrap.Peers`, the records step): the shape of each
   block was left unevaluated and kept the block decoded until its file was

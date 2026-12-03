@@ -4,12 +4,16 @@
 module Haskoin.Store.Settled.Build.MachineSpec (spec) where
 
 import Control.Concurrent (forkOS)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, throwIO, try)
-import Control.Monad (replicateM)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
+import Control.Exception (SomeException, finally, throwIO, try)
+import Control.Monad (forM, replicateM, unless)
+import Data.Maybe (isJust)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Utils (fillBytes)
 import Haskoin.Store.Settled.Build.Machine
+import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.Exit (ExitCode (..))
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.Hspec
 
 spec :: Spec
@@ -47,12 +51,43 @@ spec = do
       groupsAbove "/" `shouldBe` []
 
   describe "giveBackFreeMemory" $ do
-    it "gives back the blocks that a thread freed between blocks still in use" $ do
+    child <- runIO (isJust <$> lookupEnv childVariable)
+    if child
+      then it childItem givesBack
+      else it "gives back what a thread freed, in a process of one arena whose heap is in use" $ do
+        (code, out, err) <- inChild
+        unless (code == ExitSuccess) $
+          expectationFailure (unlines ["the child process ended " <> show code, out, err])
+  where
+    mib = 1024 * 1024 :: Int
+    -- The test runs in a process of its own: this program again, which
+    -- runs only the item 'childItem' when the variable is set. In the
+    -- suite, a new thread takes whichever arena of malloc glibc gives it,
+    -- often one that other threads used, and malloc_trim does not shrink
+    -- the free end of an arena other than the main one: the test failed
+    -- so on the owner's server. The child has one arena, the main one, as
+    -- the program of the bootstrap has (glibc's tunable here,
+    -- cbits/haskoin_store_one_arena.c there), and the bootstrap is the
+    -- only program that calls giveBackFreeMemory.
+    childVariable = "HASKOIN_STORE_GIVE_BACK_CHILD"
+    childItem = "in a process of its own"
+    inChild = do
+      self <- getExecutablePath
+      outer <- filter ((`notElem` [childVariable, "GLIBC_TUNABLES"]) . fst) <$> getEnvironment
+      tunables <- maybe "" (<> ":") <$> lookupEnv "GLIBC_TUNABLES"
+      let vars = [(childVariable, "1"), ("GLIBC_TUNABLES", tunables <> "glibc.malloc.arena_max=1")]
+          path = "/Haskoin.Store.Settled.Build.Machine/giveBackFreeMemory/" <> childItem <> "/"
+      -- --fail-on=empty: a path that names no item fails, rather than pass
+      readCreateProcessWithExitCode (proc self ["--fail-on=empty", "--match", path]) {env = Just (vars <> outer)} ""
+    givesBack = withUsedHeap $ do
       raiseLimits
       (holding, kept) <- onNewThread $ do
         -- 16 blocks of 1 MiB, each written whole so that its pages are
-        -- resident, and a small block after each, which stays: free()
-        -- alone gives none of them back
+        -- resident, and a small block after each, which stays. In a used
+        -- heap, the small blocks, and those of residentBytes, come from
+        -- free chunks of the arena: the big ones are side by side at its
+        -- end, and freed they join the free end, which free() keeps up to
+        -- 32 MiB of
         blocks <- replicateM 16 ((,) <$> mallocBytes mib <*> mallocBytes 64)
         mapM_ (\(block, _) -> fillBytes block 1 mib) blocks
         holding <- residentBytes
@@ -61,17 +96,34 @@ spec = do
       giveBackFreeMemory
       held <- residentBytes
       mapM_ free kept
-      -- 16 blocks of 1 MiB are 16 MiB, of which each gives back its whole
-      -- pages, 255 of 4 KiB at least: 15.9 MiB. At least 12 MiB, since
-      -- the process moves meanwhile: beside other test processes, 14.8
-      -- MiB were seen
+      -- 16 blocks of 1 MiB are 16 MiB, of which 15.9 MiB of whole pages.
+      -- At least 12 MiB, since the process moves meanwhile. With the
+      -- arenas of glibc for many threads, the same steps in the same heap
+      -- gave back between nothing and 1 MiB: malloc_trim does not shrink
+      -- the free end of an arena other than the main one. The suite saw
+      -- 8 KiB on the owner's server.
       -- both readings, so that a failure says which one moved
       (holding, held, holding - held >= 12 * 1024 * 1024) `shouldSatisfy` (\(_, _, enough) -> enough)
-    -- A thread that frees everything at the end of an arena of its own
-    -- keeps it: that needs the one arena of the program of the bootstrap
-    -- (cbits/haskoin_store_one_arena.c), which the tests do not link.
-  where
-    mib = 1024 * 1024 :: Int
+    -- A heap as a bootstrap has it in its course: 128 MiB live, and 64
+    -- threads of the system alive, each of which took 4,096 blocks of
+    -- malloc, from 16 bytes to 2 KiB, and freed half of them. What malloc
+    -- holds free then is given back first, so that the test counts only
+    -- what its own steps free.
+    withUsedHeap action = do
+      live <- mallocBytes (128 * mib)
+      fillBytes live 1 (128 * mib)
+      stop <- newEmptyMVar
+      ready <- replicateM 64 newEmptyMVar
+      mapM_ (forkOS . leaveFree stop) ready
+      mapM_ takeMVar ready
+      giveBackFreeMemory
+      action `finally` (putMVar stop () >> free live)
+    leaveFree stop ready = do
+      pairs <- forM [0 .. 2047] $ \i -> (,) <$> mallocBytes (16 * (1 + i `mod` 128)) <*> mallocBytes 64
+      mapM_ (free . fst) pairs
+      putMVar ready ()
+      () <- readMVar stop
+      mapM_ (free . snd) pairs
     -- A block of 16 MiB, which malloc maps alone, freed: as in a build,
     -- malloc then takes the blocks below that size from its arenas, and
     -- keeps up to 32 MiB free at the end of an arena

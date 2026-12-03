@@ -38,10 +38,16 @@
  * MB on 16 threads 20% slower at most, as the threads wait for each
  * other in malloc and free.
  *
- * The contract. haskoin_store_give_back_free_memory gives the system
- * every whole page that malloc holds free, with malloc_trim(0); the
- * memory stays the process's to take again with malloc. With a C library
- * other than the one of GNU, the call does nothing.
+ * The contract. In a process of one arena, as the program of the
+ * bootstrap, haskoin_store_give_back_free_memory gives the system every
+ * whole page that malloc holds free, with malloc_trim(0); the memory
+ * stays the process's to take again with malloc. With more arenas, it
+ * gives back the free blocks inside each arena but not the free end of
+ * an arena other than the main one, which free() keeps up to the trim
+ * threshold, 32 MiB after a block of 16 MiB: in a test process with an
+ * arena that other threads had used, 16 blocks of 1 MiB freed at its end
+ * gave back nothing, and 16 MiB with one arena. With a C library other
+ * than the one of GNU, the call does nothing.
  *
  * Haskoin.Store.Settled.Build.Machine.giveBackFreeMemory is the Haskell
  * binding.
