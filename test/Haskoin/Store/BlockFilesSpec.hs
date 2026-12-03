@@ -1,7 +1,7 @@
 module Haskoin.Store.BlockFilesSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently_, withAsync, wait)
-import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar, modifyTVar')
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
 import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, replicateM, unless, when)
 import Data.ByteString qualified as B
@@ -195,15 +195,22 @@ spec = describe "the block files" $ do
                 atomically (modifyTVar' published ((pb, pu, b, undo) :))
               atomically (writeTVar done True)
             reader k = do
+              -- each turn waits for a block more, or for the end: a loop of
+              -- reads alone allocates nothing, so GHC cannot stop it, and
+              -- eight of them held every capability from the writer and the
+              -- collector on a server of four cores
               let go seen = do
-                    ps <- readTVarIO published
-                    finished <- readTVarIO done
+                    (ps, finished) <- atomically $ do
+                      ps <- readTVar published
+                      finished <- readTVar done
+                      when (length ps == seen && not finished) retry
+                      return (ps, finished)
                     bad <- fmap or . forM (take 20 (drop (k * 3) ps)) $ \(pb, pu, b, undo) -> do
                       okb <- holds bf pb b
                       oku <- holdsUndo bf pu b.header.prev undo
                       return (not (okb && oku))
                     when bad (fail "a reader read what was not written")
-                    unless finished (go (seen + length ps))
+                    unless finished (go (length ps))
               go (0 :: Int)
         withAsync writer $ \w -> do
           forConcurrently_ [0 .. 7] reader
