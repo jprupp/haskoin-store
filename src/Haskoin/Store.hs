@@ -19,10 +19,10 @@
 --
 -- = Running a store
 --
--- 'withStore' starts everything from a 'StoreConfig': the connection to
+-- 'withStore' starts everything from a t'StoreConfig': the connection to
 -- Redis, the database, the node, the block store that imports data, and the
--- store's membership of its fleet. The 'Store' it returns has a
--- 'DatabaseReader'; query it with the functions of
+-- store's membership of its fleet. The t'Store' it returns has a
+-- t'DatabaseReader'; query it with the functions of
 -- "Haskoin.Store.Database.Query", which take the reader and run in 'IO'.
 --
 -- @
@@ -36,7 +36,7 @@
 --
 -- * "Haskoin.Store.Data": types of the data returned by the store and the API.
 -- * "Haskoin.Store.Common": helpers for paging, ordering and deriving
---   addresses, and 'StoreRead', the queries of a store as a record of
+--   addresses, and t'StoreRead', the queries of a store as a record of
 --   functions in 'IO'.
 -- * "Haskoin.Store.Database.Reader": opening the RocksDB database.
 -- * "Haskoin.Store.Database.Query": queries of the chain in RocksDB, as
@@ -88,7 +88,7 @@
 --   "Haskoin.Store.Database.Types".
 --
 -- * __Plain functions in 'IO'.__ Queries take the database reader, or a
---   'StoreRead' record of them, which the web server builds with the
+--   t'StoreRead' record of them, which the web server builds with the
 --   fleet's entries of xpubs in Redis in front of the queries about them. Nothing runs in a stack of
 --   monad transformers, except the conduits that merge sorted streams. The
 --   web server runs on WAI with a router of its own.

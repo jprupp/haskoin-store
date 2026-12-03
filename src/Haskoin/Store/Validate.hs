@@ -332,7 +332,7 @@ unspentCoin u = case u.block of
 -- block. They say of a transaction that names one that its input is
 -- missing. So such an output is no coin here either, and the verdict is
 -- the node's. The import writes no unspent output for them
--- ('Haskoin.Store.Logic.addChainTx'), as a bootstrap writes none; a
+-- (@addChainTx@ of "Haskoin.Store.Logic"), as a bootstrap writes none; a
 -- database of an earlier version still has them, and this keeps them
 -- out of validation.
 storeCoin :: Network -> Unspent -> Maybe Utxo

@@ -53,7 +53,7 @@
 -- Since database version 23 the balances of the addresses of a block and
 -- the spenders of the outputs that it spends are not read at all: the
 -- block writes how they change, as merge records, and RocksDB works out
--- the values when they are read ('addChainTx',
+-- the values when they are read (@addChainTx@,
 -- "Haskoin.Store.Database.Merge").
 --
 -- = Validation comes first
@@ -72,7 +72,7 @@
 --
 -- * __An output that the block makes is not read from the database__ by
 --   these rules. They find it in the changes of the batch, as each
---   transaction is applied after those that it spends ('readAheadBlock').
+--   transaction is applied after those that it spends (@readAheadBlock@).
 --   Validation reads them where the node checks BIP 30.
 --
 -- * __Only a coinbase is looked up in the chain__, in case it is confirmed
@@ -94,7 +94,7 @@
 -- not exist, that the chain has as spent, or that an earlier transaction
 -- of the block spent, is not there to be read, and the block is an
 -- 'Orphan'. A transaction that spends one output twice stops the batch
--- too, when it comes to spend what it just spent ('addChainTx'): a look
+-- too, when it comes to spend what it just spent (@addChainTx@): a look
 -- in the changes of the batch, in memory.
 module Haskoin.Store.Logic
   ( ImportException (..),
@@ -206,7 +206,7 @@ data ImportException
     -- of those files (@docs\/tip-layer.md@, "Reorganisations")
     BelowFold
   | -- | tip layer: the database does not say where an output that the block
-    -- spent was made (t'Haskoin.Store.Database.Types.SpentKey')
+    -- spent was made, under its t'Haskoin.Store.Database.Types.SpentKey'
     SpentNotFound
   deriving (Eq, Ord, Exception)
 
@@ -635,7 +635,7 @@ prepareTx net tx =
 --
 -- The balances of the addresses of the block, and the groups of spenders
 -- of the outputs that it spends, are not read: they are changed without
--- being read ('addChainTx'). It says how long the read took, as
+-- being read (@addChainTx@). It says how long the read took, as
 -- t'ReadTimes'.
 --
 -- The second list is of outputs that validation looks up besides
@@ -848,7 +848,7 @@ prepareTxData br tt tx us =
 -- the only block that paid it is reverted, has none.
 --
 -- The import of a block does not go through here: it changes a balance
--- without reading it ('addChainTx'). This is for taking a block out.
+-- without reading it (@addChainTx@). This is for taking a block out.
 modifyBalance :: Writer -> Address -> (Balance -> Balance) -> IO ()
 modifyBalance wr a f = do
   b <- f . fromMaybe (zeroBalance a) <$> getBalance wr a

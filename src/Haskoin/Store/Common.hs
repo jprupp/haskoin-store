@@ -10,13 +10,13 @@
 --
 -- Interfaces shared by every part of the store.
 --
--- 'StoreRead' is the queries that the web server asks about blocks,
+-- t'StoreRead' is the queries that the web server asks about blocks,
 -- transactions, addresses and extended public keys, as a record of functions
 -- in 'IO': "Haskoin.Store.Database.Query.Pooled" gives them for the RocksDB
 -- database with the fleet's pool on top, and the web server puts the cache
 -- of xpubs in front of some.
 --
--- This module also has helpers for pagination ('Limits'), for deriving
+-- This module also has helpers for pagination (the type t'Limits'), for deriving
 -- addresses from extended public keys ('scanXPubBals'), for the order of
 -- transactions and outputs ('txRefKey', 'unspentKey'), and for merging sorted
 -- streams.
@@ -227,7 +227,7 @@ data StoreRead = StoreRead
     -- | whole mempool, newest first
     getMempool :: IO [(UnixTime, TxHash)],
     -- | page of the mempool, newest first, from the offset and limit of the
-    -- 'Limits'; its start is ignored
+    -- t'Limits'; its start is ignored
     getMempoolPage :: Limits -> IO [(UnixTime, TxHash)],
     -- | transactions involving any of the addresses, newest first, without
     -- duplicates
@@ -308,7 +308,7 @@ instance Serialize Replaced where
   put r = put r.by >> put r.height
   get = Replaced <$> get <*> get
 
--- | Blocks for which a 'Replaced' is kept: 2016, two weeks of blocks of ten
+-- | Blocks for which a t'Replaced' is kept: 2016, two weeks of blocks of ten
 -- minutes, as long as a mempool keeps a transaction by default
 -- (@--mempool-timeout@). A wallet that has not looked for two weeks finds
 -- the transaction unknown.
@@ -328,7 +328,7 @@ getActiveBlock r bh =
 -- The store used to answer with such transactions, marked as deleted, so
 -- that a wallet could say what became of a payment. Some clients do not
 -- look at the mark, and took a payment that will never happen for one that
--- is pending. So every 'StoreRead' leaves them out, and to the API a
+-- is pending. So every t'StoreRead' leaves them out, and to the API a
 -- deleted transaction is one that the store does not know. Since database
 -- version 22 nothing is kept of them at all; this is for the bodies that
 -- version 20 left in a database that was migrated.
@@ -337,7 +337,7 @@ notDeleted (Just td) | td.deleted = Nothing
 notDeleted found = found
 
 -- | Data of a transaction, or 'Nothing' if it is unknown or was deleted.
--- The same as the query of a 'StoreRead' now that it leaves deleted
+-- The same as the query of a t'StoreRead' now that it leaves deleted
 -- transactions out.
 getActiveTxData :: StoreRead -> TxHash -> IO (Maybe TxData)
 getActiveTxData r th =
@@ -629,7 +629,7 @@ data StoreEvent
   | -- | a peer rejected a transaction, with a code and a reason
     StoreTxReject !Peer !TxHash !RejectCode !ByteString
 
--- | Apply the offset and limit of 'Limits' to a list. The start is ignored.
+-- | Apply the offset and limit of t'Limits' to a list. The start is ignored.
 applyLimits :: Limits -> [a] -> [a]
 applyLimits Limits {..} = applyLimit limit . applyOffset offset
 
@@ -702,8 +702,8 @@ nub' = H.toList . H.fromList
 
 -- | A 'Control.Monad.forever' that stays a flat loop in any monad.
 -- 'Control.Monad.forever' sequences with @*>@; monad-logger's @LoggingT@ leaves @*>@ at its default
--- @(id <$ a) <*> b@ and @ReaderT@ defines @>>@ as @*>@, so a loop that is
--- polymorphic in its monad and not specialised by GHC keeps an @<*>@
+-- @(id \<$ a) \<*> b@ and @ReaderT@ defines @>>@ as @*>@, so a loop that is
+-- polymorphic in its monad and not specialised by GHC keeps an @\<*>@
 -- continuation frame and two thunks per iteration for its whole lifetime.
 -- Sequencing with @>>=@ only is a tail call in all these stacks.
 loopForever :: (Monad m) => m a -> m b
@@ -794,7 +794,7 @@ joinDescStreams key xs = do
 -- order: by block position, and between mempool transactions that arrived in
 -- the same second, by the bytes of their hashes in increasing order.
 --
--- The tie order is not the derived 'Ord' of 'TxRef', which would sort the
+-- The tie order is not the derived 'Ord' of t'TxRef', which would sort the
 -- hashes in decreasing order. It is the order of the database keys, which
 -- serialize the hash after the block position, and of the Redis sorted sets
 -- of the cache, which break ties between equal scores by the bytes of the

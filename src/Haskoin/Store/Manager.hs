@@ -231,7 +231,7 @@ data Store = Store
     nodeLinks :: !(Maybe NodeLinks)
   }
 
--- | Configuration for a 'Store'.
+-- | Configuration for a t'Store'.
 data StoreConfig = StoreConfig
   { -- | max peers to connect to
     maxPeers :: !Int,
@@ -362,10 +362,11 @@ data StoreConfig = StoreConfig
 -- when the action returns, and an exception in any component is re-thrown in
 -- the calling thread.
 --
--- Redis is connected first (if 'redis' is set), and a store that cannot
--- reach it stops there with a 'StartupError' that says why. Then the
--- database is opened, with a thread that watches it for write stalls
--- (@withStalls@), then the node, the block store and the cache.
+-- Redis is connected first (if @redis@ is set), and a store that cannot
+-- reach it stops there with a t'Haskoin.Store.Startup.StartupError' that
+-- says why. Then the database is opened, with a thread that watches it for
+-- write stalls (@withStalls@), then the node, the block store and the
+-- cache.
 withStore ::
   StoreConfig ->
   (Store -> IO a) ->
@@ -427,7 +428,7 @@ withStore cfg0 action = do
 -- An address of ZeroMQ that cannot be read stops the store, as any
 -- option that makes no sense does.
 --
--- Given too is whether each connection to the node is up (t'NodeLinks'),
+-- Given too is whether each connection to the node is up, a t'NodeLinks',
 -- for @\/health@. The node takes a slot of the peer manager, which counts
 -- it among its peers: the store gives that one more slot ('nodeCfg'),
 -- so that @--max-peers@ counts the peers of the network alone.
@@ -757,10 +758,10 @@ ingestCfg begun cfg node db member validation =
     }
 
 -- | Serve the peers of the node while an action runs, if the store
--- serves (t'Haskoin.Store.Peer.Peering'): the application of the store learns the block
--- store and the member, the node learns the tip of the store, and every
--- transaction that enters the pool of the fleet is passed to the node to
--- announce ('relayPool').
+-- serves, as t'Haskoin.Store.Peer.Peering' says: the application of the store
+-- learns the block store and the member, the node learns the tip of the
+-- store, and every transaction that enters the pool of the fleet is passed
+-- to the node to announce ('relayPool').
 withServing :: StoreConfig -> Serving -> Node -> BlockStore -> Maybe Member -> Publisher StoreEvent -> IO a -> IO a
 withServing cfg serving node block_store member events action
   | not cfg.peering.serve = action

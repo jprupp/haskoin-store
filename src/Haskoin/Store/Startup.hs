@@ -24,7 +24,7 @@
 -- failed, deep down, but not what it was for: the operator has to guess
 -- which of the store's connections it was, and how to fix it.
 --
--- This module turns each of those failures into a 'StartupError': one
+-- This module turns each of those failures into a t'StartupError': one
 -- paragraph that names the thing that is missing, the setting that points
 -- at it (option and environment variable), and the usual fix. The program
 -- prints it and exits with status 1, without the backtrace of an uncaught
@@ -93,7 +93,7 @@ newtype StartupError = StartupError Text
 instance Exception StartupError where
   displayException (StartupError t) = T.unpack t
 
--- | Throw a 'StartupError' made of these lines, joined with spaces.
+-- | Throw a t'StartupError' made of these lines, joined with spaces.
 failWith :: [Text] -> IO a
 failWith = throwIO . StartupError . T.unwords
 
@@ -128,7 +128,7 @@ redisConnectInfo = \case
 -- | Connect to the Redis of the fleet at this URL (empty for the default,
 -- @redis:\/\/localhost:6379@, and @unix:PATH@ for a Unix socket, as
 -- 'redisConnectInfo' reads it), and make sure that it answers: a ping must
--- come back as @PONG@. Throws a 'StartupError' that says what went wrong:
+-- come back as @PONG@. Throws a t'StartupError' that says what went wrong:
 -- the URL is not one of Redis, nothing listens there, the name of the host
 -- is unknown, Redis wants a password or another one, or it does not answer
 -- within five seconds.
@@ -239,7 +239,7 @@ described e
     why = displayException e
 
 -- | Make the data directory of the store, and its parents, if they are not
--- there. Throws a 'StartupError' that names the directory and the option
+-- there. Throws a t'StartupError' that names the directory and the option
 -- (@--dir@, @DIR@) if it cannot be made.
 makeDataDirectory :: FilePath -> IO ()
 makeDataDirectory dir =

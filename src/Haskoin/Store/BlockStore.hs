@@ -17,8 +17,8 @@
 --
 -- When the best header of the node is ahead of the best block in the database,
 -- the block store picks one online peer as its syncing peer and asks it for
--- blocks in batches of 'blockWindow'. Only a peer that has announced the next
--- block is picked ('Known'): the peers that have are pinged, and the first to
+-- blocks in batches of @blockWindow@. Only a peer that has announced the next
+-- block is picked (@Known@): the peers that have are pinged, and the first to
 -- answer is the one, or a late one if none answers within 'blockPing'. Each
 -- block is imported as soon as it arrives. If the best block of the database is no longer in the main chain of
 -- headers, blocks are reverted until it is. A syncing peer that delivers

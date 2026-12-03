@@ -187,7 +187,7 @@ data Serving = Serving
     -- never goes back to, as Bitcoin Core latches it
     caughtUp :: !(IORef Bool),
     -- | the transactions of peers offered again to the pool now, at most
-    -- 'retryMost'
+    -- @retryMost@
     retrying :: !(TVar Int)
   }
 
