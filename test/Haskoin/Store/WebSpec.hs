@@ -198,13 +198,13 @@ spec = do
         field k v = case v of
           Object o -> KeyMap.lookup k o
           _ -> Nothing
-    it "adds whether a source is connected and whether it was ever synced, and renames nothing" $ do
-      let lone = withPoolState False True pool
-      field "source" lone `shouldBe` Just (Bool False)
-      field "ever-synced" lone `shouldBe` Just (Bool True)
-      mapM (`field` lone) ["sources", "sync"] `shouldBe` Just [Number 0, String "synced"]
-      field "source" (withPoolState True False pool) `shouldBe` Just (Bool True)
-      field "ever-synced" (withPoolState True False pool) `shouldBe` Just (Bool False)
+    it "says how the mempool stands in three booleans, in place of the word sync" $ do
+      let lone = withPoolState True False True pool
+      mapM (`field` lone) ["synced", "sourced", "primed"] `shouldBe` Just (map Bool [True, False, True])
+      field "sync" lone `shouldBe` Nothing
+      field "sources" lone `shouldBe` Just (Number 0)
+      mapM (`field` withPoolState False True False pool) ["synced", "sourced", "primed"]
+        `shouldBe` Just (map Bool [False, True, False])
   describe "decodeTxBody" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

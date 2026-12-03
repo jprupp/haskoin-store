@@ -161,7 +161,9 @@ data Node = Node
     -- ever since
     answered :: !(Set H),
     online :: !Bool,
-    source :: !Bool
+    source :: !Bool,
+    -- | whether it read a request for its mempool on this connection
+    swept :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -223,7 +225,7 @@ initial sc =
     { machine = start sc.config 0,
       nodes =
         Map.fromList
-          [ (p, Node (if p `elem` sc.liars then Set.fromList sc.forged else Set.empty) Set.empty Set.empty False src)
+          [ (p, Node (if p `elem` sc.liars then Set.fromList sc.forged else Set.empty) Set.empty Set.empty False src False)
           | (p, src) <- sc.peers
           ],
       pool = Set.empty,
@@ -360,17 +362,16 @@ feed sc input w = do
     -- behind empties it when it moves there
     check "the pool is said to be in sync while the fleet tip is not at the best block" w.atTip
     --
-    -- A source that goes is not asked about. It cannot make another one
-    -- answer: it only takes away one that had not answered yet, and a
-    -- source that had answered may be read again meanwhile, for a node of
-    -- the operator to vouch for a stranger's transaction, which does not
-    -- start the count again ('Haskoin.Store.Ingest.settleUp'). What the
-    -- pool has is still checked below.
-    case input of
-      PeerDown _ -> return ()
-      _ ->
-        check "the pool is said to be in sync while a source has not answered for its mempool" $
-          and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, sourceHere p]
+    -- Each source has read a request for its mempool on this connection.
+    -- Another request may be on its way: a source that answered may be
+    -- read again for a node of the operator to vouch for a stranger's
+    -- transaction, which does not start the count again
+    -- ('Haskoin.Store.Ingest.settleUp'), and the store may say that it
+    -- is in sync meanwhile, when another source goes or the pool answers.
+    -- What the pool has of what a node of the operator named is checked
+    -- next.
+    check "the pool is said to be in sync while a source has not answered for its mempool" $
+      and [n.swept | n <- Map.elems w.nodes, n.online, n.source]
     check "the pool is said to be in sync and lacks a transaction that a node of the operator named and has" $
       and
         [ Set.filter (`Set.member` node.answered) node.has `Set.isSubsetOf` Set.union (settled w) (unread p)
@@ -384,10 +385,13 @@ feed sc input w = do
   unless (any sourceHere (Map.keys w.nodes)) $
     check "with no source, the pool is not said to be in sync exactly when a peer, the blocks and the tip are there" $
       (standing after == PoolSynced) == (or [n.online | n <- Map.elems w.nodes] && w.inSync && w.atTip)
-  -- and a pool that lost what it had is not in sync, nor one whose chain
-  -- moved far
+  -- and a pool that lost what it had is not in sync while a source can
+  -- give it back (with none, nothing can, and the rule above holds), nor
+  -- one whose chain moved far
   case input of
-    Emptied -> check "the pool lost what it had and is still said to be in sync" (standing after /= PoolSynced)
+    Emptied
+      | any sourceHere (Map.keys w.nodes) ->
+          check "the pool lost what it had and is still said to be in sync" (standing after /= PoolSynced)
     Moved -> check "the chain moved far and the pool is still said to be in sync" (standing after /= PoolSynced)
     _ -> return ()
   -- Until the store first has its blocks, nothing that a peer names or
@@ -500,10 +504,12 @@ nodeReads sc p msg w = case Map.lookup p w.nodes of
     -- the RPC of a node says when it has named all of it, an empty
     -- mempool too
     MSweep
-      | Set.null node.has -> if rpc then w {toStore = Map.adjust (|> MDone) p w.toStore} else w
+      | Set.null node.has ->
+          let w' = w {nodes = Map.insert p node {swept = True} w.nodes}
+           in if rpc then w' {toStore = Map.adjust (|> MDone) p w.toStore} else w'
       | otherwise ->
           w
-            { nodes = Map.insert p node {told = Set.union node.told node.has, answered = node.has} w.nodes,
+            { nodes = Map.insert p node {told = Set.union node.told node.has, answered = node.has, swept = True} w.nodes,
               -- A5: parents before children, unless the world is one
               -- that breaks it
               toStore = Map.adjust (\q -> done (q |> MInv (sortOn inOrder (Set.toAscList node.has)))) p w.toStore
@@ -607,7 +613,7 @@ disturbed sc w
               sc
               (PeerDown p)
               w
-                { nodes = Map.insert p node {online = False, told = Set.empty, answered = Set.empty} w.nodes,
+                { nodes = Map.insert p node {online = False, told = Set.empty, answered = Set.empty, swept = False} w.nodes,
                   toNode = Map.insert p Seq.empty w.toNode,
                   toStore = Map.insert p Seq.empty w.toStore
                 }

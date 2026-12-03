@@ -4028,14 +4028,17 @@ getPeersInformation mgr =
 -- haskoin-store-data, and a client made with it reads the rest and passes
 -- over the field.
 --
--- = Whether the mempool has a source, and was ever synced
+-- = How the mempool stands, in three booleans
 --
--- The @mempool@ object has two fields that are not of
--- 'Haskoin.Store.Data.MempoolHealth' either ('withPoolState'): @source@,
--- whether the store has at least one source of a whole mempool now, and
--- @ever-synced@, whether its mempool has been @synced@ at least once since
--- it started. Its @sync@ is never @unknown@ ("Haskoin.Store.Ingest",
--- 'Haskoin.Store.Ingest.standing').
+-- The @mempool@ object says how the mempool stands in three booleans,
+-- each named by one word that says what true means ('withPoolState'):
+-- @synced@, whether it is as full as the sources, or the peers, let it be
+-- ('Haskoin.Store.Ingest.standing'); @sourced@, whether at least one
+-- source of a whole mempool is connected now; and @primed@, whether it has
+-- been synced at least once since the store started. They replace the
+-- word @sync@ of the t'Haskoin.Store.Data.MempoolHealth' of the
+-- haskoin-store-data that this store is built with, which had a third
+-- value, @unknown@, and no clear meaning for a yes or no.
 pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
@@ -4048,13 +4051,13 @@ pathHealth st =
     -- nothing of it ("Haskoin.Store.Validate.Status")
     validation <- validationStatus st.config.store.net st.config.store.db st.config.store.validation
     links <- nodeLinks st.config.store.nodeLinks
-    -- read after the health: a pool that was synced then has ever been
-    ever <- (.everSynced) <$> atomically (ingestState st.config.store.ingest)
+    -- read after the health: a pool that was synced then is primed
+    primed <- (.everSynced) <$> atomically (ingestState st.config.store.ingest)
     let body = case A.toJSON h of
           A.Object o ->
             let peers = withNodeLinks st.config.minPeers links h.peers.count <$> KeyMap.lookup "peers" o
                 pool = case (h.mempool, KeyMap.lookup "mempool" o) of
-                  (Just m, Just v) -> Just (withPoolState (m.sources > 0) ever v)
+                  (Just m, Just v) -> Just (withPoolState (m.sync == MempoolSynced) (m.sources > 0) primed v)
                   _ -> Nothing
                 o' = maybe o (\p -> KeyMap.insert "peers" p o) peers
              in A.Object (KeyMap.insert "validation" validation (maybe o' (\m -> KeyMap.insert "mempool" m o') pool))
@@ -4064,15 +4067,18 @@ pathHealth st =
   where
     proxy = Proxy :: Proxy GetHealth
 
--- | The @mempool@ object of @\/health@ with the two fields that
--- 'Haskoin.Store.Data.MempoolHealth' does not have: @source@, whether a
--- source of a whole mempool is connected, which is whether @sources@ is
--- above 0, of the same reading, so that the two never disagree; and
--- @ever-synced@, whether the pool has been synced since the store
--- started.
-withPoolState :: Bool -> Bool -> A.Value -> A.Value
-withPoolState source ever = \case
-  A.Object m -> A.Object (KeyMap.insert "source" (A.Bool source) (KeyMap.insert "ever-synced" (A.Bool ever) m))
+-- | The @mempool@ object of @\/health@ with its three booleans in place of
+-- the word @sync@: @synced@ and @sourced@, of the same reading as
+-- @sources@, so that they never disagree with it, and @primed@, whether
+-- the pool has been synced since the store started.
+withPoolState :: Bool -> Bool -> Bool -> A.Value -> A.Value
+withPoolState synced sourced primed = \case
+  A.Object m ->
+    A.Object
+      . KeyMap.insert "synced" (A.Bool synced)
+      . KeyMap.insert "sourced" (A.Bool sourced)
+      . KeyMap.insert "primed" (A.Bool primed)
+      $ KeyMap.delete "sync" m
   other -> other
 
 -- | Handler for @GET \/health@: health of the store.

@@ -370,7 +370,7 @@ paths:
 
         The state of the mempool does not decide it: a server at the head of
         the chain is healthy. How its mempool stands, as after a start, is
-        said in one word in `mempool.sync`.
+        said in booleans in `mempool`: `synced`, `sourced` and `primed`.
 
         A server that cannot reach its Redis answers **503** too, with the
         header `Haskoin-Degraded: redis` and `"redis": {"ok": false}` in the
@@ -444,9 +444,9 @@ paths:
                   dirty: false
                   known: 0
                   held: 0
-                  sync: synced
-                  source: true
-                  ever-synced: true
+                  synced: true
+                  sourced: true
+                  primed: true
                   text: >-
                     The store has 1 source to read a whole mempool from again, which it
                     does when it may have missed a transaction.
@@ -520,9 +520,9 @@ paths:
                   dirty: false
                   known: 0
                   held: 0
-                  sync: synced
-                  source: true
-                  ever-synced: true
+                  synced: true
+                  sourced: true
+                  primed: true
                   text: >-
                     The store has 1 source to read a whole mempool from again, which it
                     does when it may have missed a transaction.
@@ -7116,7 +7116,7 @@ components:
         state of its mempool. The checks `last-tx` and `pending-txs` are made
         and say whether they pass, each with its own `ok`, and `ok` here does
         not depend on them. What to know of the mempool is in `mempool`:
-        `sync` says in one word how it stands.
+        `synced`, `sourced` and `primed` say in booleans how it stands.
 
         `warnings`, when there are any, are not checks either: `ok` and the
         status do not depend on them. Nor is `validation`, which says what
@@ -7296,9 +7296,9 @@ components:
             - dirty
             - known
             - held
-            - sync
-            - source
-            - ever-synced
+            - synced
+            - sourced
+            - primed
             - text
           properties:
             sources:
@@ -7325,51 +7325,49 @@ components:
               description: |
                 Transactions held: being offered, or waiting for one that they
                 spend from.
-            sync:
-              type: string
-              enum:
-                - syncing
-                - synced
+            synced:
+              type: boolean
               description: |
-                How the shared mempool stands, in one word. It is never
-                `unknown`.
+                Whether the shared mempool is as full as the server's sources,
+                or its peers, let it be. It is always true or false: a server
+                never says that it cannot tell.
 
-                With a source, `synced` means that the server read every
-                source and took in all that the nodes of its operator named.
-                `syncing` means that it has not yet, since it started, since
-                its last source came after none, since the shared mempool
-                lost what it had, or since the chain moved by more than two
-                blocks; or that the tip of its fleet has not reached its best
-                block since. It then shows fewer unconfirmed transactions than
-                its sources have, or is about to. A peer is given twenty
-                seconds to name its mempool, unless `--mempool-wait` says
-                otherwise; the RPC of a node says when it has.
+                With a source, true means that the server read every source
+                and took in all that the nodes of its operator named. False
+                means that it has not yet, since it started, since its last
+                source came after none, since the shared mempool lost what it
+                had, or since the chain moved by more than two blocks; or that
+                the tip of its fleet has not reached its best block since. It
+                then shows fewer unconfirmed transactions than its sources
+                have, or is about to. A peer is given twenty seconds to name
+                its mempool, unless `--mempool-wait` says otherwise; the RPC of
+                a node says when it has.
 
-                With no source, `synced` means that the server has a peer,
-                has the blocks of its nodes, and the tip of its fleet is at
-                its best block; `syncing` that one of these is missing.
+                With no source, true means that the server has a peer, has the
+                blocks of its nodes, and the tip of its fleet is at its best
+                block; false that one of these is missing.
 
-                A `synced` mempool is complete only as far as the sources
-                allow. With no source it holds what peers announced since
-                they connected, and lacks what they took before. With the RPC
-                of a node it is that node's view, which is not the whole
-                network's either.
+                A synced mempool is complete only as far as the sources allow.
+                With no source it holds what peers announced since they
+                connected, and lacks what they took before. With the RPC of a
+                node it is that node's view, which is not the whole network's
+                either.
 
-                The server is healthy in both: wait for `synced` before
-                giving a new server traffic, if unconfirmed transactions
-                matter to you.
-            source:
+                The server is healthy either way: wait for true before giving
+                a new server traffic, if unconfirmed transactions matter to
+                you.
+            sourced:
               type: boolean
               description: |
                 Whether at least one source is connected now: `sources` is
                 above 0.
-            ever-synced:
+            primed:
               type: boolean
               description: |
-                Whether the mempool has been `synced` at least once since the
-                server started. A server that lost its source, or whose
-                shared mempool lost what it had, says `true` here and
-                `syncing` in `sync`.
+                Whether the mempool has been synced at least once since the
+                server started, as a pump is primed once it was first filled.
+                A server that lost its source, or whose shared mempool lost
+                what it had, is primed and not synced.
             text:
               type: string
               description: |

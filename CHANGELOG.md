@@ -402,21 +402,24 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 
 ### Changed
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
-- **`mempool.sync` of `/health` is never `unknown`** (the owner's
-  decision). It is `syncing` or `synced`. With a source (a peer that
-  gives its whole mempool, a stranger that answers `mempool` too, or the
-  RPC of a node), `synced` means what it meant, counted over every
-  source. With no source, it means that the store has a peer, the
-  blocks of its nodes, and the fleet tip at its best block. A store that
-  runs as a full node, with no `--node-rpc` and no `--peer`, said
-  `unknown` for as long as it ran. Two fields are added beside `sync`,
-  and none is renamed: `source`, whether a source is connected now, and
-  `ever-synced`, whether the mempool has been `synced` since the store
-  started. A `synced` mempool is complete only as far as its sources
-  allow. `PoolUnknown` of `Haskoin.Store.Ingest.Standing` and `operated`
-  of its `Config` are gone; the runner keeps `everSynced` in
-  `IngestState`. The `text` of the mempool, written by
-  haskoin-store-data, still says what it said.
+- **The `mempool` of `/health` says how it stands in booleans, and
+  never `unknown`** (the owner's decisions). This breaks clients: the
+  string `sync` (`syncing`, `synced` or `unknown`) is gone, and three
+  booleans take its place, each named by one word that says what true
+  means. `synced`: with a source (a peer that gives its whole mempool, a
+  stranger that answers `mempool` too, or the RPC of a node), what
+  `sync: synced` meant, counted over every source; with no source, that
+  the store has a peer, the blocks of its nodes, and the fleet tip at its
+  best block. `sourced`: whether a source is connected now. `primed`:
+  whether the mempool has been synced at least once since the store
+  started. A store that runs as a full node, with no `--node-rpc` and no
+  `--peer`, said `unknown` for as long as it ran. A synced mempool is
+  complete only as far as its sources allow. `PoolUnknown` of
+  `Haskoin.Store.Ingest.Standing` and `operated` of its `Config` are
+  gone; the runner keeps `everSynced` in `IngestState`. Until
+  haskoin-store-data has the booleans in `MempoolHealth`, the store
+  writes them over the JSON of the type, and the `text` of the mempool
+  is still the one of that package.
 - **The node of `--node-rpc` is trusted, and is no peer** (the owner's
   decision). With `--node-rpc`, the store makes no peer-to-peer
   connection unless `--peer` or an explicit `--discover` is given

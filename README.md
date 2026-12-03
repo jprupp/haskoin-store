@@ -562,16 +562,16 @@ What to know of the mempool is in the `mempool` object of `/health`:
 | Field | What it says |
 | --- | --- |
 | `sources` | How many nodes the store can read a whole mempool from |
-| `sync` | How the mempool stands, in one word: `syncing` or `synced`, never `unknown`. With a source (a peer that gives its whole mempool, or the node of `--node-rpc`), `synced` means that the store read every source and took in all that it named, and `syncing` that it has not yet, since it started, since its last source came after none, since Redis lost its data, or since the chain moved by more than two blocks at once, or that the fleet tip has not reached its best block since. A peer is given `--mempool-wait`, twenty seconds by default, to name its mempool; the node of `--node-rpc` says when it has. With no source, `synced` means that the store has a peer, has its blocks, and the fleet tip is at its best block. A `synced` mempool is complete only as far as the sources allow: with no source it holds what peers announced since they connected, and with `--node-rpc` it is that node's view, which is not the whole network's either |
-| `source` | Whether at least one source is connected now: `sources` is above 0 |
-| `ever-synced` | Whether the mempool has been `synced` at least once since the store started. A store that lost its source, or whose Redis lost its data, says `true` and `syncing` |
+| `synced` | Whether the mempool is as full as its sources, or its peers, let it be: `true` or `false`, never unknown. With a source (a peer that gives its whole mempool, or the node of `--node-rpc`), `true` means that the store read every source and took in all that it named, and `false` that it has not yet, since it started, since its last source came after none, since Redis lost its data, or since the chain moved by more than two blocks at once, or that the fleet tip has not reached its best block since. A peer is given `--mempool-wait`, twenty seconds by default, to name its mempool; the node of `--node-rpc` says when it has. With no source, `true` means that the store has a peer, has its blocks, and the fleet tip is at its best block. A synced mempool is complete only as far as the sources allow: with no source it holds what peers announced since they connected, and with `--node-rpc` it is that node's view, which is not the whole network's either |
+| `sourced` | Whether at least one source is connected now: `sources` is above 0 |
+| `primed` | Whether the mempool has been synced at least once since the store started, as a pump is primed once it was first filled. A store that lost its source, or whose Redis lost its data, is primed and not synced |
 | `known`, `held` | How many transactions are on their way to the mempool, and how many of them the store holds |
 | `dirty` | Whether the store gave something up and is about to read its sources again |
 
 To give a new store traffic only once its mempool is as full as it can
-be, wait for `sync` to say `synced`. Look at `source` too: a store with
-no source says `synced` with what its peers announced since they
-connected, and lacks what they took before.
+be, wait for `synced` to be `true`. Look at `sourced` too: a store with
+no source is synced with what its peers announced since they connected,
+and lacks what they took before.
 
 `/health` also has `warnings`, when there are any: what you should put
 right in how the store is set up, a sentence each. A warning decides

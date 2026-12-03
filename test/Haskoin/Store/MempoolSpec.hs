@@ -204,7 +204,7 @@ fromNothing bed = do
   withMember bed $ \_ server -> do
     -- its health says that its mempool is syncing, from the moment that
     -- it has its node to read
-    standing server "syncing" 20
+    standing server False 20
     converges bed server 90
     -- it has every block: it is healthy, whether it says so of its
     -- mempool yet or not
@@ -212,23 +212,24 @@ fromNothing bed = do
     field "ok" health `shouldBe` Just (Bool True)
     -- and within the time that a node is given to answer, it says that
     -- its mempool is in sync
-    standing server "synced" 120
+    standing server True 120
     -- with its node as a source, and it has been in sync
     (_, synced) <- getJSON server "/health"
-    (field "mempool" synced >>= field "source") `shouldBe` Just (Bool True)
-    (field "mempool" synced >>= field "ever-synced") `shouldBe` Just (Bool True)
+    (field "mempool" synced >>= field "sourced") `shouldBe` Just (Bool True)
+    (field "mempool" synced >>= field "primed") `shouldBe` Just (Bool True)
+    (field "mempool" synced >>= field "sync") `shouldBe` Nothing
 
 -- | Wait, for so many half seconds, until the health of a store says this
--- of its mempool: @syncing@ or @synced@.
-standing :: Server -> Text -> Int -> IO ()
+-- of its mempool: whether it is @synced@.
+standing :: Server -> Bool -> Int -> IO ()
 standing server want halves = do
   (_, health) <- getJSON server "/health"
-  let says = field "mempool" health >>= field "sync"
-  unless (says == Just (String want)) $
+  let says = field "mempool" health >>= field "synced"
+  unless (says == Just (Bool want)) $
     if halves <= 0
       then
         expectationFailure . unwords $
-          ["The store does not come to say that its mempool is", T.unpack want <> ":", "it says", show says]
+          ["The store does not come to say that its mempool is synced:", show want <> ";", "it says", show says]
       else threadDelay 500000 >> standing server want (halves - 1)
 
 -- | A store that starts while its node takes transactions, and goes on
@@ -249,7 +250,7 @@ underTraffic bed = do
     link sending
     threadDelay 2000000
     withMember bed $ \_ server -> do
-      standing server "synced" 120
+      standing server True 120
       -- they were still coming when it said so
       poll sending >>= \case
         Nothing -> return ()
@@ -377,7 +378,7 @@ readyAtOnce bed = withRamDir $ \dir -> do
   let only = withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir
   only $ \_ server -> do
     converges bed server 120
-    standing server "synced" 120
+    standing server True 120
     -- Twenty blocks at once. When the store learns of them in one piece
     -- it says that it is syncing at once, and reads its node again as
     -- soon as it has them; in pieces of a block or two, it goes on saying
@@ -389,14 +390,14 @@ readyAtOnce bed = withRamDir $ \dir -> do
     hs <- generateTo bed.node 20 bed.miner
     mined <- getPOSIXTime
     converges bed server 60
-    standing server "synced" 20
+    standing server True 20
     back <- getPOSIXTime
     hPutStrLn stderr ("It was in sync again " <> show (back - mined) <> " after twenty blocks were found")
     (back - mined) `shouldSatisfy` (< 10)
     length hs `shouldBe` 20
   begun <- getPOSIXTime
   only $ \_ server -> do
-    standing server "synced" 120
+    standing server True 120
     ready <- getPOSIXTime
     hPutStrLn stderr ("The store said that its mempool is in sync " <> show (ready - begun) <> " after it started")
     (ready - begun) `shouldSatisfy` (< 10)
@@ -490,7 +491,7 @@ noPeerEver bed = withRamDir $ \dir -> do
     field "ok" health `shouldBe` Just (Bool True)
     (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
     lookup "json-rpc" (nodeLinksOf health) `shouldBe` Just True
-    standing server "synced" 120
+    standing server True 120
     void (generateTo bed.node 1 bed.miner)
     submit bed (map (chainOf 4) later)
     converges bed server 30

@@ -428,8 +428,9 @@ isDirty :: Ingest p h b -> Bool
 isDirty s = s.dirty || any (\l -> l.source && l.owed) (Map.elems s.links)
 
 -- | How the pool stands with what the store can know of the mempool, in
--- one of two words. It is never "unknown": a store always says whether
--- its pool is as full as its sources, or its peers, let it be.
+-- one of two values: @mempool.synced@ of @\/health@ is true for the
+-- second. It is never "unknown": a store always says whether its pool is
+-- as full as its sources, or its peers, let it be.
 --
 -- A /source/ is a peer that gives its whole mempool when asked: a node of
 -- the operator that lets the store ask, a peer that answers @mempool@,

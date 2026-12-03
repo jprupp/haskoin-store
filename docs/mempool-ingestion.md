@@ -184,9 +184,11 @@ The model checker has a world that shows this, and that world must fail.
    signature of it, it is taken.
 
 9. **T9, a store does not say that its mempool is in sync before it
-   is.** A store says in `/health` how its mempool stands, in one word,
-   `syncing` or `synced`. It never says `unknown`. What `synced` means
-   depends on whether the store has a source:
+   is.** A store says in `/health` whether its mempool is synced, in a
+   boolean, `mempool.synced`. Here the store "says `synced`" when it is
+   true, and "says `syncing`" when it is false. There is no third value:
+   it never says that it cannot tell. What `synced` means depends on
+   whether the store has a source:
 
    | The store has | `synced` means |
    | --- | --- |
@@ -209,9 +211,13 @@ The model checker has a world that shows this, and that world must fail.
    of a node, it is that node's view, and no node can know that it has
    the whole mempool of the network either.
 
-   Beside the word, `/health` says whether a source is connected now
-   (`source`) and whether the mempool has been `synced` at least once
-   since the store started (`ever-synced`). This is something that the
+   Beside it, `/health` says in two more booleans whether a source is
+   connected now (`sourced`), and whether the mempool has been synced at
+   least once since the store started (`primed`). Each is named by one
+   word that says what true means. `primed` is the word for a pump that
+   was filled once and may need filling again: a store that lost its
+   source, or whose Redis lost its data, is primed and not synced. This
+   is something that the
    store says, and nothing that it does depends on it: its health least
    of all.
 
@@ -478,7 +484,7 @@ minute later, on Bitcoin. It is healthy all that time: it answers
 rightly from what it has. But somebody who gives it traffic, or looks
 at it, wants to know that it shows fewer transactions than its node. So
 the machine notes when it caught up (`standing`), and `/health` says
-it in one word (`mempool.sync`).
+it in a boolean (`mempool.synced`).
 
 The pool is measured against the sources: the nodes of the operator
 that give their mempools, the strangers that answer `mempool`, and the
@@ -492,7 +498,9 @@ With no source at all, the store says `synced` as long as it has a peer,
 has the blocks of its nodes, and the fleet tip is at its best block.
 That is all a store without a source can do: what a peer announces from
 now on comes, and what it took before does not (A1). The same holds of a
-store whose only link is the RPC of its node, while that RPC is away.
+store whose only link is the RPC of its node, while that RPC is away. A
+pool that lost what it had stays `synced` then: no source can give it
+back, and `dirty` says that the store may have missed something.
 
 It used to say `unknown` in that case, and `syncing` while the node
 that its options named was away (`operated`). A store that runs as a
@@ -576,7 +584,7 @@ and in the worlds whose only source goes.
 That the runner tells the emptying first is by construction: it reads
 both in one pass, the emptying first. That the member counts the
 emptying before it notes the tip is tested against a Valkey (`farTest`
-in `Haskoin.Store.Fleet.CacheSpec`). That `ever-synced` stays true when
+in `Haskoin.Store.Fleet.CacheSpec`). That `primed` stays true when
 the source goes is tested, by an example of `Haskoin.Store.IngestSpec`:
 the runner keeps it, and the machine does not, so that the model
 checker does not go through each state twice.
@@ -786,10 +794,12 @@ is and how it is gone through.
   one that does not start the count again when it may have missed
   something. A fifth, one that measured the pool against strangers, is
   the rule since 3.0.0: a stranger that gives its mempool is a source.
-  The check that a source has answered is not asked when a source goes:
-  a source that answered may be read again meanwhile, for a node of the
-  operator to vouch for what a stranger named, and that reading does
-  not start the count again. What the pool has is still checked then.
+  The check that a source has answered asks that each source read a
+  request for its mempool on its connection, and no longer that none is
+  on its way: a source that answered may be read again, for a node of
+  the operator to vouch for what a stranger named, and that reading does
+  not start the count again. What the pool has of what a node of the
+  operator named is checked as before.
 - **With no source.** Two planted bugs, each found: a machine that says
   `synced` with no peer, and one that says it before the fleet tip is
   at its best block. These
