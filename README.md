@@ -1552,7 +1552,9 @@ design.
   and those that read nothing from the database, such as `/health`,
   `/peers` and `/events`, are not limited.
 - **The limit adapts.** A probe on each core notes how late a woken
-  thread runs, less the pauses of GHC's collector. Every half second, if
+  thread runs, less the pauses of GHC's collector: a hundred times a
+  second while long requests run, four times while none does, so that an
+  idle store costs little. Every half second, if
   the slowest tenth of those delays was over `--target-delay` (25 ms)
   and the cores were used at 90%, the limit comes down by a quarter, at most once in the time a request
   holds its slot. If it was under, every slot was in use and the cores
