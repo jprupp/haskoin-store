@@ -67,7 +67,7 @@ module Haskoin.Store.Ingest.Model
   )
 where
 
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Data.Foldable (toList)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (intercalate, sortOn)
@@ -343,11 +343,13 @@ feed sc input w = do
               Nothing -> True
               _ -> False
     _ -> return ()
-  -- T9: the store does not say that its pool has the mempool of its nodes
-  -- before it has. When the machine starts to say so, no request for a
-  -- mempool is on its way to a node of the operator, and the pool has
-  -- decided on all that each such node named when it was last asked and
-  -- has had ever since.
+  -- T9: the store does not say that its pool has the mempool of its
+  -- sources before it has. When the machine starts to say so, no request
+  -- for a mempool is on its way to a source, and the pool has decided on
+  -- all that each node of the operator that is a source named when it was
+  -- last asked and has had ever since. Of a stranger, what it named may
+  -- still be on its way: only what a node of the operator vouched for has
+  -- to be settled ('Haskoin.Store.Ingest.standing').
   --
   -- The machine takes a peer to have answered when as long passed as it
   -- is given (A10), and the RPC of a node when it says so. A world in
@@ -357,28 +359,21 @@ feed sc input w = do
     -- the pool is the mempool at the fleet tip, and a tip that is far
     -- behind empties it when it moves there
     check "the pool is said to be in sync while the fleet tip is not at the best block" w.atTip
-    check "the pool is said to be in sync while a node of the operator has not answered for its mempool" $
-      and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, trustedHere p]
+    check "the pool is said to be in sync while a source has not answered for its mempool" $
+      and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, sourceHere p]
     check "the pool is said to be in sync and lacks a transaction that a node of the operator named and has" $
       and
         [ Set.filter (`Set.member` node.answered) node.has `Set.isSubsetOf` Set.union (settled w) (unread p)
         | (p, node) <- Map.toList w.nodes,
           trustedHere p
         ]
-  -- it says so only of a node of the operator that gives its mempool:
-  -- what strangers name says nothing of what the pool should have. While
-  -- the options of the store name such a node, it says that it is
-  -- syncing when none is there, and never that it cannot tell.
-  --
-  -- A peer connects one step before the machine is told whose it is:
-  -- between the two it is a stranger to the machine, and this is not asked.
-  case input of
-    PeerUp p _ | p `elem` sc.owned -> return ()
-    SourceUp p | p `elem` sc.owned -> return ()
-    _ ->
-      check "the pool is said to be in sync, or syncing, with no node of the operator to measure it against" $
-        (standing after == PoolUnknown)
-          == (not sc.config.operated && not (or [trustedHere p | p <- Map.keys w.nodes]))
+  -- With no source, there is nothing to measure the pool against: it is
+  -- in sync exactly while the store has a peer, has its blocks, and its
+  -- fleet tip is at its best block. It is never "unknown": the type has
+  -- no such word.
+  unless (any sourceHere (Map.keys w.nodes)) $
+    check "with no source, the pool is not said to be in sync exactly when a peer, the blocks and the tip are there" $
+      (standing after == PoolSynced) == (or [n.online | n <- Map.elems w.nodes] && w.inSync && w.atTip)
   -- and a pool that lost what it had is not in sync, nor one whose chain
   -- moved far
   case input of
@@ -405,8 +400,10 @@ feed sc input w = do
   return w' {machine = rebase (horizon sc) after}
   where
     check what ok = if ok then Right () else Left (what <> ", after " <> show input)
-    -- a node of the operator that is connected and gives its mempool
-    trustedHere p = p `elem` sc.owned && maybe False (\n -> n.online && n.source) (Map.lookup p w.nodes)
+    -- a peer that is connected and gives its mempool
+    sourceHere p = maybe False (\n -> n.online && n.source) (Map.lookup p w.nodes)
+    -- such a peer that is a node of the operator
+    trustedHere p = p `elem` sc.owned && sourceHere p
     -- what a peer named in messages that the store has not read
     unread p = Set.fromList (concat [hs | MInv hs <- maybe [] toList (Map.lookup p w.toStore)])
     doubted h = case placeOf h (fst (step parentsOf input w.machine)) of
@@ -817,8 +814,7 @@ large =
             retry = 1,
             sweepGap = 2,
             sweepEvery = 0,
-            sweepFast = 0,
-            operated = False
+            sweepFast = 0
           },
       txs = Map.fromList [(1, []), (2, [1]), (3, [2]), (4, []), (5, [4]), (6, [5, 3])],
       peers = [(1, True), (2, True), (3, False)],
@@ -862,8 +858,7 @@ withoutOrder =
             retry = 1,
             sweepGap = 1,
             sweepEvery = 0,
-            sweepFast = 0,
-            operated = False
+            sweepFast = 0
           },
       txs = Map.fromList [(1, []), (2, [1])],
       peers = [(1, True)],
@@ -946,9 +941,10 @@ scenarios =
     (world "a chain of two, a node of the operator, moves too long for the fleet tip" chain [(1, True)] far small)
       { owned = [1]
       },
-    -- the options of the store name its node: while that node is away the
-    -- store says that it is syncing, and never that it cannot tell
-    (world "one transaction, the RPC of a node that the options name, which goes" one mixed wavering named)
+    -- the RPC of the node goes, and the peer that is no source may stay:
+    -- the store follows the rule of no source, and when the RPC is back
+    -- it is syncing until it read it again
+    (world "one transaction, the RPC of a node of the operator, which goes" one mixed wavering small)
       { oneNode = True,
         feeds = [1],
         owned = [1]
@@ -995,7 +991,10 @@ scenarios =
     (world "only a stranger, which lies, a pool that fails" three [(1, True)] [Mempools, PoolFails] small)
       { forged = [1, 2],
         liars = [1]
-      }
+      },
+    -- no source at all: in sync with a peer, the blocks and the fleet
+    -- tip, whatever the peers do
+    world "a chain of two, no source, peers that go, moves too long for the fleet tip" chain unsourced nosource small
   ]
   where
     losing = [Mempools, PoolEmptied]
@@ -1019,13 +1018,14 @@ scenarios =
           limit = 1500000
         }
     mixed = [(1, True), (2, False)]
+    unsourced = [(1, False), (2, False)]
+    nosource = [Mempools, PeerDrops, FarMoves, Desyncs]
     both = [(1, True), (2, True)]
     wavering = [Mempools, PeerDrops]
     -- a chain of two and a transaction by itself
     three = Map.fromList [(1, []), (2, [1]), (3, [])]
     pair = Map.fromList [(1, []), (2, [])]
     tight = small {room = 1, heldRoom = 1}
-    named = small {operated = True}
     two = small {heldRoom = 2, maxWindow = 3}
     one = Map.fromList [(1, [])]
     chain = Map.fromList [(1, []), (2, [1])]
@@ -1044,6 +1044,5 @@ scenarios =
           retry = 1,
           sweepGap = 1,
           sweepEvery = 0,
-          sweepFast = 0,
-          operated = False
+          sweepFast = 0
         }

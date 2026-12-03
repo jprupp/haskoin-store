@@ -200,14 +200,63 @@ spec = do
       standing (fst (run' [Named 1 [8], Checked 1 [] [8]] full)) `shouldBe` PoolSynced
       -- until the pool loses what it had
       standing (fst (run' [Emptied] full)) `shouldBe` PoolSyncing
-    it "cannot tell how the pool stands without a node of the operator that gives its mempool" $ do
-      let alone = fst (run' [PeerUp 1 False, Synced True] (start defaultConfig 0)) :: Ingest Int Int [Int]
-      standing alone `shouldBe` PoolUnknown
-      -- a stranger that gives its mempool is nothing to measure against
-      standing ready `shouldBe` PoolUnknown
-      standing (fst (run' [Tick 60000] ready)) `shouldBe` PoolUnknown
-      -- nor a node of the operator that does not give it
-      standing (fst (run' [Own 1] alone)) `shouldBe` PoolUnknown
+    it "with no source, is in sync once it has a peer and the blocks of its nodes, and never unknown" $ do
+      -- no peer, no blocks
+      standing fresh `shouldBe` PoolSyncing
+      standing (fst (run' [Synced True] fresh)) `shouldBe` PoolSyncing
+      -- a peer, and no blocks yet
+      standing (fst (run' [PeerUp 1 False] fresh)) `shouldBe` PoolSyncing
+      -- a peer that is no source, and the blocks: synced, with no source
+      let alone = fst (run' [PeerUp 1 False, Synced True] fresh)
+      standing alone `shouldBe` PoolSynced
+      hasSource alone `shouldBe` False
+      -- whoever the peer is
+      standing (fst (run' [Own 1] alone)) `shouldBe` PoolSynced
+      -- a block behind for a moment: still synced; a long move: syncing
+      -- until the store has the blocks
+      standing (fst (run' [Synced False] alone)) `shouldBe` PoolSyncing
+      standing (fst (run' [Moved] alone)) `shouldBe` PoolSyncing
+      standing (fst (run' [Moved, Synced True] alone)) `shouldBe` PoolSynced
+      -- the pool lost what it had: there is nothing to read it from
+      standing (fst (run' [Emptied] alone)) `shouldBe` PoolSynced
+      -- the peer goes: syncing until one is back
+      let gone = fst (run' [PeerDown 1] alone)
+      standing gone `shouldBe` PoolSyncing
+      standing (fst (run' [PeerUp 2 False] gone)) `shouldBe` PoolSynced
+      -- a store of a fleet: not before the fleet tip is at its best block
+      let behind = fst (run' [AtTip False, PeerUp 1 False, Synced True] fresh)
+      standing behind `shouldBe` PoolSyncing
+      standing (fst (run' [AtTip True] behind)) `shouldBe` PoolSynced
+    it "takes a stranger that gives its mempool for a source, and waits for it to answer" $ do
+      hasSource ready `shouldBe` True
+      standing ready `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 19999] ready)) `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 20000] ready)) `shouldBe` PoolSynced
+      -- what it named is on its way
+      let (asking, _) = run' [Named 1 [7], Tick 20000] ready
+      standing asking `shouldBe` PoolSyncing
+    it "remembers that it was in sync when it loses its source, and follows the rule of no source" $ do
+      -- synced with its node, and a peer that is no source
+      let (synced, ever0) = lived [Tick 20000, PeerUp 2 False] (ours, False)
+      standing synced `shouldBe` PoolSynced
+      hasSource synced `shouldBe` True
+      ever0 `shouldBe` True
+      -- the node goes: no source, a peer, the blocks
+      let (lost, ever1) = lived [PeerDown 1] (synced, ever0)
+      hasSource lost `shouldBe` False
+      standing lost `shouldBe` PoolSynced
+      ever1 `shouldBe` True
+      -- the last peer goes too: syncing, and it was synced once
+      let (none, ever2) = lived [PeerDown 2] (lost, ever1)
+      standing none `shouldBe` PoolSyncing
+      ever2 `shouldBe` True
+      -- the node is back: syncing until it read it again, since what the
+      -- node took meanwhile is not known
+      let back = fst (run' [PeerUp 1 True, Own 1] lost)
+      standing back `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 40000] back)) `shouldBe` PoolSynced
+      -- a store that was never in sync says so
+      snd (lived [PeerUp 1 True, Synced True] (fresh, False)) `shouldBe` False
     it "is in sync while a stranger's transaction is held for a node of the operator to name it" $ do
       -- peer 2 is a stranger, whose transaction the store cannot verify:
       -- it is held for twenty minutes, and is no part of what the pool
@@ -289,22 +338,17 @@ spec = do
       -- an answer to a reading asked before the move is not whole
       let asked = fst (run' [Tick 60000] rpc)
       standing (fst (run' [Moved, Answered 1, Synced True] asked)) `shouldBe` PoolSyncing
-    it "does not stay in sync when its last node of the operator goes" $ do
+    it "does not stay in sync when its last source goes and no peer is left" $ do
       let synced = fst (run' [Tick 20000] ours)
       standing synced `shouldBe` PoolSynced
       let gone = fst (run' [PeerDown 1] synced)
-      standing gone `shouldBe` PoolUnknown
+      standing gone `shouldBe` PoolSyncing
       -- back, it has not read what the node took meanwhile
       standing (fst (run' [PeerUp 1 True, Own 1] gone)) `shouldBe` PoolSyncing
-    it "says that it is syncing, not unknown, while the node that its options name is away" $ do
-      -- the options name the RPC of a node, or a peer that gives its
-      -- mempool: syncing from the start, before the node is there
-      let named = start defaultConfig {operated = True} 0 :: Ingest Int Int [Int]
-      standing named `shouldBe` PoolSyncing
-      standing (fst (run' [Synced True, PeerUp 2 True] named)) `shouldBe` PoolSyncing
-      let rpc = fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] named)
+    it "says that it is syncing while the RPC of its node, its only link, is away" $ do
+      let rpc = fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] fresh)
       standing rpc `shouldBe` PoolSynced
-      -- the node restarts: the store has lost what it measures against
+      -- the node restarts: no source and no peer
       let gone = fst (run' [PeerDown 1] rpc)
       standing gone `shouldBe` PoolSyncing
       standing (fst (run' [Tick 60000] gone)) `shouldBe` PoolSyncing
@@ -312,9 +356,6 @@ spec = do
       let back = fst (run' [SourceUp 3, Own 3] gone)
       standing back `shouldBe` PoolSyncing
       standing (fst (run' [Answered 3] back)) `shouldBe` PoolSynced
-      -- options that name no such node: unknown, as before
-      standing (fst (run' [PeerDown 1] (fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] fresh))))
-        `shouldBe` PoolUnknown
     it "does not say that it is in sync before the fleet tip is at its best block" $ do
       -- a store of a fleet: the runner says first that the tip is not there
       let rpc = fst (run' [AtTip False, SourceUp 1, Own 1, Synced True, Answered 1] fresh)
@@ -348,6 +389,10 @@ spec = do
     fresh :: Ingest Int Int [Int]
     fresh = start defaultConfig 0
     run' inputs s0 = foldl' (\(s, outs) i -> let (s', o) = step id i s in (s', outs <> o)) (s0, []) inputs
+    -- the machine after the inputs, and whether it was ever in sync on
+    -- the way, as the runner keeps it ('everSynced')
+    lived :: [Input Int Int [Int]] -> (Ingest Int Int [Int], Bool) -> (Ingest Int Int [Int], Bool)
+    lived inputs start' = foldl' (\(s, ever) i -> let s' = fst (step id i s) in (s', everSynced ever s')) start' inputs
 
 -- | A store with an empty pool and one source whose mempool has so many
 -- transactions, in chains of 24: what a store goes through when its Redis

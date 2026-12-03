@@ -365,9 +365,14 @@ data IngestState = IngestState
     -- | how many peers give their whole mempool when asked. With none,
     -- what the store misses stays missed until a block has it.
     sources :: !Int,
-    -- | how the pool stands with the mempools of the nodes of the
-    -- operator ('Haskoin.Store.Ingest.standing')
-    standing :: !Standing
+    -- | how the pool stands with what its sources, or its peers, let it
+    -- know ('Haskoin.Store.Ingest.standing')
+    standing :: !Standing,
+    -- | whether the pool has been synced at least once since the store
+    -- started ('Haskoin.Store.Ingest.everSynced'): a store that lost its
+    -- source, or whose Redis lost its data, is not a store that never
+    -- had its mempool
+    everSynced :: !Bool
   }
   deriving (Eq, Show)
 
@@ -488,7 +493,7 @@ withIngest cfg action = do
   events <- newTQueueIO
   waiting <- newTVarIO 0
   dropped <- newTVarIO 0
-  state <- newTVarIO (IngestState 0 0 0 False 0 PoolUnknown)
+  state <- newTVarIO (IngestState 0 0 0 False 0 PoolSyncing False)
   metrics <- mapM newMetrics cfg.stats
   feeds <- newTVarIO 0
   now <- milliseconds
@@ -890,16 +895,20 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
         return []
     asked c d = c {inChecks = c.inChecks + d, checksMade = c.checksMade + 1}
     publish m = do
-      let st =
-            IngestState
-              { known = idCount m,
-                pending = Haskoin.Store.Ingest.pending m,
-                held = holding m,
-                dirty = isDirty m,
-                sources = sourceCount m,
-                standing = Haskoin.Store.Ingest.standing m
-              }
-      atomically (writeTVar ing.state st)
+      st <- atomically $ do
+        was <- readTVar ing.state
+        let st =
+              IngestState
+                { known = idCount m,
+                  pending = Haskoin.Store.Ingest.pending m,
+                  held = holding m,
+                  dirty = isDirty m,
+                  sources = sourceCount m,
+                  standing = Haskoin.Store.Ingest.standing m,
+                  everSynced = Haskoin.Store.Ingest.everSynced was.everSynced m
+                }
+        writeTVar ing.state st
+        return st
       forM_ metrics $ \x -> do
         setGauge x.knownG st.known
         setGauge x.pendingG st.pending

@@ -75,7 +75,6 @@ import Haskoin.Node
     Peer (..),
     PeerEvent (..),
     PeerMgr,
-    Permission (..),
     WithConnection,
     chainGetBest,
     chainGetBlock,
@@ -142,7 +141,7 @@ import Haskoin.Store.Fleet.Member
     memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Ingest (Config (operated, sweepWait), defaultConfig)
+import Haskoin.Store.Ingest (Config (sweepWait), defaultConfig)
 import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
 import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
@@ -465,23 +464,6 @@ ownPeer cfg p
       given <- concat <$> mapM (toSockAddr cfg.net) cfg.initPeers
       return (show p `elem` map show given)
 
--- | Whether the options of the store name a node of the operator that
--- gives its mempool ('Haskoin.Store.Ingest.operated'): the RPC of a node,
--- or peers that are nodes of the operator and let the store ask for
--- their mempools ('Haskoin.Node.PermMempool'). A node may also let a
--- peer ask for it when it serves Bloom filters, which no option says: a
--- store that has such a node as its only one says @unknown@ while it is
--- away, as it did before.
-operatorNode :: StoreConfig -> Bool
-operatorNode cfg =
-  isJust cfg.nodePeerRpc
-    || (not cfg.foreignPeers && not (null cfg.initPeers) && mempoolGranted cfg.peerPermissions)
-
--- | Whether the permissions that the nodes of 'initPeers' grant let the
--- store ask for their mempools, on either kind of node.
-mempoolGranted :: Grants -> Bool
-mempoolGranted g = Set.member PermMempool g.core || Set.member PermMempool g.bchn
-
 -- | Whether a peer is the node that the store has through its RPC.
 isNodePeer :: Peer -> Bool
 isNodePeer p = show p == show nodePeerAddress
@@ -714,8 +696,7 @@ ingestCfg begun cfg node db member validation =
     { net = cfg.net,
       config =
         defaultConfig
-          { sweepWait = max 1 (round (cfg.mempoolWait * 1000)),
-            operated = operatorNode cfg
+          { sweepWait = max 1 (round (cfg.mempoolWait * 1000))
           },
       member,
       -- The first time, the headers too: while the node still takes

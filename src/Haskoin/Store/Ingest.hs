@@ -115,6 +115,7 @@ module Haskoin.Store.Ingest
     isDirty,
     Standing (..),
     standing,
+    everSynced,
     vouchedFor,
     hasSource,
     sourceCount,
@@ -183,14 +184,7 @@ data Config = Config
     sweepEvery :: !Tick,
     -- | and this often while peers name transactions that the pool
     -- lacks: not more than 'sweepEvery', and never sooner than 'sweepGap'
-    sweepFast :: !Tick,
-    -- | whether the options of the store name a node of the operator that
-    -- gives its mempool: the RPC of a node, or a peer that lets the store
-    -- ask for it. While no such node is there, the pool is syncing, not
-    -- unknown ('standing'): the store lost the node that it measures its
-    -- pool against, and a client must not take it for a store that never
-    -- had one.
-    operated :: !Bool
+    sweepFast :: !Tick
   }
   deriving (Eq, Ord, Show)
 
@@ -200,8 +194,7 @@ data Config = Config
 -- an orphan twenty minutes, offered again
 -- after two seconds and then twice as long each time, and a reading of the
 -- sources at most every ten seconds, every thirty while transactions
--- come, and at least every minute. Its options name no node of the
--- operator ('operated'): the store sets that from its own.
+-- come, and at least every minute.
 defaultConfig :: Config
 defaultConfig =
   Config
@@ -215,8 +208,7 @@ defaultConfig =
       retry = 2000,
       sweepGap = 10000,
       sweepEvery = 60000,
-      sweepFast = 30000,
-      operated = False
+      sweepFast = 30000
     }
 
 -- | What the machine knows of a peer.
@@ -296,8 +288,8 @@ data Ingest p h b = Ingest
     -- | whether something was given up that a node may still have
     dirty :: !Bool,
     -- | whether the machine has, since it started or since the pool lost
-    -- what it had, read the nodes of the operator and seen the pool
-    -- decide on all that they named ('standing')
+    -- what it had, read its sources and seen the pool decide on all
+    -- that they named ('standing'). It is false while there is no source.
     caughtUp :: !Bool,
     -- | whether the fleet tip is the store's best block, as the runner
     -- was last told ('AtTip'): the machine does not catch up before it
@@ -435,42 +427,61 @@ holding s = heldOf s.ledger
 isDirty :: Ingest p h b -> Bool
 isDirty s = s.dirty || any (\l -> l.source && l.owed) (Map.elems s.links)
 
--- | How the pool stands with the mempools of the nodes of the operator.
+-- | How the pool stands with what the store can know of the mempool, in
+-- one of two words. It is never "unknown": a store always says whether
+-- its pool is as full as its sources, or its peers, let it be.
+--
+-- A /source/ is a peer that gives its whole mempool when asked: a node of
+-- the operator that lets the store ask, a peer that answers @mempool@,
+-- or the RPC of a node. With one, the pool is measured against what the
+-- sources have ('settleUp'). With none, there is nothing to measure it
+-- against, and the pool holds what peers announced since they connected:
+-- the store is as synchronised as it can be once it has a peer and the
+-- blocks of its nodes.
+--
+-- Neither word says that the pool is the mempool of the whole network.
+-- A peer announces only what it takes from now on, and the RPC of a node
+-- gives that node's mempool, which no node can know to be whole either.
 data Standing
-  = -- | no node of the operator gives its mempool, and the options of the
-    -- store name none ('operated'): the machine cannot tell. What
-    -- strangers name says nothing of what the pool should have: a
-    -- stranger may name what no honest node took, and keep quiet about
-    -- what every node has.
-    PoolUnknown
-  | -- | the machine has not yet read the nodes of the operator and seen
-    -- the pool decide on all that they named, since it started or since
-    -- the pool lost what it had, or the fleet tip has not reached the
-    -- store's best block since: the store shows fewer transactions than
-    -- its node, or is about to. Also while the node of the operator that
-    -- the options name is away: the store has lost what it measures its
-    -- pool against.
+  = -- | With a source: the machine has not yet read every source and seen
+    -- the pool decide on all that they named, since the last source came
+    -- after none, since the pool lost what it had, or since the chain
+    -- moved far; or the fleet tip has not reached the store's best block
+    -- since. With no source: the store has no peer, does not have the
+    -- blocks of its nodes, or its fleet tip is not at its best block.
     PoolSyncing
-  | -- | it has
+  | -- | it is not syncing: as full as its sources, or its peers, let it be
     PoolSynced
   deriving (Eq, Ord, Show)
 
--- | How the pool stands with the mempools of the nodes of the operator,
--- a t'Standing'. It is what a store says in its health, and nothing in
--- the machine depends on it.
+-- | How the pool stands, a t'Standing'. It is what a store says in its
+-- health, and nothing in the machine depends on it.
+--
+-- With no source, it is synced as soon as the store has a peer, has the
+-- blocks of its nodes, and its fleet tip is at its best block. The last is
+-- the rule of a source too ('settleUp'): a store whose tip is far behind
+-- empties the pool when it moves the tip there.
 standing :: Ingest p h b -> Standing
 standing s
-  | null (trusted s) = if s.config.operated then PoolSyncing else PoolUnknown
-  | s.caughtUp = PoolSynced
+  | hasSource s = if s.caughtUp then PoolSynced else PoolSyncing
+  | not (Map.null s.links) && s.synced && s.atTip = PoolSynced
   | otherwise = PoolSyncing
 
--- | The peers that are nodes of the operator and give their mempools:
--- those whose mempool the pool is measured against.
-trusted :: Ingest p h b -> [Link h]
-trusted s = filter (\l -> l.source && l.own) (Map.elems s.links)
+-- | Whether the pool has been synced at least once since the store
+-- started, given whether it had been before this state of the machine.
+-- The runner keeps it from one step to the next: the machine does not, so
+-- that two states that differ only in their past are one state for the
+-- model checker ("Haskoin.Store.Ingest.Model").
+everSynced :: Bool -> Ingest p h b -> Bool
+everSynced before s = before || standing s == PoolSynced
 
--- | Note that the machine caught up, when it did: it is in sync, a node
--- of the operator gives its mempool, each such node was asked for it and
+-- | The peers that give their whole mempools when asked: those whose
+-- mempool the pool is measured against.
+sources :: Ingest p h b -> [Link h]
+sources s = filter (.source) (Map.elems s.links)
+
+-- | Note that the machine caught up, when it did: it is in sync, a source
+-- is there, each source was asked for its mempool and
 -- answered, none owes a reading, nothing was given up that
 -- a node may still have, no question to the pool is on its way, and
 -- nothing that a node of the operator vouched for has a place.
@@ -504,14 +515,18 @@ trusted s = filter (\l -> l.source && l.own) (Map.elems s.links)
 -- store that strangers kept naming such transactions to would never
 -- have caught up.
 --
--- Only what a node of the operator vouched for counts. A transaction
+-- Every source counts, a stranger that answers @mempool@ too: a store
+-- whose peers are all strangers has nothing else to measure its pool
+-- against. But only what a node of the operator vouched for has to be
+-- settled. A transaction
 -- that only strangers named, and that the store cannot verify, keeps
 -- its place for twenty minutes, and is no part of what the pool should
 -- have: a store among strangers said that it was filling for as long
 -- as one was held, which was always.
 --
--- A machine that loses its last node of the operator has not caught up
--- when one is back: what that node took meanwhile is not known.
+-- A machine that loses its last source has not caught up when one is
+-- back: what that source took meanwhile is not known. Until then it says
+-- what a store with no source says ('standing').
 --
 -- Nor has it caught up while the fleet tip is not at the store's best
 -- block ('AtTip'). The pool is the mempool at the fleet tip. After a move
@@ -532,7 +547,7 @@ settleUp s
       s {caughtUp = True}
   | otherwise = s
   where
-    nodes = trusted s
+    nodes = sources s
     heard l
       | l.answered = True
       | otherwise = case l.since of
