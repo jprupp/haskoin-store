@@ -65,7 +65,8 @@ spec = do
       -- pages, 255 of 4 KiB at least: 15.9 MiB. At least 12 MiB, since
       -- the process moves meanwhile: beside other test processes, 14.8
       -- MiB were seen
-      holding - held `shouldSatisfy` (>= 12 * 1024 * 1024)
+      -- both readings, so that a failure says which one moved
+      (holding, held, holding - held >= 12 * 1024 * 1024) `shouldSatisfy` (\(_, _, enough) -> enough)
     -- A thread that frees everything at the end of an arena of its own
     -- keeps it: that needs the one arena of the program of the bootstrap
     -- (cbits/haskoin_store_one_arena.c), which the tests do not link.

@@ -142,9 +142,16 @@ groupRooms =
     number file = (>>= readMaybe) <$> readText ("/sys/fs/cgroup" <> file)
 
 -- | The memory that the process holds now, in bytes: @VmRSS@ of
--- @\/proc\/self\/status@, or 0 when the system does not say.
+-- @\/proc\/self\/status@. The budgets of the build take it out of what
+-- they may use, so it raises when the system does not say, rather than
+-- count the process as holding nothing: an error reading the file is
+-- raised as it is, and a file without the field names it.
 residentBytes :: IO Int
-residentBytes = fromMaybe 0 <$> procKib "/proc/self/status" "VmRSS"
+residentBytes = do
+  status <- BC.readFile "/proc/self/status"
+  case kibField "VmRSS" (BC.unpack status) of
+    Just bytes -> pure bytes
+    Nothing -> error "residentBytes: /proc/self/status has no VmRSS field in kB"
 
 -- | Gives the system back every whole page that @malloc@ holds free:
 -- see the head of the module. With a C library other than the one of
