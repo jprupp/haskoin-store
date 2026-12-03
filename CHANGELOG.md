@@ -6,10 +6,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [2.1.1] - Unreleased
+## [2.2.0] - Unreleased
 
 Two wrong words in `mempool.sync` of `/health`, found by the regtests of
-haskoin-wallet.
+haskoin-wallet. A new version under the PVP, not a patch: the machine of
+`Haskoin.Store.Ingest` has a new input (`AtTip`) and its `Config` a new
+field (`operated`). A program that only runs the store sees no change but
+the two fixes below.
 
 ### Fixed
 - **No `synced` before a long move empties the pool.** After a move of
