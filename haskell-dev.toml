@@ -27,4 +27,9 @@ slow-specs = [
   # each bootstrap from the peers of a chain is a group with a pod of
   # three nodes, minutes each
   "Haskoin.Store.Bootstrap.Peers",
+  # the end-to-end test on each node, each test of the store against a
+  # node, and each of a store that keeps the pool: a pod each
+  "Haskoin.Store.EndToEnd",
+  "Haskoin.Store.Validation",
+  "Haskoin.Store.KeeperNode",
 ]
