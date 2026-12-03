@@ -315,7 +315,7 @@ millisecond each.
 
 ## Filling the pool again
 
-A store reads the whole mempool of its sources, again and again. Its
+A store reads the whole mempool of its sources when it has a reason to. Its
 sources are the RPC of its node, if it was given one (`--node-rpc`), and
 the peers whose node gives its mempool when asked. It reads them:
 
@@ -324,9 +324,14 @@ the peers whose node gives its mempool when asked. It reads them:
 - whenever it may have missed something, for want of room, of an answer or
   of Redis;
 - when the pool lost what it had, after a loss of Redis or a restart;
-- thirty seconds after a reading, if a peer named a transaction since
-  then that the pool did not have; otherwise after twice the last wait,
-  up to one minute ([mempool-ingestion.md](mempool-ingestion.md)).
+- when a block is taken back, since a node does not announce again the
+  transactions that it puts back in its mempool;
+- when it gave up a transaction that a node may still have: a peer of the
+  network ten minutes after its last reading at the soonest.
+
+A peer of the network is read by no clock: its node announces every
+transaction that it takes. The RPC of a node, which announces nothing, is
+read by the clock ([mempool-ingestion.md](mempool-ingestion.md)).
 
 The store asks the pool about each id first, and does not fetch what the
 pool has. So reading a mempool that the pool already has costs the list of
