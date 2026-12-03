@@ -195,6 +195,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- **A bootstrap from peers keeps within `--memory` after the last block**
+  (`Haskoin.Store.Bootstrap.Peers`, the records step): the shape of each
+  block was left unevaluated and kept the block decoded until its file was
+  done, ten times its bytes; the buckets counted only the bytes of their
+  records (32 for an input, against 120 held), and a set of buckets could
+  wait to be written for each task. A Bitcoin fetch with `--memory 13G`
+  was killed by its limit of 16 GB right after its 978,416th block. On a
+  made-up regtest chain at 256 MiB, the step held 1.8 GB before and 189 MB
+  after, the same at 1,000 and 2,000 blocks. The buckets now count what
+  the runtime holds, take a quarter of the memory with at most two sets
+  each, and the step keeps a block only while it reads it. A start with
+  every block in the journal asks the peers for nothing and makes the undo
+  files from the drive.
 - **Settled transactions read by id decode the undo data of a block once**
   (`txDataMany`, under `getManyTxData`): each transaction read and decoded
   the whole undo data of its block, so a request for many transactions of

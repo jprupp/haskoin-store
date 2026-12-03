@@ -153,7 +153,13 @@ store makes every undo record itself.
    can be spent leaves a record: the start of its id, its index, its height
    and place, whether a coinbase made it, its amount, its script. Each
    input leaves another: the output that it names, and where it is. Both go
-   to 4,096 buckets by the first bits of the id.
+   to 4,096 buckets by the first bits of the id. The buckets fill in memory
+   and are appended to their files when they pass a limit, a sixteenth of
+   `--memory`. A record counts its bytes and the 88 bytes that the runtime
+   holds around them. While one set is written the next fills, and no
+   third waits: the buckets of this step hold a quarter of the memory at
+   most, and the tasks share the rest. Each task keeps a block only while
+   it reads it.
 4. **Join.** A bucket is joined in memory. Each input finds the latest
    output of its name made before it. The join refuses, and names the
    input: a **missing output**, a **spend before its creation**, a **double
@@ -172,7 +178,9 @@ cuts each block file back to the end of the last block that the journal
 names, and tells the downloader that it has those blocks: they are never
 asked for again. Steps 3 to 5 read only the files, and run again from
 nothing after a stop. The headers are in a database of the temporary
-folder.
+folder. A start after the last block was written, with no marker of the
+take, asks the peers for nothing: it runs steps 3 to 5 on the blocks on
+the drive. Run it with the same `--blocks-dir` and `--build-dir`.
 
 **What it does not check.** The scripts below the target: the hybrid rule,
 as for the other sources. The tip layer runs every rule on the blocks above
