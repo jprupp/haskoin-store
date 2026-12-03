@@ -50,6 +50,7 @@ module Haskoin.Store.Database.Reader
     DatabaseReader (..),
     DataMetrics (..),
     Derived (..),
+    DerivedCache,
     derivedAddrs,
     createDataMetrics,
     withLayeredReader,
@@ -136,7 +137,7 @@ data Derived = Derived ![(Word32, Address)] ![(Word32, Address)]
 
 -- | Recently used xpubs and their addresses. When the newer generation is
 -- full it becomes the older one, so the cache holds at most twice
--- 'derivedCacheSize' xpubs, and an xpub stays while it is in use.
+-- @derivedCacheSize@ (512) xpubs, and an xpub stays while it is in use.
 data DerivedCache = DerivedCache
   { newer :: !(HashMap XPubSpec Derived),
     older :: !(HashMap XPubSpec Derived)

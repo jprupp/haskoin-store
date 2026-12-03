@@ -29,6 +29,8 @@
 -- it saw: the store seeks straight to it, and new arrivals do not move the page.
 module Haskoin.Store.Common
   ( Limits (..),
+    Limit,
+    DeriveAddr,
     Start (..),
     StoreRead (..),
     StoreEvent (..),
