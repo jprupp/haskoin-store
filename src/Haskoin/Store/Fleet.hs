@@ -23,7 +23,7 @@
 --
 -- = The idea: agree on the state, not on the moment
 --
--- Redis holds the /fleet tip/: the newest block that every live store has.
+-- Redis holds the __fleet tip__: the newest block that every live store has.
 -- Each store imports blocks whenever it gets them, and keeps a view of its
 -- database at each recent block. A request reads the fleet tip and is
 -- answered from the view at that block. So every store gives the same

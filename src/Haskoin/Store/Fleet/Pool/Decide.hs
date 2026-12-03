@@ -210,15 +210,26 @@ poolKeys p tsize =
     oursFamily :: ByteString -> Family kind
     oursFamily = guardedFamily mark
 
--- | The lists of the entry of a cached key, what it keeps for each output,
--- and its numbers, of which the pool gives it a version.
+-- | The two lists of the entry of a cached key: its transactions and its
+-- unspent outputs. The pool writes them as well as the cache: a
+-- transaction that enters or leaves the pool and touches one of the
+-- addresses of the entry changes them in the same decision, so that the
+-- entry stays in step with the pool.
 entryTxs, entryOuts :: Keys -> ByteString -> K 'Sorted
 entryTxs k i = entryKey k (i <> ":txs")
 entryOuts k i = entryKey k (i <> ":outs")
 
+-- | What the entry of a cached key keeps for each of its outputs, by the
+-- output: the amount, the address and the script, so that a list of
+-- unspent outputs needs no other read. The pool writes it with the list of
+-- outputs ('entryOuts'), and takes out only what it put in.
 entryOval :: Keys -> ByteString -> K 'Hash
 entryOval k i = entryKey k (i <> ":oval")
 
+-- | The numbers of the entry of a cached key. Among them is its version,
+-- which the pool sets anew each time a transaction touches one of the
+-- addresses of the entry: a request that read the entry at an older
+-- version reads it again.
 entryMeta :: Keys -> ByteString -> K 'Counts
 entryMeta k i = entryKey k (i <> ":meta")
 
@@ -464,7 +475,7 @@ departing k t es =
 -- These are the questions of a move with no block to undo, which is
 -- nearly all of them. One that brings transactions back asks more, and
 -- is gone through again for it. Nothing depends on this being right:
--- @asks Redis no more times@ in "Haskoin.Store.Fleet.DecideSpec" fails
+-- @asks Redis no more times@ in @Haskoin.Store.Fleet.DecideSpec@ fails
 -- when a question is missing here.
 foreseen :: Keys -> Maybe ByteString -> ByteString -> Integer -> Bool -> PoolChange -> [Ahead]
 foreseen k saw target now light change =

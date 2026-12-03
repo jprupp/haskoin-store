@@ -307,7 +307,7 @@ data Unanswerable = Unanswerable !Query !String
 -- "Haskoin.Store.Fleet.Atomic.Cells" that the model of Redis below uses
 -- too ('perform'). So for a question about one cell, the answer here is
 -- what the model says after the writes, which the properties of
--- "Haskoin.Store.Fleet.Atomic.CellsSpec" state for any writes. For all the fields
+-- @Haskoin.Store.Fleet.Atomic.CellsSpec@ state for any writes. For all the fields
 -- of a hash and all the members of a set, the writes are done to the
 -- answer by the function that does them to the model. For the rest, the
 -- fields of a hash by name, a range or a count of a sorted set, whether a
@@ -762,7 +762,7 @@ queries = mapM query
 -- For a question about one cell, a field of a hash, a member of a set or
 -- the score of a member, those are the writes to that cell and the writes
 -- to all the cells of the key: the writes to its other cells change
--- nothing for it (a property of "Haskoin.Store.Fleet.Atomic.CellsSpec"). A
+-- nothing for it (a property of @Haskoin.Store.Fleet.Atomic.CellsSpec@). A
 -- decision that takes thousands of transactions out of the pool writes to
 -- thousands of fields of one hash, and asks about each: going through all
 -- the writes to the key for each question took time that grew with the

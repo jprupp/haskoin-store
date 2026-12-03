@@ -638,7 +638,7 @@ data Begun
   deriving (Eq, Show)
 
 -- | Begin a move of the tip with the cache, under a token, from the tip
--- that the store saw: from here until the commit ('fleetCommit' in
+-- that the store saw: from here until the commit (@fleetCommit@ in
 -- "Haskoin.Store.Fleet.Redis") or 'cacheAbort', builds wait, so that every
 -- entry is either one that the move brings along or one built after it. A
 -- move whose store said nothing for ten seconds ('cacheBeat') is aborted

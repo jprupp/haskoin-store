@@ -190,7 +190,7 @@ withdraw ts pool = foldl' (flip remove) pool (Set.toList (descendants ts pool))
 --
 -- Taking several out leaves the same pool in whatever order they are
 -- taken: a property of the function that does it ('removeCore' of
--- "Haskoin.Store.Fleet.Pool.Order"), in "Haskoin.Store.Fleet.Pool.OrderSpec",
+-- "Haskoin.Store.Fleet.Pool.Order"), in @Haskoin.Store.Fleet.Pool.OrderSpec@,
 -- over pools and transactions drawn at random. A move
 -- of the tip relies on it: what it marks is taken out afterwards, by
 -- whoever gets to it (@docs\/tip-first.md@).

@@ -18,7 +18,7 @@
 -- The pool is three maps: what each transaction spends, which
 -- transaction spends each output, and which transactions spend from each
 -- transaction. 'removeCore' takes one transaction out of the three. A
--- QuickCheck property of "Haskoin.Store.Fleet.Pool.OrderSpec" says that
+-- QuickCheck property of @Haskoin.Store.Fleet.Pool.OrderSpec@ says that
 -- taking out one and then another leaves the same three maps as taking
 -- them out the other way round, over pools and transactions drawn at
 -- random; another, that any order of a whole list leaves the same.

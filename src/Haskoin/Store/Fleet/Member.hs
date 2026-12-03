@@ -28,7 +28,7 @@
 --   across a reorganisation which transactions come back. Across more
 --   blocks than a store goes through ('farthest'), it moves the tip and
 --   starts the pool again ('wayBetween'), which every store then fills
---   again ('noteRestarts').
+--   again (@noteRestarts@).
 --
 -- * __It offers a transaction to the shared pool__ ('memberOffer') when
 --   the path into the pool says ("Haskoin.Store.Ingest.Run"), with whether
@@ -391,19 +391,19 @@ data Member = Member
     outage :: !Outage,
     -- | the epoch of Redis at the last turn ('noteEpoch')
     epoch :: !(TVar (Maybe ByteString)),
-    -- | the count of restarts of the pool at the last turn ('noteRestarts')
+    -- | the count of restarts of the pool at the last turn (@noteRestarts@)
     restarts :: !(TVar (Maybe Integer)),
     -- | how many times this store found the pool emptied, because Redis
     -- lost its data or the pool started again: the web server fills the
-    -- pool again each time ('Haskoin.Store.Web')
+    -- pool again each time ("Haskoin.Store.Web")
     refills :: !(TVar Int),
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
     refused :: !(TVar Int),
     -- | the last tip that Redis was seen to have, and when, by the clock of
     -- 'getMonotonicTimeNSec': a request that read nothing of the pool
-    -- takes it for the tip for 'seenFor', instead of asking Redis
-    -- ('answeringWith')
+    -- takes it for the tip for @seenFor@, instead of asking Redis
+    -- (@answeringWith@)
     seen :: !(IORef (ByteString, Word64)),
     -- | the keeping of the pool, for a store that validates: the mempool
     -- of the node, held while this store keeps the pool of the fleet
@@ -785,11 +785,11 @@ report m = do
 -- When this store cannot say what the
 -- blocks did, the pool is emptied, and the cache with it: Redis allows that
 -- to a store that is alone, and to any store when the way is too long for
--- all of them (v'TooFar').
+-- all of them: v'TooFar'.
 --
 -- When the block that the stores agree on is no longer on this store's main
 -- chain, because the store moved its chain after it reported the block, the
--- tip stays until the next turn (v'Unsettled'). Treating that as a way it
+-- tip stays until the next turn: v'Unsettled'. Treating that as a way it
 -- does not know emptied the pool of a store that was alone in the middle of
 -- a reorganisation, and lost the transactions of the abandoned blocks that
 -- no node had any more.
@@ -1589,7 +1589,7 @@ memberOffer'' timed refuse origin m vouched time tx =
                        in return (Right (Just (n, Prev o.script o.value, Just (Left o))))
                 _ -> return (Left i.outpoint.hash)
 
--- | The body of a transaction of the pool, for the filters of @/events@.
+-- | The body of a transaction of the pool, for the filters of @\/events@.
 memberPoolBody :: Member -> TxHash -> IO (Maybe TxData)
 memberPoolBody m h =
   readTVarIO m.tip >>= \case
@@ -1671,7 +1671,7 @@ memberTip m = fleetTip m.redis m.keys
 -- asking. Every read of the pool checks it and throws v'TipMoved' if the tip
 -- is another one. The action is also given a check to run when it has what
 -- it needs: it asks Redis for the tip if no read of the pool has done so,
--- and no request saw that tip in Redis in the last 'seenFor', and throws
+-- and no request saw that tip in Redis in the last @seenFor@, and throws
 -- the same. An answer that passed either is one that every
 -- store of the fleet gave at that moment.
 answeringAt :: Member -> ByteString -> (DatabaseReader -> PoolReads -> IO () -> IO a) -> IO (Maybe a)

@@ -37,7 +37,7 @@
 --
 -- What is left to get wrong is the map around the cells: that the write
 -- reaches the cell of its key and no other.
--- "Haskoin.Store.Fleet.Atomic.CellsSpec" states it as QuickCheck properties, over keys, marks and writes drawn
+-- @Haskoin.Store.Fleet.Atomic.CellsSpec@ states it as QuickCheck properties, over keys, marks and writes drawn
 -- at random, every kind of write among them:
 --
 -- * for any writes one after the other, the cell of a key in the map
