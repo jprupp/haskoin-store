@@ -153,18 +153,29 @@ spec = do
         -- one less than when the move took them out itself: it asks
         -- nothing of the addresses of what leaves
         mapM (asked True) [40, 400] `shouldReturn` [4, 4]
-      -- A move marks what leaves the pool, and a read that would go by
-      -- a marked transaction takes it out first. So whatever is read
-      -- between the move and the end of the taking out is what is read
-      -- once all of it is out: here every kind of read, of every address,
-      -- transaction and output of these histories, from a pool that has
-      -- only been marked, against the same pool with everything out.
+  -- The two properties against Redis take a minute or more each: a group
+  -- each, with a Redis each, so that each runs in a process of its own.
+  -- Their examples share nothing but the server: each history has keys
+  -- of its own ('withRedis').
+  --
+  -- A move marks what leaves the pool, and a read that would go by
+  -- a marked transaction takes it out first. So whatever is read
+  -- between the move and the end of the taking out is what is read
+  -- once all of it is out: here every kind of read, of every address,
+  -- transaction and output of these histories, from a pool that has
+  -- only been marked, against the same pool with everything out.
+  describe "the shared mempool in Redis, while a block's transactions leave" $ case usable of
+    Left why -> it "is read as it is read once they are out" (pendingWith why)
+    Right () -> aroundAll withRedis $
       modifyMaxSuccess (const 300) $
         it "is read while a block's transactions leave as it is read once they are out" $ \(conn, fresh) ->
           property $ \steps -> ioProperty $ do
             marked <- fresh
             out' <- fresh
             foldM_ (reading conn marked out') (Nothing, 0) (steps :: [PoolStep])
+  describe "the shared mempool in Redis, against the script" $ case usable of
+    Left why -> it "is decided in Haskell as the script decides it" (pendingWith why)
+    Right () -> aroundAll withRedis $
       modifyMaxSuccess (const 300) $
         it "is decided in Haskell as the script decides it, state by state" $ \(conn, fresh) ->
           property $ \steps -> ioProperty $ do
