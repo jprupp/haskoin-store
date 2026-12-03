@@ -161,7 +161,29 @@ spec = do
       let (_, k) = connect 20 [[a]] k1
           (_, back, k') = reorganise (chainOf 30) [[a]] [] k
       (back, member (txHash a) k') `shouldBe` ([txHash a], True)
+
+  -- the decision of the owner: what the RPC and ZMQ of the node give is
+  -- trusted, what a peer gives is judged in full
+  describe "Transactions of the node of the operator" $
+    mapM_ fromNodeSpec [("Bitcoin Core", btcRegTest), ("Bitcoin Cash Node", bchRegTest)]
   where
+    fromNodeSpec (name, net) = describe name $ do
+      let k0 = newKeeper net defaultKeeperConfig 0
+          -- the coin of the key of the tests, signed with another key
+          forged = spendOf net otherKey [coin 3] [worth - 10000]
+          orphan = spendOf net otherKey [(OutPoint (TxHash (sha256 (B.singleton 99))) 0, worth)] [worth - 10000]
+      it "takes a transaction with a bad signature from the node" $ do
+        let (adm, k) = admit (chainOf 10) FromNode forged k0
+        said adm `shouldBe` Right "entered, replacing []"
+        member (txHash forged) k `shouldBe` True
+      it "refuses the same transaction from a peer" $ do
+        let (adm, k) = admit (chainOf 10) FromPeer forged k0
+        said adm `shouldSatisfy` either (const True) (const False)
+        member (txHash forged) k `shouldBe` False
+      it "refuses a transaction of the node that spends a coin that is not there" $
+        case (fst (admit (chainOf 10) FromNode orphan k0)).verdict of
+          Missing parents _ -> parents `shouldBe` [TxHash (sha256 (B.singleton 99))]
+          v -> expectationFailure (show v)
     isEntered = \case
       Entered _ -> True
       _ -> False

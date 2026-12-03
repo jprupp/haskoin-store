@@ -32,8 +32,11 @@
 -- a t'Chain', which the caller reads from its database first. Nothing here
 -- reads Redis, the database or the clock.
 --
--- * 'admit': a transaction from a peer (@acceptToMemoryPool@) or from the
---   submit route of the web server (@sendrawtransaction@);
+-- * 'admit': a transaction from a peer (@acceptToMemoryPool@), from the
+--   submit route of the web server (@sendrawtransaction@), or from the
+--   node of the operator through its RPC or ZMQ, which is trusted:
+--   neither its scripts nor the node's policy are checked again
+--   ('FromNode');
 -- * 'admitPackage': a child with its parents (@submitpackage@), on
 --   Bitcoin only, as Bitcoin Cash Node takes no packages;
 -- * 'connect', 'reorganise': the blocks that the fleet tip moves through;
@@ -303,6 +306,15 @@ data Origin
     -- 0.1 BTC for 1,000 virtual bytes on Bitcoin, over 0.1 BCH on Bitcoin
     -- Cash, and says when a block has the transaction already
     FromClient
+  | -- | the node of the operator gave it, through its RPC (asked after a
+    -- notice of its ZMQ, or in a reading of its mempool): the node took it
+    -- into its mempool, so it is trusted, by a decision of the owner. The
+    -- pool takes it as from a peer, with the @trusted@ path of the
+    -- mempools of haskoin-core: no script, no standard rule, no fee rule
+    -- and, on Bitcoin, no fee rule of a replacement. What keeps the pool
+    -- whole is still checked: its coins, its conflicts, its lock times,
+    -- the limits of clusters, and the size of the pool.
+    FromNode
   deriving (Eq, Show, Enum, Bounded)
 
 -- | What the node said of a transaction.
@@ -387,7 +399,7 @@ admitCore policy chain origin tx p0 d k
   where
     h = txHash tx
     outs = [OutPoint h n | n <- [0 .. fromIntegral (length tx.outputs) - 1]]
-    ctx = coreContext chain
+    ctx = coreContext (origin == FromNode) chain
     -- @max_raw_tx_fee_rate.GetFee(virtual_size)@, of the size without the
     -- signature operations
     maxFee = maxRawFeerate * fromIntegral ((txWeight tx + 3) `div` 4) `div` 1000
@@ -431,14 +443,16 @@ missingParents :: Chain -> (TxHash -> Bool) -> Tx -> [TxHash]
 missingParents chain inPool tx =
   nub [i.outpoint.hash | i <- tx.inputs, isNothing (chain.coins i.outpoint), not (inPool i.outpoint.hash)]
 
--- | The context of the rules of Bitcoin Core.
-coreContext :: Chain -> CoreAccept.AcceptContext
-coreContext chain =
+-- | The context of the rules of Bitcoin Core, for a transaction of the
+-- node of the operator ('FromNode', trusted) or not.
+coreContext :: Bool -> Chain -> CoreAccept.AcceptContext
+coreContext trusted chain =
   CoreAccept.AcceptContext
     { chain = chain.next,
       coins = chain.coins,
       blockHashAt = \height -> IntMap.lookup (fromIntegral height) chain.hashes,
-      now = chain.now
+      now = chain.now,
+      trusted
     }
 
 -- | What left a pool of Bitcoin Core in a change, given what entered and
@@ -506,7 +520,8 @@ admitCash policy chain origin tx p0 d k
     outs = [OutPoint h n | n <- [0 .. fromIntegral (length tx.outputs) - 1]]
     opts =
       (CashAccept.defaultAcceptOptions chain.now)
-        { CashAccept.absurdFee = if origin == FromClient then maxTxFee else 0
+        { CashAccept.absurdFee = if origin == FromClient then maxTxFee else 0,
+          CashAccept.trusted = origin == FromNode
         }
 
 -- | @DEFAULT_TRANSACTION_MAXFEE@ of Bitcoin Cash Node, which
@@ -534,7 +549,7 @@ cashEnv policy chain k =
 -- the port has no debug messages), and "Missing inputs" for an orphan.
 cashRefusal :: Chain -> Origin -> (TxHash -> Bool) -> Tx -> CashAccept.Rejection -> Verdict
 cashRefusal chain origin inPool tx rej = case rej.reason of
-  CashTx.TxAlreadyInMempool | origin == FromPeer -> Present
+  CashTx.TxAlreadyInMempool | origin /= FromClient -> Present
   CashTx.TxMissingInputs _ -> Missing (missingParents chain inPool tx) "Missing inputs"
   e
     | not (CashTx.isNodeReason e) -> Refused (r TxNotJudged) message
@@ -609,7 +624,7 @@ admitPackage chain txs k = case k.pool of
   OnBitcoinCash {} -> (PackageAdmission {packageError = Just "package-not-supported", results = [], departed = []}, k)
   OnBitcoin policy p0 d ->
     let maxRate = Just Feerate {fee = maxRawFeerate, size = 1000}
-        (res, p1) = CoreAccept.processNewPackage policy (coreContext chain) False maxRate p0 txs
+        (res, p1) = CoreAccept.processNewPackage policy (coreContext False chain) False maxRate p0 txs
         ids = HashMap.fromList [(txWitnessHash t, t) | t <- txs]
         results =
           [ (txHash t, coreVerdict chain (`Core.existsTxid` p0) t r)
@@ -657,7 +672,7 @@ reorganise chain off on k = case k.pool of
   OnBitcoin policy p0 d0 ->
     let (d1, p1) = foldl' (\dp txs -> CoreReorg.disconnectBlock txs dp) (d0, p0) off
         (d2, p2, _) = foldl' (\(d, p, _) txs -> CoreReorg.connectBlock chain.now txs (d, p)) (d1, p1, []) on
-        (d3, p3) = CoreReorg.maybeUpdateMempoolForReorg policy (coreContext chain) True d2 p2
+        (d3, p3) = CoreReorg.maybeUpdateMempoolForReorg policy (coreContext False chain) True d2 p2
      in settle (OnBitcoin policy p3 d3) [(e.txid, e.time) | e <- Core.entryAll p3]
   OnBitcoinCash policy p0 d0 ->
     let (d1, _, p1) = CashAccept.importMempool chain.now tweak p0 d0

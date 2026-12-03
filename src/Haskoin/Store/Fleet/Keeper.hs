@@ -597,11 +597,12 @@ data Judged = Judged
     refusal :: !(Maybe TxRefusal)
   }
 
--- | Judge a transaction that a peer sent, if this store keeps the pool:
--- 'Nothing' if it does not. The mempool is brought to the tip first.
-keeperOffer :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Tx -> IO (Maybe Judged)
-keeperOffer h wayTo tip tx =
-  judge h wayTo tip FromPeer tx <&> fmap (maybe (Judged I.Again Nothing) (judgedOf . (.verdict)))
+-- | Judge a transaction that a peer sent ('FromPeer'), or that the node of
+-- the operator gave through its RPC ('FromNode'), if this store keeps the
+-- pool: 'Nothing' if it does not. The mempool is brought to the tip first.
+keeperOffer :: KeeperH -> (BlockHash -> BlockHash -> IO Path) -> BlockHash -> Origin -> Tx -> IO (Maybe Judged)
+keeperOffer h wayTo tip origin tx =
+  judge h wayTo tip origin tx <&> fmap (maybe (Judged I.Again Nothing) (judgedOf . (.verdict)))
 
 -- | What the path into the pool is told of a verdict of the mempool.
 judgedOf :: Verdict -> Judged
@@ -685,6 +686,7 @@ originByte :: Origin -> ByteString
 originByte = \case
   FromPeer -> "p"
   FromClient -> "c"
+  FromNode -> "n"
 
 -- | Judge what the stores that do not keep the pool asked, if this store
 -- keeps it: wait a second for a request, then take a hundred at most,
@@ -717,6 +719,7 @@ drainInbox h wayTo tip =
       origin <- case o of
         112 -> Just FromPeer
         99 -> Just FromClient
+        110 -> Just FromNode
         _ -> Nothing
       let (rid, body) = B.splitAt 16 more
       tx <- either (const Nothing) Just (decode body)

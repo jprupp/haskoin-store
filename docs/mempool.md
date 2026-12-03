@@ -115,6 +115,7 @@ the pool reads its nodes again after a loss, and brings back the rest.
 | Comes from | Rules of the node | What the store answers |
 | --- | --- | --- |
 | a peer, through the path into the pool | `acceptToMemoryPool` | to the path: settled, an orphan with its missing parents, or refused with the class of the node, which says whether to hold it against the peer ([validation.md](validation.md)) |
+| the node of `--node-rpc`, whose RPC gave its body (`FromNode`) | `acceptToMemoryPool` on the trusted path of haskoin-core: no script, no standard rule, no fee rule ([validation.md](validation.md#what-the-node-of-the-operator-sends)) | as for a peer |
 | a client, `POST /transactions` | `sendrawtransaction` with its defaults: a fee of at most 0.1 BTC for 1,000 virtual bytes, or 0.1 BCH; a transaction in a block is not judged | 400 with the message of the node, such as `insufficient fee, rejecting replacement ...` on Bitcoin or `txn-mempool-conflict (code 18)` on Bitcoin Cash; 200 if a block has it; otherwise it enters the pool at once and is handed to the peers ([publishing.md](publishing.md)) |
 
 A package, a child with its parents, is judged as `submitpackage` does
@@ -222,6 +223,7 @@ none from them.
 | --- | --- |
 | The mempool judges as the node does | proved by nothing here: haskoin-core holds it to the nodes in Podman ([its documents](https://github.com/jprupp/haskoin-core/tree/master/doc/validation)) |
 | The keeper's words for the node's answers (class, message, what left) | tested: `Haskoin.Store.KeeperSpec`, on both chains, without a node |
+| A transaction of the node's RPC skips its scripts, one of a peer does not | tested: `Haskoin.Store.KeeperSpec`, on both chains, with a bad signature |
 | The submit route answers with the mempool's words | tested: `Haskoin.Store.Web.PublishSpec` |
 | A store with a keeper refuses and takes what its node does | tested against both nodes in Podman: `Haskoin.Store.KeeperNodeSpec` |
 | The proofs in Redis are the node's | tested against Bitcoin Cash Node in Podman: `Haskoin.Store.KeeperNodeSpec`, by id and by transaction, field by field with `getdsproof` |

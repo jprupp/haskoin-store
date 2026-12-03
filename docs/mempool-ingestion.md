@@ -417,6 +417,13 @@ which is now only a member of the tests of the pool alone: with
 validation the first row has every transaction that passes, the second
 every one that does not, and the third is empty.
 
+One exception, in the runner and not in the machine: a body that the RPC
+of the node of the operator gave (the node that is a peer, or a feed) is
+offered as trusted (`memberOfferFromNode`), and the keeper takes it with
+no script ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
+The runner tells it from the others by its witness id, which it keeps
+with who sent the body last (`Sender`).
+
 Without validation, the runner looks at any other
 transaction before it offers it (`judgeRelayed` of haskoin-core, in
 `memberOfferTimed`), when the outputs that it spends are there:

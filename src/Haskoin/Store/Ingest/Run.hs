@@ -160,7 +160,7 @@ import Haskoin
   )
 import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
 import Haskoin.Store.Exception (catchAny)
-import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferJudged, memberSettled)
+import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferFromNode, memberOfferJudged, memberSettled)
 import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)
 import Haskoin.Store.Ingest
 import System.Metrics.StatsD (StatCounter, StatGauge, Stats, incrementCounter, newStatCounter, newStatGauge, setGauge)
@@ -189,6 +189,12 @@ data IngestConfig = IngestConfig
     -- answer: the node that the store has through its RPC
     -- ("Haskoin.Store.NodePeer"), and no node of the network
     inOrder :: !(Peer -> IO Bool),
+    -- | whether a peer is the node that the store has through its RPC
+    -- ("Haskoin.Store.NodePeer"), whose transactions are trusted, as those
+    -- of a feed are: they are offered to the pool without their scripts
+    -- ('memberOfferFromNode'). A node of the operator over the
+    -- peer-to-peer protocol is not: that connection is not authenticated.
+    fromRpc :: !(Peer -> IO Bool),
     -- | how many blocks the store has to take back and take in to have
     -- the best header of its node: 0 when it has it. A move of more than
     -- two blocks makes the store say that its mempool is syncing at once
@@ -515,8 +521,15 @@ loop cfg ing metrics run0 = do
 longMove :: Int
 longMove = 2
 
+-- | Who sent the body of a transaction last: a peer, or the RPC of the
+-- node of the operator (the node as a peer, or a feed), which gave the
+-- body with this witness id.
+data Sender
+  = SentBy !Peer
+  | ByRpc !TxHash
+
 loopWith ::
-  IORef (Map TxHash Peer) ->
+  IORef (Map TxHash Sender) ->
   IORef Witnessed ->
   IORef Costs ->
   -- | the peers that answer in order, by their numbers, with the nonces
@@ -533,13 +546,18 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
   where
     -- who sent a transaction, for the last that came: all are dropped
     -- when there are too many, as none is needed for long
-    sentBy p h = modifyIORef' senders (\m -> Map.insert h p (if Map.size m >= 20000 then Map.empty else m))
+    sentBy who h = modifyIORef' senders (\m -> Map.insert h who (if Map.size m >= 20000 then Map.empty else m))
+    -- the body to offer is the one that the RPC of the node gave: the
+    -- same witness id, so the same bytes, whoever sent it first
+    fromNode h tx = (\case Just (ByRpc w) -> w == txWitnessHash tx; _ -> False) . Map.lookup h <$> readIORef senders
     -- validation refused a transaction: say why with the words of the
     -- node, and disconnect a stranger that the node would punish
     refused h r = do
       say LevelInfo ("Transaction " <> shown h <> " refused: " <> r.reason)
       when r.punish $
-        Map.lookup h <$> readIORef senders >>= mapM_ punish
+        Map.lookup h <$> readIORef senders >>= \case
+          Just (SentBy p) -> punish p
+          _ -> return ()
     punish p = do
       ours <- cfg.own p
       unless ours $ do
@@ -735,9 +753,10 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
                 return (run, [])
             | otherwise -> do
                 h <- atomicModifyIORef' witness (\w -> let (h, w') = witnessCame tx w in (w', h))
-                case from of
-                  Wire p -> sentBy p h
-                  Fed {} -> return ()
+                who <- case from of
+                  Wire p -> (\rpc -> if rpc then ByRpc (txWitnessHash tx) else SentBy p) <$> cfg.fromRpc p
+                  Fed {} -> return (ByRpc (txWitnessHash tx))
+                sentBy who h
                 return (run, [Body (keyOf run from) h tx])
           Lacks p hs -> return (run, [Missing k hs | Just k <- [keyOf run p]])
           Look -> return (run, [])
@@ -803,9 +822,15 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
         case cfg.member of
           Just member | not down -> do
             time <- round <$> getPOSIXTime
+            -- a body that the RPC of the node gave is trusted
+            -- ('memberOfferFromNode'); any other is judged in full
+            trusted <- fromNode h tx
+            let offerIt
+                  | trusted = memberOfferFromNode member time tx
+                  | otherwise = memberOfferJudged member (vouchedFor h m) time tx
             (verdict, parts, refusal) <-
               timed (\c d -> c {inOffers = c.inOffers + d, offersMade = c.offersMade + 1}) $
-                memberOfferJudged member (vouchedFor h m) time tx `catchAny` \e -> do
+                offerIt `catchAny` \e -> do
                   writeIORef failing True
                   say LevelDebug ("Could not offer " <> shown h <> " to the pool: " <> shown e)
                   return (Again, mempty, Nothing)

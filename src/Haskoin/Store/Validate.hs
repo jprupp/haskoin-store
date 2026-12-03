@@ -56,11 +56,10 @@
 -- the tip. What comes from any other peer, or from the store's own block
 -- files, is checked as above ('FromNetwork').
 --
--- A transaction from that node is still judged by the mempool of the
--- node that the store keeps ("Haskoin.Store.Fleet.Keeper"), scripts
--- included: that mempool decides what the pool holds, and the mempool of
--- haskoin-core 4 has no way to take a transaction without running its
--- scripts.
+-- A transaction whose body that node gave is judged by the mempool of
+-- the node that the store keeps ("Haskoin.Store.Fleet.Keeper") on its
+-- trusted path ('Haskoin.Store.Keeper.FromNode'): no script, no standard
+-- rule and no fee rule, only what keeps the pool whole.
 --
 -- = The seam for the policy of the mempool
 --

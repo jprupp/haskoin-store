@@ -104,6 +104,7 @@ module Haskoin.Store.Fleet.Member
     memberOffer,
     memberOfferTimed,
     memberOfferJudged,
+    memberOfferFromNode,
     OfferCost (..),
     memberPoolBody,
     memberNewest,
@@ -1411,7 +1412,21 @@ memberOfferTimed m vouched time tx = (\(verdict, cost, _) -> (verdict, cost)) <$
 -- ('Haskoin.Transaction.Judge.judgeRelayed'), and nothing is
 -- 'Haskoin.Store.Ingest.Unverified': the store runs the scripts itself.
 memberOfferJudged :: Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
-memberOfferJudged m vouched time tx = do
+memberOfferJudged = memberOfferAs FromPeer
+
+-- | 'memberOfferJudged' of a transaction whose body the node of the
+-- operator gave through its RPC (a feed of "Haskoin.Store.Ingest.Run"): it
+-- is vouched for, and the keeper takes it as trusted ('FromNode'), without
+-- its scripts or the node's policy, by the decision of the owner that
+-- what comes from the RPC and ZMQ of the node is trusted
+-- (@docs\/validation.md@). Never for a body that a peer sent, even a peer
+-- that is a node of the operator: only the RPC is authenticated.
+memberOfferFromNode :: Member -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
+memberOfferFromNode m = memberOfferAs FromNode m True
+
+-- | 'memberOfferJudged' with the origin that the keeper is told.
+memberOfferAs :: Origin -> Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
+memberOfferAs origin m vouched time tx = do
   cost <- newIORef mempty
   refusal <- newIORef Nothing
   let timed :: (Word64 -> OfferCost) -> IO a -> IO a
@@ -1421,36 +1436,38 @@ memberOfferJudged m vouched time tx = do
         t1 <- getMonotonicTimeNSec
         modifyIORef' cost (<> part (t1 - t0))
         return r
-  verdict <- memberOffer' timed (writeIORef refusal . Just) m vouched time tx
+  verdict <- memberOffer' timed (writeIORef refusal . Just) origin m vouched time tx
   (,,) verdict <$> readIORef cost <*> readIORef refusal
 
 -- | The offer itself, given what times each of its parts.
 memberOffer' ::
   (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
   (TxRefusal -> IO ()) ->
+  Origin ->
   Member ->
   Bool ->
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer' timed refuse m vouched time tx
+memberOffer' timed refuse origin m vouched time tx
   -- not a transaction of this network: refused before anything is looked
   -- up under an id that is not its own ('notOfTheNetwork')
   | notOfTheNetwork m.db.net tx = do
       refuse TxRefusal {kind = TxBreaksRules, reason = "bad-txns-vin-empty", punish = False}
       return I.Forged
-  | otherwise = memberOffer'' timed refuse m vouched time tx
+  | otherwise = memberOffer'' timed refuse origin m vouched time tx
 
 -- | The offer of a transaction in the form of its network.
 memberOffer'' ::
   (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
   (TxRefusal -> IO ()) ->
+  Origin ->
   Member ->
   Bool ->
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer'' timed refuse m vouched time tx =
+memberOffer'' timed refuse origin m vouched time tx =
   readTVarIO m.tip >>= \case
     Nothing -> return I.Again
     Just tip -> fmap (fromMaybe I.Again) . withViewAt m.views tip $ \at ->
@@ -1461,7 +1478,7 @@ memberOffer'' timed refuse m vouched time tx =
         _ | Just h' <- m.keeper -> do
           -- the store that keeps the pool judges with the mempool of the
           -- node; another store offers as before
-          judged <- timed (\d -> mempty {decided = d}) (keeperOffer h' (wayFor m) tip tx)
+          judged <- timed (\d -> mempty {decided = d}) (keeperOffer h' (wayFor m) tip origin tx)
           -- another store keeps the pool: it judges, through the inbox
           j <- maybe (forwarded h') return judged
           mapM_ refuse j.refusal
@@ -1471,7 +1488,7 @@ memberOffer'' timed refuse m vouched time tx =
         _ -> plainOffer at tip
   where
     forwarded h' =
-      timed (\d -> mempty {decided = d}) (forward h' FromPeer tx) <&> \case
+      timed (\d -> mempty {decided = d}) (forward h' origin tx) <&> \case
         Right v -> judgedOf v
         Left _ -> Judged I.Again Nothing
     plainOffer at tip = do

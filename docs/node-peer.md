@@ -130,7 +130,9 @@ Three things set it apart from a peer, by a decision of the owner:
   the Merkle root and that every coin they spend is there, with no other
   rule and no script, however near the tip
   ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
-  Its transactions are still judged by the mempool of the keeper.
+  Its transactions are trusted too: the mempool of the keeper takes
+  them with no script, no standard rule and no fee rule, and checks
+  only what keeps the pool whole ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
 
 The store could have learned a second way to take blocks, beside peers.
 That would be a second path to get right and to keep right. A peer

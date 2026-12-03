@@ -26,7 +26,8 @@ is below the anchor of its network, or under more than 100 blocks of
 valid proof of work. A third is traded by another rule of the owner:
 **the node of the operator is trusted**. A block that comes from it
 through its RPC (`--node-rpc`) is stored with only what storing it
-needs, wherever it is ([below](#what-the-node-of-the-operator-sends)).
+needs, wherever it is, and a transaction enters the pool with only what
+the pool needs ([below](#what-the-node-of-the-operator-sends)).
 
 ## Words used here
 
@@ -58,6 +59,7 @@ The shared words (store, node, peer, the chain, the pool, the tip) are in
 | A block below the anchor | The Merkle root, and that every input spends a coin that is there. | Before anything is written. |
 | A block from the node of `--node-rpc`, at any height | The same as below the anchor: the Merkle root, and that every input spends a coin that is there. | Before anything is written. |
 | A transaction for the mempool | The relay rules of the node and the script of every input. | Before it is offered to the pool. |
+| A transaction whose body the node of `--node-rpc` gave | Only what keeps the pool whole: its coins, its conflicts, its lock times, its fee and size, the limits of the pool. | When the keeper judges it. |
 | A block taken out in a reorganisation | That the coins it gives back are those that validation said it spent. | While it is taken out. |
 
 On a regtest and on the fourth test network of Bitcoin the anchor is the
@@ -137,14 +139,34 @@ by a fault of its own or of its operator, has a store that takes it too,
 where before the store refused it. The cost of a block of the node is
 that of a block below the anchor.
 
-**Transactions are not trusted yet.** Every transaction that a store
-offers to the pool is judged by the mempool of the node that the keeper
-holds ([mempool.md](mempool.md)), which decides what the pool holds; the
-mempools of haskoin-core 4 run the scripts of every transaction that
-they take, with no way to skip them. So a transaction from the node of
-the operator is judged with its scripts, as before. Trusting it needs a
-way in haskoin-core to take a transaction into a mempool without its
-scripts.
+**A transaction that comes from the node of the operator through its
+RPC is trusted too**, by the same decision. Its id may come from the
+node's ZMQ socket or from a reading of its mempool; its body always
+comes from the RPC (`getrawtransaction`), as the node that is a peer
+of the store or as a feed. The path into the pool remembers which
+bodies the RPC gave, by their witness ids, and offers those as trusted
+(`memberOfferFromNode`). The keeper gives them to the mempool of the
+node as `FromNode`, with the trusted path of the mempools of
+haskoin-core.
+
+| Checked for a transaction from the RPC | Not checked |
+| --- | --- |
+| That it is not in the pool, that every coin it spends is a coin of the store or of the pool, that a conflict is a replacement (on Bitcoin; Bitcoin Cash takes none), and that it does not spend what it replaces | The scripts |
+| The transaction alone: no input twice, amounts in range; its lock time and relative lock times at the next block | The standard rules of the node |
+| Its fee, from its coins, and its size, as the entry of the pool counts them | The minimum relay fee and the fee of a full pool |
+| The limits of clusters and of TRUC transactions on Bitcoin, and the size of the pool, which may evict it | On Bitcoin, the fee rules of a replacement; on Bitcoin Cash, the rules of tokens, and the signature checks, counted as none |
+
+Everything else is judged in full: what a peer sends, even a node of
+the operator over the peer-to-peer protocol, which is not
+authenticated, and what a client submits. A body of the same id but
+another witness than the one the RPC gave is not trusted.
+
+What it trades: the pool follows its node. A transaction that the node
+took by a fault, or under options that the store does not have, enters
+the pool of the store too; one whose coins the store does not have yet
+is still an orphan, as before. This is tested in
+`Haskoin.Store.KeeperSpec`, on both chains: a transaction with a bad
+signature enters from the node and is refused from a peer.
 
 The store counts the blocks that it took so in `blocks-trusted` of
 `since-start` (not in `blocks-buried`). Their level in `validated-from`

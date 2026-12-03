@@ -396,9 +396,14 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   needs, the Merkle root and that every coin they spend is there: no
   other rule and no script, however near the tip (`trustBlock`,
   `blocks-trusted` in `since-start` of `validation` in `/health`). Its
-  transactions are still judged by the mempool of the keeper, scripts
-  included: the mempool of haskoin-core 4 cannot take one without
-  running them (`docs/validation.md`).
+  transactions are trusted too: a body that its RPC gives, as the node
+  that is a peer or as a feed, goes to the keeper as `FromNode`, a new
+  `Origin`, and the mempool takes it on the `trusted` path of
+  haskoin-core, with no script, no standard rule and no fee rule; its
+  coins, conflicts, lock times and the limits of the pool are still
+  checked (`memberOfferFromNode`, `fromRpc` of `IngestConfig`). A body
+  that a peer sends is judged in full, even from a node of the operator
+  over the peer-to-peer protocol (`docs/validation.md`).
 - **A store no longer takes a block or a transaction on the word of a
   node.** A block that its node sends and that fails validation is
   refused, and so is a transaction, whoever named it. A transaction that

@@ -725,6 +725,9 @@ ingestCfg begun cfg node db member validation =
       -- the thread of the node through its RPC answers one message after
       -- the other ("Haskoin.Store.NodePeer")
       inOrder = return . isNodePeer,
+      -- its transactions are trusted, as its blocks are
+      -- ('Haskoin.Store.Fleet.Member.memberOfferFromNode')
+      fromRpc = \p -> return (isJust cfg.nodePeerRpc && isNodePeer p),
       behind = do
         top <- chainGetBest node.chain
         here <- maybe (return Nothing) (chainGetBlock node.chain) =<< Q.getBestBlock db
