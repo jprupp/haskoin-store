@@ -220,8 +220,13 @@ namesAtItsPace kind bed = do
   let txs = concatMap (chainOf 1) roots
   withProbe bed $ \p -> do
     sender <- async (submit bed (map pure txs))
-    early <- length . namedIn <$> collect p 10
-    late <- length . namedIn <$> collect p 35
+    early <- length . namedIn <$> collectUntil p 10 ((>= 800) . length . namedIn)
+    -- the rest until every one is named, then six seconds more, longer
+    -- than the five between two announcements of a node to a peer, for
+    -- one named twice
+    rest <- collectUntil p 35 ((>= 800) . (early +) . length . namedIn)
+    more <- collect p 6
+    let late = length (namedIn (rest <> more))
     wait sender
     case kind of
       BitcoinCore -> do
@@ -436,12 +441,18 @@ hear p micros = do
 
 -- | Every message of the node for so many seconds.
 collect :: Probe -> Int -> IO [Message]
-collect p seconds = do
+collect p seconds = collectUntil p seconds (const False)
+
+-- | Every message of the node for so many seconds, or until those heard,
+-- in their order, are enough: a test that waits for something to happen
+-- waits no longer than it takes.
+collectUntil :: Probe -> Int -> ([Message] -> Bool) -> IO [Message]
+collectUntil p seconds enough = do
   start <- getPOSIXTime
   let go heard = do
         now <- getPOSIXTime
         let left = fromIntegral seconds - realToFrac (now - start) :: Double
-        if left <= 0
+        if left <= 0 || enough (reverse heard)
           then return (reverse heard)
           else
             hear p (round (left * 1000000)) >>= \case
