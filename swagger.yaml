@@ -7154,8 +7154,9 @@ components:
             blocks: a mined block that the server refuses means that
             something went badly wrong, possibly in Haskoin. While it is so,
             the health fails: 503, and `ok` is false. A header that fails its
-            proof of work does not count. The server keeps this in memory: a
-            restart forgets a refusal.
+            proof of work does not count. The server keeps this in its
+            database: after a restart, a refusal that no block cleared still
+            fails the health.
           required:
             - sound
             - last-refusal

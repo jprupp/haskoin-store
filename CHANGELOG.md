@@ -323,8 +323,17 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   false, `ok` is false, the status is 503 and the text says why. Miners
   make valid blocks: a mined block that the store refuses means that
   something went badly wrong, possibly in Haskoin. A header that fails
-  its proof of work, a mutated block, and a slow one do not count. The
-  state is in memory: a restart forgets it.
+  its proof of work, a mutated block, and a slow one do not count.
+- **The consensus state is kept in the database.** The last refusal
+  (hash, height, reason, time) and whether a block cleared it are under
+  one key of the default column family, `0x47` (`ConsensusKey` of
+  `Haskoin.Store.Consensus`), written when a block is refused and when a
+  later block clears it, and read when the store starts: a refusal that no
+  block cleared fails `/health` again from the first answer after a
+  restart. A database without the key has recorded no refusal, so the
+  database version stays 25; a value that cannot be read stops the start
+  with `CorruptConsensus`, which names the key. A bootstrap deletes the
+  key, so a bootstrapped store starts with no refusal.
 - **The store is a full node** (`docs/validation.md`). Every block is
   validated against the store's own coins before it changes the database,
   and every transaction before it is offered to the pool, with the rules

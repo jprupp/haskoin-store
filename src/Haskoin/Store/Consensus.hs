@@ -46,8 +46,8 @@
 -- ('recordConsensus'), and when a later block clears it. A store reads it
 -- when it starts ('loadConsensus'), so a refusal that was not cleared
 -- fails @\/health@ from the first answer after a restart, as it did
--- before. Kept in memory only, a restart would make the health pass with
--- nothing resolved.
+-- before. A state held by the process alone would let a restart pass the
+-- health with nothing resolved.
 --
 -- A database without the key has no refusal recorded: a new database, an
 -- older one, or one that a bootstrap filled, which never refused a block.

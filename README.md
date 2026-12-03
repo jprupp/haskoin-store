@@ -581,8 +581,9 @@ there is no such refusal unresolved, and `last-refusal` has the hash,
 height, reason and time of the last one, kept after it was resolved.
 Miners make valid blocks: a mined block that the store refuses means
 that something went badly wrong, possibly in Haskoin. A header that
-fails its proof of work does not count. The state is kept in memory: a
-restart forgets a refusal. `docs/validation.md` has the details.
+fails its proof of work does not count. The state is kept in the
+database: after a restart, a refusal that no block cleared still fails
+the health. `docs/validation.md` has the details.
 
 ```json
 "consensus": {"sound": false,

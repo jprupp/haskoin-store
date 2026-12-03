@@ -260,13 +260,37 @@ What counts, and what does not:
 | A block that is slow or missing | no |
 | A block of the block files that passes again after a reorganisation | does not clear it: it did not arrive |
 
-The state is kept in memory (`Haskoin.Store.Consensus`). The database
-has no place for it, and one would be a new version of its format. A
-store that restarts forgets a refusal that was not cleared. The block
-stays marked invalid, so the store does not follow it, and the log says
-why. That a refusal fails the health, that a valid block clears it, and
-that a header without the work does not, is tested
-(`Haskoin.Store.ValidationSpec`, on both chains).
+The state is kept in the database (`Haskoin.Store.Consensus`), under
+one key of the default column family, `0x47`: the last refusal, with
+its hash, height, reason and time, and whether a block cleared it.
+
+1. When a block is refused, the store writes the refusal, unresolved.
+2. When a later block clears it, the store writes it again, cleared.
+3. When the store starts, it reads the key. A refusal that no block
+   cleared fails the health from the first answer, as it did before the
+   restart.
+
+No other block writes the key. A database without it has recorded no
+refusal: a new one, or one of a store from before the key. So the key
+needed no new version of the database. A key that is there and cannot
+be read means a damaged database: the store does not start, and the
+error names the key. It does not take a damaged record for no refusal,
+which would pass a health check that should fail.
+
+The key is the store's record of itself, like its best block. A fold of
+the tip layer and the settling of its files delete the records of
+blocks, transactions and coins by their own keys, and never this one. A
+bootstrap deletes it when it loads the database, so a bootstrapped store
+starts with no refusal.
+
+The refused block also stays marked invalid in the header chain, so the
+store does not follow it, and the log says why. That a refusal fails the
+health, that a valid block clears it, that a header without the work
+does not, and that a refusal, unresolved and then cleared, is the same
+after a restart, is tested (`Haskoin.Store.ValidationSpec`, on both
+chains). That the record reads back whole after the database is closed
+and opened, and that a damaged one stops the start, is tested too
+(`Haskoin.Store.ConsensusSpec`).
 
 ## The chain that the store follows
 

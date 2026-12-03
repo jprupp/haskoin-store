@@ -360,7 +360,8 @@ data BlockStore = BlockStore
     folding :: !(TVar (Maybe Pending)),
     -- | whether the store refused a block for breaking a rule of the
     -- chain, and connected no block since that got every check: the
-    -- @consensus@ section of @\/health@ ("Haskoin.Store.Consensus")
+    -- @consensus@ section of @\/health@ ("Haskoin.Store.Consensus"), as
+    -- the database keeps it, which is written first on each change
     consensus :: !(TVar Consensus)
   }
 

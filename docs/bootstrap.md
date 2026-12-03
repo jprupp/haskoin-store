@@ -373,6 +373,10 @@ The same step writes where each block is (`BlockFileKey`), and the size of
 each file (`FileInfoKey`), for every block of the files: those above the
 end height too.
 
+It deletes the record of the last refused block (`ConsensusKey`), if an
+earlier store left one in the folder: a bootstrapped store starts with no
+refusal (`docs/validation.md`).
+
 ### Tokens (Bitcoin Cash)
 
 After the index of the blocks, the same step fills the four token

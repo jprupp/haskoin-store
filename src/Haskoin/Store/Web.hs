@@ -4050,7 +4050,10 @@ getPeersInformation mgr =
 -- by 'isOK' of the type: 503, @ok@ false, and the text says why
 -- ('handleHealth' fills it in). Miners make valid
 -- blocks; a block with their work that the store refuses means that
--- something went badly wrong, possibly in Haskoin.
+-- something went badly wrong, possibly in Haskoin. The state is kept in
+-- the database and read when the store starts, so a refusal that no block
+-- cleared fails the health again after a restart
+-- ('Haskoin.Store.Consensus.loadConsensus').
 pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
