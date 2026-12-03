@@ -592,25 +592,22 @@ blockAtOrBefore r ch q =
 -- | First block in the main chain whose median time past is at or after the given
 -- time, or 'Nothing' if there is none.
 --
--- The median time past of a block is read from the ten blocks below it, and
--- haskoin-core 4 gives an error value where the database of headers lacks
--- one of them, which haskoin-node, its only writer, never lets happen. Such
--- a block counts as after the time, and an answer whose own median time
--- cannot be read is 'Nothing', as the search of haskoin-core gives when the
--- database lacks a block that it reads.
+-- The median time past of a block is read from the eleven blocks up to it,
+-- and the search reads the blocks it halves on: haskoin-node, the only
+-- writer of the database of headers, stores a header only with its parent,
+-- so a block missing there means a corrupt database. The search then
+-- raises an error that names the missing block, as 'firstGreaterOrEqual'
+-- does, rather than count the block as before or after the time: an answer
+-- from such a database could be any block.
 blockAtOrAfterMTP :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
 blockAtOrAfterMTP r ch q =
-  chainRunHeaders ch search >>= \case
-    Nothing -> return Nothing
-    Just x -> r.getBlock (headerHash x.header)
+  chainRunHeaders ch (firstGreaterOrEqualEither r.net f) >>= \case
+    Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
+    Right Nothing -> return Nothing
+    Right (Just x) -> r.getBlock (headerHash x.header)
   where
-    search :: (BlockHeaders n) => n (Maybe BlockNode)
-    search =
-      firstGreaterOrEqual r.net f >>= \case
-        Just x -> either (const Nothing) (const (Just x)) <$> mtp x
-        Nothing -> return Nothing
-    f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x = either (const GT) (\t -> fromIntegral t `compare` q) <$> mtp x
+    f :: (BlockHeaders n) => BlockNode -> n (Either String Ordering)
+    f x = fmap (\t -> fromIntegral t `compare` q) <$> mtp x
 
 -- | Events that the store can generate.
 data StoreEvent
