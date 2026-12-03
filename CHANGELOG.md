@@ -225,6 +225,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   0, not 1000, which the node rounded up to 1071 one time in three:
   Bitcoin Cash Node then never announced to it a payment of 1000 sat/kB,
   the miss of the Bitcoin Cash end-to-end test.
+- The test suite waits less and shares out better (tests only). Bitcoin
+  Core names 1000 transactions a second to the stores of `unceasing` and
+  `valkeyFlush`, and 50 to that of `burst`, not 14 (`-txsendrate`,
+  `withBedNaming` of `MempoolSpec`); `hears` keeps the default pace. The
+  test of how fast a node names what it takes listens until all is named
+  (`NodeAxiomsSpec`). The bootstrap from peers builds its chain with
+  transactions of its own and not the wallet's, and its timed downloads
+  stop at the end of the download (`Bootstrap.PeersSpec`). The two
+  properties of the pool against Redis are groups of their own
+  (`Fleet.DecideSpec`), and `EndToEndSpec`, `ValidationSpec` and
+  `KeeperNodeSpec` run a group a process (`haskell-dev.toml`).
 
 ### Fixed
 - **The heap of a store no longer grows with each block it syncs**: the
