@@ -127,7 +127,8 @@ spec = do
         on "A store whose Valkey is stopped and started again under it" $
           it "has the mempool of its node again, without being started again" (withBed kind valkeyRestart)
         on "A store whose Valkey is emptied under it" $
-          it "says so, and has the mempool of its node again within fifteen seconds" (withBed kind valkeyFlush)
+          it "says so, and has the mempool of its node again within fifteen seconds" $
+            withBedNaming 1000 kind valkeyFlush
         on "A store whose pool let transactions go that its node still has" $
           it "has them again when it next reads the mempool of its node" (withBed kind letGo)
         on "A store whose pool lost transactions that its node then takes children of" $
@@ -156,7 +157,7 @@ spec = do
         on "A store that starts while its node takes transactions without a pause" $
           it "says that its mempool is in sync while they still come" (withBed kind underTraffic)
         on "A store whose node never stops taking transactions" $
-          it "answers from each new block within seconds of it" (withBed kind unceasing)
+          it "answers from each new block within seconds of it" (withBedNaming 1000 kind unceasing)
       describe "A store whose only peer is a node of somebody else, on Bitcoin Core" $
         it "takes of it what passes its own validation, a spend of a script too" $
           withBed BitcoinCore (strangers False)
@@ -164,7 +165,7 @@ spec = do
       -- whitelists as fast as it takes it
       describe "A store whose node takes transactions faster than it names them, on Bitcoin Core" $
         it "has them at the node's pace, with no reading of the node's mempool by the clock" $
-          withBed BitcoinCore burst
+          withBedNaming 50 BitcoinCore burst
       describe "A store with a node of somebody else and the RPC of its own, on Bitcoin Core" $
         it "takes at the word of its own node what it cannot verify of the other" $
           withBed BitcoinCore (strangers True . \bed -> bed {viaRpc = True})
@@ -315,7 +316,10 @@ away block bed = withRamDir $ \dir -> do
 -- names about five hundred of them to a peer at once, and then seventy
 -- every five seconds, to a peer that it whitelists too
 -- (@namesAtItsPace@ in "Haskoin.Store.NodeAxiomsSpec"): at that pace the
--- store has them all after two minutes and a half. The store reads the
+-- store has them all after two minutes and a half. The node here names
+-- fifty a second, and 1,500 at once ('withBedNaming'): the store still
+-- has a thousand to take at the node's pace, for twenty seconds, and the
+-- test is not two minutes of waiting for the same. The store reads the
 -- mempool of a peer of the network when it connects, and by no clock
 -- after that (@sweep@ in "Haskoin.Store.Ingest"): the node announces all
 -- that it takes, and the store has it at the node's pace. It read the
@@ -1126,6 +1130,22 @@ data Bed = Bed
 
 withBed :: NodeKind -> (Bed -> IO ()) -> IO ()
 withBed kind = withBedOf (nodeContainer kind) kind
+
+-- | 'withBed' on a node that, if it is Bitcoin Core, names to its peers
+-- so many of the transactions that it takes a second, and thirty times
+-- as many at once (@-txsendrate@), and not fourteen: at fourteen, a test
+-- that gives the node thousands of transactions waits minutes for the
+-- node to name them, and tests nothing more for it. Bitcoin Cash Node
+-- names them as fast as it takes them. The tests of what a store does
+-- while Bitcoin Core is slower than the transactions that come keep its
+-- own pace ('hears'), or a pace still slower than they come ('burst').
+withBedNaming :: Int -> NodeKind -> (Bed -> IO ()) -> IO ()
+withBedNaming rate kind = withBedOf naming kind
+  where
+    c = nodeContainer kind
+    naming = case kind of
+      BitcoinCore -> c {command = c.command <> ["-txsendrate=" <> show rate]}
+      BitcoinCashNode -> c
 
 -- | The container of a node that whitelists nobody: to its peers it is
 -- what a node of somebody else is.
