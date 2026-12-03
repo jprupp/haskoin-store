@@ -134,6 +134,10 @@ data Disturbance
   | -- | the chain moves by more than a block or two, and the store is
     -- out of sync until it has the blocks
     Moves
+  | -- | the same, by more than the fleet tip goes through
+    -- ('Haskoin.Store.Fleet.Member.farthest'): the tip is behind too, and
+    -- when it moves there the pool may start again
+    FarMoves
   | -- | a peer goes, and comes back
     PeerDrops
   | -- | the pool does not answer
@@ -182,7 +186,9 @@ data World = World
     asked :: !(Seq Op),
     inSync :: !Bool,
     -- | whether the store ever had the blocks of its nodes
-    hadBlocks :: !Bool
+    hadBlocks :: !Bool,
+    -- | whether the fleet tip is the store's best block
+    atTip :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -225,7 +231,8 @@ initial sc =
       toStore = Map.fromList [(p, Seq.empty) | (p, _) <- sc.peers],
       asked = Seq.empty,
       inSync = False,
-      hadBlocks = False
+      hadBlocks = False,
+      atTip = True
     }
 
 -- | Give the machine an input: check what the step did against the rules
@@ -346,6 +353,9 @@ feed sc input w = do
   -- which requests get no answer in time breaks A10 on purpose, and is
   -- not held to this.
   when (Timeouts `notElem` sc.disturbances && standing before /= PoolSynced && standing after == PoolSynced) $ do
+    -- the pool is the mempool at the fleet tip, and a tip that is far
+    -- behind empties it when it moves there
+    check "the pool is said to be in sync while the fleet tip is not at the best block" w.atTip
     check "the pool is said to be in sync while a node of the operator has not answered for its mempool" $
       and [MSweep `notElem` toList q | (p, q) <- Map.toList w.toNode, trustedHere p]
     check "the pool is said to be in sync and lacks a transaction that a node of the operator named and has" $
@@ -355,7 +365,9 @@ feed sc input w = do
           trustedHere p
         ]
   -- it says so only of a node of the operator that gives its mempool:
-  -- what strangers name says nothing of what the pool should have
+  -- what strangers name says nothing of what the pool should have. While
+  -- the options of the store name such a node, it says that it is
+  -- syncing when none is there, and never that it cannot tell.
   --
   -- A peer connects one step before the machine is told whose it is:
   -- between the two it is a stranger to the machine, and this is not asked.
@@ -364,7 +376,8 @@ feed sc input w = do
     SourceUp p | p `elem` sc.owned -> return ()
     _ ->
       check "the pool is said to be in sync, or syncing, with no node of the operator to measure it against" $
-        (standing after == PoolUnknown) == not (or [trustedHere p | p <- Map.keys w.nodes])
+        (standing after == PoolUnknown)
+          == (not sc.config.operated && not (or [trustedHere p | p <- Map.keys w.nodes]))
   -- and a pool that lost what it had is not in sync, nor one whose chain
   -- moved far
   case input of
@@ -426,7 +439,7 @@ feed sc input w = do
 calm :: Scenario -> World -> [(String, Either String World)]
 calm sc w = if null moves then idle else moves
   where
-    moves = concat [toNodes, toStores, answers, resync]
+    moves = concat [toNodes, toStores, answers, resync, tipMoves]
     toNodes =
       [ ( "the node of peer " <> show p <> " reads " <> show msg,
           Right (nodeReads sc p msg w {toNode = Map.insert p rest w.toNode})
@@ -463,6 +476,17 @@ calm sc w = if null moves then idle else moves
               else [("the pool lacks parents of " <> show h, feed sc (Offered h (Orphan missing)) w {asked = rest})]
       _ -> []
     resync = [("the store is in sync", feed sc (Synced True) w {inSync = True, hadBlocks = True}) | not w.inSync]
+    -- the member moves the fleet tip to the best block, through the
+    -- blocks or by starting the pool again there; the runner says the
+    -- emptying first ("Haskoin.Store.Ingest.Run")
+    tipMoves
+      | w.atTip = []
+      | otherwise =
+          [ ("the fleet tip moves to the best block", feed sc (AtTip True) w {atTip = True}),
+            ( "the fleet tip moves to the best block and the pool starts again",
+              feed sc Emptied w {pool = Set.empty} >>= feed sc (AtTip True) . \x -> x {atTip = True}
+            )
+          ]
     -- time passes only when nothing else can happen: a second at a time
     idle = [("a second passes", feed sc (Tick 1) w)]
     storeReads p = \case
@@ -558,6 +582,13 @@ disturbed sc w
         ]
       Desyncs -> [("the store is out of sync", feed sc (Synced False) w {inSync = False}) | w.inSync]
       Moves -> [("the chain moves far", feed sc Moved w {inSync = False}) | w.inSync]
+      FarMoves ->
+        [ ( "the chain moves farther than the fleet tip goes",
+            feed sc (AtTip False) w {atTip = False} >>= feed sc Moved . \x -> x {inSync = False}
+          )
+        | w.inSync,
+          w.atTip
+        ]
       PeerDrops ->
         [ ( "peer " <> show p <> " is gone",
             feed
@@ -769,7 +800,8 @@ large =
             retry = 1,
             sweepGap = 2,
             sweepEvery = 0,
-            sweepFast = 0
+            sweepFast = 0,
+            operated = False
           },
       txs = Map.fromList [(1, []), (2, [1]), (3, [2]), (4, []), (5, [4]), (6, [5, 3])],
       peers = [(1, True), (2, True), (3, False)],
@@ -813,7 +845,8 @@ withoutOrder =
             retry = 1,
             sweepGap = 1,
             sweepEvery = 0,
-            sweepFast = 0
+            sweepFast = 0,
+            operated = False
           },
       txs = Map.fromList [(1, []), (2, [1])],
       peers = [(1, True)],
@@ -890,6 +923,19 @@ scenarios =
         feeds = [1],
         owned = [1]
       },
+    -- a move longer than the fleet tip goes: the store does not say that
+    -- it caught up before the tip is at its best block, whether the pool
+    -- starts again there or not
+    (world "a chain of two, a node of the operator, moves too long for the fleet tip" chain [(1, True)] far small)
+      { owned = [1]
+      },
+    -- the options of the store name its node: while that node is away the
+    -- store says that it is syncing, and never that it cannot tell
+    (world "one transaction, the RPC of a node that the options name, which goes" one mixed wavering named)
+      { oneNode = True,
+        feeds = [1],
+        owned = [1]
+      },
     -- T8: peer 1 is a stranger and peer 2 a node of the operator. The
     -- store cannot verify transaction 1, and 2 spends from it.
     (world "a stranger and a node of the operator, a transaction that cannot be verified" one both wavering small)
@@ -937,6 +983,7 @@ scenarios =
   where
     losing = [Mempools, PoolEmptied]
     moving = [Mempools, Moves]
+    far = [Mempools, FarMoves]
     world name txs peers disturbances config =
       Scenario
         { name,
@@ -961,6 +1008,7 @@ scenarios =
     three = Map.fromList [(1, []), (2, [1]), (3, [])]
     pair = Map.fromList [(1, []), (2, [])]
     tight = small {room = 1, heldRoom = 1}
+    named = small {operated = True}
     two = small {heldRoom = 2, maxWindow = 3}
     one = Map.fromList [(1, [])]
     chain = Map.fromList [(1, []), (2, [1])]
@@ -979,5 +1027,6 @@ scenarios =
           retry = 1,
           sweepGap = 1,
           sweepEvery = 0,
-          sweepFast = 0
+          sweepFast = 0,
+          operated = False
         }

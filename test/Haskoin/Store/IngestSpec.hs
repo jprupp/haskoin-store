@@ -296,6 +296,48 @@ spec = do
       standing gone `shouldBe` PoolUnknown
       -- back, it has not read what the node took meanwhile
       standing (fst (run' [PeerUp 1 True, Own 1] gone)) `shouldBe` PoolSyncing
+    it "says that it is syncing, not unknown, while the node that its options name is away" $ do
+      -- the options name the RPC of a node, or a peer that gives its
+      -- mempool: syncing from the start, before the node is there
+      let named = start defaultConfig {operated = True} 0 :: Ingest Int Int [Int]
+      standing named `shouldBe` PoolSyncing
+      standing (fst (run' [Synced True, PeerUp 2 True] named)) `shouldBe` PoolSyncing
+      let rpc = fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] named)
+      standing rpc `shouldBe` PoolSynced
+      -- the node restarts: the store has lost what it measures against
+      let gone = fst (run' [PeerDown 1] rpc)
+      standing gone `shouldBe` PoolSyncing
+      standing (fst (run' [Tick 60000] gone)) `shouldBe` PoolSyncing
+      -- back, syncing until it read the node again
+      let back = fst (run' [SourceUp 3, Own 3] gone)
+      standing back `shouldBe` PoolSyncing
+      standing (fst (run' [Answered 3] back)) `shouldBe` PoolSynced
+      -- options that name no such node: unknown, as before
+      standing (fst (run' [PeerDown 1] (fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] fresh))))
+        `shouldBe` PoolUnknown
+    it "does not say that it is in sync before the fleet tip is at its best block" $ do
+      -- a store of a fleet: the runner says first that the tip is not there
+      let rpc = fst (run' [AtTip False, SourceUp 1, Own 1, Synced True, Answered 1] fresh)
+      standing rpc `shouldBe` PoolSyncing
+      let there = fst (run' [AtTip True] rpc)
+      standing there `shouldBe` PoolSynced
+      -- the tip a block behind for a moment: still in sync
+      standing (fst (run' [AtTip False] there)) `shouldBe` PoolSynced
+      -- the chain moves by more than 'farthest' blocks: the store has the
+      -- blocks and its node answered, and the tip is still behind
+      let (caught, _) = run' [AtTip False, Moved, Synced True, Answered 1] there
+      standing caught `shouldBe` PoolSyncing
+      -- the member moves the tip and starts the pool again: the runner
+      -- says the emptying first, then that the tip is there
+      let (restarted, outs) = run' [Emptied, AtTip True] caught
+      standing restarted `shouldBe` PoolSyncing
+      outs `shouldBe` []
+      -- the node is read again after the gap, and the store is in sync
+      -- once it answered
+      let (again, more) = run' [Tick 10000] restarted
+      [p | Sweep p <- more] `shouldBe` [1]
+      standing again `shouldBe` PoolSyncing
+      standing (fst (run' [Answered 1] again)) `shouldBe` PoolSynced
   where
     ready :: Ingest Int Int [Int]
     ready = fst (run' [PeerUp 1 True, Synced True] (start defaultConfig 0))
@@ -303,6 +345,8 @@ spec = do
     ours :: Ingest Int Int [Int]
     ours = fst (run' [Own 1] ready)
     run = flip run' ready
+    fresh :: Ingest Int Int [Int]
+    fresh = start defaultConfig 0
     run' inputs s0 = foldl' (\(s, outs) i -> let (s', o) = step id i s in (s', outs <> o)) (s0, []) inputs
 
 -- | A store with an empty pool and one source whose mempool has so many

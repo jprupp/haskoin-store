@@ -122,6 +122,7 @@ spec = do
       it "keeps the cache across a reorganisation, as the chain and the pool give it" (`withBed` reorgTest)
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
+      it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
       it "keeps what an abandoned block gave back when the chain moves under a move of the tip" $
         (`withBed` unsettledTest)
       it "counts as settled, for every member, what the pool has decided on" (`withBed` seenTest)
@@ -365,6 +366,34 @@ restartTest bed = do
   settle bed
   readTVarIO bed.a.refills `shouldReturn` 2
   readTVarIO bed.b.refills `shouldReturn` 2
+
+-- | The chain moves by more than 'farthest' blocks, and the member that
+-- moves the tip starts the pool again there. It counts the refill in the
+-- same turn, before it notes the new tip: the path into the pool reads
+-- the tip and then the count ("Haskoin.Store.Ingest.Run"), and said that
+-- the mempool was in sync for the turn in which it saw the tip without
+-- the emptying. The other member counts it in its next turn, before it
+-- notes the tip too.
+farTest :: Bed -> IO ()
+farTest bed = do
+  settle bed
+  readTVarIO bed.a.refills `shouldReturn` 0
+  replicateM_ (farthest + 1) (mineBlock bed [])
+  h <- best bed
+  -- the other member reports the new blocks; this one reports them and
+  -- moves the tip, the way too long for a move
+  memberTick bed.b
+  memberTick bed.a
+  memberTip bed.a `shouldReturn` Just (encode h)
+  readTVarIO bed.a.tip `shouldReturn` Just h
+  readTVarIO bed.a.refills `shouldReturn` 1
+  memberTick bed.b
+  readTVarIO bed.b.tip `shouldReturn` Just h
+  readTVarIO bed.b.refills `shouldReturn` 1
+  -- and it is counted once
+  settle bed
+  readTVarIO bed.a.refills `shouldReturn` 1
+  readTVarIO bed.b.refills `shouldReturn` 1
 
 refillTest :: Bed -> IO ()
 refillTest bed = do

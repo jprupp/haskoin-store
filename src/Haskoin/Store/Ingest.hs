@@ -191,7 +191,14 @@ data Config = Config
     sweepEvery :: !Tick,
     -- | and this often while peers name transactions that the pool
     -- lacks: not more than 'sweepEvery', and never sooner than 'sweepGap'
-    sweepFast :: !Tick
+    sweepFast :: !Tick,
+    -- | whether the options of the store name a node of the operator that
+    -- gives its mempool: the RPC of a node, or a peer that lets the store
+    -- ask for it. While no such node is there, the pool is syncing, not
+    -- unknown ('standing'): the store lost the node that it measures its
+    -- pool against, and a client must not take it for a store that never
+    -- had one.
+    operated :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -201,7 +208,8 @@ data Config = Config
 -- an orphan twenty minutes, offered again
 -- after two seconds and then twice as long each time, and a reading of the
 -- sources at most every ten seconds, every thirty while transactions
--- come, and at least every minute.
+-- come, and at least every minute. Its options name no node of the
+-- operator ('operated'): the store sets that from its own.
 defaultConfig :: Config
 defaultConfig =
   Config
@@ -215,7 +223,8 @@ defaultConfig =
       retry = 2000,
       sweepGap = 10000,
       sweepEvery = 60000,
-      sweepFast = 30000
+      sweepFast = 30000,
+      operated = False
     }
 
 -- | What the machine knows of a peer.
@@ -298,6 +307,10 @@ data Ingest p h b = Ingest
     -- what it had, read the nodes of the operator and seen the pool
     -- decide on all that they named ('standing')
     caughtUp :: !Bool,
+    -- | whether the fleet tip is the store's best block, as the runner
+    -- was last told ('AtTip'): the machine does not catch up before it
+    -- is ('settleUp')
+    atTip :: !Bool,
     -- | how many questions to the pool about what a peer named have no
     -- answer yet: ids that have no place, and may get one
     checking :: !Int
@@ -341,6 +354,13 @@ data Input p h b
     Offered !h !(Verdict h)
   | -- | the pool lost what it had
     Emptied
+  | -- | whether the fleet tip is the store's best block. The pool is the
+    -- mempool at the fleet tip, and a store whose tip is far behind
+    -- empties it when it moves the tip ('Haskoin.Store.Fleet.Member.farthest'):
+    -- until the tip is there, the machine does not catch up. The runner
+    -- tells it after an emptying that the move made ('Emptied'), never
+    -- before.
+    AtTip !Bool
   deriving (Eq, Ord, Show)
 
 -- | What the pool says of an offer.
@@ -359,7 +379,10 @@ data Verdict h
     Unverified
   deriving (Eq, Ord, Show)
 
--- | A machine with nothing in it and no peer, at a time.
+-- | A machine with nothing in it and no peer, at a time. It is at the
+-- fleet tip ('AtTip'): a machine that is never told of a fleet, as in the
+-- specs, has no tip to wait for. The runner of a store with a fleet tells
+-- it that it is not, before anything else.
 start :: Config -> Tick -> Ingest p h b
 start config now =
   Ingest
@@ -377,6 +400,7 @@ start config now =
       doubts = Set.empty,
       dirty = False,
       caughtUp = False,
+      atTip = True,
       checking = 0
     }
 
@@ -421,15 +445,19 @@ isDirty s = s.dirty || any (\l -> l.source && l.owed) (Map.elems s.links)
 
 -- | How the pool stands with the mempools of the nodes of the operator.
 data Standing
-  = -- | no node of the operator gives its mempool: the machine cannot
-    -- tell. What strangers name says nothing of what the pool should
-    -- have: a stranger may name what no honest node took, and keep quiet
-    -- about what every node has.
+  = -- | no node of the operator gives its mempool, and the options of the
+    -- store name none ('operated'): the machine cannot tell. What
+    -- strangers name says nothing of what the pool should have: a
+    -- stranger may name what no honest node took, and keep quiet about
+    -- what every node has.
     PoolUnknown
   | -- | the machine has not yet read the nodes of the operator and seen
     -- the pool decide on all that they named, since it started or since
-    -- the pool lost what it had: the store shows fewer transactions than
-    -- its node
+    -- the pool lost what it had, or the fleet tip has not reached the
+    -- store's best block since: the store shows fewer transactions than
+    -- its node, or is about to. Also while the node of the operator that
+    -- the options name is away: the store has lost what it measures its
+    -- pool against.
     PoolSyncing
   | -- | it has
     PoolSynced
@@ -440,7 +468,7 @@ data Standing
 -- the machine depends on it.
 standing :: Ingest p h b -> Standing
 standing s
-  | null (trusted s) = PoolUnknown
+  | null (trusted s) = if s.config.operated then PoolSyncing else PoolUnknown
   | s.caughtUp = PoolSynced
   | otherwise = PoolSyncing
 
@@ -492,11 +520,24 @@ trusted s = filter (\l -> l.source && l.own) (Map.elems s.links)
 --
 -- A machine that loses its last node of the operator has not caught up
 -- when one is back: what that node took meanwhile is not known.
+--
+-- Nor has it caught up while the fleet tip is not at the store's best
+-- block ('AtTip'). The pool is the mempool at the fleet tip. After a move
+-- of more than 'Haskoin.Store.Fleet.Member.farthest' blocks, the store
+-- had its blocks and read its node, and said that it was in sync, for
+-- the second before its member moved the tip and emptied the pool: then
+-- it said that it was syncing again, for ten seconds. A tip that falls
+-- behind for a block, once the machine caught up, changes nothing: a
+-- move of a block or two empties nothing, and a longer one is 'Moved'.
+-- The other way round, a machine that caught up after the tip reached
+-- the block and then sees the pool emptied is told 'Emptied' first, by
+-- the runner, before it is told that the tip is there.
 settleUp :: Ingest p h b -> Ingest p h b
 settleUp s
   | null nodes = if s.caughtUp then s {caughtUp = False} else s
   | s.caughtUp = s
-  | s.synced && all heard nodes && not s.dirty && s.checking == 0 && Set.null s.vouched = s {caughtUp = True}
+  | s.synced && s.atTip && all heard nodes && not s.dirty && s.checking == 0 && Set.null s.vouched =
+      s {caughtUp = True}
   | otherwise = s
   where
     nodes = trusted s
@@ -616,6 +657,7 @@ react parents input s = case input of
     done (foldl' (\acc h -> if known h acc then acc else forget Unjudged h acc) (answeredCheck s, []) hs)
   Offered h v -> done (offered h v (s, []))
   Emptied -> (s {dirty = True, caughtUp = False}, [])
+  AtTip b -> (s {atTip = b}, [])
   where
     done (s', outs) = (s', reverse outs)
     known h (s', _) = Map.member h (places s')
