@@ -48,7 +48,7 @@
 --
 -- The node is no peer in the health of the store, nor for @--min-peers@
 -- or @--max-peers@: @\/health@ names its RPC and its ZeroMQ socket apart,
--- each with whether it is connected ('NodeLinks'), and a store whose RPC
+-- each with whether it is connected (t'NodeLinks'), and a store whose RPC
 -- is connected is healthy whatever its peers. Its blocks are trusted:
 -- they are stored with no rule checked but those that storing them needs
 -- ('Haskoin.Store.Validate.FromOwnNode'). It is a node of the operator,

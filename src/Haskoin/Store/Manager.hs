@@ -426,7 +426,7 @@ withStore cfg0 action = do
 -- An address of ZeroMQ that cannot be read stops the store, as any
 -- option that makes no sense does.
 --
--- Given too is whether each connection to the node is up ('NodeLinks'),
+-- Given too is whether each connection to the node is up (t'NodeLinks'),
 -- for @\/health@. The node takes a slot of the peer manager, which counts
 -- it among its peers: the store gives that one more slot ('nodeCfg'),
 -- so that @--max-peers@ counts the peers of the network alone.
