@@ -232,6 +232,42 @@ disconnects the peer first. The block store handles it all the same.
 A block from the store's own block files that fails is treated the same
 way, with no peer to disconnect.
 
+### A refused block fails the health check
+
+A block of the first kind has the work of a miner: its header passed
+the proof of work, and the node took it as a header. Miners make valid
+blocks, since an invalid one costs them its reward. So when the store
+refuses one, something went badly wrong: a miner's software is broken,
+the network split, or Haskoin itself disagrees with the nodes. The store
+may then no longer follow the chain that the network follows.
+
+So the health check fails (`consensus` in `/health`, below) from that
+refusal until a later block arrives, passes every check, and is
+connected. Every check means the scripts too, from a peer of the
+network: a block that the hybrid rule spares its scripts, or a block of
+the node of `--node-rpc` taken on its word, does not clear it, since it
+does not show that the store and the network agree on every rule.
+
+What counts, and what does not:
+
+| Case | Fails the health |
+| --- | --- |
+| A block that breaks a rule, at the tip, under the anchor or deeper than 100 blocks (in the checks that run there) | yes |
+| A block of the node of `--node-rpc` that fails the checks that the store still runs | yes |
+| A block that leaves a block that the network pins | yes |
+| A header that fails its proof of work | no: the node turns it away, and anybody can send one for free |
+| A block that is not what its header commits to | no: the block of that header may come whole from another peer |
+| A block that is slow or missing | no |
+| A block of the block files that passes again after a reorganisation | does not clear it: it did not arrive |
+
+The state is kept in memory (`Haskoin.Store.Consensus`). The database
+has no place for it, and one would be a new version of its format. A
+store that restarts forgets a refusal that was not cleared. The block
+stays marked invalid, so the store does not follow it, and the log says
+why. That a refusal fails the health, that a valid block clears it, and
+that a header without the work does not, is tested
+(`Haskoin.Store.ValidationSpec`, on both chains).
+
 ## The chain that the store follows
 
 haskoin-node keeps the header chain, and since 2.8.0 the marks of the
@@ -442,6 +478,13 @@ at the height where this store took over. After a buried block, `scripts`
 is `null` until a block within 100 of the tip goes in.
 
 None of it is a check of the health of a store.
+
+`GET /health` also has an object `consensus`, which is a check:
+
+| Field | What it says |
+| --- | --- |
+| `sound` | `true` while the store has no unresolved refusal of a block that has the work of a miner. `false` fails the health: 503, and `ok` is `false`. |
+| `last-refusal` | The last such refusal since the store started, with `hash`, `height`, `reason` (the reject string of the node) and `time`; kept after a valid block cleared it. `null` if there was none. |
 
 The log has each refusal, with the reject string. StatsD has
 `store.block_validate` and `store.block_scripts` (milliseconds of a

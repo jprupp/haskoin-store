@@ -573,6 +573,23 @@ be, wait for `synced` to be `true`. Look at `sourced` too: a store with
 no source is synced with what its peers announced since they connected,
 and lacks what they took before.
 
+`/health` has a `consensus` section, which is a check. When the store
+refuses a block that has the work of a miner, because it breaks a rule
+of the chain, the health fails (503, `ok` is `false`) until a later
+block passes every check and is connected. `sound` is `true` while
+there is no such refusal unresolved, and `last-refusal` has the hash,
+height, reason and time of the last one, kept after it was resolved.
+Miners make valid blocks: a mined block that the store refuses means
+that something went badly wrong, possibly in Haskoin. A header that
+fails its proof of work does not count. The state is kept in memory: a
+restart forgets a refusal. `docs/validation.md` has the details.
+
+```json
+"consensus": {"sound": false,
+              "last-refusal": {"hash": "00..", "height": 871234, "reason": "bad-cb-amount",
+                               "time": "2026-12-03T10:00:00Z"}}
+```
+
 `/health` also has `warnings`, when there are any: what you should put
 right in how the store is set up, a sentence each. A warning decides
 nothing, and a store with warnings is as healthy as one without. There

@@ -95,6 +95,7 @@ module Haskoin.Store.Web
     nodeLinks,
     withNodeLinks,
     withPoolState,
+    withConsensus,
 
     -- * Xpubs
     Unindexed (..),
@@ -275,6 +276,9 @@ import Haskoin.Store.NodePeer (NodeLinks (..), lacksZmq, nodePeerAddress)
 import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
+import Haskoin.Store.BlockStore (blockStoreConsensus)
+import Haskoin.Store.Consensus (Consensus, consensusJson)
+import Haskoin.Store.Consensus qualified as Consensus
 import Haskoin.Store.Validate.Status (validationStatus)
 import Haskoin.Store.Web.Admission
   ( Admission,
@@ -4039,12 +4043,23 @@ getPeersInformation mgr =
 -- word @sync@ of the t'Haskoin.Store.Data.MempoolHealth' of the
 -- haskoin-store-data that this store is built with, which had a third
 -- value, @unknown@, and no clear meaning for a yes or no.
+--
+-- = Consensus
+--
+-- The body has a section that is not of 'HealthCheck': @consensus@
+-- ("Haskoin.Store.Consensus"), with @sound@, whether the store has no
+-- unresolved refusal of a block that has the work of a miner, and the
+-- last such refusal. A store that is not sound fails its health: 503,
+-- @ok@ false, and the text says why ('withConsensus'). Miners make valid
+-- blocks; a block with their work that the store refuses means that
+-- something went badly wrong, possibly in Haskoin.
 pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
     h <- handleHealth st GetHealth
+    consensus <- atomically (blockStoreConsensus st.config.store.block)
     let (status, extra)
-          | not (isOK h) = (status503, [("Retry-After", "5")])
+          | not (isOK h) || not (Consensus.sound consensus) = (status503, [("Retry-After", "5")])
           | h.redis == Just False = (status503, [("Retry-After", "5"), ("Haskoin-Degraded", "redis")])
           | otherwise = (status200, [])
     -- what the store validates is said with its health, and decides
@@ -4060,7 +4075,8 @@ pathHealth st =
                   (Just m, Just v) -> Just (withPoolState (m.sync == MempoolSynced) (m.sources > 0) primed v)
                   _ -> Nothing
                 o' = maybe o (\p -> KeyMap.insert "peers" p o) peers
-             in A.Object (KeyMap.insert "validation" validation (maybe o' (\m -> KeyMap.insert "mempool" m o') pool))
+                o'' = maybe o' (\m -> KeyMap.insert "mempool" m o') pool
+             in withConsensus consensus (A.Object (KeyMap.insert "validation" validation o''))
           other -> other
     return $
       responseLBS status ((hContentType, "application/json") : extra) (A.encode body)
@@ -4080,6 +4096,31 @@ withPoolState synced sourced primed = \case
       . KeyMap.insert "primed" (A.Bool primed)
       $ KeyMap.delete "sync" m
   other -> other
+
+-- | The body of @\/health@ with its @consensus@ section. A store that is
+-- not sound is not healthy, whatever the other checks say: @ok@ is false,
+-- and the text says so first.
+withConsensus :: Consensus -> A.Value -> A.Value
+withConsensus c = \case
+  A.Object o
+    | Consensus.sound c -> A.Object (KeyMap.insert "consensus" (consensusJson c) o)
+    | otherwise ->
+        A.Object
+          . KeyMap.insert "consensus" (consensusJson c)
+          . KeyMap.insert "ok" (A.Bool False)
+          . KeyMap.insert "text" (A.String (unsound <> maybe "" (\t -> " " <> t) (texts o)))
+          $ o
+  other -> other
+  where
+    texts o = case KeyMap.lookup "text" o of
+      Just (A.String t) -> Just t
+      _ -> Nothing
+    unsound =
+      T.unwords
+        [ "The store is not healthy: it refused a block that has the work of a miner,",
+          "and no block that passes every check came since. Miners make valid blocks:",
+          "something went badly wrong, possibly in Haskoin. See consensus."
+        ]
 
 -- | Handler for @GET \/health@: health of the store.
 handleHealth ::

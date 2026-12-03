@@ -297,6 +297,18 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 `haskoin-store-data-5.0.0`.
 
 ### Added
+- **A block that has the work of a miner and breaks a rule fails the
+  health check** (the owner's decision; `Haskoin.Store.Consensus`,
+  `docs/validation.md`). `/health` gets a section `consensus`: `sound`,
+  and the `last-refusal` (hash, height, reason, time). From such a
+  refusal, at the tip, under the anchor, deeper than the hybrid rule's
+  100 blocks, or of a block of the node of `--node-rpc`, until a later
+  block from the network passes every check and is connected, `sound` is
+  false, `ok` is false, the status is 503 and the text says why. Miners
+  make valid blocks: a mined block that the store refuses means that
+  something went badly wrong, possibly in Haskoin. A header that fails
+  its proof of work, a mutated block, and a slow one do not count. The
+  state is in memory: a restart forgets it.
 - **The store is a full node** (`docs/validation.md`). Every block is
   validated against the store's own coins before it changes the database,
   and every transaction before it is offered to the pool, with the rules

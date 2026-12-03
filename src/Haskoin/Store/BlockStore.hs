@@ -104,6 +104,7 @@ module Haskoin.Store.BlockStore
     blockStorePong,
     blockStorePongSTM,
     needsMoreBlocks,
+    blockStoreConsensus,
   )
 where
 
@@ -117,6 +118,7 @@ import Control.Concurrent.STM
     writeTVar,
     modifyTVar',
     newTVarIO,
+    readTVar,
     readTVarIO,
     stateTVar,
   )
@@ -141,6 +143,8 @@ import Data.Maybe
     isNothing,
   )
 import Data.Serialize (encode)
+import Haskoin.Store.Consensus (Consensus (..))
+import Haskoin.Store.Consensus qualified as Consensus
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Validate
   ( BlockClass (..),
@@ -159,7 +163,7 @@ import Haskoin.Store.Validate.Chain
     onValidChain,
     validBest,
   )
-import Haskoin.Validation (InvalidBlock (..))
+import Haskoin.Validation (InvalidBlock (..), ValidationLevel (..))
 import Data.String (fromString)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
@@ -353,7 +357,11 @@ data BlockStore = BlockStore
     belowFold :: !(TVar Bool),
     -- | tip layer: the part of a fold or of a join that runs beside the
     -- block store, if one runs ('foldIfDue')
-    folding :: !(TVar (Maybe Pending))
+    folding :: !(TVar (Maybe Pending)),
+    -- | whether the store refused a block for breaking a rule of the
+    -- chain, and connected no block since that got every check: the
+    -- @consensus@ section of @\/health@ ("Haskoin.Store.Consensus")
+    consensus :: !(TVar Consensus)
   }
 
 -- | Tip layer: what runs beside the block store and makes the next
@@ -644,6 +652,7 @@ withBlockStore cfg action = do
   knows <- newTVarIO HashMap.empty
   belowFold <- newTVarIO False
   folding <- newTVarIO Nothing
+  consensus <- newTVarIO Consensus {refused = Nothing, cleared = False}
   let r =
         BlockStore
           { mailbox = inboxToMailbox inbox,
@@ -653,7 +662,8 @@ withBlockStore cfg action = do
             knows = knows,
             owner = owner,
             belowFold = belowFold,
-            folding = folding
+            folding = folding,
+            consensus
           }
   withAsync ((go r inbox)) $ \a -> do
     link a
@@ -866,17 +876,47 @@ blockRefused self peer node refused = do
       punish = forM_ peer $ \p -> do
         logWarn self $ "Disconnecting peer " <> p.label <> ": it sent a block that the store refuses"
         killPeer p
+      -- a block with the work of a miner breaks a rule: the health fails
+      -- until a block that gets every check is connected
+      ruled = do
+        now <- getCurrentTime
+        let c = Consensus.Refusal {hash = refused.hash, height = refused.height, reason = r.reason, time = now}
+        atomically (modifyTVar' self.consensus (Consensus.refuse c))
+        logError self $
+          "Block " <> hexhash <> " has the work of a miner and breaks a rule: the health check fails \
+          \until a block that passes every check is connected"
   case (r.kind, refused.why) of
-    (BreaksRules, _) -> mark >> punish
+    (BreaksRules, _) -> ruled >> mark >> punish
     (Mutated, _) -> punish
     -- the chain left a block that the network pins: no fault of the peer
-    (NotTheNodes, PinnedBlockMismatch {}) -> mark
+    (NotTheNodes, PinnedBlockMismatch {}) -> ruled >> mark
     -- the coins of the store are not those of the chain, or the store
     -- lacks a fact about its own chain: no block will pass
     (NotTheNodes, _) -> throwIO refused
   transition self $ \st -> ((), Sync.forgetRequests st)
   syncMe self
 
+
+-- | Whether the store refused a block for breaking a rule and connected
+-- no block since that got every check ("Haskoin.Store.Consensus").
+blockStoreConsensus :: BlockStore -> STM Consensus
+blockStoreConsensus self = readTVar self.consensus
+
+-- | A block that came from the network was connected: if it got every
+-- check, the scripts too, and was not taken on the word of the node of
+-- @--node-rpc@, the store and the network agree on the rules again, and a
+-- refusal is resolved ("Haskoin.Store.Consensus"). A block of the block
+-- files does not count: it did not arrive, and passed before.
+noteConnected :: BlockStore -> IO ()
+noteConnected self =
+  forM_ self.config.validation $ \(v, _) -> do
+    totals <- readTotals v
+    forM_ totals.lastBlock $ \w ->
+      when (w.level == AllRules && w.source == FromNetwork) $ do
+        was <- readTVarIO self.consensus
+        atomically (modifyTVar' self.consensus Consensus.validated)
+        unless (Consensus.sound was) $
+          logInfo self "A block passed every check: the health check no longer fails for a refused block"
 
 -- | Import a block from the syncing peer, then ask for more blocks or, if now in
 -- sync, sync the mempool. Disconnects the peer if it is not the syncing peer, if
@@ -921,7 +961,7 @@ processBlock self peer block =
               if had then success node else connect self source block node >>= \case
                 Left refused -> blockRefused self (Just peer) node refused
                 Right (Left e) -> failure e
-                Right (Right ()) -> success node
+                Right (Right ()) -> noteConnected self >> success node
   where
     header = block.header
     blockhash = headerHash header
@@ -995,6 +1035,7 @@ processOffer self block =
                     "Error importing block " <> blockHashToHex h <> " offered by the node: " <> cs (show e)
                   return NotNow
                 Right (Right ()) -> do
+                  noteConnected self
                   logInfo self $ "Best block: " <> blockText node (Just block) <> " offered by the node"
                   isInSync self >>= \case
                     False -> syncMe self

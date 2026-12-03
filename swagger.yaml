@@ -450,6 +450,9 @@ paths:
                   text: >-
                     The store has 1 source to read a whole mempool from again, which it
                     does when it may have missed a transaction.
+                consensus:
+                  sound: true
+                  last-refusal: null
                 time: '2021-06-14 10:21:43 UTC'
         '503':
           description: unavailable
@@ -526,6 +529,9 @@ paths:
                   text: >-
                     The store has 1 source to read a whole mempool from again, which it
                     does when it may have missed a transaction.
+                consensus:
+                  sound: true
+                  last-refusal: null
                 time: '2021-06-14 10:21:43 UTC'
 
   '/address/{address}/transactions':
@@ -7109,7 +7115,8 @@ components:
       description: |
         The result of the latest health check. `ok` is true when the server
         has the blocks of the network: `blocks`, `last-block`, `peers` and
-        `database` pass. The limits are set by the operator of the server.
+        `database` pass, and `consensus` is sound. The limits are set by the
+        operator of the server.
 
         Nothing of the mempool decides it. A server that is at the head of the
         chain answers every request rightly from what it has, whatever the
@@ -7130,6 +7137,7 @@ components:
         - redis
         - database
         - mempool
+        - consensus
         - net
         - version
         - ok
@@ -7137,6 +7145,45 @@ components:
       properties:
         validation:
           $ref: '#/components/schemas/ValidationStatus'
+        consensus:
+          type: object
+          description: |
+            Whether the server refused a block that has the work of a miner,
+            because it breaks a rule of the chain, and no later block that
+            passes every check has been connected since. Miners make valid
+            blocks: a mined block that the server refuses means that
+            something went badly wrong, possibly in Haskoin. While it is so,
+            the health fails: 503, and `ok` is false. A header that fails its
+            proof of work does not count. The server keeps this in memory: a
+            restart forgets a refusal.
+          required:
+            - sound
+            - last-refusal
+          properties:
+            sound:
+              type: boolean
+              description: |
+                True while the server has no unresolved refusal of a block
+                that has the work of a miner.
+            last-refusal:
+              type: object
+              nullable: true
+              description: |
+                The last such refusal since the server started, kept after a
+                valid block resolved it; null if there was none.
+              properties:
+                hash:
+                  type: string
+                height:
+                  type: integer
+                reason:
+                  type: string
+                  description: |
+                    The reject string of the reference node, such as
+                    `bad-cb-amount`.
+                time:
+                  type: string
+                  format: date-time
         blocks:
           description: |
             Whether the imported blocks have caught up with the headers.

@@ -40,7 +40,7 @@
 module Haskoin.Store.ValidationSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.STM (readTVarIO)
+import Control.Concurrent.STM (atomically, readTVarIO)
 import Control.Exception (try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson (Value (..))
@@ -67,7 +67,11 @@ import Haskoin.Store
     noPeering,
     withStore,
   )
+import Data.Aeson.KeyMap qualified as KeyMap
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.BlockStore (blockStoreConsensus)
+import Haskoin.Store.Consensus qualified as Consensus
+import Haskoin.Store.Web (withConsensus)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
@@ -120,6 +124,9 @@ spec = do
       it "are refused with the words of the node, or enter the pool" (mempoolTest kind)
     describe ("A reorganisation onto a branch whose third block is invalid, on " <> name) $
       it "ends on the branch that the store came from, with the coins that it had" (reorgTest net)
+    describe ("A block that has the work of a miner and breaks a rule, on " <> name) $
+      it "fails the health until a block passes every check, and a header without the work does not" $
+        consensusTest net
     describe ("The import of a block with validation, on " <> name) $ do
       it "connects a chain with spends, runs their scripts and says what it validated" (connects net)
       forM_ (wrongs net) $ \w ->
@@ -837,6 +844,53 @@ waitRefused what store b = do
   let found = lookup (headerHash b.header) . (.refusals) <$> readTotals v
   waitUntil 60 ("the store to refuse a block with " <> what) (isJust <$> found)
   fromMaybe "" <$> found
+
+-- | The @consensus@ section of the health ("Haskoin.Store.Consensus"): a
+-- header without the work changes nothing, a block with the work that
+-- breaks a rule makes the store unsound, and the next block that passes
+-- every check makes it sound again, with the refusal kept.
+consensusTest :: Network -> IO ()
+consensusTest net = do
+  let base = grow net 110 []
+      good = mineOn net base []
+      bad = mineOn net base [spendWith net otherKey (firstTx (base !! 1))]
+      -- the good block with a nonce that fails the proof of work
+      weak :: Block
+      weak = case good.header of
+        BlockHeader v p m t b _ ->
+          case [h | n <- [0 ..], let h = BlockHeader v p m t b n, not (isValidPOW net h)] of
+            h : _ -> Block h good.txs
+            [] -> error "every nonce passes"
+      state :: Store -> IO Consensus.Consensus
+      state store = atomically (blockStoreConsensus store.block)
+  s <- newScripted net
+  announce s base
+  withScriptedStore net s $ \store -> do
+    waitBest store (last base)
+    c0 <- state store
+    (Consensus.sound c0, isJust c0.refused) `shouldBe` (True, False)
+    -- a header without the work: the node turns it away
+    announce s (base <> [weak])
+    threadDelay 3000000
+    chainGetBlock store.chain (headerHash weak.header) `shouldReturn` Nothing
+    c1 <- state store
+    (Consensus.sound c1, isJust c1.refused) `shouldBe` (True, False)
+    -- a block with the work that breaks a rule
+    announce s (base <> [bad])
+    _ <- waitRefused "a bad script" store bad
+    c2 <- state store
+    Consensus.sound c2 `shouldBe` False
+    fmap (\r -> (r.hash, r.height)) c2.refused `shouldBe` Just (headerHash bad.header, 111)
+    withConsensus c2 (Object mempty) `shouldSatisfy` \case
+      Object o -> KeyMap.lookup "ok" o == Just (Bool False)
+      _ -> False
+    -- the next block that passes every check clears it, and the refusal
+    -- stays for the operator to read
+    announce s (base <> [good])
+    waitBest store good
+    c3 <- state store
+    Consensus.sound c3 `shouldBe` True
+    fmap (.hash) c3.refused `shouldBe` Just (headerHash bad.header)
 
 reorgTest :: Network -> IO ()
 reorgTest net = do
