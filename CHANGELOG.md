@@ -206,6 +206,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the miss of the Bitcoin Cash end-to-end test.
 
 ### Fixed
+- **The heap of a store no longer grows with each block it syncs**: the
+  state of the path into the pool that `/health` reads was written
+  unevaluated, and since `ever-synced` each one held the one before it and
+  a whole machine. A sync of 5000 blocks kept 2.3 MB of them.
 - The test of `giveBackFreeMemory` runs its steps in a process of its
   own with one arena of `malloc`, as the program of the bootstrap has, in
   a heap in use (`MachineSpec`). In the suite, a thread could take an arena

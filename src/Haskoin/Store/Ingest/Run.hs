@@ -916,7 +916,12 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
                   standing = Haskoin.Store.Ingest.standing m,
                   everSynced = Haskoin.Store.Ingest.everSynced was.everSynced m
                 }
-        writeTVar ing.state st
+        -- written evaluated: a state left as a thunk holds the machine
+        -- and the state before it, which holds the one before that.
+        -- Nothing reads it while a store syncs without a client, and a
+        -- sync of 5000 blocks kept two megabytes of them
+        -- ("Haskoin.Store.DownloadSpec", "keeps the heap flat")
+        writeTVar ing.state $! st
         return st
       forM_ metrics $ \x -> do
         setGauge x.knownG st.known
