@@ -133,16 +133,35 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           -- for one of three
           -- each transaction in the pools of both stores before a block
           -- has it, so that both send the same events
+          --
+          -- and each block at the fleet tip of both stores before a
+          -- transaction comes after it. A store takes a transaction that
+          -- is good at its fleet tip, and its event comes before those of
+          -- the blocks that the tip has still to move through: the
+          -- history of its own fleet. Two fleets apart then tell a
+          -- transaction that came while one of them was behind on two
+          -- sides of a block, and both are right. One run on Bitcoin
+          -- Cash told a payment of the tokens before two blocks on one
+          -- store and after them on the other. A transaction that comes
+          -- too early for a fleet tip behind its node waits for the tip
+          -- to move ("Haskoin.Store.Fleet.Member.deferPremature"), and
+          -- comes after the blocks
           let inPools = do
                 txids <- rawMempool node
                 waitPool recent fromBoot txids "the store started on the bootstrap"
                 waitPool recent fromP2P txids "the store synced over P2P"
+              atTip = do
+                best <- bestBlockHash node
+                waitFor fromBoot best "the store started on the bootstrap"
+                waitFor fromP2P best "the store synced over P2P"
           spendOutput node keptTx kept
           inPools
           void (generateTo node 1 miner)
+          atTip
           forM_ [(0, 3), (0, 0)] $ \(ch, i) -> xkey.at ch i >>= \a -> sendTo node a 3000000
           inPools
           void (generateTo node 3 miner)
+          atTip
           when (kind == BitcoinCashNode) (void (tokens node) >> inPools >> void (generateTo node 1 miner))
           left <- generateTo node 2 miner
           forM_ (take 1 left) (\h -> rpc node "invalidateblock" [String h])
