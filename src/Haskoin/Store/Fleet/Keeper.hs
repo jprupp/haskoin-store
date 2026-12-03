@@ -102,6 +102,7 @@ where
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (handle, throwIO, try)
 import Control.Monad (foldM, forM, forM_, unless, void, when)
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -568,6 +569,11 @@ resync env hd = do
         dirty = or [True | (_, Differs) <- written]
       }
 
+-- | How many transactions a load judges between two lines of its progress
+-- in the log: a few seconds of judging.
+progressEvery :: Int
+progressEvery = 10000
+
 -- | Start keeping the pool at a tip, from what the pool in Redis holds and
 -- what the records of the database hold ("Haskoin.Store.Fleet.Records"):
 -- every transaction of either is judged again, the oldest first, at the
@@ -590,7 +596,21 @@ load env tip = do
   ids <- map snd <$> pool.page 0 0
   found <- concat <$> mapM pool.bodies (chunks [i | i <- ids, not (HashSet.member i recorded)])
   let held = toJudge [(td.tx, entered td) | (Just td, _) <- found] records
-  (k, unread) <- passes (newKeeper env.net env.config now, HashSet.empty) held
+  -- a load of a full mempool takes minutes, during which the keeper
+  -- judges nothing else: the log says that it runs, and how far it is
+  env.note LevelInfo $
+    T.unwords
+      [ "The keeper loads the pool at",
+        blockHashToHex tip <> ":",
+        T.pack (show (length held)),
+        "transactions to judge again,",
+        T.pack (show (length records)),
+        "from its records and",
+        T.pack (show (length found)),
+        "from Redis only"
+      ]
+  done <- newIORef (0 :: Int)
+  (k, unread) <- passes done (length held) (newKeeper env.net env.config now, HashSet.empty) held
   -- a record that could not be judged, for want of what the chain says,
   -- is left as it is, for the next load: only a refusal deletes one
   mapM_
@@ -632,13 +652,23 @@ load env tip = do
     -- transactions that could not be judged for want of what the chain
     -- says (no view of the tip, or headers that cannot say where the
     -- chain stands)
-    passes k [] = return k
-    passes k todo = do
-      ((k', unread), missing) <- foldM one (k, []) todo
+    passes _ _ k [] = return k
+    passes done total k todo = do
+      ((k', unread), missing) <- foldM (one done total) (k, []) todo
       if null missing || length missing == length todo
         then return (k', unread)
-        else passes (k', unread) (reverse missing)
-    one ((k, unread), missing) (time, tx) =
+        else passes done total (k', unread) (reverse missing)
+    one done total ((k, unread), missing) (time, tx) = do
+      n <- atomicModifyIORef' done (\d -> (d + 1, d + 1))
+      when (n `mod` progressEvery == 0) . env.note LevelInfo $
+        T.unwords
+          [ "The keeper judged again",
+            T.pack (show n),
+            "of the",
+            T.pack (show total),
+            "transactions of its load, and holds",
+            T.pack (show (K.size k))
+          ]
       chainFor env tip k [tx] time >>= \case
         Nothing -> return ((k, HashSet.insert (txHash tx) unread), missing)
         Just chain -> case admit chain FromPeer tx k of
