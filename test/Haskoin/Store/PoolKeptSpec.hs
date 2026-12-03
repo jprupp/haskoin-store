@@ -7,7 +7,8 @@
 -- Portability : POSIX
 --
 -- That the pool of a store survives what Redis does not, against a real
--- Bitcoin Core in Podman: a restart, a new empty Redis, Redis emptied
+-- Bitcoin Core and a real Bitcoin Cash Node in Podman, whose mempools are
+-- two implementations in haskoin-core: a restart, a new empty Redis, Redis emptied
 -- under the store, a crash with Redis put back to an older state, and a
 -- copy of the database taken while the store runs ("Haskoin.Store.Fleet.Records").
 --
@@ -15,7 +16,9 @@
 -- store that serves on a server has none: its only peer is a node of
 -- Bitcoin Core that does not whitelist it, which announces each
 -- transaction once and answers no @mempool@ request, and the store is told
--- so (no permission granted). What the store has after the event can only
+-- so (no permission granted). Bitcoin Cash Node is started without Bloom
+-- filters, which it serves by default, so that it answers no @mempool@
+-- request either. What the store has after the event can only
 -- come from what it kept.
 --
 -- The pool of each test: a parent and its child, a transaction of its own,
@@ -41,7 +44,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Database.Redis qualified as Redis
-import Haskoin (Tx, txHash, txHashToHex)
+import Haskoin (ChainFamily (..), Network (..), Tx, txHash, txHashToHex)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, arr, getJSON)
@@ -50,25 +53,28 @@ import Haskoin.Store.Startup (redisConnectInfo)
 import System.Directory (copyFileWithMetadata, createDirectory, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Podman (podmanUsable)
+import Test.Podman (ContainerSpec (..), podmanUsable)
 
 spec :: Spec
 spec = do
   usable <- runIO podmanUsable
   case usable of
     Left why -> describe "The pool of a store with no source" $ it "survives a loss of Redis" (pendingWith why)
-    Right () -> do
-      let on what = describe ("The pool of a store with no source, " <> what <> ", on Bitcoin Core")
+    Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
+      let on what = describe ("The pool of a store with no source, " <> what <> ", on " <> name kind)
       on "after a restart with the same Redis" $
-        it "is as before" (withKeptBed restartSame)
+        it "is as before" (withKeptBed kind restartSame)
       on "after a restart with a new empty Redis and a block while it was away" $
-        it "comes back from the database, without what the block confirmed" (withKeptBed restartEmpty)
+        it "comes back from the database, without what the block confirmed" (withKeptBed kind restartEmpty)
       on "when Redis is emptied under it" $
-        it "comes back without a restart" (withKeptBed flushedUnder)
+        it "comes back without a restart" (withKeptBed kind flushedUnder)
       on "after a crash, with Redis put back to an older state and a block meanwhile" $
-        it "comes back, without what the block confirmed" (withKeptBed crashedOlder)
+        it "comes back, without what the block confirmed" (withKeptBed kind crashedOlder)
       on "in a copy of its database taken while it runs, opened with a new Redis" $
-        it "is the pool of the moment of the copy" (withKeptBed copiedRunning)
+        it "is the pool of the moment of the copy" (withKeptBed kind copiedRunning)
+  where
+    name BitcoinCore = "Bitcoin Core"
+    name BitcoinCashNode = "Bitcoin Cash Node"
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -86,7 +92,7 @@ restartSame bed = withRamDir $ \dir -> do
 restartEmpty :: Bed -> IO ()
 restartEmpty bed = withRamDir $ \dir -> do
   pool <- arrive bed dir
-  confirm bed pool.mined
+  confirm bed pool
   flush bed
   withMemberOf id bed dir $ \_ server -> holds bed server (ids (unmined pool))
 
@@ -114,7 +120,7 @@ crashedOlder bed = withRamDir $ \dir -> withRamDir $ \copy -> do
     sendAll bed server [pool.child, pool.other]
     copyTree dir (copy </> "db")
     return snapshot
-  confirm bed pool.mined
+  confirm bed pool
   restoreRedis bed older
   withMemberOf id bed (copy </> "db") $ \_ server -> holds bed server (ids (unmined pool))
 
@@ -184,9 +190,20 @@ sendAll bed server txs = do
   mapM_ (send bed) txs
   has server (ids txs) 60
 
--- | Have a block of the node confirm one transaction, and nothing else.
-confirm :: Bed -> Tx -> IO ()
-confirm bed tx = void (rpc bed.node "generateblock" [String bed.miner, toJSON [txHashToHex (txHash tx)]])
+-- | Have a block of the node confirm the transaction of a pool that a
+-- block confirms, and nothing else. Bitcoin Core makes a block of the
+-- transactions it is given (@generateblock@). Bitcoin Cash Node has no
+-- such call: the others are made to pay less than nothing for the block
+-- (@prioritisetransaction@), which leaves them out of it and in the
+-- mempool.
+confirm :: Bed -> Pool -> IO ()
+confirm bed pool = case bed.net.chain of
+  Bitcoin -> void (rpc bed.node "generateblock" [String bed.miner, toJSON [hex pool.mined]])
+  BitcoinCash -> do
+    forM_ (unmined pool) $ \t -> rpc bed.node "prioritisetransaction" [String (hex t), Number 0, Number (-1000000)]
+    void (generateTo bed.node 1 bed.miner)
+  where
+    hex = txHashToHex . txHash
 
 -------------------------------------------------------------------------------
 -- What the store says
@@ -247,8 +264,15 @@ holds bed server want = do
 -------------------------------------------------------------------------------
 
 -- | A bed whose node does not whitelist the store and grants it nothing.
-withKeptBed :: (Bed -> IO ()) -> IO ()
-withKeptBed go = withBedOf (bare BitcoinCore) BitcoinCore (\bed -> go bed {granted = mempty})
+-- Bitcoin Cash Node serves Bloom filters by default, and so gives its
+-- mempool to any peer: it is started without them, as Bitcoin Core is.
+withKeptBed :: NodeKind -> (Bed -> IO ()) -> IO ()
+withKeptBed kind go = withBedOf node kind (\bed -> go bed {granted = mempty})
+  where
+    c = bare kind
+    node = case kind of
+      BitcoinCore -> c
+      BitcoinCashNode -> c {name = c.name <> "-nobloom", command = c.command <> ["-peerbloomfilters=0"]}
 
 -- | A connection to the Valkey of the bed, while an action runs.
 withRedis :: Bed -> (Redis.Connection -> IO a) -> IO a
