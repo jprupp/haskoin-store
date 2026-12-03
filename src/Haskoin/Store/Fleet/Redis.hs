@@ -103,6 +103,7 @@ module Haskoin.Store.Fleet.Redis
     poolSpends,
     poolBody,
     poolRead,
+    TipMoved (..),
 
     -- * What is settled
     fleetSettled,
@@ -114,6 +115,7 @@ module Haskoin.Store.Fleet.Redis
   )
 where
 
+import Control.Exception (Exception)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -365,6 +367,26 @@ advance tell conn keys tsize clock seen target how (path, token) =
   where
     decision :: (Monad m) => Atomic m Moved
     decision = D.advance (D.poolKeys keys.prefix tsize) seen target (fromIntegral <$> clock) keys.size how path token
+
+-- | What a read of the pool throws when the fleet tip is no longer the
+-- block that the read answers from ('poolRead' gave 'Nothing').
+--
+-- It is an expected event, not a fault: every reorganisation, and every
+-- block, moves the tip under the reads that are under way. Each reader
+-- catches it where it reads, and gives it the meaning that it needs: a
+-- request is answered again from the new tip, an offer is told to come
+-- again ('Haskoin.Store.Ingest.Again'), the keeper tries at its next turn,
+-- and a read of one body reads again at the new tip
+-- ('Haskoin.Store.Fleet.Member.memberPoolBody'). A reader that lets it
+-- out of a thread that is linked to the store stops the whole store, as
+-- happened on testnet4 at a reorganisation of one block.
+--
+-- It is here, with the read, and not with the member that throws it, so
+-- that the keeper of the pool, which the member imports, can catch it.
+data TipMoved = TipMoved
+  deriving (Show)
+
+instance Exception TipMoved
 
 -- | Read from the pool as it is at a tip: given the size of a transaction
 -- id, the tip that the caller answers from, what to read and its arguments,

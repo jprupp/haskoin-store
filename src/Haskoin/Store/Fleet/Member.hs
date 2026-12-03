@@ -130,7 +130,7 @@ import Control.Concurrent.STM
     stateTVar,
     writeTVar,
   )
-import Control.Exception (Exception, evaluate, handle, throwIO)
+import Control.Exception (Exception, evaluate, handle, throwIO, try)
 import Control.Monad (filterM, forM, forM_, join, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -1477,6 +1477,10 @@ memberOffer'' ::
   Tx ->
   IO (I.Verdict TxHash)
 memberOffer'' timed refuse origin m vouched time tx =
+  -- the fleet tip moved while the offer read the pool, as at every
+  -- reorganisation: the pool cannot say now, and the transaction is
+  -- offered again at the new tip
+  handle (\TipMoved -> return I.Again) $
   readTVarIO m.tip >>= \case
     Nothing -> return I.Again
     Just tip -> fmap (fromMaybe I.Again) . withViewAt m.views tip $ \at ->
@@ -1589,13 +1593,36 @@ memberOffer'' timed refuse origin m vouched time tx =
                        in return (Right (Just (n, Prev o.script o.value, Just (Left o))))
                 _ -> return (Left i.outpoint.hash)
 
--- | The body of a transaction of the pool, for the filters of @\/events@.
-memberPoolBody :: Member -> TxHash -> IO (Maybe TxData)
+-- | The body of a transaction of the pool, if the pool has it: for the
+-- filters of @\/events@, the relay of the pool to the node and the peers
+-- that ask for it.
+--
+-- It is read at the tip of the member's last turn, which saves a round
+-- trip. That tip is behind Redis after every move, and at a
+-- reorganisation the read finds the tip moved (v'TipMoved'): it is read
+-- again at the fleet tip that Redis has now, three times at most. A tip
+-- that moved every time is 'Left': the caller says what not knowing
+-- means to it. The threads that call this run as long as the store, and
+-- one of them once let the exception out and stopped the store.
+memberPoolBody :: Member -> TxHash -> IO (Either TipMoved (Maybe TxData))
 memberPoolBody m h =
   readTVarIO m.tip >>= \case
-    Nothing -> return Nothing
-    Just tip ->
-      (redisPool m.db.net m.redis m.keys (encode tip) (return ())).bodies [h] <&> \case
+    -- no fleet tip known yet: the store has no pool
+    Nothing -> return (Right Nothing)
+    Just tip -> go (3 :: Int) (encode tip)
+  where
+    go tries tip =
+      try (body tip) >>= \case
+        Right td -> return (Right td)
+        Left TipMoved
+          | tries > 0 ->
+              memberTip m >>= \case
+                -- Redis lost the tip, and the pool with it
+                Nothing -> return (Right Nothing)
+                Just now -> go (tries - 1) now
+          | otherwise -> return (Left TipMoved)
+    body tip =
+      (redisPool m.db.net m.redis m.keys tip (return ())).bodies [h] <&> \case
         [(td, _)] -> td
         _ -> Nothing
 
@@ -1631,14 +1658,6 @@ data Standing a
   | -- | the store has no view of the fleet tip, so any answer of its own
     -- would differ from those of the other stores
     Behind
-
--- | What a read of the pool throws when the fleet tip is no longer the
--- block that the request answers from. The request is then answered again,
--- from the new tip.
-data TipMoved = TipMoved
-  deriving (Show)
-
-instance Exception TipMoved
 
 -- | What a build that did not put its entry in the cache throws, with why:
 -- the job of the indexer fails, and the requests that wait for it are told

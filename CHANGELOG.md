@@ -601,6 +601,20 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   of haskoin-core, until haskoin-core drops its `StateT` instance.
 
 ### Fixed
+- **A reorganisation no longer stops the store** (`TipMoved`). A read of
+  the shared pool throws `TipMoved` when the fleet tip moves under it, and
+  the relay of the pool to the node (`relayPool`, a thread linked to the
+  store) let it out: on testnet4 the store stopped twice in 40 minutes,
+  each time at a revert of one block, and systemd started it again. Each
+  reader now catches it where it reads: `memberPoolBody` reads again at
+  the fleet tip of Redis, three times at most, and says `Left TipMoved`
+  if the tip kept moving; the relay then skips the transaction, a peer
+  is told that the store does not have it, and an `/events` client gets
+  it without its body. An offer to the pool answers `Again` (the path
+  into the pool had marked the pool as failing, and the offer of what a
+  peer sent threw into its connection), and the keeper keeps its mempool
+  and is asked again. `TipMoved` moved to `Haskoin.Store.Fleet.Redis`, beside
+  `poolRead`; the member still exports it.
 - **No `synced` before a long move empties the pool** (2.1.1). After a
   move of more than 50 blocks the store had its blocks, read its node and
   said `synced`; a second later its member moved the fleet tip and started

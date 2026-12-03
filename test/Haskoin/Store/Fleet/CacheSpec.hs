@@ -119,6 +119,7 @@ spec = do
       it "answers a key without what a block made invalid, before the pool has let go of it" $
         (`withBed` conflictTest)
       it "keeps the cache across a reorganisation, as the chain and the pool give it" (`withBed` reorgTest)
+      it "reads the pool for a member that has not seen a reorganisation yet" (`withBed` staleTest)
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
@@ -251,6 +252,46 @@ reorgTest bed = do
   (entries, _) <- cacheSize bed.conn bed.a.keys
   entries `shouldSatisfy` (> 0)
   forM_ [bed.a, bed.b] $ \m -> sameAsChain bed m x
+
+-- | A reorganisation moves the fleet tip while a member still has the old
+-- one, as the store on testnet4 did at a revert of its best block: its reads
+-- of the pool find the tip moved (v'TipMoved'). A read of a body reads again
+-- at the new tip, and an offer is told to come again. Neither throws: the
+-- relay of the pool to the node let the exception out of its thread, which
+-- is linked to the store, and the store stopped.
+staleTest :: Bed -> IO ()
+staleTest bed = do
+  top <- best bed >>= Q.getBlock bed.db >>= maybe (fail "No best block") (return . (.height))
+  -- a coin that the reorganisation keeps, so that the parent stays
+  let kept u = case u.block of
+        BlockRef height _ -> height < top
+        MemRef _ -> False
+  coin : _ <- filter kept <$> coins bed
+  let parent = spend [coin] [(script, 100000)]
+      child = Tx 1 [TxIn (OutPoint (txHash parent) 0) "" maxBound] [TxOut 1000 script] [] 0
+  offer bed parent
+  old <- readTVarIO bed.a.tip
+  -- the best block is abandoned for another; a reports the new chain,
+  -- b reports it too and moves the tip, and a has not seen the move yet
+  revert bed.db >> noted bed
+  mineBlock bed []
+  h <- best bed
+  memberTick bed.a
+  memberTick bed.b
+  memberTip bed.a `shouldReturn` Just (encode h)
+  -- a moved the tip back to the block before the abandoned one, b on to
+  -- the new block: a's tip is behind, at neither
+  stale <- readTVarIO bed.a.tip
+  stale `shouldNotBe` old
+  stale `shouldNotBe` Just h
+  memberPoolBody bed.a (txHash parent) >>= \case
+    Right (Just td) -> txHash td.tx `shouldBe` txHash parent
+    Right Nothing -> expectationFailure "The pool lost the parent at the move"
+    Left TipMoved -> expectationFailure "The read of the body did not follow the tip"
+  now <- round <$> getPOSIXTime
+  memberOffer bed.a now child `shouldReturn` Again
+  settle bed
+  memberOffer bed.a now child `shouldReturn` Settled
 
 -- | What the pool has decided on is settled for every store of the fleet,
 -- which then does not fetch it when a peer names it: both ask the same

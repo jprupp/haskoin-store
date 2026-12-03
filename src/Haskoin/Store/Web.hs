@@ -2238,7 +2238,12 @@ askingLoop st = forever $ do
     present h =
       (chainRead own.db).getTxData h >>= \case
         Just _ -> return True
-        Nothing -> maybe (return False) (\m -> isJust <$> memberPoolBody m h) own.fleet
+        Nothing -> maybe (return False) (\m -> inPool <$> memberPoolBody m h) own.fleet
+    -- a read that the tip kept moving under is not seen: the
+    -- transaction is asked for, which does no harm if the pool has it
+    inPool = \case
+      Right td -> isJust td
+      Left TipMoved -> False
     ask h = getPeers own.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] own.ingest))
 
 -- GET Mempool / Events --
@@ -2508,12 +2513,17 @@ feedEvents st = case own.fleet of
       FleetLeft h -> Right . (,False) <$> hash h
     hash :: (Serialize x) => C.ByteString -> Maybe x
     hash = either (const Nothing) Just . decode
+    fleetBody t m =
+      memberPoolBody m t <&> \case
+        Right td -> td
+        Left TipMoved -> Nothing
     happened = \case
       Left b -> atomically (appendEvent st.eventLog (BlockArrived b))
       Right (t, False) -> atomically (appendEvent st.eventLog (TxLeft t))
       Right (t, True) -> do
         -- a transaction that cannot be read is told to every client
-        known <- maybe (st.direct.getTxData t) (`memberPoolBody` t) own.fleet `catchAny` \_ -> return Nothing
+        -- (and one that the tip kept moving under, as in a reorganisation)
+        known <- maybe (st.direct.getTxData t) (fleetBody t) own.fleet `catchAny` \_ -> return Nothing
         atomically (appendEvent st.eventLog (TxEntered t (seenOf own.net <$> known)))
 
 -- GET Address Transactions --

@@ -88,6 +88,7 @@ module Haskoin.Store.Fleet.Keeper
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
+import Control.Exception (handle)
 import Control.Monad (foldM, forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -137,7 +138,7 @@ import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Database.Views (Views, withViewAt)
 import Haskoin.Store.Exception (handleAny)
 import Haskoin.Store.Fleet.Pool.Types (Offered (..), PoolTx)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolOffer, poolWithdraw)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), TipMoved (..), poolOffer, poolWithdraw)
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Keeper
@@ -340,9 +341,14 @@ keeperTurn h wayTo tip = do
             else return (Just hd' {stuck = hd'.stuck + 1})
     (_, held, Nothing) -> return held
   where
-    -- a turn that fails changes nothing, and the next one tries again
+    -- a turn that fails changes nothing, and the next one tries again. A
+    -- tip that moved under the turn is no failure: it moves at every
+    -- reorganisation, and the next turn follows it
     modifyMVar_' v f = modifyMVar v $ \cur -> do
-      new <- handleAny (\e -> cur <$ h.env.note LevelWarn ("The keeper of the pool: " <> T.pack (show e))) (f cur)
+      new <-
+        handleAny (\e -> cur <$ h.env.note LevelWarn ("The keeper of the pool: " <> T.pack (show e)))
+          . handle (\TipMoved -> cur <$ h.env.note LevelDebug "The tip moved under the turn of the keeper")
+          $ f cur
       return (new, ())
 
 -- | Bring the mempool to the fleet tip.
@@ -900,7 +906,10 @@ judge h wayTo tip origin tx = modifyMVar h.holding $ \case
     keeperOf env <&> \case
       Just other | other /= env.name -> (Nothing, Nothing)
       _ -> (Nothing, Just Nothing)
-  Just hd0 -> do
+  -- the fleet tip moved while the keeper read the pool: it cannot say
+  -- now, and is asked again; it keeps the mempool that it had, as for any
+  -- turn that fails
+  Just hd0 -> handle (\TipMoved -> return (Just hd0, Just Nothing)) $ do
     hd <- catchUp env wayTo tip hd0
     if hd.at /= tip
       then return (Just hd, Just Nothing)

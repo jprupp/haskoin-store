@@ -93,8 +93,9 @@ where
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Monad (void, when)
+import Control.Monad (forM_, void, when)
 import Data.Bits ((.|.))
+import Data.Functor ((<&>))
 import Data.ByteString qualified as Bytes
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
@@ -139,7 +140,7 @@ import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Exception (catchAny, finally)
-import Haskoin.Store.Fleet.Member (Member, memberOfferJudged, memberPoolBody, memberSettled)
+import Haskoin.Store.Fleet.Member (Member, TipMoved (..), memberOfferJudged, memberPoolBody, memberSettled)
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Validate (TxClass (..), TxRefusal (..))
 import NQE (Inbox, receive)
@@ -433,7 +434,13 @@ storeApplication s = ApplicationFor (const app)
             _ -> isJust <$> Q.getTxData s.db h
     poolBody h =
       readTVarIO s.late >>= \case
-        Just Late {member = Just m} -> memberPoolBody m h
+        Just Late {member = Just m} ->
+          memberPoolBody m h <&> \case
+            Right td -> td
+            -- the tip kept moving under the read: the peer is told that
+            -- the store does not have the transaction now, and may ask
+            -- again
+            Left TipMoved -> Nothing
         _ -> return Nothing
     feeRate h = fmap rate <$> poolBody h
     -- satoshi per 1000 virtual bytes, as the nodes count the fee rate
@@ -463,8 +470,14 @@ relayPool s node events =
         StoreMempoolNew h ->
           readTVarIO s.late >>= \case
             Just Late {member = Just m} ->
-              memberPoolBody m h >>= mapM_ (\td -> do
-                atomically (modifyTVar' s.recent (addRecent td.tx))
-                nodeTxAccepted node td.tx)
+              memberPoolBody m h >>= \case
+                Right found ->
+                  forM_ found $ \td -> do
+                    atomically (modifyTVar' s.recent (addRecent td.tx))
+                    nodeTxAccepted node td.tx
+                -- the tip kept moving under the read, as in a
+                -- reorganisation: the transaction is not announced; the
+                -- thread goes on, for it runs as long as the store
+                Left TipMoved -> return ()
             _ -> return ()
         _ -> return ()
