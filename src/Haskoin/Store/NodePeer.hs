@@ -49,9 +49,8 @@
 -- The node is no peer in the health of the store, nor for @--min-peers@
 -- or @--max-peers@: @\/health@ names its RPC and its ZeroMQ socket apart,
 -- each with whether it is connected ('NodeLinks'), and a store whose RPC
--- is connected is healthy whatever its peers. What it sends is trusted:
--- its blocks are stored with no rule checked but those that storing them
--- needs, and its transactions offered with no script run
+-- is connected is healthy whatever its peers. Its blocks are trusted:
+-- they are stored with no rule checked but those that storing them needs
 -- ('Haskoin.Store.Validate.FromOwnNode'). It is a node of the operator,
 -- whose word is taken ("Haskoin.Store.Ingest"), and it is a source: it
 -- says that it serves Bloom filters, which is what tells the store that a
@@ -294,7 +293,9 @@ nodePeerConnect cfg act = do
       -- first thing heard is that nothing before was ('Missed'): the
       -- subscription is made, and the socket is up
       hearing = case cfg.zmq of
-        Just zmq -> hearNode zmq (\h -> socketUp True >> atomically (writeTBQueue events (Said h))) `finally` socketUp False
+        Just zmq ->
+          hearNode zmq (\h -> socketUp True >> atomically (writeTBQueue events (Said h)))
+            `finally` socketUp False
         Nothing -> forever (threadDelay maxBound)
       socketUp b = forM_ cfg.links.zmq (\v -> atomically (writeTVar v b))
       down = atomically (writeTVar cfg.links.rpc False) >> socketUp False

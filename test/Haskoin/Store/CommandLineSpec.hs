@@ -19,6 +19,7 @@
 module Haskoin.Store.CommandLineSpec (spec) where
 
 import Data.List (isInfixOf)
+import Haskoin.Store.NodePeer (discoveryOn)
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
@@ -27,7 +28,28 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.Hspec
 
 spec :: Spec
-spec =
+spec = do
+  describe "Peer discovery with the node of --node-rpc" $ do
+    -- discoveryOn: whether --discover, any --peer, and --node-rpc were given
+    it "is on for a store given nothing to connect to, as before" $
+      discoveryOn False False False `shouldBe` True
+    it "is off with --node-rpc, with or without --peer: no DNS seed, no relayed address" $ do
+      discoveryOn False False True `shouldBe` False
+      discoveryOn False True True `shouldBe` False
+    it "is off with --peer alone, as before" $
+      discoveryOn False True False `shouldBe` False
+    it "follows an explicit --discover, with --node-rpc too" $ do
+      discoveryOn True False True `shouldBe` True
+      discoveryOn True True True `shouldBe` True
+      discoveryOn True False False `shouldBe` True
+    it "is said in the help of --discover and of --node-rpc" $
+      withProgram $ \run -> do
+        (code, out, _) <- run [] ["--help"]
+        code `shouldBe` ExitSuccess
+        let text = unwords (words out)
+        text `shouldSatisfy` ("with --node-rpc, only when given" `isInfixOf`)
+        text `shouldSatisfy` ("No peer-to-peer connection unless --peer or --discover is given" `isInfixOf`)
+        text `shouldSatisfy` ("the node of --node-rpc is no peer" `isInfixOf`)
   describe "The wait for a peer's mempool, --mempool-wait or MEMPOOL_WAIT" $ do
     it "is in the help, with its variable and its default of twenty seconds" $
       withProgram $ \run -> do

@@ -131,6 +131,7 @@ spec = do
       it "takes a block out with the coins as they were, and the hash of the coin set with them" (disconnects net)
       it "works out the state of a database that kept none from the sizes of its blocks" (recovers net)
       it "does not run again the scripts of a transaction that the mempool validated" (cached net)
+      it "stores a block of the node of --node-rpc on its word, with only what storing it needs" (trusted net)
     describe ("The chain that a store follows, on " <> name) $
       it "is the best header of the node, which keeps the marks; the marks of the store are dropped" (follows net)
   describe "The pieces of validation" $ do
@@ -337,12 +338,16 @@ withRig net config go = withRamDir $ \dir ->
 -- connected, with the tip of the headers at a height: the reject string
 -- if it is refused.
 connectAt :: Rig -> BlockHeight -> Chain -> IO (Either Text ())
-connectAt rig tip chain = do
+connectAt rig = connectFrom rig FromNetwork
+
+-- | 'connectAt' of a block that came from where it is said.
+connectFrom :: Rig -> Source -> BlockHeight -> Chain -> IO (Either Text ())
+connectFrom rig source tip chain = do
   let block = last chain
       node = nodeOf chain block
   modifyIORef' rig.headers (Map.insert (headerHash block.header) (node.height, block.header.timestamp))
   writeIORef rig.tip tip
-  r <- try (runWriter rig.net rig.db quiet (\w -> void (acceptBlock rig.v FromNetwork w block node)))
+  r <- try (runWriter rig.net rig.db quiet (\w -> void (acceptBlock rig.v source w block node)))
   return (either (\(e :: BlockRefused) -> Left (blockRefusal e.why).reason) Right r)
 
 -- | Connect every block of a chain after those of another, with the tip
@@ -572,6 +577,54 @@ hybrid net = withRig net defaultValidationConfig $ \rig -> do
   -- a rule that runs no script holds at any depth
   let over = mineWith net with [coinbasePaying net 112 (computeSubsidy net 112 + 1)] id
   connectAt rig 1000 (with <> [over]) `shouldReturn` Left "bad-cb-amount"
+
+-- | A block of the node of the operator through its RPC is trusted
+-- ('FromOwnNode'): near the tip, where a block of a peer gets every rule,
+-- one with a bad script and a coinbase that pays too much is stored, and
+-- no script is run. What storing it needs still holds: a block that
+-- spends a coin that is not there, or whose transactions are not those
+-- of its header, writes nothing. The same block from a peer is refused.
+trusted :: Network -> IO ()
+trusted net = withRig net defaultValidationConfig $ \rig -> do
+  let base = grow net 110 []
+      cb n = firstTx (base !! (n - 1))
+      next = fromIntegral (length base) + 1
+      bad = mineWith net base [greedy next, spendWith net otherKey (cb 1)] id
+      with = base <> [bad]
+      greedy n = coinbasePaying net n (computeSubsidy net n + 1)
+  connectAll rig [] base
+  -- from a peer, at the tip, it is refused
+  fromPeer <- connectAt rig next with
+  fromPeer `shouldSatisfy` either (const True) (const False)
+  bestOf rig.db `shouldReturn` Just (headerHash (last base).header)
+  -- from the node, it is stored
+  connectFrom rig FromOwnNode next with `shouldReturn` Right ()
+  bestOf rig.db `shouldReturn` Just (headerHash bad.header)
+  totals <- readTotals rig.v
+  (.level) <$> totals.lastBlock `shouldBe` Just CoinsOnly
+  (.source) <$> totals.lastBlock `shouldBe` Just FromOwnNode
+  (.scripts) <$> totals.lastBlock `shouldBe` Just 0
+  -- the blocks of the base, from a peer, are counted apart
+  (totals.blocksTrusted, totals.blocksFull + totals.blocksBuried) `shouldBe` (1, 110)
+  -- the database says that only the coins of its best block were checked
+  getValidated rig.db `shouldReturn` Validated (Just 1) Nothing Nothing
+  -- its coins are those that it made, and the coin it spent is gone
+  isNothing <$> Q.getUnspent rig.db (OutPoint (txHash (cb 1)) 0) `shouldReturn` True
+  let paid = bad.txs !! 1
+  isJust <$> Q.getUnspent rig.db (OutPoint (txHash paid) 0) `shouldReturn` True
+  -- a coin that is not there, and a Merkle root that is not of its
+  -- transactions, are refused from the node too, and write nothing
+  let nowhere = OutPoint (TxHash (sha256 ("none" :: B.ByteString))) 0
+      phantom = Tx 1 [TxIn nowhere "" maxBound] [TxOut 100000 (payScript testKey)] [] 0
+      ghost = mineOn net with [spend net phantom]
+      rootless = mineWith net with [coinbase net (next + 1)] (\h -> h {merkle = sha256 ("no root" :: B.ByteString)})
+  coins <- length <$> utxoSet rig.db
+  missing <- connectFrom rig FromOwnNode (next + 1) (with <> [ghost])
+  missing `shouldSatisfy` either (const True) (const False)
+  connectFrom rig FromOwnNode (next + 1) (with <> [rootless]) `shouldReturn` Left "bad-txnmrklroot"
+  bestOf rig.db `shouldReturn` Just (headerHash bad.header)
+  length <$> utxoSet rig.db `shouldReturn` coins
+  (.blocksTrusted) <$> readTotals rig.v `shouldReturn` 1
 
 disconnects :: Network -> IO ()
 disconnects net = withRig net (ValidationConfig True Cache.defaultLimit BoundThreads) $ \rig -> do

@@ -722,8 +722,6 @@ ingestCfg begun cfg node db member validation =
             return headers,
       source = \p -> (== Allowed) <$> judgeMessage p MMempool,
       own = ownPeer cfg,
-      -- the node of the operator through its RPC is trusted
-      trusted = \p -> isJust cfg.nodePeerRpc && isNodePeer p,
       -- the thread of the node through its RPC answers one message after
       -- the other ("Haskoin.Store.NodePeer")
       inOrder = return . isNodePeer,

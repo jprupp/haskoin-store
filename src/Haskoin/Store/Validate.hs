@@ -53,10 +53,14 @@
 -- those of its header (the Merkle root), it builds on the best block, and
 -- every input spends a coin that is there, which the import must find to
 -- write it. No other rule is checked, and no script runs, however near
--- the tip. A transaction from that node is offered to the pool with no
--- script run ('Haskoin.Store.Fleet.Member.memberOfferFrom'). What comes
--- from any other peer, or from the store's own block files, is checked as
--- above ('FromNetwork').
+-- the tip. What comes from any other peer, or from the store's own block
+-- files, is checked as above ('FromNetwork').
+--
+-- A transaction from that node is still judged by the mempool of the
+-- node that the store keeps ("Haskoin.Store.Fleet.Keeper"), scripts
+-- included: that mempool decides what the pool holds, and the mempool of
+-- haskoin-core 4 has no way to take a transaction without running its
+-- scripts.
 --
 -- = The seam for the policy of the mempool
 --
@@ -502,7 +506,13 @@ checkBlock v FromNetwork tip st ctx view block = case validationLevel v.net ctx.
 -- No other rule is checked, and no script runs: not the sizes, the
 -- coinbase, the lock times, the amounts or the fees. The genesis block
 -- changes nothing, as in the nodes.
-trustBlock :: Network -> ChainState -> ChainContext -> UtxoView -> Block -> Either InvalidBlock (CoinChanges, ChainState)
+trustBlock ::
+  Network ->
+  ChainState ->
+  ChainContext ->
+  UtxoView ->
+  Block ->
+  Either InvalidBlock (CoinChanges, ChainState)
 trustBlock net st ctx view block
   | hash == headerHash net.genesisHeader = Right (CoinChanges [] [], st)
   | otherwise = do

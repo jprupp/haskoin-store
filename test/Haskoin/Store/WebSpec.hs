@@ -18,7 +18,10 @@ import Haskoin.Store.Data
     MaxHealth (..),
     TimeHealth (..),
   )
-import Haskoin.Store.Web (ailments, decodeTxBody, logIt)
+import Haskoin.Store.Web (NodeLink (..), ailments, decodeTxBody, logIt, peerHealth, withNodeLinks)
+import Data.Aeson (Value (..), object, toJSON, (.=))
+import Data.Aeson.KeyMap qualified as KeyMap
+import Haskoin.Store.Data (Healthy (..))
 import Network.HTTP.Types (status200, status404, status500, status503)
 import Network.Wai (Request (..), defaultRequest, responseLBS)
 import Network.Wai.Internal (ResponseReceived (..))
@@ -135,6 +138,53 @@ spec = do
           alone = HealthCheck {blocks = late, peers = CountHealth {count = 0, min = 1}, ..}
       ailments behind `shouldBe` "5 blocks behind the headers"
       ailments alone `shouldBe` "5 blocks behind the headers, 0 peers"
+  describe "the peers of the health check, with the node of --node-rpc" $ do
+    let rpc = NodeLink "json-rpc"
+        zmq = NodeLink "zmq"
+        verdict least links count = isOK (peerHealth least links count)
+    it "counts the peers of the network alone, as given" $ do
+      (peerHealth 1 [rpc True, zmq True] 3).count `shouldBe` 3
+      (peerHealth 1 [] 3).count `shouldBe` 3
+    it "passes while the RPC is connected, whatever the peers" $ do
+      verdict 1 [rpc True, zmq True] 0 `shouldBe` True
+      verdict 8 [rpc True] 0 `shouldBe` True
+      -- a socket that closed is no reason to fail
+      verdict 2 [rpc True, zmq False] 1 `shouldBe` True
+      (peerHealth 8 [rpc True] 0).min `shouldBe` 0
+    it "follows --min-peers while the RPC is not connected, the socket up or not" $ do
+      verdict 1 [rpc False, zmq True] 0 `shouldBe` False
+      verdict 1 [rpc False, zmq True] 1 `shouldBe` True
+      verdict 2 [rpc False] 1 `shouldBe` False
+      -- a socket is no peer, and is no RPC either
+      verdict 1 [zmq True] 0 `shouldBe` False
+      (peerHealth 2 [rpc False] 1).min `shouldBe` 2
+    it "follows --min-peers for a store without the RPC, as before" $ do
+      verdict 1 [] 0 `shouldBe` False
+      verdict 1 [] 1 `shouldBe` True
+      verdict 0 [] 0 `shouldBe` True
+    let section = object ["count" .= (0 :: Int), "min" .= (0 :: Int), "ok" .= True, "text" .= ("x" :: String)]
+        entry k = case section of
+          Object o -> \links -> case withNodeLinks 2 links 0 (Object o) of
+            Object o' -> KeyMap.lookup k o'
+            _ -> Nothing
+          _ -> const Nothing
+    it "names each connection to the node apart, marked, with whether it is connected" $ do
+      entry "nodes" [rpc True, zmq False]
+        `shouldBe` Just
+          ( toJSON
+              [ object ["kind" .= ("json-rpc" :: String), "connected" .= True],
+                object ["kind" .= ("zmq" :: String), "connected" .= False]
+              ]
+          )
+      entry "nodes" [] `shouldBe` Just (toJSON ([] :: [Value]))
+    it "adds fields and renames none, with the fewest of --min-peers" $ do
+      entry "min-peers" [rpc True] `shouldBe` Just (Number 2)
+      mapM (\k -> entry k [rpc True]) ["count", "min", "ok"] `shouldBe` Just [Number 0, Number 0, Bool True]
+      -- the text says why none is needed, only while the RPC is connected
+      entry "text" [rpc False] `shouldBe` Just (String "x")
+      case entry "text" [rpc True] of
+        Just (String t) -> t `shouldSatisfy` T.isInfixOf "none needed while the RPC of the node is connected"
+        other -> expectationFailure ("No text: " <> show other)
   describe "decodeTxBody" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

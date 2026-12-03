@@ -329,14 +329,16 @@ burst bed = do
 
 -- | A store that is given no peer at all, and the RPC of its node with
 -- the address of its ZeroMQ socket (@--node-rpc@, @--node-zmq@): the
--- node is its one peer, through those two ("Haskoin.Store.NodePeer"),
+-- node is its one source, through those two ("Haskoin.Store.NodePeer"),
 -- and there is no connection of the peer-to-peer protocol.
 --
 -- It starts from nothing on a node that has 150 blocks and a mempool.
 -- It must have the blocks, which come over the RPC; the mempool, which
 -- the node names when asked; what the node takes after that, which the
 -- node publishes; and the block that the node finds then, which it
--- publishes too. Its health says that it has one peer.
+-- publishes too. Its health says that it has no peer, and names the
+-- RPC and the socket apart, both connected; it is healthy, with no peer
+-- needed while the RPC is connected.
 alone :: Bed -> IO ()
 alone bed = withRamDir $ \dir -> do
   roots <- fund bed 40
@@ -345,7 +347,10 @@ alone bed = withRamDir $ \dir -> do
   withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir $ \_ server -> do
     converges bed server 120
     (_, health) <- getJSON server "/health"
-    (field "peers" health >>= field "count") `shouldBe` Just (Number 1)
+    (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
+    nodeLinksOf health `shouldBe` [("json-rpc", True), ("zmq", True)]
+    (field "peers" health >>= field "min") `shouldBe` Just (Number 0)
+    field "ok" health `shouldBe` Just (Bool True)
     -- with both, there is nothing to put right
     field "warnings" health `shouldBe` Nothing
     submit bed (map (chainOf 4) later)
@@ -447,8 +452,8 @@ staleCoinbase bed = withRamDir $ \dir -> do
 -- never ask for headers a second time.
 --
 -- It must have every block, then the mempool, then the next block and
--- the next transactions, and say all along that it has one peer: the
--- node, through its RPC.
+-- the next transactions, and say all along that it has no peer and that
+-- the RPC of its node is connected.
 noPeerEver :: Bed -> IO ()
 noPeerEver bed = withRamDir $ \dir -> do
   roots <- fund bed 60
@@ -479,13 +484,15 @@ noPeerEver bed = withRamDir $ \dir -> do
       Just (Number n) -> n > 2500
       _ -> False
     field "ok" health `shouldBe` Just (Bool True)
-    (field "peers" health >>= field "count") `shouldBe` Just (Number 1)
+    (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
+    lookup "json-rpc" (nodeLinksOf health) `shouldBe` Just True
     standing server "synced" 120
     void (generateTo bed.node 1 bed.miner)
     submit bed (map (chainOf 4) later)
     converges bed server 30
     (_, later') <- getJSON server "/health"
-    (field "peers" later' >>= field "count") `shouldBe` Just (Number 1)
+    (field "peers" later' >>= field "count") `shouldBe` Just (Number 0)
+    lookup "json-rpc" (nodeLinksOf later') `shouldBe` Just True
   where
     -- how many transaction ids the path into the pool had a place for,
     -- each time that it was looked at before the database had every
@@ -515,8 +522,8 @@ noPeerEver bed = withRamDir $ \dir -> do
           catchingUp store top txs' (path.known : seen)
 
 -- | A store that is given no peer at all, and the RPC of its node with
--- no ZeroMQ socket (@--node-rpc@ alone). The node is its one peer all the
--- same, and nothing announces: the peer asks the node every five seconds
+-- no ZeroMQ socket (@--node-rpc@ alone). The node is its one source all
+-- the same, and nothing announces: the peer asks the node every five seconds
 -- for its best block and for its mempool ("Haskoin.Store.NodePeer"). Its
 -- health is good, and warns that the socket is missing.
 --
@@ -532,7 +539,9 @@ polls bed = withRamDir $ \dir -> do
   withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir $ \_ server -> do
     converges bed server 120
     (_, health) <- getJSON server "/health"
-    (field "peers" health >>= field "count") `shouldBe` Just (Number 1)
+    (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
+    -- the RPC alone, with no entry for a socket that it was not given
+    nodeLinksOf health `shouldBe` [("json-rpc", True)]
     field "ok" health `shouldBe` Just (Bool True)
     case field "warnings" health of
       Just v@(Array _) | [String w] <- arr v -> T.unpack w `shouldSatisfy` isInfixOf "ZeroMQ"
@@ -555,8 +564,9 @@ polls bed = withRamDir $ \dir -> do
 -- thread at its other end could answer for a node that is gone. It
 -- answers a ping only once the node answered a call, so the store finds
 -- its peer silent and lets it go, as it does of any peer: its health
--- says that it has none. When the node goes on, the store has it as a
--- peer again, with what the node took meanwhile.
+-- says that the RPC is not connected, and that it has no peer, which the
+-- fewest peers of its configuration then judge. When the node goes on,
+-- the store has the RPC again, with what the node took meanwhile.
 nodeStops :: Bed -> IO ()
 nodeStops bed = withRamDir $ \dir -> do
   roots <- fund bed 20
@@ -566,18 +576,24 @@ nodeStops bed = withRamDir $ \dir -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
     freezeNode bed.pod 0 bed.node.kind
-    peers server 0 90 `finally` thawNode bed.pod 0 bed.node.kind
+    rpcIs server False 90 `finally` thawNode bed.pod 0 bed.node.kind
     submit bed (map (chainOf 4) later)
-    peers server 1 90
+    rpcIs server True 90
     converges bed server 90
   where
-    -- until the health of the store says that it has so many peers
-    peers server n seconds = do
+    -- until the health of the store says that the RPC is connected or
+    -- not; the peers are none all along, and the fewest needed is none
+    -- while it is, and that of the configuration while it is not
+    rpcIs server up seconds = do
       (_, health) <- getJSON server "/health"
-      unless ((field "peers" health >>= field "count") == Just (Number n)) $
-        if seconds <= (0 :: Int)
-          then expectationFailure ("The store does not come to have " <> show n <> " peers")
-          else threadDelay 1000000 >> peers server n (seconds - 1)
+      let least = field "peers" health >>= field "min"
+          configured = field "peers" health >>= field "min-peers"
+      if lookup "json-rpc" (nodeLinksOf health) == Just up && least == (if up then Just (Number 0) else configured)
+        then (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
+        else
+          if seconds <= (0 :: Int)
+            then expectationFailure ("The health does not say that the RPC is " <> (if up then "up" else "down"))
+            else threadDelay 1000000 >> rpcIs server up (seconds - 1)
 
 -- | A store that has its node as a peer twice, over the peer-to-peer
 -- protocol and through its RPC and its ZeroMQ socket (@--node-rpc@,
@@ -599,9 +615,9 @@ nodeStops bed = withRamDir $ \dir -> do
 hears :: Bed -> IO ()
 hears bed = withRamDir $ \dir -> do
   roots <- fund bed 1600
-  -- two peers: the node over the peer-to-peer protocol, and the same node
-  -- through its RPC and its ZeroMQ socket
-  withMemberOf (\c -> c {maxPeers = 2} :: StoreConfig) bed dir $ \_ server -> do
+  -- the node twice: over the peer-to-peer protocol, its one peer, and
+  -- through its RPC and its ZeroMQ socket, which are no peer
+  withMemberIn bed dir $ \_ server -> do
     converges bed server 60
     both server 90
     let (first, second) = splitAt 800 roots
@@ -620,12 +636,13 @@ hears bed = withRamDir $ \dir -> do
       -- whatever happened, the store ends with the mempool of its node
       converges bed server 60
       return (later == earlier, inTime == Nothing)
-    -- until the store has its two peers
+    -- until the store has its peer and the RPC and the socket of its node
     both server seconds = do
       (_, health) <- getJSON server "/health"
-      unless ((field "peers" health >>= field "count") == Just (Number 2)) $
+      let whole = nodeLinksOf health == [("json-rpc", True), ("zmq", True)]
+      unless ((field "peers" health >>= field "count") == Just (Number 1) && whole) $
         if seconds <= (0 :: Int)
-          then expectationFailure "The store does not come to have two peers"
+          then expectationFailure "The store does not come to have its peer and its node"
           else threadDelay 1000000 >> both server (seconds - 1)
     awaitSame server = do
       node <- Set.fromList <$> rawMempool bed.node
@@ -1173,14 +1190,12 @@ withMemberOf change bed dir f =
       withAsync (runWebSocket (web store) sock) $ \running ->
         link running >> f store server
   where
-    -- with the node as a peer through its RPC, and its ZeroMQ socket
-    -- where the bed has it
-    -- the node is then one peer more
+    -- with the node through its RPC, and its ZeroMQ socket where the bed
+    -- has it: no peer, and the store gives it a slot of its own
     heard c
       | bed.viaRpc =
           c
-            { maxPeers = c.maxPeers + 1,
-              nodePeerRpc = Just bed.node.url,
+            { nodePeerRpc = Just bed.node.url,
               nodePeerRpcSocket = Just bed.node.rpcSocket,
               nodePeerZmq = if bed.viaZmq then Just bed.node.zmq else Nothing
             }
@@ -1194,6 +1209,14 @@ withMemberOf change bed dir f =
             } ::
             WebConfig
       | otherwise = webConfig bed.logger store
+
+-- | The connections to the node of the operator that the peers section
+-- of a health check names, each kind with whether it is connected.
+nodeLinksOf :: Value -> [(Text, Bool)]
+nodeLinksOf health = case field "peers" health >>= field "nodes" of
+  Just v@(Array _) ->
+    [(k, up) | o <- arr v, Just (String k) <- [field "kind" o], Just (Bool up) <- [field "connected" o]]
+  _ -> []
 
 -- | 'withMemberIn' a new folder.
 withMember :: Bed -> (Store -> Server -> IO a) -> IO a

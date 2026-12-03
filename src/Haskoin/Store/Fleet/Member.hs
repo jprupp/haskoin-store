@@ -104,7 +104,6 @@ module Haskoin.Store.Fleet.Member
     memberOffer,
     memberOfferTimed,
     memberOfferJudged,
-    memberOfferFrom,
     OfferCost (..),
     memberPoolBody,
     memberNewest,
@@ -231,8 +230,7 @@ import Haskoin.Store.XPub.Indexer
 import Haskoin.Store.XPub.Lock (Lock (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Backend (..), Session (..), XPubs (..))
 import Haskoin.Store.Validate
-  ( Source (..),
-    TxClass (..),
+  ( TxClass (..),
     TxRefusal (..),
     TxVerdict (..),
     Validation (..),
@@ -1413,25 +1411,7 @@ memberOfferTimed m vouched time tx = (\(verdict, cost, _) -> (verdict, cost)) <$
 -- ('Haskoin.Transaction.Judge.judgeRelayed'), and nothing is
 -- 'Haskoin.Store.Ingest.Unverified': the store runs the scripts itself.
 memberOfferJudged :: Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
-memberOfferJudged m = memberOfferFrom m FromNetwork
-
--- | 'memberOfferJudged' of a transaction from where it came.
---
--- One that the node of the operator sent through its RPC
--- ('Haskoin.Store.Validate.FromOwnNode') is trusted: it is offered as a
--- transaction that a node of the operator vouches for, with no script run
--- and no relay rule checked ('Haskoin.Store.Validate.checkTransaction' is
--- not called), and it does not enter the script cache, whose entries are
--- of scripts that the store ran. Its outputs are still looked for, which
--- the pool needs to index it.
---
--- Not where a store keeps the mempool of the node
--- ("Haskoin.Store.Fleet.Keeper"): the keeper puts every transaction
--- through the rules of that mempool, which decide what the pool holds,
--- and the mempool of haskoin-core 4 runs the scripts of every
--- transaction that it takes, with no way to skip them.
-memberOfferFrom :: Member -> Source -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
-memberOfferFrom m source vouched time tx = do
+memberOfferJudged m vouched time tx = do
   cost <- newIORef mempty
   refusal <- newIORef Nothing
   let timed :: (Word64 -> OfferCost) -> IO a -> IO a
@@ -1441,7 +1421,7 @@ memberOfferFrom m source vouched time tx = do
         t1 <- getMonotonicTimeNSec
         modifyIORef' cost (<> part (t1 - t0))
         return r
-  verdict <- memberOffer' timed (writeIORef refusal . Just) m source vouched time tx
+  verdict <- memberOffer' timed (writeIORef refusal . Just) m vouched time tx
   (,,) verdict <$> readIORef cost <*> readIORef refusal
 
 -- | The offer itself, given what times each of its parts.
@@ -1449,30 +1429,28 @@ memberOffer' ::
   (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
   (TxRefusal -> IO ()) ->
   Member ->
-  Source ->
   Bool ->
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer' timed refuse m source vouched time tx
+memberOffer' timed refuse m vouched time tx
   -- not a transaction of this network: refused before anything is looked
   -- up under an id that is not its own ('notOfTheNetwork')
   | notOfTheNetwork m.db.net tx = do
       refuse TxRefusal {kind = TxBreaksRules, reason = "bad-txns-vin-empty", punish = False}
       return I.Forged
-  | otherwise = memberOffer'' timed refuse m source vouched time tx
+  | otherwise = memberOffer'' timed refuse m vouched time tx
 
 -- | The offer of a transaction in the form of its network.
 memberOffer'' ::
   (forall a. (Word64 -> OfferCost) -> IO a -> IO a) ->
   (TxRefusal -> IO ()) ->
   Member ->
-  Source ->
   Bool ->
   UnixTime ->
   Tx ->
   IO (I.Verdict TxHash)
-memberOffer'' timed refuse m source vouched time tx =
+memberOffer'' timed refuse m vouched time tx =
   readTVarIO m.tip >>= \case
     Nothing -> return I.Again
     Just tip -> fmap (fromMaybe I.Again) . withViewAt m.views tip $ \at ->
@@ -1502,8 +1480,6 @@ memberOffer'' timed refuse m source vouched time tx =
           case lefts found of
             [] -> do
               doubt <- case m.config.validation of
-                -- the node of the operator is trusted: no script, no rule
-                Just _ | source == FromOwnNode -> return Nothing
                 Just v -> timed (\d -> mempty {judged = d}) (judge v at tip (catMaybes (rights found)))
                 Nothing
                   | vouched -> return Nothing

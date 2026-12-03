@@ -941,9 +941,9 @@ config c = do
           "NODE_RPC"
           ( unwords
               [ "Publish transactions over the JSON-RPC of this full node, and through the peers when it fails;",
-                "take headers, blocks, transactions and the mempool from it, trusted: no script is run on them.",
-                "No peer-to-peer connection unless --peer or --discover is given. Give --node-zmq with it:",
-                "without it the node is asked every five seconds, with a warning"
+                "take headers, blocks, transactions and the mempool from it; its blocks are trusted,",
+                "with no script run. No peer-to-peer connection unless --peer or --discover is given.",
+                "Give --node-zmq with it: without it the node is asked every five seconds, with a warning"
               ]
           )
         <> value c.nodeRpc
