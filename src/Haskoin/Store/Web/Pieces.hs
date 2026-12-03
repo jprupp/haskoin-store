@@ -54,12 +54,12 @@
 -- several pieces are read and encoded at once, as many as 'piecesResponse'
 -- is told. What has to be done in order, such as the comma between the
 -- items of two pieces, which depends on whether the pieces before had any,
--- is left for the writer, and is cheap: a 'Piece' is an action in two
+-- is left for the writer, and is cheap: a t'Piece' is an action in two
 -- steps, the first one that may run beside the others, and the second one
 -- that runs in order. A response holds at most that many pieces, and one
 -- more being written.
 --
--- Measured with @scripts/bench-web.sh@ on 5,000 transactions of one
+-- Measured with @scripts\/bench-web.sh@ on 5,000 transactions of one
 -- address, eight cores, eight pieces at once: one request at a time took
 -- 77 ms where it took 176 ms, for 16% more CPU time. With eight requests at
 -- once, enough to keep every core busy without it, as many were answered,

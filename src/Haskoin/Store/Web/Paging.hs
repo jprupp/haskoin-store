@@ -41,7 +41,7 @@
 --   least one. A count of Blockchain.info is never above what was asked,
 --   nor above the maximum. An offset that is accepted is the one that the
 --   client asked for, and a refusal names a bound below it. Each is a
---   QuickCheck property of "Haskoin.Store.Web.PagingSpec", over settings
+--   QuickCheck property of @Haskoin.Store.Web.PagingSpec@, over settings
 --   and requests drawn near every limit and past 2^32.
 module Haskoin.Store.Web.Paging
   ( pageLimit,

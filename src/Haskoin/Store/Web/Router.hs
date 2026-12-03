@@ -8,7 +8,7 @@
 --
 -- Routing of requests to handlers, directly over WAI.
 --
--- A 'Route' is a method, a path pattern such as @\/block\/:block@, the names
+-- A t'Route' is a method, a path pattern such as @\/block\/:block@, the names
 -- of the parameters it accepts in the query string or a form, and a handler:
 -- a function from the request to a response in 'IO'. 'router' turns a list of
 -- them into a WAI 'Application' that answers with the first route whose
@@ -28,7 +28,7 @@
 -- a handler that does something, such as broadcasting a transaction.
 --
 -- The declaration and the handler cannot drift apart: reading a parameter
--- that the route does not declare ('param') throws 'Undeclared', an error of
+-- that the route does not declare ('param') throws t'Undeclared', an error of
 -- the program that the tests of each endpoint find, rather than a parameter
 -- that is accepted and never read, or read and never accepted.
 --
@@ -38,7 +38,7 @@
 -- Scotty adds them in a monad transformer over 'IO' that every handler has to
 -- run in, with its own exceptions for control flow and its own way to return
 -- a response. Here a handler is a plain function: it gets everything about
--- the request in a 'Req', returns a WAI 'Response', and stops early by
+-- the request in a t'Req', returns a WAI 'Response', and stops early by
 -- throwing, which 'router' and the server catch. The whole router is this
 -- module.
 module Haskoin.Store.Web.Router
@@ -250,7 +250,7 @@ captureWith :: Req -> (Text -> Maybe a) -> Text -> IO a
 captureWith r f n = capture r n >>= maybe next return . f
 
 -- | A parameter of the query string or of a form, if there is one. Throws
--- 'Undeclared' if the route does not accept a parameter of that name.
+-- t'Undeclared' if the route does not accept a parameter of that name.
 --
 -- It is an action rather than a pure function so that the error is thrown
 -- when the parameter is read, inside the handler, where the server answers

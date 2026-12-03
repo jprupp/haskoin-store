@@ -15,7 +15,7 @@
 -- with more work than it can do stays quick at what is quick. The limit
 -- moves with how busy the cores are ("Haskoin.Store.Web.Congestion"); the
 -- requests over it wait in a line that refuses them when it stops moving
--- (CoDel). @docs/congestion-control.md@ explains the design for a reader
+-- (CoDel). @docs\/congestion-control.md@ explains the design for a reader
 -- new to congestion control.
 --
 -- The web server answers each request in a thread of its own, and GHC gives
@@ -40,7 +40,7 @@
 --
 -- = What is limited
 --
--- Each route has a cost ('Haskoin.Store.Web.Router.Cost'), and only the
+-- Each route has a cost, a t'Haskoin.Store.Web.Router.Cost', and only the
 -- long ones take a slot. Those that answer from memory, like the health
 -- check, and those that look up one thing by its key, like a transaction or
 -- a balance, are answered at once: they are what tells an operator, or a
@@ -105,12 +105,12 @@
 --   scheduler has none, and a queue of our own in front of it would be this
 --   module with more than one line.
 --
--- * /A limit in the proxy/, on connections or on the rate of requests,
+-- * __A limit in the proxy__, on connections or on the rate of requests,
 --   protects the server from one client and belongs there too. It does not
 --   know what a request costs, nor how many cores the server has.
 --
--- * /Refusing at once/, with no line, turns every burst into errors that a
---   wait of a few milliseconds would have absorbed. /A fixed wait/, the
+-- * __Refusing at once__, with no line, turns every burst into errors that a
+--   wait of a few milliseconds would have absorbed. __A fixed wait__, the
 --   five seconds of the first version, keeps every request of a line that
 --   stands waiting for its whole length before refusing it.
 --
@@ -129,7 +129,7 @@
 -- gives to every thread alike.
 --
 -- That turn is the price of a limit. With requests that compute for 10 ms,
--- on four cores (@bench/Admission.hs@), a fixed limit of sixteen answered
+-- on four cores (@bench\/Admission.hs@), a fixed limit of sixteen answered
 -- 2% fewer than no limit, and the limit that adapts, at about six slots,
 -- 8% fewer: a slot handed to a thread that has yet to run is idle until it
 -- does, and fewer slots leave less to fill the gap.

@@ -19,7 +19,7 @@
 -- New blocks and mempool transactions are streamed at @\/events@, as lines
 -- of JSON or over a WebSocket.
 --
--- Limits on the size of responses are set with 'WebLimits'. Errors are
+-- Limits on the size of responses are set with t'WebLimits'. Errors are
 -- returned as JSON with an HTTP status that depends on the 'Except'.
 --
 -- = Design of the API
@@ -29,7 +29,7 @@
 --   in step with the first for every change.
 --
 -- * __Limits protect the server.__ A single request for every transaction of a
---   busy address could take minutes and gigabytes. 'WebLimits' caps list sizes
+--   busy address could take minutes and gigabytes. t'WebLimits' caps list sizes
 --   and offsets, and lower caps apply to full transactions, which are much larger
 --   than references.
 --
@@ -53,9 +53,9 @@
 --   follow the Blockchain.info API so that existing wallets can switch to a
 --   self-hosted server with few changes.
 --
--- * __Handlers are plain functions.__ A handler takes the 'WebState' and
---   the request ('Req'), and returns a response in 'IO'. The state holds the
---   queries to answer with in 'query' ('xpubQuery': the database, with the
+-- * __Handlers are plain functions.__ A handler takes the @WebState@ and
+--   the request, a t'Req', and returns a response in 'IO'. The state holds the
+--   queries to answer with in @query@ ('xpubQuery': the database, with the
 --   door to the fleet's cache of xpubs in front of the queries about
 --   them, which asks the indexer for an xpub that it does not have).
 --   The state is made for each request, around one view of the database,
@@ -67,7 +67,7 @@
 --   Routes, parameters and the passing of a request to the next route are
 --   in "Haskoin.Store.Web.Router", a few dozen lines over WAI. A handler
 --   stops early by throwing an 'Except', which becomes the response
---   ('guarded'). There is no web framework and no monad transformer: a
+--   (@guarded@). There is no web framework and no monad transformer: a
 --   framework runs every handler in a stack of its own, and a reader monad
 --   in it would hide the state.
 module Haskoin.Store.Web
@@ -497,7 +497,7 @@ data WebConfig = WebConfig
     -- | log every request, at the level of information ('logIt')
     accessLog :: !Bool,
     -- | URL of the JSON-RPC interface of a full node, with its user and
-    -- password, to publish transactions through ('sendNode'); 'Nothing'
+    -- password, to publish transactions through (@sendNode@); 'Nothing'
     -- to publish through peers only. The store has it too, and has the
     -- node as a peer through it ('Haskoin.Store.StoreConfig').
     nodeRpc :: !(Maybe String),
@@ -779,8 +779,8 @@ withMetrics st df go =
 -- that should not be in the clear. The files are read when the server
 -- starts, so a renewed certificate takes a restart.
 --
--- A port that cannot be bound stops the program with a 'StartupError'
--- that says why ('explainListen').
+-- A port that cannot be bound stops the program with a
+-- t'Haskoin.Store.Startup.StartupError' that says why ('explainListen').
 runWeb :: WebConfig -> IO ()
 runWeb config = serveWeb config $ \app ->
   explainListen address $ \listening ->
@@ -1138,7 +1138,7 @@ guarded st r = r {handler = \req -> r.handler req `catchAny` answer req}
           logError st.config.logger $ fmtReq req.wai <> ": " <> cs (show e)
           errorResponse st ServerError
 
--- | A transaction that a block replaced ('Replaced'), asked for by its id:
+-- | A transaction that a block replaced (a t'Replaced'), asked for by its id:
 -- answered 410, Gone, with the transaction that replaced it and the height
 -- of its block, where one that never was is 404.
 --
@@ -1150,7 +1150,7 @@ data Gone = Gone !TxHash !Replaced
 
 instance Exception Gone
 
--- | The answer to 'Gone', counted with the errors of clients.
+-- | The answer to @Gone@, counted with the errors of clients.
 goneResponse :: WebState -> Gone -> IO Response
 goneResponse st (Gone txid r) = do
   forM_ st.metrics $ \m -> incrementCounter m.clientErrors 1
@@ -1170,7 +1170,7 @@ goneResponse st (Gone txid r) = do
         "height" .= r.height
       ]
 
--- | Not found: 'Gone' if a block replaced the transaction, else 404.
+-- | Not found: @Gone@ if a block replaced the transaction, else 404.
 notFoundTx :: WebState -> TxHash -> IO a
 notFoundTx st txid = st.query.getReplaced txid >>= maybe (raise st ThingNotFound) (throwIO . Gone txid)
 
@@ -1235,7 +1235,7 @@ settled st r = r {handler = \req -> r.handler req <* st.reading.settle} :: Route
 -- | The metrics of one long route under the limit on requests
 -- ("Haskoin.Store.Web.Admission"), under @web.cap.\<route\>.*@.
 --
--- The totals of 'WebMetrics' say that the server is full, and not with
+-- The totals of @WebMetrics@ say that the server is full, and not with
 -- what: which routes hold the slots and for how long, which wait, and
 -- which are refused. They also tell a route that is slow from
 -- one that waits: the timing of a request ('withMetrics') starts when its
@@ -1391,7 +1391,7 @@ cappedBody st app request respond
 maxPublishBody :: Network -> Int
 maxPublishBody net = 2 * Publish.maxTxSize net + 4096
 
--- | Stop handling the request, and answer with an error ('guarded').
+-- | Stop handling the request, and answer with an error (@guarded@).
 raise :: WebState -> Except -> IO a
 raise _ = throwIO
 
@@ -1806,11 +1806,11 @@ rawPieceBytes = 256 * 1024
 rawHex :: ByteString -> Builder
 rawHex = hexBuilder . L.fromStrict
 
--- | The pieces of the JSON of a 'RawResult', from those of the hexadecimal.
+-- | The pieces of the JSON of a t'RawResult', from those of the hexadecimal.
 rawResult :: [Piece] -> [Piece]
 rawResult = around "{\"result\":\"" "\"}"
 
--- | The pieces of the JSON of a 'RawResultList', from those of the
+-- | The pieces of the JSON of a t'RawResultList', from those of the
 -- hexadecimal of each of its items.
 rawResultList :: [[Piece]] -> [Piece]
 rawResultList items =
@@ -2343,7 +2343,7 @@ webSocketEvents s =
     secondsOf = \case
       NotYet t -> retryAfter t
       JobBroke -> 1
-    -- the 429 or 503 of 'unindexedResponse', before the websocket opens
+    -- the 429 or 503 of @unindexedResponse@, before the websocket opens
     turnBusy pending u =
       let r = unindexedResponseOf u
        in rejectRequestWith
@@ -4305,8 +4305,9 @@ paramRequired st req = maybe (raise st err) return =<< paramOptional st req
 paramDef :: (Default a, Param a) => WebState -> Req -> IO a
 paramDef st req = fromMaybe def <$> paramOptional st req
 
--- | Does not raise exceptions. Passes the request to the next route ('next') if the parameter is
--- not supplied or if parsing fails.
+-- | Does not raise exceptions. Passes the request to the next route
+-- ('Haskoin.Store.Web.Router.next') if the parameter is not supplied or if
+-- parsing fails.
 paramCapture :: forall a. (Param a) => WebState -> Req -> IO a
 paramCapture st req = do
   let net = st.config.store.net
@@ -4411,7 +4412,7 @@ validateLimit wl full limitM = pageLimit most wl.defItemCount ((.get) <$> limitM
 -- | Why a request about xpubs cannot be answered yet: the indexer refused
 -- it, saying in how many microseconds to come back (429), or the job of
 -- one of its xpubs failed (503). Thrown by the queries of 'xpubQuery', and
--- answered by 'unindexedResponse'.
+-- answered by @unindexedResponse@.
 data Unindexed
   = NotYet !Int
   | JobBroke
@@ -4431,7 +4432,7 @@ instance Exception Unindexed
 --   more, and then the request has 503.
 -- * __Its transactions, outputs and count__ come from the cache too, of
 --   the version of the balances. One that is not there, because the entry
---   was evicted since, has the request answered again (v'EntryMoved').
+--   was evicted since, has the request answered again: v'EntryMoved'.
 -- * __Bodies of transactions__ come from Redis when it has them, and from
 --   the database otherwise.
 --
@@ -4494,7 +4495,7 @@ unindexed answers
 -- for at once, concurrently, and read from the cache once indexed; with
 -- 'Nothing' for a miss evicted at once, which the request reads through
 -- its queries. If the indexer refused any, this throws, with the latest
--- @Retry-After@ of them ('unindexed'); a store without Redis throws that
+-- @Retry-After@ of them (@unindexed@); a store without Redis throws that
 -- the job failed (503).
 askXPubs :: Maybe XPubs -> Aside -> XPubReads -> [XPubSpec] -> IO [(XPubSpec, Maybe [XPubBal])]
 askXPubs gate out r specs = do
@@ -4544,7 +4545,7 @@ unindexedResponse st u = do
     JobBroke -> incrementCounter m.serverErrors 1
   return (unindexedResponseOf u)
 
--- | The response of 'unindexedResponse'.
+-- | The response of @unindexedResponse@.
 unindexedResponseOf :: Unindexed -> Response
 unindexedResponseOf = \case
   NotYet t ->

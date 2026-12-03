@@ -15,12 +15,12 @@
 --
 -- = What it does
 --
--- 0. __Ask the mempool of the fleet__ ('Publishing'.@pool@), where a store
---    of the fleet keeps it: it judges the transaction as
+-- 0. __Ask the mempool of the fleet__ (the field @pool@ of t'Publishing'),
+--    where a store of the fleet keeps it: it judges the transaction as
 --    @sendrawtransaction@ of the node does, every script run. What it
---    refuses is answered with the node's message ('NotPooled'), and
---    nothing is sent; what it takes skips step 1. A store that no keeper
---    answers goes on with step 1.
+--    refuses is answered with the node's message ('NotPooled'), and nothing
+--    is sent; what it takes skips step 1. A store that no keeper answers
+--    goes on with step 1.
 --
 -- 1. __Check__ what the store can decide from its own index ('judge'): the
 --    coins, the amounts, the lock time, the rules of relay that do not
@@ -29,9 +29,9 @@
 --    store has in a block is answered at once, and nothing is sent.
 --
 -- 2. __Send over RPC__, where the store was given the RPC of a full node
---    ('Publishing'.@direct@). The node checks everything, and says at once
---    whether it took the transaction and why not. It is the only way to
---    publish a spend of a coin that the store cannot verify.
+--    (the field @direct@ of t'Publishing'). The node checks everything, and
+--    says at once whether it took the transaction and why not. It is the
+--    only way to publish a spend of a coin that the store cannot verify.
 --
 -- 3. __Hand it to every peer__ otherwise, if the store verified every
 --    input: to all at once, each on a connection of its own ('deliver'),
@@ -44,7 +44,7 @@
 --    announces it on the connections that the store syncs from, which did
 --    not send it, and the store imports it. That takes a moment with a node
 --    that whitelists the store, and seconds with one that does not. The
---    store also asks for it a few times ('Asking'), in case none does.
+--    store also asks for it a few times, with t'Asking', in case none does.
 --
 -- A transaction that the store has unconfirmed is checked and sent again in
 -- the same way. The store does not hold its mempool to its node's, so it
@@ -296,7 +296,7 @@ data Publishing = Publishing
     -- | hand a transaction to a peer on a connection of its own ('deliver')
     courier :: !(SockAddr -> Tx -> IO Delivery),
     -- | ask for a transaction that was handed over, after the answer: see
-    -- 'Asking'. It must not wait.
+    -- t'Asking'. It must not wait.
     fetch :: !(TxHash -> IO ()),
     note :: !(LogLevel -> Text -> IO ())
   }

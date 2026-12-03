@@ -12,7 +12,7 @@
 -- ("Haskoin.Store.Web.Admission"), cut by a quarter when the cores do not
 -- keep up and raised while they have room, as TCP CUBIC does with its
 -- window.
--- @docs/congestion-control.md@ explains the signal and the controller for a
+-- @docs\/congestion-control.md@ explains the signal and the controller for a
 -- reader new to congestion control.
 --
 -- No fixed number is right. A request that waits for RocksDB on the disk
@@ -106,7 +106,7 @@
 -- The target cannot be much lower than GHC's timeslice: a thread that
 -- wakes behind one other that computes waits up to 20 ms, which is normal
 -- scheduling and not congestion. Measured with requests that compute, on
--- four cores (@bench/Admission.hs@), a target of 10 ms held the limit at
+-- four cores (@bench\/Admission.hs@), a target of 10 ms held the limit at
 -- the floor, where the probes still read 17 ms; 50 ms let a light request
 -- wait 83 ms at the 99th percentile, where 25 ms had it at 53.
 --
@@ -320,7 +320,7 @@ foreign import ccall safe "usleep" c_usleep :: CUInt -> IO CInt
 snooze :: Int -> IO ()
 snooze us = void (c_usleep (fromIntegral (max 0 (min 999999 us))))
 
--- | The bell of the probes, in C (@cbits/haskoin_store_probe.c@).
+-- | The bell of the probes, in C (@cbits\/haskoin_store_probe.c@).
 data Bell
 
 foreign import ccall unsafe "haskoin_probes_start"
