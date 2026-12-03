@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- Queries against the RocksDB database, as plain functions in 'IO' that take
--- the 'DatabaseReader' as their first argument.
+-- the t'DatabaseReader' as their first argument.
 --
 -- They read the chain, which is all that the database has: the mempool is
 -- the pool that the fleet shares in Redis. "Haskoin.Store.Database.Query.Pooled"
@@ -246,7 +246,7 @@ getManyTxBytes r ths = do
   count r $ \s -> incrementCounter s.dataTxCount (length (catMaybes found))
   return found
 
--- | The transaction of a stored 'TxData', unless it is deleted.
+-- | The transaction of a stored t'TxData', unless it is deleted.
 liveTxBytes :: ByteString -> Maybe ByteString
 liveTxBytes value = case txBytes value of
   Right (bytes, False) -> Just bytes
@@ -277,7 +277,7 @@ getChainSpenders r h = do
 -- outputs, so nearly every transaction is one key, and a page of a
 -- hundred transactions is one more read of a hundred keys. A scan would
 -- need an iterator for each transaction, at ten microseconds apiece. Only
--- a transaction with more groups than 'wideTx' is scanned, so that a
+-- a transaction with more groups than @wideTx@ is scanned, so that a
 -- payout to thousands is not hundreds of keys to ask for.
 --
 -- Each record comes with the hash of its transaction, which whoever read
@@ -381,7 +381,7 @@ getBalances r as = do
 
 -- | The generation and the fold height of the settled files that go with
 -- this database, or 'Nothing' for a database that holds the whole chain
--- (t'SettledKey'). A request reads it through its view, and reads the
+-- (under t'SettledKey'). A request reads it through its view, and reads the
 -- files of that generation (@docs\/tip-layer.md@, rule 1).
 getSettled :: DatabaseReader -> IO (Maybe SettledVal)
 getSettled r = retrieve r.db SettledKey
@@ -674,7 +674,7 @@ countDistinctSuffixes streams = do
 -- metrics.
 --
 -- The iterator is for the keys that start with a prefix, and RocksDB
--- stops it where they end ('scanOf').
+-- stops it where they end (@scanOf@).
 withIterCFStat :: (Serialize k) => DatabaseReader -> ColumnFamily -> k -> (Iterator -> IO a) -> IO a
 withIterCFStat r cf prefix f =
   bracket_ (gauge r 1) (gauge r (-1)) $ withIterConfig r.db (Just cf) (scanOf prefix) f
@@ -698,7 +698,7 @@ scanOf prefix = def {upperBound = prefixUpperBound (encode prefix)}
 -- hundred addresses made each step of each iterator a hundred times slower.
 --
 -- There is one iterator for each of the prefixes given, in their order,
--- and each is bounded to the keys of its prefix ('scanOf').
+-- and each is bounded to the keys of its prefix (@scanOf@).
 withManyIters :: (Serialize k) => DatabaseReader -> ColumnFamily -> [k] -> ([Iterator] -> IO a) -> IO a
 withManyIters r cf prefixes f =
   bracket_ (gauge r i) (gauge r (negate i)) $

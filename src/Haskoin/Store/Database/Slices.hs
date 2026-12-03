@@ -15,14 +15,14 @@
 -- A value of the database is decoded whole, as a rule, into the type that
 -- it stores. Two of them are often read for a small part of what they hold:
 --
--- * A block ('BlockData') holds the hash of every one of its transactions.
+-- * A block, a t'BlockData', holds the hash of every one of its transactions.
 --   Most reads of a block want its height, its header or its time: the
 --   health check, the best block of a request, a block without its
 --   transactions. Decoding the hashes took 180 µs for a block of 3,000
 --   transactions and 2.4 ms for one of 20,000, where the rest took less
 --   than a microsecond.
 --
--- * A transaction ('TxData') holds the transaction in the format of the
+-- * A transaction, a t'Haskoin.Store.Data.TxData', holds the transaction in the format of the
 --   network, which is what a raw answer sends. Building the transaction to
 --   serialize it again took ten times as long as finding its bytes, and
 --   read the spenders of its outputs, which a raw answer does not need.
@@ -89,7 +89,7 @@ blockData = runGet $ do
     decoded :: Get a -> ByteString -> a
     decoded parser bytes = either error id (runGetS parser bytes)
 
--- | The transaction of a stored 'TxData', in the format of the network, as
+-- | The transaction of a stored t'Haskoin.Store.Data.TxData', in the format of the network, as
 -- 'Data.Bytes.Serial.serialize' wrote it there, and whether the transaction
 -- is deleted. The parts of the transaction are skipped over by their
 -- lengths, as the decoder of haskoin-core reads them, without building

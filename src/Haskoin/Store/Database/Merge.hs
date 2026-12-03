@@ -23,7 +23,7 @@
 --
 -- RocksDB has a third kind of write besides a put and a delete: a merge
 -- record, which says how a value changes and is written without reading
--- anything. The /merge operator/ of the column family works out the value
+-- anything. The __merge operator__ of the column family works out the value
 -- later, from the value that the key had and the records written since:
 -- when the key is read, and when a compaction brings them together, after
 -- which the key holds a plain value again.

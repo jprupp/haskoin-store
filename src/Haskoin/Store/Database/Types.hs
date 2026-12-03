@@ -16,33 +16,33 @@
 -- have short variants (suffixed @A@, @B@ or @S@) that serialize to a prefix of
 -- the full key, for use with the prefix queries of "Database.RocksDB.Query".
 --
--- +-----------+--------------+----------------------------------------+
--- | Prefix    | Key          | Value                                  |
--- +===========+==============+========================================+
--- | 32 x 0x00 | 'BestKey'    | hash of the best block                 |
--- +-----------+--------------+----------------------------------------+
--- | 0x01      | 'BlockKey'   | 'BlockData'                            |
--- +-----------+--------------+----------------------------------------+
--- | 0x02      | 'TxKey'      | 'TxData'                               |
--- +-----------+--------------+----------------------------------------+
--- | 0x03      | 'HeightKey'  | hashes of the blocks at a height       |
--- +-----------+--------------+----------------------------------------+
--- | 0x04      | 'BalKey'     | 'BalVal'                               |
--- +-----------+--------------+----------------------------------------+
--- | 0x05      | 'AddrTxKey'  | nothing                                |
--- +-----------+--------------+----------------------------------------+
--- | 0x06      | 'AddrOutKey' | 'OutVal'                               |
--- +-----------+--------------+----------------------------------------+
--- | 0x07      | @MemKey@     | whole mempool (legacy)                 |
--- +-----------+--------------+----------------------------------------+
--- | 0x08      | 'MemTxKey'   | time a transaction entered the mempool |
--- +-----------+--------------+----------------------------------------+
--- | 0x09      | 'UnspentKey' | 'UnspentVal'                           |
--- +-----------+--------------+----------------------------------------+
--- | 0x0a      | 'VersionKey' | database version                       |
--- +-----------+--------------+----------------------------------------+
--- | 0x0b      | @MemTimeKey@ | nothing                                |
--- +-----------+--------------+----------------------------------------+
+-- +-----------+---------------+----------------------------------------+
+-- | Prefix    | Key           | Value                                  |
+-- +===========+===============+========================================+
+-- | 32 x 0x00 | t'BestKey'    | hash of the best block                 |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x01      | t'BlockKey'   | t'BlockData'                           |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x02      | t'TxKey'      | t'TxData'                              |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x03      | t'HeightKey'  | hashes of the blocks at a height       |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x04      | t'BalKey'     | t'BalVal'                              |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x05      | t'AddrTxKey'  | nothing                                |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x06      | t'AddrOutKey' | t'OutVal'                              |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x07      | @MemKey@      | whole mempool (legacy)                 |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x08      | t'MemTxKey'   | time a transaction entered the mempool |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x09      | t'UnspentKey' | t'UnspentVal'                          |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x0a      | t'VersionKey' | database version                       |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x0b      | @MemTimeKey@  | nothing                                |
+-- +-----------+---------------+----------------------------------------+
 --
 -- = Keys of the old mempool, and later ones
 --
@@ -89,7 +89,7 @@
 -- | 0x19      | t'LastFileKey'   | the number of the last block file         |
 -- +-----------+------------------+-------------------------------------------+
 --
--- Since version 23 the values of 'BalKey' and of t'SpenderKey' can also
+-- Since version 23 the values of t'BalKey' and of t'SpenderKey' can also
 -- be written as merge records, which RocksDB combines into the value:
 -- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'
 -- and t'HolderKey' too, with the operator of the balances.
@@ -357,7 +357,7 @@ instance Key UnspentKey
 
 instance KeyValue UnspentKey UnspentVal
 
--- | Build an 'Unspent' from an address output entry. Returns 'Nothing' for a short key.
+-- | Build an t'Unspent' from an address output entry. Returns 'Nothing' for a short key.
 toUnspent :: Network -> AddrOutKey -> OutVal -> Maybe Unspent
 toUnspent net (AddrOutKey _address block outpoint) (OutVal value script) =
   Just
@@ -402,7 +402,7 @@ instance KeyValue MemTxKey UnixTime
 -- It is a function of the transactions of the pool that touch the address,
 -- and of nothing else: not of the chain. Whether an output that the pool
 -- spends is one of the chain or one that the pool made is the difference
--- between 'spent' and 'both', and 'both' only changes when one of the two
+-- between @spent@ and @both@, and @both@ only changes when one of the two
 -- transactions enters or leaves the pool. So the summary stays right when
 -- a block confirms some transactions and not others.
 data MemSummary = MemSummary
@@ -1045,12 +1045,12 @@ data BalVal = BalVal
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
 
--- | Build a 'Balance' from an address and its stored value.
+-- | Build a t'Balance' from an address and its stored value.
 valToBalance :: Address -> BalVal -> Balance
 valToBalance address BalVal {..} =
   Balance {..}
 
--- | Stored value of a 'Balance'.
+-- | Stored value of a t'Balance'.
 balanceToVal :: Balance -> BalVal
 balanceToVal Balance {..} =
   BalVal {..}
@@ -1091,11 +1091,11 @@ data UnspentVal = UnspentVal
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
 
--- | Split an 'Unspent' into its key and its stored value.
+-- | Split an t'Unspent' into its key and its stored value.
 unspentToVal :: Unspent -> (OutPoint, UnspentVal)
 unspentToVal Unspent {..} = (outpoint, UnspentVal {..})
 
--- | Build an 'Unspent' from its outpoint and stored value, decoding the address from the script.
+-- | Build an t'Unspent' from its outpoint and stored value, decoding the address from the script.
 valToUnspent :: Network -> OutPoint -> UnspentVal -> Unspent
 valToUnspent net outpoint UnspentVal {..} =
   Unspent {..}

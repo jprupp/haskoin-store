@@ -26,15 +26,15 @@
 -- * __The count is never below zero__: by type. It is a 'Natural', and it
 --   is made one less only where it is known to be above zero, by a match.
 -- * __A doomed view always has a reader__: by type. A view is 'Live' or
---   'Doomed', and a doomed view keeps the number of its readers /beyond
---   the first/: it cannot be written with none. So a view that is let go
+--   'Doomed', and a doomed view keeps the number of its readers
+--   __beyond the first__: it cannot be written with none. So a view that is let go
 --   is either released at once or has a reader that will release it, and
 --   none is left doomed with nobody to release it, which would keep its
 --   snapshot for ever.
 -- * __A snapshot is handed back for release only when nobody reads it__:
 --   by 'letGo', of a view with no reader, or by 'leave', for the last
 --   reader of a doomed view. A property of
---   "Haskoin.Store.Database.Views.ReadersSpec", over random runs.
+--   @Haskoin.Store.Database.Views.ReadersSpec@, over random runs.
 -- * __'enter' counts one reader more, and 'leave' one less__, or
 --   releases: a property of the same spec, which compares each count with
 --   the requests that read.

@@ -469,19 +469,23 @@ tokenFamilyConfig bloom cached =
 mergeGuardFamily :: String
 mergeGuardFamily = "merge-operators"
 
--- | Column family for transactions by address ('AddrTxKey').
+-- | Column family for transactions by address, keyed by
+-- t'Haskoin.Store.Database.Types.AddrTxKey'.
 addrTxCF :: DB -> ColumnFamily
 addrTxCF db = columnFamilies db !! 0
 
--- | Column family for unspent outputs by address ('AddrOutKey').
+-- | Column family for unspent outputs by address, keyed by
+-- t'Haskoin.Store.Database.Types.AddrOutKey'.
 addrOutCF :: DB -> ColumnFamily
 addrOutCF db = columnFamilies db !! 1
 
--- | Column family for transactions ('TxKey').
+-- | Column family for transactions, keyed by
+-- t'Haskoin.Store.Database.Types.TxKey'.
 txCF :: DB -> ColumnFamily
 txCF db = columnFamilies db !! 2
 
--- | Column family for unspent outputs ('UnspentKey').
+-- | Column family for unspent outputs, keyed by
+-- t'Haskoin.Store.Database.Types.UnspentKey'.
 unspentCF :: DB -> ColumnFamily
 unspentCF db = columnFamilies db !! 4
 
@@ -490,36 +494,44 @@ unspentCF db = columnFamilies db !! 4
 spenderCF :: DB -> ColumnFamily
 spenderCF db = columnFamilies db !! 3
 
--- | Column family for blocks ('BlockKey').
+-- | Column family for blocks, keyed by
+-- t'Haskoin.Store.Database.Types.BlockKey'.
 blockCF :: DB -> ColumnFamily
 blockCF db = columnFamilies db !! 5
 
--- | Column family for block hashes by height ('HeightKey').
+-- | Column family for block hashes by height, keyed by
+-- t'Haskoin.Store.Database.Types.HeightKey'.
 heightCF :: DB -> ColumnFamily
 heightCF db = columnFamilies db !! 6
 
--- | Column family for address balances ('BalKey').
+-- | Column family for address balances, keyed by
+-- t'Haskoin.Store.Database.Types.BalKey'.
 balanceCF :: DB -> ColumnFamily
 balanceCF db = columnFamilies db !! 7
 
 -- | Column family of the old mempool: the list of a database of version
--- 20 ('MemTxKey'), which only its migration reads.
+-- 20, keyed by
+-- t'Haskoin.Store.Database.Types.MemTxKey', which only its migration reads.
 mempoolCF :: DB -> ColumnFamily
 mempoolCF db = columnFamilies db !! 8
 
--- | Column family of the token balances by address ('TokBalKey').
+-- | Column family of the token balances by address, keyed by
+-- t'Haskoin.Store.Database.Types.TokBalKey'.
 tokBalCF :: DB -> ColumnFamily
 tokBalCF db = columnFamilies db !! 11
 
--- | Column family of the token balances by category ('HolderKey').
+-- | Column family of the token balances by category, keyed by
+-- t'Haskoin.Store.Database.Types.HolderKey'.
 holderCF :: DB -> ColumnFamily
 holderCF db = columnFamilies db !! 12
 
--- | Column family of the transactions of each category ('CatTxKey').
+-- | Column family of the transactions of each category, keyed by
+-- t'Haskoin.Store.Database.Types.CatTxKey'.
 catTxCF :: DB -> ColumnFamily
 catTxCF db = columnFamilies db !! 13
 
--- | Column family of the unspent outputs of each category ('CatOutKey').
+-- | Column family of the unspent outputs of each category, keyed by
+-- t'Haskoin.Store.Database.Types.CatOutKey'.
 catOutCF :: DB -> ColumnFamily
 catOutCF db = columnFamilies db !! 14
 

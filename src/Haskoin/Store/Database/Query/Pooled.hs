@@ -374,7 +374,7 @@ getManyTxData r pool hs = do
 -- two reads of the files, its bytes and its undo data, and its ids come
 -- from its record, with no hash computed. The spenders are read for the
 -- whole block at once: one multi-get of the database
--- ('Q.chainSpendersOf'), and the pool in questions of 'poolBatch'
+-- ('Haskoin.Store.Database.Query.chainSpendersOf'), and the pool in questions of 'poolBatch'
 -- hashes. Read by key, a hundred transactions at a time, each piece was
 -- a read of the pool, a multi-get of the records and one of the spenders.
 --

@@ -10,7 +10,7 @@
 --
 -- Buffered writes to the database.
 --
--- A 'Writer' records every change in in-memory hash tables, and its reads look
+-- A t'Writer' records every change in in-memory hash tables, and its reads look
 -- in those tables first and fall back to the database. When the function given
 -- to 'runWriter' returns, all the changes are written to RocksDB in a single
 -- atomic batch. A block is thus either fully imported or not at all.
@@ -29,7 +29,7 @@
 --
 -- = Reading each value once
 --
--- A batch also remembers what it read from the database (its /read cache/):
+-- A batch also remembers what it read from the database (its __read cache__):
 -- a read looks in the changes of the batch, then in what the batch read
 -- before, and only then in the database. The database does not change while
 -- a batch is open, as the block store is its only writer and writes one
@@ -316,8 +316,8 @@ type CatOutTable = Table (TxHash, BlockRef, OutPoint) (Maybe OutVal)
 -- | Changed groups of spenders of outputs in the chain.
 type SpenderTable = Table (TxHash, Word32) (IntMap Spender)
 
--- | Changed places of the outputs that tip blocks spend
--- (t'SpentKey'): 'Nothing' for a deletion.
+-- | Changed places of the outputs that tip blocks spend, the values of
+-- t'SpentKey': 'Nothing' for a deletion.
 type SpentTable = Table OutPoint (Maybe BlockRef)
 
 -- | Changed records of transactions that blocks replaced: 'Nothing' for a
@@ -529,7 +529,8 @@ insertUnspent w u = T.insert w.memory.unspentTable (fst (unspentToVal u)) (Just 
 deleteUnspent :: Writer -> OutPoint -> IO ()
 deleteUnspent w p = T.insert w.memory.unspentTable p Nothing
 
--- | Keep where an output that a tip block spends was made (t'SpentKey').
+-- | Keep where an output that a tip block spends was made, under its
+-- t'SpentKey'.
 insertSpent :: Writer -> OutPoint -> BlockRef -> IO ()
 insertSpent w p made = T.insert w.memory.spentTable p (Just made)
 
@@ -548,7 +549,7 @@ getSpent w p =
 
 -- | The fold height of the database: the height of the last block that
 -- the settled files hold, or 'Nothing' for a database that holds the whole
--- chain (t'SettledKey'). It is read once for a batch. A batch that writes
+-- chain, as t'SettledKey' says. It is read once for a batch. A batch that writes
 -- the key, a take-over or a fold, imports and reverts no block.
 foldHeightOf :: Writer -> IO (Maybe BlockHeight)
 foldHeightOf w =
