@@ -477,6 +477,15 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   (`pace`). Measured over five minutes of the release build: 32.3 CPU
   seconds before, 5.3 after. The collector was 1.1 seconds of it both
   times, so the RTS options are unchanged.
+- **A store on a quiet network no longer reads its headers tens of
+  thousands of times a second.** haskoin-node built the block locator of
+  the best header and of its parent on every step of every connection, a
+  walk of the header store from the tip to the genesis block, ten times a
+  second for each peer: a store of Bitcoin Cash testnet4 with eight peers
+  and no traffic made 55,700 reads of RocksDB a second and used half a
+  core. haskoin-node 2.8 reads nothing on a step while the tip and the
+  best header stay, and each connection remembers only what its last step
+  read, so the memory does not grow with the chain.
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
 - **The `mempool` of `/health` says how it stands in booleans, and
   never `unknown`** (the owner's decisions). This breaks clients: the

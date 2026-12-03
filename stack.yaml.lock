@@ -67,25 +67,25 @@ packages:
 - completed:
     name: haskoin-core
     pantry-tree:
-      sha256: 46ee2262d05b0b3e534501b0b8797744b152a895ec86b76447217f9646e71f78
-      size: 33917
-    sha256: e581a3c397dd624e03be49ba47dbcbc41bdb124d7b90ffc8e7fae5db462735e3
-    size: 3705038
-    url: https://github.com/jprupp/haskoin-core/archive/9a3e2db0aa83f266846187f5984b76c468a0aecb.tar.gz
+      sha256: 2bb33ab09c8a9bea60ba470f54bf92ce6122d09c43784c084d1d4e5f63dd8e18
+      size: 33979
+    sha256: 416b264ff01632fb2dfdb40819c5331a716f138da35d952ca9d370dbb65e1319
+    size: 3712293
+    url: https://github.com/jprupp/haskoin-core/archive/2da7e4e83471524b56b25fbc891300c381a1502f.tar.gz
     version: 4.0.0
   original:
-    url: https://github.com/jprupp/haskoin-core/archive/9a3e2db0aa83f266846187f5984b76c468a0aecb.tar.gz
+    url: https://github.com/jprupp/haskoin-core/archive/2da7e4e83471524b56b25fbc891300c381a1502f.tar.gz
 - completed:
     name: haskoin-node
     pantry-tree:
-      sha256: c79889fb08d599c9bee50f202abdc24ea0a902a53c5076bba8ae5daeb431faf6
-      size: 5647
-    sha256: ef24b5169ae1e89d614abe551b7f2ef8a04623ae6c5b1a1339ff3dd5053cde89
-    size: 347581
-    url: https://github.com/jprupp/haskoin-node/archive/3c9402d504801d561105bb0205a4598550910127.tar.gz
+      sha256: cb13aa20eae504aa4425d28c03b723b799a6eb12e0be946e9029306715956189
+      size: 6332
+    sha256: dc22dc071b2b66556d08db6ebd4e39bd3afc14cfd25e2f0933f1cf00bdd19755
+    size: 375998
+    url: https://github.com/jprupp/haskoin-node/archive/6f3c45b1297f27aa4399615a4316baa8c1559736.tar.gz
     version: 2.8.0
   original:
-    url: https://github.com/jprupp/haskoin-node/archive/3c9402d504801d561105bb0205a4598550910127.tar.gz
+    url: https://github.com/jprupp/haskoin-node/archive/6f3c45b1297f27aa4399615a4316baa8c1559736.tar.gz
 - completed:
     name: haskoin-store-data
     pantry-tree:
