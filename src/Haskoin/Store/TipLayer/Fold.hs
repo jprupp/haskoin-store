@@ -42,7 +42,7 @@
 -- the old generation with every tip key, after it the new one without
 -- them. It is 'Haskoin.Store.TipLayer.Rules.foldTo' on the database, and
 -- leaves the database of a store that took over at the new fold height:
--- tested in "Haskoin.Store.TipLayer.LogicSpec".
+-- tested in @Haskoin.Store.TipLayer.LogicSpec@.
 --
 -- The unspent outputs and the tokens are not touched.
 module Haskoin.Store.TipLayer.Fold

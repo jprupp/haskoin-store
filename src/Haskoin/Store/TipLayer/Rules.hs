@@ -16,30 +16,31 @@
 --
 -- = The problem
 --
--- The history of the chain up to the /fold height/ is in flat files that
--- are never changed in place by a block ("Haskoin.Store.Settled"). The
--- database keeps what changes: the unspent outputs of the whole chain,
--- and the indexes of the blocks above the fold height, the /tip layer/.
--- An answer about an address or an output is made of both, and three
--- writers change the tip layer: the import of a block, its revert, and
--- the fold that moves the oldest blocks of the tip layer into the files.
--- Each of them, and every reader, has to agree on what a key of the
--- database means once part of the truth is in a file.
+-- The history of the chain up to the __fold height__ is in flat files that
+-- are never changed in place by a block: the settled files, which
+-- "Haskoin.Store.Settled.Read" answers from. The database keeps what
+-- changes: the unspent outputs of the whole chain, and the indexes of the
+-- blocks above the fold height, the __tip layer__. An answer about an
+-- address or an output is made of both, and three writers change the tip
+-- layer: the import of a block, its revert, and the fold that moves the
+-- oldest blocks of the tip layer into the files. Each of them, and every
+-- reader, has to agree on what a key of the database means once part of the
+-- truth is in a file.
 --
 -- = The design
 --
 -- This module says it once, without a database and without a file:
 --
--- * 'Tip' is the tip layer as a value: one map or set for each kind of
+-- * t'Tip' is the tip layer as a value: one map or set for each kind of
 --   key of the database. 'connectTx', 'disconnectTx' and 'foldTo' are the
 --   three writers. "Haskoin.Store.Logic" and the fold write the keys that
 --   these functions change, and no other.
--- * 'Settled' is what the files answer, as functions.
+-- * t'Settled' is what the files answer, as functions.
 -- * 'balanceOf', 'unspentOf', 'historyOf' and 'spenderOf' are the
 --   answers: what a reader of both must give.
 --
 -- The property that holds them together
--- ("Haskoin.Store.TipLayer.RulesSpec"): for any chain, any fold height
+-- (@Haskoin.Store.TipLayer.RulesSpec@ in the tests): for any chain, any fold height
 -- and any run of imports, reverts and folds, each answer is the answer of
 -- an index of the whole chain that knows of no fold.
 --
@@ -53,10 +54,11 @@
 --    of the history of an address and a spender belong to the layer of
 --    the block that holds the transaction, respectively the /spending/
 --    transaction.
--- 2. The unspent outputs ('Tip.coins') are those of the whole chain at
---    its tip, whatever the height of the block that made them.
--- 3. A spend by a tip block is in 'Tip.spenders', also when the output is
---    settled, and the settled entry of that output is left as it is. A
+-- 2. The unspent outputs (the field @coins@ of t'Tip') are those of the
+--    whole chain at its tip, whatever the height of the block that made
+--    them.
+-- 3. A spend by a tip block is in the field @spenders@ of t'Tip', also
+--    when the output is settled, and the settled entry of that output is left as it is. A
 --    reader looks at the tip layer first ('spenderOf'), and drops from
 --    the settled unspent outputs of an address those that the tip layer
 --    spends ('unspentOf').
@@ -374,7 +376,7 @@ connectTx tx tip = do
 -- that spend it: 'connectTx' backwards.
 --
 -- The outputs that it spent come back as the tip layer kept them
--- ('Tip.spent'), so nothing is read of the transactions that made them,
+-- (the field @spent@ of t'Tip'), so nothing is read of the transactions that made them,
 -- which may be settled. One that a tip block made gets its entry among
 -- the unspent outputs of its address again; a settled one never lost its
 -- entry in the files. Each balance gets the negation of what the import

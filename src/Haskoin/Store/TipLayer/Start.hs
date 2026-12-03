@@ -30,11 +30,11 @@
 -- reads of its parent, and nothing of the history:
 --
 -- * the best block: the block of the end height;
--- * the record of that block ('BlockData'), which the store reads to
+-- * the record of that block, a t'BlockData', which the store reads to
 --   know its own height, made from the table of blocks of the settled
 --   files and from the block itself in the block files;
 -- * the fold height and generation 0 of the settled files
---   (t'SettledKey');
+--   (under t'SettledKey');
 -- * the state that the rules carry after that block
 --   ("Haskoin.Store.Validate.State"): nothing on Bitcoin, and on Bitcoin
 --   Cash the state of the adaptive block size limit, worked out from the
