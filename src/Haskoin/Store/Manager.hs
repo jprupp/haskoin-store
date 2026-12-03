@@ -391,7 +391,9 @@ withStore cfg0 action = do
               member <- storeMember cfg redis db (fst <$> validation)
               -- whether the store ever had the blocks of its nodes
               begun <- newIORef False
-              withIngest (ingestCfg begun cfg node db member validation) $ \ingest ->
+              -- the best block of the database when the runner last looked
+              lastBest <- newIORef Nothing
+              withIngest (ingestCfg begun lastBest cfg node db member validation) $ \ingest ->
                 withBlockStore (blockStoreCfg cfg node pub db member ingest validation) $ \block_store ->
                   withAsync (nodeForwarder block_store ingest pub node_sub) $ \fwd -> do
                     link fwd
@@ -686,13 +688,14 @@ blockStoreCfg cfg node pub db member ingest validation =
 -- and what the fleet says of its pool.
 ingestCfg ::
   IORef Bool ->
+  IORef (Maybe BlockHash) ->
   StoreConfig ->
   Node ->
   DatabaseReader ->
   Maybe Member ->
   Maybe (Validation, ValidChain) ->
   IngestConfig
-ingestCfg begun cfg node db member validation =
+ingestCfg begun lastBest cfg node db member validation =
   IngestConfig
     { net = cfg.net,
       config =
@@ -739,6 +742,29 @@ ingestCfg begun cfg node db member validation =
               Just split -> return (fromIntegral (top.height - split.height) + fromIntegral (b.height - split.height))
               -- no block in common: all of both
               Nothing -> return (fromIntegral top.height + fromIntegral b.height),
+      -- The best block of the database is compared with the one of the
+      -- last look: a block that is no ancestor of the new one was taken
+      -- back. One that the header chain does not know is taken for a
+      -- block taken back: the sources are read once more, which costs a
+      -- reading and loses nothing, where taking it for none could lose
+      -- what the node put back in its mempool.
+      reverted = do
+        best <- Q.getBestBlock db
+        was <- readIORef lastBest
+        writeIORef lastBest best
+        case (was, best) of
+          (Just old, Just new)
+            | old /= new -> do
+                o <- chainGetBlock node.chain old
+                n <- chainGetBlock node.chain new
+                case (o, n) of
+                  (Just ob, Just nb) ->
+                    chainGetSplitBlock node.chain ob nb <&> \case
+                      Just split -> headerHash split.header /= old
+                      Nothing -> True
+                  _ -> return True
+          -- the first look, or the same block
+          _ -> return False,
       -- The tip first, then the count of emptyings: the member counts an
       -- emptying of the pool before it notes the tip that emptied it
       -- ('memberTick'), so a tip read here comes with its emptying.

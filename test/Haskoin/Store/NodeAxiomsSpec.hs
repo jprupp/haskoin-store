@@ -205,13 +205,15 @@ sendsParents kind bed = do
 -- that it whitelists connected. Bitcoin Core names about five hundred of
 -- them at once and then seventy every five seconds: ten seconds on, the
 -- peer has not been told of them all, and it has within forty-five.
--- Bitcoin Cash Node names them all in the first seconds.
+-- Bitcoin Cash Node names them all in the first seconds. Both name every
+-- one of them in the end (A11).
 --
 -- So a store of Bitcoin is behind its node whenever the node takes more
 -- than fourteen transactions a second for a while, however fast the
 -- store is, unless it asks the node for its mempool, which has them all
--- (A2). The path into the pool reads its sources every thirty seconds
--- while transactions come, for that (@told@ in "Haskoin.Store.Ingest").
+-- (A2). The path into the pool reads a peer of the network by no clock,
+-- and is behind for that long: the node of the operator through its RPC
+-- and ZeroMQ names what it takes at once ("Haskoin.Store.NodePeer").
 namesAtItsPace :: NodeKind -> Bed -> IO ()
 namesAtItsPace kind bed = do
   roots <- fund bed 800

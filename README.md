@@ -463,9 +463,12 @@ fleet of one. Every key starts with `hs3:<network>:`.
 - **When the pool starts again**, after a reorganisation deeper than 50
   blocks, the stores fill it again too.
 - **Filling the pool again** is reading the whole mempool of a
-  **source**, which a store does when it starts, whenever it may have
-  missed a transaction, when the pool lost what it had, and every
-  minute at least. With `--node-rpc` the node is a source through its RPC,
+  **source**, which a store does when a source connects, when the pool
+  lost what it had, when a block is taken back, and when it gave up a
+  transaction that a node may have: ten minutes after its last reading
+  of a peer at the soonest. A node announces to its peers every
+  transaction that it takes, so a peer is read by no clock; the RPC of a
+  node is read every minute at least. With `--node-rpc` the node is a source through its RPC,
   whatever the node allows its peers. A peer is one when its node takes the request,
   which a node closes the connection over unless it offers Bloom filters
   or whitelists the store with `mempool`. The store knows which from a
@@ -476,7 +479,7 @@ fleet of one. Every key starts with `hs3:<network>:`.
   peer-to-peer protocol is made for strangers: a node names what it
   takes to a peer at its own pace, Bitcoin Core about fourteen a second
   after a first batch, so that in a burst a store is behind its node
-  until it next reads the mempool, every thirty seconds. With
+  for as long as the node takes to name it all. With
   `--node-rpc` and `--node-zmq` together, the store has that node as
   one more peer, with no peer-to-peer connection to it: it asks it what
   it asks any peer, and the answers come from the RPC and from what the

@@ -81,20 +81,67 @@ spec = do
         Just (Wanted _) -> True
         _ -> False
       snd (run' [Synced True] s) `shouldBe` [Get 1 [7 :: Int]]
-    it "reads its source again after it gave something up" $ do
+    it "reads a peer of the network again ten minutes after it gave something up, and not sooner" $ do
       let tight = (start defaultConfig {room = 1} 0 :: Ingest Int Int [Int])
           (s, outs) = run' [PeerUp 1 True, Synced True, Named 1 [1, 2], Checked 1 [] [1, 2]] tight
       [h | Gone h (GaveUp NoRoom) <- outs] `shouldBe` [2]
       isDirty s `shouldBe` True
-      -- not sooner than the gap, and then it does
-      snd (run' [Tick 1000] s) `shouldBe` []
-      snd (run' [Tick 10000] s) `shouldBe` [Sweep 1]
-    it "reads its source after thirty seconds while transactions come, and ever less often when none do" $ do
+      -- not after the gap of ten seconds, nor before ten minutes
+      let readings ins st = [p | Sweep p <- snd (run' ins st)]
+      readings [Tick 10000] s `shouldBe` []
+      readings [Tick 599999] s `shouldBe` []
+      readings [Tick 600000] s `shouldBe` [1]
+      -- what is given up meanwhile waits for the same reading, and is
+      -- read once for all
+      let (more, _) = run' [Tick 100000, Dropped, Tick 300000] s
+      isDirty more `shouldBe` True
+      readings [Tick 600000, Tick 610000, Tick 1100000] more `shouldBe` [1]
+      -- the floor is a setting
+      let quick = (start defaultConfig {room = 1, recoverGap = 30000} 0 :: Ingest Int Int [Int])
+          (q, _) = run' [PeerUp 1 True, Synced True, Named 1 [1, 2], Checked 1 [] [1, 2]] quick
+      readings [Tick 29999] q `shouldBe` []
+      readings [Tick 30000] q `shouldBe` [1]
+      -- the RPC of a node is read again after the gap: the call is local
+      let rpc = fst (run' [SourceUp 2, Own 2, Synced True, Answered 2] (start defaultConfig {room = 1} 0))
+          (r, _) = run' [Named 2 [1, 2], Checked 2 [] [1, 2]] (rpc :: Ingest Int Int [Int])
+      readings [Tick 10000] r `shouldBe` [2]
+      -- a pool that lost what it had is filled again after the gap, from
+      -- a peer of the network too
+      readings [Emptied, Tick 10000] ready `shouldBe` [1]
+    it "asks a peer of the network for its mempool once, however long it stays and whatever comes" $ do
+      -- transactions come and are taken, peers come and go, for an hour
+      let came h = [Named 1 [h], Checked 1 [] [h], Body (Just 1) h [], Offered h Settled]
+          hour =
+            concat [came h <> [Tick (h * 60000)] | h <- [1 .. 60]]
+              <> [PeerUp 2 False, PeerUp 3 True, PeerDown 2, Tick 3700000, PeerUp 4 False, Tick 4000000]
+          (s, outs) = run hour
+      [p | Sweep p <- outs] `shouldBe` [3]
+      isDirty s `shouldBe` False
+    it "reads every source once more after a block is taken back, and only once" $ do
+      let (s, outs) = run' [Tick 60000, Reverted] ours
+      [p | Sweep p <- outs] `shouldBe` [1]
+      standing s `shouldBe` PoolSynced
+      snd (run' [Tick 70000, Tick 700000, Tick 3600000] s) `shouldBe` []
+      -- taken back while the store does not have the blocks: read once it has them
+      let (behind, early) = run' [Synced False, Reverted, Tick 61000] ours
+      early `shouldBe` []
+      [p | Sweep p <- snd (run' [Synced True, Tick 62000] behind)] `shouldBe` [1]
+    it "does not ask the RPC of a node again while a reading has no answer" $ do
+      let (rpc, first) = run' [SourceUp 1, Own 1, Synced True] fresh
+          came h = [Named 1 [h], Checked 1 [] [h], Body (Just 1) h [], Offered h Settled]
+          (silent, more) = run' (concat [came h <> [Tick (h * 60000)] | h <- [1 .. 60]] <> [Dropped, Tick 4000000]) rpc
+      [p | Sweep p <- first] `shouldBe` [1]
+      [p | Sweep p <- more] `shouldBe` []
+      -- once it answers, it is read again: the clock and what it owes
+      [p | Sweep p <- snd (run' [Answered 1, Tick 4001000] silent)] `shouldBe` [1]
+    it "reads the RPC of a node after thirty seconds while transactions come, and ever less often when none do" $ do
       -- a transaction that the pool lacks is named, comes and is taken
       let came h = [Named 1 [h], Checked 1 [] [h], Body (Just 1) h [], Offered h Settled]
           readings t s = [() | Sweep _ <- snd (run' [Tick t] s)]
-          at t s = fst (run' [Tick t] s)
-          (s1, _) = run (came 1)
+          -- the RPC answers each reading
+          at t s = fst (run' [Tick t, Answered 1] s)
+          rpc = fst (run' [SourceUp 1, Own 1, Synced True, Answered 1] fresh)
+          (s1, _) = run' (came 1) rpc
       -- not before thirty seconds, and then
       readings 29999 s1 `shouldBe` []
       readings 30000 s1 `shouldBe` [()]
@@ -271,15 +318,6 @@ spec = do
       -- store from being in sync
       let waiting = [PeerUp 2 True, Named 2 [7], Checked 2 [] [7], Body (Just 2) 7 [], Offered 7 Unverified]
       standing (fst (run' (waiting <> [Tick 20000]) ours)) `shouldBe` PoolSynced
-    it "is in sync when its node is read more often than a request is given" $ do
-      -- read at 0 and after ten seconds: at twenty it is twenty seconds
-      -- since the first reading, and ten since the last. Counted from the
-      -- last, a node read this often never answered.
-      let brisk = defaultConfig {sweepGap = 5000, sweepFast = 5000}
-          often = fst (run' [PeerUp 1 True, Own 1, Synced True] (start brisk 0)) :: Ingest Int Int [Int]
-          (s, outs) = run' [Tick 10000, Tick 20000] often
-      length [() | Sweep _ <- outs] `shouldBe` 1
-      standing s `shouldBe` PoolSynced
     it "is in sync as soon as its node's RPC has named its whole mempool, with no time to wait" $ do
       -- the RPC is asked for the mempool of the node when it connects
       let (rpc, outs) = run' [SourceUp 1, Own 1, Synced True] (start defaultConfig 0 :: Ingest Int Int [Int])

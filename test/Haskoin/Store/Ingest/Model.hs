@@ -130,6 +130,9 @@ data Disturbance
     Mempools
   | -- | a block confirms a transaction
     Blocks
+  | -- | a block is taken back: what it confirmed is in the mempool of
+    -- every node again, and no node announces it
+    Reverts
   | -- | the store is out of sync for a while
     Desyncs
   | -- | the chain moves by more than a block or two, and the store is
@@ -163,7 +166,9 @@ data Node = Node
     online :: !Bool,
     source :: !Bool,
     -- | whether it read a request for its mempool on this connection
-    swept :: !Bool
+    swept :: !Bool,
+    -- | whether the store sent it one on this connection
+    requested :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -191,7 +196,12 @@ data World = World
     -- | whether the store ever had the blocks of its nodes
     hadBlocks :: !Bool,
     -- | whether the fleet tip is the store's best block
-    atTip :: !Bool
+    atTip :: !Bool,
+    -- | the peers that may be asked for their mempools again: since the
+    -- last request, the machine gave up what a node may have, lost
+    -- messages, the pool lost what it had, or the chain moved far or
+    -- took a block back
+    licensed :: !(Set P)
   }
   deriving (Eq, Ord, Show)
 
@@ -214,7 +224,7 @@ parentsOf (B ps) = ps
 -- | How far back a time matters in the worlds here: beyond the life of an
 -- orphan, every age is the same.
 horizon :: Scenario -> Tick
-horizon sc = sc.config.orphanLife + max sc.config.patience sc.config.sweepWait + 2
+horizon sc = sc.config.orphanLife + maximum [sc.config.patience, sc.config.sweepWait, sc.config.recoverGap] + 2
 
 settled :: World -> Set H
 settled w = w.pool `Set.union` w.confirmed
@@ -225,7 +235,7 @@ initial sc =
     { machine = start sc.config 0,
       nodes =
         Map.fromList
-          [ (p, Node lies Set.empty Set.empty False src False)
+          [ (p, Node lies Set.empty Set.empty False src False False)
           | (p, src) <- sc.peers,
             let lies = if p `elem` sc.liars then Set.fromList sc.forged else Set.empty
           ],
@@ -236,7 +246,8 @@ initial sc =
       asked = Seq.empty,
       inSync = False,
       hadBlocks = False,
-      atTip = True
+      atTip = True,
+      licensed = Set.empty
     }
 
 -- | Give the machine an input: check what the step did against the rules
@@ -411,7 +422,14 @@ feed sc input w = do
   -- T5
   check "the count of requests out is wrong" $
     pending after == length [() | h <- Set.toList (ids after), Just (Asked {}) <- [placeOf h after]]
-  w' <- foldl' (\acc o -> acc >>= send o) (Right w) outs
+  -- what lets a peer of the network be asked for its mempool again
+  let w0 = case input of
+        Emptied -> license sc w
+        Moved -> license sc w
+        Reverted -> license sc w
+        Dropped -> license sc w
+        _ -> w
+  w' <- foldl' (\acc o -> acc >>= send o) (Right w0) outs
   return w' {machine = rebase (horizon sc) after}
   where
     check what ok = if ok then Right () else Left (what <> ", after " <> show input)
@@ -439,14 +457,34 @@ feed sc input w = do
       Sweep p -> do
         node <- maybe (Left "swept a peer that is not there") Right (Map.lookup p x.nodes)
         check "asked the mempool of a peer that would drop the store for it" (node.online && node.source)
-        return x {toNode = Map.adjust (|> MSweep) p x.toNode}
+        -- a peer of the network announces all that it takes: it is asked
+        -- again only for what a reading names and it did not announce
+        check "asked a peer of the network for its mempool again, with nothing lost and no block taken back" $
+          p `elem` sc.feeds || not node.requested || Set.member p x.licensed
+        return
+          x
+            { toNode = Map.adjust (|> MSweep) p x.toNode,
+              nodes = Map.insert p node {requested = True} x.nodes,
+              licensed = Set.delete p x.licensed
+            }
       Check p hs -> return x {asked = x.asked |> OCheck p hs}
       Offer h b -> do
         -- T8: what is forged is never offered as a node took it
         let vouched = vouchedFor h (fst (step parentsOf input w.machine))
         check "a forged transaction is offered as vouched for" (not (vouched && h `elem` sc.forged))
         return x {asked = x.asked |> OOffer h b vouched}
+      Gone _ (GaveUp why) | why `elem` [Unanswered, NoRoom, PeerGone, WaitedTooLong, Unjudged] -> return (license sc x)
       Gone _ _ -> return x
+
+-- | The peers of the network that were asked for their mempools on their
+-- connections may be asked again.
+license :: Scenario -> World -> World
+license sc w =
+  w
+    { licensed =
+        Set.union w.licensed $
+          Set.fromList [p | (p, n) <- Map.toList w.nodes, n.online, n.requested, p `notElem` sc.feeds]
+    }
 
 -- | The steps in which things go well, from a world.
 calm :: Scenario -> World -> [(String, Either String World)]
@@ -585,6 +623,22 @@ disturbed sc w
           h `notElem` sc.forged,
           all (`Set.member` w.confirmed) (Map.findWithDefault [] h sc.txs)
         ]
+      -- The block of a transaction is taken back, when nothing confirmed
+      -- spends from it: it is in the mempool of every node again, which
+      -- announces it to nobody, and the store takes the block back.
+      Reverts ->
+        [ ( "a block that confirmed " <> show h <> " is taken back",
+            feed
+              sc
+              Reverted
+              w
+                { confirmed = Set.delete h w.confirmed,
+                  nodes = Map.map (\n -> n {has = Set.insert h n.has}) w.nodes
+                }
+          )
+        | h <- Set.toList w.confirmed,
+          not (any (\(c, ps) -> h `elem` ps && Set.member c w.confirmed) (Map.toList sc.txs))
+        ]
       Desyncs -> [("the store is out of sync", feed sc (Synced False) w {inSync = False}) | w.inSync]
       Moves -> [("the chain moves far", feed sc Moved w {inSync = False}) | w.inSync]
       FarMoves ->
@@ -618,8 +672,9 @@ disturbed sc w
                 { nodes =
                     Map.insert
                       p
-                      node {online = False, told = Set.empty, answered = Set.empty, swept = False}
+                      node {online = False, told = Set.empty, answered = Set.empty, swept = False, requested = False}
                       w.nodes,
+                  licensed = Set.delete p w.licensed,
                   toNode = Map.insert p Seq.empty w.toNode,
                   toStore = Map.insert p Seq.empty w.toStore
                 }
@@ -835,6 +890,7 @@ large =
             orphanLife = 6,
             retry = 1,
             sweepGap = 2,
+            recoverGap = 3,
             sweepEvery = 0,
             sweepFast = 0
           },
@@ -879,6 +935,7 @@ withoutOrder =
             orphanLife = 2,
             retry = 1,
             sweepGap = 1,
+            recoverGap = 2,
             sweepEvery = 0,
             sweepFast = 0
           },
@@ -957,6 +1014,23 @@ scenarios =
         feeds = [1],
         owned = [1]
       },
+    -- a block taken back puts what it confirmed in the mempool of the
+    -- node, which announces none of it: the store reads its source once
+    -- more, and only then
+    (world "a chain of two, a node of the operator, blocks taken back" chain [(1, True)] reverting small)
+      { owned = [1]
+      },
+    ( world
+        "one transaction, the RPC of a node of the operator and a peer, blocks taken back"
+        one
+        mixed
+        reverting
+        small
+    )
+      { oneNode = True,
+        feeds = [1],
+        owned = [1]
+      },
     -- a move longer than the fleet tip goes: the store does not say that
     -- it caught up before the tip is at its best block, whether the pool
     -- starts again there or not
@@ -1021,6 +1095,7 @@ scenarios =
   where
     losing = [Mempools, PoolEmptied]
     moving = [Mempools, Moves]
+    reverting = [Mempools, Blocks, Reverts]
     far = [Mempools, FarMoves]
     world name txs peers disturbances config =
       Scenario
@@ -1065,6 +1140,7 @@ scenarios =
           orphanLife = 2,
           retry = 1,
           sweepGap = 1,
+          recoverGap = 2,
           sweepEvery = 0,
           sweepFast = 0
         }

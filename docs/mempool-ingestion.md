@@ -8,13 +8,15 @@ guarantee, what it may assume, and how each guarantee is known to hold.
 
 A node tells a peer about a new transaction once, and never again. So a
 store that misses one announcement lacks that transaction until a block
-confirms it. The store therefore asks a node for its whole mempool, and
-asks again whenever it may have missed something. Every decision on the
-way is made by one pure function (`step` in `Haskoin.Store.Ingest`), so
-that it can be checked and tested. The promise: once the node's
-mempool stops changing, the pool comes to hold all of it, whatever state
-the store was in. The cost: whole mempools are read again, every thirty
-seconds while transactions come.
+confirms it. The store therefore asks a node for its whole mempool when
+it connects. After that the node tells it of every transaction that it
+takes, so the store asks again only when it may have missed something:
+when it let a transaction go, or when a block was taken back. Every
+decision on the way is made by one pure function (`step` in
+`Haskoin.Store.Ingest`), so that it can be checked and tested. The
+promise: once the node's mempool stops changing, the pool comes to hold
+all of it, whatever state the store was in. The cost: what the store
+let go comes back up to ten minutes late from a peer of the network.
 
 ## Words used here
 
@@ -79,7 +81,7 @@ had to hold from end to end, so nothing could be proved.
 These are the axioms: what the proofs take from the world. Each rule of
 the nodes comes from the nodes' source, as the protocol notes of
 haskoin-core translate it (`doc/protocol/bitcoin-core.md`,
-`bitcoin-cash-node.md`). A1, A2, A3, A5, A7, A8 and F1 have a test
+`bitcoin-cash-node.md`). A1, A2, A3, A5, A7, A8, A11 and F1 have a test
 against both nodes in Podman (`Haskoin.Store.NodeAxiomsSpec`), so that a
 release of a node that changes one of them is noticed.
 
@@ -95,6 +97,7 @@ release of a node that changes one of them is noticed.
 | A8 | A node names transactions to a peer no faster than it chooses to. Bitcoin Core 32 names about five hundred at once and then seventy every five seconds, fourteen a second, even to a peer that it whitelists. Bitcoin Cash Node 29 names 800 at once to a peer that it whitelists. Asked for its mempool, a node names all of it at once (A2). |
 | A9 | A node of the operator ran every script of what it names or sends: the store takes its word. A stranger may name and send anything, a forged transaction too. |
 | A10 | A peer that is asked for its mempool names it within the time that it is given: twenty seconds by default, `--mempool-wait`. Nothing in the protocol says that it has named all of it: it names it in as many messages as it takes, and in none when it has nothing. |
+| A11 | A node announces to a peer that asked for transactions **every** transaction that it takes from when the peer connected on, but those below the fee filter of the peer. It announces none that a block taken back puts in its mempool again. |
 | F1 | The RPC of a node is a source as a peer is one. `getrawmempool` gives the id of **every** transaction in the mempool, each after those that it spends from, all at once: the reading is whole when the call returns. `getrawtransaction` gives a transaction, or the error -5 for one that the node does not have. Any other answer, or none, says nothing of what the node has. |
 | F2 | A node publishes over ZeroMQ the id of each transaction that it takes, as it takes it, and again when a block that has it becomes the tip; and the hash of that block. Each topic has a counter that goes up by one with each message. The socket only publishes: a subscriber that is late or slow misses messages, and can tell from the counter that it did, not which. |
 | R1 | A Redis script runs alone, start to end. |
@@ -106,15 +109,32 @@ release of a node that changes one of them is noticed.
 connects to it a second later. The node never announces that transaction
 to the store. Only a reading finds it.
 
+**Where A11 comes from.** Bitcoin Core 32.1 queues each transaction
+that it takes for every peer that relays transactions, from the first
+pass after the handshake on, and sends the queue at each trickle, less
+what is under the peer's fee filter and what the peer knows
+(`doc/protocol/bitcoin-core.md` of haskoin-core, "The trickle").
+Bitcoin Cash Node 29.2.0 does the same at its trickle
+(`bitcoin-cash-node.md`, "Announcing transactions"). Both announce
+only from the code that takes a transaction from a peer or from the
+RPC. A block taken back puts its transactions back in the mempool in
+the code of validation, which announces nothing. What is below the fee
+filter is meant: the store sets that filter itself. A test shows the
+first part against both nodes: every one of 800 transactions is named
+to a peer, at the pace of the node (`namesAtItsPace` of
+`Haskoin.Store.NodeAxiomsSpec`). The second, a block taken back, is not
+tested.
+
 **When a peer has connected**, for A1, is when the node has read its
 `verack`, not when the peer has the node's: the nodes announce nothing to
 a peer before. On a busy machine the two are apart, and a transaction
 taken in between is announced to nobody. A test peer waits for the
 answer to a `ping` after its `verack` (`withProbe` of
-`Haskoin.Store.NodeAxiomsSpec`). A store reads its sources again when a
-peer that is none connects; a reading that comes before the node has
-read the `verack` misses what the node takes in that gap, and the next
-reading, a minute at most later, has it.
+`Haskoin.Store.NodeAxiomsSpec`). A store reads the RPC of a node again
+when a peer that is no source connects; a reading that comes before the
+node has read the `verack` misses what the node takes in that gap, and
+the next reading of the RPC by the clock, a minute at most later, has
+it.
 
 **What A5 is needed for.** The machine fetches and offers a chain in any
 order of arrival. So with room to spare, the order of the names does not
@@ -250,8 +270,28 @@ The model checker has a world that shows this, and that world must fail.
   kept (T7). A fleet with one node for each network, as most are, has no
   such conflict.
 - **A transaction with no children that the store lost** without knowing
-  it is back at the next reading of the source, every minute, and
-  not before. Nothing spends from it, so nothing asks for it (T6).
+  it is back at the next reading of the source for another reason, or
+  when a block confirms it. Nothing spends from it, so nothing asks for
+  it (T6). A peer of the network is read by no clock (A11), and the RPC
+  of a node every minute. The store knows of every loss of its own
+  making (T1). One that it does not know of is what the pool takes out
+  by its own limit of age while the node still holds it.
+- **What the store let go comes back late from a peer of the network.**
+  A loss that the store knows of makes it read each source again, the
+  RPC of a node ten seconds after its last reading and a peer of the
+  network ten minutes after (`recoverGap`). So a transaction given up
+  for want of room, or because the peers that named it went, is in the
+  pool up to ten minutes late. That is the price of not reading a
+  whole mempool of every peer every minute: eight peers of a network
+  where nothing happened were asked 472 times in an hour. Before it
+  gives an id up, the store asks the other peers that named it, and it
+  asks every peer for what a held transaction spends from (`seek`):
+  those need no reading. When the pool cannot say whether it has an
+  id, the peer that named it is asked for it all the same, and the
+  offer asks the pool again.
+- **A transaction that a block taken back put in its node's mempool**
+  is in the pool after the next reading, which the store makes as
+  soon as it has the blocks (A11).
 - **What only strangers have and the store cannot verify.** A store
   runs no scripts. A spend of a coin locked by a script, such as a
   multisig wallet or a channel, is a normal transaction, and the store
@@ -271,11 +311,14 @@ The model checker has a world that shows this, and that world must fail.
   its mempool is full before that node has answered (A10). What the node names afterwards is taken in as always:
   only what the store said was early.
 - **Time.** T3 bounds steps, not seconds. A node or a Redis that answers
-  slowly makes the store slow, never wrong. One bound in seconds is
-  kept, by a test and not by a proof: while transactions come, a source
-  is read every thirty seconds. So a store is half a minute behind its
-  node at most, plus the time of a reading, however fast the node takes
-  transactions and however slowly it names them (A8).
+  slowly makes the store slow, never wrong. A store is as far behind a
+  peer of the network as the node is slow to name what it takes (A8):
+  Bitcoin Core names fourteen a second after a first batch, so a burst
+  of 2,500 transactions reaches the store in two minutes and a half,
+  where a reading every thirty seconds had them in half a minute. The
+  node of the operator through its RPC and its ZeroMQ socket names what
+  it takes at once, and is the way to a store that is not behind. The
+  RPC alone is read every thirty seconds while transactions come.
 
 ## The design that makes this provable
 
@@ -293,23 +336,46 @@ is not settled. What is settled never takes room.
 **The last room for a transaction held is for one that can be offered.**
 A transaction that has to wait for another never takes it.
 
-**The sources are read again.** This is what makes every loss temporary,
-and T3 true from any state. A source is read:
+**The sources are read again when something may be missing.** This is
+what makes every loss temporary, and T3 true from any state. A node
+announces to a peer every transaction that it takes after the peer
+connected (A11). So a reading of a peer names something that it did not
+announce only in three cases, and a source is read in those:
 
-1. at the start, when it connects;
-2. when the store is dirty;
-3. thirty seconds after a reading, if a peer named a transaction that
-   the pool lacked since that reading;
-4. after twice the last wait if no peer did, up to one minute.
+1. when it connects, once: what its node took before (A1);
+2. when the chain moved far or a block was taken back (`Moved`,
+   `Reverted`), once, as soon as the store has the blocks: the node put
+   back in its mempool what the blocks had, and announced none of it;
+3. when the store is dirty: it gave up something that a node may have.
+   The RPC of a node is read ten seconds after its last reading at the
+   soonest (`sweepGap`), and a peer of the network ten minutes after
+   (`recoverGap`). When the pool lost what it had, every source is read
+   after the ten seconds: only readings fill it again.
 
-The period used to be ten minutes whatever happened. A server was then
-thousands of transactions behind its node for minutes whenever the node
-took more than fourteen a second, which is all that Bitcoin Core names
-to a peer (A8). The store cannot tell whether transactions come fast: it
-sees what the node names, at the node's pace. So it reads while they
-come at all. The machine does not measure what a reading costs. The
-runner says in the log when going through what a node named at once took
-a second or more.
+The RPC of a node is read by the clock too. It announces nothing, and
+its node names nothing by itself without ZeroMQ. It is read thirty
+seconds after a reading if a peer named a transaction that the pool
+lacked since, and after twice the last wait if none did, up to a minute.
+It is not asked again while a reading has no answer.
+
+A peer of the network was read by the same clock, every thirty seconds
+to a minute. On a server, a store of Bitcoin Cash testnet4 with eight
+peers found by discovery asked them 472 times in an hour, on a network
+where almost nothing happened. Each reading named a whole mempool, all
+of which the node had announced already. Before that clock, the period
+was ten minutes whatever happened, which left a store thousands of
+transactions behind whenever its node took more than fourteen a second
+(A8). That is now the case of a peer of the network again, by choice:
+the node names what it takes at its own pace, and the store hears it at
+that pace. The node through its RPC and ZeroMQ is the way not to wait.
+
+A peer that does not answer `mempool` costs little. A node that would
+refuse closes the connection (A2), and its model says so before the
+store asks (`judgeMessage`): such a peer is no source and is never
+asked. Bitcoin Core ignores the request of a peer that it does not ban
+for anything (`noban`) and did not grant `mempool`: the store cannot
+tell that silence from an empty mempool, and asks such a peer once on
+its connection, and again only in the three cases above.
 
 **A source that is no peer is a peer to the machine.** The RPC of the
 node (`Haskoin.Store.NodeRpc`) comes as a peer that is a source. It is
@@ -325,8 +391,11 @@ since a test lost transactions to it.
 **A peer that connects owes what its node took before.** A node names to
 a peer nothing that it took before the peer connected (A1). So a peer
 that is a source is asked for its mempool when it connects. When a peer
-that is no source connects, every source owes a reading: one of them may
-be the RPC of that node, read a moment before.
+that is no source connects, the RPC of a node owes a reading: it may be
+the RPC of that node, read a moment before. A source that is a peer of
+the network owes nothing for it: its node announced all that it took
+since that source connected (A11). With discovery, peers come and go all
+day, and each one made every source be read again.
 
 **No room is a reason, not a wait.** An announcement is an id of 32
 bytes, cheap to drop when the source is read again. Blocking a peer's
@@ -469,10 +538,12 @@ spends from":
   would have the sources read again, and they would name the same
   transactions again, for ever.
 
-A doubted transaction makes the sources that are nodes of the operator
-owe a reading, and so does a stranger that names it again. A node whose
-RPC is all that the store has of it names nothing by itself, and the
-transaction would wait for the clock.
+A doubted transaction makes the RPC of a node of the operator owe a
+reading, and so does a stranger that names it again. A node whose RPC
+is all that the store has of it names nothing by itself, and the
+transaction would wait for the clock. A node of the operator that is a
+peer of the network is not read for it: it named the transaction
+already if it has it (A1, A11), and that vouched for it.
 
 A transaction that is given up as forged, or for want of a voucher,
 does not make the store dirty: no reading of a stranger would bring
@@ -735,6 +806,11 @@ is and how it is gone through.
     on purpose, and are not held to the first;
   - until the store first has its blocks, nothing that a peer names or
     sends gets a place, and nothing is asked for it;
+  - a peer of the network is asked for its mempool again on one
+    connection only after something was given up that a node may have,
+    messages were dropped, the pool lost what it had, or the chain moved
+    far or took a block back (A11). The RPC of a node is not held to
+    it;
   - a forged transaction is never offered as vouched for, and is given
     up; one that cannot be verified is held for a node of the operator
     and never ready meanwhile; and once such a node names or sends it,
@@ -812,6 +888,19 @@ is and how it is gone through.
   does come to say it is **not checked** by the model: it is tested, in
   examples of the spec, and against both nodes with transactions
   coming without a pause (`underTraffic`).
+- **Readings.** Two worlds take blocks back: a block that confirmed a
+  transaction is undone, the transaction is in the mempool of the node
+  again, and no node announces it (A11). Three planted bugs, each
+  found: a machine that does nothing when a block is taken back comes to
+  rest without that transaction; one that reads every source when a
+  peer that is no source connects, as the store did, asks a peer of the
+  network again with nothing lost; and one that reads a node of the
+  operator that is a peer of the network for a transaction that waits
+  for it to vouch, does too. That a peer of the network is read for a
+  loss ten minutes after its last reading and not sooner
+  (`recoverGap`), and that the RPC of a node is not asked again while a
+  reading has no answer, are tested by examples of the spec, not
+  checked: the worlds count time in a few seconds.
 - **A world that must fail.** It breaks an assumption: a source that
   names a child first, with room for one id (A5). The search finds the
   store going round for ever there. The program of
@@ -856,17 +945,9 @@ exactly the mempool of its node:
 In the tenth its node never stops taking transactions while blocks come,
 and the store must answer from each new block within seconds of it.
 
-The sixth has a limit of fifteen seconds, and is made so that only the
-store noticing the loss can meet it. A store also reads the mempool of
-its node by the clock, thirty seconds after a reading in which the node
-named something new. That reading alone brings a lost pool back. A
-store that was made unable to notice the loss had its pool again 26
-seconds after it was emptied. So the test waits for that reading
-first, and empties Valkey right after it. The test fails for a store
-that does not notice the loss, and for one that notices and does not
-read again: both were tried. The fifth allows two minutes, which the
-reading by the clock meets too: it shows that the store ends right,
-and not what brought it there.
+The sixth has a limit of fifteen seconds, and only the store noticing
+the loss can meet it: a peer of the network is read by no clock. The
+fifth allows two minutes.
 
 The eighth and the ninth fail without their rule. On Bitcoin Core there are four
 more:
@@ -887,9 +968,9 @@ more:
 - The node replaces transactions by ones that pay more. The store has
   the replacements and nothing of what they replaced.
 - The node takes 2,500 transactions in a few seconds. The store has them
-  within a minute, 31 seconds after the first where it was measured, and
-  not after the two minutes and a half that the node takes to name them.
-  This one fails without the reading every thirty seconds.
+  within four minutes, at the pace at which the node names them: two
+  minutes and a half. It had them in 31 seconds when it read its peers
+  every thirty seconds, which it no longer does (A11).
 
 Three of these tests fail on the version that fell behind on the server,
 so they can see that failure. One failed one run in three on the path
@@ -906,7 +987,7 @@ Core that whitelists nobody:
 - The node closes its connections, takes transactions, and takes
   connections again. The store has them once it is connected, by reading
   the RPC again. This one fails without the rule that a peer that
-  connects makes the sources owe a reading. It then ends as the server's
+  connects makes the RPC owe a reading. It then ends as the server's
   stores did: at rest, without what its node has, and not knowing it.
 
 **The assumptions** (`Haskoin.Store.NodeAxiomsSpec`), with a peer of the

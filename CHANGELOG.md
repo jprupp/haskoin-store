@@ -438,6 +438,25 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   whether a type holds it, a property, both, or neither.
 
 ### Changed
+- **A peer of the network is asked for its mempool once on its
+  connection, and by no clock after** (the owner's decision). A node
+  announces to a peer every transaction that it takes from then on,
+  Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 alike (A11 of
+  `docs/mempool-ingestion.md`). A store of Bitcoin Cash testnet4 with
+  eight peers found by discovery asked them 472 times in an hour. Such a
+  source is now read again only when a block is taken back (`Reverted`),
+  when the chain moved far, when the pool lost what it had, and when the
+  store gave up something that a node may have, then ten minutes after
+  its last reading at the soonest (`recoverGap`). A peer that connects
+  no longer makes every source be read, only the RPC of a node. The RPC
+  of a node keeps its reading by the clock, and is not asked again while
+  a reading has no answer. When the pool cannot say whether it has what
+  a peer named, the peer is asked for it, where the id was given up.
+  Messages that the runner drops make the store owe a reading
+  (`Dropped`), where they counted as a pool emptied. The cost: a burst
+  that Bitcoin Core names at fourteen a second reaches the store at that
+  pace, where it came within half a minute; the
+  node through `--node-rpc` and `--node-zmq` is the way not to wait.
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
 - **The `mempool` of `/health` says how it stands in booleans, and
   never `unknown`** (the owner's decisions). This breaks clients: the

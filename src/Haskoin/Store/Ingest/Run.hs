@@ -201,6 +201,10 @@ data IngestConfig = IngestConfig
     -- two blocks makes the store say that its mempool is syncing at once
     -- ('Moved').
     behind :: !(IO Int),
+    -- | whether the store took back a block of its chain since this was
+    -- last asked: the best block of its database is no ancestor of the
+    -- one before ('Reverted')
+    reverted :: !(IO Bool),
     -- | what the fleet says of its pool, a t'FleetPool', read when the
     -- runner looks at whether the store is in sync: 'Nothing' without a
     -- fleet, in tests
@@ -683,6 +687,9 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
             (Just was, Just is) -> [Emptied | is.emptied /= was.emptied] <> [AtTip is.atTip | is.atTip /= was.atTip]
             _ -> []
       distance <- if looks && not synced then cfg.behind else return 0
+      tookBack <- if looks then cfg.reverted else return False
+      when tookBack $
+        say LevelInfo "The store took back a block: its sources are read once more, for what the block had"
       let moved = distance > longMove
       when (moved && standing run'.machine == PoolSynced) . say LevelInfo . T.unwords $
         [ "The chain moved by",
@@ -694,16 +701,17 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
       -- what the machine gives up in this pass, by reason
       lostNow <- newIORef Map.empty
       let all' =
-            [Emptied | lost > 0]
+            [Dropped | lost > 0]
               <> fleetInputs
               <> [Synced synced | synced /= wasSynced]
               <> [Moved | moved]
+              <> [Reverted | tookBack]
               <> inputs
               <> [Tick now | tick]
       machine <- drive run'.peers failing lostNow run'.machine all'
       timed (\c d -> c {inPublish = c.inPublish + d}) (publish machine)
-      -- A source is read every thirty seconds while transactions come
-      -- (@told@ in "Haskoin.Store.Ingest"), and a reading goes through
+      -- The RPC of a node is read every thirty seconds while transactions
+      -- come (@told@ in "Haskoin.Store.Ingest"), and a reading goes through
       -- every transaction of a mempool. What that costs is said when it
       -- is a second or more, so that a store for which it is too much
       -- shows it.

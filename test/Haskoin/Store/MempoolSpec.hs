@@ -163,7 +163,7 @@ spec = do
       -- Bitcoin Cash Node names what it takes to a peer that it
       -- whitelists as fast as it takes it
       describe "A store whose node takes transactions faster than it names them, on Bitcoin Core" $
-        it "has them within the time of a reading of the node's mempool, and not at the node's pace" $
+        it "has them at the node's pace, with no reading of the node's mempool by the clock" $
           withBed BitcoinCore burst
       describe "A store with a node of somebody else and the RPC of its own, on Bitcoin Core" $
         it "takes at the word of its own node what it cannot verify of the other" $
@@ -315,22 +315,21 @@ away block bed = withRamDir $ \dir -> do
 -- names about five hundred of them to a peer at once, and then seventy
 -- every five seconds, to a peer that it whitelists too
 -- (@namesAtItsPace@ in "Haskoin.Store.NodeAxiomsSpec"): at that pace the
--- store would have them all after two minutes and a half. It reads the
--- mempool of its node every thirty seconds while transactions come
--- (@told@ in "Haskoin.Store.Ingest"), so it has them all within the
--- time of a reading and of taking them in: here 31 seconds after the
--- first came, where it has 1,800 of them after a minute without.
---
--- A server was a minute and more behind its node, by thousands of
--- transactions, whenever the node took more than fourteen a second, and
--- read the node's mempool every ten minutes.
+-- store has them all after two minutes and a half. The store reads the
+-- mempool of a peer of the network when it connects, and by no clock
+-- after that (@sweep@ in "Haskoin.Store.Ingest"): the node announces all
+-- that it takes, and the store has it at the node's pace. It read the
+-- mempool every thirty seconds while transactions came, and had them all
+-- 31 seconds after the first came, at the price of a reading of every
+-- source every minute on a network where nothing happens. The store of
+-- the node through its RPC and ZeroMQ is not late at all ('hears').
 burst :: Bed -> IO ()
 burst bed = do
   roots <- fund bed 2500
   withMember bed $ \_ server -> do
     converges bed server 60
     submit bed (map (chainOf 1) roots)
-    converges bed server 60
+    converges bed server 240
 
 -- | A store that is given no peer at all, and the RPC of its node with
 -- the address of its ZeroMQ socket (@--node-rpc@, @--node-zmq@): the
@@ -852,14 +851,10 @@ strangers vouched bed = withRamDir $ \dir -> do
 -- seconds. Then the node takes as much again, which the store must take
 -- into the new pool.
 --
--- A store reads the mempool of its node by the clock too, thirty seconds
--- after a reading in which the node named something new. That reading
--- brought the pool back, 26 seconds after it was emptied, in a store that
--- had been made unable to notice the loss, and so within any limit that
--- is safe for a slow machine. So the test waits for that reading before it
--- empties the pool: the next one is then thirty seconds away or more, the
--- node taking nothing meanwhile, and what brings the pool back in fifteen
--- is the store noticing.
+-- The store reads the mempool of its node, a peer of the network, when
+-- it connects and by no clock after that: what brings the pool back is
+-- the store noticing, which makes it read the node again after the gap
+-- of ten seconds.
 valkeyFlush :: Bed -> IO ()
 valkeyFlush bed = do
   roots <- fund bed 40
@@ -867,7 +862,6 @@ valkeyFlush bed = do
   withMember bed $ \_ server -> do
     submit bed (map (chainOf 24) earlier)
     converges bed server 60
-    byTheClock 280
     flush bed
     converges bed server 15
     lost <- said "Redis lost its data"
@@ -879,16 +873,6 @@ valkeyFlush bed = do
     -- debugging, have these words
     said :: String -> IO Int
     said what = length . filter (what `isInfixOf`) . takeWhile (/= "--- at every level") <$> bed.logTail
-    -- wait for the second reading of the mempool of the node, the first
-    -- being that of when the node connected, for so many quarters of a
-    -- second
-    byTheClock :: Int -> IO ()
-    byTheClock n = do
-      readings <- said "for its mempool"
-      unless (readings >= 2) $
-        if n <= 0
-          then expectationFailure "The store did not read the mempool of its node a second time in 70 seconds"
-          else threadDelay 250000 >> byTheClock (n - 1)
 
 -- | A store that runs while its node takes chains and finds blocks at the
 -- same time, round after round: an announcement may reach the store while
