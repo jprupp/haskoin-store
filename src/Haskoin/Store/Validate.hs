@@ -43,6 +43,21 @@
 -- best chain of headers with no block that failed, as t'ChainFacts' gives
 -- it, never a height that a peer claims.
 --
+-- = What the node of the operator sends
+--
+-- A block or a transaction that comes from the node of the operator
+-- through its RPC and its ZeroMQ socket (@--node-rpc@,
+-- "Haskoin.Store.NodePeer") is trusted, by a rule of the owner: the node
+-- validated it. Such a block ('FromOwnNode') is stored with only what
+-- storing it needs, as a block below the anchor is: its transactions are
+-- those of its header (the Merkle root), it builds on the best block, and
+-- every input spends a coin that is there, which the import must find to
+-- write it. No other rule is checked, and no script runs, however near
+-- the tip. A transaction from that node is offered to the pool with no
+-- script run ('Haskoin.Store.Fleet.Member.memberOfferFrom'). What comes
+-- from any other peer, or from the store's own block files, is checked as
+-- above ('FromNetwork').
+--
 -- = The seam for the policy of the mempool
 --
 -- 'checkTransaction' answers what the node answers without its mempool:
@@ -61,6 +76,7 @@ module Haskoin.Store.Validate
     ChainFacts (..),
     fixedFacts,
     ScriptThreads (..),
+    Source (..),
 
     -- * Coins
     unspentCoin,
@@ -73,6 +89,7 @@ module Haskoin.Store.Validate
     Work (..),
     noWork,
     checkBlock,
+    trustBlock,
     BlockRefused (..),
     ValidationFailure (..),
 
@@ -115,6 +132,7 @@ import GHC.Conc (par, pseq)
 import Haskoin
   ( Block (..),
     BlockHash,
+    headerHash,
     BlockHeight,
     BlockNode,
     ChainFamily (..),
@@ -142,6 +160,7 @@ import Haskoin.Validation
     AcceptedTx (..),
     ChainContext (..),
     ChainState,
+    CoinChanges (..),
     InvalidBlock (..),
     InvalidTx (..),
     ProcessedBlock (..),
@@ -149,23 +168,31 @@ import Haskoin.Validation
     Utxo (..),
     UtxoView,
     ValidationLevel (..),
+    chainStateAbla,
+    chainStateFromAbla,
+    chainStateUtxoHash,
     defaultRelayPolicy,
     finishPreparedBlock,
     forceScriptJob,
     invalidBlockReason,
     invalidTxReason,
     noKnownScripts,
+    pinnedCommitment,
     prepareBlock,
     preparedJobs,
     processBlockHybrid,
+    utxoCommitment,
     validateTransactionWith,
     validationLevel,
+    withUtxoHash,
   )
+import Haskoin.Validation.BitcoinCashNode.Abla (blockAblaState)
 import Haskoin.Validation.BitcoinCashNode.Block qualified as Cash
 import Haskoin.Validation.BitcoinCashNode.Policy qualified as CashPolicy
 import Haskoin.Validation.BitcoinCashNode.Transaction qualified as CashTx
 import Haskoin.Validation.BitcoinCore.Block qualified as Core
 import Haskoin.Validation.BitcoinCore.Transaction qualified as CoreTx
+import Haskoin.Validation.UtxoHash (connectCoins)
 
 -- | How the script checks of a block are spread over the cores.
 data ScriptThreads
@@ -179,6 +206,17 @@ data ScriptThreads
   | -- | one after another, in the thread of the import
     OneThread
   deriving (Eq, Show, Read, Enum, Bounded)
+
+-- | Where a block or a transaction came from, which says how much of it
+-- the store checks (see "What the node of the operator sends" above).
+data Source
+  = -- | a peer of the network, or the store's own block files: every
+    -- rule of hybrid validation
+    FromNetwork
+  | -- | the node of the operator, through its RPC and its ZeroMQ socket
+    -- (@--node-rpc@): trusted, with only what storing it needs
+    FromOwnNode
+  deriving (Eq, Show, Enum, Bounded)
 
 -- | What a store chooses of its validation.
 data ValidationConfig = ValidationConfig
@@ -237,7 +275,7 @@ data Validation = Validation
 newValidation :: Network -> ValidationConfig -> ChainFacts -> IO Validation
 newValidation net config headers = do
   cache <- newScriptCache net config.scriptCache
-  totals <- newIORef (Totals 0 0 0 0 0 0 [] Nothing)
+  totals <- newIORef (Totals 0 0 0 0 0 0 0 [] Nothing)
   return Validation {net, config, headers, cache, policy = noPoolPolicy, totals}
 
 -- | What a store validated since it started.
@@ -247,6 +285,10 @@ data Totals = Totals
     -- | blocks connected without their scripts: below the anchor, or under
     -- more than 100 blocks of work
     blocksBuried :: !Int,
+    -- | blocks of the node of the operator, connected on its word
+    -- ('FromOwnNode'), with only what storing them needs: not counted in
+    -- 'blocksBuried'
+    blocksTrusted :: !Int,
     -- | blocks refused
     blocksRefused :: !Int,
     -- | scripts of inputs of blocks that were run
@@ -336,6 +378,9 @@ neededCoins net height hash txs = outside <> made
 data Work = Work
   { -- | which checks the block got
     level :: !ValidationLevel,
+    -- | where the block came from: 'FromOwnNode' is trusted, and got
+    -- 'CoinsOnly' wherever it is
+    source :: !Source,
     -- | scripts of inputs that were run
     scripts :: !Int,
     -- | inputs whose scripts the script cache spared
@@ -349,15 +394,20 @@ data Work = Work
 
 -- | The work of a block that was not validated.
 noWork :: ValidationLevel -> Work
-noWork level = Work {level, scripts = 0, cached = 0, rulesTime = 0, scriptsTime = 0}
+noWork level = Work {level, source = FromNetwork, scripts = 0, cached = 0, rulesTime = 0, scriptsTime = 0}
 
 -- | A block that passed, with what it does to the coins.
 data Checked = Checked
-  { -- | the changes to the coins, the state for the next block and the
-    -- level of the checks
-    done :: !ProcessedBlock,
+  { -- | the coins that the block spends and makes
+    changes :: !CoinChanges,
+    -- | the state of the rules for the next block
+    state :: !ChainState,
     work :: !Work
   }
+
+-- | A block that passed, from what the rules made of it.
+checked :: Work -> ProcessedBlock -> Checked
+checked work done = Checked {changes = done.changes, state = done.state, work}
 
 -- | Validate a block by the rule of hybrid validation, given the state
 -- after its parent, where the chain stands for it, the height of the tip
@@ -374,15 +424,25 @@ data Checked = Checked
 -- Nothing is written, and the script cache is not changed: a caller that
 -- connects the block says so with 'Haskoin.Store.Validate.ScriptCache.forget'
 -- (see 'Haskoin.Store.Logic.acceptBlock').
+--
+-- A block of the node of the operator ('FromOwnNode') is not validated:
+-- it gets 'trustBlock', wherever it is.
 checkBlock ::
   Validation ->
+  Source ->
   BlockNode ->
   ChainState ->
   ChainContext ->
   UtxoView ->
   Block ->
   IO (Either InvalidBlock Checked)
-checkBlock v tip st ctx view block = case validationLevel v.net ctx.height tip of
+checkBlock v FromOwnNode _ st ctx view block = do
+  start <- getMonotonicTime
+  verdict <- evaluate (trustBlock v.net st ctx view block)
+  end <- getMonotonicTime
+  let work = (noWork CoinsOnly) {source = FromOwnNode, rulesTime = end - start}
+  return ((\(changes, state) -> Checked {changes, state, work}) <$> verdict)
+checkBlock v FromNetwork tip st ctx view block = case validationLevel v.net ctx.height tip of
   AllRules -> do
     -- with nothing in the cache, as while a chain is synced, no
     -- transaction is hashed to be looked up in it
@@ -405,17 +465,69 @@ checkBlock v tip st ctx view block = case validationLevel v.net ctx.height tip o
         let work =
               Work
                 { level = AllRules,
+                  source = FromNetwork,
                   scripts = count,
                   cached = spared,
                   rulesTime = middle - start,
                   scriptsTime = end - middle
                 }
-        return ((\done -> Checked {done, work}) <$> verdict)
+        return (checked work <$> verdict)
   level -> do
     start <- getMonotonicTime
     verdict <- evaluate (processBlockHybrid v.net tip st ctx view block)
     end <- getMonotonicTime
-    return ((\done -> Checked {done, work = (noWork level) {rulesTime = end - start}}) <$> verdict)
+    return (checked ((noWork level) {rulesTime = end - start}) <$> verdict)
+
+-- | A block that the node of the operator sent, on its word: what storing
+-- it needs, and nothing else. Given the state after its parent, where the
+-- chain stands for it, and a view of the coins that it spends, it gives
+-- what it does to the coins and the state for the next block, as
+-- 'Haskoin.Validation.processBlock' gives them for a block below the
+-- anchor:
+--
+-- * its transactions must be those of its header (the Merkle root, which
+--   haskoin-node checked already, and the mutation of the tree on Bitcoin
+--   Cash), and every input must spend a coin of the view or of the block:
+--   the import cannot write a block that spends a coin that it does not
+--   have;
+--
+-- * on Bitcoin Cash the state of the block size limit goes on from the
+--   size of the block, as the next block needs it;
+--
+-- * for a store that carries the hash of its coin set, the hash goes on,
+--   and is held to a commitment that the network pins at the height of
+--   the block: that is the store's check of its own coins, which a word
+--   of the node does not replace.
+--
+-- No other rule is checked, and no script runs: not the sizes, the
+-- coinbase, the lock times, the amounts or the fees. The genesis block
+-- changes nothing, as in the nodes.
+trustBlock :: Network -> ChainState -> ChainContext -> UtxoView -> Block -> Either InvalidBlock (CoinChanges, ChainState)
+trustBlock net st ctx view block
+  | hash == headerHash net.genesisHeader = Right (CoinChanges [] [], st)
+  | otherwise = do
+      (changes, base) <- case net.chain of
+        Bitcoin -> do
+          coins <- either (Left . InvalidBitcoinBlock) Right (Core.applyBlock view ctx.height block)
+          return (CoinChanges coins.spent coins.created, chainStateFromAbla Nothing)
+        BitcoinCash -> do
+          ch <- either (Left . InvalidBitcoinCashBlock) Right (Cash.applyBlockBelowAnchor ctx.height view block)
+          let next = blockAblaState net ctx.height (chainStateAbla st) (Cash.blockSize block)
+          return (CoinChanges ch.spent ch.created, chainStateFromAbla next)
+      case chainStateUtxoHash st of
+        Nothing -> return (changes, base)
+        Just h -> do
+          let h' = connectCoins ctx.height hash changes h
+          pinned h'
+          return (changes, withUtxoHash h' base)
+  where
+    hash = headerHash block.header
+    pinned h = case pinnedCommitment net ctx.height of
+      Nothing -> Right ()
+      Just (at, commitment)
+        | at /= hash -> Left (PinnedBlockMismatch ctx.height at hash)
+        | utxoCommitment h /= commitment -> Left (PinnedCommitmentMismatch ctx.height commitment (utxoCommitment h))
+        | otherwise -> Right ()
 
 -- | Compute values on the cores, each once.
 runJobs :: ScriptThreads -> [()] -> IO ()
@@ -654,13 +766,16 @@ blockConnected v block work = do
   atomicModifyIORef' v.totals $ \t ->
     ( t
         { blocksFull = t.blocksFull + (if work.level == AllRules then 1 else 0),
-          blocksBuried = t.blocksBuried + (if work.level == AllRules then 0 else 1),
+          blocksBuried = t.blocksBuried + (if work.level == AllRules || trusted then 0 else 1),
+          blocksTrusted = t.blocksTrusted + (if trusted then 1 else 0),
           scriptsRun = t.scriptsRun + work.scripts,
           scriptsCached = t.scriptsCached + work.cached,
           lastBlock = Just work
         },
       ()
     )
+  where
+    trusted = work.source == FromOwnNode
 
 -- | Count a block that was refused, and note why.
 blockFailed :: Validation -> BlockHash -> InvalidBlock -> IO ()

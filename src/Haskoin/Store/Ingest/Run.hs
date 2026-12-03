@@ -24,7 +24,7 @@
 --   connection, never for a later one to the same node (U1).
 --
 -- * __It carries out each output__: a request or a question to a peer, a
---   question to the pool ('memberSettled'), an offer ('memberOfferJudged'), a
+--   question to the pool ('memberSettled'), an offer ('memberOfferFrom'), a
 --   count of what left and why. An answer of the pool is an input, given
 --   to the machine before the next thing that happened.
 --
@@ -48,6 +48,16 @@
 -- Core holds none), it disconnects that peer, unless it is a node of the
 -- operator, which a node would have on its whitelist. Who sent a
 -- transaction is remembered for that, for the last 20,000 that came.
+--
+-- = What the node of the operator sends
+--
+-- A transaction that the node of the operator sent through its RPC
+-- ("Haskoin.Store.NodePeer"), or that a feed read from it, is trusted: it
+-- is offered with no script run ('memberOfferFrom' with
+-- 'Haskoin.Store.Validate.FromOwnNode'). The runner remembers which
+-- transactions came so, until the machine is done with them, 200,000 at
+-- most: when there are more, all are forgotten, and those are validated
+-- as if a peer had sent them, which costs time and is never wrong.
 --
 -- While Redis does not answer, an offer fails, and the machine asks for it
 -- again at each tick. The runner makes one such attempt a tick, not one
@@ -160,8 +170,8 @@ import Haskoin
   )
 import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
 import Haskoin.Store.Exception (catchAny)
-import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferJudged, memberSettled)
-import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)
+import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferFrom, memberSettled)
+import Haskoin.Store.Validate (Source (..), TxRefusal (..), notOfTheNetwork)
 import Haskoin.Store.Ingest
 import System.Metrics.StatsD (StatCounter, StatGauge, Stats, incrementCounter, newStatCounter, newStatGauge, setGauge)
 import System.Random (randomIO)
@@ -184,6 +194,10 @@ data IngestConfig = IngestConfig
     -- word ("Haskoin.Store.Ingest"). A feed always is: the operator gave
     -- the store the RPC of that node.
     own :: !(Peer -> IO Bool),
+    -- | whether a peer is the node of the operator through its RPC, whose
+    -- transactions are offered with no script run
+    -- ('Haskoin.Store.Validate.FromOwnNode'). A feed always is.
+    trusted :: !(Peer -> Bool),
     -- | whether a peer answers every message in the order that it came,
     -- so that the pong of a ping sent after @mempool@ is the end of the
     -- answer: the node that the store has through its RPC
@@ -504,9 +518,10 @@ loop cfg ing metrics run0 = do
   costs <- newIORef noCosts
   saidAt <- newIORef t
   senders <- newIORef Map.empty
+  trusted <- newIORef HashSet.empty
   witness <- newIORef noWitnessed
   pings <- newIORef Map.empty
-  loopWith senders witness costs pings saidAt cfg ing metrics run0 t
+  loopWith senders trusted witness costs pings saidAt cfg ing metrics run0 t
 
 -- | The blocks that a move of the chain may take, back and in, for the
 -- store to go on saying that its mempool is in sync: a block found, or
@@ -517,6 +532,9 @@ longMove = 2
 
 loopWith ::
   IORef (Map TxHash Peer) ->
+  -- | the transactions that the node of the operator sent, until the
+  -- machine is done with them
+  IORef (HashSet TxHash) ->
   IORef Witnessed ->
   IORef Costs ->
   -- | the peers that answer in order, by their numbers, with the nonces
@@ -529,8 +547,11 @@ loopWith ::
   Run ->
   Tick ->
   IO a
-loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t0 run0
+loopWith senders trusted witness costs pings saidAt cfg ing metrics run0 t0 = go False t0 run0
   where
+    -- a transaction that the node of the operator sent: all are dropped
+    -- when there are too many, and are then validated
+    trust h = modifyIORef' trusted (\t -> HashSet.insert h (if HashSet.size t >= 200000 then HashSet.empty else t))
     -- who sent a transaction, for the last that came: all are dropped
     -- when there are too many, as none is needed for long
     sentBy p h = modifyIORef' senders (\m -> Map.insert h p (if Map.size m >= 20000 then Map.empty else m))
@@ -736,8 +757,8 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
             | otherwise -> do
                 h <- atomicModifyIORef' witness (\w -> let (h, w') = witnessCame tx w in (w', h))
                 case from of
-                  Wire p -> sentBy p h
-                  Fed {} -> return ()
+                  Wire p -> sentBy p h >> when (cfg.trusted p) (trust h)
+                  Fed {} -> trust h
                 return (run, [Body (keyOf run from) h tx])
           Lacks p hs -> return (run, [Missing k hs | Just k <- [keyOf run p]])
           Look -> return (run, [])
@@ -803,9 +824,10 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
         case cfg.member of
           Just member | not down -> do
             time <- round <$> getPOSIXTime
+            source <- (\t -> if HashSet.member h t then FromOwnNode else FromNetwork) <$> readIORef trusted
             (verdict, parts, refusal) <-
               timed (\c d -> c {inOffers = c.inOffers + d, offersMade = c.offersMade + 1}) $
-                memberOfferJudged member (vouchedFor h m) time tx `catchAny` \e -> do
+                memberOfferFrom member source (vouchedFor h m) time tx `catchAny` \e -> do
                   writeIORef failing True
                   say LevelDebug ("Could not offer " <> shown h <> " to the pool: " <> shown e)
                   return (Again, mempty, Nothing)
@@ -814,6 +836,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics run0 t0 = go False t
             return [Offered h verdict]
           _ -> return [Offered h Again]
       Gone h end -> do
+        modifyIORef' trusted (HashSet.delete h)
         case end of
           Done -> forM_ metrics $ \mt -> incrementCounter mt.settled 1
           GaveUp why -> do

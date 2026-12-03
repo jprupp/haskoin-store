@@ -82,6 +82,7 @@ validationStatus net db = \case
           .= object
             [ "blocks-full" .= totals.blocksFull,
               "blocks-buried" .= totals.blocksBuried,
+              "blocks-trusted" .= totals.blocksTrusted,
               "blocks-refused" .= totals.blocksRefused,
               "scripts-run" .= totals.scriptsRun,
               "scripts-cached" .= totals.scriptsCached,

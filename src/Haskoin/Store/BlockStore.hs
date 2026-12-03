@@ -146,6 +146,7 @@ import Haskoin.Store.Validate
   ( BlockClass (..),
     BlockRefused (..),
     Refusal (..),
+    Source (..),
     Totals (..),
     Validation,
     Work (..),
@@ -544,6 +545,11 @@ data BlockStoreConfig = BlockStoreConfig
     -- 'Nothing' imports whatever a peer sends, without a check: for a
     -- benchmark or a test on a chain of made-up blocks, never for a store
     validation :: !(Maybe (Validation, ValidChain)),
+    -- | whether a peer is the node of the operator through its RPC, whose
+    -- blocks are stored on its word, with only what storing them needs
+    -- ('Haskoin.Store.Validate.FromOwnNode'); every other block is
+    -- validated
+    trusted :: !(Peer -> Bool),
     -- | the settled files, for a store that has them: a database that a
     -- bootstrap filled is taken over from its hand-over in their folder
     -- ("Haskoin.Store.TipLayer.Start"), and the tip layer is folded into
@@ -717,13 +723,15 @@ onTarget self h = case self.config.validation of
       Just bn -> (== Just bn) <$> chainGetAncestor self.config.chain bn.height top
 
 -- | Import a block, validated if the store validates, and tell of it. A
--- block that fails validation gives v'BlockRefused', and wrote nothing.
-connect :: BlockStore -> Block -> BlockNode -> IO (Either BlockRefused (Either ImportException ()))
-connect self block node = do
+-- block that fails validation gives v'BlockRefused', and wrote nothing. A
+-- block of the node of the operator ('FromOwnNode') is stored on its
+-- word.
+connect :: BlockStore -> Source -> Block -> BlockNode -> IO (Either BlockRefused (Either ImportException ()))
+connect self source block node = do
   ret <-
     try . withBlockTiming self . runImportNotify self (Just (headerHash node.header)) $ \wr ->
       case self.config.validation of
-        Just (v, _) -> void (acceptBlock v wr block node)
+        Just (v, _) -> void (acceptBlock v source wr block node)
         Nothing -> void (importBlock wr block node)
   case ret of
     Right (Right ()) -> noteValidation self >> foldIfDue self
@@ -909,7 +917,8 @@ processBlock self peer block =
               -- the node may have offered it first, from a peer that
               -- connected ('processOffer')
               had <- maybe False (.main) <$> getBlock self blockhash
-              if had then success node else connect self block node >>= \case
+              let source = if self.config.trusted peer then FromOwnNode else FromNetwork
+              if had then success node else connect self source block node >>= \case
                 Left refused -> blockRefused self (Just peer) node refused
                 Right (Left e) -> failure e
                 Right (Right ()) -> success node
@@ -975,7 +984,8 @@ processOffer self block =
           if waits || best /= Just node.header.prev || not target
             then return NotNow
             else
-              connect self block node >>= \case
+              -- the node does not say which peer the block came from
+              connect self FromNetwork block node >>= \case
                 Left refused -> do
                   let r = blockRefusal refused.why
                   blockRefused self Nothing node refused
@@ -1320,7 +1330,7 @@ connectStored self = forM_ self.config.validation $ \_ -> go
         case decode <$> raw of
           Just (Right block) | next.header.prev == headerHash bb.header -> do
             logDebug self $ "Connecting block " <> blockText next Nothing <> " from the block files"
-            connect self block next >>= \case
+            connect self FromNetwork block next >>= \case
               Left refused -> blockRefused self Nothing next refused
               Right (Left e) -> do
                 logError self $

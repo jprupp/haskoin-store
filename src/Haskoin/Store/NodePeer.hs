@@ -46,12 +46,17 @@
 -- it answered out of order would make the store say that its mempool is in
 -- sync before it has what the node named.
 --
--- The node counts as
--- a peer in the health of the store, it is a node of the operator, whose
--- word is taken ("Haskoin.Store.Ingest"), and it is a source: it says
--- that it serves Bloom filters, which is what tells the store that a peer
--- gives its mempool. A store can run on it alone, with no peer-to-peer
--- connection at all.
+-- The node is no peer in the health of the store, nor for @--min-peers@
+-- or @--max-peers@: @\/health@ names its RPC and its ZeroMQ socket apart,
+-- each with whether it is connected ('NodeLinks'), and a store whose RPC
+-- is connected is healthy whatever its peers. What it sends is trusted:
+-- its blocks are stored with no rule checked but those that storing them
+-- needs, and its transactions offered with no script run
+-- ('Haskoin.Store.Validate.FromOwnNode'). It is a node of the operator,
+-- whose word is taken ("Haskoin.Store.Ingest"), and it is a source: it
+-- says that it serves Bloom filters, which is what tells the store that a
+-- peer gives its mempool. A store can run on it alone, with no
+-- peer-to-peer connection at all.
 --
 -- = Why a peer, and not another way to get blocks
 --
@@ -106,6 +111,9 @@
 -- peer-to-peer protocol for the first sync of a chain.
 module Haskoin.Store.NodePeer
   ( NodePeer (..),
+    NodeLinks (..),
+    newNodeLinks,
+    discoveryOn,
     nodePeerName,
     nodePeerAddress,
     nodePeerConnect,
@@ -120,6 +128,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race_)
 import Control.Concurrent.STM
   ( TBQueue,
+    TVar,
     atomically,
     newTBQueueIO,
     newTVarIO,
@@ -197,8 +206,42 @@ data NodePeer = NodePeer
     -- | whether no other node of the operator is a peer of the store now:
     -- the mempool of a node without a ZeroMQ socket is read only then
     alone :: !(IO Bool),
+    -- | whether each connection to the node is up, for @\/health@
+    links :: !NodeLinks,
     logger :: !Logger
   }
+
+-- | Whether each of the two connections to the node is up now, as
+-- @\/health@ names them, apart from the peers.
+--
+-- The RPC is up from the moment that the node answered the handshake of
+-- the peer, until the pipe closes: a call that fails ends it, and so does
+-- a node that hangs, once the store finds that it answers no ping. The
+-- ZeroMQ socket is up from the moment that the subscription is made,
+-- until it closes or the pipe does. Both connections together are the
+-- peer, so a socket that closes takes the RPC down with it for the
+-- moment that the store takes to connect again.
+data NodeLinks = NodeLinks
+  { rpc :: !(TVar Bool),
+    -- | 'Nothing' for a store that was given no ZeroMQ socket
+    zmq :: !(Maybe (TVar Bool))
+  }
+
+-- | Both connections down, the ZeroMQ socket only if the store has one.
+newNodeLinks :: Bool -> IO NodeLinks
+newNodeLinks withZmq = NodeLinks <$> newTVarIO False <*> (if withZmq then Just <$> newTVarIO False else return Nothing)
+
+-- | Whether a store looks for peers on the network, from what it was
+-- given: whether @--discover@ (or @DISCOVER@) was, whether any @--peer@
+-- was, and whether @--node-rpc@ was.
+--
+-- A store that was given nothing to connect to looks for peers, as it
+-- always did. A store that has the RPC of its node takes everything from
+-- that node, and connects to no peer unless it is told to: no discovery,
+-- and so no DNS seed and no address that a peer relays. An explicit
+-- @--discover@ is followed with @--node-rpc@ too.
+discoveryOn :: Bool -> Bool -> Bool -> Bool
+discoveryOn discover peers rpc = discover || (not peers && not rpc)
 
 -- | The name of the peer among the peers of a store, as @--peer@ would
 -- have it: a Unix socket whose path no socket has.
@@ -247,13 +290,17 @@ nodePeerConnect cfg act = do
       source q = liftIO (atomically (readTBQueue q)) >>= maybe (return ()) (\b -> yield b >> source q)
       -- whatever ends the serving, the store reads the end of the pipe
       served = serve cfg toStore events `finally` atomically (writeTBQueue toStore Nothing)
-      -- without a socket there is nothing to hear, and no end of it
+      -- without a socket there is nothing to hear, and no end of it. The
+      -- first thing heard is that nothing before was ('Missed'): the
+      -- subscription is made, and the socket is up
       hearing = case cfg.zmq of
-        Just zmq -> hearNode zmq (atomically . writeTBQueue events . Said)
+        Just zmq -> hearNode zmq (\h -> socketUp True >> atomically (writeTBQueue events (Said h))) `finally` socketUp False
         Nothing -> forever (threadDelay maxBound)
+      socketUp b = forM_ cfg.links.zmq (\v -> atomically (writeTVar v b))
+      down = atomically (writeTVar cfg.links.rpc False) >> socketUp False
       wait = if isNothing cfg.zmq then pollEvery else 30000000
       polling = forever (threadDelay wait >> atomically (writeTBQueue events Poll))
-  race_ (act conduits) (race_ served (race_ hearing polling))
+  race_ (act conduits) (race_ served (race_ hearing polling)) `finally` down
 
 -- | Answer the store until it closes the pipe. Any failure of the RPC ends
 -- it, and with it the peer.
@@ -340,6 +387,7 @@ answer cfg send sendRaw whole = \case
           relay = True
         }
     send MVerAck
+    atomically (writeTVar cfg.links.rpc True)
     case cfg.zmq of
       Just _ -> logAt LevelInfo cfg.logger "The node is a peer of the store through its RPC and its ZeroMQ socket"
       Nothing -> logAt LevelWarn cfg.logger lacksZmq

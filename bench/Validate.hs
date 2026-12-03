@@ -153,7 +153,7 @@ measure net dir chain how =
     start <- getMonotonicTime
     (_, report) <- runWriterReport net db quiet $ \w -> case how of
       NotValidated -> importBlock w full node
-      _ -> acceptBlock v w full node
+      _ -> acceptBlock v FromNetwork w full node
     total <- subtract start <$> getMonotonicTime
     totals <- readTotals v
     mapM_ closeBlockFiles db.blockFiles

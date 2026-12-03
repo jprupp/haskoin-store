@@ -172,7 +172,6 @@ import Haskoin.Store.Validate.State
 import Haskoin.Validation
   ( ChainContext (..),
     ChainState,
-    ProcessedBlock (..),
     chainStateUtxoHash,
     emptyUtxoHash,
     genesisState,
@@ -356,8 +355,13 @@ importBlock wr b n = do
 --    hash of the coin set for a store that carries it, and from which
 --    height the database validated its chain
 --    ("Haskoin.Store.Validate.State").
-acceptBlock :: Validation -> Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
-acceptBlock v wr b n = do
+--
+-- A block of the node of the operator ('Haskoin.Store.Validate.FromOwnNode')
+-- goes through the same stages, but the third checks only what storing it
+-- needs ('Haskoin.Store.Validate.trustBlock'), and what the database says
+-- that it validated has it at the level of the coins.
+acceptBlock :: Validation -> Source -> Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
+acceptBlock v source wr b n = do
   checkNewBlock wr b n
   let net = writerNet wr
       r = writerReader wr
@@ -365,8 +369,8 @@ acceptBlock v wr b n = do
   (pb, preparing) <- stopwatch (prepareBlock net b)
   let wanted = neededCoins net n.height hash [(p.txid, p.tx) | p <- pb.txs]
   (kinds, reading) <- stopwatch (readAheadBlock wr pb wanted)
-  (checked, coins) <- validateBlock v wr b n wanted
-  let changes = checked.done.changes
+  (checked, coins) <- validateBlock v source wr b n wanted
+  let changes = checked.changes
       made = H.fromList (map (.txid) pb.txs)
       spent = HashMap.fromList [(o, u) | (o, _) <- changes.spent, Just u <- [HashMap.lookup o coins]]
       -- a coin of an earlier block comes from validation alone
@@ -377,7 +381,7 @@ acceptBlock v wr b n = do
   unless (isGenesis n || map (.outpoint) applied == map fst changes.spent) $
     throwIO (CoinsDiffer hash "the rules of the import spent other coins than validation")
   forM_ r.blockFiles $ \bf -> keepBlock wr bf b n changes
-  let st = checked.done.state
+  let st = checked.state
   writeRaw wr (chainStateOp hash st)
   forM_ (chainStateUtxoHash st) $ \h -> writeRaw wr (coinHashOp hash (encode h))
   old <- getValidated r
@@ -389,8 +393,8 @@ acceptBlock v wr b n = do
 -- | The verdict of validation on a block, with the unspent outputs that
 -- were read for it. Throws v'BlockRefused' for a block that fails.
 validateBlock ::
-  Validation -> Writer -> Block -> BlockNode -> [OutPoint] -> IO (Checked, HashMap.HashMap OutPoint Unspent)
-validateBlock v wr b n wanted = do
+  Validation -> Source -> Writer -> Block -> BlockNode -> [OutPoint] -> IO (Checked, HashMap.HashMap OutPoint Unspent)
+validateBlock v source wr b n wanted = do
   let net = writerNet wr
       hash = headerHash n.header
   found <- forM wanted $ \o -> fmap (o,) <$> getUnspent wr o
@@ -411,7 +415,7 @@ validateBlock v wr b n wanted = do
         st <- parentState v wr n
         return (st, ctx)
   tip <- v.headers.tipNode
-  checkBlock v tip st ctx view b >>= \case
+  checkBlock v source tip st ctx view b >>= \case
     Left why -> do
       blockFailed v hash why
       throwIO BlockRefused {hash, height = n.height, why}

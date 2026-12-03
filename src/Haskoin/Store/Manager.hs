@@ -159,7 +159,15 @@ import Haskoin.Store.Ingest.Run
     ingestTxSTM,
     withIngest,
   )
-import Haskoin.Store.NodePeer (NodePeer (..), lacksZmq, nodePeerAddress, nodePeerConnect, nodePeerName)
+import Haskoin.Store.NodePeer
+  ( NodeLinks,
+    NodePeer (..),
+    lacksZmq,
+    newNodeLinks,
+    nodePeerAddress,
+    nodePeerConnect,
+    nodePeerName,
+  )
 import Haskoin.Store.NodeRpc (nodeSession)
 import Haskoin.Store.NodeZmq (parseZmqAddress)
 import Haskoin.Store.Startup (connectRedis, explainDatabase)
@@ -215,7 +223,11 @@ data Store = Store
     writes :: !(TVar DatabaseHealth),
     -- | the validation of the store, and the chain of the blocks that
     -- passed it; 'Nothing' for one that validates nothing
-    validation :: !(Maybe (Validation, ValidChain))
+    validation :: !(Maybe (Validation, ValidChain)),
+    -- | whether the RPC and the ZeroMQ socket of the node of the operator
+    -- are connected, for a store that has its RPC (@--node-rpc@): they
+    -- are no peers, and @\/health@ names them apart
+    nodeLinks :: !(Maybe NodeLinks)
   }
 
 -- | Configuration for a 'Store'.
@@ -361,7 +373,7 @@ withStore cfg0 action = do
   -- whether the node peer is the only node of the operator that is a
   -- peer: asked of the peer manager, which is not there yet
   alone <- newIORef (return True)
-  cfg <- withNodePeer (join (readIORef alone)) cfg0
+  (cfg, nodeLinks) <- withNodePeer (join (readIORef alone)) cfg0
   -- Redis first: a store cannot run without it, and finding out after the
   -- database opened and the node started only takes longer
   redis <- mapM connectRedis cfg.redis
@@ -397,7 +409,8 @@ withStore cfg0 action = do
                               net = cfg.net,
                               connect = cfg.connect,
                               writes = writes,
-                              validation = validation
+                              validation = validation,
+                              nodeLinks
                             }
 
 -- | The configuration of a store that has the RPC of a node, with that
@@ -412,19 +425,25 @@ withStore cfg0 action = do
 --
 -- An address of ZeroMQ that cannot be read stops the store, as any
 -- option that makes no sense does.
-withNodePeer :: IO Bool -> StoreConfig -> IO StoreConfig
+--
+-- Given too is whether each connection to the node is up ('NodeLinks'),
+-- for @\/health@. The node takes a slot of the peer manager, which counts
+-- it among its peers: the store gives that one more slot ('nodeCfg'),
+-- so that @--max-peers@ counts the peers of the network alone.
+withNodePeer :: IO Bool -> StoreConfig -> IO (StoreConfig, Maybe NodeLinks)
 withNodePeer alone cfg = case cfg.nodePeerRpc of
   Just url -> do
     zmq <- forM cfg.nodePeerZmq (either (throwIO . userError) return . parseZmqAddress)
     session <- nodeSession cfg.nodePeerRpcSocket
+    links <- newNodeLinks (isJust zmq)
     let logger = withSource "Node RPC" cfg.logger
-        peer = NodePeer {net = cfg.net, session, url, zmq, alone, logger}
+        peer = NodePeer {net = cfg.net, session, url, zmq, alone, links, logger}
         connect sa
           | sa == nodePeerAddress = nodePeerConnect peer
           | otherwise = cfg.connect sa
     when (isNothing zmq) (logAt LevelWarn logger lacksZmq)
-    return (cfg {initPeers = cfg.initPeers <> [nodePeerName], connect} :: StoreConfig)
-  Nothing -> return cfg
+    return (cfg {initPeers = cfg.initPeers <> [nodePeerName], connect} :: StoreConfig, Just links)
+  Nothing -> return (cfg, Nothing)
 
 -- | Whether a peer is a node of the operator: the node that the store has
 -- through its RPC, always, and those that the store was given
@@ -640,6 +659,9 @@ blockStoreCfg cfg node pub db member ingest validation =
       blockPing = cfg.blockPing,
       stats = cfg.stats,
       validation,
+      -- the node of the operator through its RPC is trusted
+      -- ('Haskoin.Store.Validate.FromOwnNode')
+      trusted = \p -> isJust cfg.nodePeerRpc && isNodePeer p,
       settled = cfg.settled,
       -- the tip of the fleet, by its record in the database; a tip that
       -- the store does not have counts as the lowest, and holds a fold
@@ -700,6 +722,8 @@ ingestCfg begun cfg node db member validation =
             return headers,
       source = \p -> (== Allowed) <$> judgeMessage p MMempool,
       own = ownPeer cfg,
+      -- the node of the operator through its RPC is trusted
+      trusted = \p -> isJust cfg.nodePeerRpc && isNodePeer p,
       -- the thread of the node through its RPC answers one message after
       -- the other ("Haskoin.Store.NodePeer")
       inOrder = return . isNodePeer,
@@ -754,7 +778,9 @@ nodeCfg ::
   NodeConfig
 nodeCfg cfg db pub serving =
   NodeConfig
-    { maxPeers = cfg.maxPeers,
+    { -- the node through its RPC takes a slot, and is no peer of the
+      -- network: --max-peers counts those alone
+      maxPeers = cfg.maxPeers + (if isJust cfg.nodePeerRpc then 1 else 0),
       db = db.db,
       cf = Nothing,
       peers = cfg.initPeers,

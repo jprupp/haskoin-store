@@ -90,6 +90,10 @@ module Haskoin.Store.Web
     ailments,
 
     -- * Health
+    peerHealth,
+    NodeLink (..),
+    nodeLinks,
+    withNodeLinks,
 
     -- * Xpubs
     Unindexed (..),
@@ -266,7 +270,7 @@ import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest (Standing (..))
 import Haskoin.Store.Ingest.Run (IngestState (..), ingestNamedSTM, ingestState)
 import Haskoin.Store.Manager
-import Haskoin.Store.NodePeer (lacksZmq)
+import Haskoin.Store.NodePeer (NodeLinks (..), lacksZmq, nodePeerAddress)
 import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
@@ -3970,10 +3974,12 @@ handlePeers st _ =
     getPeersInformation =<< pure st.config.store.peerMgr
 
 -- | Obtain information about connected peers from peer manager process.
+-- The node of the operator through its RPC is no peer, and is left out
+-- (@\/health@ names it apart).
 getPeersInformation ::
   PeerMgr -> IO [PeerInfo]
 getPeersInformation mgr =
-  mapMaybe toInfo <$> (getPeers mgr)
+  mapMaybe toInfo . filter ((/= nodePeerAddress) . (.address)) <$> getPeers mgr
   where
     toInfo op = do
       ver <- op.version
@@ -4003,6 +4009,16 @@ getPeersInformation mgr =
 -- header, and the body says whether Redis answers in
 -- 'Haskoin.Store.Data.redis'.
 --
+-- = The node of the operator
+--
+-- The RPC and the ZeroMQ socket of the node of the operator (@--node-rpc@,
+-- @--node-zmq@) are no peers: the peers section counts the peers of the
+-- network alone, and names each of the two in a list of its own,
+-- @nodes@, with whether it is connected ('withNodeLinks'). While the RPC
+-- is connected, no peer is needed ('peerHealth'). Those fields are not of
+-- 'HealthCheck' either: a client made with haskoin-store-data passes over
+-- them.
+--
 -- = What the store validates
 --
 -- The body has one field that is not of 'HealthCheck': @validation@, what
@@ -4021,8 +4037,11 @@ pathHealth st =
     -- what the store validates is said with its health, and decides
     -- nothing of it ("Haskoin.Store.Validate.Status")
     validation <- validationStatus st.config.store.net st.config.store.db st.config.store.validation
+    links <- nodeLinks st.config.store.nodeLinks
     let body = case A.toJSON h of
-          A.Object o -> A.Object (KeyMap.insert "validation" validation o)
+          A.Object o ->
+            let peers = withNodeLinks st.config.minPeers links h.peers.count <$> KeyMap.lookup "peers" o
+             in A.Object (KeyMap.insert "validation" validation (maybe o (\p -> KeyMap.insert "peers" p o) peers))
           other -> other
     return $
       responseLBS status ((hContentType, "application/json") : extra) (A.encode body)
@@ -4114,11 +4133,82 @@ pendingTxsHealthCheck cfg = do
         count = fromIntegral n
       }
 
--- | Online peers and the minimum required.
+-- | Online peers and the minimum required. The node of the operator
+-- through its RPC is no peer, and is not counted ('peerHealth').
 peerHealthCheck :: WebConfig -> IO CountHealth
 peerHealthCheck cfg = do
-  count <- fromIntegral . length <$> (getPeers cfg.store.peerMgr)
-  return CountHealth {min = fromIntegral cfg.minPeers, count}
+  count <- length . filter ((/= nodePeerAddress) . (.address)) <$> getPeers cfg.store.peerMgr
+  links <- nodeLinks cfg.store.nodeLinks
+  return (peerHealth cfg.minPeers links count)
+
+-- | The check of the peers, given the fewest that @--min-peers@ asks for,
+-- the connections to the node of the operator, and how many peers of the
+-- network are connected.
+--
+-- The RPC of the node and its ZeroMQ socket are not counted: the count is
+-- of the peers of the network alone. While the RPC is connected, the
+-- store has everything from its node, and needs no peer: the fewest is
+-- then none, and the check passes whatever the count, as the owner
+-- decided. While it is not, the fewest is that of @--min-peers@, as for
+-- a store without the RPC.
+--
+-- The fewest that the check holds the count to is the one said in @min@,
+-- so that a client that reads @count@ and @min@ comes to the same verdict
+-- as the store; @nodes@ and @min-peers@ say why ('withNodeLinks').
+peerHealth :: Int -> [NodeLink] -> Int -> CountHealth
+peerHealth least links count =
+  CountHealth
+    { min = if any rpcUp links then 0 else fromIntegral least,
+      count = fromIntegral count
+    }
+  where
+    rpcUp l = l.kind == "json-rpc" && l.connected
+
+-- | One connection to the node of the operator, as the peers section of
+-- @\/health@ names it.
+data NodeLink = NodeLink
+  { -- | @json-rpc@ or @zmq@
+    kind :: !Text,
+    connected :: !Bool
+  }
+  deriving (Eq, Show)
+
+-- | The connections to the node of the operator, now: its RPC, and its
+-- ZeroMQ socket if the store was given one. None for a store without
+-- @--node-rpc@.
+nodeLinks :: Maybe NodeLinks -> IO [NodeLink]
+nodeLinks = \case
+  Nothing -> return []
+  Just ls -> do
+    rpc <- readTVarIO ls.rpc
+    zmq <- mapM readTVarIO ls.zmq
+    return (NodeLink "json-rpc" rpc : [NodeLink "zmq" up | Just up <- [zmq]])
+
+-- | The peers section of @\/health@, with the connections to the node of
+-- the operator added, given the fewest peers that @--min-peers@ asks for.
+-- Fields are added, and none is renamed: @nodes@, an entry for each
+-- connection, marked by its kind, with whether it is connected, and
+-- @min-peers@, the fewest of @--min-peers@, which @min@ is not while the
+-- RPC is connected ('peerHealth'). Then the @text@, given the count of
+-- peers, says that none is needed. A store without the RPC has an empty
+-- list, and its section is as it was otherwise.
+withNodeLinks :: Int -> [NodeLink] -> Int64 -> A.Value -> A.Value
+withNodeLinks least links count = \case
+  A.Object o ->
+    A.Object
+      . KeyMap.insert "nodes" (A.toJSON [A.object ["kind" .= l.kind, "connected" .= l.connected] | l <- links])
+      . KeyMap.insert "min-peers" (A.toJSON least)
+      . (if rpcUp then KeyMap.insert "text" (A.String needless) else id)
+      $ o
+  other -> other
+  where
+    rpcUp = any (\l -> l.kind == "json-rpc" && l.connected) links
+    needless =
+      T.unwords
+        [ T.pack (show count) <> (if count == 1 then " peer" else " peers") <> " of the network connected,",
+          "and none needed while the RPC of the node is connected.",
+          "The RPC and the ZeroMQ socket of the node are not counted as peers."
+        ]
 
 -- | Run every health check.
 healthCheck :: WebConfig -> IO HealthCheck

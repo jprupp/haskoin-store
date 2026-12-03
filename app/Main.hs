@@ -52,6 +52,7 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
+import Haskoin.Store.NodePeer (discoveryOn)
 import Haskoin.Store.NodeZmq (parseZmqAddress)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
@@ -472,7 +473,13 @@ config c = do
   discover <-
     flag c.discover True $
       long "discover"
-        <> helpEnv "DISCOVER" "Peer discovery"
+        <> helpEnv
+          "DISCOVER"
+          ( unwords
+              [ "Peer discovery: DNS seeds and the addresses that peers relay. On by default with no --peer",
+                "and no --node-rpc; with --node-rpc, only when given"
+              ]
+          )
   peers <-
     fmap (mappend c.peers) $
       many $
@@ -603,7 +610,13 @@ config c = do
     option auto $
       metavar "COUNT"
         <> long "min-peers"
-        <> helpEnv "MIN_PEERS" "Minimum number of connected peers for health check"
+        <> helpEnv
+          "MIN_PEERS"
+          ( unwords
+              [ "Minimum number of connected peers for health check; the node of --node-rpc is no peer,",
+                "and none is needed while its RPC is connected"
+              ]
+          )
         <> showDefault
         <> value c.minPeers
   noWeb <-
@@ -848,7 +861,7 @@ config c = do
     option auto $
       metavar "COUNT"
         <> long "max-peers"
-        <> helpEnv "MAX_PEERS" "Do not connect to more than this many peers"
+        <> helpEnv "MAX_PEERS" "Do not connect to more than this many peers; the node of --node-rpc is not counted"
         <> showDefault
         <> value c.maxPeers
   statsd <-
@@ -928,8 +941,9 @@ config c = do
           "NODE_RPC"
           ( unwords
               [ "Publish transactions over the JSON-RPC of this full node, and through the peers when it fails;",
-                "have the node as a peer over it, for headers, blocks, transactions and the mempool.",
-                "Give --node-zmq with it: without it the node is asked every five seconds, with a warning"
+                "take headers, blocks, transactions and the mempool from it, trusted: no script is run on them.",
+                "No peer-to-peer connection unless --peer or --discover is given. Give --node-zmq with it:",
+                "without it the node is asked every five seconds, with a warning"
               ]
           )
         <> value c.nodeRpc
@@ -1043,9 +1057,10 @@ networkReader s =
     Nothing -> Left ("--net " <> s <> ": unknown network; use one of " <> intercalate ", " (map (.name) allNets))
 
 -- | Parse the command line and run the store. If no peers are given and discovery
--- is off, discovery is turned on, unless the store has its node as a peer
--- through its RPC (@--node-rpc@, which is meant to come with
--- @--node-zmq@).
+-- is off, discovery is turned on, unless the store has its node through
+-- its RPC (@--node-rpc@, which is meant to come with @--node-zmq@): such a
+-- store connects to no peer of the network unless it is given @--peer@ or
+-- @--discover@ ('discoveryOn').
 --
 -- A mistake of configuration, or something that the store needs and does
 -- not find (Redis, a free port, a database that no other store holds), is
@@ -1077,11 +1092,10 @@ main = handle startupError $ do
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
     (_, "") -> misconfigured "--tls-cert needs --tls-key: give both, or neither for plain HTTP"
     (certificate, key) -> checkReadable "--tls-cert" certificate >> checkReadable "--tls-key" key
-  -- a store that has its node through its RPC has a peer, and needs no
-  -- other
-  if null c.peers && not c.discover && null c.nodeRpc
-    then run $ let Config {..} = c in Config {discover = True, ..}
-    else run c
+  -- a store that has its node through its RPC takes everything from it,
+  -- and connects to no peer of the network unless told to
+  let discovering = discoveryOn c.discover (not (null c.peers)) (not (null c.nodeRpc))
+  run $ let Config {..} = c in Config {discover = discovering, ..}
   where
     misconfigured = throwIO . StartupError
     -- also from a thread linked to this one, which wraps what it throws

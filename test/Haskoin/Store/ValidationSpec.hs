@@ -342,7 +342,7 @@ connectAt rig tip chain = do
       node = nodeOf chain block
   modifyIORef' rig.headers (Map.insert (headerHash block.header) (node.height, block.header.timestamp))
   writeIORef rig.tip tip
-  r <- try (runWriter rig.net rig.db quiet (\w -> void (acceptBlock rig.v w block node)))
+  r <- try (runWriter rig.net rig.db quiet (\w -> void (acceptBlock rig.v FromNetwork w block node)))
   return (either (\(e :: BlockRefused) -> Left (blockRefusal e.why).reason) Right r)
 
 -- | Connect every block of a chain after those of another, with the tip
