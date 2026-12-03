@@ -116,7 +116,16 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)
-import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
+import Control.Concurrent.MVar
+  ( MVar,
+    modifyMVar,
+    newEmptyMVar,
+    newMVar,
+    putMVar,
+    readMVar,
+    takeMVar,
+    withMVar,
+  )
 import Control.Concurrent.STM
   ( TBQueue,
     TVar,
@@ -131,7 +140,7 @@ import Control.Concurrent.STM
     tryReadTBQueue,
     writeTBQueue,
   )
-import Control.Exception (Exception, finally, throwIO)
+import Control.Exception (Exception, evaluate, finally, mask, throwIO)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
@@ -886,8 +895,11 @@ undoOf net found shape = do
 -- block.
 data Spill = Spill
   { folder :: !FilePath,
+    -- | what the records of one set of buckets may cost ('recordCost')
     limit :: !Int,
+    -- | the set that fills, and what its records cost
     held :: !(MVar (IntMap [ByteString], Int)),
+    -- | taken while a set is written
     flushing :: !(MVar ())
   }
 
@@ -896,29 +908,50 @@ newSpill folder limit = do
   createDirectoryIfMissing True folder
   Spill folder limit <$> newMVar (IntMap.empty, 0) <*> newMVar ()
 
+-- | Adds records to the buckets, and writes them all out when they pass
+-- the limit. The buckets are evaluated before they are kept: left as a
+-- thunk, they kept every list of records given to them, with its pairs
+-- and the unevaluated numbers of its buckets.
+--
+-- At most two sets of buckets exist at once: the one being written, and
+-- the one that fills meanwhile. A thread that fills the second waits for
+-- the first to be written before it lets the others go on, so the
+-- records in memory never pass twice the limit.
 spill :: Spill -> [(Int, ByteString)] -> IO ()
-spill s items = do
-  full <- modifyMVar s.held $ \(held, size) ->
-    let held' = foldl' (\m (k, b) -> IntMap.insertWith (<>) k [b] m) held items
-        size' = size + sum (map (B.length . snd) items)
-     in pure (if size' >= s.limit then ((IntMap.empty, 0), Just held') else ((held', size'), Nothing))
-  forM_ full (flushOut s)
+spill s items = mask $ \restore -> do
+  full <- modifyMVar s.held $ \(held, size) -> do
+    let !held' = foldl' (\m (!k, !b) -> IntMap.insertWith (\_ old -> b : old) k [b] m) held items
+        !size' = size + sum [recordCost b | (_, b) <- items]
+    if size' < s.limit
+      then pure ((held', size'), Nothing)
+      else do
+        -- the last write must be done before the next set fills
+        takeMVar s.flushing
+        pure ((IntMap.empty, 0), Just held')
+  forM_ full $ \held -> restore (writeOut s held) `finally` putMVar s.flushing ()
 
-flushOut :: Spill -> IntMap [ByteString] -> IO ()
-flushOut s held =
-  withMVar s.flushing $ \() ->
-    forM_ (IntMap.toList held) $ \(k, bytes) -> B.appendFile (s.folder </> show k) (B.concat (reverse bytes))
+-- | Appends each bucket to its file, in the order of the records.
+writeOut :: Spill -> IntMap [ByteString] -> IO ()
+writeOut s held =
+  forM_ (IntMap.toList held) $ \(k, bytes) -> B.appendFile (s.folder </> show k) (B.concat (reverse bytes))
 
+-- | Writes out what is left, once every task is done.
 drain :: Spill -> IO ()
-drain s = modifyMVar s.held (\(held, _) -> pure ((IntMap.empty, 0), held)) >>= flushOut s
+drain s = do
+  held <- modifyMVar s.held (\(held, _) -> pure ((IntMap.empty, 0), held))
+  withMVar s.flushing (\() -> writeOut s held)
 
 -- | Steps 3 to 5: the records, the join and the undo files, from nothing.
 undoFiles :: Network -> Word32 -> Int -> Int -> FilePath -> FilePath -> [Entry] -> IO ()
 undoFiles net magic cores memory target work entries = do
   removePathForcibly join
   let byFile = IntMap.fromListWith (<>) [(fromIntegral e.file, [e]) | e <- entries]
-      limit = max (16 * mib) (memory `div` 8)
-      tasks each = max 1 (min cores ((memory - 3 * limit) `div` each))
+      -- The buckets of a step take a quarter of the memory: two sets of
+      -- buckets at once in step 3 (outputs and inputs), each filling
+      -- while the last is written ('spill'), so four limits; the rest
+      -- is for the tasks.
+      limit = max (16 * mib) (memory `div` 16)
+      tasks each = max 1 (min cores ((memory - 4 * limit) `div` each))
   -- 3. the records
   made <- newSpill (join </> "made") limit
   wanted <- newSpill (join </> "wanted") limit
@@ -932,7 +965,10 @@ undoFiles net magic cores memory target work entries = do
       let (ms, ws, shape) = blockRecords (fromIntegral file) e.height block
       spill made ms
       spill wanted ws
-      pure (encodeShape shape)
+      -- Evaluated now: a shape left as a thunk keeps its whole block
+      -- decoded, ten times its bytes, until the file is done. One
+      -- task held 1.8 GB for a file of 128 MiB this way.
+      evaluate (encodeShape shape)
     B.writeFile (join </> "shape" </> show file) (B.concat shapes)
   drain made
   drain wanted
@@ -959,6 +995,14 @@ undoFiles net magic cores memory target work entries = do
     join = work </> "join"
     mib = 1024 * 1024
     decoded path f bytes = either (throwIO . PeersBadFile path) pure (f bytes)
+
+-- | What a record costs in memory while it waits in a bucket: its bytes,
+-- and the 88 bytes of the objects of the runtime around them (the header
+-- of its array, the 'ByteString' and its pointer, and the cell of the
+-- list). A record of an input has 32 bytes: counted by its bytes alone,
+-- the buckets held almost four times their limit.
+recordCost :: ByteString -> Int
+recordCost b = B.length b + 88
 
 readIfThere :: FilePath -> IO ByteString
 readIfThere path = doesFileExist path >>= \there -> if there then B.readFile path else pure B.empty
