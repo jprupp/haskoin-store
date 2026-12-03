@@ -78,7 +78,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayeredReader)
 import Haskoin.Store.Database.Types (BlockFileVal (..), UnspentKey (..), UnspentVal)
 import Haskoin.Store.Database.Writer (runWriter)
-import Haskoin.Store.Fleet.Member (Member (..), memberOfferJudged, memberSettled)
+import Haskoin.Store.Fleet.Member (Member (..), deferPremature, memberOfferJudged, memberSettled)
 import Haskoin.Store.Ingest qualified as I
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Integration.Node qualified as Node
@@ -103,6 +103,7 @@ import Haskoin.Validation qualified as V
 import Haskoin.Validation.BitcoinCashNode.Block qualified as Cash
 import Haskoin.Validation.BitcoinCashNode.Transaction qualified as CashTx
 import Haskoin.Validation.BitcoinCore.Block qualified as Core
+import Haskoin.Validation.BitcoinCore.Transaction qualified as CoreTx
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Podman (PodSpec (..), pod, podmanUsable, withPod)
@@ -149,6 +150,7 @@ spec = do
     it "what the database validated goes on with each block, and is lost with a level not reached" validatedFrom
     it "the script cache knows a transaction by its witness on Bitcoin, and forgets by halves" scriptCache
     it "a refusal has the class that the node gives it" classes
+    it "a transaction early for a fleet tip below the best header is offered again, and refused at it" earlyRefusals
     it "a transaction with a witness is not of Bitcoin Cash, and is refused before it is keyed" notOfBitcoinCash
   where
     chains = [("Bitcoin", BitcoinCore), ("Bitcoin Cash", BitcoinCashNode)]
@@ -262,6 +264,37 @@ classes = do
   let pinned = V.PinnedBlockMismatch 5 (headerHash btcRegTest.genesisHeader) (headerHash bchRegTest.genesisHeader)
   kindOf pinned `shouldBe` NotTheNodes
   isNodeBlockReason pinned `shouldBe` False
+
+-- | A transaction that comes too early for the next block of the fleet
+-- tip, for its lock time, a relative lock time or a young coinbase, is
+-- offered again while the fleet tip is below the best header, and refused
+-- with the words of the node once it is the best header. Any other
+-- refusal stands at once. A store refused as forged a payment whose lock
+-- time was the height of its node's newest block, which it was still
+-- connecting, and lacked it for ten minutes (the end-to-end test of
+-- Bitcoin Cash).
+earlyRefusals :: IO ()
+earlyRefusals = do
+  let refusal = txRefusal . V.InvalidBitcoinTx
+      cash = txRefusal . V.InvalidBitcoinCashTx
+      young = OutPoint (TxHash (sha256 ("coinbase" :: B.ByteString))) 0
+      early =
+        [ refusal CoreTx.NonFinal,
+          refusal CoreTx.NonBip68Final,
+          refusal (CoreTx.PrematureSpendOfCoinbase 99),
+          cash CashTx.TxRelayNonFinal,
+          cash CashTx.TxNonFinal,
+          cash CashTx.TxNotBip68Final,
+          cash (CashTx.TxPrematureCoinbaseSpend young 99)
+        ]
+      other = [refusal CoreTx.Dust, cash (CashTx.TxUndersize 64)]
+  map prematureRefusal early `shouldBe` map (const True) early
+  map prematureRefusal other `shouldBe` map (const False) other
+  forM_ early $ \r -> do
+    deferPremature True (I.Forged :: I.Verdict TxHash, Just r) `shouldBe` (I.Again, Nothing)
+    deferPremature False (I.Forged :: I.Verdict TxHash, Just r) `shouldBe` (I.Forged, Just r)
+  forM_ other $ \r ->
+    deferPremature True (I.Forged :: I.Verdict TxHash, Just r) `shouldBe` (I.Forged, Just r)
 
 -- | The store reads a transaction with a witness on any network, and its
 -- id by 'txHash' is that of the same transaction without the witness: on

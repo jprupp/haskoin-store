@@ -210,6 +210,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   state of the path into the pool that `/health` reads was written
   unevaluated, and since `ever-synced` each one held the one before it and
   a whole machine. A sync of 5000 blocks kept 2.3 MB of them.
+- **A payment whose lock time is its node's newest block is no longer
+  lost** for ten minutes: judged at a fleet tip below the best header,
+  a transaction refused only for coming too early (`non-final`,
+  `bad-txns-nonfinal`, `non-BIP68-final`, a young coinbase) is offered
+  again until the fleet tip is the best header, where the refusal
+  stands. It was given up as forged, and since a peer is asked for its
+  mempool once, only the reading for what was given up brought it back.
 - The test of `giveBackFreeMemory` runs its steps in a process of its
   own with one arena of `malloc`, as the program of the bootstrap has, in
   a heap in use (`MachineSpec`). In the suite, a thread could take an arena

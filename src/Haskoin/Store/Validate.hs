@@ -103,6 +103,7 @@ module Haskoin.Store.Validate
     TxClass (..),
     TxRefusal (..),
     txRefusal,
+    prematureRefusal,
 
     -- * A transaction for the mempool
     notOfTheNetwork,
@@ -666,6 +667,26 @@ txRefusal e = case e of
           CashTx.RejectInvalid -> TxBreaksRules
           CashTx.RejectNone -> TxMissingCoins
           _ -> TxNotRelayed
+
+-- | Whether a refusal says only that the transaction comes too early for
+-- the next block of the tip that it was judged at: its lock time, a
+-- relative lock time (BIP 68) or a coin of a coinbase that is not old
+-- enough. A later tip may take it. The node's tip is often a block ahead
+-- of the tip that the store judged at, and a wallet sets the lock time
+-- to the height of its node's tip (@-fee-sniping@), so such a payment is
+-- final for the node and early for the store until it has that block.
+--
+-- It is read from the reject string, the words that both nodes give
+-- these refusals: Bitcoin Core 32.1 @non-final@, @non-BIP68-final@ and
+-- @bad-txns-premature-spend-of-coinbase@ (@TX_PREMATURE_SPEND@ of
+-- @validation.cpp@ and @consensus\/tx_verify.cpp@), Bitcoin Cash Node
+-- 29.2.0 @bad-txns-nonfinal@, @non-BIP68-final@ and the same for a
+-- coinbase. The string is what a refusal keeps when another store of
+-- the fleet judged it (the inbox of "Haskoin.Store.Fleet.Keeper"), and a
+-- flag of its own would not cross Redis.
+prematureRefusal :: TxRefusal -> Bool
+prematureRefusal r =
+  r.reason `elem` ["non-final", "bad-txns-nonfinal", "non-BIP68-final", "bad-txns-premature-spend-of-coinbase"]
 
 -- | The relay rules of the node of a network with no option: those of
 -- 'defaultRelayPolicy', but on the third test network of Bitcoin Cash,

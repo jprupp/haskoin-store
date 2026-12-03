@@ -505,6 +505,19 @@ which is now only a member of the tests of the pool alone: with
 validation the first row has every transaction that passes, the second
 every one that does not, and the third is empty.
 
+A refusal that only says "too early" is no verdict while the fleet tip
+is below the best header: a lock time, a relative lock time or a young
+coinbase that the next block of a later tip takes (`prematureRefusal`).
+The machine is told `Again`, and the transaction is offered again
+until the fleet tip is the best header, where the refusal stands
+(`deferPremature`). A wallet sets the lock time of a payment to the
+height of its node's tip. Its node announces the payment while the
+store is still connecting that block, and a store that gave it up as
+forged lacked it until the next reading, ten minutes later for a peer
+of the network. Tested: `deferPremature` in
+`Haskoin.Store.ValidationSpec`, and the end-to-end test on Bitcoin
+Cash, which lost two payments to it.
+
 One exception, in the runner and not in the machine: a body that the RPC
 of the node of the operator gave (the node that is a peer, or a feed) is
 offered as trusted (`memberOfferFromNode`), and the keeper takes it with

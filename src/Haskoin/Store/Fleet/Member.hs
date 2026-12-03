@@ -104,6 +104,7 @@ module Haskoin.Store.Fleet.Member
     memberOffer,
     memberOfferTimed,
     memberOfferJudged,
+    deferPremature,
     memberOfferFromNode,
     OfferCost (..),
     memberPoolBody,
@@ -156,6 +157,7 @@ import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
+    BlockNode (..),
     ChainFamily (..),
     Network (..),
     OutPoint (..),
@@ -237,6 +239,7 @@ import Haskoin.Store.Validate
     Validation (..),
     ChainFacts (..),
     checkTransaction,
+    prematureRefusal,
     notOfTheNetwork,
     storeCoin,
   )
@@ -1445,8 +1448,40 @@ memberOfferAs origin m vouched time tx = do
         t1 <- getMonotonicTimeNSec
         modifyIORef' cost (<> part (t1 - t0))
         return r
+  -- read before the offer, which reads the fleet tip after: a tip that
+  -- moved meanwhile costs one more offer, never a transaction
+  behind <- belowHeaders m
   verdict <- memberOffer' timed (writeIORef refusal . Just) origin m vouched time tx
-  (,,) verdict <$> readIORef cost <*> readIORef refusal
+  (v, r) <- deferPremature behind . (verdict,) <$> readIORef refusal
+  (v,,r) <$> readIORef cost
+
+-- | Whether the fleet tip is not the best header of the chain that
+-- validation follows: the store has not connected, or the fleet has not
+-- moved to, a block that its node has. Without validation the store
+-- refuses nothing for its lock time, and this is 'False'.
+belowHeaders :: Member -> IO Bool
+belowHeaders m = case m.config.validation of
+  Nothing -> return False
+  Just v -> do
+    best <- v.headers.tipNode
+    (/= Just (headerHash best.header)) <$> readTVarIO m.tip
+
+-- | A verdict, given whether it was judged at a fleet tip below the best
+-- header ('belowHeaders'): a transaction refused only for coming too
+-- early ('prematureRefusal') is offered again ('I.Again') with no
+-- refusal, and is judged for good once the fleet tip is the best header.
+--
+-- A wallet sets the lock time of a payment to the height of its node's
+-- tip, and the node announces it at once to a store that is still
+-- fetching or connecting that block. Refused there as forged, it was
+-- given up, and only a reading of the node's mempool brought it back,
+-- ten minutes later for a peer of the network (@recoverGap@): the
+-- store's pool lacked what its node had. At the best header the verdict
+-- is the node's, which refuses such a transaction at its own tip too.
+deferPremature :: Bool -> (I.Verdict h, Maybe TxRefusal) -> (I.Verdict h, Maybe TxRefusal)
+deferPremature behind = \case
+  (I.Forged, Just r) | behind, prematureRefusal r -> (I.Again, Nothing)
+  other -> other
 
 -- | The offer itself, given what times each of its parts.
 memberOffer' ::
