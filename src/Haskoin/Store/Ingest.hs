@@ -45,7 +45,7 @@
 --   is read again, since it may be that node's. After that a node
 --   announces every transaction that it takes, so a peer of the network
 --   is read again only for a block taken back ('Reverted') or for what
---   the store gave up, and by no clock ('sweep').
+--   the store gave up, and by no clock (@sweep@).
 --
 -- * __A source has answered when it says so, or when it had the time.__
 --   A peer cannot say that it has named its whole mempool: the protocol
@@ -188,7 +188,7 @@ data Config = Config
     sweepGap :: !Tick,
     -- | the least time between two readings of a peer of the network,
     -- one that does not say when it has answered, for what was given up
-    -- (@wants@ of 'sweep'): it announces all that it takes, and a reading
+    -- (@wants@ of @sweep@): it announces all that it takes, and a reading
     -- brings back only what the store let go
     recoverGap :: !Tick,
     -- | a reading of a source that says when it has answered, the RPC of
