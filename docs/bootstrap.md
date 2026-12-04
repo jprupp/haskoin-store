@@ -385,7 +385,7 @@ already use: the transactions of each category, its unspent outputs, and
 the tokens of each category at each address, under both keys
 (`Haskoin.Store.Bootstrap.Tokens`). Only the blocks from the first where
 an output may hold tokens are read (`firstTokenHeight` of haskoin-core),
-decoded with haskoin-core with their undo records, many at once; the bits
+decoded with their undo records (`Haskoin.Store.NodeFiles`), many at once; the bits
 of the join say which outputs are unspent. The numbers are those that the
 import of the same blocks leaves (`addChainTx` of `Haskoin.Store.Logic`).
 
@@ -1025,9 +1025,9 @@ taken as a dependency.
 | Part | State |
 | --- | --- |
 | The kernels in C (`cbits/haskoin_store_scan`, `route`, `sort`, `spend`, `ids`, `mark`, `sha256`, `room`, `memory`) | as they were, renamed; the address key now reads the token prefix of Bitcoin Cash; the one arena of `malloc` moved to a file that only the bootstrap program links |
-| `Settled.Build`, `Settled.Files`, `Settled.Kernel`, `Settled.Scan` | as they were, renamed, on the readers of haskoin-core 4 |
-| `Settled.Node.BlocksFolder` | adapted: the walks, the map and the undo data are those of haskoin-core, and a folder has the disk magic of its network, so that the files of Bitcoin Cash Node are read |
-| The readers of the node's files, the map of the chain | not copied: haskoin-core has them |
+| `Settled.Build`, `Settled.Files`, `Settled.Kernel`, `Settled.Scan` | as they were, renamed, on the readers of `Haskoin.Store.NodeFiles` |
+| `Settled.Node.BlocksFolder` | adapted: the walks, the map and the undo data are those of `Haskoin.Store.NodeFiles`, and a folder has the disk magic of its network, so that the files of Bitcoin Cash Node are read |
+| The readers of the node's files, the map of the chain (`Haskoin.Store.NodeFiles`) | ported, adapted to both chains |
 | `Haskoin.Store.Bootstrap` and its modules, `cbits/haskoin_store_copy` | new |
 
 The kernels stay because of the budget of one hour. haskoin-indexer

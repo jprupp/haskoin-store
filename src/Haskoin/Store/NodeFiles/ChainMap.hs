@@ -108,7 +108,7 @@
 -- 'bestChain' ends at the last block that the node connected. When two
 -- chains have the same work, it takes the one whose last block is first
 -- in the files, as the node keeps the block that came first. The work of
--- a header is @GetBlockProof@ of both nodes ('compactWork').
+-- a header is @GetBlockProof@ of both nodes (@compactWork@).
 --
 -- 'bestChain' is not the node's answer in three cases, where 'chainTo' is
 -- right:
@@ -217,7 +217,7 @@
 -- Ported from the module @Haskoin.Indexer.Node.ChainMap@ of
 -- haskoin-indexer (MIT, Haskoin Developers): the same steps, the same
 -- pairing and the same choice of chain, with the work arithmetic of
--- 'compactWork', the records of "Haskoin.Store.NodeFiles" (both chains),
+-- @compactWork@, the records of "Haskoin.Store.NodeFiles" (both chains),
 -- and no partial function (a row out of range gives 'Nothing').
 module Haskoin.Store.NodeFiles.ChainMap
   ( -- * The tree of blocks

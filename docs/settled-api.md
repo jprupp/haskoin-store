@@ -295,7 +295,7 @@ server. Taken as they are, with their module names changed:
 | --- | --- | --- |
 | `Haskoin.Store.Settled.Read.Index` | `Haskoin.Indexer.Settled.Index` | none |
 | `Haskoin.Store.Settled.Read.Confirmed` | `Haskoin.Indexer.Settled.Confirmed` | none |
-| `Haskoin.Store.Settled.Read.Txs` | `Haskoin.Indexer.Settled.Txs` | undo data decoded by `decodeUndo` of haskoin-core |
+| `Haskoin.Store.Settled.Read.Txs` | `Haskoin.Indexer.Settled.Txs` | undo data decoded by `decodeUndo` of `Haskoin.Store.NodeFiles` |
 | `Haskoin.Store.Settled.Read.Blocks` | `Haskoin.Indexer.Settled.Blocks` | none |
 | `Haskoin.Store.Settled.Read.Addresses` | `Haskoin.Indexer.Settled.Addresses` | outputs compared by address, the key function a parameter |
 | `Haskoin.Store.Settled.Read` | `Haskoin.Indexer.Answers` | without its tip layer and its mempool; a `Want` instead of its limits; the exact path |

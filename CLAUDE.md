@@ -57,6 +57,20 @@
   seed. Its cause is not known. Run it again before taking such a failure
   for a fault of the change.
 
+## The files of a node
+
+- `Haskoin.Store.NodeFiles` and its modules read and write the block and
+  undo files of both nodes and map a node's chain from them. They check
+  no rule of the chain: keep it so, the node is the judge.
+- Their specs read `test/data/regtest` (its README lists each case by
+  height), and `Haskoin.Store.NodeFiles.ChainMapSpec` exports the loaders
+  that the other specs of the files use.
+- The tool `haskoin-node-files` has its logic in `tools/node-files/lib`,
+  a source folder of the test suite too (`Haskoin.Store.NodeFiles.ToolSpec`).
+- The map costs about 260 bytes a block, a peak of 472 MB for a million
+  blocks, measured on the release build with `+RTS -s` (with `-T` too,
+  the report is silent).
+
 ## Concurrency
 
 Every protocol that runs at once, in a store or across a fleet, is a pure

@@ -1182,6 +1182,20 @@ with `-reindex`.
 `docs/block-files.md` has the design, what a restart repairs, and what
 later phases will do with the files.
 
+The records of both nodes are read and written by `Haskoin.Store.NodeFiles`,
+which also builds the map of a node's chain from its files
+(`Haskoin.Store.NodeFiles.ChainMap`). The program `haskoin-node-files`
+runs that map over the `blocks` folder of a real node, to compare with the
+node's best block:
+
+```sh
+haskoin-node-files map btc ~/.bitcoin/blocks --tip "$(bitcoin-cli getbestblockhash)"
+```
+
+It prints the counts of the files and their records, the main chain, its
+stale blocks, how the undo records were paired, the time of each step and
+the peak memory.
+
 ### The bootstrap build
 
 A new store does not have to download the chain. `haskoin-store-bootstrap`
@@ -1445,6 +1459,9 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |
 | `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |
 | `Haskoin.Store.BlockFiles` | The block and undo files of the store, in the format of the nodes: writing, reading, rolling, repairs |
+| `Haskoin.Store.NodeFiles` | The records of the block and undo files of either node: the mask, the walk of a file, a block, the checksum and the coins of an undo record, and the same records written |
+| `Haskoin.Store.NodeFiles.ChainMap` | The map of the chain from a node's files: which blocks are the main chain, where each is, and where its undo record is (with `BlockTable` and `HashIndex`, its columns) |
+| `Haskoin.Store.NodeFiles.Compress` | The compact forms in which the nodes write a coin: amounts, scripts and the numbers of the disk formats |
 | `Haskoin.Store.Database.BlockIndex` | Where each block is in the files, written with its batch; a raw block from the files |
 | `Haskoin.Store.Database.Stalls` | The default number of RocksDB background jobs, and the watch on write stalls |
 | `Haskoin.Store.XPub` | The vocabulary of the xpub cache: its reads and the budget of a job |
