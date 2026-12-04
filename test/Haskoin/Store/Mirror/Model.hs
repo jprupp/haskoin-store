@@ -52,7 +52,12 @@
 --
 -- = What is checked
 --
--- In every state: the machine holds no more than its 'M.limit'.
+-- In every state: the machine holds no more than its 'M.limit'; it takes
+-- out as lacking in the node nothing that the node had confirmed when it
+-- listed its mempool; and a restore gives nothing back to the node unless
+-- something happened since the last restore that may hide a restart of
+-- the node (the store started, the connection was cut, a request failed,
+-- the node went down): otherwise the node let go itself what it lacks.
 --
 -- In every state where nothing but a disturbance can happen (the script
 -- is done, every message delivered, every request answered, the store at
@@ -148,6 +153,10 @@ data Disturbance
     -- child later in the script: a loss that nothing ever touches again
     -- is not seen on Bitcoin Core, by design
     Dropped
+  | -- | the store cannot read its own side of a reading, because its tip
+    -- moves while it reads the pool (v'Haskoin.Store.Fleet.Redis.TipMoved'
+    -- in the runner): only when a move is due, which comes after it
+    TipMoves
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | A world to go through.
@@ -241,9 +250,17 @@ data World = World
     -- | what is left of the node's script
     todo :: ![Act],
     budget :: !(Map Disturbance Int),
+    -- | whether something happened, since the machine last took a
+    -- reading to restore the node's mempool, that may hide a restart of
+    -- the node, after which the node may have lost its mempool: the store
+    -- started, the connection was cut, a request failed, the node went
+    -- down. Without it, a restore has nothing to give back: the node let
+    -- go itself what it lacks
+    cause :: !Bool,
     -- | what the machine did wrong, seen when it did it: a transaction
     -- taken out as one that the node lacks, which the node had confirmed
-    -- in a block when it listed its mempool
+    -- in a block when it listed its mempool; a transaction given back to
+    -- the node with no cause to think that the node lost it
     fault :: !(Maybe String)
   }
   deriving (Eq, Ord, Show)
@@ -423,8 +440,8 @@ actN sc act w = case act of
   Expire h -> dropN h
   Mine hs -> connectN sc hs w
   Reorg next -> reorgN sc next w
-  Crash -> down w {node = w.node {up = False, pool = []}}
-  Stop -> down w {node = w.node {up = False, saved = w.node.pool, pool = []}}
+  Crash -> down w {node = w.node {up = False, pool = []}, cause = True}
+  Stop -> down w {node = w.node {up = False, saved = w.node.pool, pool = []}, cause = True}
   Start ->
     let w1 = w {node = w.node {up = True, pool = [], sequenceNo = 1}}
      in foldl (\acc h -> fst (acceptN sc False h acc)) w1 w.node.saved
@@ -660,6 +677,7 @@ initial sc =
       sinceMove = Set.empty,
       todo = sc.script,
       budget = sc.disturbances,
+      cause = True,
       fault = Nothing
     }
 
@@ -751,13 +769,25 @@ deliver sc a u w = case a of
         listing = M.Listing ids s (keptList sc w.store) (chain == w.store.taken)
         input = M.Listed r listing
         confirmed = Set.fromList (concat chain)
+        said = snd (M.step input w'.store.mirror)
         wrong =
           [ h
-          | M.Remove h M.NotInNode <- snd (M.step input w'.store.mirror),
+          | M.Remove h M.NotInNode <- said,
             Set.member h confirmed
           ]
+        given = [i | not w.cause, M.Ask (M.SendBack _ ids') <- said, i <- ids']
         w'' = case wrong of
-          [] -> w'
+          []
+            | null given -> w'
+            | otherwise ->
+                w'
+                  { fault =
+                      Just
+                        ( "the machine gives "
+                            <> show given
+                            <> " back to the node, which let them go itself: nothing happened that may hide a restart"
+                        )
+                  }
           _ ->
             w'
               { fault =
@@ -767,7 +797,16 @@ deliver sc a u w = case a of
                         <> " as lacking in the node, which had confirmed them when it listed its mempool"
                     )
               }
-     in feed sc input w''
+        -- a restore carried out answers every cause before it; one put
+        -- off to the next move, or made again, still owes it
+        restoring = M.reading w.store.mirror == Just (r, M.Restoring)
+        after = feed sc input w''
+        owed = M.owed after.store.mirror
+        still =
+          owed.now == Just M.Restoring
+            || owed.atMove == Just M.Restoring
+            || fmap snd (M.reading after.store.mirror) == Just M.Restoring
+     in if restoring && not still then after {cause = False} else after
   AFetched r got -> feed sc (M.Fetched r got) w
   ASent r got -> feed sc (M.SentBack r got) w
   AFailed r -> feed sc (M.Failed r) w
@@ -785,13 +824,19 @@ disturbed sc w = concatMap one [minBound .. maxBound]
             EmptyL -> []
           Cut ->
             [ ( "connection cut",
-                feed sc M.Unlinked (spend d w {linked = False, msgs = Seq.empty, lost = False, heard = False})
+                feed
+                  sc
+                  M.Unlinked
+                  (spend d w {linked = False, msgs = Seq.empty, lost = False, heard = False, cause = True})
               )
             | w.linked
             ]
           RpcFails -> case viewl w.requests of
             (r, u) :< rest ->
-              [("request fails", spend d w {requests = rest, answers = w.answers |> (AFailed (reqOf r), u)})]
+              [ ( "request fails",
+                  spend d w {requests = rest, answers = w.answers |> (AFailed (reqOf r), u), cause = True}
+                )
+              ]
             EmptyL -> []
           StoreRestarts ->
             [ ( "store restarts",
@@ -804,7 +849,8 @@ disturbed sc w = concatMap one [minBound .. maxBound]
                       lost = False,
                       heard = False,
                       requests = Seq.empty,
-                      answers = Seq.empty
+                      answers = Seq.empty,
+                      cause = True
                     }
               )
             ]
@@ -828,6 +874,14 @@ disturbed sc w = concatMap one [minBound .. maxBound]
               e.pooled,
               any (\c -> h `elem` parentsOf sc c) [c | Accept c <- w.todo]
             ]
+          TipMoves -> case viewl w.answers of
+            (AListed r _ _ _, _) :< rest
+              | isJust (nextMove w) ->
+                  [ ( "the store's tip moves while it reads its pool",
+                      feed sc (M.Unread r) (spend d w {answers = rest})
+                    )
+                  ]
+            _ -> []
 
 -------------------------------------------------------------------------------
 -- The checks
@@ -984,6 +1038,19 @@ scenarios =
       byChain "a block taken back" pair [Accept 1, Mine [1], Accept 2, Reorg Nothing] [(Cut, 1)],
       byChain "a block replaced by one that conflicts" pair [Accept 1, Accept 2, Mine [1], Reorg (Just [3])] [],
       [ (world ("a payment that the node does not take back, " <> label c) c pair [Accept 1, Mine [1], Reorg (Just [])] [])
+          {stuck = Set.singleton 1}
+      | c <- [M.BitcoinCore, M.BitcoinCashNode]
+      ],
+      -- the store reads its pool while its tip moves through the
+      -- reorganisation; the node would take the payment if given it,
+      -- as Bitcoin Cash Node took one whose coinbase was mature again
+      [ ( world
+            ("a payment that the node does not take back, read while the tip moves, " <> label c)
+            c
+            pair
+            [Accept 1, Mine [1], Reorg (Just [])]
+            [(TipMoves, 1)]
+        )
           {stuck = Set.singleton 1}
       | c <- [M.BitcoinCore, M.BitcoinCashNode]
       ],

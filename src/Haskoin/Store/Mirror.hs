@@ -130,7 +130,11 @@
 --   refuses every other change of the pool until it is done. An offer
 --   refused so comes back as 'NotTaken', and is offered again when the
 --   tip moves; a removal refused so comes back as 'NotRemoved', and the
---   machine reads the node's mempool again at that move. A move back puts
+--   machine reads the node's mempool again at that move. A reading whose
+--   other side, what the store keeps, cannot be read because the tip
+--   moved meanwhile comes back as 'Unread', and is made again at that
+--   move too: only a failure of the node starts the subscription over,
+--   and with it a restore. A move back puts
 --   the transactions of the blocks it leaves into the pool, and owes a
 --   reading of its own ('StoreMoved'): so the pool can hold, for the time
 --   of one reading after a reorganisation, transactions that the node
@@ -432,6 +436,21 @@ data Input i t
   | -- | a request got no answer: the node's RPC failed. The machine then
     -- takes the subscription for lost too ('Resubscribe').
     Failed !Req
+  | -- | the node answered a 'ReadPool', and the store could not list
+    -- what it keeps to set against it, because its tip moved while it
+    -- read its pool. Nothing is wrong with the node or the
+    -- subscription: the reading is made again at the next move of the
+    -- store's tip ('atMove'), which the moving tip brings, with the same
+    -- reason.
+    --
+    -- Taken as a failure of the node ('Failed'), it started the
+    -- subscription over, and the reading after every subscription, which
+    -- restores a mempool that the node may have lost, gave back to the
+    -- node what it had let go itself: a payment whose coinbase was no
+    -- longer mature after a reorganisation, which the node took again
+    -- once the coinbase was mature, so that the store kept for good what
+    -- its node had forgotten.
+    Unread !Req
   | -- | what the store's pool did with an 'Add'
     Offered !i !Verdict
   | -- | the store's pool could not take a transaction out for a 'Remove'
@@ -515,8 +534,9 @@ data Owed = Owed
     -- did not take an offer ('NotTaken'), or could not take a
     -- transaction out while a move held it ('NotRemoved'), or a reading
     -- was made while the node's chain was not the store's (@onTip@ of
-    -- t'Listing'). What the machine could not apply, it reads again at the
-    -- next move, once however many
+    -- t'Listing'), or the store could not read its own side of a reading
+    -- while its tip moved ('Unread'). What the machine could not apply,
+    -- it reads again at the next move, once however many
     atMove :: !(Maybe Why)
   }
   deriving (Eq, Ord, Show)
@@ -696,6 +716,9 @@ react input m = case input of
         Failed r
           | r `elem` outstanding m -> (forget False m, [Resubscribe])
           | otherwise -> (m, [])
+        Unread r -> case m.out of
+          Just rd | rd.request == r -> (m {out = Nothing, owed = needAtMove rd.why m.owed}, [])
+          _ -> (m, [])
 
 -- | A message of the node.
 hear :: (Ord i) => Continuity -> Heard i -> Mirror i -> (Mirror i, [Output i t])

@@ -94,7 +94,10 @@ releases.
   takes out what the node lacks only if the node's best block, read just
   before and just after its list, was the fleet tip both times: lacking
   may otherwise mean confirmed in a block that the store has not taken,
-  and the reading is made again at the next move.
+  and the reading is made again at the next move. So is a reading whose
+  other side, what the store keeps, cannot be read because the fleet tip
+  moved meanwhile: the subscription stays, and nothing is given back to a
+  node that did not lose its mempool.
   Model-checked in small worlds of both nodes (`scripts/check-mirror.sh`),
   and tested against both nodes in Podman
   (`Haskoin.Store.MirrorNodeSpec`).

@@ -118,6 +118,7 @@ import Control.Concurrent.STM
     writeTQueue,
     writeTVar,
   )
+import Control.Exception (fromException)
 import Control.Monad (forM, forever, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
@@ -153,7 +154,7 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Proofs (ProofEntry, writeProofSet)
 import Haskoin.Store.Fleet.Records (Record (..), changeOps, readRecord, readRecords)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdrawGone, poolWithdrawNow)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), TipMoved (..), poolWithdrawGone, poolWithdrawNow)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
@@ -622,6 +623,11 @@ answer r st = \case
         let onTip = got.before == got.after && Just got.before == st.atTip
         st' <- feed r st (Listed q Listing {node = got.ids, sequence = got.sequence, kept, onTip})
         askProofs r st'
+      -- the fleet tip moved while the pool was read: nothing is wrong
+      -- with the node, and the reading is made again at that move
+      Left e | Just TipMoved <- fromException e -> do
+        say r LevelDebug "The fleet tip moved while the mirror read the pool: it reads the node's mempool at the move"
+        feed r st (Unread q)
       Left e -> do
         say r LevelWarn ("The mirror could not read what the store keeps: " <> T.pack (show e))
         feed r st (Failed q)

@@ -180,6 +180,22 @@ spec = do
       isLinked m2 `shouldBe` False
       fmap snd (reading m3) `shouldBe` Just Restoring
       [() | Ask (ReadPool _) <- o3] `shouldBe` [()]
+    forM_ [core, cash] $ \c ->
+      it (unwords ["keeps the subscription when the store cannot read its side of a reading,", moveName c]) $ do
+        -- the first reading restores; the next one, owed by a loss of
+        -- the pool, is the one that the store cannot read
+        let (m1, _) = step Linked (start c)
+            (m2, _) = step (Listed (readingOf m1) (Listing [] (seqOf c) [] True)) m1
+            (m3, _) = step PoolLost m2
+            r = readingOf m3
+            (m4, o4) = step (Unread r) m3
+            (m5, o5) = step (StoreMoved Forward) m4
+        o4 `shouldBe` []
+        isLinked m4 `shouldBe` True
+        reading m4 `shouldBe` Nothing
+        fmap snd (reading m5) `shouldBe` Just Mirroring
+        [() | Resubscribe <- o4 <> o5] `shouldBe` []
+        [() | Ask (ReadPool _) <- o5] `shouldBe` [()]
   describe "a reading while the node's chain is not the store's" $
     forM_ [core, cash] $ \c -> it ("takes nothing out, and reads again at the next move: " <> show (chainOf c)) $ do
       -- the node lists its mempool after a block that the store has not
@@ -393,6 +409,11 @@ filling order c n rate busy = go (0 :: Int) m1 (asks o1) Set.empty (Set.fromList
       Remove i _ -> (m, queue, Set.delete i pool)
       Resubscribe -> (m, queue, pool)
 
+-- | The end of the name of a test of what the machine does at the next
+-- move, on a chain.
+moveName :: Config -> String
+moveName c = "and reads at the move: " <> show (chainOf c)
+
 -- | An input of any kind, with numbers small enough to meet.
 input :: Gen (Input Int Int)
 input =
@@ -408,6 +429,8 @@ input =
       Fetched <$> req <*> listOf ((,) <$> small <*> oneof [pure Nothing, Just <$> small]),
       SentBack <$> req <*> listOf ((,) <$> small <*> elements [Accepted, Refused]),
       Failed <$> req,
+      Unread <$> req,
+      NotRemoved <$> small,
       Offered <$> small <*> elements [Taken, NotTaken]
     ]
   where

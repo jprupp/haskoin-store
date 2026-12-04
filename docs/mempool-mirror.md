@@ -151,6 +151,8 @@ input.
 - `Listed`, `Fetched`, `SentBack`: The answers to the machine's questions,
   with the number of the question.
 - `Failed`: A question got no answer.
+- `Unread n`: The node answered reading `n`, and the store could not read
+  its own side of it, what it keeps, because its tip moved meanwhile.
 - `Offered id Taken` or `NotTaken`: What the pool did with an `Add`.
 - `NotRemoved id`: The pool could not carry a `Remove` out now, because a
   move of the tip held it. Nothing changed.
@@ -226,6 +228,10 @@ machine's memory does not grow with the mempool.
    mirroring reading is owed, to offer again what that dragged along.
 7. **A question fails.** The machine is as after `Unlinked`, and says
    `Resubscribe`. The next `Linked` restores.
+   **The store cannot read its side of a reading** (`Unread`). Nothing is
+   wrong with the node: the reading is dropped and owed again, for the
+   same reason, at the next move (below, "A reading that the store cannot
+   read").
 8. **The store's tip moves.** Refused ids are wanted again. Taking a
    block back owes a mirroring reading, on both nodes (below, "After a
    reorganisation"). On Bitcoin Cash Node every block owes one, and that
@@ -447,6 +453,40 @@ the pool), and a removal that a move held off (`NotRemoved`).
   (some megabytes for a full mempool of mainnet), and the list of what
   the store keeps, read from its records and the pool.
 
+### A reading that the store cannot read
+
+A reading sets the node's ids against what the store keeps: its records
+and the pool at the fleet tip, read when the answer comes. If the fleet
+tip moves during that read, the pool's read stops (`TipMoved` of
+`Haskoin.Store.Fleet.Redis`), and the machine hears `Unread`: it drops
+the reading, and owes one for the same reason at the next move of the
+tip, which the moving tip brings. The subscription stays.
+
+- **Why not a failure.** The runner told it to the machine as `Failed`,
+  a question with no answer. The machine then ended the subscription,
+  and the reading after every new subscription restores a mempool that
+  the node may have lost: it gave back to the node what the node lacked.
+  One run of `IntegrationSpec` on Bitcoin Cash Node, under load, saw it:
+  a reorganisation left out of the node's mempool a payment whose
+  coinbase was no longer mature, the store's pool took it back with the
+  abandoned block, the fleet tip moved while the next reading read the
+  pool, and the restore that followed gave the payment back to the node,
+  which took it, its coinbase mature again three blocks later. The store
+  kept for good what its node had forgotten.
+- **Why at the move.** The tip moved, so a move comes, and a reading
+  made before it would list the store at a tip that is no longer the
+  fleet's. A store whose member stopped taking turns, as when its health
+  checks fail, can keep reading a tip that another store moved: each
+  read would fail again, and a reading at once would ask the node for its
+  whole mempool in a loop.
+- **The model.** The disturbance "the store's tip moves while it reads
+  its pool" (`TipMoves`), only when a move is due, and a check: a restore
+  gives nothing back unless something happened since the last restore
+  that may hide a restart of the node (the store started, the connection
+  was cut, a question failed, the node went down). The world "a payment
+  that the node does not take back, read while the tip moves" fails on
+  both nodes when `Unread` is taken as `Failed`.
+
 ### What a store behind its node sees, on Bitcoin Core
 
 The store takes a block a moment after the node. Meanwhile a transaction
@@ -527,6 +567,7 @@ out, by a timer of that length, because by then another store may keep.
 | `StoreMoved` | the fleet tip moved: `Back` if the blocks between abandoned any, or cannot be read |
 | `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
 | `Listed`, `Fetched`, `SentBack`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
+| `Unread` | an answer to a reading whose side of the store the moving fleet tip stopped (`TipMoved`) |
 | `Offered` | whether the pool took an `Add` |
 | `NotRemoved` | the pool refused a `Remove` while a move of the tip held it (`poolWithdrawNow`) |
 
@@ -695,17 +736,21 @@ next message. The owner accepted that: no clock looks for it.
   coinbase that is no longer mature;
 - a reading that the node carries out after it mined a block that the
   store has not taken: the answer carries the node's chain, set against
-  the store's tip when the answer comes, as the runner does.
+  the store's tip when the answer comes, as the runner does;
+- a reading whose side of the store cannot be read, because the store's
+  tip moves meanwhile, when a move is due.
 
-It goes through every order of events. In every state it checks M1, and
+It goes through every order of events. In every state it checks M1,
 that no transaction is taken out as lacking in the node when the node
-had confirmed it at the moment it listed its mempool. In
+had confirmed it at the moment it listed its mempool, and that a restore
+gives nothing back without a cause: something since the last restore
+that may hide a restart of the node. In
 every state at rest it checks M3 or M4. It fails on a cycle, which a
 machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 31 small | 326 to 316,634 | 47 s |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 33 small | 326 to 316,634 | 47 s |
 | `scripts/check-mirror.sh longer` | 6 of five transactions | 56,892 to 2,633,639 | 5 min |
 
 The script builds the machine and its model with GHC alone, without the
@@ -726,6 +771,7 @@ Each rule was broken on purpose once, and a world failed:
 | a removal that the pool refused during a move taken as done | 0, 10 |
 | a refused offer owing no reading at the next move | 22 |
 | a reading taken while the node's chain was not the store's taking out what the node lacks | 2 and 3 |
+| a reading that the store could not read taken as a failure of the node (`Failed`) | 2 |
 
 ### Sampled
 
@@ -743,6 +789,7 @@ Named examples: the boundary of the sequence number, a change below it
 after a reading, a removal during a reading, a reading after a lost
 message and none after a block (Bitcoin Core), a reading at each block
 (Bitcoin Cash Node), the order of sending back, a failed question, a
+reading that the store could not read (on both nodes), a
 removal that drags along what the node still has, and each case of the
 first message of a subscription: no reading on Bitcoin Core at or below
 the last reading's number, one above it or for a block, one on Bitcoin
