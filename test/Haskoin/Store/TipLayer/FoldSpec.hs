@@ -44,7 +44,16 @@ import Haskoin.Store.Logic (importBlock, initBest)
 import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Files.Address.Join (joinData)
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), decodeRecord, encodeRecord, recordFrame)
-import Haskoin.Store.Settled.Files.Blocks (entrySize)
+import Haskoin.Store.Settled.Files.Blocks
+  ( BlockEntry (..),
+    blockAt,
+    blockCount,
+    entrySize,
+    heightOfHash,
+    ownBlocks,
+    settledOutputCount,
+    settledTxCount,
+  )
 import Haskoin.Store.Settled.Files.Manifest
   ( Manifest (..),
     SortedFile (..),
@@ -64,6 +73,8 @@ import Haskoin.Store.Settled.Generations
     newGenerations,
   )
 import Haskoin.Store.Settled.Read (Generation (..), rawBlock, settledTop)
+import Haskoin.Store.Settled.Read.Index (Index (..))
+import Haskoin.Store.Settled.Read.Index (Index (..))
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
 import Haskoin.Store.TipLayer.Fold
   ( SettledConfig (..),
@@ -299,6 +310,43 @@ spec = describe "the fold of a store" $ do
         folded <- manifestAt lower.indexDir 1 >>= said lower.indexDir
         built <- manifestAt higher.indexDir 0 >>= said higher.indexDir
         differing folded built `shouldBe` []
+  -- A generation holds its table of blocks in memory: 228 bytes a block,
+  -- 0.22 GB on mainnet. Requests open each generation that a fold makes,
+  -- while the views of the last blocks keep the one before open: a whole
+  -- table each made the live heap of a store grow by one chain's worth at
+  -- each fold that a request saw, until the old generations retired.
+  it "opens each generation after a fold on the table of blocks of the one before, with the folded blocks only" $
+    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+      chain <- chainOf btcRegTest node
+      let lower = settingsIn node (out </> "lower") 125
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      withStoreOf lower $ \db -> do
+        _ <- follow db lower.indexDir chain
+        forM_ [1 .. 5 :: Int] $ \k ->
+          foldStore btcRegTest db quiet lower.indexDir (first.height + 21 * fromIntegral k) (\_ -> pure ())
+      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      opened <- forM [0 .. 5] (generationAt gens)
+      -- the table of generation 0, read whole, is the base of every later
+      -- one, which holds only the blocks above it
+      map (ownBlocks . (.index.blocks)) opened
+        `shouldBe` (fromIntegral first.height + 1) : [21 * k | k <- [1 .. 5]]
+      -- and answers as the same generation opened alone, which reads its
+      -- table whole
+      alone <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      whole <- generationAt alone 5
+      let answers g =
+            let t = g.index.blocks
+                heights = [0 .. fromIntegral (blockCount t)]
+             in ( blockCount t,
+                  [(\e -> (headerHash e.header, e.firstTx, e.txCount)) <$> blockAt t h | h <- heights],
+                  [heightOfHash t (headerHash b.header) | (_, b) <- chain],
+                  (settledTxCount t, settledOutputCount t)
+                )
+      forM_ (reverse (take 1 (reverse opened))) $ \shared ->
+        answers shared == answers whole `shouldBe` True
+      ownBlocks whole.index.blocks `shouldBe` blockCount whole.index.blocks
+      closeGenerations gens
+      closeGenerations alone
   it "folds five times in a row, then joins the recent files into the base files of a bootstrap" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node

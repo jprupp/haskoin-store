@@ -110,6 +110,7 @@ module Haskoin.Store.Settled.Files.Blocks
     Blocks,
     blocksTable,
     blockCount,
+    ownBlocks,
     blockAt,
     heightOfHash,
     heightOfTx,
@@ -325,6 +326,11 @@ blocksTable count bytes
 -- | How many blocks a table has.
 blockCount :: Blocks -> Int
 blockCount blocks = blocks.count
+
+-- | How many records the table holds itself, and not through the table
+-- of an earlier generation that it shares.
+ownBlocks :: Blocks -> Int
+ownBlocks blocks = blocks.count
 
 -- | The bytes of the record of a height that the table has.
 entryBytes :: Blocks -> Int -> ByteString
