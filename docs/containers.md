@@ -579,8 +579,10 @@ something is missing.
 Each need, why, and what the store says without it:
 
 - **Podman 4.0 or newer.** Every option that the store passes is in the
-  manual of Podman 4.0 (checked). Tested with 6.2.1. Ubuntu 22.04 has
-  3.4, too old. `PodmanTooOld`.
+  manual of Podman 4.0 (checked). Tested with 6.2.1 on Fedora; the
+  options were also run by hand with 5.7.0 on Ubuntu 26.04.1, as a
+  service account ([On a real service account](#on-a-real-service-account)).
+  Ubuntu 22.04 has 3.4, too old. `PodmanTooOld`.
 - **A range of subordinate ids** for the user, in `/etc/subuid` and
   `/etc/subgid`. The images hold files of other ids than root, and the
   containers' root and Valkey's user are ids of the range.
@@ -598,7 +600,9 @@ Each need, why, and what the store says without it:
   `XDG_RUNTIME_DIR` or, unset, in `/run/user/UID`, which systemd makes
   for a session or for a lingering user. A service account has no
   session (checked: without either, Podman cannot start a container).
-  `NoRuntimeDir`, `RuntimeDirUnusable`.
+  A lingering user needs no `XDG_RUNTIME_DIR` in its environment: Podman
+  finds `/run/user/UID` by itself (checked on a service account with the
+  variable unset). `NoRuntimeDir`, `RuntimeDirUnusable`.
 - **A home that the user can write**, or `XDG_CONFIG_HOME` and
   `XDG_DATA_HOME` set to directories that it can. Podman reads its
   configuration from `XDG_CONFIG_HOME`, or `HOME/.config`, which must
@@ -606,10 +610,13 @@ Each need, why, and what the store says without it:
   `containers/storage` of `XDG_DATA_HOME`, or of `HOME/.local/share`,
   which it writes. With no `HOME`, Podman takes the home of the user's
   entry in `/etc/passwd`, and so does the check. A home that belongs to
-  root, as one made by hand for a system user, stops Podman (tested, with
-  `/usr` as the home: `stat /usr/.config: no such file or directory`).
-  The store refuses it before Podman: `PodmanDirUnusable`, or
-  `HomeUnusable` for a home that does not exist.
+  root, as one made by hand for a system user, stops Podman at its first
+  command. This happened on a real server
+  ([On a real service account](#on-a-real-service-account)), and the
+  tests repeat it with `/usr` as the home
+  (`stat /usr/.config: no such file or directory`). The store refuses it
+  before Podman: `PodmanDirUnusable`, or `HomeUnusable` for a home that
+  does not exist.
 - **An ordinary user.** Run as root of the machine, the containers would
   run as root of the machine. Root of a user namespace (a container,
   `unshare --user`) is an ordinary user, and is taken (tested).
@@ -674,9 +681,12 @@ each unconfined and with the rule `userns`. The `podman` package ships no
 profile of its own, and `passt` ships a confining one for `pasta`. So
 Ubuntu's own Podman, at its own path, should make its user namespace; a
 Podman installed elsewhere, as under `/usr/local/bin`, is not covered by
-the profile. None of this was tested on an Ubuntu machine: the test
-machine is Fedora, without AppArmor. Where it fails, the store reports
-`NoUserNamespace` with the value of that setting. To confirm:
+the profile. Ubuntu's own Podman was then seen to work under it: on
+Ubuntu 26.04.1, with AppArmor enforcing and that setting at 1, a service
+account ran containers with the store's options
+([On a real service account](#on-a-real-service-account)). A Podman
+installed at another path was not tested. Where it fails, the store
+reports `NoUserNamespace` with the value of that setting. To confirm:
 
 ```
 sysctl kernel.apparmor_restrict_unprivileged_userns
@@ -705,6 +715,60 @@ sudo -u haskoin sh -c 'cd && podman run --rm docker.io/library/ubuntu:26.04 true
 starts a container, which proves the namespace, the storage and the
 runtime directory. The store makes these checks itself at its start, and
 names what is missing.
+
+### On a real service account
+
+What this section asks for was first met on a server, not designed: on
+Ubuntu 26.04.1 with Podman 5.7.0 (conmon 2.1.13, crun 1.21, pasta
+20260120, cgroups v2 with the systemd manager, AppArmor enforcing), for
+a system user `haskoin` (uid 124, shell `/bin/false`) whose home
+`/srv/haskoin` had been made by hand and belonged to root, mode 755.
+The commands were Podman's own, run by hand with `sudo -u haskoin`; the
+store's library has not run there yet.
+
+- **The home.** With the home root's, the first command stopped:
+
+  ```
+  $ sudo -u haskoin env HOME=/srv/haskoin podman info
+  stat /srv/haskoin/.config: no such file or directory
+  ```
+
+  Podman names no other path and does not say that the cause is a home
+  it cannot write. After `sudo chown haskoin:haskoin /srv/haskoin` the
+  same command worked, and Podman made by itself, each with mode 700 and
+  the user as owner: `.config`, `.local/share/containers/storage` and
+  `.local/share/containers/cache`. Its storage root is then
+  `/srv/haskoin/.local/share/containers/storage`: the images of the node
+  and of Valkey are kept there, so the home needs their room as well.
+- **Subordinate ids and lingering.** The account had neither, as a
+  system user has not. After `usermod --add-subuids 493216-558751
+  --add-subgids 493216-558751 haskoin` and `loginctl enable-linger
+  haskoin`, `podman info` showed the mappings `{0 124 1}` and
+  `{1 493216 65536}` and the run root `/run/user/124/containers`. The
+  services that already ran as that user were not disturbed by either
+  command.
+- **The environment.** With lingering on, neither `XDG_RUNTIME_DIR` nor
+  `DBUS_SESSION_BUS_ADDRESS` had to be set: `podman info` and
+  `podman run` gave the same results with them and without. `sudo -u`
+  leaves `XDG_RUNTIME_DIR` empty and sets `HOME`. Without lingering: not
+  tested there.
+- **The store's options.** Each of these ended with status 0 and no
+  warning: `--pids-limit 2048 --cap-drop all --security-opt
+  no-new-privileges --read-only`; `--userns=keep-id`, inside which `id`
+  showed the user's own uid and gid (its supplementary groups are not
+  carried in); `--network none --cap-drop all --read-only`, with no
+  effective capability. So a service account is given the limit of
+  processes, which the test machine could not show.
+
+Not tested anywhere yet: a store that a systemd unit starts and that
+then starts its containers. What is known to matter for such a unit, from
+how Podman works and not from a run: it must not hide the home or
+`/run/user` from the program (`ProtectHome=`, or `ProtectSystem=strict`
+without the paths made writable), and it must not set
+`NoNewPrivileges=`, since `newuidmap` and `newgidmap` need the privilege
+that their files carry. The unit that ran the earlier store on that
+server set none of these: `User=`, `Group=`, an `EnvironmentFile=` and
+`Restart=on-failure`.
 
 
 
