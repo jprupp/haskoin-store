@@ -46,9 +46,11 @@
 -- = What the node of the operator sends
 --
 -- A block or a transaction that comes from the node of the operator
--- through its RPC and its ZeroMQ socket (@--node-rpc@,
--- "Haskoin.Store.NodePeer") is trusted, by a rule of the owner: the node
--- validated it. Such a block ('FromOwnNode') is stored with only what
+-- through its RPC and its ZeroMQ socket (@--node-rpc@) is trusted, by a
+-- rule of the owner: the node validated it. A store that follows a node
+-- ("Haskoin.Store.Follower") imports its blocks with no validation at
+-- all. A block of a store of peers marked as the node's ('FromOwnNode'),
+-- which no peer is since the node became no peer, is stored with only what
 -- storing it needs, as a block below the anchor is: its transactions are
 -- those of its header (the Merkle root), it builds on the best block, and
 -- every input spends a coin that is there, which the import must find to

@@ -236,9 +236,9 @@ storeConfig net dir redis blocks mock logger cache buffer =
       connect = mockPeer blocks mock net ad,
       peering = noPeering,
       clocks = defaultClocks,
-      nodePeerRpc = Nothing,
-      nodePeerRpcSocket = Nothing,
-      nodePeerZmq = Nothing,
+      followRpc = Nothing,
+      followRpcSocket = Nothing,
+      followZmq = Nothing,
       stats = Nothing,
       bloom = True,
       maxOpenFiles = Nothing,
@@ -275,7 +275,6 @@ webConfig store port =
       tls = Nothing,
       nodeRpc = Nothing,
       nodeRpcSocket = Nothing,
-      nodeZmq = Nothing,
       logger = quiet
     }
 

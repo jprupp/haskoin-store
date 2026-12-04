@@ -1294,9 +1294,10 @@ requests p s = case Map.lookup p s.links of
 -- and what the store let go itself (3). Read every minute, eight peers
 -- of a network where nothing happened were asked 472 times an hour.
 --
--- The RPC of a node announces nothing, and its node names nothing to the
--- store by itself without ZeroMQ ("Haskoin.Store.NodePeer"). It is read
--- by the clock, which costs a call on the machine of the store. When
+-- The RPC of a node, a feed, announces nothing by itself; the store that
+-- follows the node hears it over ZeroMQ ("Haskoin.Store.Node.Link"). It is
+-- read by the clock too, which costs a call on the machine of the store,
+-- until the mirror of the node's mempool replaces this path. When
 -- depends on whether transactions come ('told'): after the shortest wait
 -- if a peer named one that the pool lacked since the last reading, and
 -- after twice the last wait if none did, up to the longest. It is not

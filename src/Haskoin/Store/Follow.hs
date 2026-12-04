@@ -25,11 +25,11 @@
 --
 -- = Words used here
 --
--- * __The tip__: the best block of the store's database ('Tip').
+-- * __The tip__: the best block of the store's database, a t'Tip'.
 -- * __The best chain__: the chain of the node's best block. The node
 --   says of a block whether it is on it: @confirmations@ of 1 or more in
 --   the answer to @getblockheader@, and -1 for a block that it has off
---   that chain ('Seen').
+--   that chain. A t'Seen' holds that word.
 -- * __The settled block__: the last block of the settled files, which the
 --   store cannot take back (@docs\/tip-layer.md@).
 --
@@ -44,7 +44,7 @@
 -- 3. The tip is on the best chain, below the best block: take in the
 --    blocks at the next heights ('Import'), at most so many at once.
 --
--- 'walk' carries the steps out, against any source of answers ('Walk'):
+-- 'walk' carries the steps out, against any source of answers, a t'Walk':
 -- the store's RPC client and database, or a model of a node in the tests.
 -- It asks for the hashes at the heights to take in, then for each block in
 -- turn, and checks each before it imports it ('fits'):

@@ -28,7 +28,6 @@ import Haskoin (Network)
 import Haskoin.Node (Grants, WithConnection)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Ingest (Config (sweepEvery, sweepFast, sweepGap), defaultConfig)
-import Haskoin.Store.NodePeer (pollEvery)
 import Haskoin.Store.Peer (Peering)
 import Haskoin.Store.TipLayer.Fold (SettledConfig)
 import Haskoin.Store.Validate (ValidationConfig)
@@ -110,7 +109,7 @@ data StoreConfig = StoreConfig
     -- before the store takes its answer to be whole and may say that its
     -- mempool is in sync ('Haskoin.Store.Ingest.sweepWait'). The protocol
     -- has no word for the end of the answer, so the store can only wait.
-    -- The node through its RPC ('nodePeerRpc') says when it has named
+    -- The node that a store follows ('followRpc') says when it has named
     -- all of it, and is not waited for. Twenty seconds in
     -- 'Haskoin.Store.Ingest.defaultConfig'.
     mempoolWait :: !NominalDiffTime,
@@ -118,17 +117,16 @@ data StoreConfig = StoreConfig
     maxPeerLife :: !NominalDiffTime,
     -- | connect to peers using the function 'Haskoin.Node.withConnection'
     connect :: !(SockAddr -> WithConnection),
-    -- | the RPC of a full node of the operator, its Unix socket if it has
-    -- one, and where that node publishes over ZeroMQ. With the RPC, the
-    -- node is one more peer of the store, which needs no peer-to-peer
-    -- connection ("Haskoin.Store.NodePeer"). The ZeroMQ socket is
-    -- expected with it: without it the node is asked every five seconds
-    -- for what the socket would announce, and the store warns of it.
-    -- The web server has the RPC too, to publish through
+    -- | the RPC of the node that the store follows, its Unix socket if it
+    -- has one, and where that node publishes over ZeroMQ: both or
+    -- neither. With them, the store follows that node and has no
+    -- peer-to-peer node ("Haskoin.Store.Follower"); the RPC without the
+    -- ZeroMQ socket is refused at start, since nothing would say when the
+    -- node moves. The web server has the RPC too, to publish through
     -- ('Haskoin.Store.Web.WebConfig').
-    nodePeerRpc :: !(Maybe String),
-    nodePeerRpcSocket :: !(Maybe FilePath),
-    nodePeerZmq :: !(Maybe String),
+    followRpc :: !(Maybe String),
+    followRpcSocket :: !(Maybe FilePath),
+    followZmq :: !(Maybe String),
     -- | StatsD
     stats :: !(Maybe Stats),
     -- | what the store chooses of its validation of blocks and of
@@ -174,8 +172,8 @@ data StoreConfig = StoreConfig
 
 -- | The clocks of a store that no setting of the command line names: how
 -- often it reads the mempool of a source, how long its keeping of the
--- pool of its fleet lasts, and how often it asks a node without a ZeroMQ
--- socket for what the socket would announce.
+-- pool of its fleet lasts, and the two waits of the link to the node that
+-- it follows, which are the nodes' own ("Haskoin.Store.Node.Link").
 --
 -- They are what a store needs on a real network, where a reading of a
 -- mempool can be large, and a keeper that stops must not be replaced
@@ -202,17 +200,22 @@ data StoreClocks = StoreClocks
     -- The member renews it every two seconds, so it must be well above
     -- that
     lease :: !Word64,
-    -- | how often a node without a ZeroMQ socket is asked for its best
-    -- block and its mempool, in microseconds
-    -- ('Haskoin.Store.NodePeer.pollEvery')
-    nodePoll :: !Int
+    -- | how long the link to the node that the store follows waits before
+    -- it is tried again, while it is down, in microseconds: one second,
+    -- as @bitcoin-cli -rpcwait@ ('Haskoin.Store.Node.Link.rpcWait')
+    rpcWait :: !Int,
+    -- | how long a call of the RPC of that node is given, in
+    -- microseconds: 30 seconds, the default of the node's
+    -- @-rpcservertimeout@ ('Haskoin.Store.Node.Link.rpcServerTimeout')
+    rpcServerTimeout :: !Int
   }
   deriving (Eq, Show)
 
 -- | The clocks of a store in production: a source read at most every ten
 -- seconds, every thirty while transactions come, and at least every
 -- minute ('Haskoin.Store.Ingest.defaultConfig'); a lease of ten seconds;
--- a node without a socket asked every five seconds.
+-- the link to a node tried again every second while it is down, and a
+-- call of its RPC given thirty seconds.
 defaultClocks :: StoreClocks
 defaultClocks =
   StoreClocks
@@ -220,5 +223,6 @@ defaultClocks =
       readFast = defaultConfig.sweepFast,
       readEvery = defaultConfig.sweepEvery,
       lease = 10000,
-      nodePoll = pollEvery
+      rpcWait = 1000000,
+      rpcServerTimeout = 30000000
     }

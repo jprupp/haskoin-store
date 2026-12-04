@@ -851,9 +851,9 @@ withScriptedStoreIn dir net s go =
           mempoolWait = 20,
           maxPeerLife = 48 * 3600,
           connect = connectTo s,
-          nodePeerRpc = Nothing,
-          nodePeerRpcSocket = Nothing,
-          nodePeerZmq = Nothing,
+          followRpc = Nothing,
+          followRpcSocket = Nothing,
+          followZmq = Nothing,
           peering = noPeering,
           clocks = defaultClocks,
           stats = Nothing,
@@ -884,7 +884,18 @@ waitBest store b =
 
 -- | The validation of a store that has one.
 validationOf :: Store -> IO (Validation, ValidChain)
-validationOf store = maybe (fail "the store does not validate") return store.node.validation
+validationOf store = peersOf store >>= maybe (fail "the store does not validate") return . (.validation)
+
+-- | The parts of the peer-to-peer node of a store of peers, which every
+-- store of this module is.
+peersOf :: Store -> IO NodeParts
+peersOf store = maybe (fail "the store follows a node, and has no peer-to-peer node") return store.node
+
+-- | The consensus of the block store of a store of peers.
+consensusOf :: Store -> IO Consensus.Consensus
+consensusOf store = case store.block of
+  Just b -> atomically (blockStoreConsensus b)
+  Nothing -> fail "the store follows a node, and has no block store of peers"
 
 -- | Wait until a store has refused a block, and give the reject string.
 waitRefused :: String -> Store -> Block -> IO Text
@@ -911,7 +922,7 @@ consensusTest net = do
             h : _ -> Block h good.txs
             [] -> error "every nonce passes"
       state :: Store -> IO Consensus.Consensus
-      state store = atomically (blockStoreConsensus store.block)
+      state = consensusOf
   s <- newScripted net
   announce s base
   withScriptedStore net s $ \store -> do
@@ -921,7 +932,7 @@ consensusTest net = do
     -- a header without the work: the node turns it away
     announce s (base <> [weak])
     threadDelay 3000000
-    chainGetBlock store.node.chain (headerHash weak.header) `shouldReturn` Nothing
+    peersOf store >>= \n -> chainGetBlock n.chain (headerHash weak.header) `shouldReturn` Nothing
     c1 <- state store
     (Consensus.sound c1, isJust c1.refused) `shouldBe` (True, False)
     -- a block with the work that breaks a rule
@@ -949,7 +960,7 @@ consensusRestartTest net = do
       good = mineOn net base []
       bad = mineOn net base [spendWith net otherKey (firstTx (base !! 1))]
       state :: Store -> IO Consensus.Consensus
-      state store = atomically (blockStoreConsensus store.block)
+      state = consensusOf
       shown c = fmap (\r -> (r.hash, r.height, r.reason, r.time)) c.refused
   s <- newScripted net
   announce s base
@@ -1022,7 +1033,7 @@ reorgTest net = do
     let further = grow net 1 new
     announce s further
     threadDelay 3000000
-    chainGetBlock store.node.chain (headerHash (last further).header) `shouldReturn` Nothing
+    peersOf store >>= \n -> chainGetBlock n.chain (headerHash (last further).header) `shouldReturn` Nothing
     askedFor s (headerHash (last further).header) `shouldReturn` False
     bestOf store.db `shouldReturn` Just (headerHash (last old).header)
     invalidBlocks vc `shouldReturn` 1
@@ -1132,7 +1143,7 @@ oracleTest kind = withOracle kind $ \n -> do
       unless mutated $ do
         announce s (base <> [bad, child])
         threadDelay 3000000
-        chainGetBlock store.node.chain (headerHash child.header) `shouldReturn` Nothing
+        peersOf store >>= \parts -> chainGetBlock parts.chain (headerHash child.header) `shouldReturn` Nothing
         askedFor s (headerHash child.header) `shouldReturn` False
         bestOf store.db `shouldReturn` Just (headerHash (last base).header)
     -- the rule of hybrid validation, against the node. A bad script
@@ -1160,7 +1171,8 @@ oracleTest kind = withOracle kind $ \n -> do
   where
     -- wait until the header chain of the store has the header of a block
     heard store b =
-      waitUntil 60 "the store to hear of a block" (isJust <$> chainGetBlock store.node.chain (headerHash b.header))
+      waitUntil 60 "the store to hear of a block" $
+        peersOf store >>= \n -> isJust <$> chainGetBlock n.chain (headerHash b.header)
 
 syncTest :: NodeKind -> IO ()
 syncTest kind = withOracle kind $ \n -> do
@@ -1218,9 +1230,9 @@ syncTest kind = withOracle kind $ \n -> do
           mempoolWait = 20,
           maxPeerLife = 48 * 3600,
           connect = withConnection,
-          nodePeerRpc = Nothing,
-          nodePeerRpcSocket = Nothing,
-          nodePeerZmq = Nothing,
+          followRpc = Nothing,
+          followRpcSocket = Nothing,
+          followZmq = Nothing,
           peering = noPeering,
           clocks = defaultClocks,
           stats = Nothing,

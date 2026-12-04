@@ -34,8 +34,9 @@
 -- = The two waits, and where they come from
 --
 -- Nothing reads the node on a clock while the link is up: what changes is
--- heard (@hashblock@, @hashtx@, the counter of each topic). Two waits are
--- left, both those of the nodes themselves, not of the store:
+-- heard (@hashblock@, @hashtx@, @sequence@, the counter of each topic).
+-- Two waits are left, both those of the nodes themselves, not of the
+-- store:
 --
 -- 1. __A call is given 'rpcServerTimeout'__, 30 seconds, the default of
 --    @-rpcservertimeout@ (@DEFAULT_HTTP_SERVER_TIMEOUT@ in
@@ -287,6 +288,10 @@ seenOf link h =
         return Seen {hash, height, onBest = c >= 1}
       _ -> Nothing
 
+-- | The hash of a block that an answer of this call is.
+hashIn :: Text -> A.Value -> IO BlockHash
+hashIn name v = maybe (unexpected name v) return (hexToBlockHash =<< text v)
+
 -- | The code of an error of the node.
 code :: A.Value -> Maybe Int
 code = \case
@@ -298,7 +303,7 @@ code = \case
 -- what the walk reads ("Haskoin.Store.Follow").
 bestSeen :: NodeLink -> IO Seen
 bestSeen link = do
-  best <- result link "getbestblockhash" [] >>= \v -> maybe (unexpected "getbestblockhash" v) return (hexToBlockHash =<< text v)
+  best <- result link "getbestblockhash" [] >>= hashIn "getbestblockhash"
   seenOf link best >>= \case
     Just s -> return s
     -- a block that the node named and then forgot: the node took it
@@ -343,19 +348,19 @@ linkFeed :: NodeLink -> Feed
 linkFeed link = nodeFeedWith (rpcCalls link)
 
 -- | Whether the node is one that the store can follow: of the store's
--- network, by its first block and by the node it is, and not pruned.
--- 'Left' says why not, for an operator; a node that does not answer
--- throws.
+-- network, by its first block and by the node it is, and not pruned:
+-- what it says of its chain, with why it cannot be followed, for an
+-- operator, if it cannot. A node that does not answer throws.
 --
 -- The first block tells the main network from the test networks. Bitcoin
 -- and Bitcoin Cash share their first blocks, so the node is told by its
 -- user agent too, as @nodeKindOf@ of haskoin-core reads it: @\/Satoshi:@
 -- for Bitcoin Core, which a store of Bitcoin follows, and
 -- @\/Bitcoin Cash Node:@, which a store of Bitcoin Cash follows.
-checkNode :: NodeLink -> IO (Either Text ChainInfo)
+checkNode :: NodeLink -> IO (ChainInfo, Maybe Text)
 checkNode link = do
   info <- chainInfo link
-  first <- result link "getblockhash" [A.Number 0] >>= \v -> maybe (unexpected "getblockhash" v) return (hexToBlockHash =<< text v)
+  first <- result link "getblockhash" [A.Number 0] >>= hashIn "getblockhash"
   agent <-
     result link "getnetworkinfo" [] >>= \case
       A.Object o | Just (A.String a) <- KeyMap.lookup "subversion" o -> return a
@@ -366,15 +371,15 @@ checkNode link = do
         | "/Satoshi:" `T.isPrefixOf` agent = Just False
         | "/Bitcoin Cash Node:" `T.isPrefixOf` agent = Just True
         | otherwise = Nothing
-  return $
+  return . (info,) $
     if
       | first /= headerHash net.genesisHeader ->
-          Left (T.unwords ["The node is on another network: its first block is", blockHashToHex first])
+          Just (T.unwords ["The node is on another network: its first block is", blockHashToHex first])
       | kind /= Just cash ->
-          Left (T.unwords ["The node", agent, "is not a node of", T.pack net.name])
+          Just (T.unwords ["The node", agent, "is not a node of", T.pack net.name])
       | info.pruned ->
-          Left "The node is pruned: it does not have every block that the store may need"
-      | otherwise -> Right info
+          Just "The node is pruned: it does not have every block that the store may need"
+      | otherwise -> Nothing
 
 -- | Keep the link up, forever: run a session, and when it ends, say why
 -- (once for each time that the link goes down), wait 'rpcWait', and run
@@ -415,7 +420,8 @@ subscribe link tell =
         up <- readTVar link.zmqUp
         unless up (writeTVar link.zmqUp True >> modifyTVar' link.ups (+ 1))
         return up
-      unless was (logAt LevelInfo link.config.logger "The link to the node is up: its RPC answers, and it is subscribed to")
+      unless was $
+        logAt LevelInfo link.config.logger "The link to the node is up: its RPC answers, and it is subscribed to"
       tell h
 
 -- | Wait until a call of the RPC fails: the end of a session.

@@ -522,9 +522,9 @@ storeConfig net logger dir redisURL peer granted =
       mempoolWait = 20,
       maxPeerLife = 48 * 3600,
       connect = withConnection,
-      nodePeerRpc = Nothing,
-      nodePeerRpcSocket = Nothing,
-      nodePeerZmq = Nothing,
+      followRpc = Nothing,
+      followRpcSocket = Nothing,
+      followZmq = Nothing,
       peering = noPeering,
       -- the clocks of a store whose node holds a handful of transactions:
       -- sources read every two seconds at least, every six while
@@ -545,7 +545,7 @@ storeConfig net logger dir redisURL peer granted =
 
 -- | The clocks of the stores of the tests ('storeConfig').
 testClocks :: StoreClocks
-testClocks = defaultClocks {readGap = 2000, readFast = 6000, lease = 5000, nodePoll = 1000000}
+testClocks = defaultClocks {readGap = 2000, readFast = 6000, lease = 5000}
 
 webConfig :: Logger -> Store -> WebConfig
 webConfig logger store =
@@ -571,7 +571,6 @@ webConfig logger store =
       accessLog = False,
       nodeRpc = Nothing,
       nodeRpcSocket = Nothing,
-      nodeZmq = Nothing,
       tls = Nothing,
       logger = logger
     }

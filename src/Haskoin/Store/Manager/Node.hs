@@ -7,61 +7,71 @@
 -- Portability : POSIX
 --
 -- The half of the wiring of a store that takes its blocks and its
--- transactions from the network: the peer-to-peer node of haskoin-node,
--- with the node of the operator as one of its peers
--- ("Haskoin.Store.NodePeer"), the validation, the path of transactions
--- into the pool ("Haskoin.Store.Ingest.Run"), the block store that the
--- node feeds, the forwarding of the events of the node, and the serving of
--- peers.
+-- transactions, in one of two modes, chosen by the configuration
+-- ('nodeMode'):
+--
+-- * __Following a node__ (@--node-rpc@ with @--node-zmq@): the link to
+--   the node ("Haskoin.Store.Node.Link"), the follower that takes the
+--   node's best chain into the database ("Haskoin.Store.Follower"), and
+--   the path of the node's mempool into the pool
+--   ("Haskoin.Store.Ingest.Run", with the node as a feed). No peer, no
+--   header chain, no validation: the node is the judge.
+--
+-- * __Peer to peer__, without them: the peer-to-peer node of
+--   haskoin-node, the validation, the path into the pool, the block store
+--   that the node feeds ("Haskoin.Store.BlockStore"), the forwarding of
+--   the events of the node, and the serving of peers. It goes when every
+--   store follows a node.
 --
 -- = Why apart
 --
--- The store is to follow a bitcoind through its RPC and its ZeroMQ socket
--- instead (@docs\/concurrency.md@, "The parts of a store"). This half is
--- then replaced, and "Haskoin.Store.Manager.Fleet", the database, Redis
--- and the fleet, stays. So everything that the rest of the store reads of
--- this half goes through two plain records, which are built here and
+-- "Haskoin.Store.Manager.Fleet", the database, Redis and the fleet, is
+-- the same in both modes. Everything that the rest of the store reads of
+-- this half goes through two plain records, built here in each mode and
 -- nowhere else:
 --
--- * t'ChainView' ('nodeChainView'): the best header, a header at a height,
---   the searches by time, from the header chain of haskoin-node;
+-- * t'ChainView': the best header, a header at a height, the searches by
+--   time ('nodeChainView' from the header chain of haskoin-node,
+--   'Haskoin.Store.Follower.followerChainView' from the node and the
+--   store's own chain);
 --
--- * t'NodeHealth' ('nodeHealth'): what @\/health@ and @\/peers@ report of
---   the peers, the node of the operator, the consensus, the validation and
---   the sources of the mempool.
+-- * t'NodeHealth': what @\/health@ and @\/peers@ report of the peers, the
+--   link to the node, the consensus, the validation and the sources of
+--   the mempool ('nodeHealth', 'followHealth').
 --
--- The web server reads the chain and the health only through them. The
--- rest of t'NodeParts' is read by the tests, and by the publishing of
+-- The rest of t'NodeParts' is read by the tests, and by the publishing of
 -- transactions, which hands them to the peers ("Haskoin.Store.Web.Publish").
--- Both records and this module are temporary: a store that follows a
--- bitcoind builds the records from it.
 module Haskoin.Store.Manager.Node
   ( -- * The parts
     NodeParts (..),
     Started (..),
-    OperatorNode,
-    operatorNode,
+    nodeMode,
+    discoveryOn,
     withStoreNode,
     withServing,
 
     -- * The seams
     nodeChainView,
     nodeHealth,
+    followHealth,
   )
 where
 
-import Control.Concurrent.Async (link, withAsync)
+import Control.Concurrent.Async (link, race_, withAsync)
 import Control.Concurrent.STM (STM, atomically, readTVarIO, writeTVar)
 import Control.Exception (throwIO)
-import Control.Monad (forM, join, unless, when)
+import Control.Monad (forM, unless, when)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Maybe (isJust, isNothing, mapMaybe)
+import Data.Maybe (mapMaybe)
+import Data.Text qualified as T
+import Data.Word (Word64)
 import Data.Serialize (decode)
 import Data.Set qualified as Set
 import Database.Redis qualified as Redis
 import Haskoin
   ( BlockHash (..),
+    BlockHeight,
     BlockHeader (..),
     BlockHeaders,
     BlockNode (..),
@@ -130,12 +140,13 @@ import Haskoin.Store.BlockStore
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common (StoreEvent (..), loopForever)
 import Haskoin.Store.Consensus (consensusHealth)
-import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), PeerInfo (..), UnixTime)
+import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), PeerInfo (..), TxData (..), UnixTime, confirmed)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Views (retiredGenerations)
 import Haskoin.Store.Fleet.Member (Member (..), memberTip, noteBest)
 import Haskoin.Store.Ingest (Config (sweepEvery, sweepFast, sweepGap, sweepWait), Standing (..), defaultConfig)
+import Haskoin.Store.Ingest qualified as Ingest
 import Haskoin.Store.Ingest.Run
   ( FleetPool (..),
     IngestConfig (..),
@@ -150,22 +161,44 @@ import Haskoin.Store.Ingest.Run
     ingestPongSTM,
     ingestState,
     ingestTxSTM,
+    feedNamedSTM,
+    feedRereadSTM,
+    withFeed,
     withIngest,
   )
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Fleet (storeMember)
 import Haskoin.Store.NodeHealth (NodeHealth (..), NodeLink (..))
-import Haskoin.Store.NodePeer
-  ( NodeLinks (..),
-    NodePeer (..),
-    lacksZmq,
-    newNodeLinks,
-    nodePeerAddress,
-    nodePeerConnect,
-    nodePeerName,
+import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..), parseZmqAddress)
+import Haskoin.Store.Node.Link
+  ( LinkConfig (..),
+    awaitDown,
+    awaitProbe,
+    checkNode,
+    ChainInfo (..),
+    keepLinked,
+    linkFeed,
+    newNodeLink,
+    nodeAsked,
+    probing,
+    subscribe,
   )
-import Haskoin.Store.NodeRpc (nodeSession)
-import Haskoin.Store.NodeZmq (parseZmqAddress)
+import Haskoin.Store.Node.Link qualified as Link
+import Haskoin.Store.Follower
+  ( Follower (..),
+    FollowerConfig (..),
+    followerAccept,
+    followerChainView,
+    followerConsensus,
+    followerRefuse,
+    followerReverted,
+    followerSynced,
+    followerBehind,
+    followerWakeSTM,
+    withFollower,
+  )
+import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
+import Haskoin.Store.Startup (StartupError (..))
 import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
 import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
@@ -175,92 +208,367 @@ import NQE (Inbox, Publisher, publishSTM, receive, withPublisher, withSubscripti
 import Network.Socket (SockAddr (..))
 
 -- | The parts of the peer-to-peer node of a running store, given with it
--- ('Haskoin.Store.Manager.Store'): for the tests, which look into them,
--- and for the publishing of transactions, which hands them to the peers
--- and asks the path into the pool for them. The rest of the store reads
--- them through t'ChainView' and t'NodeHealth' only. Temporary: they go
--- with the peer-to-peer node.
+-- ('Haskoin.Store.Manager.Store') in that mode: for the tests, which look
+-- into them, and for the publishing of transactions, which hands them to
+-- the peers. The rest of the store reads them through t'ChainView' and
+-- t'NodeHealth' only. Temporary: they go with the peer-to-peer node.
 data NodeParts = NodeParts
   { -- | peer manager of the node
     peerMgr :: !PeerMgr,
     -- | block header chain of the node
     chain :: !Chain,
-    -- | the path of transactions from the peers to the pool of the fleet
-    -- ("Haskoin.Store.Ingest.Run")
-    ingest :: !Ingester,
     -- | how the store opens a connection to a node, for those it makes
     -- besides the ones of the peer manager
     -- ("Haskoin.Store.Web.Publish")
     connect :: !(SockAddr -> WithConnection),
     -- | the validation of the store, and the chain of the blocks that
     -- passed it; 'Nothing' for one that validates nothing
-    validation :: !(Maybe (Validation, ValidChain)),
-    -- | whether the RPC and the ZeroMQ socket of the node of the operator
-    -- are connected, for a store that has its RPC (@--node-rpc@): they
-    -- are no peers, and @\/health@ names them apart
-    nodeLinks :: !(Maybe NodeLinks)
+    validation :: !(Maybe (Validation, ValidChain))
   }
 
 -- | What 'withStoreNode' started, for "Haskoin.Store.Manager" to start
 -- the rest around and to make the t'Haskoin.Store.Manager.Store' of.
 data Started = Started
-  { -- | the parts, as the store gives them
-    parts :: !NodeParts,
+  { -- | the parts of the peer-to-peer node, as the store gives them:
+    -- 'Nothing' for a store that follows a node
+    parts :: !(Maybe NodeParts),
+    -- | the path of transactions into the pool of the fleet
+    -- ("Haskoin.Store.Ingest.Run"), in either mode
+    ingest :: !Ingester,
     -- | the chain as its readers see it ('nodeChainView')
     chainView :: !ChainView,
     -- | the health of these parts as @\/health@ reads it ('nodeHealth')
     health :: !NodeHealth,
-    -- | the block store, which the node feeds
-    block :: !BlockStore,
+    -- | the block store that the peer-to-peer node feeds: 'Nothing' for a
+    -- store that follows a node, whose follower is no block store of
+    -- peers
+    block :: !(Maybe BlockStore),
     -- | the store as a member of its fleet ('storeMember'), made here
     -- because it is given the validation
     member :: !(Maybe Member),
     -- | the node of haskoin-node itself, and what it serves to peers, for
-    -- 'withServing'
-    p2p :: !Node,
-    serving :: !Serving
+    -- 'withServing': 'Nothing' for a store that follows a node
+    p2p :: !(Maybe (Node, Serving))
   }
 
--- | The node of the operator through its RPC, made before anything else
--- starts ('operatorNode'): the connections to it, and whether it is the
--- only node of the operator that is a peer, asked of the peer manager once
--- there is one.
-data OperatorNode = OperatorNode
-  { links :: !(Maybe NodeLinks),
-    alone :: !(IORef (IO Bool))
-  }
+-- | The mode of a store, from its configuration: the link to the node
+-- that it follows, or 'Nothing' for a store of peers. It comes first: a
+-- configuration that makes no sense stops the store, with a
+-- t'StartupError' that says why, before Redis and the database are
+-- opened.
+--
+-- * The RPC without the ZeroMQ socket is refused: nothing would say when
+--   the node moves, and the store reads nothing on a clock.
+-- * The ZeroMQ socket without the RPC is refused: nothing could be asked.
+-- * Peers with a node to follow are refused: a store that follows a node
+--   has no peer-to-peer node.
+nodeMode :: StoreConfig -> IO (Maybe LinkConfig)
+nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
+  (Nothing, Nothing) -> return Nothing
+  (Just _, Nothing) ->
+    refuse
+      "The RPC of the node (--node-rpc) is given without its ZeroMQ socket (--node-zmq): \
+      \the store follows a node by what it publishes, and asks nothing on a clock, so it needs both"
+  (Nothing, Just _) ->
+    refuse "The ZeroMQ socket of the node (--node-zmq) is given without its RPC (--node-rpc): give both"
+  (Just url, Just address)
+    | not (null cfg.initPeers) || cfg.discover ->
+        refuse
+          "A store that follows a node (--node-rpc) has no peers: \
+          \--peer and --discover cannot be given with it"
+    | otherwise -> do
+        zmq <- either (refuse . T.pack) return (parseZmqAddress address)
+        return . Just $
+          LinkConfig
+            { net = cfg.net,
+              url,
+              socket = cfg.followRpcSocket,
+              zmq,
+              rpcWait = cfg.clocks.rpcWait,
+              rpcServerTimeout = cfg.clocks.rpcServerTimeout,
+              logger = withSource "Node" cfg.logger
+            }
+  where
+    refuse = throwIO . StartupError
 
--- | The configuration of a store with the node of the operator as one of
--- its peers, if it has its RPC (@withNodePeer@), and that node. It comes
--- first: an address of ZeroMQ that cannot be read stops the store before
--- Redis and the database are opened.
-operatorNode :: StoreConfig -> IO (StoreConfig, OperatorNode)
-operatorNode cfg0 = do
-  -- whether the node peer is the only node of the operator that is a
-  -- peer: asked of the peer manager, which is not there yet
-  alone <- newIORef (return True)
-  (cfg, links) <- withNodePeer (join (readIORef alone)) cfg0
-  return (cfg, OperatorNode {links, alone})
+-- | Whether a store looks for peers on the network, from what it was
+-- given: whether @--discover@ (or @DISCOVER@) was, whether any @--peer@
+-- was, and whether @--node-rpc@ was.
+--
+-- A store that was given nothing to connect to looks for peers, as it
+-- always did. A store that follows a node has no peers, and does not
+-- look for any; an explicit @--discover@ with @--node-rpc@ is refused
+-- ('nodeMode').
+discoveryOn :: Bool -> Bool -> Bool -> Bool
+discoveryOn discover peers rpc = discover || (not peers && not rpc)
 
--- | Start the peer-to-peer node, the validation, the member of the fleet,
--- the path into the pool and the block store, in that order, on the
--- database given, with the events of the store published to the
--- publisher given; forward the events of the node to them while the
--- action runs. Everything is stopped when the action returns.
+-- | Start the half of the store of its mode ('nodeMode'), on the database
+-- given, with the events of the store published to the publisher given,
+-- while the action runs. Everything is stopped when the action returns.
 withStoreNode ::
   StoreConfig ->
-  OperatorNode ->
+  Maybe LinkConfig ->
   Maybe Redis.Connection ->
   DatabaseReader ->
   Publisher StoreEvent ->
   (Started -> IO a) ->
   IO a
-withStoreNode cfg operator redis db pub action =
+withStoreNode cfg = \case
+  Just lc -> withFollowing cfg lc
+  Nothing -> withPeers cfg
+
+-- | Follow a node: the member of the fleet, the path into the pool, the
+-- follower and the link, in that order ("Haskoin.Store.Follower").
+--
+-- The link keeps a session up for as long as it can
+-- ('Haskoin.Store.Node.Link.keepLinked'). In a session, the node is
+-- checked ('checkNode'), its mempool is a feed of the path into the pool
+-- ('withFeed'), and what it publishes is heard: the ids of transactions
+-- go to the feed, a new block or a loss wakes the follower, and a loss
+-- makes the feed read the whole mempool again. The session ends when a
+-- call of the RPC fails ('awaitDown') or the subscription does.
+withFollowing ::
+  StoreConfig ->
+  LinkConfig ->
+  Maybe Redis.Connection ->
+  DatabaseReader ->
+  Publisher StoreEvent ->
+  (Started -> IO a) ->
+  IO a
+withFollowing cfg lc redis db pub action = do
+  lk <- newNodeLink lc
+  -- nothing is judged: the node is the judge of what it takes
+  member <- storeMember cfg redis db Nothing
+  -- the follower, once it runs, for the path into the pool, which starts
+  -- before it so that the follower can tell it of each block
+  ref <- newIORef Nothing
+  withIngest (followIngestCfg cfg db member ref) $ \ing ->
+    withFollower (followerCfg lk ing member) $ \follower -> do
+      writeIORef ref (Just follower)
+      withAsync (keepLinked lk (session lk ing follower)) $ \linking ->
+        withAsync (probing lk (probed follower)) $ \probe -> do
+          link linking
+          link probe
+          action
+            Started
+              { parts = Nothing,
+                ingest = ing,
+                chainView = followerChainView db follower,
+                health = followHealth cfg db lk ing follower,
+                block = Nothing,
+                member,
+                p2p = Nothing
+              }
+  where
+    followerCfg lk ing member =
+      FollowerConfig
+        { importer =
+            ImporterConfig
+              { pub,
+                db,
+                net = cfg.net,
+                onBest = \h -> do
+                  mapM_ (`noteBest` h) member
+                  atomically (ingestLookSTM ing),
+                stats = cfg.stats,
+                settled = cfg.settled,
+                fleetHeight = fleetHeightOf db member,
+                retired = retiredOf member,
+                logger = withSource "Follower" cfg.logger
+              },
+          link = lk,
+          batch = 100,
+          logger = withSource "Follower" cfg.logger
+        }
+    session lk ing follower = do
+      (info, problem) <- checkNode lk
+      case problem of
+        Just why -> do
+          followerRefuse follower info.bestBlockHash info.blocks why
+          -- a node that cannot be followed is checked again when
+          -- @\/health@ asks next
+          awaitProbe lk
+        Nothing -> do
+          followerAccept follower
+          first <- newIORef True
+          withFeed ing (linkFeed lk) $ \feed ->
+            race_ (atomically (awaitDown lk)) (subscribe lk (heard follower feed first))
+    heard follower feed first = \case
+      HeardTxs hs -> do
+        -- a transaction that the store has in a block, announced as one
+        -- that the node takes into its mempool: the node took that block
+        -- back. This is how a forced disconnect (@invalidateblock@,
+        -- @parkblock@), which publishes no @hashblock@, is heard on
+        -- Bitcoin Cash Node, which has no @sequence@, when the blocks
+        -- held more than their coinbases
+        back <- anyM confirmedIn hs
+        atomically $ do
+          when back (followerWakeSTM follower)
+          feedNamedSTM feed hs
+      HeardBlock _ -> atomically (followerWakeSTM follower)
+      -- Bitcoin Core says each block that it connects or disconnects,
+      -- a forced disconnect of blocks of coinbases alone included; the
+      -- events of its mempool are for the mirror of its mempool
+      HeardSequence evs ->
+        when (any blockEvent evs) (atomically (followerWakeSTM follower))
+      -- the first is the subscription made: the feed reads the mempool
+      -- as it comes, and the follower walks
+      Missed -> do
+        again <- not <$> readIORef first
+        writeIORef first False
+        atomically (followerWakeSTM follower >> when again (feedRereadSTM feed))
+    confirmedIn = confirmedIn' db
+    blockEvent = \case
+      BlockConnected _ -> True
+      BlockDisconnected _ -> True
+      MempoolEvent _ -> False
+    -- a probe of @\/health@ that finds a best block that the follower does
+    -- not know wakes it: how it follows a node in its initial download,
+    -- which publishes no block
+    probed follower info = do
+      known <- readTVarIO follower.nodeBest
+      unless (fmap (headerHash . (.header)) known == Just info.bestBlockHash) $
+        atomically (followerWakeSTM follower)
+
+-- | Whether a transaction is in a block of the store's chain.
+confirmedIn' :: DatabaseReader -> TxHash -> IO Bool
+confirmedIn' db h = maybe False (\td -> not td.deleted && confirmed td.block) <$> Q.getTxData db h
+
+-- | Whether any of the elements does.
+anyM :: (a -> IO Bool) -> [a] -> IO Bool
+anyM f = \case
+  [] -> return False
+  x : xs -> f x >>= \y -> if y then return True else anyM f xs
+
+-- | The health of a store that follows a node: no peer, the link with
+-- its two connections, the follower's stop as the consensus, no
+-- validation, and the path into the pool. A request of @\/health@ asks for
+-- a probe of the link ('nodeAsked').
+followHealth :: StoreConfig -> DatabaseReader -> Link.NodeLink -> Ingester -> Follower -> NodeHealth
+followHealth cfg db lk ing follower =
+  NodeHealth
+    { peerCount = return 0,
+      peers = return [],
+      links = do
+        rpc <- readTVarIO lk.rpcUp
+        zmq <- readTVarIO lk.zmqUp
+        return [NodeLink "json-rpc" rpc, NodeLink "zmq" zmq],
+      consensus = followerConsensus follower,
+      validation = validationStatus cfg.net db Nothing,
+      mempool = mempoolOf <$> ingestState ing,
+      pending = (.pending) <$> ingestState ing,
+      asked = nodeAsked lk
+    }
+
+-- | What the path into the pool needs of a store that follows a node,
+-- with the follower once it runs: whether the best block of the database
+-- is the node's best block, how far the store is from it, and whether it
+-- took a block back. There is no peer in this mode: the node is a feed
+-- ('withFeed'), which is a source, a node of the operator, answers in
+-- order and is trusted, whatever the functions about peers say.
+followIngestCfg ::
+  StoreConfig ->
+  DatabaseReader ->
+  Maybe Member ->
+  IORef (Maybe Follower) ->
+  IngestConfig
+followIngestCfg cfg db member ref =
+  IngestConfig
+    { net = cfg.net,
+      config = sweeps cfg,
+      member,
+      inSync = ask followerSynced False,
+      source = \_ -> return False,
+      own = \_ -> return False,
+      inOrder = \_ -> return False,
+      fromRpc = \_ -> return False,
+      behind = ask followerBehind 0,
+      reverted = ask followerReverted False,
+      fleet = fleetPool db <$> member,
+      stats = cfg.stats,
+      logger = withSource "Ingest" cfg.logger
+    }
+  where
+    -- before the follower runs, the store is in sync with nothing
+    ask :: (Follower -> IO x) -> x -> IO x
+    ask f none = readIORef ref >>= maybe (return none) f
+
+-- | The bounds and the waits of the path into the pool, from the
+-- configuration.
+sweeps :: StoreConfig -> Ingest.Config
+sweeps cfg =
+  defaultConfig
+    { sweepWait = max 1 (round (cfg.mempoolWait * 1000)),
+      sweepGap = cfg.clocks.readGap,
+      sweepFast = cfg.clocks.readFast,
+      sweepEvery = cfg.clocks.readEvery
+    }
+
+-- | What the fleet says of its pool (t'Haskoin.Store.Ingest.Run.FleetPool'). The tip first, then
+-- the count of emptyings: the member counts an emptying of the pool
+-- before it notes the tip that emptied it ('Haskoin.Store.Fleet.Member.memberTick'), so a tip read
+-- here comes with its emptying.
+fleetPool :: DatabaseReader -> Member -> IO FleetPool
+fleetPool db m = do
+  tip <- readTVarIO m.tip
+  best <- Q.getBestBlock db
+  emptied <- readTVarIO m.refills
+  let atTip = case (tip, best) of
+        (Just t, Just b) -> t == b
+        -- no tip, or no block: the pool is at no block of this store's
+        _ -> False
+  return FleetPool {emptied, atTip}
+
+-- | The height of the tip of the fleet, by its record in the database; a
+-- tip that the store does not have counts as the lowest, and holds a
+-- fold.
+fleetHeightOf :: DatabaseReader -> Maybe Member -> IO (Maybe BlockHeight)
+fleetHeightOf db = \case
+  Nothing -> return Nothing
+  Just m ->
+    memberTip m >>= \case
+      Nothing -> return Nothing
+      Just tip -> case decode tip of
+        Left _ -> return (Just 0)
+        Right h -> Just . maybe 0 (.height) <$> Q.getBlock db h
+
+-- | Of the generations of the settled files, those that no view of the
+-- fleet names any more.
+retiredOf :: Maybe Member -> Word64 -> Set.Set Word64 -> IO (Set.Set Word64)
+retiredOf member current files = case member of
+  Nothing -> return (Set.delete current files)
+  Just m -> retiredGenerations m.views current files
+
+-- | How the mempool stands, for @\/health@, from what the path into the
+-- pool last said.
+mempoolOf :: IngestState -> MempoolHealth
+mempoolOf path =
+  MempoolHealth
+    { sources = fromIntegral path.sources,
+      dirty = path.dirty,
+      known = fromIntegral path.known,
+      held = fromIntegral path.held,
+      synced = path.standing == PoolSynced,
+      sourced = path.sources > 0,
+      -- the same state as @synced@: a pool that is synced is primed
+      primed = path.everSynced
+    }
+
+-- | Start the peer-to-peer node, the validation, the member of the fleet,
+-- the path into the pool and the block store, in that order; forward the
+-- events of the node to them while the action runs.
+withPeers ::
+  StoreConfig ->
+  Maybe Redis.Connection ->
+  DatabaseReader ->
+  Publisher StoreEvent ->
+  (Started -> IO a) ->
+  IO a
+withPeers cfg redis db pub action =
   withPublisher $ \node_pub ->
     withSubscription node_pub $ \node_sub -> do
       serving <- newServing cfg.net db
       withNode (nodeCfg cfg db node_pub serving) $ \node -> do
-        writeIORef operator.alone (onlyNodePeer cfg node)
         validation <- storeValidation cfg node db
         member <- storeMember cfg redis db (fst <$> validation)
         -- whether the store ever had the blocks of its nodes
@@ -275,20 +583,18 @@ withStoreNode cfg operator redis db pub action =
                     NodeParts
                       { peerMgr = node.peerMgr,
                         chain = node.chain,
-                        ingest,
                         connect = cfg.connect,
-                        validation,
-                        nodeLinks = operator.links
+                        validation
                       }
               action
                 Started
-                  { parts,
+                  { parts = Just parts,
+                    ingest,
                     chainView = nodeChainView cfg.net node.chain,
-                    health = nodeHealth cfg db parts block_store,
-                    block = block_store,
+                    health = nodeHealth cfg db parts ingest block_store,
+                    block = Just block_store,
                     member,
-                    p2p = node,
-                    serving
+                    p2p = Just (node, serving)
                   }
 
 -- | The chain as its readers see it, from the header chain of haskoin-node:
@@ -320,29 +626,28 @@ nodeChainView net ch =
     byMtp q node = fmap (\t -> fromIntegral t `compare` q) <$> mtp node
 
 -- | What @\/health@ and @\/peers@ read of the peer-to-peer node, the
--- validation and the path into the pool: the one implementation of
--- t'NodeHealth' while the store takes its blocks from peers. Temporary: a
--- store that follows a bitcoind reports on the node instead.
---
--- The node of the operator through its RPC is a peer of the peer manager,
--- and is left out of the peers: @\/health@ names its connections apart.
-nodeHealth :: StoreConfig -> DatabaseReader -> NodeParts -> BlockStore -> NodeHealth
-nodeHealth cfg db parts block =
+-- validation and the path into the pool, for a store of peers.
+-- Temporary: it goes with the peer-to-peer node ('followHealth' is the
+-- other mode).
+nodeHealth :: StoreConfig -> DatabaseReader -> NodeParts -> Ingester -> BlockStore -> NodeHealth
+nodeHealth cfg db parts ingest block =
   NodeHealth
     { peerCount = length <$> network,
       peers = mapMaybe peerInfo <$> network,
-      links = linksOf parts.nodeLinks,
+      -- no node is followed
+      links = return [],
       consensus = consensusHealth <$> blockStoreConsensus block,
       -- what the store validates is said with its health, and decides
       -- nothing of it ("Haskoin.Store.Validate.Status")
       validation = validationStatus cfg.net db parts.validation,
       -- how the store stands with the mempool of its nodes is what the
       -- path into the pool last said
-      mempool = mempoolOf <$> ingestState parts.ingest,
-      pending = (.pending) <$> ingestState parts.ingest
+      mempool = mempoolOf <$> ingestState ingest,
+      pending = (.pending) <$> ingestState ingest,
+      asked = return ()
     }
   where
-    network = filter ((/= nodePeerAddress) . (.address)) <$> getPeers parts.peerMgr
+    network = getPeers parts.peerMgr
     peerInfo op = do
       ver <- op.version
       return
@@ -354,65 +659,9 @@ nodeHealth cfg db parts block =
             services = ver.services,
             relay = ver.relay
           }
-    mempoolOf :: IngestState -> MempoolHealth
-    mempoolOf path =
-      MempoolHealth
-        { sources = fromIntegral path.sources,
-          dirty = path.dirty,
-          known = fromIntegral path.known,
-          held = fromIntegral path.held,
-          synced = path.standing == PoolSynced,
-          sourced = path.sources > 0,
-          -- the same state as @synced@: a pool that is synced is primed
-          primed = path.everSynced
-        }
-
--- | The connections to the node of the operator, now: its RPC, and its
--- ZeroMQ socket if the store was given one. None for a store without
--- @--node-rpc@.
-linksOf :: Maybe NodeLinks -> IO [NodeLink]
-linksOf = \case
-  Nothing -> return []
-  Just ls -> do
-    rpc <- readTVarIO ls.rpc
-    zmq <- mapM readTVarIO ls.zmq
-    return (NodeLink "json-rpc" rpc : [NodeLink "zmq" up | Just up <- [zmq]])
-
--- | The configuration of a store that has the RPC of a node, with that
--- node as one more of its peers ("Haskoin.Store.NodePeer"): it is named
--- among the peers that the store was given, and a connection to its
--- address is a pipe in memory. Any other store is left as it is. With
--- whether no other node of the operator is a peer of the store.
---
--- The address of its ZeroMQ socket is expected with it. A store without
--- it has the peer all the same, which then asks the node every five
--- seconds, and says so with a warning here and in its health.
---
--- An address of ZeroMQ that cannot be read stops the store, as any
--- option that makes no sense does.
---
--- Given too is whether each connection to the node is up, a t'NodeLinks',
--- for @\/health@. The node takes a slot of the peer manager, which counts
--- it among its peers: the store gives that one more slot ('nodeCfg'),
--- so that @--max-peers@ counts the peers of the network alone.
-withNodePeer :: IO Bool -> StoreConfig -> IO (StoreConfig, Maybe NodeLinks)
-withNodePeer alone cfg = case cfg.nodePeerRpc of
-  Just url -> do
-    zmq <- forM cfg.nodePeerZmq (either (throwIO . userError) return . parseZmqAddress)
-    session <- nodeSession cfg.nodePeerRpcSocket
-    links <- newNodeLinks (isJust zmq)
-    let logger = withSource "Node RPC" cfg.logger
-        peer = NodePeer {net = cfg.net, session, url, zmq, every = cfg.clocks.nodePoll, alone, links, logger}
-        connect sa
-          | sa == nodePeerAddress = nodePeerConnect peer
-          | otherwise = cfg.connect sa
-    when (isNothing zmq) (logAt LevelWarn logger lacksZmq)
-    return (cfg {initPeers = cfg.initPeers <> [nodePeerName], connect} :: StoreConfig, Just links)
-  Nothing -> return (cfg, Nothing)
-
--- | Whether a peer is a node of the operator: the node that the store has
--- through its RPC, always, and those that the store was given
--- ('initPeers'), unless it was told that they are not ('foreignPeers').
+-- | Whether a peer is a node of the operator: those that the store was
+-- given ('initPeers'), unless it was told that they are not
+-- ('foreignPeers').
 --
 -- A peer is known by its address, as haskoin-node names a peer, and the
 -- names of 'initPeers' are resolved here as haskoin-node resolves them
@@ -422,23 +671,10 @@ withNodePeer alone cfg = case cfg.nodePeerRpc of
 -- should not be.
 ownPeer :: StoreConfig -> Peer -> IO Bool
 ownPeer cfg p
-  | isNodePeer p = return (isJust cfg.nodePeerRpc)
   | cfg.foreignPeers = return False
   | otherwise = do
       given <- concat <$> mapM (toSockAddr cfg.net) cfg.initPeers
       return (show p `elem` map show given)
-
--- | Whether a peer is the node that the store has through its RPC.
-isNodePeer :: Peer -> Bool
-isNodePeer p = show p == show nodePeerAddress
-
--- | Whether no node of the operator is a peer of the store now but the
--- one that it has through its RPC: every other peer is a stranger, or
--- there is none.
-onlyNodePeer :: StoreConfig -> Node -> IO Bool
-onlyNodePeer cfg node = do
-  peers <- getPeers node.peerMgr
-  not . or <$> mapM (ownPeer cfg . (.mailbox)) (filter (not . isNodePeer . (.mailbox)) peers)
 
 -- | The validation of a store that validates, with the chain of the blocks
 -- that passed it: the header chain of the node, which keeps the marks of
@@ -486,23 +722,12 @@ blockStoreCfg cfg node pub db member ingest validation =
       blockPing = cfg.blockPing,
       stats = cfg.stats,
       validation,
-      -- the node of the operator through its RPC is trusted
-      -- ('Haskoin.Store.Validate.FromOwnNode')
-      trusted = \p -> isJust cfg.nodePeerRpc && isNodePeer p,
+      -- no peer is a node whose word is taken: a store that follows a
+      -- node has no block store of peers
+      trusted = const False,
       settled = cfg.settled,
-      -- the tip of the fleet, by its record in the database; a tip that
-      -- the store does not have counts as the lowest, and holds a fold
-      fleetHeight = case member of
-        Nothing -> return Nothing
-        Just m ->
-          memberTip m >>= \case
-            Nothing -> return Nothing
-            Just tip -> case decode tip of
-              Left _ -> return (Just 0)
-              Right h -> Just . maybe 0 (.height) <$> Q.getBlock db h,
-      retired = \current files -> case member of
-        Nothing -> return (Set.delete current files)
-        Just m -> retiredGenerations m.views current files,
+      fleetHeight = fleetHeightOf db member,
+      retired = retiredOf member,
       logger = withSource "BlockStore" cfg.logger
     }
 
@@ -527,13 +752,7 @@ ingestCfg ::
 ingestCfg begun lastBest cfg node db member validation =
   IngestConfig
     { net = cfg.net,
-      config =
-        defaultConfig
-          { sweepWait = max 1 (round (cfg.mempoolWait * 1000)),
-            sweepGap = cfg.clocks.readGap,
-            sweepFast = cfg.clocks.readFast,
-            sweepEvery = cfg.clocks.readEvery
-          },
+      config = sweeps cfg,
       member,
       -- The first time, the headers too: while the node still takes
       -- them, two thousand at a time, the database catches up with the
@@ -557,12 +776,10 @@ ingestCfg begun lastBest cfg node db member validation =
             return headers,
       source = \p -> (== Allowed) <$> judgeMessage p MMempool,
       own = ownPeer cfg,
-      -- the thread of the node through its RPC answers one message after
-      -- the other ("Haskoin.Store.NodePeer")
-      inOrder = return . isNodePeer,
-      -- its transactions are trusted, as its blocks are
-      -- ('Haskoin.Store.Fleet.Member.memberOfferFromNode')
-      fromRpc = \p -> return (isJust cfg.nodePeerRpc && isNodePeer p),
+      -- no peer answers in order: the node that a store follows is a
+      -- feed, in the other mode
+      inOrder = \_ -> return False,
+      fromRpc = \_ -> return False,
       behind = do
         top <- chainGetBest node.chain
         here <- maybe (return Nothing) (chainGetBlock node.chain) =<< Q.getBestBlock db
@@ -597,20 +814,7 @@ ingestCfg begun lastBest cfg node db member validation =
                   _ -> return True
           -- the first look, or the same block
           _ -> return False,
-      -- The tip first, then the count of emptyings: the member counts an
-      -- emptying of the pool before it notes the tip that emptied it
-      -- ('memberTick'), so a tip read here comes with its emptying.
-      fleet =
-        member <&> \m -> do
-          tip <- readTVarIO m.tip
-          best <- Q.getBestBlock db
-          emptied <- readTVarIO m.refills
-          let atTip = case (tip, best) of
-                (Just t, Just b) -> t == b
-                -- no tip, or no block: the pool is at no block of this
-                -- store's
-                _ -> False
-          return FleetPool {emptied, atTip},
+      fleet = fleetPool db <$> member,
       stats = cfg.stats,
       logger = withSource "Ingest" cfg.logger
     }
@@ -621,17 +825,16 @@ ingestCfg begun lastBest cfg node db member validation =
 -- store, and every transaction that enters the pool of the fleet, of the
 -- events given, is passed to the node to announce ('relayPool').
 withServing :: StoreConfig -> Started -> Publisher StoreEvent -> IO a -> IO a
-withServing cfg started events action
-  | not cfg.peering.serve = action
-  | otherwise = do
-      let late = Late {chain = node.chain, block = started.block, member = started.member}
-      atomically (writeTVar serving.late (Just late))
-      tellTip node serving.db
-      withSubscription events $ \sub ->
-        withAsync (relayPool serving node sub) $ \a -> link a >> action
-  where
-    serving = started.serving
-    node = started.p2p
+withServing cfg started events action = case (started.p2p, started.block) of
+  (Just (node, serving), Just block) | cfg.peering.serve -> do
+    let late = Late {chain = node.chain, block, member = started.member}
+    atomically (writeTVar serving.late (Just late))
+    tellTip node serving.db
+    withSubscription events $ \sub ->
+      withAsync (relayPool serving node sub) $ \a -> link a >> action
+  -- a store that does not serve, or that follows a node and has no
+  -- peer-to-peer node
+  _ -> action
 
 -- | Tell the node of the best block of the store, if its header chain has
 -- it, as the tip of the application has moved ('nodeNewTip'): its peers
@@ -653,9 +856,7 @@ nodeCfg ::
   NodeConfig
 nodeCfg cfg db pub serving =
   NodeConfig
-    { -- the node through its RPC takes a slot, and is no peer of the
-      -- network: --max-peers counts those alone
-      maxPeers = cfg.maxPeers + (if isJust cfg.nodePeerRpc then 1 else 0),
+    { maxPeers = cfg.maxPeers,
       db = db.db,
       cf = Nothing,
       peers = cfg.initPeers,

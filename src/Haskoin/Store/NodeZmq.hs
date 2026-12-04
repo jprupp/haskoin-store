@@ -42,6 +42,15 @@
 -- when it enters the mempool, and again when a block that has it becomes
 -- the tip.
 --
+-- A message of @sequence@ is a hash, a letter and, for the two letters of
+-- the mempool, its sequence number in eight bytes, least significant
+-- first: @C@ a block connected, @D@ a block disconnected, @A@ a
+-- transaction added to the mempool, @R@ one removed from it other than by
+-- a block. A block disconnected is published one by one, on its own: a
+-- node told to forget blocks (@invalidateblock@, @parkblock@) publishes no
+-- @hashblock@, since no block becomes its tip, and on Bitcoin Core this is
+-- the only word of it ('SequenceEvent').
+--
 -- = What it does not give
 --
 -- The socket only publishes. Nothing can be asked of it, a subscriber
@@ -76,6 +85,8 @@ module Haskoin.Store.NodeZmq
 
     -- * What the store hears
     Heard (..),
+    SequenceEvent (..),
+    sequenceEvent,
     hearNode,
   )
 where
@@ -298,20 +309,54 @@ data Heard
     HeardTxs ![TxHash]
   | -- | a block became the tip of the node
     HeardBlock !BlockHash
+  | -- | what the node published on @sequence@, in the order in which it
+    -- came: Bitcoin Core only, and only if it publishes that topic
+    -- (@-zmqpubsequence@) where it publishes the others
+    HeardSequence ![SequenceEvent]
   | -- | something may not have been heard: the subscription was just
     -- made, or the counter of a topic skipped. Only a reading of the
     -- mempool of the node brings back what was lost.
     Missed
   deriving (Eq, Show)
 
+-- | A message of the topic @sequence@ of Bitcoin Core. The events of
+-- blocks are read; those of the mempool are kept as the node published
+-- them, for what follows the node's mempool to read: what follows its
+-- chain needs only to know that the chain moved.
+data SequenceEvent
+  = -- | @C@: the node connected this block to its best chain
+    BlockConnected !BlockHash
+  | -- | @D@: the node disconnected this block from its best chain
+    BlockDisconnected !BlockHash
+  | -- | @A@ or @R@: a change of the mempool, the whole body as published
+    MempoolEvent !ByteString
+  deriving (Eq, Show)
+
+-- | Read the body of a message of @sequence@: 'Nothing' if it is none
+-- that Bitcoin Core publishes (a hash of 32 bytes, then @C@ or @D@ alone,
+-- or @A@ or @R@ with eight bytes of a sequence number).
+sequenceEvent :: ByteString -> Maybe SequenceEvent
+sequenceEvent body = case B.unpack (B.drop 32 body) of
+  [0x43] -> BlockConnected <$> hash
+  [0x44] -> BlockDisconnected <$> hash
+  l : rest | l `elem` [0x41, 0x52], length rest == 8 -> Just (MempoolEvent body)
+  _ -> Nothing
+  where
+    hash = either (const Nothing) Just (decode (B.reverse (B.take 32 body)))
+
 -- | Subscribe to the transactions and blocks of a node (@hashtx@,
--- @hashblock@) and say what is heard. It does not return, and ends with an
--- exception when the connection does: the caller makes it again.
+-- @hashblock@), and to its changes of chain and mempool (@sequence@, which
+-- Bitcoin Cash Node does not have and does not publish), and say what is
+-- heard. It does not return, and ends with an exception when the
+-- connection does: the caller makes it again.
 --
 -- The ids of transactions are given together when they come together, at
 -- most a thousand at once: a block that becomes the tip publishes every
 -- transaction that it has, thousands in one go, and the path into the pool
--- asks the pool about a thousand ids in one question, or about one.
+-- asks the pool about a thousand ids in one question, or about one. The
+-- events of @sequence@ are given together the same way, and apart from
+-- the ids: each of the two is in the order in which it came, and a block
+-- or a loss comes after what came before it.
 --
 -- 'Missed' is said first, since what the node took before the
 -- subscription was made was not heard, and again whenever the counter of a
@@ -324,25 +369,31 @@ hearNode address tell = do
         seen <- Map.lookup m.topic <$> readIORef counters
         modifyIORef' counters (Map.insert m.topic m.number)
         forM_ seen $ \before -> when (m.number /= before + 1) (atomically (writeTQueue queue Nothing))
-        when (B.length m.body == 32) (atomically (writeTQueue queue (Just (m.topic, B.reverse m.body))))
+        atomically (writeTQueue queue (Just (m.topic, m.body)))
       -- what waits, in the order in which it came: runs of transactions
-      -- together, a block or a loss by itself
+      -- and of events of the sequence together, a block or a loss by
+      -- itself
       batches = forever $ do
         first <- atomically (readTQueue queue)
         -- what comes within a moment comes with it
         threadDelay 20000
         rest <- atomically (flushTQueue queue)
-        go [] (first : rest)
-      go txs [] = flush txs
-      go txs (item : items) = case item of
+        go [] [] (first : rest)
+      go txs evs [] = flush txs evs
+      go txs evs (item : items) = case item of
         Just ("hashtx", h)
-          | Right t <- decode h ->
-              if length txs >= 999 then flush (t : txs) >> go [] items else go (t : txs) items
+          | Right t <- decode (B.reverse h) ->
+              if length txs >= 999 then flush (t : txs) evs >> go [] [] items else go (t : txs) evs items
         Just ("hashblock", h)
-          | Right b <- decode h -> flush txs >> tell (HeardBlock b) >> go [] items
-        Nothing -> flush txs >> tell Missed >> go [] items
-        _ -> go txs items
-      flush txs = unless (null txs) (tell (HeardTxs (reverse txs)))
+          | Right b <- decode (B.reverse h) -> flush txs evs >> tell (HeardBlock b) >> go [] [] items
+        Just ("sequence", body)
+          | Just e <- sequenceEvent body ->
+              if length evs >= 999 then flush txs (e : evs) >> go [] [] items else go txs (e : evs) items
+        Nothing -> flush txs evs >> tell Missed >> go [] [] items
+        _ -> go txs evs items
+      flush txs evs = do
+        unless (null txs) (tell (HeardTxs (reverse txs)))
+        unless (null evs) (tell (HeardSequence (reverse evs)))
       started = writeIORef counters Map.empty >> atomically (writeTQueue queue Nothing)
-  race_ batches (zmqSubscribe address ["hashtx", "hashblock"] started deliver)
+  race_ batches (zmqSubscribe address ["hashtx", "hashblock", "sequence"] started deliver)
   throwIO ZmqClosed

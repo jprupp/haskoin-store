@@ -1251,7 +1251,7 @@ trySyncing self =
 --   follows it again.
 --
 -- The fold keeps the fold depth of blocks above the fold height
--- ('foldDue'), so every reorganisation up to that depth is a revert of
+-- ('Haskoin.Store.BlockStore.Import.foldDue'), so every reorganisation up to that depth is a revert of
 -- the tip layer, and this does not stop it.
 awaitsHeaders :: BlockStore -> IO Bool
 awaitsHeaders self =

@@ -24,13 +24,16 @@ module Haskoin.Store.NodeAxiomsSpec (spec) where
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (async, wait, withAsync)
 import Control.Exception (IOException, bracket, try)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (elemIndex, sort)
 import Data.Maybe (mapMaybe)
 import Data.Serialize (encode, runGet, runPut)
+import Data.Aeson (Value (..))
+import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Foldable (toList)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -49,6 +52,7 @@ import Haskoin
     TxHash (..),
     VarString (..),
     Version (..),
+    blockHashToHex,
     doubleSHA256,
     encodeHex,
     getMessage,
@@ -62,7 +66,13 @@ import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, submit, withBed, withBedOf)
 import Haskoin.Store.NodeRpc (RpcFailure (..), nodeFeed, nodeSession)
-import Haskoin.Store.NodeZmq (ZmqMessage (..), parseZmqAddress, zmqSubscribe)
+import Haskoin.Store.NodeZmq
+  ( SequenceEvent (..),
+    ZmqMessage (..),
+    parseZmqAddress,
+    sequenceEvent,
+    zmqSubscribe,
+  )
 import Network.Socket (Socket, close)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
@@ -95,6 +105,9 @@ spec = do
       on "publishes over ZeroMQ" $
         it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
           withBed kind publishes
+      on "told to forget a block of a coinbase alone" $
+        it "publishes no new tip, but the id of the coinbase, and on Bitcoin Core the block disconnected (F3)" $
+          withBed kind (forgets kind)
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -155,6 +168,52 @@ publishes bed = do
         zipWith (-) (drop 1 numbers) numbers `shouldSatisfy` all (== 1)
       _ -> expectationFailure "Not two transactions"
 
+-- | F3. A node told to forget its tip (@invalidateblock@), a block that
+-- holds its coinbase alone, connects no block and publishes no
+-- @hashblock@. It publishes the id of each transaction of the block that
+-- it disconnects, the coinbase too, on @hashtx@; and Bitcoin Core says
+-- that block disconnected on @sequence@ (@D@), which Bitcoin Cash Node
+-- does not have. A store that follows its node hears a forced disconnect
+-- by these ("Haskoin.Store.Follower"), and this is also the test of
+-- 'sequenceEvent' against what Bitcoin Core publishes.
+forgets :: NodeKind -> Bed -> IO ()
+forgets kind bed = do
+  heard <- newIORef []
+  ready <- newEmptyMVar
+  where' <- either fail return (parseZmqAddress bed.node.zmq)
+  -- what the mempool has goes into a first block, so that the second
+  -- holds its coinbase alone
+  void (generateTo bed.node 1 bed.miner)
+  only <-
+    generateTo bed.node 1 bed.miner >>= \case
+      [h] -> return h
+      hs -> fail ("Unexpected blocks found: " <> show (length hs))
+  coinbase <-
+    rpc bed.node "getblock" [String only] >>= \case
+      Object o | Just (Array txs) <- KeyMap.lookup "tx" o, [String c] <- toList txs -> return c
+      _ -> fail "Not a block of a coinbase alone"
+  let topics = ["hashtx", "hashblock", "sequence"]
+      listen = zmqSubscribe where' topics (putMVar ready ()) (\m -> modifyIORef' heard (m :))
+      of' t = filter ((== t) . (.topic)) . reverse <$> readIORef heard
+  withAsync listen $ \_ -> do
+    timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
+    -- a publisher takes a moment to act on a subscription, and the
+    -- blocks found above may be published only now
+    threadDelay 1000000
+    writeIORef heard []
+    void (rpc bed.node "invalidateblock" [String only])
+    threadDelay 2000000
+    txs <- of' "hashtx"
+    tips <- of' "hashblock"
+    length tips `shouldBe` 0
+    events <- mapMaybe (sequenceEvent . (.body)) <$> of' "sequence"
+    case kind of
+      -- one event, and of no other block: no block was connected
+      BitcoinCore -> [blockHashToHex h | BlockDisconnected h <- events] `shouldBe` [only]
+      BitcoinCashNode -> length events `shouldBe` 0
+    -- as the RPC writes an id: the reverse of its bytes
+    map (encodeHex . (.body)) txs `shouldBe` [coinbase]
+
 -- | A1. The node takes one transaction, a peer connects, and the node
 -- takes another: the peer is told of the second once, and of the first
 -- never.
@@ -213,8 +272,8 @@ sendsParents kind bed = do
 -- than fourteen transactions a second for a while, however fast the
 -- store is, unless it asks the node for its mempool, which has them all
 -- (A2). The path into the pool reads a peer of the network by no clock,
--- and is behind for that long: the node of the operator through its RPC
--- and ZeroMQ names what it takes at once ("Haskoin.Store.NodePeer").
+-- and is behind for that long: the node that a store follows names what it
+-- takes at once, over ZeroMQ ("Haskoin.Store.Node.Link").
 namesAtItsPace :: NodeKind -> Bed -> IO ()
 namesAtItsPace kind bed = do
   roots <- fund bed 800

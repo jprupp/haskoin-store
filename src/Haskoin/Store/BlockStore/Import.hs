@@ -63,7 +63,16 @@ import Data.Text (Text)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word64)
-import Haskoin (Block (..), BlockHash (..), BlockHeader (..), BlockHeight, BlockNode (..), Network (..), blockHashToHex, headerHash)
+import Haskoin
+  ( Block (..),
+    BlockHash (..),
+    BlockHeader (..),
+    BlockHeight,
+    BlockNode (..),
+    Network (..),
+    blockHashToHex,
+    headerHash,
+  )
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q

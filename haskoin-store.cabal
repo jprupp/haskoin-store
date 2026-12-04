@@ -125,6 +125,7 @@ library
       Haskoin.Store.Fleet.XPub
       Haskoin.Store.Fleet.XPub.Decide
       Haskoin.Store.Follow
+      Haskoin.Store.Follower
       Haskoin.Store.Ingest
       Haskoin.Store.Ingest.Ledger
       Haskoin.Store.Ingest.Run
@@ -142,7 +143,6 @@ library
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
-      Haskoin.Store.NodePeer
       Haskoin.Store.NodeRpc
       Haskoin.Store.NodeZmq
       Haskoin.Store.Outage
@@ -640,6 +640,7 @@ test-suite spec
       Haskoin.Store.Fleet.XPubDecideSpec
       Haskoin.Store.Fleet.XPubSpec
       Haskoin.Store.FleetSpec
+      Haskoin.Store.FollowSpec
       Haskoin.Store.Histories
       Haskoin.Store.Ingest.LedgerSpec
       Haskoin.Store.Ingest.Model

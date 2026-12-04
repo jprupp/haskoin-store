@@ -219,7 +219,10 @@ nodeContainerAt i kind =
             -- releases of Bitcoin Cash Node stop serving RPC some months
             -- after they come out unless told not to
             BitcoinCashNode -> ["-expire=0"]
-            BitcoinCore -> [],
+            -- each block connected and disconnected, a block that it is
+            -- told to forget included, which publishes no hashblock;
+            -- Bitcoin Cash Node has no such topic
+            BitcoinCore -> ["-zmqpubsequence=" <> zmqAddress],
       endpoints =
         [ Bridged ("rpc" <> suffix i) rpcPort,
           Bridged ("p2p" <> suffix i) p2pPort,

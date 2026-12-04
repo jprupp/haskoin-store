@@ -7211,10 +7211,10 @@ components:
             - $ref: '#/components/schemas/MaxHealth'
         peers:
           description: |
-            Connected peers of the network. The node of `--node-rpc` is no
-            peer and is not counted: its RPC and its ZeroMQ socket are named
-            in `nodes`. While its RPC is connected no peer is needed, and
-            `min` is 0; otherwise `min` is `--min-peers`.
+            Connected peers of the network: none for a server that follows
+            a node (`--node-rpc`), whose RPC and ZeroMQ socket are named in
+            `nodes`. While its RPC is connected no peer is needed, and `min`
+            is 0; otherwise `min` is `--min-peers`.
           allOf:
             - $ref: '#/components/schemas/CountHealth'
             - type: object
@@ -7227,9 +7227,9 @@ components:
                 nodes:
                   type: array
                   description: |
-                    The connections to the node of `--node-rpc`: its RPC, and
-                    its ZeroMQ socket if the store was given one. Empty for a
-                    store without `--node-rpc`.
+                    The connections to the node that the server follows
+                    (`--node-rpc`): its RPC and its ZeroMQ socket. Empty for a
+                    server without `--node-rpc`.
                   items:
                     type: object
                     properties:
@@ -7425,9 +7425,9 @@ components:
           description: |
             What the operator of the server should put right in how it is set
             up, a sentence each, for people. Left out when there is none. A
-            warning decides nothing of `ok`. There is one so far: the server
-            has the RPC of its node and not its ZeroMQ socket, and asks the
-            node every five seconds for what the socket would announce.
+            warning decides nothing of `ok`. There is none now: the one
+            there was, the RPC of a node without its ZeroMQ socket, is refused
+            when the server starts.
           items:
             type: string
         net:

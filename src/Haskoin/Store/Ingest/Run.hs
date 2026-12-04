@@ -72,13 +72,12 @@
 --
 -- The machine takes a peer to have named its whole mempool when as long
 -- passed as it is given: the protocol has no word for the end of the
--- answer. The node that a store has through its RPC as a peer
--- ("Haskoin.Store.NodePeer") has one: it answers each message in the
--- order that it came, so a ping sent after @mempool@ comes back after the
--- whole answer, and its pong is the end of it ('inOrder'). The runner then
--- tells the machine that this source has answered ('Answered'). Bitcoin
--- Core answers a ping before the @mempool@ that came first, and the ping
--- is sent to no other peer for that.
+-- answer. A feed has one: its reading of the mempool is one answer of the
+-- RPC, and once it is in the runner tells the machine that this source
+-- has answered ('Answered'). A peer that answers each message in the
+-- order that it came would have one too, the pong of a ping sent after
+-- @mempool@ ('inOrder'); no peer does now. Bitcoin Core answers a ping
+-- before the @mempool@ that came first.
 module Haskoin.Store.Ingest.Run
   ( Ingester,
     IngestConfig (..),
@@ -194,14 +193,15 @@ data IngestConfig = IngestConfig
     own :: !(Peer -> IO Bool),
     -- | whether a peer answers every message in the order that it came,
     -- so that the pong of a ping sent after @mempool@ is the end of the
-    -- answer: the node that the store has through its RPC
-    -- ("Haskoin.Store.NodePeer"), and no node of the network
+    -- answer: no node of the network does, and the store gives false for
+    -- every peer since the node that it had through its RPC as a peer
+    -- became a feed
     inOrder :: !(Peer -> IO Bool),
-    -- | whether a peer is the node that the store has through its RPC
-    -- ("Haskoin.Store.NodePeer"), whose transactions are trusted, as those
-    -- of a feed are: they are offered to the pool without their scripts
-    -- ('memberOfferFromNode'). A node of the operator over the
-    -- peer-to-peer protocol is not: that connection is not authenticated.
+    -- | whether a peer's transactions are trusted, as those of a feed
+    -- are: offered to the pool without their scripts
+    -- ('memberOfferFromNode'). The store gives false for every peer: a
+    -- node of the operator over the peer-to-peer protocol is not trusted
+    -- so, since that connection is not authenticated.
     fromRpc :: !(Peer -> IO Bool),
     -- | how many blocks the store has to take back and take in to have
     -- the best header of its node: 0 when it has it. A move of more than
@@ -340,11 +340,11 @@ witnessCame tx w
 -- (@MSG_TX@) on one without.
 --
 -- A peer that does not relay by witness id is never asked by one: BIP 339
--- allows @MSG_WTX@ only between peers that negotiated it, and the node of
--- the operator through its RPC ("Haskoin.Store.NodePeer") answered nothing
--- to it, so that a transaction without a witness, whose witness id is its
--- id, that the node published and a peer named by witness id, waited
--- twenty seconds for the patience of the machine.
+-- allows @MSG_WTX@ only between peers that negotiated it, and a peer that
+-- did not answers nothing to it: a transaction without a witness, whose
+-- witness id is its id, that a node published and a peer named by witness
+-- id, waited twenty seconds for the patience of the machine when the node
+-- of the operator was such a peer.
 witnessKind :: Network -> Bool -> Witnessed -> TxHash -> InvType
 witnessKind net relays w h
   | relays && HashSet.member h w.asked = InvWTx
@@ -882,7 +882,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
             -- Only a block has a coinbase, and no mempool: one is not
             -- taken in, whoever sent it. A node gives the coinbase of a
             -- block that is no longer in its chain, and publishes its id
-            -- when it takes the block back ("Haskoin.Store.NodePeer"). To
+            -- when it takes the block back ("Haskoin.Store.NodeZmq"). To
             -- the machine the peer does not have it, as if it had said so.
             | coinbase tx -> return (run, [Missing k [txHash tx] | Just k <- [keyOf run from]])
             -- A transaction with a witness, on a network that has none:

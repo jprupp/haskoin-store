@@ -14,14 +14,13 @@
 -- = Why a record
 --
 -- The web server reports on parts that it does not run: the peer manager
--- of haskoin-node, the RPC and the ZeroMQ socket of the node
--- ("Haskoin.Store.NodePeer"), the block store's record of refused blocks
--- ("Haskoin.Store.Consensus"), the validation ("Haskoin.Store.Validate")
--- and the path of transactions into the pool ("Haskoin.Store.Ingest.Run").
--- The store is to follow a bitcoind instead of peers, and those parts go
--- or change; @\/health@ is then to report on the node in a section of its
--- own. A record lets that change swap the one place that builds it
--- ('Haskoin.Store.Manager.Node.nodeHealth') without touching the checks
+-- of haskoin-node or the link to the node that the store follows
+-- ("Haskoin.Store.Node.Link"), the block store's record of refused blocks
+-- or the follower's stop ("Haskoin.Store.Follower"), the validation
+-- ("Haskoin.Store.Validate") and the path of transactions into the pool
+-- ("Haskoin.Store.Ingest.Run"). A record lets each mode of the store
+-- build it in one place ('Haskoin.Store.Manager.Node.nodeHealth',
+-- 'Haskoin.Store.Manager.Node.followHealth') without touching the checks
 -- of the web server, which read only these fields.
 --
 -- = What is temporary
@@ -69,7 +68,12 @@ data NodeHealth = NodeHealth
     mempool :: !(STM MempoolHealth),
     -- | the transactions asked of peers and not received yet
     -- (@pending-txs@ of @\/health@)
-    pending :: !(STM Int)
+    pending :: !(STM Int),
+    -- | a request of @\/health@ came: a store that follows a node probes
+    -- its link ('Haskoin.Store.Node.Link.nodeAsked'), and answers without
+    -- waiting for it. Only a request calls it, never a clock: the health
+    -- that the web server works out by itself does not
+    asked :: !(IO ())
   }
 
 -- | One connection to the node of the operator, as the peers section of

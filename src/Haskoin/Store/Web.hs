@@ -265,7 +265,6 @@ import Haskoin.Store.Keeper qualified as K
 import Haskoin.Store.Ingest.Run (ingestNamedSTM)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (NodeHealth (..), NodeLink (..))
-import Haskoin.Store.NodePeer (lacksZmq)
 import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
@@ -490,18 +489,12 @@ data WebConfig = WebConfig
     accessLog :: !Bool,
     -- | URL of the JSON-RPC interface of a full node, with its user and
     -- password, to publish transactions through (@sendNode@); 'Nothing'
-    -- to publish through peers only. The store has it too, and has the
-    -- node as a peer through it ('Haskoin.Store.StoreConfig').
+    -- to publish through peers only. The store has it too, and follows
+    -- that node ('Haskoin.Store.StoreConfig').
     nodeRpc :: !(Maybe String),
     -- | a Unix socket to send the requests of 'nodeRpc' through, in place of
     -- the host and port of its URL, which are not used then
     nodeRpcSocket :: !(Maybe FilePath),
-    -- | where the node of 'nodeRpc' publishes over ZeroMQ
-    -- (@-zmqpubhashtx@, @-zmqpubhashblock@), as the store was told
-    -- ('Haskoin.Store.StoreConfig'). It is expected with 'nodeRpc': a
-    -- web server that has the RPC and not this says so in the warnings
-    -- of @\/health@ ("Haskoin.Store.NodePeer").
-    nodeZmq :: !(Maybe String),
     -- | a certificate and its private key, in files in PEM format, to
     -- serve HTTPS instead of HTTP; 'Nothing' for HTTP, which is the
     -- default
@@ -2179,15 +2172,21 @@ publishing st =
       holds = fmap heldOf . st.query.getTxData,
       coin = Publish.coinOf st.query,
       pool = poolSays,
-      peers = map (.address) . filter (maybe False (.relay) . (.version)) <$> getPeers own.node.peerMgr,
-      courier =
-        Publish.deliver
-          Publish.Courier
-            { net = own.net,
-              connect = own.node.connect,
-              patience = 10,
-              logger = withSource "Courier" st.config.logger
-            },
+      -- a store that follows a node has no peer: it publishes through the
+      -- RPC of its node ('direct'), and its courier is never called
+      peers = case own.node of
+        Just n -> map (.address) . filter (maybe False (.relay) . (.version)) <$> getPeers n.peerMgr
+        Nothing -> return [],
+      courier = case own.node of
+        Just n ->
+          Publish.deliver
+            Publish.Courier
+              { net = own.net,
+                connect = n.connect,
+                patience = 10,
+                logger = withSource "Courier" st.config.logger
+              }
+        Nothing -> \_ _ -> return Publish.Closed,
       fetch = Publish.askFor st.asking,
       note = \level -> logAt level (withSource "Publish" st.config.logger)
     }
@@ -2234,7 +2233,10 @@ askingLoop st = forever $ do
     inPool = \case
       Right td -> isJust td
       Left TipMoved -> False
-    ask h = getPeers own.node.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] own.node.ingest))
+    -- a store that follows a node hears of the transaction from its node,
+    -- which publishes it: there is no peer to ask
+    ask h = forM_ own.node $ \n ->
+      getPeers n.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] own.ingest))
 
 -- GET Mempool / Events --
 
@@ -3983,15 +3985,25 @@ handlePeers st _ =
 -- header, and the body says whether Redis answers in
 -- 'Haskoin.Store.Data.redis'.
 --
--- = The node of the operator
+-- = The node that the store follows
 --
--- The RPC and the ZeroMQ socket of the node of the operator (@--node-rpc@,
--- @--node-zmq@) are no peers: the peers section counts the peers of the
--- network alone, and names each of the two in a list of its own,
--- @nodes@, with whether it is connected ('withNodeLinks'). While the RPC
--- is connected, no peer is needed ('peerHealth'). Those fields are not of
--- t'HealthCheck' either: a client made with haskoin-store-data passes over
--- them.
+-- The RPC and the ZeroMQ socket of the node that the store follows
+-- (@--node-rpc@, @--node-zmq@) are no peers: the peers section counts the
+-- peers of the network alone, none for such a store, and names each of
+-- the two in a list of its own, @nodes@, with whether it is connected
+-- ('withNodeLinks'). While the RPC is connected, no peer is needed
+-- ('peerHealth'). Those fields are not of t'HealthCheck' either: a client
+-- made with haskoin-store-data passes over them.
+--
+-- Each request asks the store to look at its node
+-- ('Haskoin.Store.NodeHealth.asked'), and is answered without waiting for
+-- the look, from what the store knows: the RPC is connected if its last
+-- call answered. A call is given the time that the node gives a request
+-- of its own, thirty seconds (@-rpcservertimeout@,
+-- 'Haskoin.Store.rpcServerTimeout'), so a node that hangs is said to be
+-- disconnected by the requests that come that long after the first. The
+-- health that the web server works out by its clock asks nothing of the
+-- node (docs\/node.md).
 --
 -- = What the store validates
 --
@@ -4056,6 +4068,9 @@ handleHealth ::
   IO HealthCheck
 handleHealth st _ =
   withMetrics st (.health) $ do
+    -- a store that follows a node looks at it, without waiting: what the
+    -- look finds is in the answers of the next requests
+    st.config.store.nodeHealth.asked
     h <- readTVarIO st.health
     up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
@@ -4066,8 +4081,11 @@ handleHealth st _ =
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
     -- How the store stands with the mempool of its nodes, and the
     -- consensus, are what the parts that take them from the network say
-    -- now (t'NodeHealth').
-    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, peers, network, version, time, warnings} = h
+    -- now (t'NodeHealth'), and so are the peers and the link to the node,
+    -- which decide the fewest peers needed: a node found frozen fails the
+    -- health at once, not at the next check by the clock.
+    peers <- peerHealthCheck st.config
+    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, network, version, time, warnings} = h
     return
       HealthCheck
         { redis = Just up,
@@ -4205,9 +4223,10 @@ healthCheck cfg = do
         database = Nothing,
         mempool = Nothing,
         consensus = Nothing,
-        -- what the operator should put right, which decides nothing: a
-        -- node is expected with its RPC and its ZeroMQ socket both
-        warnings = [lacksZmq | isJust cfg.nodeRpc, isNothing cfg.nodeZmq],
+        -- what the operator should put right, which decides nothing:
+        -- nothing now, since the RPC of a node without its ZeroMQ socket,
+        -- the one configuration that drew a warning, is refused at start
+        warnings = [],
         ..
       }
 

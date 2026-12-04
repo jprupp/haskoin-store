@@ -44,7 +44,7 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Store.NodePeer (discoveryOn)
+import Haskoin.Store.Manager.Node (discoveryOn)
 import Haskoin.Store.NodeZmq (parseZmqAddress)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
@@ -469,7 +469,7 @@ config c = do
           "DISCOVER"
           ( unwords
               [ "Peer discovery: DNS seeds and the addresses that peers relay. On by default with no --peer",
-                "and no --node-rpc; with --node-rpc, only when given"
+                "and no --node-rpc; refused with --node-rpc, which follows a node and has no peers"
               ]
           )
   peers <-
@@ -853,7 +853,7 @@ config c = do
     option auto $
       metavar "COUNT"
         <> long "max-peers"
-        <> helpEnv "MAX_PEERS" "Do not connect to more than this many peers; the node of --node-rpc is not counted"
+        <> helpEnv "MAX_PEERS" "Do not connect to more than this many peers"
         <> showDefault
         <> value c.maxPeers
   statsd <-
@@ -932,10 +932,9 @@ config c = do
         <> helpEnv
           "NODE_RPC"
           ( unwords
-              [ "Publish transactions over the JSON-RPC of this full node, and through the peers when it fails;",
-                "take headers, blocks, transactions and the mempool from it; its blocks are trusted,",
-                "with no script run. No peer-to-peer connection unless --peer or --discover is given.",
-                "Give --node-zmq with it: without it the node is asked every five seconds, with a warning"
+              [ "Follow this full node over its JSON-RPC: take its best chain and its mempool, unchecked,",
+                "and publish transactions through it. Needs --node-zmq. The store then has no peers:",
+                "--peer and --discover are refused with it"
               ]
           )
         <> value c.nodeRpc
@@ -956,7 +955,7 @@ config c = do
           ( unwords
               [ "Where the node of --node-rpc publishes over ZeroMQ (its -zmqpubhashtx and -zmqpubhashblock),",
                 "such as tcp://127.0.0.1:28332 or ipc:///run/node/zmq.sock: the store hears of a transaction",
-                "and of a block as the node takes them. Expected with --node-rpc"
+                "and of a block as the node takes them. Needed with --node-rpc, and needs it"
               ]
           )
         <> value c.nodeZmq
@@ -1049,10 +1048,10 @@ networkReader s =
     Nothing -> Left ("--net " <> s <> ": unknown network; use one of " <> intercalate ", " (map (.name) allNets))
 
 -- | Parse the command line and run the store. If no peers are given and discovery
--- is off, discovery is turned on, unless the store has its node through
--- its RPC (@--node-rpc@, which is meant to come with @--node-zmq@): such a
--- store connects to no peer of the network unless it is given @--peer@ or
--- @--discover@ ('discoveryOn').
+-- is off, discovery is turned on, unless the store follows a node
+-- (@--node-rpc@ with @--node-zmq@): such a store has no peers, and
+-- @--peer@ or @--discover@ with it is refused ('discoveryOn',
+-- 'Haskoin.Store.Manager.Node.nodeMode').
 --
 -- A mistake of configuration, or something that the store needs and does
 -- not find (Redis, a free port, a database that no other store holds), is
@@ -1071,11 +1070,21 @@ main = handle startupError $ do
   when (c.mempoolWait < 1) $
     misconfigured "--mempool-wait (or MEMPOOL_WAIT) must be at least 1 second"
   -- the ZeroMQ socket announces, and what it announces is fetched over
-  -- the RPC: one without the other is no peer
+  -- the RPC: a store follows a node by both, or not at all
   when (not (null c.nodeZmq) && null c.nodeRpc) $
     misconfigured . T.unwords $
       [ "--node-zmq (or NODE_ZMQ) needs --node-rpc (or NODE_RPC):",
         "what the node publishes is fetched over its RPC"
+      ]
+  when (not (null c.nodeRpc) && null c.nodeZmq) $
+    misconfigured . T.unwords $
+      [ "--node-rpc (or NODE_RPC) needs --node-zmq (or NODE_ZMQ):",
+        "the store follows a node by what it publishes, and asks nothing on a clock"
+      ]
+  when (not (null c.nodeRpc) && (not (null c.peers) || c.discover)) $
+    misconfigured . T.unwords $
+      [ "--node-rpc (or NODE_RPC) cannot be given with --peer or --discover:",
+        "a store that follows a node has no peers"
       ]
   when (not (null c.nodeZmq)) $
     either (misconfigured . T.pack) (const (return ())) (parseZmqAddress c.nodeZmq)
@@ -1084,8 +1093,7 @@ main = handle startupError $ do
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
     (_, "") -> misconfigured "--tls-cert needs --tls-key: give both, or neither for plain HTTP"
     (certificate, key) -> checkReadable "--tls-cert" certificate >> checkReadable "--tls-key" key
-  -- a store that has its node through its RPC takes everything from it,
-  -- and connects to no peer of the network unless told to
+  -- a store that follows a node has no peers
   let discovering = discoveryOn c.discover (not (null c.peers)) (not (null c.nodeRpc))
   run $ let Config {..} = c in Config {discover = discovering, ..}
   where
@@ -1194,9 +1202,9 @@ run cfg =
             maxPeerLife = fromIntegral cfg.maxPeerLife,
             mempoolWait = fromIntegral cfg.mempoolWait,
             connect = withConnection,
-            nodePeerRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
-            nodePeerRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
-            nodePeerZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
+            followRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
+            followRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
+            followZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
             peering = peering,
             clocks = defaultClocks,
             stats = stats,
@@ -1248,7 +1256,6 @@ run cfg =
               accessLog = cfg.accessLog,
               nodeRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
               nodeRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
-              nodeZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
               -- both or neither, which 'main' checked
               tls = case (cfg.tlsCert, cfg.tlsKey) of
                 ("", _) -> Nothing
