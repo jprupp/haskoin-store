@@ -31,12 +31,9 @@ module Haskoin.Store.MempoolSpec
     Bed (..),
     withBed,
     withBedOf,
-    withPeerBed,
-    withPeerBedOf,
     withMember,
     withMemberIn,
     withMemberOf,
-    bare,
     durable,
     restartKilled,
     chainOf,
@@ -70,7 +67,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word32, Word64)
+import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin
   ( Network,
@@ -87,7 +84,6 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Node (Grants)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store
   ( Store (..),
@@ -111,15 +107,18 @@ import Haskoin.Store.IntegrationSpec
   ( Server,
     arr,
     getJSON,
-    grantedBy,
+    baseConfig,
     listening,
-    peerConfig,
+    nodeWeb,
+    storeConfig,
     webConfig,
     withTestLog,
   )
 import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import Network.HTTP.Client (HttpException)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import System.IO (hPutStrLn, stderr)
+import System.Mem (performMajorGC)
 import System.Timeout (timeout)
 import Test.Hspec
 import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), containerName, pod, podman, withPod)
@@ -179,27 +178,17 @@ spec = do
           it "says that its mempool is in sync while they still come" (withBed kind underTraffic)
         on "A store whose node never stops taking transactions" $
           it "answers from each new block within seconds of it" (withBedNaming 1000 kind unceasing)
-      -- the two tests of a store of peers: they go with the peer-to-peer
-      -- mode
-      describe "A store whose only peer is a node of somebody else, on Bitcoin Core" $
-        it "takes of it what passes its own validation, a spend of a script too" $
-          withBed BitcoinCore (strangers . peers)
-      -- Bitcoin Cash Node names what it takes to a peer that it
-      -- whitelists as fast as it takes it
-      describe "A store whose node takes transactions faster than it names them, on Bitcoin Core" $
-        it "has them at the node's pace, with no reading of the node's mempool by the clock" $
-          withBedNaming 50 BitcoinCore (burst . peers)
       describe "A store that follows its node through bursts of transactions, on Bitcoin Core" $
         it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
           withBed BitcoinCore hears
       -- Bitcoin Cash Node replaces nothing by fee
       describe "A store whose node replaces transactions by ones that pay more, on Bitcoin Core" $
         it "has the replacements, and nothing of what they replaced" (withBed BitcoinCore outbid)
+      describe "A store that follows its node through 5,000 blocks, on Bitcoin Cash Node" $
+        it "keeps its heap flat" (withBed BitcoinCashNode heapFlat)
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
-    -- a store of peers, with no node to follow
-    peers bed = bed {following = False}
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -321,29 +310,6 @@ away block bed = withRamDir $ \dir -> do
   when block . void $ generateTo bed.node 1 bed.miner
   submit bed (map (drop 12) chains)
   withMemberIn bed dir $ \_ server -> converges bed server 60
-
--- | A node that takes 2,500 transactions in a few seconds. Bitcoin Core
--- names about five hundred of them to a peer at once, and then seventy
--- every five seconds, to a peer that it whitelists too
--- (@namesAtItsPace@ in "Haskoin.Store.NodeAxiomsSpec"): at that pace the
--- store has them all after two minutes and a half. The node here names
--- fifty a second, and 1,500 at once ('withBedNaming'): the store still
--- has a thousand to take at the node's pace, for twenty seconds, and the
--- test is not two minutes of waiting for the same. The store reads the
--- mempool of a peer of the network when it connects, and by no clock
--- after that (@sweep@ in "Haskoin.Store.Ingest"): the node announces all
--- that it takes, and the store has it at the node's pace. It read the
--- mempool every thirty seconds while transactions came, and had them all
--- 31 seconds after the first came, at the price of a reading of every
--- source every minute on a network where nothing happens. The store of
--- the node through its RPC and ZeroMQ is not late at all ('hears').
-burst :: Bed -> IO ()
-burst bed = do
-  roots <- fund bed 2500
-  withMember bed $ \_ server -> do
-    converges bed server 60
-    submit bed (map (chainOf 1) roots)
-    converges bed server 240
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
 -- (@--node-rpc@, @--node-zmq@): the node is its one source
@@ -606,11 +572,10 @@ refusesRpcAlone :: IO ()
 refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
   -- nothing is listening at these: the store must stop before it tries
   let cfg =
-        (peerConfig btcRegTest logger dir "redis://127.0.0.1:1" "unix:/nonexistent" mempty)
+        (baseConfig btcRegTest logger dir "redis://127.0.0.1:1")
           { followRpc = Just "http://user:pass@127.0.0.1:1/",
             followRpcSocket = Nothing,
-            followZmq = Nothing,
-            initPeers = []
+            followZmq = Nothing
           } ::
           StoreConfig
   try (withStore cfg (\_ -> return ())) >>= \case
@@ -766,6 +731,49 @@ outbid bed = do
     forM_ roots $ \(op, value) -> send bed (spend op [TxOut 0 note, TxOut (value - 30 * fee) lock])
     converges bed server 60
 
+-- | The heap of a store does not grow with the blocks that it follows.
+-- When a loop of the store of peers went through a dictionary, each of
+-- six loops kept 33 to 107 bytes per message, a few hundred bytes per
+-- block in all: over 5,000 blocks, megabytes.
+--
+-- The store follows the node to its tip, and the heap is measured once it
+-- is quiet; the node then finds 5,000 blocks more, in five pieces of a
+-- thousand, and the heap is measured again once the store has them and
+-- is quiet. Measured in the middle of its work, the heap holds what a
+-- step keeps of its last block, whichever the sample catches; quiet at
+-- both ends, it reads tens of kilobytes. The limit, 256 kB, fails a leak
+-- of 52 bytes a block. The test suite runs with @+RTS -T@; without it,
+-- the test is pending.
+heapFlat :: Bed -> IO ()
+heapFlat bed = do
+  enabled <- getRTSStatsEnabled
+  unless enabled $ pendingWith "run with +RTS -T to measure the heap"
+  withMember bed $ \_ server -> do
+    converges bed server 60
+    early <- quiet
+    -- in pieces, each within the time that an RPC call may take
+    forM_ [1 .. 5 :: Int] $ \_ -> generateTo bed.node 1000 bed.miner
+    converges bed server 120
+    late <- quiet
+    let growth = fromIntegral late - fromIntegral early :: Integer
+    growth `shouldSatisfy` (< 256 * 1024)
+  where
+    live = do
+      performMajorGC
+      (.gc.gcdetails_live_bytes) <$> getRTSStats
+    -- the least live heap of samples a third of a second apart, once five
+    -- in a row find no less: what the store holds when it is done with
+    -- what it was doing; for twelve seconds at most
+    quiet = live >>= settle (40 :: Int) (0 :: Int)
+    settle left still least
+      | left <= 0 || still >= 5 = return least
+      | otherwise = do
+          threadDelay 300000
+          now <- live
+          if now < least
+            then settle (left - 1) 0 now
+            else settle (left - 1) (still + 1) least
+
 -- | A store that runs while its pool loses transactions, without the
 -- store knowing, as when their keys are deleted from Redis; then its node
 -- takes children of them. The pool refuses each child, for what it spends
@@ -837,69 +845,6 @@ valkeyRestart bed = do
     void (podman ["restart", "--time", "1", containerName bed.pod redisContainer.name])
     submit bed (map (chainOf 24) later)
     converges bed server 120
-
--- | A store that was told that its peer is a node of somebody else
--- (@--foreign-peers@), and so has no node of its operator: it takes of
--- the peer only what it can verify. Stopped, and started again told
--- nothing of the kind, it has the peer as a node of its operator, whose
--- word it takes.
---
--- The wallet of the node pays an output: a transaction that spends coins
--- locked to one key each, with their signatures. A transaction then
--- spends that output, which is locked by a script, as all the chains of
--- these tests are. The store validates both itself, the script of the
--- second too (@docs\/validation.md@), and takes both, whoever named
--- them. Before it validated, it ran no script, and did not take the
--- second on the word of a stranger: it held it, and said so in its
--- health.
---
--- The same store with the peer as a node of its operator takes both too,
--- as every other test of this module has it.
-strangers :: Bed -> IO ()
-strangers bed = withRamDir $ \dir -> do
-  let foreign' c = c {foreignPeers = True} :: StoreConfig
-      address = case scriptToAddressBS bed.net lock >>= maybe (Left "no text") Right . addrToText bed.net of
-        Right a -> a
-        Left e -> error ("No address for the script: " <> e)
-  (verified, scripted) <- withMemberOf foreign' bed dir $ \_ server -> do
-    converges bed server 60
-    -- from the wallet of the node, signed by its keys
-    paid <- sendTo bed.node address 1000000
-    paying <- getRawTx bed.node paid
-    let index = case [n | o <- maybe [] arr (field "vout" paying), isLock o, Just (Number n) <- [field "n" o]] of
-          [n] -> round n :: Word32
-          _ -> error "The wallet did not pay the script once"
-    hash <- maybe (fail "Not a transaction id") return (hexToTxHash paid)
-    -- and what spends it, by a script
-    let spending = spend (OutPoint hash index) [TxOut 990000 lock]
-    send bed spending
-    let spent = txHashToHex (txHash spending)
-    has server paid 30
-    -- the store runs the script of the second itself, and takes it
-    has server spent 30
-    pool server `shouldReturn` Set.fromList [paid, spent]
-    Set.fromList <$> rawMempool bed.node `shouldReturn` Set.fromList [paid, spent]
-    (_, health) <- getJSON server "/health"
-    (field "mempool" health >>= field "held") `shouldBe` Just (Number 0)
-    return (paid, spent)
-  -- the same store, told nothing of the kind: the peer is a node of its
-  -- operator, and what it took is taken
-  withMemberIn bed dir $ \_ server -> do
-    has server scripted 60
-    pool server `shouldReturn` Set.fromList [verified, scripted]
-  where
-    isLock o = (field "scriptPubKey" o >>= textField "hex") == Just (encodeHex lock)
-    pool server = do
-      (_, m) <- getJSON server "/mempool?limit=1000000"
-      return (Set.fromList [t | String t <- case m of v@(Array _) -> arr v; _ -> []])
-    has server h seconds = do
-      got <- pool server
-      if Set.member h got
-        then return ()
-        else
-          if seconds <= (0 :: Int)
-            then expectationFailure ("The store does not have " <> T.unpack h)
-            else threadDelay 1000000 >> has server h (seconds - 1)
 
 -- | A store whose Valkey is emptied while it runs, as by @FLUSHALL@. Unlike
 -- 'valkeyRestart', Valkey goes on answering and the store keeps its
@@ -1174,12 +1119,6 @@ data Bed = Bed
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
     redisURL :: !String,
-    -- | what the node grants a store that is its peer, and whether the
-    -- stores of the bed follow the node, by its RPC and its ZeroMQ
-    -- socket, and have no peer: they do but in the tests of the
-    -- peer-to-peer mode
-    granted :: !Grants,
-    following :: !Bool,
     logger :: !Logger,
     -- | the last lines of the log of the stores of the bed
     logTail :: !(IO [String])
@@ -1187,15 +1126,6 @@ data Bed = Bed
 
 withBed :: NodeKind -> (Bed -> IO ()) -> IO ()
 withBed kind = withBedOf (nodeContainer kind) kind
-
--- | 'withBed' and 'withBedOf' whose stores are peers of the node, which
--- whitelists them: for the tests of the peer-to-peer mode, which go with
--- it.
-withPeerBed :: NodeKind -> (Bed -> IO ()) -> IO ()
-withPeerBed kind = withPeerBedOf (nodeContainer kind) kind
-
-withPeerBedOf :: ContainerSpec -> NodeKind -> (Bed -> IO ()) -> IO ()
-withPeerBedOf c kind go = withBedOf c kind (\bed -> go bed {following = False})
 
 -- | 'withBed' on a node that, if it is Bitcoin Core, names to its peers
 -- so many of the transactions that it takes a second, and thirty times
@@ -1212,13 +1142,6 @@ withBedNaming rate kind = withBedOf naming kind
     naming = case kind of
       BitcoinCore -> c {command = c.command <> ["-txsendrate=" <> show rate]}
       BitcoinCashNode -> c
-
--- | The container of a node that whitelists nobody: to its peers it is
--- what a node of somebody else is.
-bare :: NodeKind -> ContainerSpec
-bare kind = c {name = c.name <> "-bare", command = filter (/= "-whitelist=0.0.0.0/0") c.command}
-  where
-    c = nodeContainer kind
 
 -- | The container of a node whose chain is kept in the container, and not
 -- in a tmpfs, which is lost when the container stops: a node that is
@@ -1248,8 +1171,6 @@ withBedOf nodeSpec kind go =
             net = nodeNetwork kind,
             miner,
             redisURL = Valkey.redisURL p,
-            granted = grantedBy True kind,
-            following = True,
             logger,
             logTail
           }
@@ -1293,32 +1214,13 @@ withMemberWeb ::
   (Store -> Server -> IO a) ->
   IO a
 withMemberWeb change changeWeb bed dir f =
-  withStore (change (heard (peerConfig bed.net bed.logger dir bed.redisURL bed.node.peer bed.granted))) $ \store ->
+  -- following the node, by its RPC and its ZeroMQ socket; the node's
+  -- files are in its container, and the store keeps its own, as with a
+  -- node on another machine
+  withStore (change (storeConfig bed.net bed.logger dir bed.redisURL bed.node)) $ \store ->
     listening $ \(sock, server) ->
-      withAsync (runWebSocket (changeWeb (web store)) sock) $ \running ->
+      withAsync (runWebSocket (changeWeb (nodeWeb bed.node (webConfig bed.logger store))) sock) $ \running ->
         link running >> f store server
-  where
-    -- following the node, by its RPC and its ZeroMQ socket: no peer
-    heard c
-      | bed.following =
-          c
-            { followRpc = Just bed.node.url,
-              followRpcSocket = Just bed.node.rpcSocket,
-              followZmq = Just bed.node.zmq,
-              -- the node's files are in its container: the store keeps
-              -- its own, as with a node on another machine
-              ownBlocks = True,
-              initPeers = []
-            }
-      | otherwise = c
-    web store
-      | bed.following =
-          (webConfig bed.logger store)
-            { nodeRpc = Just bed.node.url,
-              nodeRpcSocket = Just bed.node.rpcSocket
-            } ::
-            WebConfig
-      | otherwise = webConfig bed.logger store
 
 -- | The connections to the node of the operator that the peers section
 -- of a health check names, each kind with whether it is connected.

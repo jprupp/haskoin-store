@@ -50,10 +50,9 @@ module Haskoin.Store.IntegrationSpec
     arr,
     difference,
     getJSON,
-    grantedBy,
     listening,
     nodeWeb,
-    peerConfig,
+    baseConfig,
     storeConfig,
     testClocks,
     webConfig,
@@ -131,12 +130,11 @@ import Haskoin
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
-import Haskoin.Node (Grants (..), Permission (..), grants, withConnection)
+import Haskoin.Node (withConnection)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store
   ( defaultClocks,
-    defaultValidationConfig,
     StoreClocks (..),
     DeriveType (..),
     Store (..),
@@ -528,29 +526,6 @@ baseConfig net logger dir redisURL =
       blockCache = Just (16 * 1024 * 1024),
       logger = logger
     }
-
--- | A store whose one peer is a node of the tests, the store of before
--- that validates what its peers send: for the tests of the peer-to-peer
--- mode, which go with it. 'storeConfig' with the peer in place of the
--- node, and the permissions that the node grants it ('grantedBy').
-peerConfig :: Network -> Logger -> FilePath -> String -> String -> Grants -> StoreConfig
-peerConfig net logger dir redisURL peer granted =
-  (baseConfig net logger dir redisURL)
-    { maxPeers = 1,
-      initPeers = [peer],
-      peerPermissions = granted,
-      validation = Just defaultValidationConfig
-    }
-
--- | The permissions that a node of the tests grants the store as a peer:
--- a bare @-whitelist@ gives @noban@, @mempool@ and @relay@
--- ('nodeContainer'), and a node that does not whitelist the store gives
--- Bitcoin Core's @mempool@ alone.
-grantedBy :: Bool -> NodeKind -> Grants
-grantedBy whitelisted kind
-  | whitelisted = grants (Set.fromList [PermNoBan, PermMempool, PermRelay])
-  | kind == BitcoinCore = Grants {core = Set.singleton PermMempool, bchn = Set.empty}
-  | otherwise = mempty
 
 -- | The clocks of the stores of the tests ('storeConfig').
 testClocks :: StoreClocks

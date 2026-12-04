@@ -51,8 +51,8 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
-import Haskoin.Store.IntegrationSpec (Server, arr, getJSON, grantedBy, withTestLog)
-import Haskoin.Store.KeeperNodeSpec qualified as Keeper
+import Haskoin.Store.IntegrationSpec (Server, arr, getJSON, withTestLog)
+import Haskoin.Store.Paying qualified as Paying
 import Haskoin.Store.MempoolSpec
   ( Bed (..),
     chainOf,
@@ -116,7 +116,7 @@ spec = do
             mirrored kind (lost kind)
         on "when the node is killed and starts without its mempool" $
           it "gives the node back what the store keeps, parents first" $
-            withBedOf (durable kind) kind (killed . following)
+            withBedOf (durable kind) kind killed
         on "when Redis is emptied" $
           it "has the node's mempool again, and what the node takes next" (mirrored kind emptied)
         on "when the store is started again" $
@@ -129,12 +129,12 @@ spec = do
           it "keeps what the keeper's block confirmed until the fleet tip has that block" (lagging kind)
         on "when the keeper's records hold what neither the pool nor the node has" $
           it "gives it back to the node, and lets go of what the node refuses" $
-            withBedOf (durable kind) kind (recorded . following)
+            withBedOf (durable kind) kind recorded
       describe "The mirror of the mempool of Bitcoin Core, through replacements" $
         it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)
       describe "The mirror of the mempool of Bitcoin Core, when the node evicts for room" $
         it "lets go of what the node evicted, at once" $
-          withBedOf (small BitcoinCore) BitcoinCore (evicted . following)
+          withBedOf (small BitcoinCore) BitcoinCore evicted
       describe "The mirror of the mempool of Bitcoin Core, when a reorganisation passes the limits of a chain" $
         it "lets go of the descendants that the node dropped" (mirrored BitcoinCore overLimit)
       describe "The mirror of the mempool of Bitcoin Cash Node, with a double-spend proof" $
@@ -144,8 +144,7 @@ spec = do
     name BitcoinCashNode = "Bitcoin Cash Node"
     expiryText BitcoinCore = "lets go of what expired at once"
     expiryText BitcoinCashNode = "lets go of what expired at the next block, and has it until then"
-    mirrored kind test = withBed kind (test . following)
-    following bed = bed {following = True}
+    mirrored kind test = withBed kind test
     -- a mempool of 5 MB, the least that Bitcoin Core takes
     small kind = let c = nodeContainer kind in c {command = map smaller c.command}
     smaller a = if a == "-maxmempool=16" then "-maxmempool=5" else a
@@ -273,7 +272,7 @@ killed bed = withRamDir $ \dir -> do
     Set.size had `shouldBe` 18
     restartKilled bed
     -- the node has no peer and no file: what it has, it has from the store
-    Keeper.waitUntil 60 "the node to have its mempool back" ((== had) . Set.fromList <$> rawMempool bed.node)
+    Paying.waitUntil 60 "the node to have its mempool back" ((== had) . Set.fromList <$> rawMempool bed.node)
     converges bed server 60
 
 -- | Redis loses everything: the pool, the fleet tip and the lease. The
@@ -375,14 +374,14 @@ flatHeap bed = do
 lagging :: NodeKind -> IO ()
 lagging kind = withTwoNodes kind $ \bed other -> do
   roots <- fund bed 1
-  Keeper.waitUntil 60 "the second node to have the chain" ((==) <$> bestBlockHash bed.node <*> bestBlockHash other)
+  Paying.waitUntil 60 "the second node to have the chain" ((==) <$> bestBlockHash bed.node <*> bestBlockHash other)
   case roots of
     [root] -> withRamDir $ \dirA -> withRamDir $ \dirB -> do
       let (t, u) = case chainOf 2 root of
             [x, y] -> (x, y)
             _ -> error "not a chain of two"
       withMemberIn bed dirA $ \a server -> do
-        Keeper.waitUntil 60 "the first store to keep the pool" $
+        Paying.waitUntil 60 "the first store to keep the pool" $
           maybe (return False) (atomically . runnerKeeps) a.mirror
         withMemberIn (onNode other bed) dirB $ \_ _ -> do
           send bed t
@@ -391,10 +390,10 @@ lagging kind = withTwoNodes kind $ \bed other -> do
           member <- maybe (fail "no fleet") return a.fleet
           was <- readTVarIO member.tip
           block <- last <$> generateTo bed.node 1 bed.miner
-          Keeper.waitUntil 60 "the keeper to have the block" $
+          Paying.waitUntil 60 "the keeper to have the block" $
             (== hexToBlockHash block) <$> Q.getBestBlock a.db
           send bed u
-          Keeper.waitUntil 30 "the child in the pool" (Set.member (txHashToHex (txHash u)) <$> storeMempool server)
+          Paying.waitUntil 30 "the child in the pool" (Set.member (txHashToHex (txHash u)) <$> storeMempool server)
           threadDelay 3000000
           readTVarIO member.tip `shouldReturn` was
           storeMempool server `shouldReturn` Set.fromList (map (txHashToHex . txHash) [t, u])
@@ -496,16 +495,16 @@ overLimit bed = do
 -- Redis, where every store reads them.
 proven :: Bed -> IO ()
 proven bed = do
-  ([c], _) <- Keeper.fund bed 1
-  let a = Keeper.spending bed.net [(c, Keeper.coin)] [Keeper.coin - 10000]
-      b = Keeper.spending bed.net [(c, Keeper.coin)] [Keeper.coin - 50000]
+  ([c], _) <- Paying.fund bed 1
+  let a = Paying.spending bed.net [(c, Paying.coin)] [Paying.coin - 10000]
+      b = Paying.spending bed.net [(c, Paying.coin)] [Paying.coin - 50000]
   withMember bed $ \store server -> do
     member <- maybe (fail "no fleet") return store.fleet
-    Keeper.sendRaw bed.node a `shouldReturn` Right (txHashToHex (txHash a))
+    Paying.sendRaw bed.node a `shouldReturn` Right (txHashToHex (txHash a))
     converges bed server 60
-    said <- Keeper.sendRaw bed.node b
+    said <- Paying.sendRaw bed.node b
     said `shouldSatisfy` either (const True) (const False)
-    Keeper.waitUntil 60 "the proof in Redis" (not . null <$> memberProofIds member)
+    Paying.waitUntil 60 "the proof in Redis" (not . null <$> memberProofIds member)
     list <- rpc bed.node "getdsprooflist" [Number 0]
     let nodeIds = sort [t | String t <- arr list]
     sort <$> memberProofIds member `shouldReturn` nodeIds
@@ -560,8 +559,6 @@ withTwoNodes kind go = do
             net = nodeNetwork kind,
             miner,
             redisURL = Valkey.redisURL p,
-            granted = grantedBy True kind,
-            following = True,
             logger,
             logTail
           }

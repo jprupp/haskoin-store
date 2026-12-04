@@ -18,14 +18,10 @@ test-jobs = 20
 # sockets of the pod, and a store, so the groups run at the same time.
 slow-specs = [
   "Haskoin.Store.Integration",
-  # each download test is a group with a pod of its own
-  "Haskoin.Store.Download",
   # and each test of the mempool against a node
   "Haskoin.Store.Mempool",
   # and each test of a pool kept across a loss of Redis
   "Haskoin.Store.PoolKept",
-  # each world of the model checker is a group
-  "Haskoin.Store.Ingest",
   # each test of what a node does has a pod of its own
   "Haskoin.Store.NodeAxioms",
   # the decisions of the pool: groups in the model of Redis, and parts of
@@ -36,14 +32,8 @@ slow-specs = [
   "Haskoin.Store.Fleet.Redis",
   # each world of the checker of the pool after a move is a group
   "Haskoin.Store.Fleet.Leaving",
-  # each bootstrap from the peers of a chain is a group with a pod of
-  # three nodes, minutes each
-  "Haskoin.Store.Bootstrap.Peers",
-  # the end-to-end test on each node, each test of the store against a
-  # node, and each of a store that keeps the pool: a pod each
+  # the end-to-end test on each node: a pod each
   "Haskoin.Store.EndToEnd",
-  "Haskoin.Store.Validation",
-  "Haskoin.Store.KeeperNode",
   # the watch of a node's files on each chain, and each test of a store
   # that shares them: a pod each, a node killed and started again in some
   "Haskoin.Store.Node.WatchNode",
