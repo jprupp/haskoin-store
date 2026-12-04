@@ -1206,6 +1206,9 @@ holds the node's best block, and its block index is beside it).
   store does not start, and says to give the folder with
   `--node-blocks`, to let its user read the node's data directory, or to
   pass `--own-blocks` for a second copy of the chain.
+- **The bootstrap reads the same files**: `haskoin-store-bootstrap
+  --node-blocks` builds the store from the node's folder in place, and the
+  store then follows the node from the same files (below).
 - **The choice is kept**: the database records it at the first start,
   and a start that would read another folder is refused with what to do
   (start with the same choice, or bootstrap a new database).

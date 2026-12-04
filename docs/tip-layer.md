@@ -78,6 +78,13 @@ The blocks above `S` that the block files already hold are connected
 from the files, and the others come from the peers. Each goes through
 the validated import, as any block.
 
+A store that follows a node (`--node-rpc`) waits for no headers: it walks
+from `S` along the node's best chain ([node.md](node.md)). A store that
+shares the node's files takes each block above `S` from them, and
+records its places there; the bootstrap named the places of the blocks
+up to `S` only, since the node had not flushed the others
+([shared-files.md](shared-files.md)).
+
 A hand-over whose block is not on the best chain of headers is a
 reorganisation below the fold height: see "Reorganisations".
 
@@ -271,6 +278,15 @@ A fold is due when `min(own best, fleet tip) - F >= D + N`. It moves
 the blocks `F+1 .. F+N`. So the tip layer holds between `D` and `D + N - 1`
 blocks, and a view that a request can hold is never of a block that a
 fold moves.
+
+A store that shares its node's files folds a block only once the node
+has flushed its places: until then the node may write other blocks over
+them after a crash, and a settled place is never mended. A fold that is
+due and finds such a block waits, says so in the log, and is weighed
+again after the next block; the tip layer holds the blocks of one
+interval between the node's flushes more, about an hour
+([shared-files.md](shared-files.md)). How this is known: tested on both
+nodes (`SharedNodeSpec`).
 
 Both are options of the store (`SettledConfig`, `settledConfig`):
 
@@ -490,7 +506,7 @@ The revert of the block at `F` is still refused in
 
 A partial rebuild, which was designed and is not written: revert the
 tip layer down to `F`; carry the unspent outputs back to the fork point
-`B` with the undo records of the store's block files; wait until no view
+`B` with the undo records of the block files; wait until no view
 names the current generation; cut the flat files to the counts at `B`,
 put back to "none" the spenders at or above the count of transactions
 at `B`, write the recent files again, and name the new generation with
