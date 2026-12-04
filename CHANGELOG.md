@@ -217,8 +217,11 @@ releases.
   refuses, each with what to do: root of the machine (`PodmanAsRoot`, told
   from root of a user namespace, which is taken), no user namespace, no
   network program, no runtime directory (`loginctl enable-linger`), an
-  unusable `XDG_RUNTIME_DIR` or `HOME`. `docs/containers.md` has the
-  installation on Debian, Ubuntu and Fedora.
+  unusable `XDG_RUNTIME_DIR`, a `HOME` that does not exist, and a
+  configuration or data directory of Podman's that the user cannot make or
+  write, as under a home that belongs to root (`PodmanDirUnusable`).
+  `docs/containers.md` has the installation on Debian, Ubuntu and Fedora,
+  and what Ubuntu's AppArmor profiles allow Podman.
 - `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`), the
   clocks that no option names: the lease of the keeper (`lease`), and the
   two waits of the link to the node, which are the nodes' own (`rpcWait`,

@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 -- |
 -- Module      : Haskoin.Store.Container
 -- Copyright   : (c) Haskoin Developers
@@ -98,6 +100,8 @@ module Haskoin.Store.Container
     judgeInfo,
     hostRoot,
     checkRuntimeDir,
+    PodmanDir (..),
+    checkPodmanDirs,
     podmanRun,
     podmanStatus,
 
@@ -181,10 +185,10 @@ import System.Directory
   )
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.Posix.Files (setFileMode)
 import System.Posix.Types (UserID)
-import System.Posix.User (getEffectiveUserID, getEffectiveUserName)
+import System.Posix.User (getEffectiveUserID, getEffectiveUserName, getUserEntryForID, homeDirectory)
 import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hSetBuffering, openFile)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process
@@ -237,6 +241,10 @@ data ContainerError
     NoRuntimeDir !FilePath !Text
   | -- | @HOME@ names a directory that does not exist: the path
     HomeUnusable !FilePath
+  | -- | a directory where rootless Podman writes cannot be made or written
+    -- by the user ('checkPodmanDirs'): which one, its path, why, and the
+    -- user's name
+    PodmanDirUnusable !PodmanDir !FilePath !Text !Text
   | -- | the release archive of a node was not the one pinned: its URL, the
     -- SHA-256 pinned, and the SHA-256 of what was downloaded
     ReleaseHashMismatch !Text !Text !Text
@@ -331,6 +339,17 @@ instance Show ContainerError where
         ]
     HomeUnusable dir ->
       "HOME is " <> dir <> ", which does not exist, and Podman stops on it: create it, or unset HOME"
+    PodmanDirUnusable which dir why user ->
+      unwords
+        [ "rootless Podman keeps",
+          case which of
+            ConfigHome -> "its configuration in " <> dir <> " (XDG_CONFIG_HOME, or HOME/.config),"
+            DataHome -> "its images and containers in " <> dir <> " (XDG_DATA_HOME, or HOME/.local/share),",
+          "and the user " <> T.unpack user <> " cannot use it (" <> T.unpack why <> "):",
+          "give the user a home of its own, as useradd --create-home does (as root:",
+          "chown " <> T.unpack user <> ": followed by the home directory), or set",
+          "XDG_CONFIG_HOME and XDG_DATA_HOME to directories that the user can write"
+        ]
     ReleaseHashMismatch url expected actual ->
       unwords
         [ "the release archive",
@@ -442,8 +461,10 @@ minimumPodman = [4, 0]
 --
 -- 1. an @XDG_RUNTIME_DIR@ that is not a directory that the user can write
 --    ('RuntimeDirUnusable'), or, with none, no @\/run\/user\/UID@ of the
---    user's ('NoRuntimeDir'), and a @HOME@ that does not exist
---    ('HomeUnusable'): Podman stops on each before it does anything;
+--    user's ('NoRuntimeDir'), a @HOME@ that does not exist
+--    ('HomeUnusable'), and a configuration or data directory that the user
+--    cannot make or write ('PodmanDirUnusable', 'checkPodmanDirs'): Podman
+--    stops on each before it does anything;
 -- 2. a store that runs as root of the machine ('PodmanAsRoot', 'hostRoot');
 -- 3. a Podman that cannot make a user namespace ('NoUserNamespace');
 -- 4. what @podman info@ says that the store cannot use ('judgeInfo'),
@@ -456,11 +477,19 @@ checkPodman p = do
   xdg <- lookupEnv "XDG_RUNTIME_DIR"
   home <- lookupEnv "HOME"
   runtime <- checkRuntimeDir user xdg ("/run/user" </> show euid)
+  configHome <- lookupEnv "XDG_CONFIG_HOME"
+  dataHome <- lookupEnv "XDG_DATA_HOME"
   homeCheck <- case home of
     Just dir | not (null dir) -> do
       exists <- doesDirectoryExist dir
-      return (if exists then Right () else Left (HomeUnusable dir))
-    _ -> return (Right ())
+      if exists
+        then checkPodmanDirs user dir configHome dataHome
+        else return (Left (HomeUnusable dir))
+    -- with no HOME, Podman takes the home of the user's entry in the
+    -- password database
+    _ -> do
+      entry <- getUserEntryForID euid
+      checkPodmanDirs user (homeDirectory entry) configHome dataHome
   case runtime >> homeCheck of
     Left e -> return (Left e)
     Right ()
@@ -521,6 +550,69 @@ checkRuntimeDir user xdg systemdDir = case xdg of
             if writable perms && searchable perms
               then Right ()
               else Left (unwritable "the user cannot write in it")
+
+-- | Which directory of rootless Podman's own.
+data PodmanDir
+  = -- | where it reads its configuration: @XDG_CONFIG_HOME@, or
+    -- @HOME\/.config@; it must exist or be made, and need not be written
+    ConfigHome
+  | -- | where it keeps its images and containers: @containers\/storage@ in
+    -- @XDG_DATA_HOME@, or in @HOME\/.local\/share@; it must be written
+    DataHome
+  deriving (Eq, Show)
+
+-- | Check, for a user, a home and the values of @XDG_CONFIG_HOME@ and
+-- @XDG_DATA_HOME@ (unset or empty: the defaults under the home), that
+-- rootless Podman can make or use its two directories ('PodmanDir'): a
+-- directory that exists must be one that the user can enter, and write for
+-- the data; one that does not must be in a directory that the user can
+-- write, where Podman makes it. A service account whose home belongs to
+-- root fails it: Podman would stop on the configuration directory
+-- (@stat HOME\/.config: no such file or directory@), then on the storage
+-- (@mkdir HOME\/.local: permission denied@).
+--
+-- The first run of Podman decides: it checks these from the user's own
+-- namespace. Once its user namespace is up, Podman runs in it as root of
+-- the namespace and may write in a read-only directory of the user's, so
+-- a later run proves nothing.
+checkPodmanDirs :: Text -> FilePath -> Maybe FilePath -> Maybe FilePath -> IO (Either ContainerError ())
+checkPodmanDirs user home configHome dataHome = do
+  config <- check ConfigHome (orUnder configHome ".config") False
+  case config of
+    Left e -> return (Left e)
+    Right () -> check DataHome (orUnder dataHome (".local" </> "share") </> "containers" </> "storage") True
+  where
+    orUnder var deflt = case var of
+      Just dir | not (null dir) -> dir
+      _ -> home </> deflt
+    check which dir mustWrite = do
+      isDir <- doesDirectoryExist dir
+      isFile <- doesFileExist dir
+      let refuse why = return (Left (PodmanDirUnusable which dir why user))
+      if
+        | isFile -> refuse "it is not a directory"
+        | isDir -> do
+            perms <- getPermissions dir
+            if searchable perms && (writable perms || not mustWrite)
+              then return (Right ())
+              else refuse (if mustWrite then "the user cannot write in it" else "the user cannot enter it")
+        | otherwise ->
+            nearest (takeDirectory dir) >>= \case
+              Nothing -> refuse "a file stands in its path"
+              Just parent -> do
+                perms <- getPermissions parent
+                if writable perms && searchable perms
+                  then return (Right ())
+                  else refuse ("it does not exist, and the user cannot make it in " <> T.pack parent)
+    -- the nearest directory above that exists, where Podman makes the rest
+    nearest d = do
+      isDir <- doesDirectoryExist d
+      isFile <- doesFileExist d
+      let up = takeDirectory d
+      if
+        | isDir -> return (Just d)
+        | isFile || up == d -> return Nothing
+        | otherwise -> nearest up
 
 -- | Judge the answer of @podman info --format json@ for a user. It
 -- refuses a Podman older than 4.0 ('PodmanTooOld') and, rootless, a user

@@ -470,6 +470,17 @@ Each need, why, and what the store says without it:
   for a session or for a lingering user. A service account has no
   session (checked: without either, Podman cannot start a container).
   `NoRuntimeDir`, `RuntimeDirUnusable`.
+- **A home that the user can write**, or `XDG_CONFIG_HOME` and
+  `XDG_DATA_HOME` set to directories that it can. Podman reads its
+  configuration from `XDG_CONFIG_HOME`, or `HOME/.config`, which must
+  exist or be made; it keeps its images and containers in
+  `containers/storage` of `XDG_DATA_HOME`, or of `HOME/.local/share`,
+  which it writes. With no `HOME`, Podman takes the home of the user's
+  entry in `/etc/passwd`, and so does the check. A home that belongs to
+  root, as one made by hand for a system user, stops Podman (tested, with
+  `/usr` as the home: `stat /usr/.config: no such file or directory`).
+  The store refuses it before Podman: `PodmanDirUnusable`, or
+  `HomeUnusable` for a home that does not exist.
 - **An ordinary user.** Run as root of the machine, the containers would
   run as root of the machine. Root of a user namespace (a container,
   `unshare --user`) is an ordinary user, and is taken (tested).
@@ -505,6 +516,7 @@ that no line of `/etc/subuid` or `/etc/subgid` overlaps:
 
 ```
 sudo useradd --system --create-home --home-dir /srv/haskoin --shell /usr/sbin/nologin haskoin
+sudo chown haskoin: /srv/haskoin      # only for a home that exists and is not the user's
 cat /etc/subuid /etc/subgid
 sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 haskoin
 grep haskoin /etc/subuid /etc/subgid
@@ -517,6 +529,33 @@ make `/run/user/UID` for the user at boot, with no session (an ordinary
 user who logs in has it already). If that user ran Podman before its
 range was added, its Podman needs `podman system migrate` once, as that
 user.
+
+`useradd --create-home` makes the home and gives it to the user. A home
+that existed before belongs to whoever made it: `ls -ld /srv/haskoin`
+must show the user as its owner, or the `chown` above gives it.
+
+### AppArmor on Ubuntu
+
+Ubuntu 24.04 and newer set `kernel.apparmor_restrict_unprivileged_userns`
+to 1: a program may make a user namespace only if its AppArmor profile
+allows it. What was checked in the packages of Ubuntu 26.04: the
+`apparmor` package (5.0.2-0ubuntu1~26.04.1) ships the profiles `podman`
+(for `/usr/bin/podman`), `crun`, `runc`, `buildah` and `slirp4netns`,
+each unconfined and with the rule `userns`. The `podman` package ships no
+profile of its own, and `passt` ships a confining one for `pasta`. So
+Ubuntu's own Podman, at its own path, should make its user namespace; a
+Podman installed elsewhere, as under `/usr/local/bin`, is not covered by
+the profile. None of this was tested on an Ubuntu machine: the test
+machine is Fedora, without AppArmor. Where it fails, the store reports
+`NoUserNamespace` with the value of that setting. To confirm:
+
+```
+sysctl kernel.apparmor_restrict_unprivileged_userns
+sudo aa-status | grep -E 'podman|crun|runc'
+sudo -u haskoin sh -c 'cd && podman unshare cat /proc/self/uid_map'
+```
+
+The last must print two lines, the second the range of `/etc/subuid`.
 
 ### Checking the setup
 

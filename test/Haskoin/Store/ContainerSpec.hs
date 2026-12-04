@@ -86,6 +86,7 @@ import System.Directory
     getPermissions,
     removePathForcibly,
     setOwnerExecutable,
+    setOwnerWritable,
     setPermissions,
   )
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
@@ -262,8 +263,40 @@ judging = do
     judgedIO (checkRuntimeDir "u" Nothing gone) `shouldReturn` show (NoRuntimeDir gone "u")
     judgedIO (checkRuntimeDir "u" (Just gone) dir)
       `shouldReturn` show (RuntimeDirUnusable gone "it is not a directory")
+  it "needs a configuration and a data directory that the user can make or write" $ withDir $ \dir -> do
+    let home = dir </> "home"
+        other = dir </> "other"
+        dirs = checkPodmanDirs "u"
+    mapM_ (createDirectoryIfMissing True) [home, other]
+    judgedIO (dirs home Nothing Nothing) `shouldReturn` "taken"
+    readOnly home $ do
+      judgedIO (dirs home Nothing Nothing)
+        `shouldReturn` show (PodmanDirUnusable ConfigHome (home </> ".config") (cannotMake home) "u")
+      -- empty is unset, as for the XDG directories
+      judgedIO (dirs home (Just "") (Just ""))
+        `shouldReturn` show (PodmanDirUnusable ConfigHome (home </> ".config") (cannotMake home) "u")
+      judgedIO (dirs home (Just other) (Just other)) `shouldReturn` "taken"
+      judgedIO (dirs home (Just other) Nothing)
+        `shouldReturn` show (PodmanDirUnusable DataHome (storage home) (cannotMake home) "u")
+    -- a configuration directory that exists is only read
+    createDirectoryIfMissing True (home </> ".config")
+    readOnly (home </> ".config") (judgedIO (dirs home Nothing Nothing) `shouldReturn` "taken")
+    createDirectoryIfMissing True (storage home)
+    readOnly (storage home) $
+      judgedIO (dirs home Nothing Nothing)
+        `shouldReturn` show (PodmanDirUnusable DataHome (storage home) "the user cannot write in it" "u")
+    B.writeFile (dir </> "file") ""
+    judgedIO (dirs home Nothing (Just (dir </> "file" </> "x")))
+      `shouldReturn` show
+        (PodmanDirUnusable DataHome (dir </> "file/x/containers/storage") "a file stands in its path" "u")
   where
     judgedIO act = either show (const "taken") <$> act
+    storage home = home </> ".local/share/containers/storage"
+    cannotMake parent = "it does not exist, and the user cannot make it in " <> T.pack parent
+    -- a directory without the user's right to write, for an action
+    readOnly d act = do
+      setPermissions d . setOwnerWritable False =<< getPermissions d
+      act `finally` (setPermissions d . setOwnerWritable True =<< getPermissions d)
 
 -- | The refusals of 'checkPodman' that an ordinary user can provoke, each
 -- with the real Podman of the machine.
@@ -306,6 +339,19 @@ refusals = do
     checkIn [("XDG_RUNTIME_DIR", gone)]
       `shouldReturn` ["RESULT " <> show (RuntimeDirUnusable gone "it is not a directory")]
     checkIn [("HOME", gone)] `shouldReturn` ["RESULT " <> show (HomeUnusable gone)]
+  it "refuses, before Podman, a home that belongs to root, where Podman then fails" $ withDir $ \dir ->
+    withAccount $ \account -> do
+      -- /usr belongs to root, mode 755: the home of a service account made
+      -- without its own
+      real <- realPodman
+      p <- script dir "root-home" ["exec env " <> noSubIds account <> " HOME=/usr " <> real <> " \"$@\""]
+      (code, _, err) <- podmanStatus p ["info", "--format", "json"]
+      code `shouldNotBe` ExitSuccess
+      err `shouldSatisfy` ("/usr/.config" `isInfixOf`)
+      results <- checkIn [("HOME", "/usr"), ("XDG_CONFIG_HOME", ""), ("XDG_DATA_HOME", "")]
+      results `shouldSatisfy` \case
+        [r] -> "RESULT rootless Podman keeps its configuration in /usr/.config " `isPrefixOf` r
+        _ -> False
   it "takes root of a user namespace for the ordinary user that it is" $ do
     unshare <- findExecutable "unshare" >>= maybe (fail "no unshare on the PATH") return
     exe <- getExecutablePath
