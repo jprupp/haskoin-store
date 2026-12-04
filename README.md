@@ -303,13 +303,17 @@ keeps no copy of its own: the chain is on the machine once.
   given (`SetupEnvironment` in `src/common/system.cpp`), and has no
   option to change it. Its files are made readable by its own user only:
   run the store as the node's user, or give the store's user POSIX ACL
-  entries, which was seen to work on a server without a restart of the
-  node: read on the existing `blk`, `rev` and `xor.dat` files and on the
-  block index, a default entry on `blocks/` and `blocks/index` that new
-  files inherit in spite of the umask, and search on the folders above
-  ([docs/shared-files.md](docs/shared-files.md), "File permissions").
-  The store tells whether it can read the files by reading them, never
-  from their mode bits.
+  entries, with no restart of the node: search on the folders above
+  `blocks/`; read and search on `blocks/`, with *default* entries that
+  the files the node creates later inherit in spite of the umask; and
+  read on the files that exist. None gives write access. The commands,
+  seen to work on Ubuntu 26.04 with both nodes, are in
+  [docs/shared-files.md](docs/shared-files.md), "A node that runs as
+  another user". A tool that copies the folders must keep the ACLs
+  (`rsync -A`), and `test -r` wrongly says "not readable" for such a
+  file: check by reading one (`head -c1 FILE`) or with the store, which
+  tells whether it can read the files by reading them, never from their
+  mode bits.
 - **Bitcoin Cash Node** does the same unless it is started with
   `-sysperms` (`AppInitBasicSetup` in `src/init.cpp`). With it, the files
   that it makes take the umask of its process, so a group that the

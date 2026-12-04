@@ -104,21 +104,66 @@ So the user that runs the store must be able to read the node's files:
 
 - **Run the store as the node's user.** The simplest way, for either
   node.
-- **Give the store's user an entry in the access control lists of the
-  node's files** (POSIX ACLs, on a file system that has them). This was
-  seen to work for Bitcoin Core on a server, with no restart of the
-  node: an entry that lets the store's user read each existing `blk`,
-  `rev` and `xor.dat` file and the block index; a *default* entry on
-  the `blocks` folder (and on `blocks/index`), which every file that the
-  node creates there afterwards inherits, in spite of its umask 0077;
-  and search permission for that user on each folder above. A plain
-  group read on the data directory does not last for Bitcoin Core: each
-  new block file and undo file is created with mode 0600, whatever the
-  directory allows; the default entry of the list is what lasts.
+- **Give the store's user entries in the access control lists of the
+  node's files** (POSIX ACLs, on a file system that has them), below.
 - **Bitcoin Cash Node with `-sysperms`**: new files then take the
   permissions that the system's umask gives them, which another user can
   read when the umask lets it (the usual 022 does), if the node's data
   directory lets that user in.
+
+### A node that runs as another user
+
+When the node runs as another user than the store, the operator gives the
+store's user read access by ACL, as root, with no restart of the node. For
+a store's user `haskoin` and a Bitcoin Core whose blocks folder is
+`/srv/nodes-blocks/btc/blocks`:
+
+```sh
+setfacl -m u:haskoin:--x /srv/nodes-blocks/btc
+setfacl -m u:haskoin:r-x,d:u::rwx,d:g::---,d:u:haskoin:r-x,d:m::r-x,d:o::--- /srv/nodes-blocks/btc/blocks
+find /srv/nodes-blocks/btc/blocks -maxdepth 1 -type f \( -name 'blk*.dat' -o -name 'rev*.dat' -o -name xor.dat \) \
+  -print0 | xargs -0 setfacl -m u:haskoin:r--
+```
+
+- **The first command** gives search (`x`) on a parent folder, which lets
+  the store's user reach `blocks/` without listing what else is there.
+  Every parent folder that the store's user cannot already enter needs
+  it: on a testnet, the node's folder and its `testnet4` folder too.
+- **The second** gives read and search on `blocks/` itself, and sets its
+  *default* entries, which every file that the node creates there later
+  inherits. The default is what makes the new files readable in spite of
+  Bitcoin Core's fixed umask 0077: both nodes create their files with a
+  plain `fopen` and never change their mode afterwards. Each default
+  entry keeps what the node's own files have (the owner `rwx`, nobody
+  else), and adds the store's user, with a mask that lets it read.
+- **The third** gives read on the files that exist already: `blk*.dat`,
+  `rev*.dat` and, on Bitcoin Core, `xor.dat`.
+
+None gives write access. The store also reads the block index,
+`blocks/index` (`probeFolder` of `Haskoin.Store.Node.Locate`), a folder
+that exists already, so the default entries of `blocks/` do not reach
+it, nor the files that LevelDB writes in it later: it needs the same
+entries as `blocks/`, and read on its files. For Bitcoin Cash Node the commands are the same
+with `d:g::r-x` in place of `d:g::---` in the second, which keeps the
+group's read access that the node's files have with `-sysperms`.
+
+This was seen to work on Ubuntu 26.04 with both nodes, also on files
+that the node created afterwards: Bitcoin Core 32.1 rolled to a new
+`blk05901.dat` and `rev05901.dat`, and the store's user read both and
+could open neither for writing. `ls` shows such a file as `-rw-r-----+`,
+and `getfacl` gives `user::rw-`, `user:haskoin:r-x #effective:r--`,
+`group::---`, `mask::r--`, `other::---`. A plain group read on the data
+directory does not last for Bitcoin Core: each new file is created with
+mode 0600, whatever the directory allows; the default entry is what
+lasts.
+
+Two cautions:
+
+- A tool that copies the folders must keep the ACLs (`rsync -A`), or the
+  copy is readable by the node's user only.
+- `test -r` of that system's coreutils wrongly says that such a file is
+  not readable. Check with the store itself, or by reading a file:
+  `sudo -u haskoin head -c1 /srv/nodes-blocks/btc/blocks/blk00000.dat`.
 
 The store decides whether it can read the folder by reading it: it
 lists the folder, opens and reads the first block file and the one that
