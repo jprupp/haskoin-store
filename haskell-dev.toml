@@ -1,6 +1,15 @@
 # What sets haskoin-store apart for haskell-dev, the development loop of
 # https://github.com/jprupp/tools: `haskell-dev build`, `test` and `docs`.
 
+# The test processes run at once, where `--jobs` is not given, and never
+# more than the machine has processors. Most of these tests drive nodes and
+# a Redis in containers, and a whole run on the build that is released was
+# measured on 12 cores (24 threads): 179 to 198 seconds with 16 processes,
+# 159 to 169 with 20, 165 to 185 with 24. Measure again before changing it:
+# the count that is best depends on what the tests cost, not on the machine
+# alone.
+test-jobs = 20
+
 # The spec modules that take most of the time of the tests. Each of their
 # groups is run apart, so that the test processes share them evenly.
 #

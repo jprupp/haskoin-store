@@ -1989,18 +1989,23 @@ haskell-dev test --match "/Haskoin.Store.Integration/Regtest Bitcoin Core/"
                                      # one path, in one process
 haskell-dev test --seed 12345        # run a failure again
 haskell-dev test --jobs 4            # fewer processes, to save memory
+haskell-dev test --release           # the same tests on the build that is released
 haskell-dev build                    # build without optimisation
 haskell-dev docs                     # build the documentation and check its comments
 ```
 
 `test` builds first, so a separate `build` is not needed. A run of all the
-tests takes about 70 seconds in eight processes, against about four minutes
-for `stack test`. `haskell-dev.toml` names the slow spec modules,
-`Haskoin.Store.Integration` (`test/Haskoin/Store/IntegrationSpec.hs`), whose
-five environments then run at the same time, each with its own node, Valkey
-and store in Podman, and `Haskoin.Store.Download`, the downloads of a store
-from real nodes, one of them frozen with `SIGSTOP` to hang as a bad peer
-does.
+tests takes about three and a half minutes, and about two minutes and forty
+seconds with `--release`, on a machine of 12 cores: most of the tests drive
+nodes and a Valkey in containers. `haskell-dev.toml` sets the count of test
+processes (`test-jobs`, 20, the count measured fastest on that machine, and
+never more than a machine has processors; `--jobs` overrides it), and names
+the slow spec modules, whose groups are shared out between the processes:
+`Haskoin.Store.Integration` (`test/Haskoin/Store/IntegrationSpec.hs`) for
+one, whose five environments then run at the same time, each with its own
+node, Valkey and store in Podman, and `Haskoin.Store.Download`, the
+downloads of a store from real nodes, one of them frozen with `SIGSTOP` to
+hang as a bad peer does.
 
 The tests name no address or port of the machine. The nodes, Valkey, and
 openssl and curl for the test of HTTPS, run in containers of

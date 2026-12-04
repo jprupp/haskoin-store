@@ -248,6 +248,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   The properties against Redis read all of a prefix in two round trips,
   and delete the keys of each case after it. The tests collect garbage
   on one thread (`-qg`): a gate takes a tenth less processor time.
+  `haskell-dev.toml` sets 20 test processes (`test-jobs`, which needs the
+  `haskell-dev` of jprupp/tools that knows the setting): a whole run on
+  the build that is released took 159 to 169 seconds with 20 on 12 cores,
+  179 to 198 with 16.
 
 ### Fixed
 - **A generation of the settled files no longer holds a table of the whole
