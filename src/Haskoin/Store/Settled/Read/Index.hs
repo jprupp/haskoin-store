@@ -138,10 +138,14 @@ import Haskoin.Store.Settled.Files.Blocks
     Blocks,
     blockAt,
     blockCount,
+    blocksOnTop,
     blocksTable,
+    entrySize,
     heightOfHash,
     settledOutputCount,
-    settledTxCount
+    settledTxCount,
+    shareLimit,
+    sharedCount
   )
 import Haskoin.Store.Settled.Files.Manifest
   ( FileName,
@@ -162,6 +166,7 @@ import Haskoin.Validation.NodeFiles.BlockTable (headerSize)
 import Haskoin.Store.Settled.Scan.AddressKey (addressKeySize)
 import Haskoin.Network.Data (Network)
 import System.FilePath ((</>))
+import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 import System.Posix.Files (fileSize, getFdStatus)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (COff (..), CSsize (..), Fd (..))
@@ -306,7 +311,7 @@ reopenIndex settings node before = openWith settings node (Just before)
 openWith :: Settings -> BlocksFolder -> Maybe Index -> IO (Either OpenFailure (Index, IO ()))
 openWith settings node before = runAttempt $ do
   manifest <- mapFailure ManifestRefused . orFail . decodeManifest =<< readWhole NoManifest settings.manifest
-  blocks <- loadBlocks (path manifest.blocks) manifest
+  blocks <- loadBlocks (path manifest.blocks) manifest before
   txidKeys <- tables txidKeySize manifest.txids (\index -> (index.manifest.txids, index.txids))
   addressKeys <- tables addressKeySize manifest.addresses (\index -> (index.manifest.addresses, index.addresses))
   let fromNode = NodeReads {block = readBlock node, undo = readUndo node}
@@ -372,15 +377,43 @@ readWhole failure name = attempt (first (failure . show) <$> tryIO (BS.readFile 
 -- | The table of blocks of a manifest, checked against it: its last
 -- block is the block of the manifest, and its counts are those of the
 -- manifest.
-loadBlocks :: FilePath -> Manifest -> Attempt OpenFailure Blocks
-loadBlocks name manifest = do
-  bytes <- readWhole (IndexDiffers name) name
-  blocks <- mapFailure (IndexDiffers name) (orFail (blocksTable (fromIntegral manifest.height + 1) bytes))
+--
+-- With the index of an earlier generation of the same file of blocks, the
+-- table is laid on the table of that index ('blocksOnTop'): only the
+-- records above the part that it shares are read, and the new generation
+-- holds those alone, the blocks of the folds since. Without it, after a
+-- join that named another file, or past 'shareLimit' records above the
+-- shared part, the table is read whole. Every generation that requests
+-- opened read its table whole before: a store held one table of the whole
+-- chain, 0.22 GB on mainnet, for each generation open at once.
+loadBlocks :: FilePath -> Manifest -> Maybe Index -> Attempt OpenFailure Blocks
+loadBlocks name manifest before = do
+  let count = fromIntegral manifest.height + 1
+  blocks <- case before of
+    Just open
+      | open.manifest.blocks == manifest.blocks,
+        from <- sharedCount open.blocks,
+        count >= from,
+        count - from <= shareLimit -> do
+          bytes <- readPart (IndexDiffers name) name (from * entrySize) ((count - from) * entrySize)
+          mapFailure (IndexDiffers name) (orFail (blocksOnTop open.blocks count bytes))
+    _ -> do
+      bytes <- readWhole (IndexDiffers name) name
+      mapFailure (IndexDiffers name) (orFail (blocksTable count bytes))
   unless (heightOfHash blocks manifest.hash == Just manifest.height) $
     failWith (IndexDiffers name "its last block is not the block of the manifest")
   unless (settledTxCount blocks == manifest.txCount && settledOutputCount blocks == manifest.outputCount) $
     failWith (IndexDiffers name "its counts of transactions and outputs are not those of the manifest")
   pure blocks
+
+-- | The bytes of a file from an offset, as many as given or as the file
+-- has, or the failure that the reason of the system makes.
+readPart :: (String -> OpenFailure) -> FilePath -> Int -> Int -> Attempt OpenFailure ByteString
+readPart failure name offset size =
+  attempt . fmap (first (failure . show)) . tryIO $
+    withBinaryFile name ReadMode $ \h -> do
+      hSeek h AbsoluteSeek (fromIntegral offset)
+      BS.hGet h size
 
 -- | Checks that the node's files hold the last settled block, and its
 -- undo data, at the places that the table of blocks gives: see

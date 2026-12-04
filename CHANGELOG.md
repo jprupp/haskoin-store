@@ -245,6 +245,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `KeeperNodeSpec` run a group a process (`haskell-dev.toml`).
 
 ### Fixed
+- **A generation of the settled files no longer holds a table of the whole
+  chain of its own.** Each generation that a reader opened read its table
+  of blocks whole, some 228 bytes a block (77 MiB on the testnet4 of
+  Bitcoin Cash, 0.22 GB on mainnet), while the views of the last blocks
+  kept the generation before it open: the live heap of a store at the tip
+  grew by one chain's worth at each fold that a reader saw, up to three
+  units on the testnet servers, and came down only when the old
+  generations retired. A later generation now lays its table on that of
+  the newest generation open (`blocksOnTop` of
+  `Haskoin.Store.Settled.Files.Blocks`): it shares the part read whole and
+  reads only the records of the folds since, 16,384 at most
+  (`shareLimit`), past which it reads the table whole once
+  (`TipLayer.FoldSpec`, `Files.BlocksSpec`; `docs/tip-layer.md`, "What a
+  generation holds in memory").
 - **A store follows a reorganisation at once when its node will not send
   a block of the branch that it left.** A node serves no block of a branch
   that it marked invalid, and says nothing when asked for one (Bitcoin

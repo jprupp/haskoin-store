@@ -74,7 +74,6 @@ import Haskoin.Store.Settled.Generations
   )
 import Haskoin.Store.Settled.Read (Generation (..), rawBlock, settledTop)
 import Haskoin.Store.Settled.Read.Index (Index (..))
-import Haskoin.Store.Settled.Read.Index (Index (..))
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
 import Haskoin.Store.TipLayer.Fold
   ( SettledConfig (..),

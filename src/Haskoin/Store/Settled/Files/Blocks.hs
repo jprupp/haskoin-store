@@ -98,6 +98,31 @@
 -- For mainnet at height 978,160: 978,161 records, 176 MB of file. In
 -- memory: these 176 MB, 31 MB of hashes and 16 MB of index, 0.22 GB in
 -- all.
+--
+-- == A table for each generation
+--
+-- Each generation of the settled files has its table: a fold adds the
+-- records of its blocks to the end of the file, and the next generation
+-- counts them. A store has several generations open at once, as long as
+-- views of the database name the older ones
+-- ("Haskoin.Store.Settled.Generations"). A table read whole for each would
+-- hold the whole chain once for each: 0.22 GB on mainnet each time. So a
+-- later table is laid on the table of an earlier generation of the same
+-- file ('blocksOnTop'): it shares that table's base, the part read whole,
+-- and holds only the records above it. The file is only appended to, and
+-- a fold that stopped is cut back to the last settled block of its
+-- generation, so the base is what the file says; the first record above
+-- it must follow its last one. Past 'shareLimit' records above the base,
+-- a table is read whole and becomes the base of those after it, so that
+-- what a generation holds of its own stays small and a lookup goes
+-- through two parts at most.
+--
+-- Not holding the table in the heap at all, as a map of the file into
+-- memory, was weighed: it saves the base's bytes from the heap but needs
+-- a binding of @mmap@, bytes over memory that the program does not own
+-- and care for a file cut under the map, and the pages that requests
+-- read are in the memory of the process all the same. @docs\/tip-layer.md@
+-- ("What a generation holds in memory") has the counts.
 module Haskoin.Store.Settled.Files.Blocks
   ( -- * The record of a block
     BlockEntry (..),
@@ -109,6 +134,9 @@ module Haskoin.Store.Settled.Files.Blocks
     -- * The table
     Blocks,
     blocksTable,
+    blocksOnTop,
+    sharedCount,
+    shareLimit,
     blockCount,
     ownBlocks,
     blockAt,
@@ -128,16 +156,17 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (byteString, toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
+import Data.Maybe (listToMaybe)
 import Data.Serialize (decode, encode)
 import Data.Serialize.Get (Get, getBytes, getWord32le, getWord64le, runGet)
 import Data.Serialize.Put (Put, putByteString, putWord32le, putWord64le, putWord8, runPut)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
-import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
+import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight)
 import Haskoin.Store.Settled.Kernel.Sha256 (doubleSha256)
 import Haskoin.Validation.NodeFiles (Place (..))
 import Haskoin.Validation.NodeFiles.BlockTable (headerSize)
-import Haskoin.Validation.NodeFiles.HashIndex (HashIndex, firstRow, indexHashes)
+import Haskoin.Validation.NodeFiles.HashIndex (HashIndex, firstRow, hashAt, indexHashes)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 
 -- | A settled block of the main chain: what the table of blocks keeps of
@@ -294,16 +323,44 @@ getEntry = do
     getPlace = Place <$> number <*> number <*> number
     number = fromIntegral <$> getWord32le
 
--- | The table of blocks in memory: see the head of the module.
+-- | The table of blocks in memory: see the head of the module. It is made
+-- of parts, the newest first, each the records of the heights from its
+-- start up to the start of the part before it, with their hashes: one
+-- part for a table read whole, and two for a table laid on the table of
+-- an earlier generation ('blocksOnTop'), whose oldest part, the base, it
+-- shares with that table.
 data Blocks = Blocks
   { -- | how many blocks the table has: the height of the last one, plus 1
     count :: !Int,
+    -- | the first height whose record the table holds itself, and does
+    -- not share: 0 for a table read whole
+    own :: !Int,
+    -- | the parts, the newest first; the last starts at height 0, and
+    -- each ends where the one before it starts
+    parts :: ![Part]
+  }
+  deriving (Eq, Show)
+
+-- | Records of consecutive heights, with their hashes.
+data Part = Part
+  { -- | the height of the first record
+    start :: !Int,
     -- | the records, one after the other
     entries :: !ByteString,
-    -- | the hash of each block, by height, and the height of a hash
+    -- | the hash of each block, by its height less 'start', and the
+    -- height less 'start' of a hash
     hashes :: !HashIndex
   }
   deriving (Eq, Show)
+
+-- | The part of the records of the heights from a start: the first
+-- records of the bytes, as many as given, with their hashes.
+partOf :: Int -> Int -> ByteString -> Part
+partOf start records bytes = Part {start, entries, hashes = indexHashes hashBytes}
+  where
+    entries = BS.take (records * entrySize) bytes
+    hashBytes = BL.toStrict (toLazyByteString (foldMap hashOf [0 .. records - 1]))
+    hashOf row = byteString (doubleSha256 (BS.take headerSize (BS.drop (row * entrySize) entries)))
 
 -- | The table from the bytes of its file. The count of settled blocks
 -- comes from the manifest: the height of the last settled block, plus 1.
@@ -318,10 +375,55 @@ blocksTable ::
 blocksTable count bytes
   | count < 0 = Left "the table of blocks has a negative count of blocks"
   | BS.length bytes < count * entrySize = Left ("the table of blocks has fewer than its " <> show count <> " records")
-  | otherwise = Right Blocks {count, entries, hashes = indexHashes (BL.toStrict (toLazyByteString (foldMap hashOf [0 .. count - 1])))}
+  | otherwise = Right Blocks {count, own = 0, parts = [partOf 0 count bytes]}
+
+-- | The most records that a table laid on another holds of its own
+-- ('blocksOnTop'): 16,384 records, 3.7 MB with their hashes and index.
+-- Past that many blocks above the base, a generation reads its table
+-- whole and becomes the base of those after it. A fold every 6 blocks
+-- reads the table whole once in some 2,700 folds, every four months on
+-- mainnet.
+shareLimit :: Int
+shareLimit = 16384
+
+-- | The height from which a table laid on this one reads its own records:
+-- the count of the base of this one, the part that it would share.
+sharedCount :: Blocks -> Int
+sharedCount blocks = if blocks.own == 0 then blocks.count else blocks.own
+
+-- | The table of a later generation laid on the table of an earlier one of
+-- the same file of blocks: the base of the earlier table, shared, and the
+-- records above it, given as the bytes of the file from 'sharedCount' of
+-- the earlier table on. A fold only appends to the file, and a fold that
+-- stopped is cut back to the last settled block of its generation
+-- ('Haskoin.Store.Settled.Fold.undoStoppedFold'), so the records of the
+-- base are those of the file. The first record above the base must follow
+-- the last record of the base; a table of fewer blocks than the base, or
+-- bytes for fewer records than the count asks, are refused.
+blocksOnTop ::
+  -- | the table of the earlier generation
+  Blocks ->
+  -- | the count of the settled blocks of the later generation
+  Int ->
+  -- | the bytes of its file from 'sharedCount' of the earlier table
+  ByteString ->
+  Either String Blocks
+blocksOnTop before count bytes = case reverse before.parts of
+  [] -> Left "the table of blocks laid on is empty"
+  base : _
+    | count < from -> Left ("the table of blocks has fewer blocks than the " <> show from <> " that it is laid on")
+    | BS.length bytes < records * entrySize ->
+        Left ("the table of blocks has fewer than its " <> show records <> " records above the shared ones")
+    | records == 0 -> Right Blocks {count, own = from, parts = [base]}
+    | from > 0 && not follows -> Left "the first record above the shared ones does not follow the last of them"
+    | otherwise -> Right Blocks {count, own = from, parts = [partOf from records bytes, base]}
+    where
+      follows = case decode (BS.take headerSize bytes) :: Either String BlockHeader of
+        Right header -> encode header.prev == hashAt base.hashes (from - 1 - base.start)
+        Left _ -> False
   where
-    entries = BS.take (count * entrySize) bytes
-    hashOf height = byteString (doubleSha256 (BS.take headerSize (BS.drop (height * entrySize) entries)))
+    from = sharedCount before
+    records = count - from
 
 -- | How many blocks a table has.
 blockCount :: Blocks -> Int
@@ -330,11 +432,14 @@ blockCount blocks = blocks.count
 -- | How many records the table holds itself, and not through the table
 -- of an earlier generation that it shares.
 ownBlocks :: Blocks -> Int
-ownBlocks blocks = blocks.count
+ownBlocks blocks = blocks.count - blocks.own
 
--- | The bytes of the record of a height that the table has.
+-- | The bytes of the record of a height that the table has, from the part
+-- that holds it; none for a height that no part holds.
 entryBytes :: Blocks -> Int -> ByteString
-entryBytes blocks height = BS.take entrySize (BS.drop (height * entrySize) blocks.entries)
+entryBytes blocks height = case filter (\p -> p.start <= height) blocks.parts of
+  p : _ -> BS.take entrySize (BS.drop ((height - p.start) * entrySize) p.entries)
+  [] -> BS.empty
 
 -- | The block at a height, if the table has it.
 blockAt :: Blocks -> BlockHeight -> Maybe BlockEntry
@@ -345,7 +450,8 @@ blockAt blocks height = do
 -- | The height of the settled block of the main chain with this hash, if
 -- there is one. A block that left the main chain is not in the table.
 heightOfHash :: Blocks -> BlockHash -> Maybe BlockHeight
-heightOfHash blocks hash = fromIntegral <$> firstRow blocks.hashes (encode hash)
+heightOfHash blocks hash =
+  listToMaybe [fromIntegral (p.start + row) | p <- blocks.parts, Just row <- [firstRow p.hashes (encode hash)]]
 
 -- | The number of the first transaction of a height that the table has,
 -- read from the bytes of its record.

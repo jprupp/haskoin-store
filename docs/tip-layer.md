@@ -389,6 +389,54 @@ its files. How this is known: by construction for the list of readers
 beside generation 0, and the closing and deletion of 0
 (`TipLayer.FoldSpec`).
 
+**What a generation holds in memory, and how many are open.** An open
+generation holds its table of blocks: 180 bytes a block, with the hash
+of each and an index of the hashes, some 228 bytes a block of the whole
+chain (77 MiB on the testnet4 of Bitcoin Cash, 0.22 GB on mainnet). A
+generation is opened by whatever reads through a view first: a request
+that is not light (`/health`, `/peers` and `/events` take no view), the
+filters of `/events` that name an xpub, a build of the cache of xpubs,
+and the join of the block store. It stays open until it is retired. The
+views that the member keeps (those of its last 6 blocks, of its last
+report and of the fleet tip) and those that a request is reading name
+two generations after most folds, three at times, and one more for each
+request still reading the view of an older one.
+
+A later generation lays its table on the table of the newest generation
+open, of the same file: it shares the part read whole, the base, and
+holds only the records above it, the blocks of the folds since
+(`blocksOnTop`). `blocks.dat` is only appended to, and a fold that
+stopped is cut back to the last settled block of its generation, so the
+base is what the file says. Past 16,384 records above the base
+(`shareLimit`, 3.7 MB), a generation reads its table whole and is the
+base of those after it: once in some 2,700 folds, every four months on
+mainnet. So each open generation but the base costs 3.7 MB at most, and
+two bases are open at once only from such a read until the generations
+on the old base retire. Before, each generation read its table whole:
+the live heap of a store grew by one chain's worth at each fold that a
+reader saw while the views kept the one before, three units on the
+testnet servers, and a client that kept requests reading old views kept
+one unit for each generation that they named.
+
+Two other designs were weighed. A table not held in the heap, a map of
+`blocks.dat` into memory, would leave only the hashes and their index on
+the heap (48 bytes a block) and let the kernel share the pages between
+generations; it needs a binding of `mmap` with a finalizer, a byte
+string over memory that the program does not own, and care for a file
+cut under the map, and the pages are in the memory of the process all
+the same while requests read them. Reads of the file at each lookup
+would cost a system call for every block that a request names. Sharing
+the table keeps the reads as they were, with no new code outside
+Haskell; the map of the base remains possible on top of it. The first
+generation is still opened by its first reader, which waits for the read
+of the whole table: under a second on mainnet.
+
+How this is known: tested. `TipLayer.FoldSpec` opens the generations
+of five folds in turn and checks that each holds only the blocks of its
+folds, and answers as the same generation opened alone;
+`Files.BlocksSpec` lays tables on tables of the regtest chain, and
+refuses records that do not follow the base.
+
 **`spenders.dat` is shared by every generation, and written in place.**
 A reader of generation `G` that runs during or after a fold to `G+1` can
 read an entry that the fold wrote. It gets the right answer:

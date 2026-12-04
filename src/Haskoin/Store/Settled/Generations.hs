@@ -22,7 +22,15 @@
 -- by its manifest ('Haskoin.Store.Settled.Fold.manifestOf'), and keeps it
 -- open for the requests after. Generation 0 is the one of the bootstrap;
 -- each fold makes the next. A later generation takes the tables of the
--- base files from the newest one open, since a fold does not change them.
+-- base files from the newest one open, since a fold does not change them,
+-- and lays its table of blocks on that one's, reading only the records of
+-- the folds since ('Haskoin.Store.Settled.Files.Blocks.blocksOnTop'): a
+-- generation open beside another then costs a few megabytes, and not a
+-- table of the whole chain.
+--
+-- Whatever reads through a view first opens its generation: a request
+-- that is not light, a filter of @\/events@ that names an xpub, a build of
+-- the cache of xpubs, and the join of the block store.
 --
 -- == Who may read, and when the files go
 --
