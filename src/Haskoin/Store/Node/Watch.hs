@@ -194,8 +194,10 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32, Word64)
-import Haskoin.Block.Common (BlockHash, BlockHeader (..), blockHashToHex, headerHash)
+import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashToHex, headerHash)
+import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Data (Network (..))
+import Haskoin.Transaction.Common (txHash)
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, io, orFail, runAttempt)
 import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
@@ -406,13 +408,13 @@ describeWatchFailure = \case
         describePlaceProblem problem <> ".",
         "The node's files were replaced while the store followed it: bootstrap the store again."
       ]
-  FileShrank path size end ->
+  FileShrank path size known ->
     printf
       "%s has %d bytes, and held records up to byte %d: the node's files were replaced or cut.\
       \ Bootstrap the store again."
       path
       size
-      end
+      known
   NodeUnreadable why -> "The node's files cannot be read: " <> why
   IndexUnreadable dir why -> "The block index of the node in " <> dir <> " cannot be read: " <> why
   where
@@ -650,7 +652,8 @@ locate folder watch hash = runAttempt $ do
     Left _ -> (watch, found)
   where
     keep located = \case
-      Just answer | answer.located == located -> Just answer
+      Just answer
+        | answer.located == located && answer.instance_ == watch.stamp.manifests -> Just answer
       _ -> Just Answer {located, instance_ = watch.stamp.manifests, confirmed = Nothing}
 
 -- | What 'locate' answers for a block, from the records of the watch.
@@ -699,11 +702,19 @@ firstFit folder parent number candidates =
               Left _ -> go rest
      in go candidates
 
--- | Whether the block at a place decodes whole, with the hash expected.
+-- | Whether the block at a place decodes whole, with the hash expected and
+-- transactions that hash to the merkle root of its header. The header
+-- alone does not tell a block that the node is still writing: the bytes
+-- after it can be zeros that decode. The witnesses are not checked: the
+-- merkle root does not cover them.
 readWhole :: WatchFolder -> BlockHash -> Place -> Attempt WatchFailure (Either String ())
 readWhole folder hash place =
   readFolder . withNodeFile folder.blocks BlockFile place.file $ \file ->
-    fmap (const ()) <$> NodeFiles.readBlock folder.blocks.key file place hash
+    NodeFiles.readBlock folder.blocks.key file place hash >>= \case
+      Left why -> pure (Left why)
+      Right block
+        | buildMerkleRoot (map txHash block.txs) == Right block.header.merkle -> pure (Right ())
+        | otherwise -> pure (Left "its transactions do not hash to the merkle root of its header")
 
 -------------------------------------------------------------------------------
 -- What may be folded
@@ -734,13 +745,13 @@ durableAnswer watch located = blockDurable && undoDurable
 settleWatch :: [BlockHash] -> Watch -> Watch
 settleWatch hashes watch =
   watch
-    { answers = Map.withoutKeys watch.answers gone,
-      fixed = Map.withoutKeys watch.fixed gone,
-      fresh = Map.withoutKeys watch.fresh gone,
+    { answers = Map.withoutKeys watch.answers settled,
+      fixed = Map.withoutKeys watch.fixed settled,
+      fresh = Map.withoutKeys watch.fresh settled,
       fixedUndo = IntMap.map (filter (\r -> notElem r.place undoGone)) watch.fixedUndo
     }
   where
-    gone = Set.fromList hashes
+    settled = Set.fromList hashes
     undoGone = [u | h <- hashes, Just a <- [Map.lookup h watch.answers], Just u <- [a.located.undo]]
 
 -------------------------------------------------------------------------------

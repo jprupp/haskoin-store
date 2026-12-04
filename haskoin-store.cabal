@@ -662,6 +662,7 @@ test-suite spec
       Haskoin.Store.KeeperSpec
       Haskoin.Store.LogicSpec
       Haskoin.Store.MempoolSpec
+      Haskoin.Store.Node.WatchSpec
       Haskoin.Store.NodeAxiomsSpec
       Haskoin.Store.NodeFiles.BlockTableSpec
       Haskoin.Store.NodeFiles.ChainMapSpec
