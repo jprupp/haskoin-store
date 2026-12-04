@@ -28,7 +28,7 @@ import Test.QuickCheck (choose, counterexample, elements, forAll, ioProperty)
 import Text.Printf (printf)
 
 spec :: Spec
-spec = describe "Haskoin.Store.Node.Watch" $ do
+spec = do
   stampSpec
   findSpec
   growSpec
