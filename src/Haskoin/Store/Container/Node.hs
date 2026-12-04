@@ -273,10 +273,13 @@ nodeExited :: Node -> Async ExitCode
 nodeExited n = n.running.exited
 
 -- | The ZeroMQ topics that the node publishes on its socket. Bitcoin Cash
--- Node has no @sequence@ (@zmqnotificationinterface.cpp@).
+-- Node has no @sequence@ (@zmqnotificationinterface.cpp@), and has
+-- @hashds@, the transaction of each double-spend proof that it takes,
+-- which the mirror of its mempool reads the proofs at
+-- ("Haskoin.Store.Mirror.Run").
 zmqTopics :: NodeKind -> [String]
 zmqTopics BitcoinCore = ["hashblock", "hashtx", "sequence"]
-zmqTopics BitcoinCashNode = ["hashblock", "hashtx"]
+zmqTopics BitcoinCashNode = ["hashblock", "hashtx", "hashds"]
 
 -- | Refuse the extra arguments that would break the contract of the module
 -- header: pruning, any wallet, and what the store sets itself (the chain,

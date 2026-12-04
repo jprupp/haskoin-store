@@ -60,6 +60,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.RocksDB.Query (insertOp, matchingAsListCF, retrieve, writeBatch)
 import Haskoin
 import Haskoin.Node (chainGetBlock, withConnection)
+import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..), nodeLogger)
 import Haskoin.Node qualified as N
 import Haskoin.Store.Integration.Image (podmanReady)
@@ -845,6 +846,7 @@ withScriptedStoreIn dir net s go =
           blockWindow = 64,
           mempoolTimeout = 14,
           maxMempool = 0,
+          mirrorRoom = Mirror.defaultRoom,
           peerTimeout = 60,
           blockStall = 10,
           blockPing = 5,
@@ -1226,6 +1228,7 @@ syncTest kind = withOracle kind $ \n -> do
           blockWindow = 64,
           mempoolTimeout = 14,
           maxMempool = 0,
+          mirrorRoom = Mirror.defaultRoom,
           peerTimeout = 60,
           blockStall = 10,
           blockPing = 5,

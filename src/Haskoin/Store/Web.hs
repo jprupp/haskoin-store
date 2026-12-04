@@ -2030,7 +2030,9 @@ cbAfterHeight q height txid =
 -- over ("Haskoin.Store.Web.Publish"). The answer is 202 with its id and a
 -- message once it was handed over, over the RPC of a node or to the peers,
 -- and 200 with its id for one that the store has in a block. What the
--- store or a node refuses is 400 with the reason; no peer is 500.
+-- store or a node refuses is 400 with the reason; no peer is 500, and so
+-- is a node that does not answer a store that follows it, which gives
+-- the node every transaction and checks none itself.
 handlePostTx :: WebState -> PostTx -> IO (Status, Encoding)
 handlePostTx st (PostTx tx) =
   withMetrics st (.txPost) $
@@ -2056,6 +2058,7 @@ handlePostTx st (PostTx tx) =
             <> show i
             <> ", and sends to its peers only what it has verified"
       Publish.NoPeers -> raise st ServerError
+      Publish.NodeDown -> raise st ServerError
   where
     txid = txHash tx
     handed message = return (status202, A.pairs ("txid" .= txid <> "message" .= (message :: Text)))
@@ -2167,7 +2170,9 @@ reach misses up quick
 publishing :: WebState -> Publish.Publishing
 publishing st =
   Publish.Publishing
-    { rules = chainRules st,
+    { -- a store that follows a node has no peer-to-peer node
+      nodeOnly = isNothing own.node,
+      rules = chainRules st,
       direct = maybe (\_ -> return Publish.Unavailable) (sendNode st) st.config.nodeRpc,
       holds = fmap heldOf . st.query.getTxData,
       coin = Publish.coinOf st.query,
@@ -2236,7 +2241,8 @@ askingLoop st = forever $ do
     -- a store that follows a node hears of the transaction from its node,
     -- which publishes it: there is no peer to ask
     ask h = forM_ own.node $ \n ->
-      getPeers n.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] own.ingest))
+      forM_ own.ingest $ \ing ->
+        getPeers n.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] ing))
 
 -- GET Mempool / Events --
 

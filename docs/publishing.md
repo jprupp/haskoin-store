@@ -16,6 +16,20 @@ only when a node announces it back to the store. The cost: a 202 does not
 say that the network took the transaction, and without the RPC of a node
 the store publishes only what it can verify.
 
+A store that follows a node (`--node-rpc` with `--node-zmq`) does none of
+what follows. It gives every transaction to its node
+(`sendrawtransaction`) and answers what the node said: 202 "A full node
+took the transaction." when it took it or had it, 400 "A node refused the
+transaction: " and the node's reason when it refused it, and 500 when the
+node did not answer. A transaction that the store has in a block is
+answered 200, and nothing is sent. The store checks nothing itself, asks
+no keeper and has no peer: the node judges, and the pool, which mirrors
+the node's mempool ([mempool-mirror.md](mempool-mirror.md)), has the
+transaction once the node took it. The call leaves the node's limit on a
+fee (`maxfeerate` on Bitcoin Core, `allowhighfees` on Bitcoin Cash Node)
+at its default, as it guards a client from a mistake. The rest of this
+page is about a store of peers.
+
 When the fleet has a keeper, which holds the mempool of the node
 ([mempool.md](mempool.md)), the transaction is judged by that mempool
 first, as `sendrawtransaction` of the node judges it, every script run.
@@ -211,7 +225,7 @@ does: its test vectors, and transactions signed by its wallet.
 | 200 and the id | The store has it in a block: nothing was sent |
 | 400 | Refused at step 2; or not verifiable, with no RPC; or refused by the node over RPC; or no peer kept it, and one sent a `reject` or closed the connection on receiving it |
 | 413 | The body is longer than a transaction can be |
-| 500 `server-error` | No peer to hand it to, or none could be reached |
+| 500 `server-error` | No peer to hand it to, or none could be reached; or, in a store that follows a node, the node did not answer |
 
 A 202 does not say that the network took the transaction. The client finds
 out as for any transaction: it shows in the store when a node announces

@@ -23,6 +23,7 @@ import Haskoin
     netByName,
   )
 import Haskoin.Node (Grants (..), Permission (..), grants, listenOn, withConnection)
+import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
 import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Store
@@ -1234,6 +1235,7 @@ run cfg =
             blockWindow = cfg.blockWindow,
             mempoolTimeout = cfg.mempoolTimeout,
             maxMempool = cfg.maxMempool,
+            mirrorRoom = Mirror.defaultRoom,
             peerTimeout = fromIntegral cfg.peerTimeout,
             blockStall = fromIntegral cfg.blockStall,
             blockPing = fromIntegral cfg.blockPing,

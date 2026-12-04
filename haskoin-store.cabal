@@ -145,6 +145,8 @@ library
       Haskoin.Store.Manager.Node
       Haskoin.Store.Mirror
       Haskoin.Store.Mirror.Capped
+      Haskoin.Store.Mirror.Node
+      Haskoin.Store.Mirror.Run
       Haskoin.Store.Node.Link
       Haskoin.Store.Node.Locate
       Haskoin.Store.Node.Shared
@@ -669,6 +671,7 @@ test-suite spec
       Haskoin.Store.LogicSpec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.Mirror.Model
+      Haskoin.Store.MirrorNodeSpec
       Haskoin.Store.MirrorSpec
       Haskoin.Store.Node.LocateSpec
       Haskoin.Store.Node.SharedSpec

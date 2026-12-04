@@ -58,12 +58,12 @@ module Haskoin.Store.Manager.Node
 where
 
 import Control.Concurrent.Async (link, race_, withAsync)
-import Control.Concurrent.STM (STM, atomically, readTVarIO, writeTVar)
-import Control.Exception (throwIO)
-import Control.Monad (forM, unless, when)
+import Control.Concurrent.STM (STM, atomically, orElse, readTVarIO, retry, writeTVar)
+import Control.Exception (finally, throwIO)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Data.Serialize (decode)
@@ -161,14 +161,23 @@ import Haskoin.Store.Ingest.Run
     ingestPongSTM,
     ingestState,
     ingestTxSTM,
-    feedNamedSTM,
-    feedRereadSTM,
-    withFeed,
     withIngest,
   )
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (StoreFiles (..), startShared)
 import Haskoin.Store.Manager.Fleet (storeMember)
+import Haskoin.Store.Mirror qualified as Mirror
+import Haskoin.Store.Mirror.Run
+  ( RunConfig (..),
+    Runner,
+    awaitResubscribe,
+    runnerHeard,
+    runnerHealth,
+    runnerPending,
+    runnerSubscribed,
+    runnerUnsubscribed,
+    withRunner,
+  )
 import Haskoin.Store.NodeHealth (NodeHealth (..), NodeLink (..))
 import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..), parseZmqAddress)
 import Haskoin.Store.Node.Link
@@ -178,7 +187,6 @@ import Haskoin.Store.Node.Link
     checkNode,
     ChainInfo (..),
     keepLinked,
-    linkFeed,
     newNodeLink,
     nodeAsked,
     probing,
@@ -196,9 +204,7 @@ import Haskoin.Store.Follower
     followerChainView,
     followerConsensus,
     followerRefuse,
-    followerReverted,
     followerSynced,
-    followerBehind,
     followerRelinkedSTM,
     followerRelocate,
     followerWakeSTM,
@@ -240,8 +246,13 @@ data Started = Started
     -- 'Nothing' for a store that follows a node
     parts :: !(Maybe NodeParts),
     -- | the path of transactions into the pool of the fleet
-    -- ("Haskoin.Store.Ingest.Run"), in either mode
-    ingest :: !Ingester,
+    -- ("Haskoin.Store.Ingest.Run"), of a store of peers: 'Nothing' for a
+    -- store that follows a node
+    ingest :: !(Maybe Ingester),
+    -- | the mirror of the mempool of the node that the store follows
+    -- ("Haskoin.Store.Mirror.Run"): 'Nothing' for a store of peers, and
+    -- for one without Redis
+    mirror :: !(Maybe Runner),
     -- | the chain as its readers see it ('nodeChainView')
     chainView :: !ChainView,
     -- | the health of these parts as @\/health@ reads it ('nodeHealth')
@@ -330,16 +341,21 @@ withStoreNode cfg mode files = case mode of
   Just lc -> withFollowing cfg lc files
   Nothing -> withPeers cfg
 
--- | Follow a node: the member of the fleet, the path into the pool, the
--- follower and the link, in that order ("Haskoin.Store.Follower").
+-- | Follow a node: the watch of its files when the store shares them,
+-- the member of the fleet, the follower, the mirror of the node's mempool
+-- and the link, in that order ("Haskoin.Store.Follower",
+-- "Haskoin.Store.Manager.Files", "Haskoin.Store.Mirror.Run").
 --
 -- The link keeps a session up for as long as it can
 -- ('Haskoin.Store.Node.Link.keepLinked'). In a session, the node is
--- checked ('checkNode'), its mempool is a feed of the path into the pool
--- ('withFeed'), and what it publishes is heard: the ids of transactions
--- go to the feed, a new block or a loss wakes the follower, and a loss
--- makes the feed read the whole mempool again. The session ends when a
--- call of the RPC fails ('awaitDown') or the subscription does.
+-- checked ('checkNode'), and what it publishes is heard: a new block or a
+-- loss wakes the follower, and everything goes to the mirror, which keeps
+-- what it needs while the store keeps the pool. The session ends when a
+-- call of the RPC fails ('awaitDown'), when the subscription does, or when
+-- the mirror says to subscribe again ('awaitResubscribe').
+--
+-- The member expires nothing by its own clock in this mode: what leaves
+-- the node's mempool leaves the pool when the mirror says so.
 withFollowing ::
   StoreConfig ->
   LinkConfig ->
@@ -350,29 +366,29 @@ withFollowing ::
   (Started -> IO a) ->
   IO a
 withFollowing cfg lc files redis db pub action = do
+  bounds <-
+    either (throwIO . StartupError . T.pack) return $
+      Mirror.config chain cfg.mirrorRoom (min Mirror.defaultBatch cfg.mirrorRoom)
   lk <- newNodeLink lc
   -- a store that shares the node's files watches them from its start
   source <- case files of
     OwnStoreFiles -> return FromRpc
     SharedStoreFiles shared -> FromFiles <$> startShared cfg.net shared db
   -- nothing is judged: the node is the judge of what it takes
-  member <- storeMember cfg redis db Nothing
-  -- the follower, once it runs, for the path into the pool, which starts
-  -- before it so that the follower can tell it of each block
-  ref <- newIORef Nothing
-  withIngest (followIngestCfg cfg db member ref) $ \ing ->
-    withFollower (followerCfg lk ing member source) $ \follower -> relocating follower source $ do
-      writeIORef ref (Just follower)
-      withAsync (keepLinked lk (session lk ing follower)) $ \linking ->
+  member <- storeMember cfg {mempoolTimeout = 0} redis db Nothing
+  withFollower (followerCfg lk member source) $ \follower -> relocating follower source $
+    withMirror bounds lk member (followerSynced follower) $ \mirror ->
+      withAsync (keepLinked lk (session lk mirror follower)) $ \linking ->
         withAsync (probing lk (probed follower)) $ \probe -> do
           link linking
           link probe
           action
             Started
               { parts = Nothing,
-                ingest = ing,
+                ingest = Nothing,
+                mirror,
                 chainView = followerChainView db follower,
-                health = followHealth cfg db lk ing follower,
+                health = followHealth cfg db lk mirror follower,
                 block = Nothing,
                 member,
                 p2p = Nothing
@@ -387,16 +403,23 @@ withFollowing cfg lc files redis db pub action = do
           (writeIORef db.relocate (followerRelocate follower shared))
           (writeIORef db.relocate (\_ -> return Nothing))
           act
-    followerCfg lk ing member source =
+    chain = if isJust cfg.net.cashAddrPrefix then Mirror.BitcoinCashNode else Mirror.BitcoinCore
+    -- without Redis there is no pool to mirror into: the store is unwell
+    -- and answers 503
+    withMirror bounds lk member ready go = case member of
+      Nothing -> go Nothing
+      Just m ->
+        withRunner
+          RunConfig {bounds, link = lk, member = m, ready, logger = withSource "Mirror" cfg.logger}
+          (go . Just)
+    followerCfg lk member source =
       FollowerConfig
         { importer =
             ImporterConfig
               { pub,
                 db,
                 net = cfg.net,
-                onBest = \h -> do
-                  mapM_ (`noteBest` h) member
-                  atomically (ingestLookSTM ing),
+                onBest = \h -> mapM_ (`noteBest` h) member,
                 stats = cfg.stats,
                 settled = cfg.settled,
                 fleetHeight = fleetHeightOf db member,
@@ -416,7 +439,7 @@ withFollowing cfg lc files redis db pub action = do
           batch = 100,
           logger = withSource "Follower" cfg.logger
         }
-    session lk ing follower = do
+    session lk mirror follower = do
       (info, problem) <- checkNode lk
       case problem of
         Just why -> do
@@ -427,35 +450,37 @@ withFollowing cfg lc files redis db pub action = do
         Nothing -> do
           followerAccept follower
           first <- newIORef True
-          withFeed ing (linkFeed lk) $ \feed ->
-            race_ (atomically (awaitDown lk)) (subscribe lk (heard follower feed first))
-    heard follower feed first = \case
-      HeardTxs hs -> do
-        -- a transaction that the store has in a block, announced as one
-        -- that the node takes into its mempool: the node took that block
-        -- back. This is how a forced disconnect (@invalidateblock@,
-        -- @parkblock@), which publishes no @hashblock@, is heard on
-        -- Bitcoin Cash Node, which has no @sequence@, when the blocks
-        -- held more than their coinbases
-        back <- anyM confirmedIn hs
-        atomically $ do
-          when back (followerWakeSTM follower)
-          feedNamedSTM feed hs
-      HeardBlock _ -> atomically (followerWakeSTM follower)
-      -- Bitcoin Core says each block that it connects or disconnects,
-      -- a forced disconnect of blocks of coinbases alone included; the
-      -- events of its mempool are for the mirror of its mempool
-      HeardSequence evs ->
-        when (any blockEvent evs) (atomically (followerWakeSTM follower))
-      -- the first is the subscription made: the feed reads the mempool
-      -- as it comes, and the follower walks
+          again <- maybe (return retry) awaitResubscribe mirror
+          race_ (atomically (awaitDown lk `orElse` again)) (subscribe lk (heard mirror follower first))
+            `finally` mapM_ runnerUnsubscribed mirror
+    heard mirror follower first h = case h of
+      -- the first loss of a session is the subscription made: the node
+      -- may have started again, so the follower checks the places of its
+      -- tip layer as it walks; the mirror hears its new subscription
       Missed -> do
-        again <- not <$> readIORef first
+        new <- readIORef first
         writeIORef first False
-        -- a new session: the node may have started again
-        atomically $ do
-          if again then followerWakeSTM follower else followerRelinkedSTM follower
-          when again (feedRereadSTM feed)
+        atomically $
+          if new then followerRelinkedSTM follower else followerWakeSTM follower
+        forM_ mirror $ \r -> if new then runnerSubscribed r else runnerHeard r h
+      _ -> do
+        case h of
+          HeardTxs hs -> do
+            -- a transaction that the store has in a block, announced as one
+            -- that the node takes into its mempool: the node took that block
+            -- back. This is how a forced disconnect (@invalidateblock@,
+            -- @parkblock@), which publishes no @hashblock@, is heard on
+            -- Bitcoin Cash Node, which has no @sequence@, when the blocks
+            -- held more than their coinbases
+            back <- anyM confirmedIn hs
+            when back (atomically (followerWakeSTM follower))
+          HeardBlock _ -> atomically (followerWakeSTM follower)
+          HeardProof _ -> return ()
+          -- Bitcoin Core says each block that it connects or disconnects,
+          -- a forced disconnect of blocks of coinbases alone included
+          HeardSequence evs ->
+            when (any blockEvent evs) (atomically (followerWakeSTM follower))
+        forM_ mirror (`runnerHeard` h)
     confirmedIn = confirmedIn' db
     blockEvent = \case
       BlockConnected _ -> True
@@ -481,10 +506,12 @@ anyM f = \case
 
 -- | The health of a store that follows a node: no peer, the link with
 -- its two connections, the follower's stop as the consensus, no
--- validation, and the path into the pool. A request of @\/health@ asks for
--- a probe of the link ('nodeAsked').
-followHealth :: StoreConfig -> DatabaseReader -> Link.NodeLink -> Ingester -> Follower -> NodeHealth
-followHealth cfg db lk ing follower =
+-- validation, and the mirror of the node's mempool, as the store that
+-- keeps the pool says it ("Haskoin.Store.Mirror.Run"); without Redis, a
+-- mempool that is not in sync. A request of @\/health@ asks for a probe
+-- of the link ('nodeAsked').
+followHealth :: StoreConfig -> DatabaseReader -> Link.NodeLink -> Maybe Runner -> Follower -> NodeHealth
+followHealth cfg db lk mirror follower =
   NodeHealth
     { peerCount = return 0,
       peers = return [],
@@ -494,43 +521,21 @@ followHealth cfg db lk ing follower =
         return [NodeLink "json-rpc" rpc, NodeLink "zmq" zmq],
       consensus = followerConsensus follower,
       validation = validationStatus cfg.net db Nothing,
-      mempool = mempoolOf <$> ingestState ing,
-      pending = (.pending) <$> ingestState ing,
+      mempool = maybe (return unmirrored) runnerHealth mirror,
+      pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk
     }
-
--- | What the path into the pool needs of a store that follows a node,
--- with the follower once it runs: whether the best block of the database
--- is the node's best block, how far the store is from it, and whether it
--- took a block back. There is no peer in this mode: the node is a feed
--- ('withFeed'), which is a source, a node of the operator, answers in
--- order and is trusted, whatever the functions about peers say.
-followIngestCfg ::
-  StoreConfig ->
-  DatabaseReader ->
-  Maybe Member ->
-  IORef (Maybe Follower) ->
-  IngestConfig
-followIngestCfg cfg db member ref =
-  IngestConfig
-    { net = cfg.net,
-      config = sweeps cfg,
-      member,
-      inSync = ask followerSynced False,
-      source = \_ -> return False,
-      own = \_ -> return False,
-      inOrder = \_ -> return False,
-      fromRpc = \_ -> return False,
-      behind = ask followerBehind 0,
-      reverted = ask followerReverted False,
-      fleet = fleetPool db <$> member,
-      stats = cfg.stats,
-      logger = withSource "Ingest" cfg.logger
-    }
   where
-    -- before the follower runs, the store is in sync with nothing
-    ask :: (Follower -> IO x) -> x -> IO x
-    ask f none = readIORef ref >>= maybe (return none) f
+    unmirrored =
+      MempoolHealth
+        { sources = 0,
+          dirty = True,
+          known = 0,
+          held = 0,
+          synced = False,
+          sourced = False,
+          primed = False
+        }
 
 -- | The bounds and the waits of the path into the pool, from the
 -- configuration.
@@ -628,7 +633,8 @@ withPeers cfg redis db pub action =
               action
                 Started
                   { parts = Just parts,
-                    ingest,
+                    ingest = Just ingest,
+                    mirror = Nothing,
                     chainView = nodeChainView cfg.net node.chain,
                     health = nodeHealth cfg db parts ingest block_store,
                     block = Just block_store,

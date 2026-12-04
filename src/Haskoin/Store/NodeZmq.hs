@@ -313,6 +313,10 @@ data Heard
     -- came: Bitcoin Core only, and only if it publishes that topic
     -- (@-zmqpubsequence@) where it publishes the others
     HeardSequence ![SequenceEvent]
+  | -- | the node took a double-spend proof for this transaction of its
+    -- mempool (@hashds@): Bitcoin Cash Node only, and only if it publishes
+    -- that topic (@-zmqpubhashds@)
+    HeardProof !TxHash
   | -- | something may not have been heard: the subscription was just
     -- made, or the counter of a topic skipped. Only a reading of the
     -- mempool of the node brings back what was lost.
@@ -345,9 +349,10 @@ sequenceEvent body = case B.unpack (B.drop 32 body) of
     hash = either (const Nothing) Just (decode (B.reverse (B.take 32 body)))
 
 -- | Subscribe to the transactions and blocks of a node (@hashtx@,
--- @hashblock@), and to its changes of chain and mempool (@sequence@, which
--- Bitcoin Cash Node does not have and does not publish), and say what is
--- heard. It does not return, and ends with an exception when the
+-- @hashblock@), to its changes of chain and mempool (@sequence@, which
+-- Bitcoin Cash Node does not have and does not publish), and to its
+-- double-spend proofs (@hashds@, which Bitcoin Core does not have), and say
+-- what is heard. It does not return, and ends with an exception when the
 -- connection does: the caller makes it again.
 --
 -- The ids of transactions are given together when they come together, at
@@ -386,6 +391,8 @@ hearNode address tell = do
               if length txs >= 999 then flush (t : txs) evs >> go [] [] items else go (t : txs) evs items
         Just ("hashblock", h)
           | Right b <- decode (B.reverse h) -> flush txs evs >> tell (HeardBlock b) >> go [] [] items
+        Just ("hashds", h)
+          | Right t <- decode (B.reverse h) -> flush txs evs >> tell (HeardProof t) >> go [] [] items
         Just ("sequence", body)
           | Just e <- sequenceEvent body ->
               if length evs >= 999 then flush txs (e : evs) >> go [] [] items else go txs (e : evs) items
@@ -395,5 +402,5 @@ hearNode address tell = do
         unless (null txs) (tell (HeardTxs (reverse txs)))
         unless (null evs) (tell (HeardSequence (reverse evs)))
       started = writeIORef counters Map.empty >> atomically (writeTQueue queue Nothing)
-  race_ batches (zmqSubscribe address ["hashtx", "hashblock", "sequence"] started deliver)
+  race_ batches (zmqSubscribe address ["hashtx", "hashblock", "sequence", "hashds"] started deliver)
   throwIO ZmqClosed

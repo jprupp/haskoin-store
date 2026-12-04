@@ -96,6 +96,7 @@ module Haskoin.Store.Fleet.Records
     RecordKey (..),
     CorruptRecord (..),
     readRecords,
+    readRecord,
 
     -- * Following the mempool
     changeOps,
@@ -139,6 +140,7 @@ import Database.RocksDB
     prefixUpperBound,
     withIterConfig,
   )
+import Database.RocksDB qualified as RocksDB
 import Haskoin (Tx, TxHash, encodeHex, txHash, txHashToHex)
 
 -- | A transaction of the mempool, with the time in seconds that it
@@ -237,6 +239,16 @@ readRecords db =
       rs <- either throwIO return (mapM (uncurry decodeRecord) entries)
       let acc' = reverse rs <> acc
       if more then go it acc' else return (reverse acc')
+
+-- | The record of one transaction, if the database has it. Throws
+-- t'CorruptRecord' if it cannot be read.
+readRecord :: DB -> TxHash -> IO (Maybe Record)
+readRecord db h =
+  RocksDB.get db key >>= \case
+    Nothing -> return Nothing
+    Just v -> either throwIO (return . Just) (decodeRecord key v)
+  where
+    key = encode (RecordKey h)
 
 -- | The writes of one step of the mempool: what entered, with the time it
 -- entered, then what left. A transaction that entered and left in the same

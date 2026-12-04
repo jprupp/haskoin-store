@@ -3,8 +3,10 @@
 What the store does so that its mempool is the mempool of the node it
 follows, on Bitcoin Core and on Bitcoin Cash Node, what it guarantees on
 each, and how that is known. The code is one pure machine,
-`Haskoin.Store.Mirror`. [fleet-mempool.md](fleet-mempool.md) has the pool
-that the mirror changes.
+`Haskoin.Store.Mirror`, and the runner that puts it to work in the store,
+`Haskoin.Store.Mirror.Run`. [fleet-mempool.md](fleet-mempool.md) has the pool
+that the mirror changes, and [publishing.md](publishing.md) how a store that
+follows a node publishes.
 
 ## In short
 
@@ -239,7 +241,8 @@ machine's memory does not grow with the mempool.
   and the node lacks leaves. *How it is known:* Checked (the worlds with
   Redis emptied).
 - **M7.** A lost message is repaired at the next message of the topic,
-  which shows the gap. On Bitcoin Cash Node also at the store's next
+  which shows the gap (but see A1 for the first message of a
+  subscription). On Bitcoin Cash Node also at the store's next
   block. *How it is known:* Checked: the model loses messages, and lets
   the node mine one more block when the loss was the last message.
 - **M8.** A mempool of N transactions larger than the room is taken whole.
@@ -320,11 +323,137 @@ later block:
 - The pool refuses a transaction that spends from a block that the store
   has not taken. It is tried again when the store's tip moves.
 
+## In the store
+
+`Haskoin.Store.Mirror.Run` runs the machine in a store that follows a node
+(`--node-rpc` with `--node-zmq`), and `Haskoin.Store.Mirror.Node` makes its
+calls. The runner decides nothing; it only turns what happens into inputs,
+and outputs into actions.
+
+### Who mirrors
+
+The pool is one, in Redis, and one store writes it: the keeper, which
+holds the lease (`Haskoin.Store.Fleet.Lease`). Only the keeper runs the
+machine, and the pool it writes is its own node's mempool. Every other
+store follows its node's blocks only.
+
+The lease is taken or renewed at each turn of the store's member, the
+two-second turn on which every store already reports its blocks to the
+fleet. It reads nothing of the node. It bounds how long the pool goes
+without a keeper once its keeper dies: the length of the lease (ten
+seconds) and one turn of another store. A keeper whose store is unwell
+takes no turn; it lets the keeping go when the lease it last renewed runs
+out, by a timer of that length, because by then another store may keep.
+
+### What feeds the machine
+
+| Input | From |
+| --- | --- |
+| `Linked` | the store keeps, its link has subscribed, and it has had the node's best block once since it started |
+| `Unlinked` | the session ended, or the store no longer keeps |
+| `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken` |
+| `StoreMoved` | the fleet tip moved: `Back` if the blocks between abandoned any, or cannot be read |
+| `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
+| `Listed`, `Fetched`, `SentBack`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
+| `Offered` | whether the pool took an `Add` |
+
+The machine is linked only once the store has had the node's best block.
+Before that, while the store takes the node's chain, the pool is at a tip
+far below the node's mempool and could place almost none of it, and each
+move of the tip would fetch it all again.
+
+### What it carries out
+
+- `Ask`: the worker calls `getrawmempool` (with `false true` on Bitcoin
+  Core), `getrawtransaction` in one batch, or `sendrawtransaction` in one
+  batch with no limit on the fee (each was in a mempool already). A call
+  that fails is `Failed`.
+- `Resubscribe`: the session of the link ends, and the link makes another.
+- `Add`: an offer to the pool, with nothing judged
+  (`memberOfferMirrored`), and the transaction recorded in the store's
+  database if the pool took it.
+- `Remove`: a withdrawal from the pool with what spends from it, and the
+  record deleted.
+
+While the store keeps, its records follow the fleet tip: a move deletes
+the records of what the blocks confirmed, and records what an abandoned
+block gave back to the pool.
+
+### The store's pool, as the machine sees it
+
+A reading lists what the store keeps: its records and the pool at the fleet
+tip, each once (`kept`). It is the union always, a take-over too: a store
+that takes the keeping has records from when it last kept, and the pool
+that the last keeper left. The pool does not win over the records, because
+a Redis restored from an older snapshot is not empty, and would delete the
+records that exist for exactly that case. The cost: a transaction that the
+node evicted or let expire, still in the new keeper's records, is sent back
+and may be taken again, as a wallet that rebroadcasts would have it taken.
+
+### Which tip the guarantees speak of
+
+The pool in Redis is at the fleet tip, the newest block that every live
+store took. So M3 and M4 speak of the fleet tip: at rest means also that
+the fleet tip is the node's tip.
+
+The keeper's node, and the keeper's own database, can be a block ahead of
+the fleet tip while another store has not taken that block. Then:
+
+- A reading leaves out of `kept` what the keeper's database has in a block,
+  so a transaction that the node confirmed is not taken for one that the
+  node dropped. The pool keeps it, as it must at its tip, until the fleet
+  tip moves to that block and takes it out.
+- A fetch that finds nothing, because a block of the keeper confirmed the
+  transaction, takes it from the keeper's database if the fleet tip does
+  not have that block, so the pool does not lack what is unconfirmed at
+  its tip.
+
+So the pool neither shows as missing a transaction that the keeper has in a
+block, nor drops one early.
+
+### What the stores tell `/health`
+
+The keeper says how its mirror stands, and writes it to Redis, for as long
+as a lease, each time it changes. The others read it at each turn. A pool
+that no store keeps is not in sync, and dirty. The mempool is never unknown.
+
+| Field | Meaning |
+| --- | --- |
+| `sources`, `sourced` | 1 and true while the keeper's machine is linked |
+| `dirty` | the machine is dirty, or not linked |
+| `synced` | not dirty, and the machine has been in sync since it last was dirty |
+| `primed` | has been synced since the store started |
+| `known` | ids wanted or in a fetch |
+| `held` | ids that the machine holds (M1) |
+
+### Double-spend proofs
+
+On Bitcoin Cash Node the keeper reads the node's proofs (`getdsprooflist
+1`) when the node publishes one (`hashds`) and after each reading, which a
+block causes, and writes them whole to Redis, where `/dsproof` reads them
+(`Haskoin.Store.Fleet.Proofs`). A proof whose transaction left the mempool
+is gone from the node's list, and from Redis at the next reading.
+
+### No clock
+
+The machine has no clock input. The runner reads nothing on a clock. Three
+waits remain, none of which reads the node: the member's two-second turn,
+which renews the lease; the timer of a lease's length, which lets the
+keeping go when the turns stop; and the twenty milliseconds in which the
+ZeroMQ client gathers the messages of a burst (`Haskoin.Store.NodeZmq`).
+
 ## What is assumed
 
 - **A1.** Messages of one topic arrive in the node's order, with a counter
   that shows losses. *Why it holds:* ZeroMQ over one connection; the
-  counter is the node's (`zmqpublishnotifier.cpp`).
+  counter is the node's (`zmqpublishnotifier.cpp`). *Where it does not:*
+  the counter shows a loss only after the first message of the topic in a
+  subscription, since the first can bear any number. A message lost before
+  it is unseen until the next reading: on Bitcoin Cash Node the next
+  block, on Bitcoin Core the next loss, reconnection, loss of Redis or
+  reorganisation. A node drops messages only when its queue for the
+  subscriber is full (1,000 by default), which a new subscription's is
+  not. The test against the nodes hears one message before it drops one.
 - **A2.** The RPC answers the machine's questions in the order asked. *Why
   it holds:* One connection to the node, used in turn. The runner must
   keep it so.
@@ -401,10 +530,7 @@ removal that drags along what the node still has.
 
 ## What it does not cover
 
-- The runner. The machine is not wired into the store yet. The wiring
-  must keep A2, turn a failed RPC into `Failed`, and carry out `Remove`
-  as a withdrawal from the pool and from the records.
-- The real nodes. The facts above were read in their sources; the tests
-  of the store against real nodes come with the wiring.
 - Witness data. On Bitcoin Core two transactions with the same id can
   differ in their witness. The pool keys by id, as before.
+- What another store's node has. Only the keeper's node is mirrored; a
+  store that is not the keeper may follow a node whose mempool differs.

@@ -38,6 +38,7 @@ import Data.Time.Clock (NominalDiffTime)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
 import Haskoin.Node (Conduits (..), withConnection)
+import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
 import Haskoin.Store.Database.Query qualified as Q
@@ -227,6 +228,7 @@ withStoreOf nodes seen stall go =
           blockWindow = 64,
           mempoolTimeout = 14,
           maxMempool = 0,
+          mirrorRoom = Mirror.defaultRoom,
           peerTimeout = 60,
           blockStall = stall,
           blockPing = 5,

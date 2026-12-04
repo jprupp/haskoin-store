@@ -25,7 +25,17 @@
 --   node, and the store makes the same double-spend proof.
 --
 -- Each test is a group with a pod of its own.
-module Haskoin.Store.KeeperNodeSpec (spec) where
+module Haskoin.Store.KeeperNodeSpec
+  ( spec,
+
+    -- * For the specs of the mirror of a node's mempool
+    fund,
+    spending,
+    sendRaw,
+    coin,
+    waitUntil,
+  )
+where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (readTVarIO)

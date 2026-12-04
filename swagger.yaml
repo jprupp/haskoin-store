@@ -2184,7 +2184,10 @@ paths:
               one of a script that is not a key or a multisig, and has no full node to
               give the transaction to over RPC.
             * A node refused it over RPC and said why, or every peer that
-              answered refused it and said why.
+              answered refused it and said why. A server that follows a node
+              gives it every transaction and checks none itself: its 400 is
+              the node's refusal, `A node refused the transaction: ` and the
+              node's reason.
           content:
             application/json:
               schema:
@@ -2194,6 +2197,7 @@ paths:
             `no-keeper`: this server validates, and no store of its fleet
             judged the transaction: none keeps the mempool now, or the one
             that does did not answer within ten seconds. Nothing was sent.
+            Never from a server that follows a node.
           content:
             application/json:
               schema:
@@ -2210,7 +2214,7 @@ paths:
         '500':
           description: |
             `server-error`: this server has no peer to hand the transaction to,
-            or reached none.
+            or reached none; or it follows a node, which did not answer.
           content:
             application/json:
               schema:
@@ -7339,6 +7343,18 @@ components:
             filters; Bitcoin Cash Node serves them by default. A server with no
             source may show fewer unconfirmed transactions than a node until the
             next block, and the `text` at the top says so.
+
+            A server that follows a node (`--node-rpc` with `--node-zmq`) has
+            one source: the shared mempool mirrors the mempool of the node of
+            the store that keeps it, and every store of the fleet says how
+            that mirror stands. `sources` is 1 and `sourced` true while the
+            mirror is subscribed to that node; `dirty` is true while it reads
+            the node's mempool, or knows that the two may differ; `synced` is
+            true once it has the node's mempool as far as it knows (on Bitcoin
+            Cash Node, short of what the node let go silently since the last
+            block); `known` counts the ids that it is to fetch, and `held` the
+            ids that it holds. A fleet that no store keeps says not synced,
+            and dirty.
           required:
             - sources
             - dirty

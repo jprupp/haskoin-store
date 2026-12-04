@@ -13,7 +13,19 @@
 --
 -- Publishing a transaction that a client posted: @POST \/transactions@.
 --
--- = What it does
+-- = A store that follows a node
+--
+-- A store that follows a node (@--node-rpc@ with @--node-zmq@) gives every
+-- transaction to that node (@sendrawtransaction@), and answers what the
+-- node said: the node is the judge of its mempool, and the mempool of the
+-- fleet mirrors it ("Haskoin.Store.Mirror.Run"), so the transaction that
+-- the node took comes back into the pool as any other. Only a transaction
+-- that the store has in a block is answered without asking ('InBlock').
+-- Nothing of the rest of this module applies: the store judges nothing,
+-- asks no keeper, has no peer, and does not ask for the transaction back.
+-- A node that does not answer is 'NodeDown'.
+--
+-- = What it does, in a store of peers
 --
 -- 0. __Ask the mempool of the fleet__ (the field @pool@ of t'Publishing'),
 --    where a store of the fleet keeps it: it judges the transaction as
@@ -252,6 +264,8 @@ data Answer
     Unverified !Int
   | -- | not handed over: the store has no peer, or reached none
     NoPeers
+  | -- | not sent: the store follows a node, which did not answer
+    NodeDown
   deriving (Eq, Show)
 
 -- | The coin of an output, from the queries of a request.
@@ -276,7 +290,11 @@ coinOf q o =
 -- | What publishing needs. The peers and the courier are functions, so
 -- that the rules can be tested without a network.
 data Publishing = Publishing
-  { -- | the chain as the store has it now
+  { -- | whether the store follows a node, which is then given every
+    -- transaction, and is the only judge of it: nothing else here is
+    -- used but 'holds', 'direct' and 'note'
+    nodeOnly :: !Bool,
+    -- | the chain as the store has it now
     rules :: !(IO Rules),
     -- | give the transaction to a full node over its RPC, where the store
     -- was given the RPC of one
@@ -305,6 +323,7 @@ publish :: Publishing -> Tx -> IO Answer
 publish p tx =
   p.holds txid >>= \case
     Confirmed -> return InBlock
+    _ | p.nodeOnly -> toNode
     _ ->
       p.pool tx >>= \case
         PoolInBlock -> return InBlock
@@ -323,6 +342,18 @@ publish p tx =
   where
     txid = txHash tx
     name = txHashToHex txid
+    -- a store that follows a node: the node's answer is the answer
+    toNode =
+      p.direct tx >>= \case
+        Sent -> do
+          p.note LevelDebug ("The node took " <> name)
+          return ToNode
+        Declined why -> do
+          p.note LevelInfo ("The node refused " <> name <> ": " <> why)
+          return (Refused why)
+        Unavailable -> do
+          p.note LevelWarn ("The node did not answer for " <> name)
+          return NodeDown
     send unverified =
           p.direct tx >>= \case
             Sent -> do

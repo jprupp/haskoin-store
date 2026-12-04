@@ -212,19 +212,16 @@ the while.
 
 ## The mempool
 
-The node's mempool is a source of the path into the pool
-([mempool-ingestion.md](mempool-ingestion.md)), as a feed: in each
-session the store reads the whole mempool once, takes each `hashtx` as a
-transaction that the node took, and reads the whole mempool again after
-a loss. What the node gives through its RPC is trusted
-([validation.md](validation.md#what-the-node-of-the-operator-sends)).
-
-The path adds what the node has, and takes nothing out because the node
-dropped it: a transaction that the node lets go without a word stays in
-the pool until the pool lets it go. Bitcoin Core does so when a block
-that it takes back is the parent of more unconfirmed transactions than
-its limits allow. A mirror of the node's mempool is to replace this
-path.
+The pool of the fleet mirrors the mempool of the node of the store that
+keeps it ([mempool-mirror.md](mempool-mirror.md)): what the node takes
+enters the pool, and what it lets go leaves it, on Bitcoin Core as the
+node says it on `sequence`, on Bitcoin Cash Node, which does not say it,
+at the store's next block. The store judges nothing. It reads the node's
+mempool when a subscription starts, when a message was lost, when Redis
+lost the pool, when a block was taken back, and on Bitcoin Cash Node at
+each block; never on a clock. After a crash of the node it gives the
+node back what it keeps. Its records of the mempool, in its database,
+keep the pool across a loss of Redis and a restart of the store.
 
 ## Setting it up
 
@@ -235,10 +232,11 @@ Start the node with the topics at one address: on Bitcoin Core,
 -zmqpubsequence=tcp://127.0.0.1:28332
 ```
 
-and on Bitcoin Cash Node the first two only. A Bitcoin Core without
+and on Bitcoin Cash Node the first two and `-zmqpubhashds`, at which
+the store reads the node's double-spend proofs. A Bitcoin Core without
 `sequence` is followed all the same: the coinbase of a block that it
 forgets wakes the store, as on Bitcoin Cash Node; but the mirror of the
-node's mempool needs it.
+node's mempool needs it, and without it the pool takes nothing.
 
 A Unix socket works too, and the two sides write it differently:
 

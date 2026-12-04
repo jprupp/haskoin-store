@@ -48,4 +48,6 @@ slow-specs = [
   # that shares them: a pod each, a node killed and started again in some
   "Haskoin.Store.Node.WatchNode",
   "Haskoin.Store.SharedNode",
+  # each test of the mirror of a node's mempool has a pod of its own
+  "Haskoin.Store.MirrorNode",
 ]

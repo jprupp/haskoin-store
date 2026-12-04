@@ -104,9 +104,11 @@ there to prevent.
 
 Redis keeps a random epoch key. A store that finds it gone or changed
 forgets its tip, and is unhealthy until the fleet has a tip again. Its next
-turn sets one. The pool then fills again from what the peers announce, and
-from the node's own mempool over RPC where the store has `--node-rpc`. Xpub
-entries are built again on demand.
+turn sets one. The pool then fills again: in a fleet that follows nodes,
+from the mempool of the keeper's node and its records
+([mempool-mirror.md](mempool-mirror.md)); in a fleet of peers, from the
+keeper's records and what the peers announce. Xpub entries are built again
+on demand.
 
 ## What this design gives up
 

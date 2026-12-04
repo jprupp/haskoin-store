@@ -106,6 +106,7 @@ module Haskoin.Store.Fleet.Member
     memberOfferJudged,
     deferPremature,
     memberOfferFromNode,
+    memberOfferMirrored,
     OfferCost (..),
     memberPoolBody,
     memberNewest,
@@ -377,6 +378,11 @@ data Member = Member
     -- | whether the store has a new best block since the last whole turn
     -- ('noteBest')
     newBest :: !(TVar Bool),
+    -- | how many turns the member took ('memberLoop'), whether they
+    -- worked or not: the keeper of a store that follows a node renews its
+    -- lease at each ("Haskoin.Store.Mirror.Run"), on the clock that the
+    -- reports of the fleet already have
+    turns :: !(TVar Word64),
     -- | the indexer that builds the entries of the xpubs that requests
     -- miss, one store of the fleet for each, holding its dibs in Redis
     indexer :: !(Indexer XPubSpec ()),
@@ -433,6 +439,7 @@ newMember config redis db = do
   healthy <- newTVarIO True
   owed <- newTVarIO False
   newBest <- newTVarIO False
+  turns <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
   outage <- newOutage
   built <- newTVarIO HashMap.empty
@@ -724,6 +731,7 @@ memberLoop m = registerDelay 2000000 >>= go
         writeTVar m.owed False
         writeTVar m.newBest False
       void (attempt m.outage m.config.note "take a turn in the fleet" (memberTick m))
+      atomically (modifyTVar' m.turns (+ 1))
       registerDelay 2000000 >>= go
 
 -- | Hear what happens to the fleet, for as long as the store runs: each
@@ -1440,6 +1448,20 @@ memberOfferJudged = memberOfferAs FromPeer
 -- that is a node of the operator: only the RPC is authenticated.
 memberOfferFromNode :: Member -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)
 memberOfferFromNode m = memberOfferAs FromNode m True
+
+-- | Offer to the pool a transaction of the mempool of the node that the
+-- store follows, for the mirror of that mempool
+-- ("Haskoin.Store.Mirror.Run"), and say whether the pool has it now, or a
+-- block of the store's view at the fleet tip. Nothing is judged: the node
+-- took it ('memberOfferFromNode'). A transaction that spends from one that
+-- the pool lacks, or that the pool cannot take now (the fleet tip moved,
+-- or this store has no view of it), is not taken; the mirror offers it
+-- again when another enters the pool or the tip moves.
+memberOfferMirrored :: Member -> UnixTime -> Tx -> IO Bool
+memberOfferMirrored m time tx =
+  memberOfferFromNode m time tx <&> \case
+    (I.Settled, _, _) -> True
+    _ -> False
 
 -- | 'memberOfferJudged' with the origin that the keeper is told.
 memberOfferAs :: Origin -> Member -> Bool -> UnixTime -> Tx -> IO (I.Verdict TxHash, OfferCost, Maybe TxRefusal)

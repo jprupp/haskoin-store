@@ -217,8 +217,10 @@ nodeContainerAt i kind =
         ]
           <> case kind of
             -- releases of Bitcoin Cash Node stop serving RPC some months
-            -- after they come out unless told not to
-            BitcoinCashNode -> ["-expire=0"]
+            -- after they come out unless told not to; the transaction of
+            -- each double-spend proof that it takes, which the mirror of
+            -- its mempool reads the proofs at
+            BitcoinCashNode -> ["-expire=0", "-zmqpubhashds=" <> zmqAddress]
             -- each block connected and disconnected, a block that it is
             -- told to forget included, which publishes no hashblock;
             -- Bitcoin Cash Node has no such topic

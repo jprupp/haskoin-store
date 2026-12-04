@@ -56,6 +56,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   point the store at a new data directory, and make the store again by a
   bootstrap or a sync (`checkVersion`, `VersionRefused`, as a fault of the
   start: the message, and the code 1).
+- **The pool mirrors the node's mempool** in a store that follows a node
+  (`docs/mempool-mirror.md`). One pure machine (`Haskoin.Store.Mirror`),
+  run by the keeper of the pool (`Haskoin.Store.Mirror.Run`), takes the
+  node's events (`sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash
+  Node, a skipped counter, a new subscription), the moves of the fleet
+  tip, a loss of Redis and the answers to its own calls, and nothing on a
+  clock. What the node takes enters the pool, and what it lets go leaves:
+  on Bitcoin Core at once, on Bitcoin Cash Node, which does not say it, at
+  the next block. After a crash of the node the store gives it back what
+  it keeps, oldest and parents first, and lets go of what it refuses. It
+  holds at most three rooms of ids and a fetch (`mirrorRoom`, 100,000 by
+  default) whatever the traffic, and reads a larger mempool in windows.
+  The double-spend proofs of Bitcoin Cash Node are read from the node at
+  `hashds` and after each reading. Model-checked in small worlds of both
+  nodes (`scripts/check-mirror.sh`), and tested against both nodes in
+  Podman (`Haskoin.Store.MirrorNodeSpec`).
 - **A store follows a node** (`--node-rpc` with `--node-zmq`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
   by `getblock HASH 0` into its own block files, with no validation, and
@@ -232,6 +248,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   names the folders to remove. The load names the blocks of a node's
   folder up to the end height only, writes no sizes of files, and records
   the mode of the database (`BlockModeKey`).
+- **A store that follows a node publishes through it alone.** `POST
+  /transactions` gives every transaction to the node
+  (`sendrawtransaction`) and answers what it said: 202 when it took it,
+  400 with its reason when it refused it, 500 when it did not answer, and
+  200 for a transaction that the store has in a block. The store's own
+  checks, the keeper's judgement and the `no-keeper` 503 are no longer
+  part of this mode. Its `/health` says how the mirror stands, as the
+  keeper writes it to Redis; a fleet that no store keeps is not synced
+  and dirty, never unknown. The member expires nothing by its own clock
+  in this mode, and the path into the pool (`Haskoin.Store.Ingest`) is
+  not started.
 - The readers and writers of the block and undo files of a node, the map
   of its chain from its files, and the compact forms of a coin are the
   store's own: `Haskoin.Store.NodeFiles` with `BlockTable`, `ChainMap`,

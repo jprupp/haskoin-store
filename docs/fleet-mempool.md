@@ -11,7 +11,9 @@ mempool. So the fleet keeps one mempool in Redis, the pool, and every
 answer reads it. The store that keeps the pool, the keeper, also holds
 the node's mempool in memory and writes it through to its own database,
 so that the pool comes back when Redis loses it ([mempool.md](mempool.md));
-no store answers from those. The pool is always valid on
+no store answers from those. In a fleet that follows nodes, the keeper
+holds no mempool of its own: the pool mirrors its node's mempool, and it
+writes the same records ([mempool-mirror.md](mempool-mirror.md)). The pool is always valid on
 top of the tip, and the two change together: each change is a decision,
 applied in one step or not at all ([concurrency.md](concurrency.md),
 "Decisions in one step"). The cost: a store without Redis knows nothing of
@@ -146,7 +148,9 @@ alone: what spends from it now spends a confirmed output.
 
 A store withdraws only what the mempool of the keeper let go: evicted
 from a full pool, expired, or no longer valid after a reorganisation
-([mempool.md](mempool.md)).
+([mempool.md](mempool.md)). In a fleet that follows nodes, that is the
+mempool of the keeper's node ([mempool-mirror.md](mempool-mirror.md)),
+and no store expires anything by its own clock.
 What it holds and has not offered yet is in the machine
 (`Haskoin.Store.Ingest`), with the orphans. An orphan is let go 20 minutes
 after the store had it, as Bitcoin Core lets go of its own: a parent that
@@ -295,6 +299,10 @@ load brings it back after a restart with a new empty Redis, and after a
 Redis put back to an older snapshot, since the load judges the union of
 the two, oldest first.
 
+A keeper that follows a node does the same with the mirror: it reads its
+node's mempool and its records, and gives the node back what the node
+lacks ([mempool-mirror.md](mempool-mirror.md)).
+
 This is tested against both nodes: a store whose Valkey is emptied
 while it runs says so once, and has the mempool of its node again
 within fifteen seconds, without being started again (`valkeyFlush` in
@@ -328,9 +336,14 @@ millisecond each.
 
 ## Filling the pool again
 
+A store that follows a node (`--node-rpc` with `--node-zmq`) does none of
+this section: the pool mirrors the mempool of the keeper's node
+([mempool-mirror.md](mempool-mirror.md)), and nothing is judged, swept or
+read on a clock. The rest of this section is about a store of peers.
+
 A store reads the whole mempool of its sources when it has a reason to. Its
-sources are the RPC of its node, if it was given one (`--node-rpc`), and
-the peers whose node gives its mempool when asked. It reads them:
+sources are the peers whose node gives its mempool when asked. It reads
+them:
 
 - when a source connects, since a node announces a transaction to a peer
   once, and never one that it took before the peer connected;
@@ -343,20 +356,12 @@ the peers whose node gives its mempool when asked. It reads them:
   network ten minutes after its last reading at the soonest.
 
 A peer of the network is read by no clock: its node announces every
-transaction that it takes. The RPC of a node, which announces nothing, is
-read by the clock ([mempool-ingestion.md](mempool-ingestion.md)).
+transaction that it takes.
 
 The store asks the pool about each id first, and does not fetch what the
 pool has. So reading a mempool that the pool already has costs the list of
 its ids and no more. [mempool-ingestion.md](mempool-ingestion.md) has the
 rules, and why they make every loss temporary.
-
-**The RPC** (`getrawmempool`, then `getrawtransaction` in batches) always
-answers its account, whatever the node allows its peers. The store asks it
-as it asks a peer: for as many transactions at once as a window allows. The
-window grows while the node answers in time, and halves when it does not. A
-node that does not answer is tried again after a second, then two, up to a
-minute. It is never taken for a node with an empty mempool.
 
 **Which peers are sources.** Both nodes answer a peer that they whitelist
 with the permission `mempool`, or any peer when they serve Bloom filters
@@ -373,7 +378,7 @@ the node whether it serves Bloom filters. It has the permissions that the
 operator says the nodes of `--peer` grant (`--peer-permission mempool`, as
 `whitebind=mempool@…` grants).
 
-**A fleet with no source** has no `--node-rpc`, no peer that serves Bloom
+**A fleet with no source** follows no node, has no peer that serves Bloom
 filters and no `--peer` that grants `mempool`. After a loss of Redis it
 gets back what its keeper recorded, and from then on what its peers
 announce: new transactions, and those that wallets broadcast again. What
@@ -547,4 +552,6 @@ size.
 | The script that the decisions replace, for the tests | `test/Haskoin/Store/Fleet/pool.lua`, `Oracle.hs` |
 | Offering, moving, restarting, expiring | `src/Haskoin/Store/Fleet/Member.hs` |
 | The keeper's mempool, and its records in the database | `src/Haskoin/Store/Fleet/Keeper.hs`, `src/Haskoin/Store/Fleet/Records.hs` |
+| The lease of the keeper, and the double-spend proofs in Redis | `src/Haskoin/Store/Fleet/Lease.hs`, `src/Haskoin/Store/Fleet/Proofs.hs` |
+| The mirror of a node's mempool | `src/Haskoin/Store/Mirror.hs`, `src/Haskoin/Store/Mirror/Run.hs` |
 | Answering from view and pool | `src/Haskoin/Store/Database/Query/Pooled.hs` |

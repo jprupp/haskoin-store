@@ -421,9 +421,9 @@ The store validates every block and every transaction for the mempool
 | `--target-delay` | `TARGET_DELAY` | `25` | Milliseconds that a thread ready to run may wait for a core before the limit comes down |
 | `--request-queue` | `REQUEST_QUEUE` | `64` | Long requests that may wait for a slot; more are refused with 429 |
 | `--request-wait` | `REQUEST_WAIT` | `1` | Seconds that a long request may wait for a slot; then it is refused with 429 |
-| `--node-rpc` | `NODE_RPC` | none | JSON-RPC URL of a full node, such as `http://user:password@127.0.0.1:8332/`, for the store to follow: it takes the node's best chain and its mempool over it, unchecked, and publishes transactions through it (`docs/node.md`). Needs `--node-zmq`, and refuses `--peer` and `--discover`: the store then has no peers. `/health` names its RPC and its ZeroMQ socket in `nodes`, and passes the check of the peers while the RPC is connected. Without `--node-rpc`, transactions go to the peers |
+| `--node-rpc` | `NODE_RPC` | none | JSON-RPC URL of a full node, such as `http://user:password@127.0.0.1:8332/`, for the store to follow: it takes the node's best chain over it, unchecked, the shared mempool mirrors the node's (`docs/mempool-mirror.md`), and every posted transaction goes to the node, whose answer is the answer (`docs/node.md`). Needs `--node-zmq`, and refuses `--peer` and `--discover`: the store then has no peers. `/health` names its RPC and its ZeroMQ socket in `nodes`, and passes the check of the peers while the RPC is connected. Without `--node-rpc`, transactions go to the peers |
 | `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat |
-| `--node-zmq` | `NODE_ZMQ` | none | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock`. Start the node with `-zmqpubhashtx` and `-zmqpubhashblock` at that address, and Bitcoin Core with `-zmqpubsequence` too; for a Unix socket, Bitcoin Core wants it written `unix:/run/node/zmq.sock` and does not start with `ipc://`. The store hears of a transaction and of a block as the node takes them, and asks the node nothing on a clock (`docs/node.md`). Needed with `--node-rpc`, and needs it |
+| `--node-zmq` | `NODE_ZMQ` | none | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock`. Start the node with `-zmqpubhashtx` and `-zmqpubhashblock` at that address, Bitcoin Core with `-zmqpubsequence` too, and Bitcoin Cash Node with `-zmqpubhashds`; for a Unix socket, Bitcoin Core wants it written `unix:/run/node/zmq.sock` and does not start with `ipc://`. The store hears of a transaction and of a block as the node takes them, and asks the node nothing on a clock (`docs/node.md`). Needed with `--node-rpc`, and needs it |
 | `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node of `--node-rpc`, which the store reads in place: it keeps no block files of its own ([Shared block files](#shared-block-files)). Without it, a node on this machine is found from the log path that its `getrpcinfo` gives, and the store refuses to start, naming both options, when it cannot read the node's files. Needs `--node-rpc`; refused with `--own-blocks` |
 | `--own-blocks` | `OWN_BLOCKS=true` | off | Keep block files of the store's own in `--blocks-dir`, taken over the RPC of `--node-rpc`, even when the node is on this machine: a second copy of the chain. A node on another machine (a host that is not a loopback one) gets this without the option |
 | `--def-item-count` | `DEF_ITEM_COUNT` | `100` | Items in a list when no `limit` is given |
@@ -581,7 +581,10 @@ says when the last transaction came and how many are asked for and not
 received, each with an `ok` of its own, and the health of the store does
 not depend on them.
 
-What to know of the mempool is in the `mempool` object of `/health`:
+What to know of the mempool is in the `mempool` object of `/health`. In a
+store that follows a node, it says how the mirror of the mempool of the
+keeper's node stands, as `docs/mempool-mirror.md` says; the table is
+about a store of peers:
 
 | Field | What it says |
 | --- | --- |
@@ -1385,6 +1388,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.BlockStore.Import` | The importer that both the block store and the follower write blocks with: the import, its metrics, the fold of the settled files |
 | `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
 | `Haskoin.Store.Follower` | The follower of a store that follows a node: the walk on events, its stops, and the chain that the web server reads |
+| `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool in a store that follows a node: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
 | `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
 | `Haskoin.Store.Node.Locate` | Whether a store shares the block files of its node, and where they are: the rule, pure, and the check of a folder |
 | `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |

@@ -73,7 +73,8 @@ desk n does go = do
   let count k = atomically (modifyTVar' sent (\cs' -> [if j == k then c + 1 else c | (j, c) <- zip [0 ..] cs']))
       p =
         Publishing
-          { rules = return rulesOf,
+          { nodeOnly = False,
+            rules = return rulesOf,
             direct = \_ -> return Unavailable,
             holds = \_ -> return Absent,
             coin = \_ -> return (held 1000),
@@ -170,6 +171,29 @@ spec = do
         askedFor `shouldReturn` []
       desk 2 (\k _ -> if k == 0 then Closed else NoConnection) $ \p _ _ ->
         publish p tx >>= (`shouldSatisfy` \case Refused _ -> True; _ -> False)
+
+  describe "publishing in a store that follows a node" $ do
+    let tx = spending [output 1] 900
+        follower p = p {nodeOnly = True, pool = \_ -> error "asked the pool", coin = \_ -> error "judged a coin"}
+    it "gives every transaction to the node, and answers what it said" $
+      desk 2 taking $ \p sent askedFor -> do
+        publish (follower p) {direct = \_ -> return Sent} tx `shouldReturn` ToNode
+        -- one that the store cannot verify is the node's to judge too
+        let base = spending [output 1] 900
+            scripted = [TxIn (output 1) (saying "script") maxBound]
+            unjudged = Tx base.version scripted base.outputs base.witness base.locktime
+        publish (follower p) {direct = \_ -> return Sent} unjudged `shouldReturn` ToNode
+        publish (follower p) {direct = \_ -> return (Declined "min relay fee not met")} tx
+          `shouldReturn` Refused "min relay fee not met"
+        sent `shouldReturn` [0, 0]
+        askedFor `shouldReturn` []
+    it "sends nothing for what the store has in a block" $
+      desk 0 taking $ \p _ _ ->
+        publish (follower p) {holds = \_ -> return Confirmed, direct = \_ -> error "sent"} tx `shouldReturn` InBlock
+    it "says that the node is down when it does not answer, and tries no peer" $
+      desk 2 taking $ \p sent _ -> do
+        publish (follower p) tx `shouldReturn` NodeDown
+        sent `shouldReturn` [0, 0]
 
   describe "asking for it back" $ do
     let at n = posixSecondsToUTCTime (fromInteger n)

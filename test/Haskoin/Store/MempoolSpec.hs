@@ -32,18 +32,27 @@ module Haskoin.Store.MempoolSpec
     withBed,
     withBedOf,
     withMember,
+    withMemberIn,
     withMemberOf,
     bare,
+    durable,
     chainOf,
+    converges,
     fund,
+    flush,
     send,
+    spend,
     submit,
+    fee,
+    lock,
+    note,
+    standing,
   )
 where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently_, link, poll, withAsync)
-import Control.Concurrent.STM (atomically)
+import Control.Concurrent.STM (STM, atomically)
 import Control.Exception (finally, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
@@ -86,10 +95,10 @@ import Haskoin.Store
     runWebSocket,
     withStore,
   )
-import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.Data (BlockData (..), MempoolHealth (..))
+import Haskoin.Store.NodeHealth (NodeHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
-import Haskoin.Store.Ingest.Run (IngestState (..), ingestState)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
@@ -576,7 +585,7 @@ noPeerEver bed = withRamDir $ \dir -> do
     -- store had begun. And the height in its health is read once a second.
     catchingUp :: Store -> Int -> [Tx] -> [Int] -> IO [Int]
     catchingUp store top txs seen = do
-      path <- atomically (ingestState store.ingest)
+      path <- atomically (store.nodeHealth.mempool :: STM MempoolHealth)
       height <-
         Q.getBestBlock store.db >>= \case
           Nothing -> return 0
@@ -588,7 +597,7 @@ noPeerEver bed = withRamDir $ \dir -> do
             tx : more -> send bed tx >> return more
             [] -> return []
           threadDelay 100000
-          catchingUp store top txs' (path.known : seen)
+          catchingUp store top txs' (fromIntegral path.known : seen)
 
 -- | A store that is given the RPC of its node without the node's ZeroMQ
 -- socket: it stops at once, before it opens anything, and says that it

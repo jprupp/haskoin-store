@@ -97,6 +97,14 @@ data StoreConfig = StoreConfig
     -- @-maxmempool@ of the node; 0 for the default of the node of the
     -- network: 300 on Bitcoin, 320 on Bitcoin Cash ("Haskoin.Store.Keeper")
     maxMempool :: !Int,
+    -- | the room of the mirror of the mempool of the node that the store
+    -- follows, in transaction ids ("Haskoin.Store.Mirror"):
+    -- 'Haskoin.Store.Mirror.defaultRoom' for a store. What the mirror
+    -- holds never exceeds it, whatever the size of the node's mempool; a
+    -- test sets it small, to see a mempool larger than it read in
+    -- windows. A fetch asks for a thousand ids at most, and never more
+    -- than the room
+    mirrorRoom :: !Int,
     -- | disconnect peer if message not received for this many seconds
     peerTimeout :: !NominalDiffTime,
     -- | the longest that the syncing peer may deliver nothing before another

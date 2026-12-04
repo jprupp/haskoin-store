@@ -57,6 +57,7 @@ import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Files (decideFiles)
 import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, withStalls, withStoreFleet)
 import Haskoin.Store.Ingest.Run (Ingester)
+import Haskoin.Store.Mirror.Run (Runner)
 import Haskoin.Store.Manager.Node (NodeParts (..), Started (..), nodeMode, withServing, withStoreNode)
 import Haskoin.Store.NodeHealth (NodeHealth)
 import Haskoin.Store.Startup (connectRedis, explainDatabase)
@@ -103,8 +104,13 @@ data Store = Store
     -- the seam in front of them
     nodeHealth :: !NodeHealth,
     -- | the path of transactions into the pool of the fleet
-    -- ("Haskoin.Store.Ingest.Run")
-    ingest :: !Ingester,
+    -- ("Haskoin.Store.Ingest.Run") of a store of peers: 'Nothing' for a
+    -- store that follows a node
+    ingest :: !(Maybe Ingester),
+    -- | the mirror of the mempool of the node that the store follows
+    -- ("Haskoin.Store.Mirror.Run"): 'Nothing' for a store of peers, and
+    -- for one without Redis
+    mirror :: !(Maybe Runner),
     -- | the parts of the peer-to-peer node and the validation, for the
     -- tests and for the publishing of transactions: 'Nothing' for a store
     -- that follows a node; temporary, as that node is
@@ -152,5 +158,6 @@ withStore cfg action = do
                       chainView = started.chainView,
                       nodeHealth = started.health,
                       ingest = started.ingest,
+                      mirror = started.mirror,
                       node = started.parts
                     }

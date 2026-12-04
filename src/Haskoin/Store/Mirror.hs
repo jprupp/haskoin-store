@@ -124,6 +124,8 @@ module Haskoin.Store.Mirror
     Config,
     config,
     defaultConfig,
+    defaultRoom,
+    defaultBatch,
     chainOf,
     roomOf,
     batchOf,
@@ -230,7 +232,15 @@ config c r b
 -- hundred thousand ids of 32 bytes in two trees each cost about 15 MB, and
 -- the machine has two such places ('limit').
 defaultConfig :: Chain -> Config
-defaultConfig c = Config {chain = c, room = 100000, batch = 1000}
+defaultConfig c = Config {chain = c, room = defaultRoom, batch = defaultBatch}
+
+-- | The room of a store ('defaultConfig').
+defaultRoom :: Int
+defaultRoom = 100000
+
+-- | The most ids in one fetch of a store ('defaultConfig').
+defaultBatch :: Int
+defaultBatch = 1000
 
 -- | The node of a configuration.
 chainOf :: Config -> Chain

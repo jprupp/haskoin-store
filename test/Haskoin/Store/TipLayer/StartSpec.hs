@@ -21,6 +21,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, commitmentToHex, hexToBlockHash)
 import Haskoin.Node (withConnection)
+import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
 import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), describeFailure)
@@ -233,6 +234,7 @@ configWith logger net node out =
       blockWindow = 64,
       mempoolTimeout = 14,
       maxMempool = 0,
+      mirrorRoom = Mirror.defaultRoom,
       peerTimeout = 60,
       blockStall = 10,
       blockPing = 5,

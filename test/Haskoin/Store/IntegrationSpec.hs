@@ -129,6 +129,7 @@ import Haskoin
   )
 import Haskoin qualified as H
 import Haskoin.Node (Grants (..), Permission (..), grants, withConnection)
+import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store
   ( defaultValidationConfig,
@@ -516,6 +517,7 @@ storeConfig net logger dir redisURL peer granted =
       blockWindow = 64,
       mempoolTimeout = 14,
       maxMempool = 0,
+      mirrorRoom = Mirror.defaultRoom,
       peerTimeout = 120,
       blockStall = 10,
       blockPing = 5,
