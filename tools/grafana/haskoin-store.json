@@ -197,7 +197,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 6,
         "x": 0,
         "y": 1
       },
@@ -260,168 +260,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
-        "y": 1
-      },
-      "type": "stat",
-      "title": "Blocks behind",
-      "description": "Best header minus best block (store.headers - store.blocks). More than a few for long means that the store is not keeping up with the chain.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 2
-              },
-              {
-                "color": "red",
-                "value": 6
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
-      },
-      "transformations": [],
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "rawQuery": true,
-          "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_store_headers\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-          "alias": "$tag_host",
-          "resultFormat": "time_series",
-          "hide": true
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "rawQuery": true,
-          "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_store_blocks\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-          "alias": "$tag_host",
-          "resultFormat": "time_series",
-          "hide": true
-        },
-        {
-          "refId": "C",
-          "datasource": {
-            "type": "__expr__",
-            "uid": "__expr__"
-          },
-          "type": "math",
-          "expression": "$A - $B",
-          "hide": false
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "datasource": {
-        "type": "influxdb",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 8,
-        "y": 1
-      },
-      "type": "stat",
-      "title": "Peers",
-      "description": "Peers online (store.peers). At zero the store hears of no new blocks or transactions.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
-      },
-      "transformations": [],
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "rawQuery": true,
-          "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_store_peers\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-          "alias": "$tag_host",
-          "resultFormat": "time_series",
-          "hide": false
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "datasource": {
-        "type": "influxdb",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 12,
+        "w": 6,
+        "x": 6,
         "y": 1
       },
       "type": "stat",
@@ -489,15 +329,15 @@
       ]
     },
     {
-      "id": 6,
+      "id": 4,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 1
       },
       "type": "stat",
@@ -557,15 +397,15 @@
       ]
     },
     {
-      "id": 7,
+      "id": 5,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 20,
+        "w": 6,
+        "x": 18,
         "y": 1
       },
       "type": "stat",
@@ -626,7 +466,7 @@
     },
     {
       "type": "row",
-      "id": 8,
+      "id": 6,
       "title": "Requests",
       "collapsed": false,
       "gridPos": {
@@ -638,7 +478,7 @@
       "panels": []
     },
     {
-      "id": 9,
+      "id": 7,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -716,7 +556,7 @@
       ]
     },
     {
-      "id": 10,
+      "id": 8,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -795,7 +635,7 @@
       ]
     },
     {
-      "id": 11,
+      "id": 9,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -873,7 +713,7 @@
       ]
     },
     {
-      "id": 12,
+      "id": 10,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -951,7 +791,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 11,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1040,7 +880,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 12,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1107,7 +947,7 @@
     },
     {
       "type": "row",
-      "id": 15,
+      "id": 13,
       "title": "One kind of request: $route",
       "collapsed": false,
       "gridPos": {
@@ -1119,7 +959,7 @@
       "panels": []
     },
     {
-      "id": 16,
+      "id": 14,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1184,7 +1024,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 15,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1320,7 +1160,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 16,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1387,7 +1227,7 @@
     },
     {
       "type": "row",
-      "id": 19,
+      "id": 17,
       "title": "Overload: admission control of long requests",
       "collapsed": false,
       "gridPos": {
@@ -1399,7 +1239,7 @@
       "panels": []
     },
     {
-      "id": 20,
+      "id": 18,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1489,7 +1329,7 @@
       ]
     },
     {
-      "id": 21,
+      "id": 19,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1578,7 +1418,7 @@
       ]
     },
     {
-      "id": 22,
+      "id": 20,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1655,7 +1495,7 @@
       ]
     },
     {
-      "id": 23,
+      "id": 21,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1721,7 +1561,7 @@
       ]
     },
     {
-      "id": 24,
+      "id": 22,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1810,7 +1650,7 @@
       ]
     },
     {
-      "id": 25,
+      "id": 23,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1886,7 +1726,7 @@
       ]
     },
     {
-      "id": 26,
+      "id": 24,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -1960,7 +1800,7 @@
       ]
     },
     {
-      "id": 27,
+      "id": 25,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -2033,7 +1873,7 @@
       ]
     },
     {
-      "id": 28,
+      "id": 26,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -2106,7 +1946,7 @@
       ]
     },
     {
-      "id": 29,
+      "id": 27,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
@@ -2180,8 +2020,8 @@
     },
     {
       "type": "row",
-      "id": 30,
-      "title": "Blocks and peers",
+      "id": 28,
+      "title": "Blocks",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -2192,20 +2032,20 @@
       "panels": []
     },
     {
-      "id": 31,
+      "id": 29,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 12,
         "x": 0,
         "y": 66
       },
       "type": "timeseries",
-      "title": "Heights",
-      "description": "Height of the best block (store.blocks) and of the best header (store.headers).",
+      "title": "Block height",
+      "description": "Height of the best block that the store has imported (store.blocks).",
       "fieldConfig": {
         "defaults": {
           "unit": "none",
@@ -2250,34 +2090,22 @@
           },
           "rawQuery": true,
           "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_store_blocks\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-          "alias": "Blocks $tag_host",
-          "resultFormat": "time_series",
-          "hide": false
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "rawQuery": true,
-          "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_store_headers\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-          "alias": "Headers $tag_host",
+          "alias": "$tag_host",
           "resultFormat": "time_series",
           "hide": false
         }
       ]
     },
     {
-      "id": 32,
+      "id": 30,
       "datasource": {
         "type": "influxdb",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 12,
+        "x": 12,
         "y": 66
       },
       "type": "timeseries",
@@ -2370,74 +2198,8 @@
       ]
     },
     {
-      "id": 33,
-      "datasource": {
-        "type": "influxdb",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 66
-      },
-      "type": "timeseries",
-      "title": "Peers",
-      "description": "Peers online (store.peers).",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "stepAfter",
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "spanNulls": true,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            }
-          },
-          "min": 0,
-          "decimals": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": [],
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "transformations": [],
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "rawQuery": true,
-          "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_store_peers\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-          "alias": "$tag_host",
-          "resultFormat": "time_series",
-          "hide": false
-        }
-      ]
-    },
-    {
       "type": "row",
-      "id": 34,
+      "id": 31,
       "title": "Database",
       "collapsed": true,
       "gridPos": {
@@ -2448,7 +2210,7 @@
       },
       "panels": [
         {
-          "id": 35,
+          "id": 32,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2626,7 +2388,7 @@
           ]
         },
         {
-          "id": 36,
+          "id": 33,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2692,7 +2454,7 @@
           ]
         },
         {
-          "id": 37,
+          "id": 34,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2757,7 +2519,7 @@
           ]
         },
         {
-          "id": 38,
+          "id": 35,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2841,8 +2603,8 @@
     },
     {
       "type": "row",
-      "id": 39,
-      "title": "Mempool ingestion",
+      "id": 36,
+      "title": "Fleet cache of xpubs",
       "collapsed": true,
       "gridPos": {
         "h": 1,
@@ -2852,7 +2614,7 @@
       },
       "panels": [
         {
-          "id": 40,
+          "id": 37,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2862,260 +2624,6 @@
             "w": 8,
             "x": 0,
             "y": 84
-          },
-          "type": "timeseries",
-          "title": "Transactions settled and messages dropped",
-          "description": "Transactions that peers named and that the pool decided on, or already had (ingest.settled), and messages of peers dropped because the path into the pool was behind (ingest.dropped), a second.",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM \"${prefix}_stats_counters_ingest_settled_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Settled",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM \"${prefix}_stats_counters_ingest_dropped_count\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "Dropped",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
-        {
-          "id": 41,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 8,
-            "y": 84
-          },
-          "type": "timeseries",
-          "title": "Transactions given up, by reason",
-          "description": "Transactions given up on their way to the pool, a second, by reason (ingest.given_up.*). Every reason but node_has_not makes the store read its sources again.",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "ops",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 25,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "normal",
-                  "group": "A"
-                }
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [
-            {
-              "id": "renameByRegex",
-              "options": {
-                "regex": "^.*_stats_counters_ingest_given_up_(.+)_count$",
-                "renamePattern": "$1"
-              }
-            }
-          ],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT derivative(cumulative_sum(sum(\"value\")), 1s) FROM /^${prefix}_stats_counters_ingest_given_up_(.+)_count$/ WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
-              "alias": "$measurement",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        },
-        {
-          "id": 42,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 16,
-            "y": 84
-          },
-          "type": "timeseries",
-          "title": "Transactions on their way",
-          "description": "Transaction ids on their way to the pool (ingest.ids), those asked of peers and not received, which /health counts (ingest.pending), and those held (ingest.held).",
-          "fieldConfig": {
-            "defaults": {
-              "unit": "none",
-              "color": {
-                "mode": "palette-classic"
-              },
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "lineWidth": 1,
-                "fillOpacity": 8,
-                "showPoints": "never",
-                "spanNulls": true,
-                "stacking": {
-                  "mode": "none",
-                  "group": "A"
-                }
-              },
-              "min": 0,
-              "decimals": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": [],
-              "showLegend": true
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "transformations": [],
-          "targets": [
-            {
-              "refId": "A",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_ingest_ids\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "On their way $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "B",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_ingest_pending\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "Asked, not received $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            },
-            {
-              "refId": "C",
-              "datasource": {
-                "type": "influxdb",
-                "uid": "${datasource}"
-              },
-              "rawQuery": true,
-              "query": "SELECT last(\"value\") FROM \"${prefix}_stats_gauges_ingest_held\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
-              "alias": "Held $tag_host",
-              "resultFormat": "time_series",
-              "hide": false
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "type": "row",
-      "id": 43,
-      "title": "Fleet cache of xpubs",
-      "collapsed": true,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 92
-      },
-      "panels": [
-        {
-          "id": 44,
-          "datasource": {
-            "type": "influxdb",
-            "uid": "${datasource}"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 8,
-            "x": 0,
-            "y": 93
           },
           "type": "timeseries",
           "title": "Hits and misses",
@@ -3183,7 +2691,7 @@
           ]
         },
         {
-          "id": 45,
+          "id": 38,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3192,7 +2700,7 @@
             "h": 8,
             "w": 8,
             "x": 8,
-            "y": 93
+            "y": 84
           },
           "type": "timeseries",
           "title": "Share of hits",
@@ -3283,7 +2791,7 @@
           ]
         },
         {
-          "id": 46,
+          "id": 39,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3292,7 +2800,7 @@
             "h": 8,
             "w": 8,
             "x": 16,
-            "y": 93
+            "y": 84
           },
           "type": "timeseries",
           "title": "Cache size",
@@ -3361,7 +2869,7 @@
           ]
         },
         {
-          "id": 47,
+          "id": 40,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3370,7 +2878,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 101
+            "y": 92
           },
           "type": "timeseries",
           "title": "Cache builds and evictions",
@@ -3462,7 +2970,7 @@
           ]
         },
         {
-          "id": 48,
+          "id": 41,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3471,7 +2979,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 101
+            "y": 92
           },
           "type": "timeseries",
           "title": "Time to build an entry",
@@ -3577,18 +3085,18 @@
     },
     {
       "type": "row",
-      "id": 49,
+      "id": 42,
       "title": "Runtime: GHC's garbage collector",
       "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 109
+        "y": 100
       },
       "panels": [
         {
-          "id": 50,
+          "id": 43,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3597,7 +3105,7 @@
             "h": 8,
             "w": 6,
             "x": 0,
-            "y": 110
+            "y": 101
           },
           "type": "timeseries",
           "title": "Time stopped for the collector",
@@ -3653,7 +3161,7 @@
           ]
         },
         {
-          "id": 51,
+          "id": 44,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3662,7 +3170,7 @@
             "h": 8,
             "w": 6,
             "x": 6,
-            "y": 110
+            "y": 101
           },
           "type": "timeseries",
           "title": "Mean pause",
@@ -3718,7 +3226,7 @@
           ]
         },
         {
-          "id": 52,
+          "id": 45,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3727,7 +3235,7 @@
             "h": 8,
             "w": 6,
             "x": 12,
-            "y": 110
+            "y": 101
           },
           "type": "timeseries",
           "title": "Collections",
@@ -3795,7 +3303,7 @@
           ]
         },
         {
-          "id": 53,
+          "id": 46,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3804,7 +3312,7 @@
             "h": 8,
             "w": 6,
             "x": 18,
-            "y": 110
+            "y": 101
           },
           "type": "timeseries",
           "title": "CPU of the collector",
@@ -3861,7 +3369,7 @@
           ]
         },
         {
-          "id": 54,
+          "id": 47,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3870,7 +3378,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 118
+            "y": 109
           },
           "type": "timeseries",
           "title": "Allocation",
@@ -3926,7 +3434,7 @@
           ]
         },
         {
-          "id": 55,
+          "id": 48,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3935,7 +3443,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 118
+            "y": 109
           },
           "type": "timeseries",
           "title": "Heap",

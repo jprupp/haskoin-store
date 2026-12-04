@@ -281,7 +281,7 @@ instance Exception FilesBroken
 -- the first time when it is first woken.
 withFollower :: FollowerConfig -> (Follower -> IO a) -> IO a
 withFollower config action = do
-  importer <- newImporter config.importer 0 0
+  importer <- newImporter config.importer
   wake <- newTVarIO False
   nodeBest <- newTVarIO Nothing
   stopped <- newTVarIO Nothing

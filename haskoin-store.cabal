@@ -27,7 +27,6 @@ tested-with:
     GHC == 9.12.4
 extra-source-files:
     cbits/haskoin_store_coins.h
-    cbits/haskoin_store_copy.h
     cbits/haskoin_store_ids.h
     cbits/haskoin_store_mark.h
     cbits/haskoin_store_memory.h
@@ -258,7 +257,6 @@ library
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
       cbits/haskoin_store_coins.c
-      cbits/haskoin_store_copy.c
       cbits/haskoin_store_ids.c
       cbits/haskoin_store_mark.c
       cbits/haskoin_store_memory.c

@@ -24,9 +24,10 @@ info:
     Haskoin Store indexes the Bitcoin (BTC) and Bitcoin Cash (BCH) block chains
     and answers the questions that a node cannot answer on its own: what is the
     balance of this address, which transactions belong to this wallet, which
-    outputs can it spend. It connects to the peer-to-peer network itself, keeps
-    its indices up to date with every block and every unconfirmed transaction,
-    and serves them here.
+    outputs can it spend. It follows a Bitcoin Core or Bitcoin Cash Node that
+    the operator runs, keeps its indices up to date with every block and every
+    unconfirmed transaction of that node, and serves them here. It takes no part
+    in the peer-to-peer network: the node does that.
 
     Every Haskoin Store serves this reference about itself, at its root, and
     the requests it describes go to the server that served it: the reference
@@ -93,7 +94,7 @@ info:
     - **JSON**, without spaces, to keep responses small. Pipe it through a
       tool such as `jq` to read it indented.
 
-    Endpoints that end in `/raw` return data serialized as in the peer-to-peer
+    Endpoints that end in `/raw` return data serialized as in the Bitcoin
     protocol, in hexadecimal inside JSON (`{"result": "0100…"}`).
 
     ## Parameters are checked
@@ -137,7 +138,7 @@ info:
     | 500 | `server-error` | Something went wrong on the server; it is logged there. |
     | 503 | `server-error` | Reading a wallet into the cache failed; ask again after a second. |
     | 503 | | From `/health`: the server is not ready. |
-    | 503 | `behind-fleet` | The server is not synchronized with the network: it does not have the block to answer from yet, or cannot reach its Redis. Another server of the fleet may have it. |
+    | 503 | `behind-fleet` | The server is not synchronized with its fleet: it does not have the block to answer from yet, or cannot reach its Redis. Another server of the fleet may have it. |
 
     A value in the path that does not parse, such as a misspelt address, gives
     404 rather than 400. Paths are matched by the shape of what is in them, and
@@ -155,15 +156,18 @@ info:
     ## Unconfirmed transactions
 
     The mempool is indexed like the chain. A payment shows up in balances and
-    histories as soon as this server sees it on the network, with
-    `"block": {"mempool": <time first seen>}` instead of a block height.
+    histories as soon as the node that this server follows has it in its
+    mempool, with `"block": {"mempool": <time first seen>}` instead of a block
+    height. The mempool of the server mirrors the node's: the node judges every
+    transaction, and the server holds what the node holds, a moment later.
 
     A transaction can leave the mempool without being confirmed: when a block
-    confirms another transaction that spends the same coins, or, on BTC, when a
-    replacement that pays a higher fee arrives (replace-by-fee). It is then
-    removed from every balance and history, together with any transaction that
-    spends its outputs. It is no longer in any answer that lists
-    transactions.
+    confirms another transaction that spends the same coins, when a
+    replacement that pays a higher fee arrives (replace-by-fee), or when the
+    node lets it go for its own reasons, such as a full mempool or a transaction
+    that has waited too long. It is then removed from every balance and history,
+    together with any transaction that spends its outputs. It is no longer in
+    any answer that lists transactions.
 
     Fetched by its id, a transaction that a block replaced gives 410, Gone,
     for 2016 blocks, with the transaction of the block that replaced it, or
@@ -183,25 +187,25 @@ info:
 
     ## Reorganisations
 
-    When the network switches to a chain with more work, the server undoes the
-    blocks that are no longer in it, puts their transactions back in the
-    mempool, and applies the new blocks. Every answer reflects the chain with
-    the most work at the time of the request. Blocks of an abandoned chain keep
+    When the node switches to a chain with more work, the server undoes the
+    blocks that are no longer in it and applies the new blocks; the
+    transactions of the undone blocks come back to the mempool if the node
+    takes them back into its own. Every answer reflects the chain of the node
+    at the time of the request. Blocks of an abandoned chain keep
     answering by hash, with `"mainchain": false`.
 
     ## What the server trusts
 
-    The server is a full node. It validates every block before the block
-    changes its database, and every transaction before it enters the mempool,
-    with the rules of the reference node of its chain: Bitcoin Core 32.1 on
-    Bitcoin, Bitcoin Cash Node 29.2.0 on Bitcoin Cash. Two things are left
-    out. The scripts of a block that is under more than 100 blocks of valid
-    proof of work are not run, and neither are those of blocks older than the
-    rules of today. And the rules that need a mempool, such as replacement by
-    fee, are not checked yet. `validation` of `/health` says from which height
-    the server itself validated the chain that it answers from. For payments
-    where a mistake would be costly, wait for confirmations, as with any
-    wallet.
+    The server trusts its node. It does no validation of its own: it takes the
+    blocks of the best chain of the node, and the transactions of the node's
+    mempool, as the node gives them, and indexes them. The node, Bitcoin Core on
+    Bitcoin and Bitcoin Cash Node on Bitcoin Cash, checks the proof of work, the
+    scripts and every other rule of its chain, and decides what its mempool
+    holds. The server is as right as the node it follows, and no more: a node
+    that is wrong, or is on a chain that you do not want, makes the server so.
+    `node` of `/health` says whether the node answers, whether it has the chain
+    of the network, and whether the server follows it. For payments where a
+    mistake would be costly, wait for confirmations, as with any wallet.
 
     ## Extended public keys
 
@@ -341,8 +345,8 @@ tags:
       form.
   - name: Network
     description: |
-      The state of the server and the network: health, peers, and a live stream of
-      new blocks and transactions.
+      The state of the server and of the node it follows: health, and a live
+      stream of new blocks and transactions.
   - name: Tokens
     description: |
       The tokens of Bitcoin Cash (CashTokens): what an address holds, and the
@@ -362,24 +366,37 @@ paths:
       description: |
         Whether this server is ready to answer, for load balancers and monitoring.
 
-        The status is **200** when the server has the blocks of the network
-        and **503** when it has not; the body is the same either way and says
-        which check failed. A server that is still catching up with the blocks
-        of the network answers 503, so a load balancer stops sending it traffic
-        until its answers are current.
+        The status is **200** when the server follows a node that answers and
+        has the chain of the network, and the server has every block of that
+        node; it is **503** when it has not. The body is the same either way
+        and says which check failed. A server that is still catching up with
+        the blocks of its node, or whose node is still downloading the chain,
+        answers 503, so a load balancer stops sending it traffic until its
+        answers are current.
+
+        What decides `ok`, and with it the status, is: the node answers its
+        RPC, its ZeroMQ messages arrive, it is out of its initial block
+        download, and the server follows its chain (all in `node`);
+        `blocks` and `last-block` pass; and the database takes writes
+        (`database`).
 
         The state of the mempool does not decide it: a server at the head of
         the chain is healthy. How its mempool stands, as after a start, is
-        said in booleans in `mempool`: `synced`, `sourced` and `primed`.
+        said in booleans in `mempool`: `synced`, `dirty` and `primed`.
 
         A server that cannot reach its Redis answers **503** too, with the
         header `Haskoin-Degraded: redis` and `"redis": {"ok": false}` in the
         body: Redis holds the mempool and the cache of extended public keys
-        that every server of the fleet answers from.
+        that every server of the fleet answers from. A 503 comes with
+        `Retry-After: 5`.
 
-        The checks are run in the background every second (unless the operator
-        changed it) and at each new block, and this endpoint returns the latest result. It does no work of
-        its own, so it is safe to call as often as a load balancer likes.
+        The checks of the blocks and of the age of the best header are run in
+        the background every second (unless the operator changed it) and at
+        each new block, and this endpoint returns the latest result. The state
+        of the node is read when the request comes, from what the server last
+        found of it, and the request asks the server to look at the node
+        again; it does not wait for the look. So a node that stops answering
+        is seen by the next request or the one after.
       operationId: healthCheck
       responses:
         '200':
@@ -391,8 +408,8 @@ paths:
               example:
                 ok: true
                 text: >-
-                  The store is healthy: it has every block up to height 688,794,
-                  with 20 peers connected, and its Redis answers.
+                  The store is healthy: it has every block of its node up to
+                  height 688,794, and its Redis answers.
                 net: bch
                 blocks:
                   ok: true
@@ -417,11 +434,6 @@ paths:
                   max: 7200
                   age: 3279
                   text: The best header is 54 minutes old, within the 2 hours allowed.
-                peers:
-                  ok: true
-                  count: 20
-                  min: 1
-                  text: 20 peers connected, and at least 1 needed.
                 redis:
                   ok: true
                   text: Redis answers.
@@ -440,19 +452,25 @@ paths:
                     RocksDB writes at full speed. Its files hold 412.0 GB, 405.3 GB of
                     them live data. 1 compaction running.
                 mempool:
-                  sources: 1
                   dirty: false
                   known: 0
                   held: 0
                   synced: true
-                  sourced: true
                   primed: true
+                  text: The shared mempool holds what the node's holds.
+                node:
+                  rpc: true
+                  zmq: true
+                  synced: true
+                  following: true
+                  embedded: false
+                  shared: true
+                  ok: true
                   text: >-
-                    The store has 1 source to read a whole mempool from again, which it
-                    does when it may have missed a transaction.
-                consensus:
-                  sound: true
-                  last-refusal: null
+                    The node answers its RPC. Its ZeroMQ messages arrive. It is out of
+                    its initial block download. The store follows its chain. The node
+                    runs apart from the store. The store reads the node's block files
+                    and keeps none of its own.
                 time: '2021-06-14 10:21:43 UTC'
         '503':
           description: unavailable
@@ -463,10 +481,11 @@ paths:
               example:
                 ok: false
                 text: >-
-                  The store is not healthy. The database is 4 blocks behind the best
-                  header, at height 688,798, more than the 2 allowed: the store is
-                  syncing, or cannot import blocks fast enough. 0 peers connected,
-                  fewer than the 1 needed: the store hears too little of the network.
+                  The store is not healthy. The node does not answer its RPC: the
+                  store can read nothing more from it until it does. The database
+                  is 4 blocks behind the best header, at height 688,798, more than
+                  the 2 allowed: the store is syncing, or cannot import blocks fast
+                  enough.
                 net: bch
                 blocks:
                   ok: false
@@ -494,13 +513,6 @@ paths:
                   max: 7200
                   age: 3279
                   text: The best header is 54 minutes old, within the 2 hours allowed.
-                peers:
-                  ok: false
-                  count: 0
-                  min: 1
-                  text: >-
-                    0 peers connected, fewer than the 1 needed: the store hears too
-                    little of the network.
                 redis:
                   ok: true
                   text: Redis answers.
@@ -519,19 +531,29 @@ paths:
                     RocksDB writes at full speed. Its files hold 412.0 GB, 405.3 GB of
                     them live data. Nothing waits to be compacted or flushed.
                 mempool:
-                  sources: 1
-                  dirty: false
+                  dirty: true
                   known: 0
                   held: 0
-                  synced: true
-                  sourced: true
+                  synced: false
                   primed: true
                   text: >-
-                    The store has 1 source to read a whole mempool from again, which it
-                    does when it may have missed a transaction.
-                consensus:
-                  sound: true
-                  last-refusal: null
+                    Its mempool is not synced yet: it has not taken in all that its
+                    node has. It may have missed some, and is about to read the
+                    node's mempool again.
+                node:
+                  rpc: false
+                  zmq: true
+                  synced: true
+                  following: true
+                  embedded: false
+                  shared: true
+                  ok: false
+                  text: >-
+                    The node does not answer its RPC: the store can read nothing more
+                    from it until it does. Its ZeroMQ messages arrive. It is out of its
+                    initial block download. The store follows its chain. The node runs
+                    apart from the store. The store reads the node's block files and
+                    keeps none of its own.
                 time: '2021-06-14 10:21:43 UTC'
 
   '/address/{address}/transactions':
@@ -2084,48 +2106,37 @@ paths:
         - Transaction
       summary: Broadcast Transaction
       description: |
-        Send a signed transaction to the network, and get its id back.
+        Send a signed transaction to the network, through the node that this
+        server follows, and get its id back.
 
         The body is the transaction in hexadecimal (white space is ignored). It
         must be in the format that nodes of the network read: on BCH,
-        which has no SegWit, the format without witness data.
+        which has no SegWit, the format without witness data. The body holds one
+        transaction and nothing else.
 
-        **A 202 means that the transaction was handed over**: to a full node
-        over RPC, or to the peers of this server. It does not say that the
-        network took it. A node that takes it announces it, and this server
-        has it from then on, usually within a second, and seconds with
-        nodes that do not whitelist this server.
+        **Every transaction goes to the node** (`sendrawtransaction` over its
+        RPC), and the node judges it: it runs every script, holds the
+        transaction to its relay rules, its replacement rules and the limits
+        of its mempool, and relays what it takes to its peers. This server
+        checks nothing of the transaction itself, so a refusal is the node's,
+        in the node's words.
 
-        A server that validates gives the transaction first to the mempool
-        of the fleet, which judges it as `sendrawtransaction` of the node of
-        the network does: every relay rule and script, replacement by fee,
-        the limits of chains of unconfirmed transactions and of a full
-        mempool. A transaction that it refuses is answered 400 with the
-        message of the node, such as `insufficient fee, rejecting
-        replacement ...` or `txn-mempool-conflict (code 18)`, and is not
-        sent. One that it takes enters the pool at once, and is handed over
-        as below without the checks of the next paragraph.
-
-        Otherwise the server checks what it can by itself: that the inputs exist and
-        are not spent, the amounts, the lock time, the version, that the
-        input scripts only push data in its shortest form, the tokens of
-        Bitcoin Cash, the size and dust rules of relay, and the signature of
-        every input that spends a coin locked to one key. It does not run
-        other scripts: a transaction with an input it cannot verify is
-        published only by a server that reaches a full node over RPC, and
-        refused by others. Then it hands the transaction to every peer, each
-        on a connection of its own, and answers as soon as they took it.
+        **A 202 means that the node took the transaction** into its mempool, or
+        had it already. It does not say that the network took it: the node
+        announces it to its peers. This server has it from then on, as every
+        transaction of the node's mempool, usually within a second, once the
+        node announces it over ZeroMQ. The request does not wait for that.
 
         A transaction that this server has in a block is answered 200 and not
-        sent. One that it has unconfirmed is handed over again, as the nodes
-        may have forgotten it: after a reorganisation, or when a node lost
-        its mempool. Posting the same transaction again is always safe.
+        sent. One that it has unconfirmed is given to the node again, as the
+        node may have forgotten it: after a reorganisation, or when the node
+        lost its mempool. Posting the same transaction again is always safe.
       operationId: postTransaction
       requestBody:
         description: >-
           Publish Transaction. The body holds one transaction and nothing
           else. Bytes after the transaction are refused. The transaction is
-          in the format that peers of the network read. A network without
+          in the format that nodes of the network read. A network without
           SegWit, such as Bitcoin Cash, takes the format without witness
           only.
         content:
@@ -2143,15 +2154,14 @@ paths:
       responses:
         '202':
           description: |
-            Handed over. `message` says to whom: a full node over RPC, or
-            how many peers took it.
+            The node took the transaction, or had it already.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TxId'
               example:
                 txid: 0b7cb07d848959fbd02ad6e2ed21fac888b8e8011c6b8c5362d05c703066ae67
-                message: Handed over to 8 peers. The network decides whether to take it.
+                message: A full node took the transaction.
         '200':
           description: This server has the transaction in a block, and sent nothing.
           content:
@@ -2164,40 +2174,11 @@ paths:
           description: |
             The transaction was refused, and `message` says why:
 
-            * The body is not one transaction in hexadecimal.
-            * The mempool of the fleet refused it, with the message of
-              `sendrawtransaction` of the node.
-            * It spends an output that this server does not know, or that a
-              confirmed transaction has spent, or a coinbase that is not a
-              hundred blocks old. The output of a transaction that was handed
-              over is known once a node has announced it.
-            * Its outputs are worth more than its inputs, its lock time has
-              not passed, its version is not one that nodes take, it is
-              larger than nodes relay, or one of its outputs is dust.
-            * An input script does more than push data, or pushes it in a
-              longer form than it needs.
-            * On Bitcoin Cash, its outputs give tokens that its inputs do not
-              hold, or tokens not written as tokens are.
-            * The signature of an input that spends a coin locked to one key
-              does not verify.
-            * This server cannot verify the signature of an input, such as
-              one of a script that is not a key or a multisig, and has no full node to
-              give the transaction to over RPC.
-            * A node refused it over RPC and said why, or every peer that
-              answered refused it and said why. A server that follows a node
-              gives it every transaction and checks none itself: its 400 is
-              the node's refusal, `A node refused the transaction: ` and the
-              node's reason.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: |
-            `no-keeper`: this server validates, and no store of its fleet
-            judged the transaction: none keeps the mempool now, or the one
-            that does did not answer within ten seconds. Nothing was sent.
-            Never from a server that follows a node.
+            * The body is not one transaction in hexadecimal: `Failed to parse
+              request body`.
+            * The node refused it: `A node refused the transaction: ` and the
+              reason that the node gave, such as `insufficient fee, rejecting
+              replacement ...` or `txn-mempool-conflict (code 18)`.
           content:
             application/json:
               schema:
@@ -2213,8 +2194,10 @@ paths:
                 $ref: '#/components/schemas/Error'
         '500':
           description: |
-            `server-error`: this server has no peer to hand the transaction to,
-            or reached none; or it follows a node, which did not answer.
+            `server-error`: the node did not answer, or answered what the
+            server cannot read. Nothing is known of the transaction; the
+            server has no other place to send it. Ask again when `/health`
+            says that the node answers.
           content:
             application/json:
               schema:
@@ -2540,10 +2523,10 @@ paths:
       description: |
         Bitcoin Cash: the ids of the double-spend proofs of the mempool, as
         `getdsprooflist` of Bitcoin Cash Node answers with its default
-        verbosity. The store that keeps the mempool makes a proof when it
-        refuses a second spend of a coin, as the node does, and writes it to
-        Redis for every store of the fleet. Empty on Bitcoin, which has no
-        proofs.
+        verbosity. The node makes a proof when it hears of a second spend of a
+        coin of a transaction of its mempool; the store that keeps the mempool
+        reads the node's proofs and writes them to Redis for every store of the
+        fleet. Empty on Bitcoin, which has no proofs.
       responses:
         '200':
           description: The ids of the proofs.
@@ -2564,12 +2547,16 @@ paths:
       summary: Double-Spend Proof
       description: |
         Bitcoin Cash: a double-spend proof of the mempool, by its id or by the
-        id of the transaction of the mempool that it is attached to, with the
-        fields of `getdsproof` of Bitcoin Cash Node: the proof in hexadecimal
-        (verbosity 1), its id, the transaction and the coin spent twice (the
-        default verbosity), and the two spenders (verbosity 3). Left out:
-        `descendants`, which the store does not keep, and the assembly of the
-        pushes of a spender (`pushdata.asm`).
+        id of the transaction of the mempool that it is attached to. The answer
+        is the object that Bitcoin Cash Node shows for the proof in
+        `getdsprooflist` with verbosity 3, as it is: its id (`dspid`), the
+        transaction (`txid`), the coin spent twice (`outpoint`) and the two
+        `spenders`. It has no `hex`, the proof as the network sends it, and no
+        `descendants`, the transactions of the mempool that spend the one of the
+        proof: they change with every transaction that enters or leaves the
+        mempool, and the proofs are read again only when a new one comes or a
+        block does. Find the descendants from the transaction (`/transaction/{txid}`
+        and its outputs).
       parameters:
         - name: id
           in: path
@@ -2585,8 +2572,6 @@ paths:
               schema:
                 type: object
                 properties:
-                  hex:
-                    type: string
                   dspid:
                     type: string
                   txid:
@@ -2829,43 +2814,6 @@ paths:
           $ref: '#/components/responses/walletNotReady'
         '503':
           $ref: '#/components/responses/walletFailed'
-
-  '/peers':
-    get:
-      tags:
-        - Network
-      operationId: getPeers
-      summary: Connected Network Peers
-      description: |
-        The nodes of the peer-to-peer network that this server is connected to. It
-        is where blocks and transactions come from, and where broadcast transactions
-        go. The node of `--node-rpc` is no peer, and is not listed: `/health`
-        names it.
-      responses:
-        '200':
-          description: List of peer objects.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Peer'
-              example:
-                - useragent: /BCH Unlimited:1.9.2(EB32; AD12; 64bit)/
-                  address: 162.250.189.42:8333
-                  version: 80003
-                  services: "0000000000000875"
-                  relay: true
-                - useragent: /BCH Unlimited:1.9.2(EB32; AD12; 64bit)/
-                  address: 154.57.12.149:8331
-                  version: 80003
-                  services: "0000000000000875"
-                  relay: true
-                - useragent: /Bitcoin Cash Node:23.0.0(EB32.0)/
-                  address: 206.189.127.50:8333
-                  version: 70015
-                  services: "0000000000000425"
-                  relay: true
 
   '/address/{address}/tokens':
     get:
@@ -4292,7 +4240,7 @@ paths:
                     result: -1557
                     balance: 91690
                 info:
-                  nconnected: 20
+                  nconnected: 0
                   conversion: 1.0e8
                   symbol_local:
                     code: EUR
@@ -6835,39 +6783,6 @@ components:
           description: |
             Hash of the block or id of the transaction.
 
-    Peer:
-      type: object
-      description: |
-        A node of the peer-to-peer network that the server is connected to.
-      required:
-        - useragent
-        - address
-        - version
-        - services
-        - relay
-      properties:
-        useragent:
-          type: string
-          description: |
-            Software of the peer, as it announces itself.
-        address:
-          type: string
-          description: |
-            Network address of the peer.
-        version:
-          type: integer
-          description: |
-            Protocol version from the version message of the peer.
-          format: int32
-        services:
-          type: string
-          description: |
-            Services the peer offers, as a bit field in hexadecimal.
-        relay:
-          type: boolean
-          description: |
-            Whether the peer relays transactions.
-
     BlockHealth:
       type: object
       description: |
@@ -6936,35 +6851,6 @@ components:
             fails, what that may mean. Programs should read `ok` and the
             numbers: the wording may change.
 
-    CountHealth:
-      type: object
-      description: |
-        Whether there are enough of something.
-      required:
-        - count
-        - min
-        - ok
-        - text
-      properties:
-        count:
-          type: integer
-          description: |
-            How many there are.
-        min:
-          type: integer
-          description: |
-            How many are needed.
-        ok:
-          type: boolean
-          description: |
-            Whether `count` is at least `min`.
-        text:
-          type: string
-          description: |
-            What the check found, in a sentence or two for people, and if it
-            fails, what that may mean. Programs should read `ok` and the
-            numbers: the wording may change.
-
     MaxHealth:
       type: object
       description: |
@@ -6994,201 +6880,100 @@ components:
             fails, what that may mean. Programs should read `ok` and the
             numbers: the wording may change.
 
-    ValidationStatus:
-      type: object
-      description: |
-        What the server validates, and from which height it validated the
-        chain that it holds. It is no check of the health of the server.
-
-        A block is validated at one of three levels. `scripts`: every rule
-        of the reference node of the chain, the script of every input
-        included. `rules`: every rule that runs no script, for a block that
-        was under more than `hybrid-depth` blocks of valid proof of work when
-        the server took it. `coins`: its Merkle root, and that every input
-        spends a coin that is there, for a block below the `anchor`.
-      required:
-        - enabled
-        - anchor
-        - hybrid-depth
-      properties:
-        enabled:
-          type: boolean
-          description: Whether the server validates blocks and transactions.
-        anchor:
-          type: object
-          description: |
-            The first block that was mined under the rules of today: blocks
-            below it are taken on their proof of work and their coins alone.
-          properties:
-            height:
-              type: integer
-            hash:
-              type: string
-        hybrid-depth:
-          type: integer
-          description: |
-            How many blocks of valid proof of work on top of a block spare its
-            scripts: 100.
-        validated-from:
-          type: object
-          description: |
-            The height from which this server validated the chain that it
-            holds, up to its best block, at each level. `null` where its best
-            block did not reach the level. A database that an older server
-            wrote was not validated below the block where this one took over.
-          properties:
-            coins:
-              type: integer
-              nullable: true
-            rules:
-              type: integer
-              nullable: true
-            scripts:
-              type: integer
-              nullable: true
-        tip:
-          type: object
-          nullable: true
-          description: The best block of the database, the last that passed.
-          properties:
-            height:
-              type: integer
-            hash:
-              type: string
-        following:
-          type: object
-          description: |
-            The tip that the server syncs to: the best chain of headers with
-            no block that failed validation.
-          properties:
-            height:
-              type: integer
-            hash:
-              type: string
-        invalid-blocks:
-          type: integer
-          description: Tips of the tree of headers on a branch marked as failed, which is never followed again.
-        commitment:
-          type: boolean
-          description: Whether the server carries the running hash of its coin set.
-        script-cache:
-          type: integer
-          description: |
-            Transactions of the mempool whose scripts are remembered as run.
-        since-start:
-          type: object
-          description: What the server validated since it started.
-          properties:
-            blocks-full:
-              type: integer
-              description: Blocks connected with every rule, their scripts too.
-            blocks-buried:
-              type: integer
-              description: Blocks connected without their scripts.
-            blocks-refused:
-              type: integer
-            scripts-run:
-              type: integer
-            scripts-cached:
-              type: integer
-              description: Inputs of blocks whose scripts the script cache spared.
-            txs-refused:
-              type: integer
-              description: Transactions refused for the mempool.
-            refused:
-              type: array
-              description: |
-                The last blocks refused, the newest first, sixteen at most.
-              items:
-                type: object
-                properties:
-                  hash:
-                    type: string
-                  reason:
-                    type: string
-                    description: |
-                      The reject string of the reference node, such as
-                      `bad-cb-amount`.
-            last-block:
-              type: string
-              nullable: true
-              enum: [coins, rules, scripts]
-              description: The level of the last block connected.
     HealthCheck:
       type: object
       description: |
         The result of the latest health check. `ok` is true when the server
-        has the blocks of the network: `blocks`, `last-block`, `peers` and
-        `database` pass, and `consensus` is sound. The limits are set by the
-        operator of the server.
+        follows a node that is ready, and has the blocks of the network:
+        `node` is `ok`, `blocks` and `last-block` pass, and `database` takes
+        writes. The limits are set by the operator of the server.
 
         Nothing of the mempool decides it. A server that is at the head of the
         chain answers every request rightly from what it has, whatever the
         state of its mempool. The checks `last-tx` and `pending-txs` are made
         and say whether they pass, each with its own `ok`, and `ok` here does
         not depend on them. What to know of the mempool is in `mempool`:
-        `synced`, `sourced` and `primed` say in booleans how it stands.
-
-        `warnings`, when there are any, are not checks either: `ok` and the
-        status do not depend on them. Nor is `validation`, which says what
-        the server validates.
+        `synced`, `dirty` and `primed` say in booleans how it stands.
       required:
         - blocks
         - last-block
         - last-tx
         - pending-txs
-        - peers
         - redis
         - database
         - mempool
-        - consensus
+        - node
         - net
         - version
         - ok
         - text
       properties:
-        validation:
-          $ref: '#/components/schemas/ValidationStatus'
-        consensus:
+        node:
           type: object
           description: |
-            Whether the server refused a block that has the work of a miner,
-            because it breaks a rule of the chain, and no later block that
-            passes every check has been connected since. Miners make valid
-            blocks: a mined block that the server refuses means that
-            something went badly wrong, possibly in Haskoin. While it is so,
-            the health fails: 503, and `ok` is false. A header that fails its
-            proof of work does not count. The server keeps this in its
-            database: after a restart, a refusal that no block cleared still
-            fails the health.
+            How the server stands with the node that it follows (Bitcoin Core
+            or Bitcoin Cash Node, through its JSON-RPC and its ZeroMQ socket).
+            `ok` is true when the first four booleans are all true: the node
+            answers, its messages arrive, it has the chain of the network, and
+            the server follows it. `embedded` and `shared` say how the server
+            is set up and decide nothing.
           required:
-            - sound
-            - last-refusal
+            - rpc
+            - zmq
+            - synced
+            - following
+            - embedded
+            - shared
+            - ok
+            - text
           properties:
-            sound:
+            rpc:
               type: boolean
               description: |
-                True while the server has no unresolved refusal of a block
-                that has the work of a miner.
-            last-refusal:
-              type: object
-              nullable: true
+                Whether the node answers its JSON-RPC: its last call answered.
+                A request of `/health` makes the server look at the node again,
+                without waiting for the look.
+            zmq:
+              type: boolean
               description: |
-                The last such refusal since the server started, kept after a
-                valid block resolved it; null if there was none.
-              properties:
-                hash:
-                  type: string
-                height:
-                  type: integer
-                reason:
-                  type: string
-                  description: |
-                    The reject string of the reference node, such as
-                    `bad-cb-amount`.
-                time:
-                  type: string
-                  format: date-time
+                Whether the server is subscribed to the ZeroMQ messages of the
+                node. Without them it may miss new blocks and transactions.
+            synced:
+              type: boolean
+              description: |
+                Whether the node is out of its initial block download, as it
+                last said. Its chain, and the server's, are behind the
+                network's until it is.
+            following:
+              type: boolean
+              description: |
+                Whether the server follows the chain of the node: false while
+                it has stopped, and `stop` says why. A server that has stopped
+                goes on answering from the chain it has.
+            embedded:
+              type: boolean
+              description: |
+                Whether the server runs the node itself. Always false in this
+                version: the operator runs the node.
+            shared:
+              type: boolean
+              description: |
+                Whether the server reads the block files of the node in place
+                and keeps none of its own.
+            ok:
+              type: boolean
+              description: |
+                Whether `rpc`, `zmq`, `synced` and `following` are all true.
+            text:
+              type: string
+              description: |
+                The same in words, each check and then how the server is set up
+                with the node, for people.
+            stop:
+              type: string
+              description: |
+                Why the follower stopped, in a sentence for an operator. Present
+                exactly when `following` is false.
         blocks:
           description: |
             Whether the imported blocks have caught up with the headers.
@@ -7197,7 +6982,7 @@ components:
         last-block:
           description: |
             Age of the newest header. A network that has found no block for hours
-            usually means the server lost touch with it.
+            usually means the node lost touch with it.
           allOf:
             - $ref: '#/components/schemas/TimeHealth'
         last-tx:
@@ -7209,39 +6994,11 @@ components:
             - $ref: '#/components/schemas/TimeHealth'
         pending-txs:
           description: |
-            Transactions requested from peers and not received yet. It does
-            not decide `ok` of the server.
+            Transactions of the node's mempool that the server asked the node
+            for, in a fetch that is not answered yet. It does not decide `ok` of the
+            server.
           allOf:
             - $ref: '#/components/schemas/MaxHealth'
-        peers:
-          description: |
-            Connected peers of the network: none for a server that follows
-            a node (`--node-rpc`), whose RPC and ZeroMQ socket are named in
-            `nodes`. While its RPC is connected no peer is needed, and `min`
-            is 0; otherwise `min` is `--min-peers`.
-          allOf:
-            - $ref: '#/components/schemas/CountHealth'
-            - type: object
-              properties:
-                min-peers:
-                  type: integer
-                  description: |
-                    The fewest peers of `--min-peers`, which `min` is while
-                    the RPC of the node of `--node-rpc` is not connected.
-                nodes:
-                  type: array
-                  description: |
-                    The connections to the node that the server follows
-                    (`--node-rpc`): its RPC and its ZeroMQ socket. Empty for a
-                    server without `--node-rpc`.
-                  items:
-                    type: object
-                    properties:
-                      kind:
-                        type: string
-                        enum: [json-rpc, zmq]
-                      connected:
-                        type: boolean
         redis:
           type: object
           description: |
@@ -7332,120 +7089,71 @@ components:
         mempool:
           type: object
           description: |
-            How the server stands with the mempool of its nodes. It is not a
-            check: it has no `ok`, and does not change the status.
+            How the mempool of the fleet stands with the mempool of the node.
+            It is not a check: it has no `ok`, and does not change the status.
 
-            A node announces a transaction to a peer once. A server that misses
-            one gets it back only by reading the whole mempool of a node again,
-            from a source: the RPC of a node, if the server was given one, or a
-            peer whose node allows it. Bitcoin Core allows it to a peer that it
-            whitelists with the permission `mempool`, or when it serves Bloom
-            filters; Bitcoin Cash Node serves them by default. A server with no
-            source may show fewer unconfirmed transactions than a node until the
-            next block, and the `text` at the top says so.
-
-            A server that follows a node (`--node-rpc` with `--node-zmq`) has
-            one source: the shared mempool mirrors the mempool of the node of
-            the store that keeps it, and every store of the fleet says how
-            that mirror stands. `sources` is 1 and `sourced` true while the
-            mirror is subscribed to that node; `dirty` is true while it reads
-            the node's mempool, or knows that the two may differ; `synced` is
-            true once it has the node's mempool as far as it knows (on Bitcoin
-            Cash Node, short of what the node let go silently since the last
-            block); `known` counts the ids that it is to fetch, and `held` the
-            ids that it holds. A fleet that no store keeps says not synced,
-            and dirty.
+            The mempool of the fleet mirrors the node's. One store of the fleet
+            keeps it, the one that holds the lease, and says how the mirror
+            stands; every store of the fleet reports that. A store alone is a
+            fleet of one. `dirty` is true while the mirror reads the node's
+            mempool, or knows that the two may differ; `synced` is true once it
+            has the node's mempool as far as it knows (on Bitcoin Cash Node,
+            short of what the node let go silently since the last block);
+            `known` counts the ids that it is to fetch, and `held` the ids that
+            it holds. A fleet that no store keeps says not synced, and dirty.
           required:
-            - sources
             - dirty
             - known
             - held
             - synced
-            - sourced
             - primed
             - text
           properties:
-            sources:
-              type: integer
-              description: |
-                What the server can read a whole mempool from: connected peers
-                that give theirs when asked, and the RPC of a node while it
-                answers.
             dirty:
               type: boolean
               description: |
-                Whether the server may have missed transactions that a node has,
-                and has not read a source since: it gave some up, it dropped
-                messages of its peers, or the shared mempool lost what it had. It
-                reads its sources again within seconds; with no source it stays
-                true.
+                Whether the mirror may differ from the node's mempool for longer
+                than its questions to the node take: it lost messages, or the
+                shared mempool lost what it had. It reads the node's mempool
+                again within seconds. True too while no store keeps the mirror.
             known:
               type: integer
               description: |
-                Transaction ids on their way to the shared mempool: wanted,
-                asked of a peer, or held.
+                Transaction ids on their way to the shared mempool: wanted from
+                the node, or in a fetch from it that is not answered yet.
             held:
               type: integer
               description: |
-                Transactions held: being offered, or waiting for one that they
-                spend from.
+                Ids that the mirror holds in all: those wanted or in a fetch,
+                those the pool refused for now, and those of a reading of the
+                node's mempool that is not finished. Never more than a fixed
+                limit.
             synced:
               type: boolean
               description: |
-                Whether the shared mempool is as full as the server's sources,
-                or its peers, let it be. It is always true or false: a server
-                never says that it cannot tell.
+                Whether the shared mempool holds what the node's holds: not
+                dirty, and in sync since it was last dirty. It is always true or
+                false: a server never says that it cannot tell.
 
-                With a source, true means that the server read every source
-                and took in all that the nodes of its operator named. False
-                means that it has not yet, since it started, since its last
-                source came after none, since the shared mempool lost what it
-                had, or since the chain moved by more than two blocks; or that
-                the tip of its fleet has not reached its best block since. It
-                then shows fewer unconfirmed transactions than its sources
-                have, or is about to. A peer is given twenty seconds to name
-                its mempool, unless `--mempool-wait` says otherwise; the RPC of
-                a node says when it has.
-
-                With no source, true means that the server has a peer, has the
-                blocks of its nodes, and the tip of its fleet is at its best
-                block; false that one of these is missing.
-
-                A synced mempool is complete only as far as the sources allow.
-                With no source it holds what peers announced since they
-                connected, and lacks what they took before. With the RPC of a
-                node it is that node's view, which is not the whole network's
-                either.
+                False means that the server has not yet caught up since it
+                started, since the shared mempool lost what it had, or since the
+                chain moved. It then shows fewer unconfirmed transactions than
+                the node has, or is about to.
 
                 The server is healthy either way: wait for true before giving
                 a new server traffic, if unconfirmed transactions matter to
                 you.
-            sourced:
-              type: boolean
-              description: |
-                Whether at least one source is connected now: `sources` is
-                above 0.
             primed:
               type: boolean
               description: |
                 Whether the mempool has been synced at least once since the
                 server started, as a pump is primed once it was first filled.
-                A server that lost its source, or whose shared mempool lost
-                what it had, is primed and not synced.
+                A server whose shared mempool lost what it had is primed and
+                not synced.
             text:
               type: string
               description: |
                 The same in words.
-        warnings:
-          type: array
-          description: |
-            What the operator of the server should put right in how it is set
-            up, a sentence each, for people. Left out when there is none. A
-            warning decides nothing of `ok`. There is none now: the one
-            there was, the RPC of a node without its ZeroMQ socket, is refused
-            when the server starts.
-          items:
-            type: string
         net:
           type: string
           description: |
@@ -7457,13 +7165,14 @@ components:
         ok:
           type: boolean
           description: |
-            Whether every check passed, writes to the database included.
+            Whether every check passed: the node, the blocks, the age of the
+            best header, and writes to the database.
         text:
           type: string
           description: |
             The state of the whole server in a sentence or two, for people: that
-            it is healthy, with its height and peers, or what is wrong, from the
-            checks that fail and Redis. Programs should read `ok` and the
+            it is healthy, with its height, or what is wrong, from the checks
+            that fail and Redis. Programs should read `ok` and the
             numbers: the wording may change.
         time:
           type: string
@@ -7502,8 +7211,8 @@ components:
         message:
           type: string
           description: |
-            For a transaction that was handed over (202), to whom: a full node
-            over RPC, or how many peers took it.
+            For a transaction that the node took (202): `A full node took the
+            transaction.`
 
     BinfoTxIdHash:
       type: string
@@ -7600,6 +7309,9 @@ components:
       properties:
         nconnected:
           type: integer
+          description: |
+            Blockchain.info's number of connected peers. The server has no
+            peers (it follows its node), so it is always 0.
         conversion:
           type: number
           format: double

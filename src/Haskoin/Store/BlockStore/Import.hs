@@ -154,11 +154,10 @@ data Importer = Importer
     folding :: !(TVar (Maybe Pending))
   }
 
--- | An importer, with the height of the best header and the count of
--- peers for the first values of their gauges.
-newImporter :: ImporterConfig -> BlockHeight -> Int -> IO Importer
-newImporter config headers peers = do
-  metrics <- newStoreMetrics config headers peers
+-- | An importer, with its metrics if StatsD is configured.
+newImporter :: ImporterConfig -> IO Importer
+newImporter config = do
+  metrics <- newStoreMetrics config
   folding <- newTVarIO Nothing
   return Importer {config, metrics, folding}
 
@@ -215,10 +214,6 @@ pendingThread = \case
 data StoreMetrics = StoreMetrics
   { -- | height of the best block (@store.blocks@)
     blocks :: !StatGauge,
-    -- | height of the best header (@store.headers@)
-    headers :: !StatGauge,
-    -- | online peers (@store.peers@)
-    peers :: !StatGauge,
     -- | milliseconds to import a block (@store.block@)
     block :: !StatTiming,
     -- | milliseconds of each stage of the import of a block
@@ -241,16 +236,6 @@ data StoreMetrics = StoreMetrics
     blockApply :: !StatTiming,
     -- | writing the batch to RocksDB (@store.block_write@)
     blockWrite :: !StatTiming,
-    -- | validating the block, its scripts too (@store.block_validate@),
-    -- and of that the scripts alone (@store.block_scripts@)
-    blockValidate :: !StatTiming,
-    blockScripts :: !StatTiming,
-    -- | scripts of inputs run for blocks (@store.scripts_run@), and inputs
-    -- whose scripts the script cache spared (@store.scripts_cached@)
-    scriptsRun :: !StatCounter,
-    scriptsCached :: !StatCounter,
-    -- | blocks refused by validation (@store.blocks_refused@)
-    blocksRefused :: !StatCounter,
     -- | the same times of the latest block, as gauges that keep their value
     -- until the next block (@store.last_block_ms@, @store.last_block_prepare_ms@,
     -- @store.last_block_prefetch_ms@, @store.last_block_apply_ms@ and
@@ -264,19 +249,16 @@ data StoreMetrics = StoreMetrics
     lastWrite :: !StatGauge
   }
 
--- | Register the block store metrics, if StatsD is configured, with their
--- current values: the height of the best block of the database, and the
--- height of the best header and the count of peers given.
-newStoreMetrics :: ImporterConfig -> BlockHeight -> Int -> IO (Maybe StoreMetrics)
-newStoreMetrics cfg h p =
+-- | Register the block store metrics, if StatsD is configured, with the
+-- height of the best block of the database.
+newStoreMetrics :: ImporterConfig -> IO (Maybe StoreMetrics)
+newStoreMetrics cfg =
   forM cfg.stats $ \s -> do
     b <-
       Q.getBestBlock cfg.db >>= \case
         Nothing -> return 0
         Just best -> maybe 0 (.height) <$> Q.getBlock cfg.db best
     blocks <- g s "blocks" (fromIntegral b)
-    headers <- g s "headers" (fromIntegral h)
-    peers <- g s "peers" p
     block <- t s "block"
     blockPrepare <- t s "block_prepare"
     blockPrefetch <- t s "block_prefetch"
@@ -285,11 +267,6 @@ newStoreMetrics cfg h p =
     blockReadBalances <- t s "block_read_balances"
     blockApply <- t s "block_apply"
     blockWrite <- t s "block_write"
-    blockValidate <- t s "block_validate"
-    blockScripts <- t s "block_scripts"
-    scriptsRun <- newStatCounter s "store.scripts_run" 1
-    scriptsCached <- newStatCounter s "store.scripts_cached" 1
-    blocksRefused <- newStatCounter s "store.blocks_refused" 1
     lastBlock <- g s "last_block_ms" 0
     lastPrepare <- g s "last_block_prepare_ms" 0
     lastPrefetch <- g s "last_block_prefetch_ms" 0

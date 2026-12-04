@@ -39,7 +39,6 @@ main = do
         forM_ counters $ \(n, c) -> when (within < n) (incrementCounter c 1)
         when (within == 0) . forM_ gauges $ \(k, v, g) -> setGauge g $ case k of
           "store.blocks" -> 978000 + second `div` 60
-          "store.headers" -> 978001 + second `div` 60
           "web.cap.overloaded" -> if even (second `div` 30) then 0 else 1
           "db.write_delayed" -> 0
           _ -> v

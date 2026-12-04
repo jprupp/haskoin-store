@@ -1,7 +1,7 @@
 # What must never happen, and what holds it
 
-For each part of the store that stays as the store becomes a full node,
-this page says what must never happen there, and what holds it: a type
+For each part of the store that holds a rule of its own, this page says
+what must never happen there, and what holds it: a type
 that cannot hold the bad value, a property that the tests sample, both,
 or neither. It also says how to measure which lines the tests run.
 
@@ -14,9 +14,10 @@ or neither. It also says how to measure which lines the tests run.
 - Most rules of the fleet are **sampled**, **checked** in small worlds or
   **tested**: against a real Redis, against the old Lua scripts, and
   against real nodes.
-- A few things are held by **neither**: the queue of events of the path
-  into the pool, the sums that the merge operators make in C, and the
-  sums of a page that the store reads from several places.
+- A few things are held by **neither**, or by a type that no test
+  strains: the sums that the merge operators make in C, the sums of a
+  page that the store reads from several places, and the bound of the
+  queue between the link to the node and the mirror.
 - `scripts/coverage.sh` measures which lines the tests run.
 
 ## Words used here
@@ -68,11 +69,13 @@ against a node runs.
 | A balance with the pool on top is below zero | by reading | every subtraction in `Query.Pooled.applySummary` and `tokenBalance` stops at zero |
 | A sum of the merge operators wraps around | neither | The operators are C (`cbits/`); they add modulo 2^64 on purpose, so that a difference is a sum. That the result is right is tested (`MergeSpec`). |
 | Paging that merges several sources returns too few items | tested | `CommonSpec`. `deOffset` adds the limit and the offset in 32 bits; with the defaults the sum stays far below 2^32. By reading only beyond that. |
-| **The path into the pool** | | |
-| A transaction id leaves the machine without a word (T1) | both | type: `Ingest.Ledger` is abstract, and `leave`, the one function that takes an id away, says so in the same call; property: `LedgerSpec` over random calls of all five functions. Checked in 27 worlds ([mempool-ingestion.md](mempool-ingestion.md)). |
-| The machine holds more ids, or more transactions, than its room (T2) | both | type: `put` is the one function that adds, and refuses past the room; property: `LedgerSpec`, with the count of transactions held equal to the places that hold one |
-| A step of the machine fails, or never ends | type | `Ingest`: every case is handled (`-Wincomplete-patterns`, and the package has no warning); no function calls itself, the loops are folds over finite maps and lists. That every run ends with the pool holding the mempool of every source (T3) is checked in small worlds. |
-| The queue of events between the reader of the node and the machine grows without bound | by reading | Events of peers past 20,000 are dropped and the machine is told to read its sources again (`bulk` and the loop of `Ingest.Run`). No test fills the queue. |
+| **The mirror of the node's mempool** | | |
+| The mirror holds more ids than its room (M1) | both | type: every growing part is a `Mirror.Capped`, whose only insert refuses when full; property: `MirrorSpec`, "the bound", and every state of the worlds of `Mirror.Model` ([mempool-mirror.md](mempool-mirror.md)) |
+| A question of the mirror is asked on a clock, or a question stays unanswered (M2) | both | type: `Input` of `Mirror` has no time; checked: no cycle in any world of `scripts/check-mirror.sh`; property: `MirrorSpec`, from any state reached by random inputs the questions end |
+| The pool of a store is not the node's mempool once the node is quiet (M3, M4) | checked, sampled, tested | the worlds of `Mirror.Model` in every state at rest; `MirrorSpec`, 300 random scripts on each node; `MirrorNodeSpec` and `PoolKeptSpec`, against real nodes in Podman |
+| A mempool larger than the room is not taken whole, or takes more readings than rooms (M8) | property | `MirrorSpec`, "a node's mempool larger than the room"; `MirrorNodeSpec` counts the readings of a store against nodes of up to twenty rooms |
+| The queue of what the node published between the link and the mirror grows without bound | type | `heard` of `Mirror.Run` is a `TBQueue` of 10,000: the link waits when it is full, and the node's counter shows what it dropped. No test fills it. |
+| A transaction is judged by the store, and not by the node | by reading | `Web.Publish` gives every transaction to the node and answers what the node said; `PublishSpec` holds each answer to it. The store has no rules of its own to break. |
 | **The fleet** | | |
 | A decision sees its own writes otherwise than the model of Redis does | property | for one cell: `CellsSpec`, the cell after any writes, whether it holds something, and that the writes to other cells change nothing for it; for the rest: sampled and tested ([concurrency.md](concurrency.md)) |
 | Taking transactions out of the pool in one order leaves another pool than in another order | property | `OrderSpec`, for the pool as a pure value; checked in the small worlds of `scripts/check-pool.sh` ([tip-first.md](tip-first.md)) |
@@ -84,7 +87,7 @@ against a node runs.
 | A request waits past its patience for the job of another store, or is told to come back in no time | tested | `XPub.ServiceSpec` |
 | The queue of the indexer takes more jobs of requests than its room | tested | `IndexerSpec` |
 
-The two model checkers, `scripts/check-ingest.sh` and
+The two model checkers, `scripts/check-mirror.sh` and
 `scripts/check-pool.sh`, are programs in Haskell that go through every
 order of events of small worlds. They were never Liquid Haskell, and
 stay.
@@ -118,9 +121,6 @@ which no test runs; those lemmas are gone.
 | `Fleet.Script` | 93% (43/46) | 93% (43/46) |
 | `Fleet.XPub` | 90% (1241/1372) | 90% (1243/1372) |
 | `Fleet.XPub.Decide` | 100% (798/798) | 100% (798/798) |
-| `Ingest` | 95% (2136/2234) | 95% (2137/2234) |
-| `Ingest.Ledger` | 76% (158/207) | 76% (158/207) |
-| `Ingest.Run` | 73% (950/1299) | 72% (943/1299) |
 | `Web` | 64% (5798/9010) | 64% (5795/8977) |
 | `Web.Admission` | 72% (643/889) | 72% (643/889) |
 | `Web.Congestion` | 96% (505/521) | 96% (505/521) |
@@ -128,7 +128,6 @@ which no test runs; those lemmas are gone.
 | `Web.Events` | 98% (532/540) | 98% (532/540) |
 | `Web.Paging` | new | 100% (73/73) |
 | `Web.Pieces` | 96% (236/244) | 96% (236/244) |
-| `Web.Publish` | 93% (532/567) | 93% (532/567) |
 | `Web.Router` | 89% (200/223) | 89% (200/223) |
 | `XPub` | 41% (32/78) | 41% (32/78) |
 | `XPub.Indexer` | 90% (1688/1873) | 90% (1688/1873) |
@@ -136,15 +135,14 @@ which no test runs; those lemmas are gone.
 | `XPub.Service` | 64% (109/170) | 78% (133/170) |
 
 Runs vary by a few expressions where a test races a node or a timer
-(`Ingest.Run`, `Fleet.Member`). The modules that the store is replacing
-(`Logic`, `BlockStore`, `Database.Writer` and the schema of the chain)
-are left out.
+(`Fleet.Member`). `Mirror`, `Mirror.Run` and `Web.Publish` have no figure
+here: `scripts/coverage.sh` measures them.
 
 ## What remains
 
-- **The queue of events of `Ingest.Run`** is bounded by reading only. A
-  test needs a way to fill it without a running machine; `Ingester` is
-  abstract.
+- **The queue of `Mirror.Run`** is bounded by its type, and no test fills
+  it. A test needs a way to fill it without a running machine; `Runner` is
+  not built by a test.
 - **The move of the tip** runs in Lua (`move.lua`); its model
   (`Haskoin.Store.Fleet`) is tested.
 - **Sums of fixed width** (`Word64` balances, the merge operators in C)

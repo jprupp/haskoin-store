@@ -53,11 +53,16 @@ answers 400 or more makes `hsq` exit with 1. Colours are off when the
 output is not a terminal, or with `NO_COLOR` set.
 
 **The summary** shows the version and the network, a bar of the sync with
-the height and the headers, the peers, the mempool, the database (whether
+the height and the headers, the node that the store follows (whether its
+RPC answers, its ZeroMQ messages arrive, it is out of its initial block
+download, and the store follows its chain, with why not when it stopped),
+the mempool (the transactions asked of the node and not yet taken in,
+whether the pool is in sync with the node's), the database (whether
 writes flow, the compaction backlog, any throttling), Redis, and the
 checks of `/health` that fail. A sync is expected to fail some checks:
-blocks, last block, last transaction. While a store syncs, those are left
-out of that list.
+blocks, last block, last transaction, and the node while it is still in
+its initial block download. While a store syncs, those are left out of
+that list.
 
 **The speed of a sync.** For a store syncing on this machine, the summary
 also shows blocks and megabytes a second over the last two minutes, and a

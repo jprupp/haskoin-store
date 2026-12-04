@@ -30,7 +30,6 @@ EXPECTED = [
     # the mean of the mean of the seconds is 550: the mean is 190
     ("One kind of request: $route", "Response time", "C", None, 190),
     ("One kind of request: $route", "Response time", "F", None, 1000),
-    ("Overview", "Blocks behind", "C", None, 1),
     ("Overview", "Server errors", "A", None, 2),
     ("Fleet cache of xpubs", "Share of hits", "C", None, 0.75),
 ]

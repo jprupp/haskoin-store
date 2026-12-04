@@ -277,24 +277,17 @@ def build():
     # ---- Overview
     b.start_row("Overview")
     b.add(stat("Block height", "Height of the best block that the store has imported (store.blocks).", "none",
-               query(last(gauge("store_blocks")), "$tag_host")), 4, 4)
-    b.add(stat("Blocks behind", "Best header minus best block (store.headers - store.blocks). More than a few "
-               "for long means that the store is not keeping up with the chain.", "none",
-               part(last(gauge("store_headers")), "$tag_host"), part(last(gauge("store_blocks")), "$tag_host"),
-               math("$A - $B"),
-               steps=[("green", None), ("yellow", 2), ("red", 6)]), 4, 4)
-    b.add(stat("Peers", "Peers online (store.peers). At zero the store hears of no new blocks or transactions.",
-               "none", query(last(gauge("store_peers")), "$tag_host"), steps=[("red", None), ("green", 1)]), 4, 4)
+               query(last(gauge("store_blocks")), "$tag_host")), 6, 4)
     b.add(stat("Requests", "Requests answered a second, every kind together: the counts of the web.* timings, "
                "added up." + EXACT, "reqps", query(rate(web_counts), "$measurement"), decimals=1,
-               transformations=[summed("Requests")]), 4, 4)
+               transformations=[summed("Requests")]), 6, 4)
     b.add(stat("Server errors", "Requests that failed with a server error, a second (web.server_errors).", "reqps",
                query(rate(counter("web_server_errors")), "Server errors"),
-               steps=[("green", None), ("red", 0.001)], decimals=2), 4, 4)
+               steps=[("green", None), ("red", 0.001)], decimals=2), 6, 4)
     b.add(stat("Requests refused", "Requests refused with server-busy, a second, for any reason "
                "(web.requests_refused). See the Overload row for why.", "reqps",
                query(rate(counter("web_requests_refused")), "Refused"),
-               steps=[("green", None), ("yellow", 0.001)], decimals=2), 4, 4)
+               steps=[("green", None), ("yellow", 0.001)], decimals=2), 6, 4)
 
     # ---- Requests
     b.start_row("Requests")
@@ -390,10 +383,9 @@ def build():
                 transformations=[renamed(refused_name)]), 6, 8)
 
     # ---- Blocks
-    b.start_row("Blocks and peers")
-    b.add(graph("Heights", "Height of the best block (store.blocks) and of the best header (store.headers).", "none",
-                query(last(gauge("store_blocks")), "Blocks $tag_host"),
-                query(last(gauge("store_headers")), "Headers $tag_host"), minimum=None, decimals=0), 8, 8)
+    b.start_row("Blocks")
+    b.add(graph("Block height", "Height of the best block that the store has imported (store.blocks).", "none",
+                query(last(gauge("store_blocks")), "$tag_host"), minimum=None, decimals=0), 12, 8)
     b.add(graph("Import of the latest block, by stage", "Milliseconds that the latest block took to import, by "
                 "stage: working out what the import needs (prepare), reading ahead what the rules will read "
                 "(prefetch), the rules in memory (apply) and writing the batch to RocksDB (write). A slow prefetch "
@@ -401,9 +393,7 @@ def build():
                 query(last(gauge("store_last_block_prepare_ms")), "Prepare $tag_host"),
                 query(last(gauge("store_last_block_prefetch_ms")), "Prefetch $tag_host"),
                 query(last(gauge("store_last_block_apply_ms")), "Apply $tag_host"),
-                query(last(gauge("store_last_block_write_ms")), "Write $tag_host"), stack=True, step=True), 8, 8)
-    b.add(graph("Peers", "Peers online (store.peers).", "none", query(last(gauge("store_peers")), "$tag_host"),
-                step=True, decimals=0), 8, 8)
+                query(last(gauge("store_last_block_write_ms")), "Write $tag_host"), stack=True, step=True), 12, 8)
 
     # ---- Database
     b.start_row("Database", collapsed=True)
@@ -421,24 +411,6 @@ def build():
     b.add(states("Writes", "Writes to RocksDB: flowing, delayed or stopped (db.write_delayed). Delayed or stopped "
                  "writes mean that compaction is not keeping up.", gauge("db_write_delayed"),
                  {0: ("Flowing", "green"), 1: ("Delayed", "yellow"), 2: ("Stopped", "red")}), 4, 8)
-
-    # ---- Mempool ingestion
-    b.start_row("Mempool ingestion", collapsed=True)
-    b.add(graph("Transactions settled and messages dropped", "Transactions that peers named and that the pool "
-                "decided on, or already had (ingest.settled), and messages of peers dropped because the path into "
-                "the pool was behind (ingest.dropped), a second.", "ops",
-                query(rate(counter("ingest_settled")), "Settled"),
-                query(rate(counter("ingest_dropped")), "Dropped")), 8, 8)
-    given, given_name = counters("ingest_given_up_(.+)")
-    b.add(graph("Transactions given up, by reason", "Transactions given up on their way to the pool, a second, by "
-                "reason (ingest.given_up.*). Every reason but node_has_not makes the store read its sources "
-                "again.", "ops", query(rate(given), "$measurement"), stack=True,
-                transformations=[renamed(given_name)]), 8, 8)
-    b.add(graph("Transactions on their way", "Transaction ids on their way to the pool (ingest.ids), those asked of "
-                "peers and not received, which /health counts (ingest.pending), and those held (ingest.held).",
-                "none", query(last(gauge("ingest_ids")), "On their way $tag_host"),
-                query(last(gauge("ingest_pending")), "Asked, not received $tag_host"),
-                query(last(gauge("ingest_held")), "Held $tag_host"), decimals=0), 8, 8)
 
     # ---- Fleet cache
     b.start_row("Fleet cache of xpubs", collapsed=True)

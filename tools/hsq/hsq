@@ -243,7 +243,10 @@ def summary(net, srv, unit):
     b = h["blocks"]; height, headers = b["blocks"], b["headers"]
     behind = headers - height
     synced = behind <= b.get("max", 3)
-    status = green("● healthy") if h.get("ok") else (yellow("● syncing") if not synced else red("● unhealthy"))
+    # a store whose node is still in its initial block download syncs too: its checks of blocks and
+    # of the age of the last block are expected to fail
+    settled = synced and h.get("node", {}).get("synced", True)
+    status = green("● healthy") if h.get("ok") else (yellow("● syncing") if not settled else red("● unhealthy"))
 
     print(f"{bold('haskoin-store')} {mag(h.get('version', '?'))}  {dim('·')}  "
           f"{bold(h.get('net', net).upper())}  {dim('·')}  "
@@ -270,14 +273,26 @@ def summary(net, srv, unit):
     if lb and synced:
         print(f"            last block {ago(lb.get('age', 0))} ago " + mark(lb.get("ok", False)))
 
-    p = h.get("peers", {})
-    if p:
-        print(f"  {bold('Peers')}     {mark(p.get('ok', False))} {cyan(p.get('count', 0))} connected"
-              + dim(f"   (minimum {p.get('min', '?')})"))
+    # the node that the store follows: its RPC, its ZeroMQ messages, its initial block download, and
+    # whether the store follows its chain (`stop` says why it does not)
+    nd = h.get("node")
+    if nd:
+        def word(ok, good, bad):
+            return green(good) if ok else red(bad)
+        print(f"  {bold('Node')}      {mark(nd.get('ok', False))} "
+              f"RPC {word(nd.get('rpc'), 'answers', 'silent')}, "
+              f"ZeroMQ {word(nd.get('zmq'), 'subscribed', 'not subscribed')}, "
+              + word(nd.get("synced"), "out of its initial download", "in its initial download")
+              + ", "
+              + word(nd.get("following"), "followed", "not followed"))
+        if nd.get("stop"):
+            print(f"            {red(nd['stop'])}")
 
-    pt = h.get("pending-txs", {}); lt = h.get("last-tx", {})
-    if pt or lt:
+    pt = h.get("pending-txs", {}); lt = h.get("last-tx", {}); mp = h.get("mempool", {})
+    if pt or lt or mp:
         s = f"  {bold('Mempool')}   {mark(pt.get('ok', True))} {cyan(pt.get('count', 0))} pending txs"
+        if mp:
+            s += ", " + (green("in sync with the node") if mp.get("synced") else yellow("not in sync with the node"))
         if lt and synced:
             s += f", last tx {ago(lt.get('age', 0))} ago"
         print(s)
@@ -298,7 +313,7 @@ def summary(net, srv, unit):
         state = green("reachable") if r.get("ok") else red("unreachable")
         print(f"  {bold('Cache')}     {mark(r.get('ok', False))} " + state)
 
-    expected = set() if synced else {"blocks", "last-block", "last-tx"}
+    expected = set() if settled else {"blocks", "last-block", "last-tx", "node"}
     bad = [k for k, v in h.items() if isinstance(v, dict) and v.get("ok") is False and k not in expected]
     if bad:
         print()
@@ -313,7 +328,7 @@ HELP = [
     ("p", "hsq: query a haskoin-store server, with readable, coloured output."),
     ("p", "Part of haskoin-store (tools/hsq); docs/hsq.md explains it."),
     ("dl", [
-        ("hsq [-n NET]", "status summary (sync, peers, mempool, database, cache)", []),
+        ("hsq [-n NET]", "status summary (sync, node, mempool, database, cache)", []),
         ("hsq [-n NET] -w [SECONDS]", "keep refreshing the summary (default every 5\u00a0s; Ctrl-C stops)", []),
         ("hsq [-n NET] PATH", "GET any API path and pretty-print the JSON, e.g.",
          ["hsq /block/best", "hsq -n btc /transaction/<txid>", "hsq -n bchtest4 '/address/<addr>/balance'"]),

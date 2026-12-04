@@ -6,9 +6,9 @@ what a store says of itself through its metrics, read from InfluxDB.
 ## In short
 
 A store can send figures about itself as it runs: how many requests it
-answers, how long they take, how far it is behind its node, what its
-database and its memory do. The README lists them under "StatsD". This
-dashboard draws them: nine rows, 46 panels.
+answers, how long they take, how long it takes to import a block, what its
+database, its xpub cache and its memory do. The README lists them under
+"StatsD". This dashboard draws them: eight rows, 40 panels.
 
 The figures go from the store to Telegraf, and from Telegraf to
 InfluxDB. On the way they are summed up twice: once by the store, every
@@ -32,7 +32,7 @@ The shared words (store, node, the pool, xpub, the cache) are in
 | **InfluxDB** | A database of figures over time. Grafana reads it. |
 | **InfluxQL** | The language in which InfluxDB is asked, like SQL. The dashboard's queries are written in it. |
 | **measurement** | InfluxDB's word for one named series of figures, like a table. |
-| **metric** | One figure that the store measures, with a name, such as `store.peers`. |
+| **metric** | One figure that the store measures, with a name, such as `store.blocks`. |
 | **counter**, **gauge**, **timing** | The three kinds of metric: a count of things that happened, a value now, and how long something took. |
 | **statistic** | What the store says of a metric for one second: a count, a sum, the longest, a percentile. |
 | **percentile** | Of many timings, the one below which a share of them fall: at 90, nine in ten were faster. |
@@ -83,19 +83,18 @@ dashboard:
 
 | Row | Panels |
 | --- | --- |
-| Overview | Block height, blocks behind, peers, requests, server errors and refused requests a second |
+| Overview | Block height, requests, server errors and refused requests a second |
 | Requests | By kind of request: requests a second, time spent answering, a percentile of the response time, the longest response; errors; clients of the event stream |
 | One kind of request | For the kind chosen at the top: requests a second, the mean response time, percentiles, the longest, and how busy the kind is |
 | Overload | The limit on long requests, those running and waiting; refusals by reason; scheduler delay; cores in use; waits; the same by route ([congestion-control.md](congestion-control.md)) |
-| Blocks and peers | Heights, the import time of the latest block by stage, peers |
+| Blocks | The height of the best block, the import time of the latest block by stage |
 | Database | Reads by kind, open iterators, pending compaction, whether writes are delayed or stopped |
-| Mempool ingestion | Transactions settled, given up by reason, and on their way ([mempool-ingestion.md](mempool-ingestion.md)) |
 | Fleet cache of xpubs | Hits and misses, the size of the cache, builds and evictions, the time to build an entry |
 | Runtime | GHC's garbage collector: pauses, collections, CPU, allocation, heap |
 
 Every panel has a description, under the "i" beside its title. It names
 the metrics that the panel reads, and says whether what it shows is
-exact. The last four rows start closed.
+exact. The last three rows start closed.
 
 ## The figures are summed up twice
 
@@ -185,7 +184,7 @@ kind, look at the longest and at the mean.
 - **On a real pipeline**: the store's own StatsD library sending its
   statistics every second, Telegraf 1.33 with its `statsd` input as it
   comes, InfluxDB 1.8 and Grafana 11.4. A known load was sent for every
-  metric, and every one of the 90 queries was run through Grafana. None
+  metric, and every query was run through Grafana. None
   failed, and none came back empty. `tools/grafana/check/run.sh` does
   all of this again, in three minutes, with Podman.
 - **Held to the load**, with what was sent in brackets: 19.9 requests a
@@ -201,7 +200,7 @@ kind, look at the longest and at the mean.
   kind of request, adding them up, a division of two queries, a band of
   states, and the two choices of percentile.
 - **Not tested**: against a store in production; on InfluxDB 2.x or
-  3.x; and the other 38 panels were not looked at, though their queries
+  3.x; and the other 32 panels were not looked at, though their queries
   ran. Figures that look wrong are worth an issue.
 
 ## Changing it
