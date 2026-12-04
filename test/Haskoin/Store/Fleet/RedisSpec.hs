@@ -64,16 +64,19 @@ instance Arbitrary Step where
 spec :: Spec
 spec = do
   usable <- runIO podmanUsable
-  -- the property of the shared mempool is a group with a Redis of its own,
-  -- which runs apart from the rest (@slow-specs@)
-  describe "the shared mempool in Redis, by the rules" $ case usable of
-    Left why -> it "keeps the shared mempool as the rules say" (pendingWith why)
-    Right () -> aroundAll withRedis $
-      modifyMaxSuccess (const 300) $
-        it "keeps the shared mempool as the rules say, step by step" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            keys <- fresh
-            foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
+  -- the 300 cases of the property of the shared mempool are in three
+  -- parts, each a group with a Redis of its own that runs apart from the
+  -- rest (@slow-specs@), and each drawing its cases from a generator of its
+  -- own ('inPart')
+  forM_ (parts 3) $ \(part, name) ->
+    describe ("the shared mempool in Redis, by the rules, " <> name) $ case usable of
+      Left why -> it "keeps the shared mempool as the rules say" (pendingWith why)
+      Right () -> aroundAll withRedis $
+        modifyMaxSuccess (const 100) $
+          it "keeps the shared mempool as the rules say, step by step" $ \(conn, fresh) ->
+            inPart part $ \steps -> ioProperty $ do
+              keys <- fresh
+              foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
   describe "fleet tip in Redis" $ case usable of
     Left why -> it "does what the rules say" (pendingWith why)
     Right () -> aroundAll withRedis $ do
