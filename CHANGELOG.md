@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reader holds a `StoreBlocks`, `OwnBlocks` or `NodeBlocks`, and the
   import keeps a block only in `OwnBlocks`: the code that writes, cuts or
   removes files has no value to be called with for a node's folder.
+- **Version 26 of the database**: the key `0x1a` (`BlockModeKey`) says
+  whether the places of the blocks are in files of the store's own or in
+  the node's, with the node's blocks folder and block index. It is
+  written by the first start or the bootstrap, and a start that would
+  read another folder is refused with what to do (`ModeChanged`,
+  `settleBlockMode`). A database of version 25 is brought to 26 in one
+  batch, as one of own files.
 - **A store follows a node** (`--node-rpc` with `--node-zmq`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
   by `getblock HASH 0` into its own block files, with no validation, and

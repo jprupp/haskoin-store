@@ -9,7 +9,10 @@ import Database.RocksDB.Query (insert, retrieve)
 import Haskoin (btcRegTest)
 import Haskoin.Store.Database.Migrate
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Types (VersionKey (..))
+import Data.Serialize (decode, encode)
+import Haskoin.Store.Database.BlockIndex (ModeChanged (..), settleBlockMode)
+import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..), VersionKey (..))
+import Test.QuickCheck (Gen, arbitrary, elements, forAll, listOf, oneof)
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import System.IO.Error (ioeGetErrorString)
@@ -35,6 +38,38 @@ spec = describe "the version of the database" $ do
           upgradeDatabase (\_ -> return ()) db `shouldThrow` (== UnknownVersion v)
           contents db `shouldReturn` stored
         displayException (UnknownVersion v) `shouldSatisfy` ("empty database folder" `isInfixOf`)
+
+  it "brings a database of version 25 to 26, with block files of the store's own" $
+    withSystemTempDirectory "haskoin-store-migrate-" $ \dir -> do
+      openLayered net dir $ \db -> insert db.db VersionKey (25 :: Word32)
+      openLayered net dir $ \db -> do
+        upgradeDatabase (\_ -> return ()) db
+        retrieve db.db VersionKey `shouldReturn` Just currentVersion
+        retrieve db.db BlockModeKey `shouldReturn` Just OwnFilesMode
+
+  describe "the mode of the block files" $ do
+    it "is written for a new database, and accepted when it is the same" $
+      withSystemTempDirectory "haskoin-store-migrate-" $ \dir ->
+        openLayered net dir $ \db -> do
+          upgradeDatabase (\_ -> return ()) db
+          settleBlockMode (\_ -> return ()) db shared
+          retrieve db.db BlockModeKey `shouldReturn` Just shared
+          settleBlockMode (\_ -> fail "nothing to say") db shared
+
+    it "refuses every change, untouched, and says what to do" $
+      forM_ [(a, b) | a <- modes, b <- modes, a /= b] $ \(recorded, wanted) ->
+        withSystemTempDirectory "haskoin-store-migrate-" $ \dir ->
+          openLayered net dir $ \db -> do
+            upgradeDatabase (\_ -> return ()) db
+            settleBlockMode (\_ -> return ()) db recorded
+            stored <- contents db
+            settleBlockMode (\_ -> return ()) db wanted `shouldThrow` (== ModeChanged recorded wanted)
+            contents db `shouldReturn` stored
+            displayException (ModeChanged recorded wanted) `shouldSatisfy` \said ->
+              any (`isInfixOf` said) ["--own-blocks", "--node-blocks"] && "bootstrap" `isInfixOf` said
+
+    it "is read as it was written" $
+      forAll mode $ \m -> decode (encode m) == Right m
 
   it "refuses the database of a newer store, untouched" $
     withSystemTempDirectory "haskoin-store-migrate-" $ \dir ->
@@ -63,4 +98,9 @@ spec = describe "the version of the database" $ do
       openLayered net dir contents `shouldReturn` written
   where
     net = btcRegTest
+    shared = SharedFilesMode "/srv/node/blocks" "/srv/node/blocks/index"
+    modes = [OwnFilesMode, shared, SharedFilesMode "/mnt/node/blocks" "/srv/node/blocks/index"]
+    mode :: Gen BlockMode
+    mode = oneof [pure OwnFilesMode, SharedFilesMode <$> path <*> path]
+    path = listOf (oneof [elements "/abc é_-", arbitrary])
     contents db = forM (columnFamilies db.db) (dump db)

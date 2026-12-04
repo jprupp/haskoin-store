@@ -29,8 +29,17 @@
 -- A key of its own in an existing column family, and no new column family:
 -- opening a database adds the column families that it lacks, and a store
 -- that refuses an older database must leave it as it was.
+--
+-- = The mode
+--
+-- A store reads its blocks from files of its own or from its node's
+-- (@docs\/shared-files.md@), and every place in the database and in the
+-- settled files is in that folder. 'settleBlockMode' writes the mode of a
+-- new database, and refuses a start that would read another folder.
 module Haskoin.Store.Database.BlockIndex
-  ( openStoreBlockFiles,
+  ( settleBlockMode,
+    ModeChanged (..),
+    openStoreBlockFiles,
     readCommitted,
     getBlockFileVal,
     getRawBlock,
@@ -38,7 +47,7 @@ module Haskoin.Store.Database.BlockIndex
   )
 where
 
-import Control.Exception (throwIO)
+import Control.Exception (Exception (..), throwIO)
 import Control.Monad (forM, unless)
 import Data.ByteString (ByteString)
 import Data.IntMap.Strict qualified as IntMap
@@ -63,10 +72,68 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
+    BlockMode (..),
+    BlockModeKey (..),
     FileInfoKey (..),
     LastFileKey (..),
   )
 import Haskoin.Store.NodeFiles (Place (..))
+
+-- | A start that would read the blocks from another folder than the one
+-- that the database names places in: the mode recorded, and the mode of
+-- this start. Nothing was changed.
+data ModeChanged = ModeChanged
+  { recorded :: !BlockMode,
+    wanted :: !BlockMode
+  }
+  deriving (Eq, Show)
+
+instance Exception ModeChanged where
+  displayException m =
+    unwords $
+      [ "The database names the places of its blocks",
+        place m.recorded <> ",",
+        "and this start would read them",
+        place m.wanted <> ".",
+        "The places, and those of the settled files, are of the first folder, so the store does not start.",
+        "Nothing was changed."
+      ]
+        <> advice m.recorded m.wanted
+    where
+      place = \case
+        OwnFilesMode -> "in block files of the store's own (--blocks-dir)"
+        SharedFilesMode blocks _ -> "in the node's block files in " <> blocks
+      advice OwnFilesMode (SharedFilesMode _ _) =
+        [ "To go on with the store's own files, start it with --own-blocks;",
+          "to share the node's files, bootstrap a new database from them."
+        ]
+      advice (SharedFilesMode blocks _) OwnFilesMode =
+        [ "Let the store read " <> blocks <> " again, or name it with --node-blocks;",
+          "to keep files of the store's own, bootstrap a new database (from the node's REST interface)."
+        ]
+      advice (SharedFilesMode blocks _) (SharedFilesMode _ _) =
+        [ "Name " <> blocks <> " with --node-blocks, if it is still the node's;",
+          "a folder that moved or was made again needs a new bootstrap: its places are not checked one by one."
+        ]
+      advice _ _ = []
+
+-- | Write the mode of a database that has none, or check the one that it
+-- has: a start that would read the blocks from another folder throws
+-- t'ModeChanged', and changes nothing. The function given is told of a
+-- mode written. The version of the database must have been checked first
+-- ('Haskoin.Store.Database.Migrate.upgradeDatabase'). Paths are compared
+-- as given: the caller makes them absolute.
+settleBlockMode :: (Text -> IO ()) -> DatabaseReader -> BlockMode -> IO ()
+settleBlockMode report r wanted =
+  retrieve r.db BlockModeKey >>= \case
+    Nothing -> do
+      report $ case wanted of
+        OwnFilesMode -> "The database keeps its blocks in block files of the store's own"
+        SharedFilesMode blocks _ -> "The database reads its blocks in the node's block files in " <> cs blocks
+      writeBatch r.db [insertOp BlockModeKey wanted]
+    Just recorded
+      | recorded == wanted -> return ()
+      | otherwise -> throwIO ModeChanged {recorded, wanted}
 
 -- | What the database holds of the block files: 'Nothing' for a database
 -- that has none yet.

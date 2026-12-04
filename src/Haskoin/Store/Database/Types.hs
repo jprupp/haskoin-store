@@ -88,6 +88,9 @@
 -- +-----------+------------------+-------------------------------------------+
 -- | 0x19      | t'LastFileKey'   | the number of the last block file         |
 -- +-----------+------------------+-------------------------------------------+
+-- | 0x1a      | t'BlockModeKey'  | t'BlockMode': files of the store's own,   |
+-- |           |                  | or the node's, and where                  |
+-- +-----------+------------------+-------------------------------------------+
 --
 -- Other modules keep keys of their own in the default column family:
 -- @0x40@ to @0x44@ in "Haskoin.Store.Validate.State", @0x47@, the
@@ -107,6 +110,11 @@
 -- says where each is: t'BlockFileKey' in the column family of the blocks,
 -- t'FileInfoKey' and t'LastFileKey' in the default one, all written in the
 -- batch of the import of a block.
+--
+-- Since version 26 a store may read the block files of its node instead
+-- of keeping its own (@docs\/shared-files.md@). t'BlockModeKey' says
+-- which, and t'BlockFileKey' then names places in the node's files; the
+-- keys of the store's own files are not written.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     AddrOutKey (..),
@@ -142,6 +150,8 @@ module Haskoin.Store.Database.Types
     BlockFileVal (..),
     FileInfoKey (..),
     LastFileKey (..),
+    BlockModeKey (..),
+    BlockMode (..),
     BalVal (..),
     valToBalance,
     balanceToVal,
@@ -169,17 +179,21 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.Serialize
   ( Get,
     Serialize (..),
+    getByteString,
     getBytes,
     getWord16be,
     getWord32be,
     getWord64be,
     getWord8,
+    putByteString,
     putWord32be,
     putWord64be,
     putWord8,
     runGet,
     runPut,
   )
+import Data.Text qualified as T
+import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
 import GHC.Generics (Generic)
@@ -734,6 +748,52 @@ instance Serialize LastFileKey where
 instance Key LastFileKey
 
 instance KeyValue LastFileKey Word32
+
+-- | Key of where the store reads its blocks from, t'BlockMode', in the
+-- default column family. Written once, by the first start of a store or
+-- by the bootstrap that filled the database.
+data BlockModeKey = BlockModeKey
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize BlockModeKey where
+  -- 0x1a
+  put BlockModeKey = putWord8 0x1a
+  get = do
+    guard . (== 0x1a) =<< getWord8
+    return BlockModeKey
+
+instance Key BlockModeKey
+
+instance KeyValue BlockModeKey BlockMode
+
+-- | Where the store reads its blocks from. Every place of t'BlockFileKey'
+-- and of the settled files is in that folder: a store cannot change it
+-- without a new bootstrap (@docs\/shared-files.md@).
+data BlockMode
+  = -- | block files of the store's own ("Haskoin.Store.BlockFiles")
+    OwnFilesMode
+  | -- | the files of the node that the store follows, read where they
+    -- are: its blocks folder, then its block index, as absolute paths
+    SharedFilesMode !FilePath !FilePath
+  deriving stock (Show, Eq, Generic)
+
+instance Serialize BlockMode where
+  put = \case
+    OwnFilesMode -> putWord8 0
+    SharedFilesMode blocks index -> putWord8 1 >> path blocks >> path index
+    where
+      path p = do
+        let bytes = encodeUtf8 (T.pack p)
+        putWord32be (fromIntegral (BS.length bytes))
+        putByteString bytes
+  get =
+    getWord8 >>= \case
+      0 -> return OwnFilesMode
+      1 -> SharedFilesMode <$> path <*> path
+      _ -> fail "Not a mode of the block files"
+    where
+      path = getWord32be >>= getByteString . fromIntegral >>= either (fail . show) (return . T.unpack) . decodeUtf8'
 
 -- | Block height database key.
 newtype HeightKey = HeightKey BlockHeight

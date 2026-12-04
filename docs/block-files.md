@@ -170,7 +170,10 @@ under a lock. Readers do not take that lock:
 
 ## What changed for the database
 
-The database is of version 25. A database of an older version is refused
+The block files came with version 25 of the database; version 26 adds
+the mode, own files or the node's ([shared-files.md](shared-files.md)),
+and brings a database of version 25 to it as one of own files. A
+database older than 25 is refused
 when the store starts, with a message that says to start with an empty
 database folder and an empty folder of block files. Nothing in it is
 changed, and an older store can still open it. There is no migration: it

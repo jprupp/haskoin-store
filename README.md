@@ -1250,12 +1250,17 @@ is trusted, what was measured, and what is not written yet.
 
 ### Upgrading an existing database
 
-This is version 25 of the database, which the store of the block files
-brought. **A database of an older version is not migrated**: the store
-refuses it when it starts, says so, and leaves it as it was. Start the
-store with an empty database folder and an empty folder of block files,
-and it syncs the chain again from its peers. The migrations below are
-those of earlier releases, which a store of this version no longer does.
+This is version 26 of the database, which says whether the store keeps
+block files of its own or reads its node's (`docs/shared-files.md`). **A
+database of version 25 is brought to 26 when the store starts**, in one
+batch: it kept files of its own, and goes on with them; a store that
+would now share its node's files refuses it and says what to do (start
+with `--own-blocks`, or bootstrap a new database). **A database of an
+older version is not migrated**: the store refuses it when it starts,
+says so, and leaves it as it was. Start the store with an empty database
+folder and an empty folder of block files, and it syncs the chain again.
+The migrations below are those of earlier releases, which a store of
+this version no longer does.
 
 **The headers of the node.** haskoin-node 2.9.0 keeps its headers in
 version 2 of its own layout, in the default column family of the store's
@@ -1269,7 +1274,7 @@ takes; nothing has to be done by hand.
 
 **The records of the mempool** (key `0x48` of the default column family,
 `Haskoin.Store.Fleet.Records`) need no new version of the database and no
-migration: a database of version 25 made before them opens as it is, with
+migration: a database made before them opens as it is, with
 no records, and the keeper writes them from its next load on.
 
 **Upgrading to 3.0.0** means syncing again, as above. The keys of the

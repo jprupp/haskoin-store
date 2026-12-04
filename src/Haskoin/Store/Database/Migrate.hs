@@ -23,10 +23,24 @@
 -- empty one. The migrations of the older versions (from version 18 to 24)
 -- went with it.
 --
--- The refusal changes nothing in the database: the store of version 25
--- opens it with the column families of version 24, and the block files are
--- opened only after the version is known ("Haskoin.Store.Manager"). An
--- older store can still open it.
+-- The refusal changes nothing in the database: the store opens it with
+-- the column families of version 24, and the block files are opened only
+-- after the version is known ("Haskoin.Store.Manager"). An older store can
+-- still open it.
+--
+-- = Version 26: the block files of the node
+--
+-- From version 26 a store on the machine of its node reads the node's
+-- block files where they are, and keeps none of its own
+-- (@docs\/shared-files.md@). The database says which, under
+-- t'BlockModeKey', and its places of blocks are in that folder. A store of
+-- version 25 must not open such a database: it would read the places as
+-- its own files. So the version moves.
+--
+-- A database of version 25 is brought to 26 in one batch: every store of
+-- version 25 kept its own files, so its mode is
+-- 'Haskoin.Store.Database.Types.OwnFilesMode', and nothing else changes.
+-- A store of version 25 then refuses it as newer.
 module Haskoin.Store.Database.Migrate
   ( upgradeDatabase,
     currentVersion,
@@ -39,13 +53,13 @@ import Data.Text (Text)
 import Data.Word (Word32)
 import Database.RocksDB.Query (insertOp, retrieve, writeBatch)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Types (VersionKey (..))
+import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..), VersionKey (..))
 
 -- | Version that the store runs on: that of 24 (the layout of the chain
 -- alone, merge records, the tokens of Bitcoin Cash), with the places of
--- the blocks in the block files of the store.
+-- the blocks in block files, the store's own (25) or its node's (26).
 currentVersion :: Word32
-currentVersion = 25
+currentVersion = 26
 
 -- | Why the store refused a database.
 newtype MigrationError
@@ -77,8 +91,9 @@ instance Exception MigrationError where
             "it syncs the chain again. Nothing was changed."
           ]
 
--- | Give a new database the current version, and accept one of it. Throws
--- a 'MigrationError', and writes nothing, for a database of any other
+-- | Give a new database the current version, accept one of it, and bring
+-- one of version 25 to it (see the head of the module). Throws a
+-- 'MigrationError', and writes nothing, for a database of any other
 -- version. It must run before anything else reads or writes the database,
 -- and before the block files are opened. The function given is told what
 -- is done.
@@ -90,4 +105,7 @@ upgradeDatabase report r =
       writeBatch r.db [insertOp VersionKey currentVersion]
     Just v
       | v == currentVersion -> return ()
+      | v == 25 -> do
+          report "Brought the database from version 25 to 26: its blocks are in block files of its own"
+          writeBatch r.db [insertOp BlockModeKey OwnFilesMode, insertOp VersionKey currentVersion]
       | otherwise -> throwIO (UnknownVersion v)
