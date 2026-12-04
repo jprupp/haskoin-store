@@ -95,7 +95,13 @@ import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Node.Watch (readIndexStamp)
 import Haskoin.Store.NodeFiles (BlockRecord (..), Walk (..), blockRecords)
-import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileNumbers, openBlocksFolder, withNodeFile)
+import Haskoin.Store.Settled.Node.BlocksFolder
+  ( BlocksFolder (..),
+    Kind (..),
+    fileNumbers,
+    openBlocksFolder,
+    withNodeFile,
+  )
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Error (isDoesNotExistError, isPermissionError)
@@ -280,7 +286,8 @@ describeDecision = \case
             "The node runs on this machine, and its blocks folder is not at " <> path <> "."
           CannotRead path why ->
             "The node's blocks folder " <> path <> " cannot be read by the store: " <> why <> "."
-          OtherFolder path mismatch -> "The folder " <> path <> " is not the node's: " <> describeMismatch mismatch <> ".",
+          OtherFolder path mismatch ->
+            "The folder " <> path <> " is not the node's: " <> describeMismatch mismatch <> ".",
         "The store shares the block files of a node on its machine, so as not to keep the chain twice.",
         "Give the folder with --node-blocks DIR; let the store's user read it (run the store as the",
         "node's user, or give that user's group read access to the node's data directory);",

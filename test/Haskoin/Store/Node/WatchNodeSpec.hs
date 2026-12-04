@@ -35,6 +35,7 @@ import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Podman
+import Text.Read (readMaybe)
 
 spec :: Spec
 spec = do
@@ -199,4 +200,10 @@ blockCount node =
 blockFiles :: FilePath -> IO [Int]
 blockFiles path = do
   names <- listDirectory path
-  pure [read (T.unpack digits) | n <- names, Just rest <- [T.stripPrefix "blk" (T.pack n)], Just digits <- [T.stripSuffix ".dat" rest]]
+  pure
+    [ number
+    | n <- names,
+      Just rest <- [T.stripPrefix "blk" (T.pack n)],
+      Just digits <- [T.stripSuffix ".dat" rest],
+      Just number <- [readMaybe (T.unpack digits)]
+    ]

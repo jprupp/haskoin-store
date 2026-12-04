@@ -144,7 +144,8 @@ probeSpec = describe "probeFolder and locateFiles" $ do
         `shouldReturn` NotTheNode (blocksIn dir) (NoIndex [blocksIn dir </> "index"])
   it "refuse a folder that is not there" $
     withDataDir $ \dir best ->
-      probeFolder btcRegTest best (candidateIn (dir </> "nowhere")) `shouldReturn` Missing (blocksIn (dir </> "nowhere"))
+      probeFolder btcRegTest best (candidateIn (dir </> "nowhere"))
+        `shouldReturn` Missing (blocksIn (dir </> "nowhere"))
   it "refuse a folder, or an index, that the store cannot read" $
     withDataDir $ \dir best -> do
       let blocks = blocksIn dir

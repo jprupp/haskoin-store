@@ -396,7 +396,8 @@ staleSpec = describe "stale places" $ do
       changeByte (dir </> "blk00002.dat") (place.offset + 4)
       updateWatch folder u3.watch >>= \case
         Left (DurableMoved moved (OtherBlock _)) -> moved `shouldBe` hash
-        other -> expectationFailure ("a durable place changed silently: " <> either describeWatchFailure (const "") other)
+        other ->
+          expectationFailure ("a durable place changed silently: " <> either describeWatchFailure (const "") other)
 
 replacedSpec :: Spec
 replacedSpec = describe "a folder reindexed or replaced" $ do

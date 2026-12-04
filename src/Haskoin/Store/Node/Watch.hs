@@ -44,7 +44,7 @@
 --
 -- = What the nodes do after an unclean stop
 --
--- Seen with both nodes in "Haskoin.Store.Node.WatchSpec" (Bitcoin Core
+-- Seen with both nodes in @Haskoin.Store.Node.WatchNodeSpec@ (Bitcoin Core
 -- 32.1 and Bitcoin Cash Node 29.2.0, killed with @SIGKILL@), and read in
 -- their sources (@FindNextBlockPos@ and @LoadBlockIndexDB@ of
 -- @node\/blockstorage.cpp@; @FindBlockPos@ of Bitcoin Cash Node):
@@ -109,8 +109,8 @@
 -- before another manifest appeared never becomes durable: the caller asks
 -- for it again ('locate') once the node, started again, announces it.
 --
--- __Stale places.__ Each update tells which answers no longer hold
--- ('Stale'): another first copy, other bytes, or no block at all. An
+-- __Stale places.__ Each update tells which answers no longer hold, each
+-- a t'Stale': another first copy, other bytes, or no block at all. An
 -- answer that was durable and no longer holds stops the watch
 -- ('DurableMoved'): either the folder was replaced, or the reasoning
 -- above is wrong, and the store must not go on silently.
@@ -213,7 +213,14 @@ import Haskoin.Store.NodeFiles
     unmask,
   )
 import Haskoin.Store.NodeFiles qualified as NodeFiles
-import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, fileNumbers, openBlocksFolder, withNodeFile)
+import Haskoin.Store.Settled.Node.BlocksFolder
+  ( BlocksFolder (..),
+    Kind (..),
+    fileName,
+    fileNumbers,
+    openBlocksFolder,
+    withNodeFile,
+  )
 import System.Directory (getFileSize, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Error (isDoesNotExistError)
