@@ -8,14 +8,14 @@ describes the code; it is not part of the package.
 
 Stores that answer from the same block must also answer from the same
 mempool. So the fleet keeps one mempool in Redis, the pool, and every
-answer reads it. The store that keeps the pool, the keeper, also holds
-the node's mempool in memory and writes it through to its own database,
-so that the pool comes back when Redis loses it ([mempool.md](mempool.md));
-no store answers from those. In a fleet that follows nodes, the keeper
-holds no mempool of its own: the pool mirrors its node's mempool, and it
-writes the same records ([mempool-mirror.md](mempool-mirror.md)). The pool is always valid on
-top of the tip, and the two change together: each change is a decision,
-applied in one step or not at all ([concurrency.md](concurrency.md),
+answer reads it. The pool is the mempool of the node, mirrored: one
+store, the keeper, follows what its node says of its mempool and writes
+it to the pool, and judges nothing, since the node did
+([mempool-mirror.md](mempool-mirror.md)). The keeper also writes each
+transaction to its own database, the records, so that the pool comes back
+when Redis loses it. No store answers from the records. The pool is always
+valid on top of the tip, and the two change together: each change is a
+decision, applied in one step or not at all ([concurrency.md](concurrency.md),
 "Decisions in one step"). The cost: a store without Redis knows nothing of
 the mempool, and is unhealthy. The tests hold the decisions to a pure
 model, and to the Lua script that they replaced. The [weak
@@ -28,23 +28,21 @@ others) are in [README.md](README.md).
 
 | Word | What it means here |
 | --- | --- |
-| **offer** | A store hands one transaction to the pool, with what it checked. |
+| **keeper** | The one store of the fleet that holds the lease ([mempool-mirror.md](mempool-mirror.md)), and so writes the pool. |
+| **offer** | The keeper hands one transaction of its node's mempool to the pool, with what it read of the chain. |
 | **flag** | Sent with an offer, one for each input: is the output that it spends unspent at the tip? |
 | **taken**, **known** | Answers to an offer: the pool put the transaction in, or had it already. |
-| **late** | Answer to an offer: not now. The tip moved, or the pool is busy with a move. The store offers again. |
+| **late** | Answer to an offer: not now. The tip moved, or the pool is busy with a move. The keeper offers again. |
 | **conflict** | The transaction spends an output that a transaction of the pool already spends. |
 | **rival** | A transaction of the pool that spends an output that another one also spends: one being offered, or one of a block. |
 | **orphan** | A transaction that spends an output that is neither unspent at the tip nor made in the pool. A parent is missing. |
 | **replaced** | Lost its output to another transaction: one offered in its place (by fee), or one of a block. |
 | **withdraw** | Remove a transaction from the pool unconfirmed, with everything that spends from it. |
-| **expire** | Withdraw a transaction that is older than the mempool timeout. |
 | **marked** | Still in the pool after a move of the tip, but listed as leaving (`pool:leaving`). |
 | **take out** | Remove a marked transaction from the pool and from all that mentions it (`takeOut`). |
-| **settled** | The pool has the transaction, or a block at the tip confirms it. No store fetches it again. |
 | **live** | A store whose report of its blocks was accepted in the last ten seconds. |
 | **the floor** | The right of one store to change the pool alone while it moves the tip ([concurrency.md](concurrency.md), "The floor"). |
 | **abandoned block** | A block that a reorganisation dropped from the chain. |
-| **source** | A way to read a node's whole mempool: its RPC, or a peer whose node answers when asked. |
 | **restart** | The pool is emptied and the tip moved, when no store can say what the blocks did. |
 | **the epoch** | A random number in Redis (`fleet:epoch`). Gone or changed, it says that Redis lost its data. |
 
@@ -65,13 +63,9 @@ others) are in [README.md](README.md).
   (`fleet:restarts`).
 - **A stream of events** (`fleet:events`): what entered, what left, which
   blocks the tip went through.
-- **No list of what the fleet saw.** A store checks an announcement against
-  the pool alone, in one call (`ZMSCORE`), and against what it holds to
-  offer ([mempool-ingestion.md](mempool-ingestion.md), T7). A list of the
-  newest 100,000 transactions that the pool had decided on (`fleet:seen`)
-  is no longer kept. A store fetched nothing that was in it, so a
-  transaction that the pool had let go and that a node still held was never
-  fetched again.
+- **The lease** (`fleet:keeper`) of the keeper, the keeper's status for
+  `/health`, and the double-spend proofs of Bitcoin Cash Node
+  ([mempool-mirror.md](mempool-mirror.md)).
 
 Only the decisions of the pool (`Haskoin.Store.Fleet.Pool.Decide`) write
 the pool and the tip. Each is applied in one step: the two change together
@@ -81,49 +75,62 @@ made again a moment after.
 
 ## Getting in: the offer
 
-How a transaction gets from a peer to an offer is a machine of its own,
-`Haskoin.Store.Ingest`, with a document of its own
-([mempool-ingestion.md](mempool-ingestion.md)). In brief: the store asks
-the pool about what a peer names, requests what the pool does not have, and
-offers what arrives at once (`memberOffer`). An offer is of one
-transaction. It comes after the offers of the transactions that this one
-spends from and that the store is still getting.
+How a transaction gets from the node to an offer is a machine of its own,
+`Haskoin.Store.Mirror`, with a document of its own
+([mempool-mirror.md](mempool-mirror.md)). In brief: the keeper hears from
+its node that a transaction entered its mempool, fetches it from the node,
+and offers it at once (`memberOffer`). A store that does not keep the pool
+offers nothing. An offer is of one transaction, and it comes after the
+offers of the transactions that this one spends from: the node lists its
+mempool parents first, and the mirror fetches in that order.
 
 The offer, in order:
 
 1. The store takes the tip, and opens its own view of its database at that
-   block. A store without that view offers nothing.
-2. It reads each output that the transaction spends, from that view or from
+   block. A store without that view offers nothing (**late**).
+2. If that view has the transaction confirmed, there is nothing to offer
+   (`InBlock`): the node told of it after the store took the block. A
+   coinbase that no block of the view has is not offered either
+   (`Coinbase`): a node tells of the coinbase of a block that it takes
+   back, and no mempool holds one.
+3. It reads each output that the transaction spends, from that view or from
    the pool. If one is in neither, the transaction is an orphan, and
    nothing is sent.
-3. It sends one flag for each input: whether the output is unspent at the
+4. It sends one flag for each input: whether the output is unspent at the
    tip, in that view.
-4. The decision (`offer`) answers **late** if the tip is no longer the one
+5. The decision (`offer`) answers **late** if the tip is no longer the one
    that the store read, if a store has the floor, or if a transaction is
    marked.
-5. It answers **known** if the pool has the transaction.
-6. It answers **conflict** if an input spends an output that a transaction
+6. It answers **known** if the pool has the transaction.
+7. It answers **conflict** if an input spends an output that a transaction
    of the pool already spends, unless the store names that rival as
    replaced.
-7. It answers **orphan** if an input spends an output that is neither
+8. It answers **orphan** if an input spends an output that is neither
    unspent at the tip (by the flag) nor made by a transaction of the pool.
-8. Otherwise the transaction is **taken**. It goes in with the time at
-   which the offering store first saw it, and an event says it entered.
+9. Otherwise the transaction is **taken**. It goes in with the time at
+   which the keeper took it, and an event says it entered.
 
-What the store does with each answer:
+The store judges nothing: no script, no fee, no rule of relay. The node
+took the transaction, and that is all the pool needs to hold it. What
+the pool checks is its own: that the transaction is valid on top of the
+tip and conflicts with nothing in it.
 
-| Answer | What the store does |
+What the keeper does with each answer:
+
+| Answer | What the keeper does |
 | --- | --- |
-| Taken, or known | Lets it go. The pool has it, so no store fetches it again. |
-| Orphan | Asks its peers for the transactions that it spends from and the pool lacks. Keeps it, and offers it again when the missing one is in the pool, or after two seconds, four, eight, for 20 minutes at most. |
-| Conflict | Offers it again, naming the rivals as replaced: a peer relayed it, so its node took it in their place. If that offer is not decided either, as when a new rival came, it is offered again later. |
-| Late | Stops, and offers it again later, at the new tip. |
+| Taken, or known | Records the transaction in its database, and goes on. |
+| Orphan | Keeps the id, and offers it again when the pool has taken another transaction, or when the tip moves. |
+| Conflict | Offers it again at once, naming the rivals as replaced: the node took it in their place. If that offer is not decided either, as when a new rival came, it offers it again later. |
+| Late | Stops, and offers it again at the new tip. |
 
 **Replacement by fee** works through the conflict rule. For example, X is
-in the pool and spends output A:0. A peer relays Y, which also spends A:0.
-A peer relays Y only once its node took Y in place of X. The store offers Y
-and is told of a conflict with X. It offers Y again, naming X as replaced.
-The decision withdraws X, then puts Y in.
+in the pool and spends output A:0. The node replaces X by Y, which also
+spends A:0. On Bitcoin Core the node says that X left, and the keeper
+withdraws it before it offers Y. On Bitcoin Cash Node the node says
+nothing of X, and the keeper offers Y first, and is told of a conflict
+with X. It offers Y again, naming X as replaced. The decision withdraws X,
+then puts Y in.
 
 **A store ahead of the tip** may have transactions that spend outputs of
 its newer blocks. Their flags say "not unspent at the tip". So they come
@@ -134,27 +141,17 @@ back as orphans, and wait until the tip catches up.
 A transaction leaves the pool only for a reason:
 
 - **It was replaced** by fee (above).
-- **It expired**: it is older than the mempool timeout, counted on the
-  pool's own times. Every store sees to that at each turn in which it did
-  not move the tip (`expirePool`). One decision chooses the old
-  transactions and withdraws them. Chosen in a step before, a transaction
-  could leave, come back with a new time, and be withdrawn for its old one.
+- **The node let it go**: it was evicted from a full mempool, expired,
+  or is no longer valid after a reorganisation. The keeper hears that
+  from the node, or finds it when it reads the node's mempool, and
+  withdraws it ([mempool-mirror.md](mempool-mirror.md)). The pool has no
+  clock of its own: nothing leaves it because it is old.
 - **The tip moved** to a block that confirms it, or that spends what it
   spends.
 
 Whatever leaves takes along everything that spends from it, since those
 would spend outputs that no longer exist. A confirmed transaction leaves
 alone: what spends from it now spends a confirmed output.
-
-A store withdraws only what the mempool of the keeper let go: evicted
-from a full pool, expired, or no longer valid after a reorganisation
-([mempool.md](mempool.md)). In a fleet that follows nodes, that is the
-mempool of the keeper's node ([mempool-mirror.md](mempool-mirror.md)),
-and no store expires anything by its own clock.
-What it holds and has not offered yet is in the machine
-(`Haskoin.Store.Ingest`), with the orphans. An orphan is let go 20 minutes
-after the store had it, as Bitcoin Core lets go of its own: a parent that
-has not come by then is not coming.
 
 ## When the tip moves
 
@@ -246,14 +243,8 @@ The pool also keeps what the blocks replaced, so that every store answers
   comes back from an abandoned block; the tip is 2,016 blocks past its
   height; the pool is restarted.
 
-Not kept: a transaction of the pool that was replaced by fee, or that
-expired. Those answer 404. So does a payment of an abandoned block that
-is not valid at the fork, such as a spend of a coinbase that is too young
-there, when the tip stops at the fork: the keeper judges it again, as the
-node does, and takes it out before any block replaces it. Whether the tip
-stops there depends on when the stores revert, so such a payment answers
-404 or 410, alike on every store (`fleetTest` in
-`Haskoin.Store.IntegrationSpec`).
+Not kept: a transaction of the pool that was replaced by fee, or that the
+node let go. Those answer 404.
 
 ## When nobody can say what the blocks did
 
@@ -274,13 +265,11 @@ loss of Redis, below.
 
 A store reads the count after it reads the tip, and counts the refill
 before it notes that tip: the store that restarted the pool in the same
-turn, any other at its next. The path into the pool reads the tip and
-then the count, so it never sees the store at the new tip without the
-emptying. That is what keeps a store from saying that its mempool is
-`synced` in the moment between having its blocks and the restart
-(`AtTip` in `Haskoin.Store.Ingest`). Counted at the next turn, as it
-was in 2.1.0, the store said `synced` for that turn. The rule holds with no source
-too: a store says `synced` only once the fleet tip is at its best block.
+turn, any other at its next. Whoever reads the tip and then the count
+never sees the store at the new tip without the emptying. That is what
+keeps the keeper from saying that its mempool is `synced` in the moment
+between having its blocks and the restart: the mirror hears the refill
+(`PoolLost`) as soon as the member counts it.
 
 ## When Redis loses its data
 
@@ -289,101 +278,44 @@ it gone or changed at its turn (`noteEpoch`) forgets its tip, and is
 unhealthy until the fleet has a tip again. The first turn sets one, since
 every live store reports. Then the store fills the pool again.
 
-The keeper finds the key of its lease gone too, and starts from the pool
-again: it judges again what Redis has, which is nothing now, together
-with its **records**, the copy of its mempool in its own database
-([mempool.md](mempool.md), "When Redis loses its data"). So the pool
-comes back from the keeper first, within a few seconds, and needs no
-source; the sources then bring back what the keeper never had. The same
-load brings it back after a restart with a new empty Redis, and after a
-Redis put back to an older snapshot, since the load judges the union of
-the two, oldest first.
-
-A keeper that follows a node does the same with the mirror: it reads its
-node's mempool and its records, and gives the node back what the node
-lacks ([mempool-mirror.md](mempool-mirror.md)).
+The keeper finds the key of its lease gone too (`TakenAnew`), and starts
+from the pool again: its mirror reads the node's mempool and its own
+records, which are the copy of that mempool in its own database
+([mempool-mirror.md](mempool-mirror.md), "The store's pool, as the machine
+sees it"). A restart of the pool, and a loss of Redis that the member
+counts as a refill, feed the machine `PoolLost`, and it does the same. So
+the pool comes back from the node within a few seconds, and what the
+node no longer has leaves with the records. The records are what keeps a
+Redis put back to an older snapshot from deleting what the store holds:
+the reading takes the union of the pool and the records.
 
 This is tested against both nodes: a store whose Valkey is emptied
 while it runs says so once, and has the mempool of its node again
 within fifteen seconds, without being started again (`valkeyFlush` in
 `Haskoin.Store.MempoolSpec`).
 
-It was also tried once on servers, by hand, with a `FLUSHALL` under
-stores that were answering the public:
-
-| Store | Mempool of its node | Sources | Had it all again after |
-| --- | --- | --- | --- |
-| Bitcoin Cash, by discovery | 97 | 19 peers | 1.8 seconds |
-| Bitcoin Cash | 42 | its node | 2.7 seconds |
-| Bitcoin testnet4 | 23 | its node | 2.5 seconds |
-| Bitcoin | 65,962 | its node | 233 seconds |
-
-Each store said once that Redis lost its data, within a second and a
-half, and none was started again. The store of Bitcoin took 31 to 61
-transactions a second for the first minute and 1,284 a second at the
-end, with one core of the store busy all the time, its Redis at a sixth
-of a core and its node at a twelfth.
-
-It was slow because of what the store did after each transaction that
-came: it counted the ids that it knew by making a set of them all
-([mempool-ingestion.md](mempool-ingestion.md)). Without that, a store
-of Bitcoin with an empty pool, which is the same work, had the 65,314
-transactions of its node after 87 seconds where it had taken 191: 294
-a second from the first seconds, and over 1,000 a second from the
-second minute. That was one store answering nobody. What remains is the
-offers, one at a time: nine of every ten seconds, a little under a
-millisecond each.
-
 ## Filling the pool again
 
-A store that follows a node (`--node-rpc` with `--node-zmq`) does none of
-this section: the pool mirrors the mempool of the keeper's node
-([mempool-mirror.md](mempool-mirror.md)), and nothing is judged, swept or
-read on a clock. The rest of this section is about a store of peers.
+The keeper reads the whole mempool of its node when it has a reason to,
+and on no clock ([mempool-mirror.md](mempool-mirror.md) has the rules and
+the proof that every loss is repaired). It reads it:
 
-A store reads the whole mempool of its sources when it has a reason to. Its
-sources are the peers whose node gives its mempool when asked. It reads
-them:
-
-- when a source connects, since a node announces a transaction to a peer
-  once, and never one that it took before the peer connected;
-- whenever it may have missed something, for want of room, of an answer or
-  of Redis;
+- when its subscription to the node is made, since what the node
+  published before is lost;
+- when a message of the node was lost, which the counter of its topic
+  shows;
 - when the pool lost what it had, after a loss of Redis or a restart;
-- when a block is taken back, since a node does not announce again the
-  transactions that it puts back in its mempool;
-- when it gave up a transaction that a node may still have: a peer of the
-  network ten minutes after its last reading at the soonest.
+- when the store takes a block back, since a node does not announce again
+  the transactions that it puts back in its mempool;
+- on Bitcoin Cash Node, at each block, since it says nothing of the
+  transactions that it lets go.
 
-A peer of the network is read by no clock: its node announces every
-transaction that it takes.
-
-The store asks the pool about each id first, and does not fetch what the
-pool has. So reading a mempool that the pool already has costs the list of
-its ids and no more. [mempool-ingestion.md](mempool-ingestion.md) has the
-rules, and why they make every loss temporary.
-
-**Which peers are sources.** Both nodes answer a peer that they whitelist
-with the permission `mempool`, or any peer when they serve Bloom filters
-(`-peerbloomfilters`, off by default on Bitcoin Core, on by default on
-Bitcoin Cash Node). Any other peer that asks, they disconnect. A store that
-asked the seeds and the discovered peers of Bitcoin, and had no other
-peers, lost them all at once, and answered 503 until it found new ones. So
-a store asks only a peer whose node takes the request.
-
-**How a store knows.** Every peer runs a model of its node (haskoin-node's
-`Haskoin.Node.Peer.Remote`, on the state machines that haskoin-core
-translates from both nodes). The model reads from the version message of
-the node whether it serves Bloom filters. It has the permissions that the
-operator says the nodes of `--peer` grant (`--peer-permission mempool`, as
-`whitebind=mempool@…` grants).
-
-**A fleet with no source** follows no node, has no peer that serves Bloom
-filters and no `--peer` that grants `mempool`. After a loss of Redis it
-gets back what its keeper recorded, and from then on what its peers
-announce: new transactions, and those that wallets broadcast again. What
-the keeper never had stays missing until it is mined. Each of its stores
-says in `/health` (`mempool`) that it has no source.
+A reading asks the node for its ids, and the pool for what it has, and
+fetches only what the pool lacks. So reading a mempool that the pool
+already has costs the list of its ids and no more. A store that does not
+keep the pool does none of this: it reads the pool in Redis when it
+answers, and takes the keeper's word for how the mirror stands
+(`/health`, `mempool`).
 
 ## Reading
 
@@ -462,10 +394,10 @@ refuses the offer if the tip is no longer that block.
 ## Weak points
 
 **1. Redis losing data.** The epoch tells the stores (see above). The
-keeper's records bring back its mempool; what it never had waits for the
-peers and the node to send it again, and xpub entries are built again on
-demand. A fleet whose keeper's database is lost with Redis, or whose new
-keeper kept the pool long ago, gets back only what that store recorded.
+keeper reads its node's mempool again, so the pool comes back whole, and
+xpub entries are built again on demand. Its records matter only for what
+the node lacks: a keeper whose database is lost with Redis, or a new
+keeper whose records are old, has nothing to give the node back.
 
 **2. Redis eviction would corrupt the pool.** With a memory limit and a
 policy that evicts keys, Redis can drop one key of the pool and keep the
@@ -480,34 +412,33 @@ follows when it sees a block that it cannot connect. The emptying uses
 `KEYS`, which blocks Redis for as long as it walks the whole key space.
 Keeping the pool's keys in a set, or under one hash tag, would avoid it.
 
-**4. One peer's transaction reaches every store.** The store does not check
-scripts; it trusts its peers. A bad transaction from one store's peer
-reaches the pool, and every store shows it until it conflicts with a block
-or expires (14 days by default). That is no risk when the stores connect to
-nodes you run, which is the advice.
+**4. The store trusts its node.** It checks no script and no rule of
+relay. A transaction that the node took is in the pool, and every store
+shows it until the node lets it go, a block confirms it or a block
+conflicts with it. That is no risk when the node is the one you run,
+which is the only case the store is made for.
 
-**5. The pool keeps what the network dropped.** A transaction that nodes
-evict for a low fee stays in the pool until it expires.
+**5. The pool follows the node's mempool, with a delay on Bitcoin Cash
+Node.** That node never says that a transaction left. A transaction that
+it evicted for a low fee, or let expire, stays in the pool until the
+reading that the store's next block causes
+([mempool-mirror.md](mempool-mirror.md), "How far Bitcoin Cash Node can
+differ").
 
-**6. "First seen" is the pool's, not the miners'.** Of two transactions in
-conflict, the pool keeps the first that any store offered, unless a store
-that saw both replaced one. Miners may confirm the other. The pool then
-corrects itself when that block comes. This is the same rule a node uses,
-and cannot be better without knowing what miners will do.
+**6. "First seen" is the node's, not the pool's.** Of two transactions in
+conflict, the pool keeps the one that the node kept: the keeper offers
+the winner naming the loser as replaced. Miners may confirm the other. The
+pool then corrects itself when that block comes.
 
 **7. Small ones.**
-- Two stores whose peers announce a transaction at the same moment both
-  fetch it, since neither has offered it yet. The offer of the second finds
-  it known.
-- A replacement relayed by a peer replaces its rivals in the pool, on the
-  word of that peer's node.
 - The pool's part of a move of the tip that undoes a block is one long
   call, which holds Redis while it runs: such a move takes everything
   out in its own step. A move over new blocks only marks, and is short
   ([tip-first.md](tip-first.md)). The cache's part is written in pieces
   before it.
-- Pool times are the clocks of the offering stores. Skewed clocks skew the
-  order of the mempool list by as much.
+- Pool times are the clock of the keeper that offered. Skewed clocks of
+  two keepers, one after the other, skew the order of the mempool list by
+  as much.
 
 ## How it is tested
 
@@ -521,12 +452,12 @@ row is **checked**: every case of its small worlds, and one is
 | `Haskoin.Store.Fleet.LeavingSpec`, and `scripts/check-pool.sh` | The pool after a move of the tip: every pool, block and order of taking out of four small worlds, with the decisions themselves. Writers wait, every read is exact, and any order ends as the move in one step ([tip-first.md](tip-first.md)). | checked: 7,168 pools and blocks, 22,866 states |
 | `Haskoin.Store.Fleet.PoolSpec` | The rules as a pure model. The pool stays valid on top of the chain, whatever is offered, mined and unwound. | sampled: 3,000 histories |
 | `Haskoin.Store.Fleet.RedisSpec` | The pool in a real Redis, step by step against the model, the tokens included. | sampled: 300 histories |
-| The same | The rules for emptying the pool, the events, and what counts as settled. | tested |
+| The same | The rules for emptying the pool, and the events. | tested |
 | `Haskoin.Store.Fleet.DecideSpec` | The decisions against the script that they replaced, in a real Redis. A move that marks, with the marked taken out afterwards in an order and in pieces that change from step to step, leaves Redis as the script that took everything out in one step did. Nothing is offered or withdrawn meanwhile. | sampled: 300 histories |
 | The same | The same in the model of Redis. Offers, withdrawals, expiries and changes to the cache are tried between two takings out, and change nothing. | sampled: 3,000 histories at each run, 10,000 when it was written |
 | The same | Every kind of read, of every address, transaction and output of a history, from a pool that has only been marked: it is the read of the same pool with everything out. It fails with the guard of one kind of read taken away. | sampled: 300 histories |
 | `Haskoin.Store.Fleet.CacheSpec`: two stores on one chain, and a real Redis | Histories of payments, blocks, reorganisations and builds, with each cached entry held to the queries at the tip and the pool. | sampled: ten histories |
-| The same | A reorganisation that keeps the cache. The pool filling again after Redis lost its data. A transaction that one store received, fetched by the other until it is offered, and not after. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
+| The same | A reorganisation that keeps the cache. The pool filling again after Redis lost its data. An orphan that names the transaction it waits for and is taken after it, and a transaction that left the pool and is offered again. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
 | The same | A store that stops right after it moved the tip. Its cached xpub is then read without what the block confirmed: the read takes it out. It fails when the cache is made not to look for marks. | tested |
 | The same | The same with a transaction that the block made invalid, by confirming another that spends the same coin and that the pool never had. The chain says nothing of that one; only the mark does. The xpub is read without what it paid. It fails when the cache is made not to look for marks, and when the move is made not to mark the rivals of a block. | tested |
 | `IntegrationSpec`, the fleet test | Two stores against a real node and Redis answer alike, with a payment in the pool and after its block. | tested |
@@ -545,13 +476,13 @@ size.
 | Part | Code |
 | --- | --- |
 | The rules, as pure functions | `src/Haskoin/Store/Fleet/Pool.hs`, `src/Haskoin/Store/Fleet.hs` |
-| Offer, withdraw, expire, move the tip | `src/Haskoin/Store/Fleet/Pool/Decide.hs` |
+| Offer, withdraw, move the tip | `src/Haskoin/Store/Fleet/Pool/Decide.hs` |
 | Decisions carried out in one step | `src/Haskoin/Store/Fleet/Atomic.hs`, `Atomic/Redis.hs`, `lua/atomic.lua` |
 | Reads that check the tip | `src/Haskoin/Store/Fleet/lua/read.lua` |
 | Calling them | `src/Haskoin/Store/Fleet/Redis.hs` |
 | The script that the decisions replace, for the tests | `test/Haskoin/Store/Fleet/pool.lua`, `Oracle.hs` |
-| Offering, moving, restarting, expiring | `src/Haskoin/Store/Fleet/Member.hs` |
-| The keeper's mempool, and its records in the database | `src/Haskoin/Store/Fleet/Keeper.hs`, `src/Haskoin/Store/Fleet/Records.hs` |
+| Offering, moving, restarting | `src/Haskoin/Store/Fleet/Member.hs` |
+| The records of the keeper, in its database | `src/Haskoin/Store/Fleet/Records.hs` |
 | The lease of the keeper, and the double-spend proofs in Redis | `src/Haskoin/Store/Fleet/Lease.hs`, `src/Haskoin/Store/Fleet/Proofs.hs` |
 | The mirror of a node's mempool | `src/Haskoin/Store/Mirror.hs`, `src/Haskoin/Store/Mirror/Run.hs` |
 | Answering from view and pool | `src/Haskoin/Store/Database/Query/Pooled.hs` |

@@ -48,8 +48,9 @@ Take them out afterwards, a few at a time.
 
 ## What happens, step by step
 
-1. **A block arrives.** The store reads what the block did: which
-   transactions it confirmed, and which coins it spent.
+1. **A block arrives.** The store imports a block that its node has
+   ([block-import.md](block-import.md)), and reads what the block did:
+   which transactions it confirmed, and which coins it spent.
 
 2. **One step in Redis moves the tip and marks.** In that single step:
    - each transaction of the pool that the block confirmed is marked;

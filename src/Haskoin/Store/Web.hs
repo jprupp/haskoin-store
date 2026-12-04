@@ -1738,7 +1738,7 @@ getRawBlock st h =
 --
 -- The store keeps the record of every block that it imports in its block
 -- files ("Haskoin.Store.BlockFiles"), so the block is one read of the
--- disk, of the bytes that the peer sent: the bytes of the answer are cut
+-- disk, of the bytes that the node gave: the bytes of the answer are cut
 -- in pieces of @rawPieceBytes@, to be written as they are made. A block
 -- that the files do not hold, which the store imported before its files
 -- lost it ("Haskoin.Store.Database.BlockIndex"), or any block for a store
@@ -2031,8 +2031,10 @@ handlePostTx st (PostTx tx) =
 -- its own mempool, and says why it refuses. A transaction that the node
 -- takes comes back to the store as any other, in the mirror of the node's
 -- mempool. A node that does not answer, or answers what cannot be read,
--- is 'Publish.Unavailable'. A transaction that the node has already was
--- sent.
+-- is 'Publish.Unavailable'. A transaction that the node has already in its
+-- mempool was sent; one that it has in its chain (\"already in block
+-- chain\", \"outputs already in utxo set\") is its refusal, in its words, as
+-- 'Haskoin.Store.Mirror.Node.sendBack' takes it.
 sendNode :: WebState -> String -> Tx -> IO Publish.Direct
 sendNode st url tx =
   tryAny (Wreq.Session.postWith nodeOptions st.nodeSession url body) >>= \case
@@ -2041,9 +2043,10 @@ sendNode st url tx =
       Nothing -> unheard ("HTTP " <> cs (show (r ^. Wreq.responseStatus . Wreq.statusCode)))
       Just Nothing -> return Publish.Sent
       Just (Just why)
-        | "already" `T.isInfixOf` why -> return Publish.Sent
+        | inMempool (T.toLower why) -> return Publish.Sent
         | otherwise -> return (Publish.Declined why)
   where
+    inMempool w = "already" `T.isInfixOf` w && not (any (`T.isInfixOf` w) ["chain", "utxo"])
     body =
       A.object
         [ "jsonrpc" .= ("1.0" :: Text),

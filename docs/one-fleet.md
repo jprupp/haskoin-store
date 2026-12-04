@@ -21,8 +21,8 @@ others) are in [README.md](README.md). This page adds:
 | --- | --- |
 | **live** | A store whose report was accepted in the last ten seconds. |
 | **report** | At each turn, a store tells Redis which recent blocks it has. |
-| **offer** | A store hands a transaction to the pool ([fleet-mempool.md](fleet-mempool.md)). |
-| **intake** | The path of a transaction from a peer to an offer. |
+| **keeper** | The one store of the fleet that holds the lease, and writes the pool. |
+| **offer** | The keeper hands a transaction of its node's mempool to the pool ([fleet-mempool.md](fleet-mempool.md)). |
 | **door** | Where a request about an xpub arrives. It answers from the entry (a hit), or asks for one to be built (a miss). |
 | **indexer** | The background threads of a store that build entries. |
 
@@ -33,9 +33,9 @@ others) are in [README.md](README.md). This page adds:
 2. **Every store is a member of a fleet**, even a fleet of one. A fleet is
    the stores that share one Redis.
 3. **The mempool lives only in Redis**, in one pool that the fleet shares.
-   One store, the keeper, holds the mempool of the node in memory and
-   decides what the pool holds ([mempool.md](mempool.md)); the pool in
-   Redis is its view, and the only mempool that any answer reads.
+   One store, the keeper, mirrors the mempool of its node into it and
+   judges nothing: the node did ([mempool-mirror.md](mempool-mirror.md)).
+   The pool in Redis is the only mempool that any answer reads.
 4. **The chain lives only in RocksDB.** Each store imports blocks into its
    own database, which holds confirmed data and nothing else.
 5. **Xpubs live only in Redis.** Each xpub is indexed once, by one store,
@@ -59,22 +59,23 @@ exactly the code that a fleet of ten runs.
 ## How a request is answered
 
 ```
-peers ──tx──▶ intake ──checks at tip + pool──▶ offer ──▶ pool, xpub entries, events
-peers ──block──▶ block store ──▶ RocksDB (chain only) ──▶ report ──▶ tip move
+node ──tx──▶ keeper ──reads at tip + pool──▶ offer ──▶ pool, xpub entries, events
+node ──block──▶ block store ──▶ RocksDB (chain only) ──▶ report ──▶ tip move
 request ──▶ RocksDB view at the fleet tip + pool (Query.Pooled) ──▶ answer
 xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
                      └─miss──▶ indexer (one store, in the background) ──▶ entry
 ```
 
-- **Transactions** come from peers. A store checks each input against its
-  view at the tip and against the pool, and offers the transaction to the
-  pool. The pool takes it, refuses it as a conflict (another transaction of
+- **Transactions** come from the node, through the keeper. The keeper reads
+  each input against its view at the tip and against the pool, and offers
+  the transaction to the pool, with nothing judged. The pool takes it, refuses it as a conflict (another transaction of
   the pool spends the same output), or holds it back as an orphan (a parent
   is missing). See [fleet-mempool.md](fleet-mempool.md).
-- **Blocks** go into RocksDB only ([block-import.md](block-import.md)).
-  Each store reports the blocks it has. When all live stores have a newer
-  block, one of them moves the tip: the pool, the tip and the xpub entries
-  change in one step ([tip-first.md](tip-first.md)).
+- **Blocks** come from the node too, and go into RocksDB only
+  ([block-import.md](block-import.md)). Each store reports the blocks it
+  has. When all live stores have a newer block, one of them moves the tip:
+  the pool, the tip and the xpub entries change in one step
+  ([tip-first.md](tip-first.md)).
 - **A reorganisation** gives back the transactions of the abandoned blocks
   in that same step, and not before. Until the tip moves, they are
   confirmed at the tip and not in the pool. After it, they are in the pool
@@ -104,11 +105,9 @@ there to prevent.
 
 Redis keeps a random epoch key. A store that finds it gone or changed
 forgets its tip, and is unhealthy until the fleet has a tip again. Its next
-turn sets one. The pool then fills again: in a fleet that follows nodes,
-from the mempool of the keeper's node and its records
-([mempool-mirror.md](mempool-mirror.md)); in a fleet of peers, from the
-keeper's records and what the peers announce. Xpub entries are built again
-on demand.
+turn sets one. The pool then fills again from the mempool of the keeper's
+node and its records ([mempool-mirror.md](mempool-mirror.md)). Xpub entries
+are built again on demand.
 
 ## What this design gives up
 

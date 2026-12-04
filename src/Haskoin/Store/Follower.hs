@@ -68,9 +68,9 @@
 --
 -- = What stops it
 --
--- These stop the following, log an error, and fail @\/health@, by the
--- @consensus@ section that a refused block fails it with
--- ('followerConsensus'):
+-- These stop the following, log an error, and fail @\/health@: its @node@
+-- section says @following@ false, and why in @stop@
+-- ('Haskoin.Store.NodeHealth.NodeState'):
 --
 -- * the node's best chain leaves the settled block;
 -- * the node gives bytes that do not hash to the block asked for, or its

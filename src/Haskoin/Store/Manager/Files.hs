@@ -29,8 +29,8 @@
 -- When the rule needs the node (the node is on this machine, or a folder
 -- was given), it asks the node's RPC for its log path and its best block,
 -- again every @rpcWait@ while the node does not answer, as the link does;
--- a store of peers, a store with @--own-blocks@, and a store whose node is
--- on another machine with no folder given ask nothing.
+-- a store with @--own-blocks@, and a store whose node is on another
+-- machine with no folder given, ask nothing.
 module Haskoin.Store.Manager.Files
   ( StoreFiles (..),
     blockModeOf,

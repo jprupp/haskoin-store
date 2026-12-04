@@ -14,7 +14,7 @@
 -- = The problem
 --
 -- A mempool of each store's own would be filled in the order in which its
--- peers sent it transactions, and no two would be the same. Stores that
+-- node announced transactions, and no two would be the same. Stores that
 -- answer from the same block would still answer differently if each laid
 -- its own mempool on top.
 --
@@ -25,9 +25,9 @@
 -- up to that block, and it changes with the tip in the same step, so that
 -- no request sees a block without what it did to the pool.
 --
--- No store keeps a mempool of its own. A store offers the pool what its
--- peers send it, and while Redis is down it answers 503 rather than from
--- anything else.
+-- No store keeps a mempool of its own. The keeper offers the pool what its
+-- node's mempool holds ("Haskoin.Store.Mirror.Run"), and while Redis is
+-- down a store answers 503 rather than from anything else.
 --
 -- = The rules
 --

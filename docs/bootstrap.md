@@ -5,12 +5,13 @@ that what it got is right?
 
 ## In short
 
-A store that starts from nothing used to download every block from a peer
-and write each one into its database, in order. On a main network that
-takes days.
+A store that starts from nothing can import every block of its node in
+order, as it imports each new block ([block-import.md](block-import.md)):
+one batch for each block, one block after the other. That is the slow way
+to get a whole chain.
 
-The bootstrap build takes the blocks from a node that already has them, on
-the same machine, and never works block by block:
+The bootstrap build takes the blocks from a node that already has them,
+and never works block by block:
 
 - the block files of the node are read where they are, and never copied:
   the store that follows the node then reads the same files
@@ -20,32 +21,32 @@ the same machine, and never works block by block:
   for the coins that it leaves (one pass for both would write far more
   temporary files);
 - every spend is matched with the output that it spends, in no order;
-- what is left unspent is the set of coins, which is hashed and compared
-  with what the node says of its own;
+- what is left unspent is the set of coins, whose count and total amount
+  are compared with what the node says of its own;
 - only then is anything written to the database.
 
 The node keeps running the whole time.
 
-**Status.** The bootstrap runs for both chains, from the folder of a node,
-from its REST interface and from the peer-to-peer network, and is tested
-against both nodes. Two things described below are designed and not
-written: each such place says so, under "Not written yet".
+**Status.** The bootstrap runs for both chains, from the folder of a node
+or from its REST interface, and is tested against both nodes. The store
+trusts the node for the rules of the chain: the bootstrap checks that the
+files are whole and agree with each other, and that the coins are the
+node's by count and amount, not that the chain obeys the rules.
 
 ## Words used here
 
 | Word | What it means here |
 | --- | --- |
-| **source** | Where the blocks come from: the `blocks` folder of a node, read in place, or its REST interface, or the peers of the network, which both end as block and undo files of the store's own. |
+| **source** | Where the blocks come from: the `blocks` folder of a node, read in place, or its REST interface, which ends as block and undo files of the store's own. |
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
-| **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. Peers give nothing of them. |
+| **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. |
 | **end height** | The height where the bootstrap ends. The best block of the source when the bootstrap first starts, less a margin (100 blocks). It never moves afterwards. |
 | **settled files** | The flat files that hold the history up to the end height. They are not a database. |
 | **coin** | An output that nothing spends, up to the end height, and that can be spent. |
-| **commitment** | 32 bytes that sum up a whole set of coins. Both nodes compute one. |
 | **marker** | A small file that a step writes last, when its files are on the drive. A step with a marker is not run again. |
 | **bucket** | One of a few hundred temporary files that records are thrown into by the first bits of a key, so that each can be sorted in memory. |
 | **kernel** | A small part written in C, because it does most of the processor work. |
-| **tip layer** | The part of the store that follows the chain from the end height. It is not part of the bootstrap. |
+| **tip layer** | The part of the store that follows the node's chain from the end height. It is not part of the bootstrap. |
 
 ## Why nothing here needs the order of the blocks
 
@@ -71,24 +72,23 @@ at a random place, in a file or in a database.
 
 | Step | What it does | What it reads | What it writes |
 | --- | --- | --- | --- |
-| 1. Files | A node's folder is read in place, and the stamp of its block index kept; the REST interface or the peers fill block files of the store's own. | the node's block index; the REST interface or the peers | the stamp; the store's `blocks` folder for the other sources |
+| 1. Files | A node's folder is read in place, and the stamp of its block index kept; the REST interface fills block files of the store's own. | the node's block index; the REST interface | the stamp; the store's `blocks` folder for the REST interface |
 | 2. Map | Finds every block of the files, links them into chains, gives each block its undo record, and fixes the end height. | the first 97 bytes of each block, 17 of each undo record | nothing: the map is held in memory |
 | 3. Scan | Reads every block with its undo record. | all the files | `txs.dat`, and temporary files: the start of each transaction id, a record for each input, for each output with an address, for each spend from an address |
 | 4. Join | Matches each input with the output that it spends. | the records of the inputs, the starts of the ids | `blocks.dat`, `spenders.dat`, one bit for each output: unspent or not |
 | 5. Ids | Sorts the transaction ids. | the starts of the ids | `txids` |
 | 6. Addresses | One record for each address: its balance, its unspent outputs, its history. | the records of the addresses, the bits | `addresses` |
-| 7. Headers | Passes every header through the header chain of haskoin-core. | `blocks.dat` | nothing |
-| 8. Coins | Reads the unspent outputs from the block files and hashes them. | the bits, `txs.dat`, the block files | temporary bucket files of coins |
-| 8b. Flush | For a node's folder: the node is still the instance of the first start, and flushes its files. | the node's block index | a marker |
-| 9. Check | Compares the commitment of the coins with the node's and with the one that haskoin-core pins. | | |
-| 10. Load | Writes the coins and the place of each block to the database. | the bucket files | the database |
-| 11. Hand-over | Writes one small file that says where the store stands. | | `handover` |
+| 7. Coins | Reads the unspent outputs from the block files, counts them and adds up their amounts. | the bits, `txs.dat`, the block files | temporary bucket files of coins |
+| 7b. Flush | For a node's folder: the node is still the instance of the first start, and flushes its files. | the node's block index | a marker |
+| 8. Check | Compares the count and the amount of the coins with the node's. | | |
+| 9. Load | Writes the coins and the place of each block to the database. | the bucket files | the database |
+| 10. Hand-over | Writes one small file that says where the store stands. | | `handover` |
 
 Steps 2 to 6 are the first build of
 [haskoin-indexer](https://github.com/jprupp/haskoin-indexer), taken into
 the store: see "What comes from haskoin-indexer". The steps run in this
-order, but for two that run beside others: the coins beside the
-addresses, when the memory holds both, and the headers beside the coins.
+order, but for one that runs beside another: the coins beside the
+addresses, when the memory holds both.
 
 ### 1. The files
 
@@ -108,7 +108,7 @@ records that the node never writes over:
 1. At the first start, the program keeps the names of the manifests of
    the node's block index (`node-stamp`). They change at each start of
    the node, and at no other time.
-2. After the coins (step 8b), it reads them again: the same names, or
+2. After the coins (step 7b), it reads them again: the same names, or
    the node started again while the steps read its files.
 3. It asks the node to flush (`gettxoutsetinfo none`, which both nodes
    begin with a flush: `ForceFlushStateToDisk` in `gettxoutsetinfo` of
@@ -137,7 +137,7 @@ files this machine cannot read. The node gives each block
 (`/rest/block/HASH.bin`) and what each block spends
 (`/rest/spenttxouts/HASH.bin`): the amount and the script of each spent
 output, but not the height of the block that made it, nor whether a
-coinbase made it. An undo record holds both, and a validator needs both.
+coinbase made it. An undo record holds both, and the steps below need both.
 
 1. The headers of the node's best chain are fetched, 2,000 at a request,
    and the chain is written down.
@@ -153,67 +153,12 @@ coinbase made it. An undo record holds both, and a validator needs both.
 
 The folder is then that of a node, and every step below runs unchanged:
 there is one build, whatever the source. What the node said of the amounts
-and scripts is checked as an undo record's is (step 8).
+and scripts is checked as an undo record's is (step 7).
 
-**From the peer-to-peer network instead** (`--peer`, `--discover`), for a
-store with no node at all (`Haskoin.Store.Bootstrap.Peers`). Peers give
-headers and blocks, and nothing of the outputs that a block spends. So the
-store makes every undo record itself.
-
-1. **Headers.** A node of haskoin-node syncs the headers from the peers,
-   and checks their work. When it has them and they stay the same for two
-   seconds, the **target** is pinned: the best header less the margin, and
-   its chain, written down. A later start keeps it. The target is the end
-   height: no margin is taken off again.
-2. **Blocks.** The parallel downloader of haskoin-node, in bulk mode, hands
-   each block of that chain over as it arrives, from every peer at once, in
-   any order. One thread appends the blocks to the store's block files.
-   Every second, or every 32 MiB, it flushes the files to the drive, then
-   appends the blocks to a **journal**, then flushes that: no block waits
-   for a sync of its own. The downloader drops a peer that withholds a
-   block, and gives its blocks to the others.
-3. **Records.** A task for each block file, on every core. Each output that
-   can be spent leaves a record: the start of its id, its index, its height
-   and place, whether a coinbase made it, its amount, its script. Each
-   input leaves another: the output that it names, and where it is. Both go
-   to 4,096 buckets by the first bits of the id. The buckets fill in memory
-   and are appended to their files when they pass a limit, a sixteenth of
-   `--memory`. A record counts its bytes and the 88 bytes that the runtime
-   holds around them. While one set is written the next fills, and no
-   third waits: the buckets of this step hold a quarter of the memory at
-   most, and the tasks share the rest. Each task keeps a block only while
-   it reads it.
-4. **Join.** A bucket is joined in memory. Each input finds the latest
-   output of its name made before it. The join refuses, and names the
-   input: a **missing output**, a **spend before its creation**, a **double
-   spend**, and the spend of a coinbase less than 100 blocks deep
-   (**coinbase maturity**). An output that can never be spent (`OP_RETURN`,
-   or a script over 10,000 bytes) leaves no record, so an input that names
-   one finds it missing, as in the node.
-5. **Undo files.** For each block file, the undo record of each block, in
-   height order, through the writers of haskoin-core. The same pass checks
-   the amounts: each within the range of money, what a transaction spends
-   covers what it pays, and the coinbase claims no more than the subsidy
-   and the **fees** of its block.
-
-**Starting again.** The journal says which blocks are on the drive. A start
-cuts each block file back to the end of the last block that the journal
-names, and tells the downloader that it has those blocks: they are never
-asked for again. Steps 3 to 5 read only the files, and run again from
-nothing after a stop. The headers are in a database of the temporary
-folder. A start after the last block was written, with no marker of the
-peers, asks the peers for nothing: it runs steps 3 to 5 on the blocks on
-the drive. Run it with the same `--blocks-dir` and `--build-dir`.
-
-**What it does not check.** The scripts below the target: the hybrid rule,
-as for the other sources. The tip layer runs every rule on the blocks above
-the target, which it takes from the network. With no `--node-rpc` and no
-commitment pinned by haskoin-core at the target, nobody confirms the
-coins: the hand-over says `Unconfirmed`, and the program prints that the
-coins are unverified.
-
-With the REST interface or the peers, nothing reads the node again after
-this step: the bootstrap works on block files of its own.
+With the REST interface, nothing reads the node again after this step but
+the check of the coins: the bootstrap works on block files of its own. Give
+`--node-rpc` all the same, for the check (step 8) and the best block of
+the node (step 2).
 
 ### 2. Map, and the end height
 
@@ -305,22 +250,10 @@ later transaction: its blocks are sorted by id. The join does not care.
 ### 5 and 6. Ids and addresses
 
 Both are bucket sorts of hashes, so the buckets are even. The address file
-is written last: it needs the bits of step 4. The coins (step 8) run
+is written last: it needs the bits of step 4. The coins (step 7) run
 beside it when the memory holds both: see there.
 
-### 7. Headers
-
-The steps before took each header as the files gave it. This step passes
-the headers of the chain, in order, through `connectBlocks` of
-haskoin-core: each must have the work that the difficulty rules ask of it,
-and the chain must be the one of the anchor of the network.
-
-It takes a second for 3,000 blocks, on one core, and 46 seconds for the
-978,376 blocks of Bitcoin on the owner's server. It runs beside the coins,
-in a thread of its own: neither reads what the other writes, and the
-coins keep some 2.8 cores of 4 busy.
-
-### 8. Coins
+### 7. Coins
 
 The bits of step 4 say which outputs are unspent. This step needs them,
 `txs.dat` and `blocks.dat`, and nothing else of the settled files: all
@@ -347,9 +280,10 @@ be spent (`OP_RETURN`, or a script over 10,000 bytes), nothing of the
 first block, and not the two coinbases of Bitcoin that later coinbases
 with the same id replaced (blocks 91,722 and 91,812).
 
-Each task hashes its coins into a hash of its own: MuHash3072 on Bitcoin,
-the EC multiset hash on Bitcoin Cash. Both ignore the order of the coins
-and combine, so the hashes of the tasks add up to the hash of the set.
+Each task counts its coins and adds up their amounts; the counts and the
+amounts of the tasks add up to those of the set, whatever the order in
+which the tasks finish. Nothing of a coin is hashed for the check: see
+step 8 for why a count and an amount.
 
 The alternative was to write every output during the scan: four billion
 of them for the 160 million that are left. That is about 160 GB written,
@@ -360,24 +294,38 @@ The scan cannot keep the unspent ones only: it reads the files in no
 order, and what is unspent is known after the join. So the block files
 are read twice, and the second time must cost its reads and little more.
 
-### 9. Check
+### 8. Check
 
-The commitment of the coins is compared with:
+The count of the coins and their amount in satoshis are compared with what
+the node answers to `gettxoutsetinfo none HEIGHT` (`nodeCoinsOf` and
+`coinsAnswer` of `Haskoin.Store.Bootstrap.Node`), when `--node-rpc` is
+given. The hash type `none` asks for no hash; the answer's `txouts` and
+`total_amount` are the node's count and amount, the amount taken exactly
+in satoshis (an amount with more than eight places is refused). The node
+needs `-coinstatsindex=1`: without it, it cannot answer for a height of
+the past. Its answer names its block at that height (`bestblock`), which
+must be the block of the bootstrap: a node on another branch at that
+height would count other coins.
 
-- the commitment that haskoin-core pins at the end height, if it pins one
-  there;
-- what the node answers to `gettxoutsetinfo muhash HEIGHT` (Bitcoin) or
-  `gettxoutsetinfo ecmh HEIGHT` (Bitcoin Cash), when `--node-rpc` is
-  given. The node needs `-coinstatsindex=1`. Its answer names its block at
-  that height, which must be the block of the bootstrap.
+A difference stops the bootstrap (`CoinsDiffer`), naming the height, the
+node's count and amount and the files' own. Nothing has been written to
+the database yet, and every file is kept for a look. A node that does not
+answer, or answers with no count, stops it too (`NodeFailed`).
 
-A difference stops the bootstrap. Nothing has been written to the database
-yet, and every file is kept for a look.
+**Why a count and an amount, and not a hash of every coin.** A hash would
+say more: two sets with the same count and amount may differ. But the
+coins come from the node's own files, and the coins step checks every
+spent output against its undo record on the way (see "What is checked,
+and what is trusted"): a coin that is lost, doubled or mangled shows in one
+of the two numbers. A hash (MuHash3072 on Bitcoin, the EC multiset hash
+on Bitcoin Cash) would need the code of both in the store, to say what
+the node says for itself, and the node is the judge of its chain here.
 
-With neither, the hand-over says `Unconfirmed`: the coins are those of the
-files, and nobody else agreed.
+With no `--node-rpc`, the hand-over says `Unconfirmed`: the coins are
+those of the files, and nobody else agreed, and the program prints that
+the coins are unverified.
 
-### 10. Load
+### 9. Load
 
 The coins are in a few hundred bucket files, by the first bytes of the
 transaction id, which is the order of the keys of the database. A bucket
@@ -386,19 +334,16 @@ buckets at once. The database then takes the files in as they are, all or
 none. The buckets share no key, so each file goes to the last level: no
 log, no memtable, no compaction. Each coin is written once.
 
-The key and the value are those of the store before: `UnspentKey` (the
-outpoint) and `UnspentVal` (the height of the block, the position of the
-transaction in it, the amount, the script). The position says whether a
-coinbase made the coin: it is 0. So the tip layer has what a validator
-needs of a coin, and the schema did not change.
+The key and the value are those of the coins that the import writes:
+`UnspentKey` (the outpoint) and `UnspentVal` (the height of the block, the
+position of the transaction in it, the amount, the script). The position
+says whether a coinbase made the coin: it is 0. So the tip layer, which
+spends and restores coins as the import of a block does, finds the coins
+of the bootstrap as it finds its own.
 
 The same step writes where each block is (`BlockFileKey`), and the size of
 each file (`FileInfoKey`), for every block of the files: those above the
 end height too.
-
-It deletes the record of the last refused block (`ConsensusKey`), if an
-earlier store left one in the folder: a bootstrapped store starts with no
-refusal (`docs/validation.md`).
 
 ### Tokens (Bitcoin Cash)
 
@@ -424,7 +369,7 @@ Tested against Bitcoin Cash Node in Podman, on a regtest chain where
 tokens are made and moved (the numbers of the holder, the transactions
 and the unspent output of the category), and by unit tests of each number.
 
-### 11. Hand-over
+### 10. Hand-over
 
 The file `handover` in the folder of the settled files is written last.
 With it, a start does nothing. It holds:
@@ -433,39 +378,36 @@ With it, a start does nothing. It holds:
 | --- | --- |
 | `network` | the network |
 | `height`, `hash` | the end height and its block |
-| `commitment` | what the coins hash to, as the node prints it |
-| `confirmed` | who agreed: `ByNode`, `ByPin`, `ByPinAndNode` or `Unconfirmed` |
+| `confirmed` | who agreed on the coins: `ByNode` (the node's count and amount are the same) or `Unconfirmed` (the node was not asked) |
 | `coins`, `amount` | the count of the coins and the sum of their amounts |
 | `transactions`, `outputs` | the counts of the settled files |
-| `abla` | on Bitcoin Cash, the state of the adaptive block size limit after that block: its size, the control block size, the elastic buffer size, as `getblockheader` of the node gives them (`blocksize`, `epsilon`, `beta`; compared in the tests) |
 
 ## What the tip layer starts from
 
-The tip layer is the next phase. It receives:
+The tip layer is the next phase: the store imports the blocks that its
+node has above the end height, as it imports every block
+([block-import.md](block-import.md)). It receives:
 
-1. **The end height and its block.** It syncs the headers itself and checks
-   that this block is on its best chain.
+1. **The end height and its block.** The first start of the store writes
+   it as the best block of the database (`takeOver` of
+   `Haskoin.Store.TipLayer.Start`), and the follower walks the node's
+   best chain from it ([node.md](node.md)). A node whose best chain does
+   not hold that block is a reorganisation below the settled files: see
+   "Reorganisations" in [tip-layer.md](tip-layer.md).
 2. **The settled files**, named by the manifest: all history up to the end
    height.
-3. **The coins after that block**, in the database, with their commitment
-   and who confirmed it.
+3. **The coins after that block**, in the database, with their count, their
+   amount and who confirmed them.
 4. **The blocks in the block index.** For block files of the store's own,
    every block of the files, also the blocks between the end height and
    the tip that the source had: the tip layer reads those from the files,
-   not from the network. For a node's folder, the blocks up to the end
+   not from the node. For a node's folder, the blocks up to the end
    height: the store takes the others from the node.
 
-A store of peers then connects the blocks above the end height with
-`processBlockHybrid`. That function runs the scripts of a block only when
-100 blocks or fewer are on top of it. With the default margin of 100, the
-blocks that the files hold above the end height are the last 100: all of
-them get every rule, scripts included, unless the chain has grown
-meanwhile.
-
-On Bitcoin Cash, the rules of the next block need the state of the
-adaptive block size limit after the end height. The headers step computes
-it from the size of every block since the limit began, as the node does,
-and the hand-over holds it. It is not yet compared with what a node says.
+The store checks none of the rules of the chain, and neither does the
+bootstrap: the node judged every block, those above the end height
+included. The blocks above it get no rule from the store, scripts
+included.
 
 ## What is checked, and what is trusted
 
@@ -474,13 +416,11 @@ How each claim is known, with the words of [README.md](README.md).
 | Claim | Source: files of a node | How |
 | --- | --- | --- |
 | The transactions of a block are those of its header | checked for every block | the merkle root of the ids, in the scanner; tested with a changed byte |
-| The headers have their work and reach the anchor | checked for every header | `connectBlocks` |
 | Every input spends an output that exists, once, made no later than its block | checked for every input | the join; tested on the regtest chains |
 | An undo record is the one of its block | checked for every block | its checksum covers the hash of the block before; tested with a changed byte, against both nodes |
-| The coins are the node's coins at that height | checked when the node is asked or a commitment is pinned | the commitment; tested against Bitcoin Core and Bitcoin Cash Node, and against a replay in order |
+| The coins are the node's coins at that height, by count and amount | checked when the node is asked (`--node-rpc`) | `gettxoutsetinfo none HEIGHT`; tested against Bitcoin Core and Bitcoin Cash Node, and against a replay in order |
 | The amount, the script and the coinbase flag of each **spent** output are those of the output | checked for every input | a keyed digest of every output made, spent and left, summed by range of height (`Settled.Kernel.Digest`); a planted false record is named, tested on both nodes |
-| The scripts of the blocks up to the end height are valid | **not checked, by decision** | the hybrid rule: no script under more than 100 blocks of work |
-| The rules that run no script (sizes, amounts and fees, lock times, the limits of a block) | **not checked** up to the end height | see "Not written yet" |
+| The headers have their proof of work; the scripts, amounts, sizes and lock times of the blocks obey the rules | **not checked, by decision** | the node judged every block: the store does not repeat it |
 
 The undo records are not trusted. The scan adds a keyed digest of each
 output that a block makes, and of each output that an undo record
@@ -500,7 +440,7 @@ its most significant byte first, so that bytes sort as keys.
 
 | File | One record for each | Record |
 | --- | --- | --- |
-| `blocks.dat` | block of the chain | 180 bytes: the header, the place of the block and of its undo data **in the store's files**, the number of its first transaction and of its first output, its counts, its fees, its output value, its weight, its chain work |
+| `blocks.dat` | block of the chain | 180 bytes: the header, the place of the block and of its undo data **in the store's files**, the number of its first transaction and of its first output, its counts, its fees, its output value, its weight, its chain work (the sum of the work that each header claims; not checked against any rule) |
 | `txs.dat` | transaction, by its number | 8 bytes: its offset in its block, and the position of its first output in the block |
 | `spenders.dat` | output, by its number | 4 bytes: the number of the transaction that spends it, or none |
 | `txids`, `txids.keys` | transaction, sorted by id | 12 bytes: the first 8 of the id, and its number; the second file is the first key of each 4 kB |
@@ -519,7 +459,7 @@ flat file is arithmetic. A lookup in a sorted file is one read.
 | `txs.dat`, `spenders.dat`, `txids` | kept as they are | |
 | `addresses` | kept, with one change: on Bitcoin Cash an output that holds tokens has the address of its script after the token prefix | haskoin-indexer left these outputs out. An index without them is wrong the day one is spent. |
 | base and recent parts, the manifest | kept | A fold writes recent files; the bootstrap writes the base. |
-| the coins in the database | added | A full node spends from them. haskoin-indexer validates nothing and has none. |
+| the coins in the database | added | The import of a block spends from them. haskoin-indexer imports no blocks and has none. |
 | the block index in the database | added | From the storage module of the store. |
 | `handover` | added | |
 | token indexes | **added**, in the database and not as settled files: see "Tokens" under the steps | haskoin-indexer has nothing about tokens. |
@@ -538,11 +478,11 @@ flat file is arithmetic. A lookup in a sorted file is one read.
 | `/xpub/…` | the same, for each derived address | the data is there |
 | `/blockchain/…` | the same files | the data is there; `addressfirstseen` reads the last entry of a history |
 | `/address/…/tokens`, `/token/…/holders`, `/token/…/unspent`, `/token/…/transactions` | the token indexes of the database (`tok-bal`, `holder`, `cat-out`, `cat-tx`), which the bootstrap fills | the data is there, and the routes read it today |
-| `/mempool`, `/events`, `/peers`, `/health` | Redis and memory | not a matter of the bootstrap |
+| `/mempool`, `/events`, `/health` | Redis and memory | not a matter of the bootstrap |
 
 "The data is there" means that the bootstrap writes what the route needs.
-The readers of the settled files are the work of the next phases: no route
-reads them yet.
+How the readers of the settled files and the tip layer answer each route
+is in [settled-api.md](settled-api.md).
 
 ## Starting again
 
@@ -553,7 +493,7 @@ user. A start looks at the folders and goes on.
 | --- | --- |
 | `handover` | nothing |
 | a node's folder, and no stamp | keeps the stamp of the node's block index |
-| the REST interface or the peers, and no marker of the source | goes on with the source, as its section says |
+| the REST interface, and no marker of the source | goes on with the source, as its section says |
 | the files | maps them, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
 | the manifest, and no marker of the coins | reads the coins again |
 | no manifest, and a marker of the coins of the same end block | goes on with the settled files, and takes the coins of the marker: the coins ran beside the addresses and were complete |
@@ -587,14 +527,12 @@ haskoin-store-bootstrap \
 | Option | Variable | Meaning |
 | --- | --- | --- |
 | `--net` | `NET` | the network of the node |
-| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of a node on this machine, read in place: nothing is copied, and the store that follows the node reads the same files. Needs `--node-rpc`. Without it and without `--node-rest`, the block files that are already in the store's folder. |
+| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of a node on this machine, read in place: nothing is copied, and the store that follows the node reads the same files. Needs `--node-rpc` (the program refuses without it). Without it and without `--node-rest`, the block files that are already in the store's folder. |
 | `--node-rest URL` | `NODE_REST` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
-| `--peer HOST:PORT` | `PEER` | a peer of the network to take the blocks from, instead of a node; repeat it for more. The variable is a list separated by commas or spaces, used when no `--peer` is given |
-| `--discover` | `DISCOVER` | take the blocks from peers found on the seeds of the network |
-| `--node-rpc URL` | `NODE_RPC` | the RPC of the node: its best block, asked first, and its commitment, asked at the check |
+| `--node-rpc URL` | `NODE_RPC` | the RPC of the node: its best block, asked first, and the count and amount of its coins, asked at the check. Without it the coins are not checked: the hand-over says `Unconfirmed` |
 | `--node-rpc-socket PATH` | `NODE_RPC_SOCKET` | a Unix socket of that RPC |
 | `--dir DIR` | `DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
-| `--blocks-dir DIR` | `BLOCKS_DIR` | the folder of the store's block files (`DIR/NET/blocks`), for the REST interface and the peers; not made for a node's folder |
+| `--blocks-dir DIR` | `BLOCKS_DIR` | the folder of the store's block files (`DIR/NET/blocks`), for the REST interface; not made for a node's folder |
 | `--build-dir DIR` | `BUILD_DIR` | the folder of the temporary files (`DIR/NET/bootstrap`), removed at the end |
 | `--cores N` | `CORES` | the cores to use (all) |
 | `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
@@ -611,12 +549,15 @@ parse stops the program with its name. Give the RPC as `NODE_RPC` rather
 than `--node-rpc`: the password in its URL then stays out of the list of
 processes.
 
-The progress goes to the standard error. The take from peers tells it
-after the download too, one line for each hundredth of the files, so that
-the hours of steps 3 to 5 are not silent: `TakeStep records: 1200 of 4980
-files`, then `TakeStep join: ... of 4096 buckets`, then `TakeStep undo
-files: ... of 4980 files`. Each is one event for each file, counted
-atomically by the task that finished it.
+The progress goes to the standard error: for each step, a line at each
+twentieth of its parts and at its end (`Progress`), and when it is done,
+its seconds (`StepDone`). The program also says the end height and its
+block (`EndHeight`), the count and the amount of the coins (`Counted`) and
+who confirmed them (`Checked`). With `--bench`, the cost of each step goes
+to the standard output at the end. A failure goes to the standard error as
+one message (`describeFailure`), and the program exits with status 1.
+When the coins are `Unconfirmed`, it says so on the standard output at the
+end.
 
 It is a program of its own, and not a command of `haskoin-store`, because
 it gives the whole process one arena of `malloc`: its steps take and free
@@ -653,8 +594,17 @@ The machine was not idle: other builds and test runs shared it, with a
 load average of 18 to 28 during these runs, and the four threads of the
 second run were not kept for it. Read the times as upper bounds.
 
-The commitment was the same in every run, before and after the changes
-below (`11cce306...f01b`): the coins did not change, only their cost.
+The coins were the same in every run, before and after the changes
+below: they did not change, only their cost.
+
+**What these runs measured.** They were taken while the coins step hashed
+every coin into MuHash3072 (the EC multiset hash on Bitcoin Cash), and
+while a step passed the headers through the header chain of haskoin-core.
+The store does neither any more, so the figures of the coins step and of
+the whole run include work that is no longer done: read them as upper
+bounds. The whole-run figures include the step of headers (0.6 s on the
+made-up chain, 45 s on the server). The scan, the join, the ids, the
+addresses and the load were not measured again.
 
 | Step | 24 threads, 6 GB allowed | 4 cores (`taskset -c 0-3`), 5 GB allowed | Read | Written |
 | --- | --- | --- | --- | --- |
@@ -662,7 +612,6 @@ below (`11cce306...f01b`): the coins did not change, only their cost.
 | Join | 0.6 s | 0.7 s | 0.90 GB | 0.20 GB |
 | Ids | 0.5 s | 0.5 s | 0.26 GB | 0.19 GB |
 | Addresses | 2.3 s | 3.8 s | 1.88 GB | 1.49 GB |
-| Headers | 0.6 s | 0.7 s | | |
 | Coins | 60.9 s (183.6 at first) | 91.8 s (137 to 244 at first) | 6.71 GB | 1.34 GB |
 | Load, table files | 11.4 s (80.0 in batches) | 16.6 s (61 to 128 in batches) | 1.35 GB | 1.13 GB |
 | Block index | under 0.1 s | under 0.1 s | | |
@@ -689,25 +638,22 @@ The same, as rates inside 4 cores:
    memtable, no compaction (80 s to 49 s, then 11 s once the sort was no
    longer one of Haskell lists).
 2. The coins step reads the id and the outputs of a transaction from its
-   bytes, and no longer decodes the inputs with haskoin-core; and the
-   faster MuHash3072 of haskoin-core.
+   bytes, and no longer decodes the inputs with haskoin-core.
 3. **No builder for a small byte string.** `+RTS -s` showed 38 kB
    allocated for each coin, and the step no faster with 24 threads than
    with 4. Each `S.encode`, `runPutS` or `toLazyByteString` starts with a
    buffer of about 4 kB, which the runtime takes as a large object, under
    one lock for all the cores: several for each coin, and the cores
-   queued there. The bytes of a coin, of its hash, of its value in the
-   database and of the records of the REST join are now made at their
-   size (`coinHashBytes`, `coinRecordBytes`, `unspentValBytes` of
+   queued there. The bytes of a coin, of its value in the database and
+   of the records of the REST join are now made at their size
+   (`coinRecordBytes`, `unspentValBytes` of
    `Haskoin.Store.Bootstrap.Coins`; a property checks each against the
    encoder that it replaces). The step went from 129 s to 61 s with 24
    threads, and the load from 49 s to 11 s.
 
-The whole run still allocates 24 kB for each coin, most of it in the
-arithmetic of MuHash3072 on `Integer`s. 24 threads are only 1.5 times
-faster than 4 cores in the coins step: they are 12 cores, the machine was
-busy, and 6 GB let 12 tasks run at once. A MuHash3072 in C, as the nodes
-have, is the next gain; it belongs to haskoin-core.
+24 threads are only 1.5 times faster than 4 cores in the coins step:
+they are 12 cores, the machine was busy, and 6 GB let 12 tasks run at
+once.
 
 **Three faults of memory were found by the cap, and fixed.** Each time a
 result that was not evaluated kept a whole file alive: the count of the
@@ -716,41 +662,6 @@ of a bucket (200 MB for each bucket loaded), and each small record of a
 coin as a pinned `ByteString` (4 kB for each coin). No test of this
 package runs the steps of this page under a small heap: these three were
 found by hand.
-
-### The download from peers
-
-The Podman test of `Bootstrap.PeersSpec` times the download from one, two
-and three nodes in a pod: 2,990 blocks of regtest, 28 MB, debug build
-(`haskell-dev`), from the first progress report to the last. The headers
-and the target come from a first run, so the time is that of the blocks.
-
-| Nodes | Bitcoin Core | Bitcoin Cash Node |
-| --- | --- | --- |
-| 1 | 2,710 blocks/s, 25.4 MB/s | 3,177 blocks/s, 29.5 MB/s |
-| 2 | 2,741 blocks/s, 25.7 MB/s | 2,936 blocks/s, 27.3 MB/s |
-| 3 | 2,548 blocks/s, 23.9 MB/s | 3,098 blocks/s, 28.8 MB/s |
-
-**These are lower bounds, and they do not show the limit.** Every run took
-about one second whatever the number of nodes. That second is the step at
-which the writer syncs and reports progress (each 32 MiB or each second),
-so the chain of the test is too small to time. A test of the limit needs a
-chain of gigabytes and nodes on other machines; none was run, and no main
-network was downloaded.
-
-What the code says of the limit, read in haskoin-node and not measured:
-
-- These numbers were taken before haskoin-node 41d3073e. Up to then,
-  each peer could have 16 messages that the router thread of the node had
-  not acknowledged yet, and that one thread acknowledged every block of
-  every peer; the receiver encoded each block again to know its size, and
-  this package encoded it a third time to write it. Now the blocks of the
-  download go from each peer's thread to a sink of the downloader, not
-  through the router, and this package writes the bytes the peer sent.
-  Not measured again here.
-- One thread writes the blocks, and syncs at each 32 MiB.
-
-After the download come the join, which writes the undo files and was not
-timed apart, and then the steps of the bootstrap from a node's files.
 
 ### The first bootstrap of Bitcoin, and what it changed
 
@@ -767,14 +678,14 @@ bootstrap ran at a low weight. It took 1.74 cores on average.
 | Join | 269 | 91 GB | 16 GB |
 | Ids | 86 | 34 GB | 17 GB |
 | Addresses | 722 | 155 GB | 47 GB |
-| Headers | 45 | | |
 | Coins | 2,898 | 766 GB | 13 GB |
 | Load | 218 | 13 GB | 10 GB |
 | Block index | 12 | | |
 | **Whole** | **10,110 (2 h 48 min)** | 1,915 GB | 349 GB |
 
 The end was block 978,277 with 162,320,628 coins, and their hash was the
-one that the node gave for that block. The scan read 150 MB a second and
+one that the node gave for that block (the check then compared a hash;
+it now compares the count and the amount). The scan read 150 MB a second and
 the coins step 265 MB, from a drive that gives ten times more: the drive
 was never what they waited for.
 
@@ -793,19 +704,17 @@ and of the output are dropped before a run with `posix_fadvise`):
   with `Data.ByteString.readFile`: one call of the system that the
   runtime of GHC cannot interrupt, so the next collection, and every
   core with it, waits until the file is read. It gave the coins of a
-  whole block to MuHash3072 in one call of the same kind, 20 ms long. It
-  walked every transaction through lists in Haskell. And it made the
+  whole block to the hash of the set in one call of the same kind, 20 ms
+  long. It walked every transaction through lists in Haskell. And it made the
   bytes of each number of a coin from a list: 9 kB of heap for each coin.
 
-**What changed**, each with the same commitment of the coins before and
-after:
+**What changed**, each with the same coins before and after:
 
 1. SHA-256 for eight messages at once with AVX2, and a scan kernel that
    hashes in batches (step 3 above).
 2. The coins step reads its files ahead as the scan does, into memory
    outside the heap; a C kernel walks the transactions and hashes the
-   ids in batches; MuHash3072 takes the coins in pieces of 256; the
-   bytes of a coin are written where they go.
+   ids in batches; the bytes of a coin are written where they go.
 3. `--bench` shows the seconds of processor and the heap of each step,
    which is how the two above were found.
 
@@ -827,9 +736,8 @@ and the coins step from 96 to 232. The machine was shared during every
 run, so the seconds of processor are the figures to trust. The columns
 without the SHA instructions are this machine told not to use them
 (`HASKOIN_STORE_SHA256`): its cores are otherwise not those of the
-server. Of the processor time of the coins step, three quarters are now
-MuHash3072 itself, 3.8 µs for each coin with the C kernel that
-haskoin-core has since the table further up.
+server. Of the processor time of the coins step, three quarters were
+then the hash of the coins, which the step no longer computes.
 
 ### What this says of the owner's server
 
@@ -843,8 +751,7 @@ was measured here, on 4 cores that do nothing else.
 | --- | --- | --- |
 | Scan | 22 to 25 minutes | 10,000 s of processor times 46/87 with AVX2, on 4 cores; the drive alone needs 9 minutes for the 246 GB written |
 | Join, ids, addresses | 8 to 18 minutes | 1,077 s on 1 December, unchanged; less by as much as they waited for a core |
-| Headers | 1 minute | 45 s on 1 December, one core |
-| Coins | 6 to 9 minutes | 162 million coins at 6 µs, the ids of their transactions, 766 GB read at 2.75 GB a second: 4.6 minutes of the drive at least |
+| Coins | 6 to 9 minutes, less now | 162 million coins, the ids of their transactions, 766 GB read at 2.75 GB a second: 4.6 minutes of the drive at least; the estimate counted the hash of the coins |
 | Load | 1 to 2 minutes | 218 s on 1 December, half the processor time since |
 | The decryption of the drive | 3 minutes | 2,264 GB through AES-XTS on the same cores, at a guessed 3 GB a second for a core; the figures above do not count it |
 | **Whole** | **41 to 58 minutes** | |
@@ -856,10 +763,10 @@ and a half: the scan 50 minutes, the coins 13, the rest as it was.
 
 What would give room: the scan is still half SHA-256 on that processor
 and half the walk over the bytes, and neither was profiled there; the
-join and the addresses were not looked at; MuHash3072 is in haskoin-core.
+join and the addresses were not looked at.
 
 What is not known at all: Bitcoin Cash at scale (its blocks are 220 GB,
-its coin set smaller, its hash 1.5 times slower for each coin); the node
+its coin set smaller); the node
 writing to the same drive during the bootstrap.
 
 ### The second round
@@ -875,7 +782,6 @@ the live stores (a load average of 8.9). It used 2.76 cores on average.
 | Join | 209 | 547 |
 | Ids | 75 | 161 |
 | Addresses | 458 | 1,358 |
-| Headers | 46 | 46 |
 | Coins | 1,112 | 3,055 |
 | Load | 71 | 201 |
 | Block index | 12 | 13 |
@@ -897,8 +803,7 @@ takes the ids, and no witness id is computed. Each level of the tree under a win
 one batch of AVX2; the few levels above are hashed one pair at a time.
 
 **What changed**, each with the same coins before and after
-(`11cce306...f01b`) and the same files (`Settled` and
-`Store.Bootstrap` specs):
+and the same files (`Settled` and `Store.Bootstrap` specs):
 
 1. SHA-256 with AVX2: the words of the eight blocks are loaded with one
    load for each block and a transposition in registers, where they were
@@ -943,12 +848,6 @@ little margin.
 
 **Not changed, and why:**
 
-- MuHash3072 of haskoin-core: 2.51 µs for each coin in its C kernel
-  here (`haskoin_muhash_mul_keys`, 256 coins a call), plus a SHA-256 of
-  the coin in Haskell. A product as fast as GMP's (0.9 µs against 1.7,
-  measured in haskoin-core) and the SHA-256 of the coins in batches would
-  save some 1.5 µs a coin, about 4 minutes of processor and 1.5 minutes
-  on the clock on the server. It belongs to haskoin-core.
 - The join and the addresses: their kernels already ask for memory
   ahead (join) or sort in place (addresses); neither was profiled on the
   real chain, which this machine does not have. The addresses step took
@@ -964,8 +863,7 @@ The second round left an estimate of 57 to 59 minutes on the owner's
 server, too close to the hour. This round looked at the steps after the
 scan: the addresses (1,358 seconds of processor), the join (547) and the
 ids (161), then at what can run at once. Each change gave the same coins
-(`11cce306...f01b`) and the same settled files, byte for byte, on the
-made-up chain.
+and the same settled files, byte for byte, on the made-up chain.
 
 **Where the steps after the scan spend their time.** `--bench` now prints
 the threads of the join, the ids and the addresses, as it did those of
@@ -990,10 +888,8 @@ no cache holds.
    ns a record, the records of the ids 38 to 33, the history records 44
    unchanged. The ids plan the spares in their memory
    (`TxidsPlan.planMemory`).
-2. The headers run beside the coins, in a thread of their own: 46 seconds
-   on one core on the server, which the coins, at 2.8 cores, left free.
-3. The coins run beside the addresses when the memory holds both (step
-   8): on the made-up chain inside 4 cores, the addresses and the coins
+2. The coins run beside the addresses when the memory holds both (step
+   7): on the made-up chain inside 4 cores, the addresses and the coins
    took 31.8 seconds one after the other and 31.3 at once (`--memory
    8G`, in a run that held 2.1 GB at most). On the server, the addresses and the
    coins took 1,570 seconds and 4,413 seconds of processor: four cores
@@ -1019,8 +915,7 @@ includes the other.
   cores already busy on the server, it would gain at most a minute.
 
 **Extrapolated, not measured.** The sorts take some 20 to 30 seconds off
-the addresses and the ids; the headers beside the coins up to 46
-seconds, if a core is free; the coins beside the addresses 2 to 6
+the addresses and the ids; the coins beside the addresses 2 to 6
 minutes, as the cores and the drive allow. So the run of the second
 round, estimated at 57 to 59 minutes, should take 52 to 56.
 
@@ -1028,17 +923,6 @@ round, estimated at 57 to 59 minutes, should take 52 to 56.
 largest share of their threads (5.2 of 11 seconds); and the join on the
 server took four times what its kernel takes here for each spend.
 
-## Not written yet
-
-Each of these is designed, and is not in the code.
-
-1. **The rules of a block that run no script**, for the blocks up to the
-   end height (`AllButScripts` of haskoin-core). They need each block
-   decoded with its spent outputs and its place on the chain, which the
-   scan has. The design: a task for each block file, as the coins step.
-2. **A commitment pinned below the end height.** The check compares at the
-   end height only. For a lower pinned height, the coins would be carried
-   back over the blocks in between.
 ## What comes from haskoin-indexer
 
 haskoin-indexer is prior work of the same authors, under the MIT licence.
@@ -1051,12 +935,12 @@ taken as a dependency.
 | `Settled.Build`, `Settled.Files`, `Settled.Kernel`, `Settled.Scan` | as they were, renamed, on the readers of `Haskoin.Store.NodeFiles` |
 | `Settled.Node.BlocksFolder` | adapted: the walks, the map and the undo data are those of `Haskoin.Store.NodeFiles`, and a folder has the disk magic of its network, so that the files of Bitcoin Cash Node are read |
 | The readers of the node's files, the map of the chain (`Haskoin.Store.NodeFiles`) | ported, adapted to both chains |
-| `Haskoin.Store.Bootstrap` and its modules, `cbits/haskoin_store_copy` | new |
+| `Haskoin.Store.Bootstrap` and its modules | new |
 
 The kernels stay because of the budget of one hour. haskoin-indexer
 measured its scan at 1.9 GB a second inside 4 cores, on the whole chain of
 Bitcoin. The coins step of this page, which decodes with the pure readers
-of haskoin-core and hashes each coin, read 29 to 52 MB a second inside 4
-cores here: forty to sixty times less. It can afford that only because it
+of haskoin-core, read 29 to 52 MB a second inside 4 cores when it was
+measured, with the hash of each coin besides: forty to sixty times less. It can afford that only because it
 decodes one transaction in ten on a main network, and "Measured" says
 what it still costs.

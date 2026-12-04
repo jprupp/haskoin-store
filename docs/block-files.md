@@ -16,8 +16,8 @@ block is. A raw block is one read of a file.
 The files are the node's own when the store follows a node on its machine
 ([shared-files.md](shared-files.md)): the store reads them where they
 are, and keeps none. This page is about the other case, files of the
-store's own: a store of peers, a store whose node is on another machine,
-or one started with `--own-blocks`. Because the format is that of the
+store's own: a store whose node is on another machine, or one started
+with `--own-blocks`. Because the format is that of the
 nodes, one reader serves both cases (`BlockReader`), and Bitcoin Core can
 `-reindex` from the store's files. A block is written and synced to the
 disk before the database names it, so a crash leaves nothing that the
@@ -54,7 +54,7 @@ The shared words (store, node, the chain, the tip) are in
 
 | What | Where |
 | --- | --- |
-| Each block, as the peer sent it | a record of a block file |
+| Each block, as the node gave it | a record of a block file |
 | The coins each block spent | a record of the undo file of the same number |
 | The key that masks the files (Bitcoin only) | `xor.dat`, 8 bytes, made at random with the folder |
 | The place of the records of each block | the database, key `0x17` and the hash, in the column family of the blocks |
@@ -79,10 +79,11 @@ does: one folder, one store.
 
 ## Why the format of the nodes
 
-The store needs its own copy of each block. Before this, a raw block was
-made again from its transactions in the database, a hundred at a time,
-and the undo data did not exist: undoing a block meant reading its
-transactions and the transactions that they spent.
+The store needs its own copy of each block, when it does not read its
+node's: a raw block made again from its transactions in the database, a
+hundred at a time, is slower than one read from a file, and a store that
+kept no undo data would have to read a block's transactions and those
+that they spent to undo it.
 
 The format of the nodes was chosen over one of our own:
 
@@ -102,13 +103,15 @@ and the files say nothing that the store needs to find a block.
 
 ## How a block is written
 
-1. The import reads the coins that the block spends, as it always did.
-   Each is an unspent output of the database with its amount, its script,
-   the height of its block and its place in it; a coinbase is the first
-   transaction of its block. That is all the undo data needs.
-2. The block is validated with those coins ([validation.md](validation.md)).
-   Its undo data is made from the coins that validation says it spends,
-   and the block (`undoFromChanges`).
+1. The import reads the coins that the block spends
+   ([block-import.md](block-import.md)). Each is an unspent output of the
+   database with its amount, its script, the height of its block and its
+   place in it; a coinbase is the first transaction of its block. That is
+   all the undo data needs.
+2. Its undo data is made from those coins and the block
+   (`undoFromChanges`). The node judged the block: nothing is checked
+   here, and a coin that the database lacks makes the import fail
+   (`Orphan`).
 3. The block record goes at the end of the current block file, and the
    undo record at the end of the undo file of the same number.
 4. Both files are synced.
@@ -154,7 +157,7 @@ of them, and repairs:
 
 | What a crash left | What the store does |
 | --- | --- |
-| A record after the size that the database has, whole or cut short, with or without its undo record | cuts the file to its size; the block is imported again from a peer |
+| A record after the size that the database has, whole or cut short, with or without its undo record | cuts the file to its size; the block is imported again from the node |
 | Files numbered after the last one that the database knows: a roll whose batch was never written | removes them |
 | Zeros reserved after the records | cuts them, without a word, and reserves again with the next block |
 | A file shorter than the database says (a disk that lost what it said it had synced, or a hand) | cuts it after its last whole record, drops the places that point past that, and says so; those blocks are served from the database, as before the files |
@@ -228,7 +231,6 @@ transactions pays the syncs alone, a few milliseconds.
 - **Transaction bodies out of RocksDB.** A transaction is then read from
   its block in the files, at a place that the index gives.
 - **Undo from the files.** A reorganisation then undoes a block with its
-  undo record, without reading the transactions that it spent. Today the
-  record is read to check what the revert gives back, coin for coin
-  ([validation.md](validation.md)).
-- **Serving blocks to peers**, from the same files and the same readers.
+  undo record, without reading the transactions that it spent. Today a
+  revert reads the transactions of the block, and the coins that it had
+  spent, from the database; it reads no undo record.

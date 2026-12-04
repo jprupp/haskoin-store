@@ -1,8 +1,10 @@
 # Importing a block in stages
 
-How the store writes a block to its database, and why it is built this
-way. The code is `Haskoin.Store.Logic` (`importBlock`) and
-`Haskoin.Store.Database.Writer` (the read cache and the reads ahead).
+How the store writes a block that its node gave it to its database, and
+why it is built this way. The code is `Haskoin.Store.Logic`
+(`importBlock`, and `revertBlock` for the way back) and
+`Haskoin.Store.Database.Writer` (the read cache and the reads ahead). The
+follower that calls them is described in [node.md](node.md).
 This page describes the code; it is not part of the package.
 
 ## In short
@@ -13,12 +15,11 @@ thousands of small reads, made one at a time. Now a block goes through
 four stages: work out what the block alone tells, read what it needs
 many keys at a time, apply the rules in memory, and write every change
 at once. Balances and spenders are changed without being read. The
-rules of the network are checked in a stage of their own, before any
-change ([validation.md](validation.md)): the indexes read nothing to
-check a block. The cost: a balance
+store checks no rule of the network: the node that gave the block judged
+it, so the indexes read nothing to check a block. The cost: a balance
 that recent blocks changed takes a few microseconds more to read, an
-older store cannot open the database, and a block that is not valid is
-promised only that it is written whole or not at all.
+older store cannot open the database, and a block that breaks what the
+node promises is promised only that it is written whole or not at all.
 
 The database holds the chain and nothing else. The mempool is the pool in
 Redis ([one-fleet.md](one-fleet.md)), so the import never meets an
@@ -157,22 +158,20 @@ older store cannot open the database. The formats are in the Haddock of
 
 ## What the indexes do not check
 
-A store validates each block before this page begins: a stage between
-the read ahead and the rules of the indexes runs the rules of the
-network on the block, with the coins that the read ahead brought
-([validation.md](validation.md)). A block that fails writes nothing. So
-the rules of the indexes can take it that the transactions of a block
-are valid:
+The store validates nothing. The blocks that it imports are those of the
+node that it follows, which judged them ([node.md](node.md)): no stage
+runs the rules of the network on a block, and the store keeps no state of
+those rules. So the rules of the indexes can take it that the
+transactions of a block are valid:
 
 - every output that the block spends is unspent in the chain, or made by
   a transaction of the block itself;
 - no output is spent twice.
 
-They once checked that themselves, before the store validated, and each
-check was a read of the database for every input. The worst were blocks of mainnet whose
-inputs mostly spend outputs of the same block. Those outputs are not in
-the database, and looking for them took up to ten seconds of one block.
-So:
+An import that checked that itself would read the database for every
+input. The worst were blocks of mainnet whose inputs mostly spend outputs
+of the same block. Those outputs are not in the database, and looking
+for them took up to ten seconds of one block. So:
 
 - **No spender of the chain is read.** Spenders are written as merge
   records.
@@ -182,14 +181,15 @@ So:
   the place of the earlier. A transaction with an input cannot be
   confirmed twice, since its input is spent.
 
-`importBlock`, the import without validation, is kept for tools and
-tests that make their own blocks. A block that breaks the assumption
-there is promised one thing: it is written whole or not at all. It is
-still refused whenever the import cannot read what it needs:
+A block that breaks the assumption is promised one thing: it is written
+whole or not at all. It is still refused whenever the import cannot read
+what it needs:
 
 - An input that does not exist, that the chain has spent, or that an
   earlier transaction of the block spent, is not there to read. The
-  block is an orphan.
+  block is an orphan (`Orphan`). For the follower that means that the
+  store's coins are not the node's chain: it stops, and only a new
+  bootstrap mends them ([node.md](node.md), "What stops the store").
 - A transaction that spends one output twice stops the batch when it
   comes to spend what it just spent. That look is in memory, and the
   benchmark took as long without it.

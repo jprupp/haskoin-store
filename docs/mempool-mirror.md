@@ -5,8 +5,8 @@ follows, on Bitcoin Core and on Bitcoin Cash Node, what it guarantees on
 each, and how that is known. The code is one pure machine,
 `Haskoin.Store.Mirror`, and the runner that puts it to work in the store,
 `Haskoin.Store.Mirror.Run`. [fleet-mempool.md](fleet-mempool.md) has the pool
-that the mirror changes, and [publishing.md](publishing.md) how a store that
-follows a node publishes.
+that the mirror changes, and [publishing.md](publishing.md) how a store
+publishes.
 
 ## In short
 
@@ -508,9 +508,12 @@ move of the tip would fetch it all again.
   batch with no limit on the fee (each was in a mempool already). A call
   that fails is `Failed`.
 - `Resubscribe`: the session of the link ends, and the link makes another.
-- `Add`: an offer to the pool, with nothing judged
-  (`memberOfferMirrored`), and the transaction recorded in the store's
-  database if the pool took it.
+- `Add`: an offer to the pool, with nothing judged (`memberOffer`), and
+  the transaction recorded in the store's database if the pool took it.
+  The offer says what became of the transaction (`OfferResult`): `Pooled`,
+  and a record is written; `InBlock`, which the machine hears as taken,
+  since a block of the store has the transaction and nothing is owed; and
+  `Orphaned`, `Coinbase` and `Again`, which it hears as refused.
 - `Remove`: a withdrawal from the pool with what spends from it, and the
   record deleted. If a move of the tip holds the pool, nothing is changed,
   and the machine hears `NotRemoved`.
@@ -557,22 +560,46 @@ The keeper says how its mirror stands, and writes it to Redis, for as long
 as a lease, each time it changes. The others read it at each turn. A pool
 that no store keeps is not in sync, and dirty. The mempool is never unknown.
 
+The `mempool` section of `/health` shows (`Haskoin.Store.NodeHealth.healthBody`):
+
 | Field | Meaning |
 | --- | --- |
-| `sources`, `sourced` | 1 and true while the keeper's machine is linked |
 | `dirty` | the machine is dirty, or not linked |
 | `synced` | not dirty, and the machine has been in sync since it last was dirty |
 | `primed` | has been synced since the store started |
 | `known` | ids wanted or in a fetch |
 | `held` | ids that the machine holds (M1) |
+| `text` | the same, for people: whether the shared mempool holds what the node's holds, whether it may have missed some, and how many transactions are on the way |
+
+The node is the one source, so the section does not show `sources` or
+`sourced`.
 
 ### Double-spend proofs
 
-On Bitcoin Cash Node the keeper reads the node's proofs (`getdsprooflist
-1`) when the node publishes one (`hashds`) and after each reading, which a
-block causes, and writes them whole to Redis, where `/dsproof` reads them
-(`Haskoin.Store.Fleet.Proofs`). A proof whose transaction left the mempool
-is gone from the node's list, and from Redis at the next reading.
+On Bitcoin Cash Node the keeper reads the node's proofs as the node shows
+them (`getdsprooflist 3`, `proofList` of `Haskoin.Store.Mirror.Node`) when
+the node publishes one (`hashds`) and after each reading, which a block
+causes. It writes the whole set to Redis at once
+(`Haskoin.Store.Fleet.Proofs`):
+
+- Each proof is kept as the node's object, whole, and filed under its id,
+  and the id of its transaction points to it. The store reads three
+  fields of it, the id, the transaction and the coin that both spenders
+  spend, and decodes nothing else: a decoder of its own could only
+  disagree with the node.
+- `/dsproof` lists the ids, and `/dsproof/:id` serves the node's object
+  as it is, by the id of the proof or by that of its transaction.
+- The object has no `hex`, which only verbosity 1 shows and which comes
+  without the other fields, and no `descendants`: those are the
+  transactions of the mempool that spend the one of the proof, and they
+  change with every transaction that enters or leaves the mempool, while
+  the proofs are read again only when one comes or a block does. Kept,
+  they would soon be wrong. A client finds them from the transaction of
+  the proof.
+- A proof whose transaction left the mempool is gone from the node's
+  list, and from Redis at the next reading.
+
+Bitcoin has no proofs, and the set stays empty.
 
 ### No clock
 

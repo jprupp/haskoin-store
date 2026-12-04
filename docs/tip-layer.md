@@ -47,46 +47,36 @@ lists the rest.
 ## Starting from a bootstrap
 
 Written (`Haskoin.Store.TipLayer.Start`), and tested against Bitcoin Core
-and Bitcoin Cash Node (`TipLayer.StartSpec`): the hash of the coins that
-the store carries, and the coins of its database, are the node's after
-spends of settled outputs and a reorganisation.
+and Bitcoin Cash Node (`TipLayer.StartSpec`): the coins of the store's
+database are the node's, in count, amount, value and script, after spends
+of settled outputs and a reorganisation.
 
 A bootstrap leaves no best block in the database. The first start of a
 store sees that, and the hand-over file in the folder of the settled
-files (`DIR/NET/settled`), and **takes over** in one batch:
+files (`DIR/NET/settled`), and **takes over** (`takeOver`) in one batch:
 
 1. The best block is the block of the end height, `S`.
 2. The record of that block is written, from `blocks.dat` and the block
    files. The store reads it to know its own height.
 3. `SettledKey` says: generation 0, fold height `S`.
-4. The state that the rules carry after `S` is written. On Bitcoin there
-   is none. On Bitcoin Cash it is the state of the adaptive block size
-   limit, worked out from the size of every settled block.
-5. The running hash of the coins after `S` is written, from the file
-   `coinhash` that the bootstrap now leaves beside the hand-over. The
-   commitment of the hand-over is what that hash comes to, and cannot be
-   carried on.
 
-Then the store waits until its node has synced the headers up to `S`
-(`awaitsHeaders` in the block store). Before that it asks no peer for a
-block and reverts nothing: it could not tell whether `S` is on the best
-chain. The headers are not written by the bootstrap or by the take-over:
-the header database belongs to haskoin-node, which syncs it from its
-peers.
+The store keeps no state of the rules of the chain (the node judges the
+blocks), so nothing else is written: the next block reads of its parent
+only the best block and the coins that it spends. A store that stops
+during the take-over has a database with no best block, and takes over
+again. A hand-over of another network, or whose block the table of
+blocks or the block files do not hold, stops the start (`TakeOverFailed`).
 
-The blocks above `S` that the block files already hold are connected
-from the files, and the others come from the peers. Each goes through
-the validated import, as any block.
+Then the follower walks the node's best chain from `S`, whatever the
+source of the blocks ([node.md](node.md)): each block above `S` is
+imported as any block ([block-import.md](block-import.md)), taken from
+the node's files if the store shares them, or from its RPC. A store that
+shares the node's files records the places of each block above `S` there;
+the bootstrap named the places of the blocks up to `S` only, since the
+node had not flushed the others ([shared-files.md](shared-files.md)).
 
-A store that follows a node (`--node-rpc`) waits for no headers: it walks
-from `S` along the node's best chain ([node.md](node.md)). A store that
-shares the node's files takes each block above `S` from them, and
-records its places there; the bootstrap named the places of the blocks
-up to `S` only, since the node had not flushed the others
-([shared-files.md](shared-files.md)).
-
-A hand-over whose block is not on the best chain of headers is a
-reorganisation below the fold height: see "Reorganisations".
+A node whose best chain does not hold the block `S` has left the settled
+files: see "Reorganisations".
 
 ## Which layer holds what
 
@@ -98,7 +88,7 @@ A block is settled when its height is at or below `F`. The block **at**
 | A transaction, with its inputs and outputs | the layer of its block |
 | An entry of the history of an address | the layer of the block of the transaction |
 | The spender of an output | the layer of the block of the **spending** transaction |
-| An unspent output, for validation (`UnspentKey`) | always the database |
+| An unspent output, for the import of the next block (`UnspentKey`) | always the database |
 | An unspent output, in the list of its address | the layer of the block that **made** it |
 | A balance | the settled files, plus a delta in the database |
 | A block (`BlockKey`, `HeightKey`) | the layer of the block; the block at `F` is in both |
@@ -107,7 +97,7 @@ A block is settled when its height is at or below `F`. The block **at**
 
 | Key | Before | Now |
 | --- | --- | --- |
-| `UnspentKey` | every unspent output | every coin of the nodes: not an output that can never be spent, nor one of the genesis block, as a bootstrap writes them. The value holds the height of the block that made the output, the position of the transaction in that block, the amount and the script. |
+| `UnspentKey` | every unspent output | every coin of the node's set: not an output that can never be spent, nor one of the genesis block, as a bootstrap writes them. The value holds the height of the block that made the output, the position of the transaction in that block, the amount and the script. |
 | `TxKey` | every transaction | the transactions of tip blocks |
 | `AddrTxKey` | every transaction of every address | those of tip blocks |
 | `AddrOutKey` | every unspent output of every address | the unspent outputs that tip blocks **made** |
@@ -166,11 +156,11 @@ every output, must be those of the naive index.
 
 ## What the import writes
 
-`Haskoin.Store.Logic.acceptBlock`, for a block above `F` (`connectTx`).
+`Haskoin.Store.Logic.importBlock`, for a block above `F` (`addChainTx`).
 For each transaction:
 
-- Each output that it makes: `UnspentKey` if it is a coin of the nodes
-  (`storeCoin`), `AddrOutKey`, and a merge to `BalKey` (amount, one
+- Each output that it makes: `UnspentKey` if it is a coin of the node's
+  set (`isCoin`), `AddrOutKey`, and a merge to `BalKey` (amount, one
   unspent output, amount received). An output that can never be spent
   has no address, so it has no `AddrOutKey` either.
 
@@ -194,8 +184,8 @@ of an earlier block, so it needs none below `F`.
 
 ## What the revert writes
 
-`Haskoin.Store.Logic.disconnectBlock`, for the best block when it is above
-`F` (`disconnectTx`). It is the import backwards:
+`Haskoin.Store.Logic.revertBlock`, for the best block when it is above
+`F` (`removeChainTx`). It is the import backwards:
 
 - The outputs that the block spent come back under `UnspentKey` from the
   record of the spending transaction (amount and script) and from
@@ -215,7 +205,8 @@ The revert of the block at `F` is refused (`BelowFold`): see
 **Written**: the pure rule (`foldTo`), the files
 (`Haskoin.Store.Settled.Fold`, adapted from haskoin-indexer), the batch
 of the database (`Haskoin.Store.TipLayer.Fold`), and the call from the
-block store after each block that it connects (`foldIfDue`).
+follower after each block that it imports (`foldIfDue` of
+`Haskoin.Store.BlockStore.Import`).
 
 How it is known: tested.
 
@@ -261,7 +252,7 @@ of base and 27 MB of recent files (`bootstrap-chain join STORE`) took
 2.9 seconds and 0.73 GB; the folds after it took as long as before.
 
 **Extrapolated, not measured**: a fold of 6 blocks of mainnet Bitcoin
-takes about 8 to 10 seconds and half a gigabyte, beside the block store,
+takes about 8 to 10 seconds and half a gigabyte, beside the importer,
 plus the writing of up to 256 MiB of recent files. A join on mainnet
 reads and writes the 67 GB of base files; haskoin-indexer measured one to
 two minutes for the same code, and this store has not measured it at
@@ -303,12 +294,12 @@ How this is known: tested (`TipLayer.FoldSpec` for the check of the
 options; `TipLayer.StartSpec` for a reorganisation of `D` blocks
 followed and one of `D + 1` refused, with `D` = 100 and `N` = 10).
 
-**The block store does not wait for a fold.** Steps 1 to 5, and the
+**The importer does not wait for a fold.** Steps 1 to 5, and the
 plan of the batch of step 6 (`planFold`), run in a thread of their own
 (`prepareFold`): they read only blocks a fold depth below the tip, which
-no import and no revert changes. The block store goes on importing
+no import and no revert changes. The importer goes on importing
 blocks, and requests go on being answered from their views. When that
-thread is done, the block store writes the batch at its next block or
+thread is done, the importer writes the batch at its next block or
 clock tick (`finishFold`, which reads each balance as it is then), and
 steps 6 and 7 take a few seconds of its loop. A generation above the
 current one is never retired while its files are being made.
@@ -359,13 +350,13 @@ recent files into a new base, and the recent files are empty again
   `joinAt` bytes: 256 MiB by default (`SettledConfig.joinAt`). On
   mainnet they grow by about 22 MB a day, so a join comes every week or
   two, and a fold writes at most 256 MiB of recent files.
-- It runs beside the block store, as the files of a fold do, and never
+- It runs beside the importer, as the files of a fold do, and never
   at the same time as a fold: both make the next generation.
 - Its files are the base files that a bootstrap to the same height
   writes, byte for byte, under names of the new generation
   (`txids-base-gG`, `addresses-base-gG`), and the manifest of that
   generation names them and no recent file.
-- The block store then names the new generation, at the same fold
+- The importer then names the new generation, at the same fold
   height, in one batch (`finishJoin`). The files of the generation
   before, its base and recent files, go when no view names it, as after
   a fold.
@@ -390,7 +381,7 @@ How this is known: sampled. The properties of
 `Views.ReadersSpec` run random takes, reads and folds: no generation is
 retired while a request reads a view of it, none twice, never the
 current one, and once every view is gone only the current one is left.
-The block store deletes them after each block (`removeGeneration`).
+The importer deletes them after each block (`removeGeneration`).
 
 Every reader of the settled files is a view: the queries of a request
 (`layeredRead`) are made inside `withViewAt`, the cache of xpubs builds
@@ -398,7 +389,7 @@ its entries inside a view too, and the readers outside a request
 (`chainRead`) read the database alone, no settled file. So the count of
 views is the count of readers. The generations that requests opened are
 kept open by `Haskoin.Store.Settled.Generations`, a later one on the
-tables of the base files of the one before; the block store closes a
+tables of the base files of the one before; the importer closes a
 generation there when it retires it (`forgetGeneration`), then deletes
 its files. How this is known: by construction for the list of readers
 (the callers of `layeredRead`); tested for the opening of generation 1
@@ -410,9 +401,9 @@ generation holds its table of blocks: 180 bytes a block, with the hash
 of each and an index of the hashes, some 228 bytes a block of the whole
 chain (77 MiB on the testnet4 of Bitcoin Cash, 0.22 GB on mainnet). A
 generation is opened by whatever reads through a view first: a request
-that is not light (`/health`, `/peers` and `/events` take no view), the
+that is not light (`/health` and `/events` take no view), the
 filters of `/events` that name an xpub, a build of the cache of xpubs,
-and the join of the block store. It stays open until it is retired. The
+and the join of the importer. It stays open until it is retired. The
 views that the member keeps (those of its last 6 blocks, of its last
 report and of the fleet tip) and those that a request is reading name
 two generations after most folds, three at times, and one more for each
@@ -478,28 +469,33 @@ due only when `min(own best, fleet tip)` is `D + N` above `F` (`foldDue`).
 So a reorganisation of up to `D` blocks never reaches a settled block.
 
 A deeper one would need the settled files carried back. The store does
-not do it. The block store asks, before it reverts or asks for a block,
-whether the block at `F` is on the chain that it follows
-(`awaitsHeaders`). When the header chain has that block on a branch that
-the followed chain left, the store:
+not do it. Before the follower takes a block back, it asks the node
+whether the block at `F` is still on its best chain (`next` of
+`Haskoin.Store.Follow`, `LeavesSettled`). When the node's best chain has
+left that block, the store:
 
-1. logs once, as an error, the tip of the new chain, the fold height,
-   and what an operator must do: a new bootstrap from a node on the new
+1. logs once, as an error, the node's best block, the fold height, and
+   what an operator must do: a new bootstrap from a node on the new
    chain;
-2. reverts nothing and asks for no block;
+2. reverts nothing and takes no block in;
 3. goes on answering every request from the chain that it has, which
-   stays one consistent state.
+   stays one consistent state, and says in `/health` that it follows no
+   more (`following` false, `stop` giving the reason).
 
-Should the followed chain come back to the block at `F`, it follows it
-again. The same test makes a store that took over wait for the headers
-of its block.
+Should the node's chain come back to the block at `F`, the next walk
+finds it right and the store follows it again ([node.md](node.md), "What
+stops the store").
 
 How this is known: tested against both nodes (`TipLayer.StartSpec`). A
 store with `D` = 100 folds until its tip layer holds 100 blocks exactly.
 The node then leaves the block at `F`, a reorganisation of 101 blocks:
-the store logs the refusal and keeps its best block, its fold height and
-the hash of its coins. The node comes back to the store's chain, and the
-store follows it again. Then a reorganisation of 100 blocks is followed.
+the store logs the refusal, never goes below the block at `F` nor onto
+the new chain, and keeps its fold height. (A node that is told to forget
+blocks takes them off one at a time, and the store may follow it down a
+few blocks of its tip layer before the settled block leaves the node's
+best chain, as it follows any shallower reorganisation.) The node comes
+back to the store's chain, and the store follows it again. Then a
+reorganisation of 100 blocks is followed.
 
 The revert of the block at `F` is still refused in
 `Haskoin.Store.Logic` (`BelowFold`), as a second guard.
@@ -531,7 +527,7 @@ revert takes a tip block's tokens out as before.
 
 How this is known: tested end to end on Bitcoin Cash Node
 (`EndToEndSpec`): a store on a bootstrap answers every token route, for
-categories made below and above the end height, as a store synced over
-P2P.
+categories made below and above the end height, as a store that
+imported every block from the genesis block.
 
 See also the status of each part above.

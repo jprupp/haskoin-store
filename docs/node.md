@@ -1,8 +1,9 @@
 # Following a node
 
 How a store follows a full node of its operator, through the node's RPC
-and its ZeroMQ socket (`--node-rpc` with `--node-zmq`), with no
-peer-to-peer connection. The code is `Haskoin.Store.Node.Link` (the
+and its ZeroMQ socket (`--node-rpc` with `--node-zmq`): the only way a
+store runs. The store takes no part in the peer-to-peer network. The code
+is `Haskoin.Store.Node.Link` (the
 link), `Haskoin.Store.Follow` (the plan, pure), `Haskoin.Store.Follower`
 (the follower) and `Haskoin.Store.NodeZmq` (the subscriber).
 
@@ -10,27 +11,32 @@ link), `Haskoin.Store.Follow` (the plan, pure), `Haskoin.Store.Follower`
 
 The store takes the node's best chain and its mempool, and believes
 them: the node is the judge of what it takes, and the store checks
-nothing of the rules of the chain. It asks the node through its RPC, and
+nothing of the rules of the chain, nor of any transaction. It asks the node through its RPC, and
 hears what changes through its ZeroMQ socket. It reads nothing on a
 clock while all is well.
 
 Both are needed. The store refuses to start with one and not the other,
-and says why:
+and says why (`nodeMode` of `Haskoin.Store.Manager.Node`, and `main` of
+`app/Main.hs`):
 
 | Given | What the store does |
 | --- | --- |
-| `--node-rpc` and `--node-zmq` | It follows the node, and has no peers |
+| `--node-rpc` and `--node-zmq` | It follows the node |
 | `--node-rpc` alone | It does not start: nothing would say when the node moves, and it asks nothing on a clock |
 | `--node-zmq` alone | It does not start: it could ask nothing |
-| `--node-rpc` with `--peer` or `--discover` | It does not start: a store that follows a node has no peers |
-| neither | It takes blocks and transactions from peers, until every store follows a node |
+| neither | It does not start: it says that it needs both |
 
-A store that follows a node serves no peer and asks none. It publishes
-transactions through the node's RPC ([publishing.md](publishing.md)).
+The store does not take part in the peer-to-peer network: it serves no
+peer and asks none, and the options of that mode (`--peer`, `--discover`
+and the rest) do not exist. It publishes transactions through the node's
+RPC ([publishing.md](publishing.md)), and keeps its mempool as that of the
+node ([mempool-mirror.md](mempool-mirror.md)). The node is run by its
+operator, on this machine or another; until the store runs one itself
+(`embedded` of `/health` is false), it needs one to follow.
 
 ## Words used here
 
-The shared words (store, node, peer, the pool) are in
+The shared words (store, node, the pool) are in
 [README.md](README.md). This page adds these.
 
 | Word | What it means here |
@@ -178,11 +184,26 @@ that the tests can shorten them.
 
 ## What `/health` says
 
-The peers section counts no peer, and names the two connections in
-`nodes`: `{"kind": "json-rpc", "connected": …}` and
-`{"kind": "zmq", "connected": …}`. While the RPC is connected no peer is
-needed: `min` is 0, and `min-peers` says what `--min-peers` is. While it
-is not, `min` is `--min-peers`, and the check of the peers fails.
+The body has a `node` section (`healthBody` and `nodeJSON` of
+`Haskoin.Store.NodeHealth`), in place of a section of peers:
+
+| Field | True when |
+| --- | --- |
+| `rpc` | the node answered its last call of the RPC |
+| `zmq` | the subscription to its ZeroMQ messages is made |
+| `synced` | the node says that it is out of its initial block download |
+| `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)) |
+| `embedded` | the store runs the node itself: false until it can |
+| `shared` | the store reads the node's block files and keeps none of its own ([shared-files.md](shared-files.md)) |
+| `ok` | `rpc`, `zmq`, `synced` and `following` are all true |
+
+`text` is a sentence for people: the state of each check and of the
+setup. `stop` is there exactly when `following` is false, and says why
+the follower stopped.
+
+The `ok` of the whole body is true when the node's `ok` is, the database
+keeps up with the node's headers, the best block is recent, and the
+database takes writes (`healthOK`).
 
 Each request of `/health` asks the link to look at the node (a call of
 `getblockchaininfo`), and is answered without waiting for it, from what
@@ -193,22 +214,31 @@ server works out by its own clock asks nothing of the node.
 
 ## What stops the store
 
-These stop the following, log an error, and fail `/health` by its
-`consensus` section, with why:
+The follower (`Haskoin.Store.Follower`) stops following for the causes
+below. Each logs an error once for each new reason, makes `/health` say
+that the store is not following (`following` false, with `stop`), and
+leaves the store answering from its own chain all the while. The
+follower records how each can end (`StopKind`):
 
-| What | Until |
-| --- | --- |
-| The node's best chain leaves the settled block | a walk finds the node back on it; else a new bootstrap |
-| The node gives bytes that do not hash to the block asked for | a walk finds the node right |
-| The node's files do not give a block that the node has: its bytes are not the block, or no undo record whose checksum fits it is there (a store that shares them) | a walk finds the files right |
-| The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's ([shared-files.md](shared-files.md)) | the store is started again; only a new bootstrap mends it |
-| The node is on another network: by its first block (`getblockhash 0`), or by its kind (`/Satoshi:` for Bitcoin, `/Bitcoin Cash Node:` for Bitcoin Cash, in the `subversion` of `getnetworkinfo`) | a session finds it right |
-| The node is pruned (`getblockchaininfo`) | a session finds it right |
-| An import fails, as when the store lacks a coin that a block spends: its coins are not the node's chain | the store is started again; only a new bootstrap mends it |
+| Cause | Kind | How it ends |
+| --- | --- | --- |
+| The node's best chain leaves the settled block (`LeavesSettled`) | `Walked` | By itself, at the first walk that finds the node's best chain holding the settled block again: any event that wakes the follower makes that walk. Otherwise only a new bootstrap follows the new chain |
+| The node gives bytes that do not hash to the block asked for (`WrongBytes`) | `Walked` | By itself, at the first walk that is given the right bytes |
+| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record whose checksum fits it is there, or a block of the tip layer that the node has is not in them (a store that shares them) | `Walked` | By itself, at the first walk that finds the files right (the check of the tip layer is made again at each walk until it passes) |
+| The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | By itself, at the first walk that can read them |
+| The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's (`SettledMoved`, `DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Not by itself: it lasts until the store is started again, and only a new bootstrap mends what the store recorded of the files |
+| The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, found by a session of the link, `followerRefuse`) | `Unfollowable` | By itself, at the next session that finds the node right (`followerAccept`). The follower walks not at all until then. A request of `/health` makes the link look at the node again, which ends the session and starts another one second later; no clock does it |
+| An import or a revert fails (`ImportFailed`), as when the store lacks a coin that a block spends: its coins are not the node's chain | `Lasting` | Not by itself: it lasts until the store is started again, and only a new bootstrap mends the coins |
 
-A node that cannot be followed is looked at again when a request of
-`/health` asks next. The store goes on answering from its own chain all
-the while.
+A stop of kind `Walked` is cleared by the walk that follows the node
+again (the log says so); the follower goes on walking at each event while
+it lasts. The first row is the only one that a reorganisation of the node
+brings about: the others are faults of the node, of its files, or of the
+store's own coins.
+
+A walk that fails for another reason (a call that the node did not
+answer, a node that is going down) is no stop: the follower logs a
+warning, and walks again at the next event.
 
 ## The mempool
 
@@ -262,9 +292,11 @@ haskoin-store --net btc --node-rpc http://user:password@127.0.0.1:8332/ \
 ```
 
 The store speaks the protocol of ZeroMQ itself and needs no library for
-it. Blocks come one call each, as hexadecimal in JSON: slower than the
-peer-to-peer protocol for the first sync of a chain, which is what the
-bootstrap is for ([bootstrap.md](bootstrap.md)).
+it. A store that shares its node's block files reads each block there
+([shared-files.md](shared-files.md)); one with block files of its own
+takes each block in one call, as hexadecimal in JSON. A whole chain is
+better taken by the bootstrap ([bootstrap.md](bootstrap.md)) than by
+importing it block by block.
 
 ## How it is known
 
@@ -275,17 +307,17 @@ Podman, but the walk, which is checked against a model.
 | --- | --- |
 | `Haskoin.Store.FollowSpec`, pure | Each step, and the walk against a node that reorganises at any moment, the walk included |
 | `publishes` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | The store's own subscriber hears what a node publishes: the id of each transaction, the hash of each block, the counters |
-| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store with no peer has the node's blocks, its mempool, what the node takes next, its next block, what a block taken back puts back in the mempool, and the new chain; it names the RPC and the socket as connected, and is healthy |
+| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store has the node's blocks, its mempool, what the node takes next, its next block, what a block taken back puts back in the mempool, and the new chain; it names the RPC and the socket as connected, and is healthy |
 | `noPeerEver`, both nodes | The same from no chain at all, on a chain of more than 2,500 blocks, with three blocks taken back |
-| `nodeStops`, both nodes | A node frozen (`SIGSTOP`) is said to be disconnected within the time of a call (three seconds in the test), and the check of the peers fails; it is followed again once it goes on (`SIGCONT`) |
+| `nodeStops`, both nodes | A node frozen (`SIGSTOP`) is said to be disconnected (`rpc` false) within the time of a call (three seconds in the test); it is followed again once it goes on (`SIGCONT`) |
 | `nodeRestarts`, both nodes | A node stopped and started again, with no request of `/health` meanwhile, is followed again, with what it took and found once back |
 | `readyAtOnce`, both nodes | The mempool is said to be in sync within seconds of a start, and after twenty blocks at once |
 | `forgets` in `Haskoin.Store.NodeAxiomsSpec` (F3), both nodes | A node told to forget a block of a coinbase alone publishes no new tip, but the id of the coinbase, and Bitcoin Core the block disconnected on `sequence`, which the store's reader of it reads |
 | `forgotten`, both nodes | A node told to forget a block of a coinbase alone is followed at once, with no request of `/health` |
 | `staleCoinbase`, both nodes | The coinbase of a block that the node took back is not shown as unconfirmed |
 | `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
-| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | The RPC without the ZeroMQ socket stops the store at once, with why; so do `--peer` and `--discover` with the RPC |
-| The peers of the health check in `Haskoin.Store.WebSpec`, pure | The check passes while the RPC is connected and follows `--min-peers` otherwise; `nodes` and `min-peers` are added and nothing is renamed |
+| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | The RPC without the ZeroMQ socket, the socket without the RPC, and neither, stop the store at once, with why; the options of the peer-to-peer mode are refused as unknown |
+| The body of `/health` in `Haskoin.Store.WebSpec`, pure | It has a `node` section and nothing of peers, consensus or warnings; `following` and `stop` say why the follower stopped; a failing check of the node fails the health, with why |
 
 Not tested against a real node: a node on another network or pruned, and
 bytes that are not the block asked for (the model has those); a first

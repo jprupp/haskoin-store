@@ -521,7 +521,7 @@ noteEpoch m = do
       modifyTVar' m.refills (+ 1)
     return lost
   when lost . m.config.note LevelWarn $
-    "Redis lost its data: the pool fills again from the peers, and xpub entries are built again on demand"
+    "Redis lost its data: the pool fills again from the node, and xpub entries are built again on demand"
   where
     key = m.keys.prefix <> "fleet:epoch"
     redis' :: R.Redis (Either R.Reply a) -> IO a
@@ -529,9 +529,9 @@ noteEpoch m = do
 
 -- | Find out whether the pool was emptied since this store's last turn
 -- ('fleetRestarts'), and if so count a refill, as 'noteEpoch' does for a
--- loss of Redis. The pool is empty then, so what the peers announce from
--- then on is fetched again; the refill brings back what they announced
--- before. The first turn only notes the count.
+-- loss of Redis. The pool is empty then, and the keeper's mirror reads its
+-- node's mempool again; the refill brings back what the pool held before.
+-- The first turn only notes the count.
 noteRestarts :: Member -> IO ()
 noteRestarts m = do
   now <- fleetRestarts m.redis m.keys
@@ -542,7 +542,7 @@ noteRestarts m = do
     when restarted $ modifyTVar' m.refills (+ 1)
     return restarted
   when restarted . m.config.note LevelInfo $
-    "The pool started again: it fills again from the node and the peers"
+    "The pool started again: it fills again from the node"
 
 -- | Take the member's turns ('memberTick'), for as long as the store runs,
 -- when the rule of 'Haskoin.Store.Fleet.turn' says: every two seconds, at
@@ -1240,8 +1240,7 @@ memberOffer m time tx =
             _ -> return (Left i.outpoint.hash)
 
 -- | The body of a transaction of the pool, if the pool has it: for the
--- filters of @\/events@, the relay of the pool to the node and the peers
--- that ask for it.
+-- filters of @\/events@ and for what the mirror gives back to the node.
 --
 -- It is read at the tip of the member's last turn, which saves a round
 -- trip. That tip is behind Redis after every move, and at a

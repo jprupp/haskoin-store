@@ -8,8 +8,8 @@ files, and what can they not answer yet?
 After a bootstrap, the database holds nothing of the chain below the end
 height ([bootstrap.md](bootstrap.md)). The history is in the settled
 files. The blocks above the fold height are in the database, the tip
-layer ([tip-layer.md](tip-layer.md) on branch `tip-layer`). The mempool
-is in Redis, as before.
+layer ([tip-layer.md](tip-layer.md)). The mempool is in Redis, as before
+([mempool-mirror.md](mempool-mirror.md)).
 
 The API does not change. Every answer is made from three layers, oldest
 first:
@@ -195,10 +195,10 @@ lists with repeats, unknown ids and ids of the tip layer.
 
 | Route | Source | Through |
 | --- | --- | --- |
-| `/address/{address}/tokens` | tip layer only, see below | `getAddressTokens` |
-| `/token/{category}/holders` | tip layer only | `getTokenHolders` |
-| `/token/{category}/unspent` | tip layer only | `getTokenUnspents` |
-| `/token/{category}/transactions` | tip layer only | `getTokenTxs` |
+| `/address/{address}/tokens` | the token indexes of the database, whole: the bootstrap fills them and no fold touches them ([tip-layer.md](tip-layer.md), "Tokens") | `getAddressTokens` |
+| `/token/{category}/holders` | the same | `getTokenHolders` |
+| `/token/{category}/unspent` | the same | `getTokenUnspents` |
+| `/token/{category}/transactions` | the same | `getTokenTxs` |
 
 ### Blockchain.info
 
@@ -220,21 +220,23 @@ lists with repeats, unknown ids and ids of the tip layer.
 | --- | --- |
 | `/mempool` | the pool (`getMempoolPage`) |
 | `/events` | Redis and memory |
-| `/peers`, `/health` | memory |
+| `/dsproof`, `/dsproof/{id}` | the double-spend proofs of the pool, in Redis, as the node shows them (`Haskoin.Store.Fleet.Proofs`) |
+| `/health` | memory |
 | `/dbstats` | RocksDB only: it says nothing of the settled files |
 | `/`, `/swagger.yaml` | the files of the package |
 
 ### The counts
 
-Of the 69 paths of `swagger.yaml`:
+Of the 70 paths of `swagger.yaml` (counted from the file as it stands):
 
 | Source | Paths |
 | --- | --- |
 | merged: settled files, tip layer and pool | 49: 8 of addresses, 11 of blocks, 7 of transactions, 5 of xpubs, 18 of Blockchain.info |
 | tip layer alone | 5: `/block/best` and its raw form, `getblockcount`, `latesthash`, `bcperblock` |
 | the pool alone | 2: `/mempool`, `/blockchain/unconfirmed-transactions` |
-| no read of the chain | 9: `/health`, `/events`, `/peers`, `/dbstats`, and 5 of `/blockchain/q` that compute from the request |
-| not answerable after a bootstrap | 4: the routes of tokens |
+| the double-spend proofs of the pool | 2: `/dsproof`, `/dsproof/{id}` |
+| no read of the chain | 8: `/health`, `/events`, `/dbstats`, and 5 of `/blockchain/q` that compute from the request |
+| the token indexes of the database | 4: the routes of tokens |
 
 Of the 49 merged paths, two have a gap: `/blockchain/rawtx` and the
 other routes that take `txidindex` (short ids), and the routes of blocks
@@ -244,8 +246,7 @@ at a height, which do not list blocks of other branches below the fold.
 
 | What | Why | What is needed |
 | --- | --- | --- |
-| The routes of tokens (`/address/{address}/tokens`, `/token/...`) | The bootstrap writes no token files: the token keys of the database cover only the blocks that the store imported itself. After a bootstrap, the tokens made below the end height are unknown. | Token files built by the bootstrap (a record for each category, and the token balance of each address), or the token keys written by the bootstrap's load step from the coins it reads. `docs/bootstrap.md`, "Not written yet". |
-| A block of another branch at a settled height | The settled files hold the main chain only (`main = true`). | Nothing, if the store accepts it: a store synced over P2P saw the stale blocks; a bootstrapped one did not. The block index of the database has every block of the files, stale ones included, but not their `BlockData`. |
+| A block of another branch at a settled height | The settled files hold the main chain only (`main = true`). | Nothing, if the store accepts it: a store that imported every block from the genesis block saw the stale blocks its node had; a bootstrapped one did not. The block index of the database has every block of the files, stale ones included, but not their `BlockData`. |
 | A transaction that was deleted or replaced before the end height | Neither the files nor the database keep them. | Nothing: since database version 22 no store keeps them; `getReplaced` comes from the pool, for 2,016 blocks. |
 | The short ids of Blockchain.info (`txidindex`, `getNumTxData`) | The file `txids` is searched by 8 bytes of an id; a short id is 51 bits of it. | A search of a range of `txids` by its first 6 bytes, with the 7th masked, as `getNumTxData` does over `TxKeyS`. Not written: the settled part of these routes answers nothing. |
 | `/dbstats` | It reports RocksDB. | A line for the settled files, if wanted. |
@@ -310,21 +311,20 @@ readers open them as haskoin-indexer opens a node's.
 | Claim | How |
 | --- | --- |
 | The readers give what a naive index of the chain gives | tested on the regtest chain of the test data, every block, transaction, output and address, and sampled for 100 random pages of 1 to 3 addresses (`Haskoin.Store.Settled.ReadSpec`, 5 seconds) |
-| Every route of a bootstrapped store answers as a store synced over P2P | tested against both nodes, with three blocks in the tip layer (`Haskoin.Store.SettledApiSpec`, 36 seconds for both): 2,941 routes on Bitcoin Core, no difference; 2,407 routes on Bitcoin Cash Node, 4 different, all of them `/token/{category}/...`, as expected |
-| A store that took over from a bootstrap, then followed a spend of a settled output and a reorganisation, answers as a P2P store | tested against both nodes (`Haskoin.Store.EndToEndSpec` of the tip layer, 274 seconds for both) |
+| Every route of a bootstrapped store answers as a store that imported every block from the genesis block | tested against both nodes, with three blocks in the tip layer (`Haskoin.Store.SettledApiSpec`). `expectedDifference` of the spec still excuses the routes `/token/{category}/...` and `/address/{address}/tokens` on Bitcoin Cash Node, a rule of a time when the bootstrap wrote no tokens: the bootstrap fills the token indexes now, and the excuse has not been tested to be needless |
+| A store that took over from a bootstrap, then followed a spend of a settled output and a reorganisation, answers as a store that imported every block | tested against both nodes (`Haskoin.Store.EndToEndSpec`) |
 | A shared record is answered as the rule says | tested, see "Two scripts with one key" |
 
 The routes compared are those of the blocks, transactions and addresses
 of the chain of the node (every one of each), with pages that cross the
 fold height, and the routes of Blockchain.info, of the mempool and of the
 token categories. Not compared: the xpub routes (the chain has no wallet
-of an xpub), `/events`, `/peers`, `/health`, `/dbstats` (not answers of
+of an xpub), `/events`, `/health`, `/dbstats` (not answers of
 the chain), and `POST` routes.
 
 ## What is not written
 
 - The short ids of Blockchain.info over the settled files.
-- Token files: the routes of a token category differ (above).
-- The readers outside of a request (`chainRead`, used by the block store
+- The readers outside of a request (`chainRead`, used by the importer
   and by the web server before it has a view of the fleet tip) read the
   database alone.

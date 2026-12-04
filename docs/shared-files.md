@@ -74,9 +74,34 @@ folder is shared only after a check:
 - a block index is beside it.
 
 A folder that is missing, unreadable, or not the node's stops the store
-with what the user can do. By default the node makes its files readable
-by its own user only (umask 077), so the usual fix is to run the store
-as the node's user.
+with what the user can do: see "File permissions" below.
+
+## File permissions
+
+The store reads files that the node creates, so who can read them is the
+node's choice, and the two nodes choose differently:
+
+| Node | Permissions of the files it creates | Source |
+| --- | --- | --- |
+| Bitcoin Core 32.1 | owner only, always: it sets `umask(0077)` at its start, and has no option to turn it off | `SetupEnvironment` of `src/common/system.cpp`, `private_umask = 0077`; no `-sysperms` in the source of that version (the option exists only in the release notes of 0.10.0) |
+| Bitcoin Cash Node 29.2.0 | owner only by default; `-sysperms` keeps the system's default permissions instead | `AppInitBasicSetup` of `src/init.cpp`: `umask(077)` unless `-sysperms` is set (declared with the options, for non-Windows builds) |
+
+So the user that runs the store must be able to read the node's files:
+
+- **Run the store as the node's user.** For Bitcoin Core this is the one
+  sure way to read its files in place. A group read on its data directory
+  does not last: each new block file and undo file is created with mode
+  0600, whatever the directory allows.
+- **Bitcoin Cash Node with `-sysperms`**: new files then take the
+  permissions that the system's umask gives them, which another user can
+  read when the umask lets it (the usual 022 does), if the node's data
+  directory lets that user in.
+- **Or use `--own-blocks`**, and the store keeps block files of its own,
+  a second copy of the chain, needing nothing of the node's files.
+
+A folder that the store cannot read stops it (`CannotRead` of
+`Haskoin.Store.Node.Locate`), with the folder and the error of the
+system.
 
 The decision is made at the first start and recorded in the database
 (`BlockModeKey`, version 26): own files, or the node's blocks folder and
@@ -268,8 +293,9 @@ made at every place, durable or not, because the reader does not know
 which places are durable. A store with files of its own makes the same
 check, and nothing moves there. The importer reads its blocks through
 the watch, which checks the hash and the Merkle root (`fetchBlock`).
-The fold, and the revert of a block whose undo record it reads, go
-through the same checked reads. The settled files
+The fold goes through the same checked reads. A revert reads no
+record of the node's files: it takes the transactions of the block and
+the coins that it had spent from the database. The settled files
 (`Haskoin.Store.Settled.Read.Txs`) hold only durable places, and check
 the undo checksum of each block as they always did.
 
@@ -297,7 +323,7 @@ the fold. The store forces no flush and keeps no clock of its own.
 
 Nothing found wrong in the node's files is repaired in silence. Each of
 these stops the following, logs an error, and fails `/health` by its
-`consensus` section, with why:
+`node` section (`following` is false, and `stop` says why):
 
 | What | When it is found | Until |
 | --- | --- | --- |

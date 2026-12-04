@@ -338,8 +338,8 @@ fleetCommitTelling tell conn keys tsize clock store seen target known path token
 -- is for good: a fleet whose stores came back together after half a day
 -- away answered nothing from then on. Emptying the pool costs the
 -- transactions that were in it until the stores fill it again: the
--- count of 'fleetRestarts' goes up, so that each store reads the mempool of its node and asks its
--- peers for theirs.
+-- count of 'fleetRestarts' goes up, so that the keeper reads the mempool
+-- of its node again.
 fleetRestart :: Connection -> FleetKeys -> Int -> Maybe Time -> Maybe ByteString -> ByteString -> IO Moved
 fleetRestart conn keys tsize clock seen target =
   advance (\_ -> return ()) conn keys tsize clock seen target D.TooLong ([], "")

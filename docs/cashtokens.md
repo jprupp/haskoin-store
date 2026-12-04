@@ -43,10 +43,6 @@ address's history, balance or unspent outputs. For example, transaction
 e3abdbdc…f5a809 of block 978,089 had no address for four of its five
 outputs.
 
-The publishing checks (`Haskoin.Store.Web.Publish`) already read the
-prefix, with a parser of their own. They refuse a transaction that
-breaks the token rules before it is sent to a node.
-
 ## What changes
 
 haskoin-core 3.0 takes the prefix off before it matches the templates,
@@ -71,9 +67,6 @@ On top of that, the store does three things:
    the coins of every output, with or without tokens.
 3. **It indexes categories.** For each category: its transactions, its
    unspent outputs, and its holders.
-
-The publishing checks now use haskoin-core's `splitTokenData` in place
-of their own parser.
 
 ## API
 
@@ -102,7 +95,9 @@ haskoin-store-data 4.0 too.
 
 ## Database
 
-The layout goes from version 23 to 24, with four new column families:
+Four column families hold the tokens. They came with version 24 of the
+layout, which the store has left behind (it runs on version 26) with the
+families unchanged:
 
 | Column family | Key | Value |
 | --- | --- | --- |
@@ -175,24 +170,20 @@ joins them again. The reason is Lua, whose numbers are exact only up to
 
 ## Where it stands
 
-All of it ships in **haskoin-store 2.0.0**, with haskoin-core 3.0,
-haskoin-store-data 4.0 and haskoin-node 2.7:
+All of it ships in **haskoin-store 2.0.0** and later, with haskoin-core 3.0
+and haskoin-store-data 4.0 or later:
 
 - **The JSON and the types**: the `token` field, `TokenBalance` and the
-  requests of the new endpoints, in haskoin-store-data 4.0.
-- **Database version 24**: the four column families. The import of a
+  requests of the new endpoints, in haskoin-store-data.
+- **The database**: the four column families. The import of a
   block writes them and a revert takes them out
   (`Haskoin.Store.Logic`). The four endpoints read them.
-- **The publishing checks**, on haskoin-core's parser.
 - **The shared mempool**: the token entries of the pool, their reads,
   and the endpoints with the pool on top. Two tests cover it. The test
   of the pool holds the script to a model over random histories. An
   integration test on a regtest chain of Bitcoin Cash Node asks the four
   endpoints through the client of haskoin-store-data, with the
   transactions in the mempool and then confirmed.
-
-Until those releases are on Hackage, each package pins a commit of the
-one below on GitHub.
 
 ## Not done
 

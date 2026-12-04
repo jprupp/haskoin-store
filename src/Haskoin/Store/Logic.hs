@@ -447,9 +447,7 @@ readAheadBlock wr pb
 -- | The rules of the import of a block, given what was worked out of it.
 -- Gives also the unspent outputs of earlier blocks that the block spent.
 -- The function says what the unspent output of an outpoint is: the batch
--- for a block that is not validated, and for one that is, the batch for
--- the outputs that the block makes and the coins of validation for the
--- others ('acceptBlock').
+-- that the import reads ('importBlock').
 applyBlock ::
   Writer ->
   Block ->

@@ -2,9 +2,7 @@
 
 What runs at the same time in a store and across a fleet, who may change
 what, and why no order of events breaks it. It ends with the rules that
-an audit of November 2026 left, and with the known limits. The threads
-of haskoin-node, on which the store runs, are in that package's own
-`docs/concurrency.md`.
+an audit of November 2026 left, and with the known limits.
 
 Read the part about a protocol before you change it, and keep this page
 in step with the code.
@@ -59,8 +57,9 @@ entry, turn) are in [README.md](README.md). This page adds these.
 | **gives way** | What a decision does when it has to wait: it writes nothing. |
 | **mark** | A field of the hash `pool:leaving`: its transaction has to leave the pool, and is still in. |
 | **take out** | Remove a marked transaction from the pool and from all that mentions it, with its mark. |
-| **offer** | A store asks the pool to take one transaction. |
-| **withdrawal**, **expiry** | Removing a transaction from the pool with all that spends from it; an expiry is that of the old ones. |
+| **offer** | The keeper asks the pool to take one transaction of its node's mempool. |
+| **keeper** | The one store of the fleet that holds the lease of the pool, and writes it. |
+| **withdrawal** | Removing a transaction from the pool with all that spends from it. |
 | **build**, **drop**, **eviction** | Writing the entry of an xpub into the cache; deleting one; deleting those of lowest priority. |
 | **member** | The part of a store that takes its turns in the fleet (`Haskoin.Store.Fleet.Member`). |
 
@@ -91,137 +90,78 @@ its way.
 A store has two halves, each started by a module of its own, and
 `Haskoin.Store.Manager` puts them together.
 
-| Half | Module | Its future |
-| --- | --- | --- |
-| The fleet | `Manager.Fleet` | stays |
-| The node | `Manager.Node` | in one of two modes; the peer-to-peer mode goes when every store follows a node |
+| Half | Module |
+| --- | --- |
+| The fleet | `Manager.Fleet` |
+| The node | `Manager.Node` |
 
 - **The fleet** is the database and its block files, the watch on its
   stalls, the member of the fleet in Redis, and the events of the fleet.
-- **The node**, for a store that follows a node (`--node-rpc` with
-  `--node-zmq`), is the link to the node, the follower that takes the
-  node's chain in, and the path into the pool
-  ([node.md](node.md)). For a store of peers, it is the peer-to-peer
-  node, the validation, the path into the pool, the block store that the
-  node feeds, and the serving of peers.
+- **The node** (`--node-rpc` with `--node-zmq`, which a store requires)
+  is the link to the node, the follower that takes the node's chain in,
+  the watch of the node's block files when the store shares them, and the
+  mirror of the node's mempool in the pool ([node.md](node.md),
+  [mempool-mirror.md](mempool-mirror.md)). The store does no peer-to-peer
+  networking and validates nothing: the node does both.
 
 The rest of the store reads the node's half through two records of
 functions, built in `Manager.Node` and nowhere else. They are the
-**seam**: the place where a new source plugs in, with no change to what
-reads it.
+**seam**: all that the rest of the store knows of that half.
 
 | Record | Who reads it |
 | --- | --- |
 | `ChainView` | the web server, and the queries by time of `Haskoin.Store.Common` |
-| `NodeHealth` | `/health` and `/peers` |
+| `NodeHealth` | `/health` |
 
 - **`ChainView`** gives the best header, a header at a height, and the
   block at a time.
-- **`NodeHealth`** gives the peers, the connections to the node that
-  the store follows, the consensus, the validation, and how the mempool
-  stands with its sources.
+- **`NodeHealth`** gives how the store stands with its node (the `node`
+  section of `/health`: the RPC, the subscription, the sync of the node),
+  why the follower stopped, how the mempool stands with the node's, and
+  how many transactions the mirror still waits for.
 
-Each field reads state that its owner keeps: the header chain of
-haskoin-node, the peer manager, the block store, the follower, the link,
-the path into the pool. A field is a read, in `IO` or in one STM
-transaction, and changes nothing, with one exception: `asked`, which a
-request of `/health` calls, and which only asks the link to look at the
-node, without waiting. So the records add no shared state and no rule to
-this page beyond the link's below.
-
-The publishing of transactions still reaches the peer-to-peer node
-itself, in that mode: it hands a transaction to the peers, and asks them
-for it (`Store.node`).
+Each field reads state that its owner keeps: the follower, the link, the
+mirror. A field is a read, in `IO` or in one STM transaction, and
+changes nothing, with one exception: `asked`, which a request of
+`/health` calls, and which only asks the link to look at the node,
+without waiting. So the records add no shared state and no rule to this
+page beyond the link's below.
 
 ## The follower
 
-A store that follows a node has no block store of peers. One thread,
-the follower's, walks the node's chain each time that it is woken
+One thread, the follower's, walks the node's chain each time that it is woken
 ([node.md](node.md#what-makes-the-store-ask-the-node)); the database is
-written by it alone, through the importer that the block store of peers
-uses too (`Haskoin.Store.BlockStore.Import`).
+written by it alone, through the importer (`Haskoin.Store.BlockStore.Import`).
 
 | State | Owner | Rule |
 | --- | --- | --- |
 | whether an event came that the follower has not walked for (`wake`) | written by the session of the link and by a probe of `/health`, cleared by the follower | one `TVar`: wakes that come while it walks are one, and the walk that follows asks the node anew |
-| the node's best block as last heard (`nodeBest`) | the follower | single writer; the chain that the web server reads and the path into the pool read it |
+| the node's best block as last heard (`nodeBest`) | the follower | single writer; the chain that the web server reads and the mirror read it |
 | why the follower stopped (`stopped`) | the follower, and the session of the link (a node that cannot be followed) | one `TVar`, written whole; `/health` reads it as its consensus |
 | whether the RPC and the subscription are up (`rpcUp`, `zmqUp`) | the link: every call of the RPC, and the subscription | one `TVar` each, written alone: a call that answers sets the RPC up, one that fails or runs out of time sets it down, which ends the session. A reader may see one of the two a moment late; nothing decides on both at once |
 | whether `/health` asked for a look at the node (`asked`) | written by a request of `/health`, cleared by the thread of the probes | one `TVar`: requests that come while a probe runs are one |
 
-## The block store
+## The database and the block files
 
-One thread, the block store's, reads one mailbox. Node events, blocks
-from peers, pongs and a clock tick all come through it. That thread
-owns:
+The follower's thread writes the chain into the database, and into the
+block files when the store keeps its own, through the importer
+(`Haskoin.Store.BlockStore.Import`). It owns:
 
 | State | Machine | Rule |
 | --- | --- | --- |
-| `sync`, the block download | `Haskoin.Store.BlockStore.Sync` | single owner |
-| `knows`, what each peer said it has | read and written by the owner | single owner |
-| the reservation of the syncing peer | haskoin-node's `Lock`, by the store's own `owner` | single owner |
-| the database | the writer, one RocksDB batch per block | single owner |
+| the chain in the database | the importer, one RocksDB batch per block | single owner: the follower's thread |
 | the block files: where the next record goes, the open files to write | `Haskoin.Store.BlockFiles`, under one lock that only the import of a block takes | single owner |
-| the marks of the blocks that failed | the chain of haskoin-node, in its header database; the block store marks (`chainMarkInvalid`) | single owner: the chain process of the node |
-| what the database says that it validated, the state of the rules after each block, the hash of the coin set | `Haskoin.Store.Validate.State`, in the batch of the block | single owner |
 
-The store asks one peer at a time for blocks, the syncing peer. A peer
-that is too slow is passed over, and the next is asked. The rules of the
-machine (`Sync`), each a property of `SyncSpec`:
-
-- **One syncing peer at most.** Only `start` and `pass` set one.
-- **A block is accepted only from a peer that was asked for it.**
-- **A peer that was asked is not forgotten.** While it is connected, it
-  is never taken for a peer that was not asked. It is the syncing peer,
-  or among those passed over, until it delivers or the timeout runs out.
-  `forget` is for a peer that disconnected. `finish` is for one that is
-  still connected, and keeps what it owes.
-- **Once each.** A peer owes each block once, and a block is wanted once.
-- **A block that the chain left is owed no more.** When the best header
-  moves to another branch, the blocks wanted that it left are dropped
-  (`abandon`), and the peers that were asked for them are excused them:
-  never disconnected for them, and a copy that comes is dropped as late.
-  A node sends nothing for a block of a branch that it marked invalid;
-  waiting for one stopped the store until the timeout.
-
-A block that no peer was asked for is not accepted by the machine, but it
-is not thrown away either: the downloader of haskoin-node fetches the
-blocks that a peer announces in a compact block, which the block store
-never hears of. Such a block goes through the import of the blocks that
-the node offers (`processOffer`): imported if it is the next block of the
-chain followed, on the block store's thread, and left to the sync
-otherwise. Its peer is kept, and noted as having the block, so that the
-sync can ask it. A store that left it to the sync alone found no peer
-that had announced the block, and stayed a block behind.
-
-**Validation shares two things with other threads**
-([validation.md](validation.md)), and both are one value swapped whole:
-
-- **The marks of the blocks that failed** are written by the block
-  store's thread alone, to the database first and then to a `TVar`.
-  Others read the `TVar` to know the followed tip: the path into the
-  pool, which asks whether the store is in sync, and `/health`. A reader
-  that sees the set a moment before a mark sees the tip of a moment
-  before, as with any new block.
-- **The script cache** is one `IORef` of an immutable value. The path
-  into the pool adds a transaction to it, and the block store's thread
-  reads it and takes out what a block confirmed, each with one atomic
-  swap. The import of a block takes the value once, before it validates,
-  and works with that. An entry that arrives during the block is not
-  seen by it, and the block runs those scripts: slower, never wrong. An
-  entry that the block takes out while the path adds it again stays, and
-  is true: an entry says only that the scripts of a transaction pass.
-
-The counts of what was validated are an `IORef` changed with
-`atomicModifyIORef'` from both threads.
+The keeper's records of the mempool are in the same database, under a
+key of their own that only the mirror's thread writes (below).
 
 A reader of the database never sees half a block: a batch is one write,
-and the web server reads through a snapshot that the block store's
+and the web server reads through a snapshot that the follower's
 thread takes right after the write (`noteBest`).
 
 A reader of the block files never sees half a record either, and takes
 no lock ([block-files.md](block-files.md)). It reads at a place that the
-database gave it, and the block store wrote and synced that place before
+database gave it, and the importer wrote and synced that place before
 the batch that names it: so a place that a snapshot has is whole on the
 disk, and nothing writes it again. Readers share descriptors that are
 open for reading, with `pread`, which reads at an offset without moving
@@ -229,34 +169,32 @@ anything that another reader uses. Sampled: `BlockFilesSpec` reads with
 eight threads, checking every byte, while one writer appends 200 blocks
 across many files.
 
-## The path of a transaction into the pool
+## The mirror of the node's mempool
 
-The block store has nothing to do with the transactions that peers
-announce and send. One thread, the runner (`Haskoin.Store.Ingest.Run`),
-owns one machine, `Haskoin.Store.Ingest`. The runner gives the machine
-everything that happens, in the order of one queue:
-
-- a peer that comes or goes;
-- what a peer announces, a transaction, a `notfound`;
-- the clock, and whether the store is in sync;
-- the answers of the pool to what the machine asked.
+The follower has nothing to do with the transactions of the node. One
+thread, the machine's (`machineThread` of `Haskoin.Store.Mirror.Run`),
+owns one pure machine, `Haskoin.Store.Mirror`, and a worker thread makes
+its calls to the node, one at a time and in the order of the requests
+(A2 of [mempool-mirror.md](mempool-mirror.md)). The machine's thread
+takes one event at a time, from one STM wait that prefers them in a fixed
+order: the subscription of the link made or gone, the end of a lease, a
+turn of the member, an answer of the node, a move of the fleet tip, a
+refill of the pool, and a message of the node.
 
 The machine decides. The runner carries out.
 
-This runner is that of a store of peers. A store that follows a node
-runs the mirror of its node's mempool instead, on the same pattern: one
-pure machine, one thread that owns it, and a worker for its calls
-([mempool-mirror.md](mempool-mirror.md#in-the-store)).
-
-[mempool-ingestion.md](mempool-ingestion.md) says what the machine
+Only the keeper runs the machine: a store that does not hold the lease
+hears nothing of the node's mempool, and reads the pool in Redis when it
+answers. [mempool-mirror.md](mempool-mirror.md) says what the machine
 guarantees, and whether each guarantee is proved, checked or tested.
 
 | State | Owner | Rule |
 | --- | --- | --- |
-| the machine: where each id is, and the window of each peer (the most requests out to it) | the runner | single owner; every change is `step` |
-| the queue of events | written by the thread that reads the node's events, read by the runner | events of peers are dropped past 20,000, and the machine is told that something was lost |
-| `state`, what `/health` reads | written by the runner after each step | one STM transaction per write |
-| the number of the next feed | the feed | read and added to in the STM transaction that tells the machine of the feed, so no number is used twice (U1) |
+| the machine: what it remembers of the node and the pool, bounded by its room | the machine's thread | single owner; every change is `step` |
+| the queue of what the node published (`heard`) | written by the thread that reads the node's messages, read by the machine's thread | one bounded queue, kept only while the store keeps the pool; a writer that finds it full waits, so the link waits and the node drops what it cannot send, which the counter of its topic shows |
+| the requests (`jobs`) and the answers (`answers`) | the machine's thread writes the requests and reads the answers; the worker the reverse | the order of two queues, and one call at a time, so the node answers in the order asked |
+| `keeping`, whether this store holds the lease | the machine's thread | one `TVar`, written alone; the thread that reads the node's messages reads it |
+| `health`, what `/health` reads of the mempool | written by the machine's thread after each step | one STM transaction per write |
 
 ## The fleet
 
@@ -308,8 +246,8 @@ that put the transaction in. If the tip moves before the script runs,
 the first answer differs: nothing is written, and the offer is decided
 again.
 
-**Why that is one step.** Redis runs the script alone (R1 of
-[mempool-ingestion.md](mempool-ingestion.md)). So the answers are all
+**Why that is one step.** Redis runs the script alone: no other command
+runs until it ends. So the answers are all
 true at one moment, that of the script. The decision depends on its
 answers and on nothing else. So the writes are what the decision would
 have written, had it run inside Redis at that moment.
@@ -355,7 +293,7 @@ asked in a few calls, and not once for each question.
 With the clock read again at each call to Redis, a move that took ten
 seconds to decide judged the ten-second lease of its own store ten
 seconds late: it found no store live and gave up, at every turn
-(item 17). An early clock is safe for what stays true: a lease that had
+(item 10). An early clock is safe for what stays true: a lease that had
 run out has run out, and one that had not is what a script that ran at
 the start would have found.
 
@@ -401,8 +339,8 @@ transactions with nothing else writing.
 
 | Decision | While another store has the floor |
 | --- | --- |
-| an offer | is late, and is made again by the path into the pool |
-| a withdrawal, an expiry | removes nothing; the next turn does |
+| an offer | is late, and is made again by the mirror |
+| a withdrawal | removes nothing; the mirror reads the node's mempool again at the next move |
 | a build of an entry of the cache | is busy, as before |
 | a drop, an eviction | leaves the entries; whoever asked finds them there |
 | another move of the tip | does not begin |
@@ -422,7 +360,7 @@ xpub was used, in a list that the move does not read.
 it was taken. With the time written only at the beginning and at each
 piece, a move that took more than ten seconds to decide lost the floor:
 the offers that it had held back were taken, and it was refused
-(item 17). So the beat is a key of its own, written from a thread of its
+(item 10). So the beat is a key of its own, written from a thread of its
 own:
 
 - **The move reads the token and never the beat.** So a beat changes no
@@ -530,46 +468,47 @@ Not known:
 | I3 | The tip moves only to a block that every live store has a view of | `report.lua` takes a report only from a store with a view of the tip, or alone; `advance` reads the agreed block |
 | I4 | The pool is emptied only when no live store could say the way | `advance` empties it for a way that the caller does not know only if the caller is the one live store (`mayEmptyAlone`), and only a store whose report was taken moves the tip |
 | I5 | A store keeps a view of the tip while it is live | `prune` decides what to keep in the STM transaction that lets views go, and a block joins the recent ones before its view is taken |
-| I6 | Whether a transaction that a node announces is fetched is whether the pool has it | the stores ask the pool alone (`fleetSettled`). A set of what the fleet had seen is no longer kept: a transaction that the pool let go and a node took again stayed out ([mempool-ingestion.md](mempool-ingestion.md), T7) |
 
 ### The member's own state
 
 | State | Who changes it | Rule |
 | --- | --- | --- |
-| `views`, with `recent`, `reported`, `tip` | the member and the block store both prune | one STM transaction per change (`keepViews`) |
+| `views`, with `recent`, `reported`, `tip` | the member and the follower both prune | one STM transaction per change (`keepViews`) |
 | `built`, announcements of builds | the listener and the requests that wait | one STM transaction per change; an xpub is in it only while a request waits |
-| `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the block store (`noteBest`); cleared by the member | `memberLoop` reads them and clears what its turn sees to in one STM transaction, so a signal that comes during a turn wakes the next |
+| `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the importer (`noteBest`); cleared by the member | `memberLoop` reads them and clears what its turn sees to in one STM transaction, so a signal that comes during a turn wakes the next |
 
 When the member takes a turn is a pure function,
 `Haskoin.Store.Fleet.turn`: none while the store is unwell, one at a new
 block, one every two seconds, and one as soon as the store is well
 again. `FleetSpec` replays any sequence of blocks, health changes and
 timers through it, and holds that a well store leaves nothing waiting. A
-turn offers no transaction. The path into the pool does, each as it
-comes (`memberOffer`).
+turn offers no transaction. The mirror does, each as the node announces
+it (`memberOffer`).
 
-### The keeper of the mempool
+### The keeper of the pool
 
-One store of the fleet holds the mempool of the node and decides what the
-pool holds ([mempool.md](mempool.md)). What runs at once, and why it
-holds:
+One store of the fleet holds the lease of the pool and writes the mirror
+of its node's mempool into it ([mempool-mirror.md](mempool-mirror.md)).
+What runs at once, and why it holds:
 
 | State | Owner | Rule |
 | --- | --- | --- |
-| `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Keeper`): set if absent or held by the caller, for ten seconds; it says which, and a keeper that finds it set anew lets its mempool go and loads the pool again |
-| the mempool of the keeper | the keeper alone | one `MVar` (`holding`): a judgement, a turn and a load each take it whole, so the mempool, the tip that it is on and what the view is owed change together |
-| the records of the mempool, key `0x48` of the store's own database | the keeper alone, while it holds the `MVar` | each step of the mempool writes what entered and what left in one RocksDB batch, before the view is told; nothing else in the store reads or writes the key, so the batch races with no other writer of it ([mempool.md](mempool.md), "When Redis loses its data") |
-| the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdraw`, which give way to the floor and to what a move left marked; what they do not write stays owed |
-| `fleet:inbox` | written by the stores that do not keep the pool, read by the keeper | each request is one `RPUSH`, taken whole by one `BLPOP` or `LPOP`: a request is judged once, by whoever keeps the pool when it is taken |
-| `fleet:answer:<number>` | the keeper writes it, the one store that asked reads it | a number drawn at random for each request; the list expires after half a minute |
+| `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Lease`): set if absent or held by the caller, for ten seconds; it says which (`TakenAnew`, `Renewed`, `NotHeld`), and a keeper that finds it set anew stops keeping and reads its node's mempool again |
+| the keeping, as the store sees it (`keeping`) | the machine's thread | one `TVar`; it takes the lease at each turn of the member, and lets it go when a timer of the length of the lease that it last renewed runs out, since another store may hold it by then |
+| the records of the mempool, key `0x48` of the store's own database | the machine's thread, while the store keeps | one RocksDB batch for each change (`changeOps`): what entered with an offer that the pool took, what left with a withdrawal, what a move of the tip confirmed or gave back. Nothing else in the store reads or writes the key, so no batch races with another writer of it ([mempool-mirror.md](mempool-mirror.md), "The store's pool, as the machine sees it") |
+| the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdrawNow`, which give way to the floor and to what a move left marked; what they do not write stays owed, and the machine hears it (`NotTaken`, `NotRemoved`) |
+| `fleet:mirror`, the keeper's status for `/health` | the keeper writes it, whole, with an expiry of one lease | one `SET` with `PX`; the stores that do not keep read it at each turn, and a pool that no store keeps reads as not in sync |
+| `fleet:dsproofs`, `fleet:dsproof-tx`, the double-spend proofs (Bitcoin Cash Node) | the keeper alone, whole, each time it reads the node's proofs | the two keys are deleted and written in one `MULTI` of Redis, so a reader sees the old set or the new, never half of each |
 
 Two keepers at once can happen only if one stalls past its lease and
-goes on: the old one can then write once more. Its write is a decision
-of the pool like any other, so it breaks no invariant of the pool (I1
-to I6); it can only leave the view holding a transaction that the new
-keeper's mempool lacks, until the new keeper compares the two again.
-Not checked by the model checker: `LeavingModel` does not know the
-keeper, which writes only with decisions that it already tries.
+goes on: its timer is an event of its own thread, so it ends the keeping
+only when that thread runs again, and the old keeper can write once more
+before. Its write is a decision of the pool like any other, so it breaks
+no invariant of the pool (I1 to I5); it can only leave the pool holding a
+transaction that the new keeper's node lacks, until the new keeper
+reads that node's mempool, which it does when it takes the lease. Not
+checked by the model checker: `LeavingModel` does not know the keeper,
+which writes only with decisions that it already tries.
 
 ### After the move: the pool lets go
 
@@ -659,7 +598,6 @@ threads share:
 | The xpub indexer: jobs, queue, waiters | `Haskoin.Store.XPub.Indexer`, one `queue` TVar | one STM transaction per change; a reservation is undone if its request is interrupted |
 | Admission: slots and line | `Haskoin.Store.Web.Admission` | one STM transaction per change, masked |
 | Events: the log and each client's place | `Haskoin.Store.Web.Events` | append-only log; a client's start is taken before its filters |
-| Asking for published transactions | `Haskoin.Store.Web.Publish.due` and `asked` | each transaction's schedule moves on once it was asked for |
 | Whether Redis answers (`cacheUp`) | `reach` | three slow answers in a row clear it, any quick one sets it |
 | Background loops | `supervised` | a loop that fails is logged and started again |
 
@@ -668,69 +606,42 @@ threads share:
 Each item is a rule that the audit of November 2026 left, and the fault
 that the rule prevents.
 
-1. **A peer that still owes blocks is kept when the store comes in
-   sync**, among the peers passed over (`Sync.finish`). Forgotten with
-   what it owed, its late copy of a block looked unrequested, and a good
-   peer was disconnected.
-2. **The in-sync check goes through the block store's mailbox.** It ends
-   the syncing peer's turn, and the refill ran it on the web server's
-   thread.
-3. **`request` looks at what a peer owes.** After `forgetRequests` a
-   peer could owe a block twice, and be disconnected for the copy that
-   it no longer owed.
-4. **A block is imported only if it is on the node's main chain, and a
-   revert publishes the new best block.** A block of an abandoned branch
-   that arrived after the node moved to another chain was imported, and
-   the fleet moved to it until the store reverted it.
-5. **The lists that pruning goes by are read in the STM transaction that
+1. **The lists that pruning goes by are read in the STM transaction that
    lets views go.** Two threads that pruned from lists read earlier
    could let go of the view of the newest block.
-6. **Only the one live store may empty the pool, and only a store whose
+2. **Only the one live store may empty the pool, and only a store whose
    report was taken moves the tip.** The old Lua script counted the live
    stores, not which: a store that was not live could empty the pool
    while one other store was live.
-7. **A store that cannot read the blocks of a reorganisation waits**
+3. **A store that cannot read the blocks of a reorganisation waits**
    (`Unreadable`), until the way is too long for every store. It emptied
    the pool, where the documentation said that it waits.
-8. **Expiry chooses and withdraws in one step** (`poolExpire`). Chosen
-   in a step before, a transaction that had just come back could be
-   withdrawn.
-9. **`ask` runs masked and undoes its reservation.** A request that was
+4. **`ask` runs masked and undoes its reservation.** A request that was
    interrupted while it took the lock of an xpub left its job reserved
    for good, and every later request for that xpub waited in vain.
-10. **The listener of announcements backs off while Redis is down,
-    counts only xpubs that requests wait for, wakes nobody at a
-    reconnection, and announces only builds that are in the cache**; a
-    build that is not fails its job. It spun with no pause, its map grew
-    without bound, and a reconnection or an abandoned build woke waiting
-    requests as if a build were done, which made them answer 503.
-11. **It takes three slow answers from Redis in a row for a store to
-    answer 503.** One made every store answer 503 for up to five
-    seconds.
-12. **Every background loop of the web server is supervised, and the
-    read of the newest transaction has a timeout.** Loops could die in
-    silence, and the health check could hang on a connection to Redis
-    that hung.
-13. **The schedule of each published transaction moves on once it was
-    asked for.** An error while asking for one skipped the others, and
-    could drop one at its last delay.
-14. **The member waits on all its signals in one STM transaction
-    (`Fleet.turn`), and takes a whole turn when the store is well again.**
-    A store that a block made well took no turn for up to two seconds: the
-    member woke at the block, read a health that the check had not updated
-    yet, and slept until its timer.
-15. **The path of a transaction into the pool is one machine,
-    `Haskoin.Store.Ingest`, with a statement of what it must do**
-    ([mempool-ingestion.md](mempool-ingestion.md)). It replaced five
-    separate stages, each of which lost transactions in its own way: the
-    queue of announcements, the set of requests, the member's list of what
-    waits, the offer at each turn, and the question to the peers at the
-    start.
-16. **The mover has the floor, and what else writes gives way** ("The
-    floor", above). With transactions offered all the time, a move was
-    refused for ever. A test moves the tip while others write, as no
-    test did.
-17. **A decision has one clock, the mover keeps the floor for as long as
+5. **The listener of announcements backs off while Redis is down,
+   counts only xpubs that requests wait for, wakes nobody at a
+   reconnection, and announces only builds that are in the cache**; a
+   build that is not fails its job. It spun with no pause, its map grew
+   without bound, and a reconnection or an abandoned build woke waiting
+   requests as if a build were done, which made them answer 503.
+6. **It takes three slow answers from Redis in a row for a store to
+   answer 503.** One made every store answer 503 for up to five
+   seconds.
+7. **Every background loop of the web server is supervised, and the
+   read of the newest transaction has a timeout.** Loops could die in
+   silence, and the health check could hang on a connection to Redis
+   that hung.
+8. **The member waits on all its signals in one STM transaction
+   (`Fleet.turn`), and takes a whole turn when the store is well again.**
+   A store that a block made well took no turn for up to two seconds: the
+   member woke at the block, read a health that the check had not updated
+   yet, and slept until its timer.
+9. **The mover has the floor, and what else writes gives way** ("The
+   floor", above). With transactions offered all the time, a move was
+   refused for ever. A test moves the tip while others write, as no
+   test did.
+10. **A decision has one clock, the mover keeps the floor for as long as
     it works, questions and writes go a thousand to an argument, and a
     store whose move is refused says which answer had changed.** A move
     over a full block was still refused at every turn, for three faults
@@ -747,8 +658,11 @@ that the rule prevents.
 - **Redis that fails over to a replica that lags**, or restarts from an
   old snapshot, keeps its epoch, the number by which stores notice that
   Redis lost its data. So the stores do not notice, and what was offered
-  since is gone from the pool. The pool fills again from new
-  announcements and from the next reading of the nodes' mempools. Run
+  since is gone from the pool. The pool gets what the node announces
+  from then on, and what it lacks stays missing until the keeper next
+  reads its node's mempool: at the next block on Bitcoin Cash Node, and
+  on Bitcoin Core at the next reason for a reading
+  ([mempool-mirror.md](mempool-mirror.md)). Run
   Redis without replicas that can be promoted behind, or flush it, which
   the stores notice.
 - **The stream of events keeps 10,000 entries.** A listener further

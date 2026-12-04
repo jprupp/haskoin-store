@@ -4,861 +4,289 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html)
 
-## [Unreleased]
-
-### Added
-- **A store shares the block files of a node on its machine**
-  (`docs/shared-files.md`). `Haskoin.Store.BlockFiles` is split by type:
-  a `BlockReader` reads records and nothing else, and a node's folder is
-  opened only as one (`openNodeReader`); `BlockFiles`, the store's own
-  folder, holds a reader and the cursor that writes, and only
-  `openBlockFiles` makes one and repairs what a crash left. The database
-  reader holds a `StoreBlocks`, `OwnBlocks` or `NodeBlocks`, and the
-  import keeps a block only in `OwnBlocks`: the code that writes, cuts or
-  removes files has no value to be called with for a node's folder.
-- **A store that follows a node on its machine reads the node's block
-  files** (`--node-blocks DIR`, or the folder beside the log path of the
-  node's `getrpcinfo`) and keeps none of its own: each block is read
-  where the node wrote it, checked against its hash and its Merkle root,
-  and its places, block and undo record, are written in the batch of its
-  import (`Haskoin.Store.Node.Shared`, `Haskoin.Store.Manager.Files`). A
-  node on another machine, or `--own-blocks`, gives files of the store's
-  own as before; a node on this machine whose files cannot be read stops
-  the store at start, with a message that names both options. A block is
-  folded into the settled files only once the node flushed its places
-  (`foldable` and `folded` of `ImporterConfig`); at the first walk, after
-  each new session of the link and after the node started again, the
-  follower checks the place of every block of its tip layer, and mends
-  one that moved, with a warning. A settled or durable block that moved,
-  a file that shrank, or another first block stops the store for good; a
-  block whose bytes are not the block, or whose undo record's checksum
-  fails, stops the following until a walk finds the node's files right
-  (`FilesWrong` of `Haskoin.Store.Follow`).
-- **No request is answered with bytes that are not the block asked for**
-  (`docs/shared-files.md`, "Reading a block to answer a request"). A raw
-  block read from the block files (`getRawBlock` of
-  `Haskoin.Store.Database.BlockIndex`) must start with a header that
-  hashes to the block's hash, and the transactions of a block
-  (`blockFileTxs`) need that header and an undo record whose checksum
-  holds. When the bytes are not the block, the reader asks where it is now
-  (`relocate` of `DatabaseReader`, set to `followerRelocate` while a store
-  that shares its node's files follows it). That wakes the follower to
-  check its tip layer at once. The block is then read at its new place,
-  or it is not found. The cost is one double SHA-256 of 80 bytes for each
-  raw block read.
-- **Version 26 of the database**: the key `0x1a` (`BlockModeKey`) says
-  whether the places of the blocks are in files of the store's own or in
-  the node's, with the node's blocks folder and block index. It is
-  written by the first start or the bootstrap, and a start that would
-  read another folder is refused with what to do (`ModeChanged`,
-  `settleBlockMode`). A database of any other version is refused at the
-  start, untouched, with one message that says what to do: remove it, or
-  point the store at a new data directory, and make the store again by a
-  bootstrap or a sync (`checkVersion`, `VersionRefused`, as a fault of the
-  start: the message, and the code 1).
-- **The pool mirrors the node's mempool** in a store that follows a node
-  (`docs/mempool-mirror.md`). One pure machine (`Haskoin.Store.Mirror`),
-  run by the keeper of the pool (`Haskoin.Store.Mirror.Run`), takes the
-  node's events (`sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash
-  Node, a skipped counter, a new subscription, the first message of the
-  topic in a subscription, whose counter cannot show what was lost before
-  it and after which the mirror reads once more), the moves of the fleet
-  tip, a loss of Redis and the answers to its own calls, and nothing on a
-  clock. What the node takes enters the pool, and what it lets go leaves:
-  on Bitcoin Core at once, on Bitcoin Cash Node, which does not say it, at
-  the next block. After a crash of the node the store gives it back what
-  it keeps, oldest and parents first, and lets go of what it refuses. It
-  holds at most three rooms of ids and a fetch (`mirrorRoom`, 100,000 by
-  default) whatever the traffic, and reads a larger mempool in windows.
-  The double-spend proofs of Bitcoin Cash Node are read from the node at
-  `hashds` and after each reading. Model-checked in small worlds of both
-  nodes (`scripts/check-mirror.sh`), and tested against both nodes in
-  Podman (`Haskoin.Store.MirrorNodeSpec`).
-- **A store follows a node** (`--node-rpc` with `--node-zmq`,
-  `docs/node.md`): it takes the node's best chain over the RPC, each block
-  by `getblock HASH 0` into its own block files, with no validation, and
-  takes back what the node left. It asks the node only on an event: the
-  link coming up, `hashblock`, a gap of a ZeroMQ counter, a block
-  connected or disconnected on `sequence` (Bitcoin Core, which is to be
-  started with `-zmqpubsequence` too), a transaction that it has in a
-  block published as one that the node takes (a forced disconnect on
-  Bitcoin Cash Node, its coinbase included), a request
-  of `/health` that finds another best block, and the end of its own
-  walk. It stops, and fails `/health` by its consensus, if the node is on
-  another network or pruned, if the node's chain leaves the settled
-  block, if the node gives bytes that are not the block asked for, or if
-  an import fails. The plan of each step is pure (`Haskoin.Store.Follow`,
-  checked against a model of a node that reorganises at any moment in
-  `Haskoin.Store.FollowSpec`); the follower (`Haskoin.Store.Follower`)
-  and the link (`Haskoin.Store.Node.Link`) carry it out; the importer is
-  shared with the block store of peers (`Haskoin.Store.BlockStore.Import`).
-  A call of the RPC is given thirty seconds, the node's own
-  `-rpcservertimeout`, and marks the RPC down when it runs out; the link
-  is tried again every second while it is down, as `bitcoin-cli
-  -rpcwait`; `/health` never waits for the node. `ChainView` and
-  `NodeHealth` have a second implementation in this mode, chosen in
-  `Haskoin.Store.Manager.Node`. Tested against both nodes in Podman, with
-  reorganisations, a node frozen and one stopped and started again
-  (`Haskoin.Store.MempoolSpec`).
-- **The mempool survives a loss of Redis.** The keeper writes its mempool
-  through to its own database, as Bitcoin Core keeps `mempool.dat`: each
-  transaction that enters, with the time it entered, and each that
-  leaves, in one RocksDB batch for each step of the mempool, before the
-  view in Redis is told (key `0x48` of the default column family,
-  `Haskoin.Store.Fleet.Records`). Its load judges the records with the
-  view, oldest first, whenever it starts from the pool: when it takes the
-  keeping, when Redis lost its data, when the pool started again. So a
-  store with no source of the mempool has its pool back after a restart,
-  a new empty Redis, a `FLUSHALL`, a crash with Redis put back to an
-  older state, and in a copy of its database taken while it runs, without
-  what a block confirmed meanwhile (`Haskoin.Store.PoolKeptSpec`, against
-  Bitcoin Core and Bitcoin Cash Node). The load logs how many it judges
-  from the records and from Redis, and its progress every 10,000; 100,000
-  records load in about 23 seconds on Bitcoin, scripts checked
-  (`haskoin-store-bench reload`). No new version of the database: one made before has no
-  records, and gets them at the next load. A record that cannot be read
-  stops the store with `CorruptRecord`, which names the key.
-- The take from peers tells its progress after the download too: the
-  records, the join and the undo files each report their files done, out of
-  the total (`PeersProgress`; the program prints `TakeStep records: 1200 of
-  4980 files`), where it was silent for hours on mainnet.
-- The pool of the fleet is kept with the mempool of the node: Bitcoin
-  Core 32.1's on Bitcoin and Bitcoin Cash Node 29.2.0's on Bitcoin Cash,
-  from haskoin-core (`Haskoin.Store.Keeper`). One store of the fleet, the
-  keeper (lease `fleet:keeper` in Redis), holds it in memory, judges every
-  transaction with it (replacement by fee, cluster limits, a full pool,
-  double-spend proofs), follows the fleet tip through blocks and
-  reorganisations, and makes the pool in Redis its view
-  (`Haskoin.Store.Fleet.Keeper`). A store that takes the keeping judges
-  the pool in Redis again, as a node loads `mempool.dat`.
-- Double-spend proofs of Bitcoin Cash in Redis and the API: the keeper
-  writes the proofs of its mempool to Redis (`fleet:dsproofs`,
-  `fleet:dsproof-tx`) when they change, and every store answers
-  `GET /dsproof` (the ids, as `getdsprooflist` of Bitcoin Cash Node) and
-  `GET /dsproof/:id` (a proof by its id or by its transaction, as
-  `getdsproof`). `Haskoin.Store.KeeperNodeSpec` checks them against the
-  node's.
-- **A bootstrap from the peer-to-peer network** (`Haskoin.Store.Bootstrap.Peers`,
-  source `NodePeers`, `--peer` and `--discover` of `haskoin-store-bootstrap`):
-  the headers through haskoin-node, the blocks to the best header less the
-  margin from every peer at once with its bulk downloader, written by one
-  thread with batched syncs and a journal (a restart asks for no block it
-  has), then the undo records made by a bucketed join of every input with
-  its output (missing outputs, spends before creation, double spends,
-  coinbase maturity, the amounts and the fee of each block), and the rest
-  of the bootstrap unchanged. `Haskoin.Store.Bootstrap.PeersSpec`.
-- Every option of `haskoin-store-bootstrap` has an environment variable,
-  named as those of the server and shown in `--help`: `NET`,
-  `NODE_BLOCKS`, `NODE_REST`, `PEER` (commas or spaces), `DISCOVER`,
-  `DIR`, `BLOCKS_DIR`, `BUILD_DIR`, `CORES`, `MEMORY`, `MARGIN`,
-  `NODE_RPC`, `NODE_RPC_SOCKET`, `KEEP`, `BENCH`. The command line wins.
-  `NODE_RPC` keeps the password of the RPC out of the list of processes.
-  A value that does not parse stops the program.
-- **The store as a peer** (`Haskoin.Store.Peer`, `docs/full-node.md`): with
-  `--serve` the store is the `Application` of haskoin-node: it serves
-  headers, blocks from its block files, compact blocks and its mempool, and
-  takes the blocks (through the one import of the block store,
-  `blockStoreOffer`) and transactions (through the pool admission) that
-  peers send, and it listens on the port of the reference node of its
-  network (`--listen`, `--max-inbound`), with BIP 324 on Bitcoin. All on by
-  default in the program (`--no-serve`, `--no-listen`,
-  `--no-v2-transport` turn them off); in the library `noPeering`, for the
-  new `peering` of `StoreConfig`, keeps the store of before.
-  `Haskoin.Store.ServeSpec`: a real Bitcoin Core and Bitcoin Cash Node
-  connect inbound, sync the chain from the store, take a compact block and
-  a transaction through it, and flag nothing. A store started from a bootstrap serves every
-  block and says `NODE_NETWORK` too: its block files hold the whole main
-  chain (`ServeSpec`: a real node syncs from it).
-- The tip layer (`docs/tip-layer.md`): the rules that join the settled
-  files and the database above the fold height, as pure functions
-  (`Haskoin.Store.TipLayer.Rules`), with their properties.
-- A store starts from a bootstrap: it takes over at the end height
-  (`Haskoin.Store.TipLayer.Start`) and imports the next block with no
-  record of an earlier transaction. The database gets `SettledKey` and
-  `SpentKey`; views name the generation of the settled files; the batch
-  of a fold is `Haskoin.Store.TipLayer.Fold.foldDatabase`.
-- The store folds: every 6 blocks (`--fold-every`), the blocks more than
-  144 (`--fold-depth`, 100 at least) below
-  its best block and the tip of its fleet move from the database to the
-  settled files (`Haskoin.Store.Settled.Fold`, from haskoin-indexer;
-  `foldStore`), as a new generation of them. The files and the plan of
-  the batch are made beside the block store (`prepareFold`), which goes
-  on importing, and writes only the batch (`finishFold`).
-- The recent settled files are joined into a new base when they reach
-  256 MiB (`Haskoin.Store.Settled.Join`, from haskoin-indexer), beside
-  the block store, so that a fold writes little however many came
-  before.
-- A reorganisation that leaves the block of the fold height is refused:
-  the block store logs it with what an operator must do (a new
-  bootstrap), follows no block, and goes on answering from its chain.
-  It no longer dies with `BelowFold`.
-- The import writes under `UnspentKey` only the coins of the nodes: no
-  output that can never be spent (`OP_RETURN`, a script over 10,000
-  bytes) and nothing of the genesis block, as a bootstrap. A database
-  of an earlier version keeps such keys; validation leaves them out.
-- Requests read the settled files of every generation, not of the first
-  one only: `Settled.Generations` opens a later one by its manifest, on
-  the tables of the base files of the one before, and the block store
-  closes a generation when no view names it, before it deletes its files.
-- `haskoin-store-bootstrap --bench` prints, for each step, the seconds of
-  processor that the process took beside the seconds of the clock, the
-  heap that it allocated, and for the scan the seconds that its threads
-  spent reading, unmasking, in the kernel, routing and writing: a step
-  that waits for the drive, or for a core, now shows. The most memory of
-  a step was the memory at its end, and is now its peak (`Cost`,
-  `Counters` of `Haskoin.Store.Bootstrap`).
-- SHA-256 of many messages at once, eight lanes with AVX2, for a
-  processor without the SHA instructions (`haskoin_store_sha256d_many`,
-  `_pairs`, `haskoin_store_sha256_padded`), and the coins kernel
-  (`cbits/haskoin_store_coins.h`, `Haskoin.Store.Settled.Kernel.Coins`):
-  the unspent outputs of a block with the ids of their transactions.
-  `HASKOIN_STORE_SHA256=portable|avx2|shani` forces an implementation.
-- `haskoin-store-bootstrap` leaves the running hash of the coins in
-  `settled/coinhash`, for a store that carries it.
-- The API over the settled files (`docs/settled-api.md`): the readers of the
-  settled files (`Haskoin.Store.Settled.Read`, from haskoin-indexer), and the
-  queries that join them with the tip layer and the pool
-  (`Haskoin.Store.Database.Query.Settled`), which requests and the cache of
-  xpubs now read through. The REST API does not change.
-- `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`): the clocks
-  that no option of the command line names, which were constants: how often
-  a source's mempool is read (`readGap`, `readFast`), the
-  lease of the keeper of the fleet's pool (`lease`), and the two waits of
-  the link to a node that the store follows, which are the nodes' own
-  (`rpcWait`, one second, as `bitcoin-cli -rpcwait`; `rpcServerTimeout`,
-  thirty seconds, the default of `-rpcservertimeout`). `defaultClocks`
-  holds the values, and the command line uses them; the tests set them
-  shorter, and wait less for the same behaviour.
-
-### Changed
-- `Haskoin.Store.Node.Shared.Recorded` tells a block of the tip layer
-  whose places the database never recorded (`Unrecorded`: the genesis
-  block of a new database) from one that moved (`Moved`, with the places
-  recorded): the first has its places written and logged, without the
-  warning of a move. A change of the mode of the block files on an existing
-  database (`ModeChanged`) stops the program as a fault of its start: the
-  message, and the code 1.
-- **The bootstrap reads a node's folder in place** (`--node-blocks`, which
-  now needs `--node-rpc`): nothing is copied, and the store that follows
-  the node reads the same files. `NodeFolder` of `Source` carries the
-  node's `SharedFolder`, checked by `locateFiles` as the store checks it,
-  and how to make the node flush (`nodeFlush`: `gettxoutsetinfo none`,
-  which both nodes begin with a flush). The stamp of the node's block
-  index is kept at the first start (`node-stamp`), and after the coins
-  the node must be the same instance and flush (`FlushStep`); otherwise
-  the bootstrap stops before the database with `NodeFilesChanged`, which
-  names the folders to remove. The load names the blocks of a node's
-  folder up to the end height only, writes no sizes of files, and records
-  the mode of the database (`BlockModeKey`).
-- **A store that follows a node publishes through it alone.** `POST
-  /transactions` gives every transaction to the node
-  (`sendrawtransaction`) and answers what it said: 202 when it took it,
-  400 with its reason when it refused it, 500 when it did not answer, and
-  200 for a transaction that the store has in a block. The store's own
-  checks, the keeper's judgement and the `no-keeper` 503 are no longer
-  part of this mode. Its `/health` says how the mirror stands, as the
-  keeper writes it to Redis; a fleet that no store keeps is not synced
-  and dirty, never unknown. The member expires nothing by its own clock
-  in this mode, and the path into the pool (`Haskoin.Store.Ingest`) is
-  not started.
-- The readers and writers of the block and undo files of a node, the map
-  of its chain from its files, and the compact forms of a coin are the
-  store's own: `Haskoin.Store.NodeFiles` with `BlockTable`, `ChainMap`,
-  `HashIndex` and `Compress`, from haskoin-core 4.0.0, which no longer has
-  them. They check no rule of the chain: the map computes the work of a
-  header from its bits alone (`GetBlockProof`). The program
-  `haskoin-node-files map` builds the map of a real node's `blocks`
-  folder. `Haskoin.Store.Logic` has `blockUndoChanges`, which the revert
-  of a block that the store validated uses.
-- The log is the store's own, `Haskoin.Store.Log`, with the same lines
-  as before: the logger of haskoin-node came into the store. The
-  peer-to-peer node of haskoin-node gets it through `nodeLogger`.
-- **A seam between the readers of a store and the source of its chain.**
-  The web server and the queries by time read the chain only through
-  `ChainView` (the best header, a header at a height, the block at a
-  time), and `/health` and `/peers` read the peers, the node of the
-  operator, the consensus, the validation and the sources of the mempool
-  only through `NodeHealth`. Both are records of functions built in one
-  place, `Haskoin.Store.Manager.Node`, from the peer-to-peer node, so that
-  a store that follows a bitcoind replaces them there. The manager is in
-  two halves: `Manager.Fleet` (the database, Redis, the fleet), which
-  stays, and `Manager.Node` (the node, the validation, the path into the
-  pool), with the configuration in `Manager.Config`. `Store` has the new
-  fields `chainView`, `nodeHealth` and `ingest`; its fields `peerMgr`,
-  `chain`, `connect` and `validation` moved into `node`, which is
-  `Nothing` for a store that follows a node, as `block` is; `nodeLinks`
-  is gone. The fields of `StoreConfig` for the node are `followRpc`,
-  `followRpcSocket` and `followZmq`.
-  `Haskoin.Store.Web` no longer exports `nodeLinks`, and
-  `Haskoin.Store.XPub.inSync`, which nothing called, is gone. No answer
-  of the API changes.
-- The size of the keeper's mempool is counted as it changes, where it was
-  counted over the whole map at each transaction judged: a load of 100,000
-  transactions took 175 seconds on Bitcoin, and takes 22.
-- The check of the comments of `haskell-dev docs` has nothing left to fix:
-  links to names that a module does not export are code, a type and its
-  constructor are told apart (`t'Name'`), slashes are escaped, and the
-  exported declarations that had no Haddock have it. The check, of
-  jprupp/tools, no longer reports the links of the re-exported modules of
-  haskoin-store-data nor a link to a module of haskoin-node, so the package
-  needs no `known-doc-problems.txt`.
-- **The transactions of a block are read with one read of the block**
-  (`getBlockTransactions` and `getBlockTxBytes` of `StoreRead`): a
-  settled block from the settled files, a block of the tip layer from the
-  block files with its undo data, then the spenders of the tip layer and
-  of the pool for the whole block at once. `/transactions/block/:block`,
-  its `/raw`, `/blockchain/rawblock/:block` and
-  `/blockchain/block-height/:height` use them, and answer the same bytes;
-  a block that the files do not hold is read by key as before.
-  `Haskoin.Store.BlockReadSpec`; `bootstrap-chain block-read` measures it.
-- **`POST /transactions` is judged by the mempool of the fleet first**, as
-  `sendrawtransaction` of the node judges it, every script run: what the
-  node would refuse is answered 400 with the node's message (such as
-  `min relay fee not met`, `bad-txns-inputs-missingorspent` or
-  `block-script-verify-flag-failed (...)`) and sent to no peer; what
-  it takes enters the pool and is handed over, a spend of a coin that a
-  script locks included, which a store without the RPC of a node refused
-  before. On Bitcoin a transaction that pays no fee is now refused, where
-  it was handed over in silence. A store whose fleet has no keeper
-  publishes as before. `IntegrationSpec` follows: its publishing tests
-  expect the node's messages.
-- The bootstrap is twice as fast inside 4 cores, after its first run on
-  Bitcoin took 2 h 48 min (`docs/bootstrap.md`, "The first bootstrap of
-  Bitcoin"). The scan hashes the ids, the merkle levels and the address
-  keys of a block in batches: half the processor time on a processor
-  without the SHA instructions. The coins step reads its block files
-  ahead through descriptors, as the scan does, where a read of the
-  runtime stopped every core; walks the transactions in C; gives the
-  coins to MuHash3072 in pieces; and writes the bytes of a coin at their
-  place, as the load does: half the processor time for both. The files
-  read whole are read with the advice `POSIX_FADV_SEQUENTIAL` and
-  dropped from the memory of the system once read (`readStart`, with the
-  arena of the scan, is now in `Settled.Build.Drive`).
-- The second round on the bootstrap, after its run on Bitcoin took
-  1 h 07 min on the owner's server (`docs/bootstrap.md`, "The second
-  round"). SHA-256 with AVX2 loads the words of eight blocks with one
-  load each and a transposition, takes the round constants from memory
-  and needs one operation less for the majority: 66 to 54 ns a
-  compression. The scan checks the undo records 32 at a time, with the
-  batch functions, where each was one long hash alone; and the numbers
-  of the files are read and written with one load or store, not a loop
-  of bytes (the digest of an output 81 to 47 ns). The scan kernel takes
-  29% less processor time with AVX2 and no SHA instructions. The block
-  files of the scan and of the coins step are unmasked a piece of 1 MiB
-  at a time as they are read (`readStartWith`), in the caches of the
-  processor, and not at all for a folder without a key. The coins step
-  grouped its blocks by file in a quadratic way, as two places of the
-  REST source did: the first file of Bitcoin holds 120,000 blocks.
-- The third round on the bootstrap (`docs/bootstrap.md`, "The third
-  round"). The sort kernel starts its digits after the bits that every
-  key shares and sorts out of place each group that fits a spare of
-  1 MiB (`haskoin_store_sort_spare`): the funding records of the
-  addresses 55 to 49 ns a record, the records of the ids 38 to 33, four
-  sorts at once. The headers run beside the coins, and the coins beside
-  the address file when the budget is three times what they hold
-  (`coinsBeside`; `reserved` of the settings of the first build gives
-  that memory to them).
-  `--bench` prints the threads of the join, the ids and the addresses,
-  and `--keep` keeps the files of the steps of the settled files too.
-- The package builds with no warning under `-Wall -Wcompat -Wincomplete-uni-patterns
-  -Wincomplete-record-updates -Wredundant-constraints` (unused imports, shadowed names,
-  ambiguous record updates, partial `head`); the dead `Ingest.Run.ingestFeed` is removed.
-- haskoin-node 2.8.0 (the commit of its branch `node-next`, until its
-  release). Its header database is at version 2: the node purges the
-  headers of an older database when the store starts, and syncs them again
-  from its peers. The blocks and indexes of the store are kept; the store
-  waits, asking no peer for blocks and reverting none, until the headers
-  reach its best block again (`awaitsHeaders`).
-- The marks of invalid blocks are the node's (`chainMarkInvalid`): the
-  store follows the best header of the node, which avoids them and is
-  chosen from every tip of its tree, and a peer that sends a header on a
-  marked block is judged by the node as the reference node judges it. The
-  store's own marks and remembered tips (keys `0x41`, `0x43`) are deleted
-  at start; `invalid-blocks` of `/health` counts the invalid tips.
-- haskoin-node at da7ae3d8 of `node-next` (blocks of the download go to a
-  sink, not through the router; a block the store has is no longer asked
-  for again ten times a second, and compact blocks are no longer dropped;
-  the downloader takes the peers online when it starts and looks again for
-  blocks a peer announced early). The
-  bootstrap from peers writes the bytes the peer sent, not the block
-  encoded again, and no longer holds the connections until the downloader
-  runs, nor disconnects every peer once the target is pinned: the node
-  fixed both gaps that these worked around. A store with no application
-  of its own (`noApplication`) now sends a `feefilter` from a minimum of
-  0, not 1000, which the node rounded up to 1071 one time in three:
-  Bitcoin Cash Node then never announced to it a payment of 1000 sat/kB,
-  the miss of the Bitcoin Cash end-to-end test.
-- The test suite waits less and shares out better (tests only). Bitcoin
-  Core names 1000 transactions a second to the stores of `unceasing` and
-  `valkeyFlush`, and 50 to that of `burst`, not 14 (`-txsendrate`,
-  `withBedNaming` of `MempoolSpec`); `hears` keeps the default pace. The
-  test of how fast a node names what it takes listens until all is named
-  (`NodeAxiomsSpec`). The bootstrap from peers builds its chain with
-  transactions of its own and not the wallet's, and its timed downloads
-  stop at the end of the download (`Bootstrap.PeersSpec`). The two
-  properties of the pool against Redis are groups of their own
-  (`Fleet.DecideSpec`), and `EndToEndSpec`, `ValidationSpec` and
-  `KeeperNodeSpec` run a group a process (`haskell-dev.toml`). Each
-  process of the tests asks once whether Podman can run (`podmanReady`),
-  not once in each module: that was 4155 runs of `podman info` in a gate.
-  The properties against Redis read all of a prefix in two round trips,
-  and delete the keys of each case after it. The tests collect garbage
-  on one thread (`-qg`): a gate takes a tenth less processor time.
-  `haskell-dev.toml` sets 20 test processes (`test-jobs`, which needs the
-  `haskell-dev` of jprupp/tools that knows the setting): a whole run on
-  the build that is released took 159 to 169 seconds with 20 on 12 cores,
-  179 to 198 with 16.
-
-### Removed
-- **Every conversion of a database** (the owner's decision of
-  4 December 2026: the data model is going to change a lot, and a store
-  is made again in about an hour). `Haskoin.Store.Database.Migrate` is
-  now `Haskoin.Store.Database.Version`, with the version check and the
-  refusal only: `upgradeDatabase` is `checkVersion`, `MigrationError` is
-  `VersionRefused`, and the step from version 25 to 26 is gone. The key
-  of a migration in progress (`MigrationKey`, `0x0f`) is gone too. The
-  spec is `Haskoin.Store.Database.VersionSpec`; the README has no section
-  on upgrading a database any more, and `docs/cashtokens.md` no section
-  on the migration to version 24.
-- The take of a node's folder by the bootstrap (`Haskoin.Store.Bootstrap.Take`,
-  `takeNodeFolder`, `readTaken`): the bootstrap reads the folder in place
-  (above). The stop at the end of the take went from `BootstrapSpec`; the
-  stop at the end of the flush took its place, and the tests that
-  bootstrapped static copies of a folder give them as files of the
-  store's own (`fromCopy`).
-- The node as a peer through its RPC (`Haskoin.Store.NodePeer`,
-  `docs/node-peer.md`): a store with `--node-rpc` follows the node instead
-  (above). With it went the reading of a node without a ZeroMQ socket
-  every five seconds (`nodePoll` of `StoreClocks`, `pollEvery`, `fresh`),
-  the warning of `/health` about the missing socket (`lacksZmq`), and the
-  RPC of a node beside peers: `--node-rpc` without `--node-zmq`, and with
-  `--peer` or `--discover`, stops the store at start with a message that
-  says why. `WebConfig` has no `nodeZmq`.
-- The node's mempool as a source of the path into the pool, which the
-  mirror replaces in a store that follows a node: in the library, `Feed`,
-  `FeedLink`, `withFeed`, `feedNamedSTM` and `feedRereadSTM` of
-  `Haskoin.Store.Ingest.Run`, `nodeFeed` and `nodeFeedWith` of
-  `Haskoin.Store.NodeRpc`, `linkFeed` of `Haskoin.Store.Node.Link`;
-  `inOrder` and `fromRpc` of `IngestConfig`, with the pings that the
-  runner sent after `mempool` to a peer that answers in order, which no
-  peer does (`ingestPongSTM`); and `readEvery` of `StoreClocks`, the
-  least pace of reading such a source. A store of peers is unchanged.
-
-### Fixed
-- **A peer whose check the pool did not answer is no longer forgotten.**
-  When two peers named a transaction, and Redis answered the check of
-  what one named but not that of the other, the transaction was wanted of
-  the first peer only (`unchecked` of `Haskoin.Store.Ingest`). If that
-  peer then said that it no longer had it, the store gave it up as one
-  that no node has, read no source again, and lacked it until a block,
-  while the other peer still had it; if that peer went, or did not
-  answer, the store took it back only at the next reading, ten minutes
-  later from a peer of the network. It is now wanted of both, as when
-  Redis answers. Found by the sampled runs of the larger world of the
-  model checker; the run is kept as a test, and a new world, one
-  transaction with two sources and a pool that fails, finds it in every
-  order of events.
-- **A fold no longer reads the whole table of blocks.** It read
-  `blocks.dat` whole and indexed the hash of every block, for the record
-  of the block of each settled output that the folded blocks spend: a
-  table of the whole chain for the minute of each fold (77 MiB on the
-  testnet4 of Bitcoin Cash, 0.22 GB on mainnet). It reads each such
-  record at its place now, 180 bytes, as it reads the place of the
-  transaction in `txs.dat` (`foldFacts` of `Haskoin.Store.TipLayer.Fold`).
-- **A generation of the settled files no longer holds a table of the whole
-  chain of its own.** Each generation that a reader opened read its table
-  of blocks whole, some 228 bytes a block (77 MiB on the testnet4 of
-  Bitcoin Cash, 0.22 GB on mainnet), while the views of the last blocks
-  kept the generation before it open: the live heap of a store at the tip
-  grew by one chain's worth at each fold that a reader saw, up to three
-  units on the testnet servers, and came down only when the old
-  generations retired. A later generation now lays its table on that of
-  the newest generation open (`blocksOnTop` of
-  `Haskoin.Store.Settled.Files.Blocks`): it shares the part read whole and
-  reads only the records of the folds since, 16,384 at most
-  (`shareLimit`), past which it reads the table whole once
-  (`TipLayer.FoldSpec`, `Files.BlocksSpec`; `docs/tip-layer.md`, "What a
-  generation holds in memory").
-- **A store follows a reorganisation at once when its node will not send
-  a block of the branch that it left.** A node serves no block of a branch
-  that it marked invalid, and says nothing when asked for one (Bitcoin
-  Cash Node and Bitcoin Core, `ProcessGetBlockData`). A store that asked
-  for such a block in the milliseconds before its node moved, as after an
-  `invalidateblock` with blocks mined at once on the other branch, waited
-  for the block until the syncing peer timed out, two minutes
-  (`--peer-timeout`), before it asked for the new branch; with its own
-  node as its only peer, every time. Now, when the best header moves, the
-  blocks asked for that the chain left are dropped from those wanted, the
-  new branch is asked for at once, and the peer owes those blocks no more:
-  it is not disconnected for them, and a late copy is dropped
-  (`Sync.abandon`, `dropLeft` of `Haskoin.Store.BlockStore`). The
-  end-to-end test on Bitcoin Cash Node stalled for 120 seconds in most
-  runs under load.
-- **The heap of a store no longer grows with each block it syncs**: the
-  state of the path into the pool that `/health` reads was written
-  unevaluated, and since `ever-synced` each one held the one before it and
-  a whole machine. A sync of 5000 blocks kept 2.3 MB of them.
-- **A payment whose lock time is its node's newest block is no longer
-  lost** for ten minutes: judged at a fleet tip below the best header,
-  a transaction refused only for coming too early (`non-final`,
-  `bad-txns-nonfinal`, `non-BIP68-final`, a young coinbase) is offered
-  again until the fleet tip is the best header, where the refusal
-  stands. It was given up as forged, and since a peer is asked for its
-  mempool once, only the reading for what was given up brought it back.
-- The test of `giveBackFreeMemory` runs its steps in a process of its
-  own with one arena of `malloc`, as the program of the bootstrap has, in
-  a heap in use (`MachineSpec`). In the suite, a thread could take an arena
-  that other threads had used, whose free end `malloc_trim` does not
-  shrink, and the test failed on the owner's server, 8 KiB given back of
-  16 MiB. The bootstrap, with its one arena, was not affected.
-- **A bootstrap from peers keeps within `--memory` after the last block**
-  (`Haskoin.Store.Bootstrap.Peers`, the records step): the shape of each
-  block was left unevaluated and kept the block decoded until its file was
-  done, ten times its bytes; the buckets counted only the bytes of their
-  records (32 for an input, against 120 held), and a set of buckets could
-  wait to be written for each task. A Bitcoin fetch with `--memory 13G`
-  was killed by its limit of 16 GB right after its 978,416th block. On a
-  made-up regtest chain at 256 MiB, the step held 1.8 GB before and 189 MB
-  after, the same at 1,000 and 2,000 blocks. The buckets now count what
-  the runtime holds, take a quarter of the memory with at most two sets
-  each, and the step keeps a block only while it reads it. A start with
-  every block in the journal asks the peers for nothing and makes the undo
-  files from the drive.
-- **Settled transactions read by id decode the undo data of a block once**
-  (`txDataMany`, under `getManyTxData`): each transaction read and decoded
-  the whole undo data of its block, so a request for many transactions of
-  one block cost their count times the size of the block.
-  `/transactions?txids=` for 6,000 transactions of a settled block of
-  6,001 took 22.3 s and now 0.37 s (1,000: 3.9 s, now 72 ms). Address and
-  xpub `/full` lists go the same way; the exact history of a shared
-  address record reads its transactions a thousand at a time.
-  `Haskoin.Store.BlockReadSpec` holds the answers to those read one by
-  one and to those of the whole block.
-- A transaction without a witness that a peer relaying by witness id
-  named was asked of every peer by witness id (`MSG_WTX`), the node
-  through its RPC too, which answered nothing to it: the store waited the
-  twenty seconds of its patience for each, and the test of a store that
-  hears its node over ZeroMQ, on Bitcoin Core, failed three runs in four.
-  Only a peer that names by witness id is asked by one, as BIP 339
-  allows.
-- A store of Bitcoin Cash that synced thousands of blocks after it started
-  missed the next blocks of its peers for minutes: it tells the node of
-  each block it takes, and haskoin-node walked its headers down to the
-  genesis block for each, so the announcements of the peers waited behind
-  them. haskoin-node at `dec5fd8a` (node-next and the fix) walks as Bitcoin
-  Cash Node does. The two tests of a store that never has a peer, on
-  Bitcoin Cash Node, pass again.
-- Pins: haskoin-core `7d257ccc` (the 4.0.0 release candidate),
-  haskoin-node `036f43fc` (the same walk, now tested), and
-  secp256k1-haskell 3.1.1 from Hackage in place of 3.1.0 from git. The
-  store builds against them unchanged.
-- A keeper of the pool whose Redis was emptied, or started again without
-  its data, between two of its turns kept its mempool and wrote nothing
-  back: the pool stayed empty while its node had hundreds of
-  transactions. The lease now says when it was taken anew
-  (`holdLease`), and the keeper then loads the pool again, as a new
-  keeper does.
-- On Bitcoin, the keeper refused a transaction from a peer that its pool
-  had (`txn-already-in-mempool`), which the path into the pool took for a
-  forgery; it now says that it has it, as Bitcoin Core's `AlreadyHaveTx`
-  and as on Bitcoin Cash.
-- A store whose node announced a block in a compact block stayed a block
-  behind: the downloader of haskoin-node fetched the block, ten times a
-  second, and the block store left it to its sync, which found no peer
-  that had announced it. A block that the block store did not ask for is
-  now imported if it is the next one (`processOffer`), and its peer is
-  kept and noted as having it. Its mempool held every transaction
-  meanwhile: the Bitcoin Cash end-to-end test missed the last pool step.
-- The `feefilter` of a store came from a mempool minimum of 1000, which the
-  node rounds up to 1071 one time in three on Bitcoin Cash: Bitcoin Cash
-  Node then announced none of the transactions that pay the relay minimum
-  to that store, neither as they came nor in its answer to `mempool`. The
-  minimum is 0, as for a mempool with room; the node raises it to the relay
-  minimum.
-- A transaction of a peer that the pool could not judge yet (the keeper
-  following a block) or that lacked a parent was given up by the
-  connection; it is offered again every half second for a minute, 100 at
-  once at most.
-- A keeper whose former tip lost its view of the database waited for it
-  for ever; it starts from the pool at the tip, as after five turns that
-  could not reach the tip.
-
 ## [3.0.0] - Unreleased
 
-**The store becomes a full node**, on haskoin-core 4.0, haskoin-node 2.8
-and haskoin-store-data 5.0, and so on GHC 9.10 or later. It validates
-every block and every transaction of the pool itself
-(`docs/validation.md`), keeps the blocks in block files of its own
-(`docs/block-files.md`), and has more of its invariants proved
-(`docs/coverage.md`).
+**The store follows a full node, and is no node of its own.** It takes the
+best chain and the mempool of a bitcoind, Bitcoin Core on Bitcoin or
+Bitcoin Cash Node on Bitcoin Cash, over the node's JSON-RPC and its ZeroMQ
+socket (`docs/node.md`), and publishes every transaction through it. It
+makes no peer-to-peer connection and validates nothing: the node judges
+every block and every transaction, and the store indexes what the node
+has. `--node-rpc` and `--node-zmq` are required: a store started without
+both refuses to start, with a message that says so. A store on the
+machine of its node reads the node's block files where they are
+(`docs/shared-files.md`); one whose node is elsewhere keeps block files of
+its own. A later version will run the node itself, in Podman; until then
+the operator runs it.
 
-**Sync again**: the database is at version 25, and a database of an older
-version is not migrated (below). The keys and scripts of the fleet are
-the same, but a store of 2.0.0 puts into the shared pool transactions
-that a store of 3.0.0 refuses: upgrade every store of a fleet together.
+**Upgrading from 2.2.0:**
 
-Until haskoin-core, haskoin-node and haskoin-store-data are on Hackage,
-`stack.yaml` takes each from a commit of its repository; the release must
-replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
-`haskoin-store-data-5.0.0`.
+- **Run a node for the store**, not pruned, with its RPC open to the store
+  and its ZeroMQ topics `hashtx` and `hashblock` at one address, with
+  `sequence` on Bitcoin Core and `hashds` on Bitcoin Cash Node (README,
+  Configuration; `docs/node.md`, "Setting it up"), and give the store
+  `--node-rpc` and `--node-zmq`. Every option of the peer-to-peer mode is
+  gone (Removed, below): the command line refuses one that is still
+  given, and their environment variables are no longer read.
+- **Make the database again**: there is no migration. The database is at
+  version 26, and a store refuses a database of any other version, the
+  version 24 of 2.2.0 included, at its start: it changes nothing in it,
+  and says what to do (`checkVersion`, `VersionRefused`). Remove the
+  database folder, or give the store a new data directory (`--dir`), and
+  make the store again, with `haskoin-store-bootstrap` from the node's
+  files (about an hour on Bitcoin, `docs/bootstrap.md`) or by letting it
+  sync from the node.
+- **Upgrade every store of a fleet together.** One store of a fleet, the
+  keeper, writes its node's mempool into the shared pool, while a store of
+  2.2.0 writes there what its own peers name.
+- **A client of `/health`** reads the new `node` section, and the
+  booleans of `mempool` in place of its `sync` (Changed); `peers` and
+  `warnings` are gone (Removed).
+
+It needs haskoin-core 4.0 and haskoin-store-data 5.0, and no longer
+haskoin-node. Until haskoin-core 4.0.0, haskoin-store-data 5.0.0 and
+rocksdb-haskell-jprupp 2.8.1 are on Hackage, `stack.yaml` takes each from
+a commit of its repository; the release must replace those pins with the
+releases.
 
 ### Added
-- **The `consensus` of `/health` is a typed field.** `HealthCheck` of
-  haskoin-store-data has `consensus :: Maybe ConsensusHealth`, with `sound`
-  and `lastRefusal`, and `isOK` fails when it is not sound, so a client
-  reads it. The store fills it in `handleHealth` (`consensusHealth` of
-  `Haskoin.Store.Consensus`, which replaces `consensusJson`) and no longer
-  edits the JSON by hand: `withPoolState` and `withConsensus` are gone. The
-  body is what it was, but the order of its fields, and the `text` of a
-  store that is not sound, which now reads "The store is not healthy. It
-  refused a block ..." (the text of the type).
-- **A block that has the work of a miner and breaks a rule fails the
-  health check** (the owner's decision; `Haskoin.Store.Consensus`,
-  `docs/validation.md`). `/health` gets a section `consensus`: `sound`,
-  and the `last-refusal` (hash, height, reason, time). From such a
-  refusal, at the tip, under the anchor, deeper than the hybrid rule's
-  100 blocks, or of a block of the node of `--node-rpc`, until a later
-  block from the network passes every check and is connected, `sound` is
-  false, `ok` is false, the status is 503 and the text says why. Miners
-  make valid blocks: a mined block that the store refuses means that
-  something went badly wrong, possibly in Haskoin. A header that fails
-  its proof of work, a mutated block, and a slow one do not count.
-- **The consensus state is kept in the database.** The last refusal
-  (hash, height, reason, time) and whether a block cleared it are under
-  one key of the default column family, `0x47` (`ConsensusKey` of
-  `Haskoin.Store.Consensus`), written when a block is refused and when a
-  later block clears it, and read when the store starts: a refusal that no
-  block cleared fails `/health` again from the first answer after a
-  restart. A database without the key has recorded no refusal, so the
-  database version stays 25; a value that cannot be read stops the start
-  with `CorruptConsensus`, which names the key. A bootstrap deletes the
-  key, so a bootstrapped store starts with no refusal.
-- **The store is a full node** (`docs/validation.md`). Every block is
-  validated against the store's own coins before it changes the database,
-  and every transaction before it is offered to the pool, with the rules
-  of haskoin-core 4: those of Bitcoin Core 32.1 on Bitcoin and of Bitcoin
-  Cash Node 29.2.0 on Bitcoin Cash, with their reject strings.
-  - A block that fails writes nothing, is marked invalid in the database
-    with what builds on it, and is logged with the reject string of the
-    node; the peer that sent it is disconnected. The store follows the
-    best chain of headers with no block that failed, and goes back to the
-    branch that it left if the one that it left it for fails, from its own
-    block files.
-  - **Hybrid validation**: the scripts of a block below the anchor of its
-    network, or under more than 100 blocks of valid proof of work, are not
-    run, and only once the best header has the minimum chain work of the
-    network (as the nodes under assumevalid; `ChainFacts.tipNode`). Such a
-    block keeps every check that runs no script.
-  - The script checks of a block run on every core, and those of the
-    transactions that the store validated for the mempool are not run
-    again (the script cache, `--script-cache`, `SCRIPT_CACHE`).
-  - A reorganisation checks the coins that each reverted block gives back
-    against the undo record of the block in the block files.
-  - The state of the block size limit of Bitcoin Cash is kept for each
-    block. A database that has none works it out from the sizes of its
-    blocks: no migration, and the database version stays 25.
-  - On Bitcoin Cash, a transaction in the form of Bitcoin with a witness
-    is dropped as it comes from a peer, and refused in a block
-    (`bad-txns-vin-empty`), before anything is kept under its id, which
-    is not the id that a node of Bitcoin Cash gives those bytes.
-  - `--utxo-commitment` (`UTXO_COMMITMENT`): carry the running hash of the
-    coin set, and check it at the heights where haskoin-core pins a value.
-    Off by default.
-  - `GET /health` has an object `validation`: the anchor, from which
-    height this database validated its chain at each level, the tip, the
-    blocks marked invalid, and what was refused since the store started.
-  - StatsD: `store.block_validate`, `store.block_scripts`,
-    `store.scripts_run`, `store.scripts_cached`, `store.blocks_refused`.
-  - `haskoin-store-bench validate`: what validation adds to the import of
-    a full block, stage by stage.
-  - Library: `Haskoin.Store.Validate` and `.Chain`, `.ScriptCache`,
-    `.State`, `.Coins`, `.Status`; `acceptBlock` and `disconnectBlock` of
-    `Haskoin.Store.Logic`; `memberOfferJudged`; the field `validation` of
-    `StoreConfig`, `Store`, `BlockStoreConfig` and `MemberConfig`. The
-    rules that need a mempool plug in at `PoolPolicy`.
+- **A store follows a node** (`--node-rpc` with `--node-zmq`,
+  `docs/node.md`): it takes the node's best chain over the RPC, each block
+  by `getblock HASH 0`, with no validation, and takes back what the node
+  left. It asks the node only on an event: the link coming up,
+  `hashblock`, a gap of a ZeroMQ counter, a block connected or
+  disconnected on `sequence` (Bitcoin Core), a transaction that it has in
+  a block published as one that the node takes (a forced disconnect on
+  Bitcoin Cash Node, its coinbase included), a request of `/health` that
+  finds another best block, and the end of its own walk. It stops
+  following, and fails `/health` (`following` and `stop` of the `node`
+  section), if the node is on another network or pruned, if the node's
+  chain leaves the settled block (a new bootstrap is then needed), if the
+  node gives bytes that are not the block asked for, or if an import
+  fails. The plan of each step is pure (`Haskoin.Store.Follow`, checked
+  against a model of a node that reorganises at any moment in
+  `Haskoin.Store.FollowSpec`); the follower (`Haskoin.Store.Follower`),
+  the link (`Haskoin.Store.Node.Link`) and the importer
+  (`Haskoin.Store.BlockStore.Import`) carry it out. A call of the RPC is
+  given thirty seconds, the node's own `-rpcservertimeout`, and marks the
+  RPC down when it runs out; the link is tried again every second while
+  it is down, as `bitcoin-cli -rpcwait`; `/health` never waits for the
+  node. Tested against both nodes in Podman, with reorganisations, a node
+  frozen and one stopped and started again (`Haskoin.Store.MempoolSpec`).
+- **The pool mirrors the node's mempool** (`docs/mempool-mirror.md`). One
+  pure machine (`Haskoin.Store.Mirror`), run by the keeper of the pool
+  (`Haskoin.Store.Mirror.Run`; lease `fleet:keeper` in Redis,
+  `Haskoin.Store.Fleet.Lease`), takes the node's events (`sequence` on
+  Bitcoin Core, `hashtx` on Bitcoin Cash Node, a skipped counter, a new
+  subscription, the first message of the topic in a subscription, whose
+  counter cannot show what was lost before it and after which the mirror
+  reads once more), the moves of the fleet tip, a loss of Redis and the
+  answers to its own calls, and nothing on a clock. What the node takes
+  enters the pool, and what it lets go leaves: on Bitcoin Core at once, on
+  Bitcoin Cash Node, which does not say it, at the next block. It holds at
+  most three rooms of ids and a fetch (`mirrorRoom`, 100,000 by default)
+  whatever the traffic, and reads a larger mempool in windows.
+  Model-checked in small worlds of both nodes (`scripts/check-mirror.sh`),
+  and tested against both nodes in Podman
+  (`Haskoin.Store.MirrorNodeSpec`).
+- **The pool survives a loss of Redis, and a node that lost its
+  mempool.** The keeper writes each transaction that the pool takes, with
+  the time it entered, and each that leaves, to its own database, as
+  Bitcoin Core keeps `mempool.dat` (key `0x48` of the default column
+  family, `Haskoin.Store.Fleet.Records`). A reading of the mirror lists
+  them with the pool: after a crash of the node, the store gives it back
+  what it keeps, oldest and parents first, and lets go of what the node
+  refuses. A database
+  without the key has no records; a record that cannot be read stops the
+  store with `CorruptRecord`, which names the key.
+- **Double-spend proofs of Bitcoin Cash**: `GET /dsproof`, the ids of the
+  proofs of the pool, as `getdsprooflist` of Bitcoin Cash Node, and `GET
+  /dsproof/:id`, a proof by its id or by its transaction, the node's own
+  object of `getdsprooflist 3` (no `hex` and no `descendants`, which only
+  `getdsproof` gives). The keeper reads them from its node at `hashds` and
+  after each reading of the mempool, and writes them whole to Redis
+  (`fleet:dsproofs`, `fleet:dsproof-tx`, `Haskoin.Store.Fleet.Proofs`).
+  The store decodes no proof. On Bitcoin the list is empty.
+  `Haskoin.Store.MirrorNodeSpec` checks them against the node's, across a
+  take-over of the keeping and a restart.
+- **A store shares the block files of a node on its machine**
+  (`docs/shared-files.md`; `--node-blocks DIR`, or the folder beside the
+  log path of the node's `getrpcinfo`) and keeps none of its own: each
+  block is read where the node wrote it, checked against its hash and its
+  Merkle root, and its places, block and undo record, are written in the
+  batch of its import (`Haskoin.Store.Node.Watch`, `Node.Locate`,
+  `Node.Shared`, `Haskoin.Store.Manager.Files`). A node on another
+  machine, or `--own-blocks`, gives files of the store's own; a node on
+  this machine whose files cannot be read stops the store at start, with
+  a message that names both options. A block is folded into the settled
+  files only once the node flushed its places; after each new session of
+  the link and after the node started again, the follower checks the
+  place of every block of its tip layer, and mends one that moved, with a
+  warning. A settled or durable block that moved, a file that shrank, or
+  another first block stops the store for good; a block whose bytes are not the
+  block, or whose undo record's checksum fails, stops the following until
+  a walk finds the node's files right (`FilesWrong`). A node's folder is
+  opened only as a `BlockReader`, which reads and nothing else: the code
+  that writes, cuts or removes files cannot be called for it.
+- **No request is answered with bytes that are not the block asked for.**
+  A raw block read from the block files (`getRawBlock` of
+  `Haskoin.Store.Database.BlockIndex`) must start with a header that
+  hashes to the block's hash, and the transactions of a block need that
+  header and an undo record whose checksum holds. Otherwise the reader
+  asks where the block is now (`relocate`), which wakes the follower to
+  check its tip layer, and the block is read at its new place or not
+  found. The cost is one double SHA-256 of 80 bytes for each raw block.
+- **Block files of the store** (`docs/block-files.md`), for a store that
+  does not share its node's: every block that it imports, and the coins
+  that the block spent, go to `blk*.dat` and `rev*.dat` of its own, byte
+  for byte the records of Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0
+  (with an `xor.dat` key of its own on Bitcoin), synced before the batch
+  of the block, which says where they are. The files roll at 128 MiB as
+  the nodes' do, and a restart repairs what a crash left. Bitcoin Core can
+  `-reindex` from a copy of the folder. `--blocks-dir` (`BLOCKS_DIR`):
+  their folder, `blocks` in the folder of the network by default.
 - **The bootstrap build** (`docs/bootstrap.md`), and its program
-  `haskoin-store-bootstrap`. From the `blocks` folder of a running node of
-  Bitcoin or of Bitcoin Cash: the node's block and undo files become the
-  store's (shared on btrfs and XFS, with the node's `xor.dat`); every block
-  is read once, on every core and in no order, into settled files
-  (`blocks.dat`, `txs.dat`, `spenders.dat`, `txids`, `addresses`, a
-  manifest); every input is joined with the output that it spends; the
-  outputs left unspent are hashed (MuHash3072 or the EC multiset hash),
-  compared with the node's `gettxoutsetinfo` and with a commitment pinned
-  by haskoin-core, and loaded into the database with the place of every
-  block. Every step ends with a marker and a start goes on from the last.
-  The headers go through the header chain of haskoin-core. What an undo
-  record says of each spent output (amount, script, coinbase flag) is
-  checked against the output, and a false record is named. No script is
-  run. The same bootstrap runs from the REST interface of a node
-  (`--node-rest`): the heights that `/rest/spenttxouts` lacks are found by
-  a join of each input with the transaction that it names. On Bitcoin
-  Cash the hand-over holds the state of the adaptive block size limit.
-  The coins are loaded as table files that RocksDB takes in whole.
-  A bootstrap of 17.4 million coins takes 128 s inside 4 cores (389 s
-  before the table files and the coins written with no builder).
-  On Bitcoin Cash the token indexes of the database (`cat-tx`, `cat-out`,
-  `tok-bal`, `holder`) are filled from the blocks with tokens, as the
-  import of those blocks would fill them.
-  `haskoin-store` does not read the settled files yet. Not written yet,
-  as the document says: the rules of a block that run no script.
-- Library: `Haskoin.Store.Bootstrap` with `.Take`, `.Coins`, `.Node`, `.Rest`
-  and `.Tokens`,
-  and `Haskoin.Store.Settled.*`, the first build of haskoin-indexer (MIT)
-  with its kernels in C, on the readers of haskoin-core 4. On Bitcoin Cash
-  the address of an output that holds tokens is the one of its script
-  after the token prefix.
-- Benchmark `bootstrap-chain`: the blocks folder of a made-up regtest node
-  of any size, for measures.
-- **Block files of the store** (`docs/block-files.md`). The store writes
-  every block that it imports, and the coins that the block spent, to
-  `blk*.dat` and `rev*.dat` of its own, byte for byte the records of
-  Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 (with an `xor.dat` key of
-  its own on Bitcoin), syncs them, and writes where they are in the batch
-  of the block. The files roll at 128 MiB as the nodes' do, and a restart
-  repairs what a crash left. Bitcoin Core can `-reindex` from a copy of the
-  folder. The store needs no node's files.
-- `--blocks-dir` (`BLOCKS_DIR`): the folder of the block files, `blocks`
-  in the folder of the network by default.
-- `haskoin-store-bench rawblock`: the raw block of a full block from the
-  files and from the database, and the import with and without the files.
-- Library: `Haskoin.Store.BlockFiles`, `Haskoin.Store.Database.BlockIndex`,
-  the field `blocks` of `StoreConfig`, `blockFiles` of `DatabaseReader`,
-  `getBlockBytes` of `StoreRead`, and the keys `BlockFileKey`,
-  `FileInfoKey` and `LastFileKey`.
+  `haskoin-store-bootstrap`: a new store from the `blocks` folder of a
+  running node of Bitcoin or of Bitcoin Cash, read in place
+  (`--node-blocks`, with `--node-rpc`), or from the REST interface of a
+  node on another machine (`--node-rest`, `Haskoin.Store.Bootstrap.Rest`;
+  the heights that `/rest/spenttxouts` lacks are found by a join of each
+  input with the transaction that it names). Every block is read once, on
+  every core and in no order, into settled files (`blocks.dat`,
+  `txs.dat`, `spenders.dat`, `txids`, `addresses`, a manifest); every
+  input is joined with the output that it spends, and what an undo record
+  says of each spent output (amount, script, coinbase flag) is checked
+  against it; the outputs left unspent are counted and summed, compared
+  with the node's `gettxoutsetinfo none` at the end height (which needs
+  `-coinstatsindex=1`), and loaded into the database, as table files that
+  RocksDB takes in whole, with the place of every block. On Bitcoin Cash
+  the token indexes of the database are filled from the blocks with
+  tokens. Every step ends with a marker, and a start goes on from the
+  last. No script is run, and no proof of work is checked: the node did.
+  From a node's folder, before the database, the node must flush and
+  still be the instance whose files were read (`NodeFilesChanged`
+  otherwise). Every option has
+  an environment variable, shown in `--help`: `NET`, `NODE_BLOCKS`,
+  `NODE_REST`, `DIR`, `BLOCKS_DIR`, `BUILD_DIR`, `CORES`, `MEMORY`,
+  `MARGIN`, `NODE_RPC`, `NODE_RPC_SOCKET`, `KEEP`, `BENCH`; `--bench`
+  prints, for each step, the seconds of processor and of the clock, the
+  heap allocated and the peak of memory. The kernels are in C: SHA-256
+  with the SHA instructions, eight lanes with AVX2, or plain C, and the
+  scan, the sort and the coins (`Haskoin.Store.Settled.Kernel.*`).
+  Library: `Haskoin.Store.Bootstrap` with `.Coins`, `.Node`, `.Rest`,
+  `.Spent` and `.Tokens`, and `Haskoin.Store.Settled.*`, the first build of
+  haskoin-indexer (MIT).
+- **The settled files and the tip layer** (`docs/tip-layer.md`,
+  `docs/settled-api.md`). A store starts from a bootstrap at its end
+  height (`Haskoin.Store.TipLayer.Start`). Every 6 blocks (`--fold-every`,
+  `FOLD_EVERY`) it folds the blocks more than 144 (`--fold-depth`,
+  `FOLD_DEPTH`, 100 at least) below its best block and the tip of its
+  fleet from the database into the settled files, as a new generation of
+  them, made beside the importer, which goes on importing, and written as
+  one batch (`Haskoin.Store.Settled.Fold`, `TipLayer.Fold`). The recent
+  settled files are joined into a new base at 256 MiB
+  (`Haskoin.Store.Settled.Join`), so that a fold writes little however
+  many came before. Requests read every generation
+  (`Haskoin.Store.Settled.Generations`) through the readers of the settled
+  files (`Haskoin.Store.Settled.Read`) and the queries that join them with
+  the tip layer and the pool (`Haskoin.Store.Database.Query.Settled`); the
+  answers of the API are the same. The rules that join the two are pure
+  functions with their properties (`Haskoin.Store.TipLayer.Rules`).
+- **Version 26 of the database**: the places of the blocks in block files,
+  and under the key `0x1a` (`BlockModeKey`) whether those files are the
+  store's own or the node's, with the node's blocks folder and block
+  index. A start that would read another folder is refused with what to
+  do (`ModeChanged`, `settleBlockMode`).
+- The readers and writers of the block and undo files of a node, the map
+  of its chain from its files, and the compact forms of a coin
+  (`Haskoin.Store.NodeFiles` with `BlockTable`, `ChainMap`, `HashIndex`,
+  `Compress` and `Coin`), which check no rule of the chain; and the
+  program `haskoin-node-files map`, which builds the map of a real node's
+  `blocks` folder and compares it with the node.
+- **Containers of the store's own** (`Haskoin.Store.Container` with
+  `.Image`, `.Node` and `.Valkey`, `docs/containers.md`): a node and a
+  Valkey run by rootless Podman, each alive only while the store is. A
+  library with its spec, which the program does not use yet.
+- `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`), the
+  clocks that no option names: the lease of the keeper (`lease`), and the
+  two waits of the link to the node, which are the nodes' own (`rpcWait`,
+  one second; `rpcServerTimeout`, thirty seconds). The tests set them
+  shorter.
 - **The pure cores of paging and of the readers of a view.** The limit
   and offset of a page are decided in `Haskoin.Store.Web.Paging`, where no
   conversion can wrap around, and the count of the readers of each view
-  of the database in `Haskoin.Store.Database.Views.Readers`, a pure
-  machine that `Haskoin.Store.Database.Views` drives, whose types keep the
-  count from going below zero and a doomed view from having no reader to
-  release it. `scripts/coverage.sh` measures which lines the tests run.
-  `docs/coverage.md` says, for each invariant of the parts that stay,
-  whether a type holds it, a property, both, or neither.
+  of the database in `Haskoin.Store.Database.Views.Readers`, whose types
+  keep the count from going below zero and a doomed view from having no
+  reader to release it. `scripts/coverage.sh` measures which lines the
+  tests run; `docs/coverage.md` says, for each invariant, whether a type
+  holds it, a property, both, or neither.
+- Benchmarks: `bootstrap-chain`, the blocks folder of a made-up regtest
+  node of any size, for the bootstrap (its `block-read` measures the read
+  of the transactions of a block); `haskoin-store-bench rawblock`, the raw
+  block of a full block from the files and from the database.
 
 ### Changed
-- **A peer of the network is asked for its mempool once on its
-  connection, and by no clock after** (the owner's decision). A node
-  announces to a peer every transaction that it takes from then on,
-  Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0 alike (A11 of
-  `docs/mempool-ingestion.md`). A store of Bitcoin Cash testnet4 with
-  eight peers found by discovery asked them 472 times in an hour. Such a
-  source is now read again only when a block is taken back (`Reverted`),
-  when the chain moved far, when the pool lost what it had, and when the
-  store gave up something that a node may have, then ten minutes after
-  its last reading at the soonest (`recoverGap`). A peer that connects
-  no longer makes every source be read, only the RPC of a node. The RPC
-  of a node keeps its reading by the clock, and is not asked again while
-  a reading has no answer. When the pool cannot say whether it has what
-  a peer named, the peer is asked for it, where the id was given up.
-  Messages that the runner drops make the store owe a reading
-  (`Dropped`), where they counted as a pool emptied. The cost: a burst
-  that Bitcoin Core names at fourteen a second reaches the store at that
-  pace, where it came within half a minute; the
-  node through `--node-rpc` and `--node-zmq` is the way not to wait.
+- **`POST /transactions` gives every transaction to the node**
+  (`sendrawtransaction`, `Haskoin.Store.Web.Publish`), and answers what it
+  said: 202 when it took it, 400 with its reason when it refused it, 500
+  when it did not answer, and 200 for a transaction that the store has in
+  a block. The store checks nothing itself, hands nothing to peers, and
+  does not fall back on them when the node is down.
+- **`/health` has a `node` section** (`Haskoin.Store.NodeHealth`): `rpc`,
+  `zmq`, `synced` (out of its initial block download), `following`,
+  `embedded`, `shared`, `ok` and `text`, and `stop`, why the follower
+  stopped, while it does not follow. A store whose node fails one of the
+  first four is unhealthy (503). It replaces `peers` in the decision; the
+  last transaction and the pending transactions still decide nothing.
+- **The `mempool` of `/health` says how it stands in booleans, and never
+  `unknown`.** This breaks clients: the string `sync` (`syncing`,
+  `synced` or `unknown`) and `sources` are gone. `synced`: the shared
+  mempool holds what the node's holds; `primed`: it has been synced at
+  least once since the store started; with `dirty`, `known` and `held` as
+  before. The body leaves out what haskoin-store-data 5.0 has and the
+  store does not fill: `consensus` of its `HealthCheck`, and `sources` and
+  `sourced` of its `MempoolHealth` (`healthBody`).
+- **The mempool is the node's.** What it takes and lets go, replacements
+  and expiry included, is what the node does; the store judges nothing,
+  and no longer expires transactions by its own clock.
+- `--max-pending-txs` counts the transactions of the node's mempool that
+  the mirror asked for and has not taken in yet. `connected` of the
+  `info` of `/blockchain/multiaddr`, the peers of the server, is 0.
+- **A seam between the readers of a store and the source of its chain.**
+  The web server and the queries by time read the chain only through
+  `ChainView` (`Haskoin.Store.ChainView`), and `/health` reads the node
+  and the mirror only through `NodeHealth`, both built in
+  `Haskoin.Store.Manager.Node`. The manager is in two halves:
+  `Manager.Fleet` (the database, Redis, the fleet) and `Manager.Node` (the
+  link, the follower, the mirror), with the configuration in
+  `Manager.Config`. `Store` has the fields `chainView`, `nodeHealth` and
+  `mirror` in place of `peerMgr`, `chain`, `block`, `ingest` and
+  `connect`. The fields of `StoreConfig` for the node are `followRpc`,
+  `followRpcSocket`, `followZmq`, `followBlocks` and `ownBlocks`, with
+  `blocks`, `settled`, `mirrorRoom` and `clocks`.
+- The log is the store's own, `Haskoin.Store.Log`, with the same lines.
+- **Raw blocks are read from the block files**: one read of the bytes of
+  the block, where it was made again from its transactions; and the
+  transactions of a block with one read of the block
+  (`getBlockTransactions` and `getBlockTxBytes` of `StoreRead`), for
+  `/transactions/block/:block`, its `/raw`, `/blockchain/rawblock/:block`
+  and `/blockchain/block-height/:height`. The answers are the same bytes.
+- The import writes under `UnspentKey` only the coins of the nodes: no
+  output that can never be spent (`OP_RETURN`, a script over 10,000
+  bytes) and nothing of the genesis block (`isCoin`).
+- The load-test server of `haskoin-store-bench` imports its made-up chain
+  itself and serves it through the store's own web server and readers,
+  where it synced from a peer in memory.
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or
-  not: on regtest with 24 capabilities, no request and no transaction,
-  a store used 11 % of a core, and 1.4 % with them off. The bell now rings every
-  250 ms while no long request runs, and every 10 ms while one does
+  not: on regtest with 24 capabilities, no request and no transaction, a
+  store used 11 % of a core, and 1.4 % with them off. The bell now rings
+  every 250 ms while no long request runs, and every 10 ms while one does
   (`pace`). Measured over five minutes of the release build: 32.3 CPU
-  seconds before, 5.3 after. The collector was 1.1 seconds of it both
-  times, so the RTS options are unchanged.
-- **A store on a quiet network no longer reads its headers tens of
-  thousands of times a second.** haskoin-node built the block locator of
-  the best header and of its parent on every step of every connection, a
-  walk of the header store from the tip to the genesis block, ten times a
-  second for each peer: a store of Bitcoin Cash testnet4 with eight peers
-  and no traffic made 55,700 reads of RocksDB a second and used half a
-  core. haskoin-node 2.8 reads nothing on a step while the tip and the
-  best header stay, and each connection remembers only what its last step
-  read, so the memory does not grow with the chain.
-- **A store that runs for days no longer grows, and one that syncs is
-  not held back by its own peers' bookkeeping.** haskoin-node kept
-  unevaluated values at each header, each announcement and each idle step
-  of a connection: a store of Bitcoin Cash testnet4 with an empty mempool
-  went from 87 MB of live data to 249 MB in its first hour. And the first
-  haskoin-node that stopped the header reads read the whole download
-  window of a peer at every `block` message, which made a sync ten times
-  slower (6000 blocks in 50 seconds where 5 did). Both are fixed in the
-  haskoin-node this store is built with, and the heap test now samples a
-  store at rest, before and after 5000 blocks, asked for and announced.
-- **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
-- **The `mempool` of `/health` says how it stands in booleans, and
-  never `unknown`** (the owner's decisions). This breaks clients: the
-  string `sync` (`syncing`, `synced` or `unknown`) is gone, and three
-  booleans take its place, each named by one word that says what true
-  means. `synced`: with a source (a peer that gives its whole mempool, a
-  stranger that answers `mempool` too, or the RPC of a node), what
-  `sync: synced` meant, counted over every source; with no source, that
-  the store has a peer, the blocks of its nodes, and the fleet tip at its
-  best block. `sourced`: whether a source is connected now. `primed`:
-  whether the mempool has been synced at least once since the store
-  started. A store that runs as a full node, with no `--node-rpc` and no
-  `--peer`, said `unknown` for as long as it ran. A synced mempool is
-  complete only as far as its sources allow. `PoolUnknown` of
-  `Haskoin.Store.Ingest.Standing` and `operated` of its `Config` are
-  gone; the runner keeps `everSynced` in `IngestState`. The booleans are
-  the fields of `MempoolHealth` of haskoin-store-data 5.0.0, which the
-  store fills in `handleHealth`.
-- **The node of `--node-rpc` is trusted, and is no peer** (the owner's
-  decision). With `--node-rpc`, the store makes no peer-to-peer
-  connection unless `--peer` or an explicit `--discover` is given
-  (`discoveryOn`): no DNS seed, no relayed address. The RPC and the
-  ZeroMQ socket of that node are not counted as peers for `--min-peers`,
-  `--max-peers` (the node has a slot of its own), `/peers` or the peers
-  of `/health`. The peers section of `/health` gets two fields, and
-  renames none: `nodes`, an entry for each of the two (`kind`
-  `json-rpc` or `zmq`, and `connected`), and `min-peers`, the fewest of
-  `--min-peers`. While the RPC is connected, `/health` passes whatever
-  the count of peers: `min` is then 0, so that a client that compares
-  `count` with `min` agrees. While it is not, `min` is `--min-peers`,
-  as before. A client that counted the node as a peer sees one peer
-  less. The blocks of that node are stored with only what storing them
-  needs, the Merkle root and that every coin they spend is there: no
-  other rule and no script, however near the tip (`trustBlock`,
-  `blocks-trusted` in `since-start` of `validation` in `/health`). Its
-  transactions are trusted too: a body that its RPC gives, as the node
-  that is a peer or as a feed, goes to the keeper as `FromNode`, a new
-  `Origin`, and the mempool takes it on the `trusted` path of
-  haskoin-core, with no script, no standard rule and no fee rule; its
-  coins, conflicts, lock times and the limits of the pool are still
-  checked (`memberOfferFromNode`, `fromRpc` of `IngestConfig`). A body
-  that a peer sends is judged in full, even from a node of the operator
-  over the peer-to-peer protocol (`docs/validation.md`).
-- **A store no longer takes a block or a transaction on the word of a
-  node.** A block that its node sends and that fails validation is
-  refused, and so is a transaction, whoever named it. A transaction that
-  only strangers named and that spends a coin locked by a script is no
-  longer held back until a node of the operator names it: the store runs
-  the script itself, and takes the transaction or refuses it. What stays
-  of `--foreign-peers` is in the README.
-- A transaction for the pool must pass the relay rules of the reference
-  node with no option. A store whose node relays what those rules refuse
-  (`-acceptnonstdtxn`, a larger `-datacarriersize`) does not take those
-  transactions, and no longer ends with the whole mempool of that node.
-- `Haskoin.Store.Logic.importBlock` does not validate, as before, and is
-  now only for tools and tests that make their own blocks: the block
-  store calls `acceptBlock`.
-- Pins: haskoin-core `728737ca` (its type `Chain` is `ChainFamily`; no
-  monad transformers, so `runHeaderMemory` runs the header functions in
-  the bootstrap and `mtl` is no longer a dependency; BIP 324, with
-  secp256k1-haskell 3.1.0 from git; the mempools of both nodes and the
-  address manager, which the store does not use yet), haskoin-node
-  `92dc594c`, haskoin-store-data `7c864e3d`.
-- **Database version 25, and no migration.** A store refuses a database of
-  an older version when it starts, with a message, and leaves it as it
-  was: start with an empty database folder and an empty folder of block
-  files, and the store syncs the chain again. The migrations from versions
-  18 to 24 are gone (`migrateLayered`, `migrateRecords`,
-  `Haskoin.Store.Database.Migrate.Tokens`); `upgradeDatabase` gives
-  nothing back, and `MigrationError` has one case.
-- **Raw blocks are read from the block files**: one read of the bytes that
-  the peer sent, where the block was made again from its transactions.
-  The answers are the same bytes. A block that the files do not hold is
-  made the old way.
-- The import of a block syncs two files to the disk before its batch.
+  seconds before, 5.3 after.
+- **Needs haskoin-core 4.0 and haskoin-store-data 5.0**, and no longer
+  haskoin-node, `mtl`, `transformers` or `monad-control`.
 - **On Bitcoin Cash, `derive` is taken and ignored: an intended change of
   the API.** A network without SegWit has one kind of address, so every
   value of `derive` (`legacy`, `compat`, `segwit`) gives the legacy (P2PKH)
@@ -882,9 +310,6 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   A value that is no kind of address is refused as before. The cache of a
   fleet keeps one entry for a key whatever its type on such a network.
   Bitcoin and its test networks answer as before.
-- Library: `deriveFunction` takes the network, and `networkDerive` and
-  `networkXPubSpec` give the type of address that a network derives for one
-  asked; `command` of `Haskoin.Store.Web.Events` takes the network.
 - **A request with an xpub too deep to derive its addresses has 400.** The
   store derives each address two levels below the key, and BIP 32 stops at
   depth 255, so a key at depth 254 or 255 has none. haskoin-core 3 threw an
@@ -901,82 +326,89 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   since haskoin-core 4 asks the network: on Bitcoin Cash the tokens in front
   of a locking script are not matched, and a bare multisig is told by the
   rules of Bitcoin Cash Node.
-- **The headers sync against the anchor of validation of the network as well
-  as its checkpoints**, as haskoin-node 2.8 does: a peer whose chain lacks
-  that block is not followed. On regtest the anchor is the genesis block.
-- The chain of a network is read from its new field `chain` where the store
-  told it by other fields: whether a transaction can be replaced by fee
-  (`replaceByFee` is gone from haskoin-core). It answers as before on
-  every network.
 - Library: `DeriveAddr` is the address of a key, `XPubKey -> Address`, and
   the derivation is apart: `childKey :: XPubKey -> Word32 -> Maybe XPubKey`
   gives `Nothing` where haskoin-core 3 threw, and `deriveAddresses` leaves
   such an index out. `xPubDerivable` says whether the store can derive the
-  addresses of a key. `relevant` of `Haskoin.Store.Web.Events` takes the
-  network, for the Bloom filter. `peerPermissions` of `StoreConfig` is a
-  `Grants` of haskoin-node, a set for each kind of node: `--peer-permission
-  download`, which only Bitcoin Core has, is granted by Bitcoin Core alone.
-- `/block/mtp/:time` answers 404 where the median time past of the block it
-  found cannot be read, because the database of headers lacks one of the
-  ten blocks below it, which haskoin-node never lets happen; haskoin-core 3
-  threw an exception there. While it searches, such a block counts as after
-  the time.
+  addresses of a key. `deriveFunction` takes the network, and
+  `networkDerive` and `networkXPubSpec` give the type of address that a
+  network derives for one asked; `command` and `relevant` of
+  `Haskoin.Store.Web.Events` take the network.
+- The package builds with no warning under `-Wall -Wcompat
+  -Wincomplete-uni-patterns -Wincomplete-record-updates
+  -Wredundant-constraints`, and the check of the comments of `haskell-dev
+  docs` has nothing to report, so the package needs no
+  `known-doc-problems.txt`.
 
 ### Removed
-- **Liquid Haskell.** It cost more than it gave: `proofs/`,
-  `scripts/liquid.sh`, the job of CI and every refinement type are gone.
-  What it proved is now held by types or stated as QuickCheck properties
-  in the test suite: the bounds of a page (`PagingSpec`), the readers of a
-  view (`ReadersSpec`), what a write does to a cell (`CellsSpec`), the
-  order of taking transactions out of the pool (`OrderSpec`), and T1 and
-  T2 of the path into the pool (`LedgerSpec`). `docs/coverage.md` lists
-  each. `scripts/check-pool.sh` and `scripts/check-ingest.sh`, model
-  checkers in plain Haskell, stay.
-- Library: `largest` of `Haskoin.Store.Web.Paging` (`pageOffset` gives a
-  `Word32` bound); the lemmas of `Haskoin.Store.Fleet.Atomic.Cells`
-  (`step`, `cellAfterAll`, `thereAtAllSame`, `skipOthers` and the rest)
-  and `anyOrder` of `Haskoin.Store.Fleet.Pool.Order`, now properties of
-  the tests; `goneOf` of `Haskoin.Store.Ingest.Ledger`. `View` of
-  `Haskoin.Store.Database.Views.Readers` is `Live` or `Doomed`.
+- **The peer-to-peer mode**: the store connects to no peer and discovers
+  none. Its options and their environment
+  variables are gone: `-p`/`--peer` (`PEER`), `--discover` (`DISCOVER`),
+  `--peer-permission` (`PEER_PERMISSIONS`), `--foreign-peers`
+  (`FOREIGN_PEERS`), `--min-peers` (`MIN_PEERS`), `--max-peers`
+  (`MAX_PEERS`), `--peer-timeout` (`PEER_TIMEOUT`), `--block-stall`
+  (`BLOCK_STALL`), `--block-ping` (`BLOCK_PING`), `--max-peer-life`
+  (`MAX_PEER_LIFE`), `--block-window` (`BLOCK_WINDOW`), and with the
+  store's own mempool `--mempool-timeout` (`MEMPOOL_TIMEOUT`) and
+  `--mempool-wait` (`MEMPOOL_WAIT`). The node of `--node-rpc` takes the
+  place of the peers.
+- **`GET /peers`**, and the fields `peers` and `warnings` of `/health`
+  (the `node` section replaces them), and `sources` of its `mempool`.
+- **The node as a peer through its RPC** (`Haskoin.Store.NodePeer`,
+  `docs/node-peer.md`): a store with `--node-rpc` follows the node
+  instead. With it went the reading of a node without a ZeroMQ socket
+  every five seconds and the warning of `/health` about it: `--node-rpc`
+  without `--node-zmq` stops the store at start. `WebConfig` has no
+  `nodeZmq` and no `minPeers`.
+- Library modules: `Haskoin.Store.BlockStore` and `BlockStore.Sync` (the
+  sync from peers; `Haskoin.Store.Follower`, `Follow` and
+  `BlockStore.Import` follow the node), `Haskoin.Store.Ingest`,
+  `Ingest.Ledger` and `Ingest.Run` (the path from peers into the pool;
+  `Haskoin.Store.Mirror`, `Mirror.Run` and `Mirror.Node` mirror the
+  node's mempool), `Haskoin.Store.NodePeer` (above), and
+  `Haskoin.Store.Database.Migrate` with `Migrate.Tokens` (below). The
+  constructors of `StoreEvent` for peers (`StorePeerConnected`,
+  `StorePeerDisconnected`, `StorePeerPong`, `StoreTxAnnounce`,
+  `StoreTxReject`), and the fields of `StoreConfig` for peers and the
+  store's mempool (`maxPeers`, `initPeers`, `peerPermissions`,
+  `foreignPeers`, `discover`, `blockWindow`, `mempoolTimeout`,
+  `peerTimeout`, `blockStall`, `blockPing`, `mempoolWait`, `maxPeerLife`,
+  `connect`, `nodePeerRpc`, `nodePeerRpcSocket`, `nodePeerZmq`).
+- **Every conversion of a database** (the owner's decision of 4 December
+  2026: the data model is going to change a lot, and a store is made
+  again in about an hour). `Haskoin.Store.Database.Migrate` is
+  `Haskoin.Store.Database.Version`, with the version check and the
+  refusal only: `upgradeDatabase` is `checkVersion`, and `MigrationError`
+  is `VersionRefused`. The migrations up to version 24
+  (`Migrate.Tokens` with them) and the key of a migration in progress
+  (`MigrationKey`, `0x0f`) are gone, and so is the README's section on
+  upgrading a database.
+- **Liquid Haskell.** It cost more than it gave: `proofs/`, the job of CI
+  and every refinement type are gone. What it proved is now held by types
+  or stated as QuickCheck properties in the test suite: what a write does
+  to a cell (`CellsSpec`) and the order of taking transactions out of the
+  pool (`OrderSpec`) in place of the lemmas of
+  `Haskoin.Store.Fleet.Atomic.Cells` and `anyOrder` of
+  `Haskoin.Store.Fleet.Pool.Order`. `scripts/check-pool.sh`, a model
+  checker in plain Haskell, stays; `scripts/check-ingest.sh` went with the
+  path that it checked.
 - **Monad transformers**, except conduit's. `Atomic` of
   `Haskoin.Store.Fleet.Atomic` is a plain function from the backend and
   the state of the pass to the result and the state (the same semantics:
-  the state survives a stop); its API is unchanged. Steps that may fail
-  in `IO` are `Attempt` of `Haskoin.Store.Attempt`, a plain `IO (Either e a)`. `transformers` and `monad-control` are no
-  longer dependencies; `mtl` stays for one `runState` of the header memory
-  of haskoin-core, until haskoin-core drops its `StateT` instance.
+  the state survives a stop); its API is unchanged. The steps of the
+  bootstrap that may fail are `Attempt` of `Haskoin.Store.Attempt`, a
+  plain `IO (Either e a)`.
 
 ### Fixed
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
-  the relay of the pool to the node (`relayPool`, a thread linked to the
-  store) let it out: on testnet4 the store stopped twice in 40 minutes,
-  each time at a revert of one block, and systemd started it again. Each
-  reader now catches it where it reads: `memberPoolBody` reads again at
-  the fleet tip of Redis, three times at most, and says `Left TipMoved`
-  if the tip kept moving; the relay then skips the transaction, a peer
-  is told that the store does not have it, and an `/events` client gets
-  it without its body. An offer to the pool answers `Again` (the path
-  into the pool had marked the pool as failing, and the offer of what a
-  peer sent threw into its connection), and the keeper keeps its mempool
-  and is asked again. `TipMoved` moved to `Haskoin.Store.Fleet.Redis`, beside
+  a thread that runs as long as the store let it out: on testnet4 the
+  store stopped twice in 40 minutes, each time at a revert of one block,
+  and systemd started it again. `memberPoolBody` now reads again at the
+  fleet tip of Redis, three times at most, and says `Left TipMoved` if the
+  tip kept moving; an `/events` client then gets the transaction without
+  its body. `TipMoved` moved to `Haskoin.Store.Fleet.Redis`, beside
   `poolRead`; the member still exports it.
-- **No `synced` before a long move empties the pool** (2.1.1). After a
-  move of more than 50 blocks the store had its blocks, read its node and
-  said `synced`; a second later its member moved the fleet tip and started
-  the shared mempool again there, and the store said `syncing` for ten
-  seconds more. The store now does not say `synced` before the fleet tip
-  is at its best block (`AtTip` in `Haskoin.Store.Ingest`). The member
-  counts a restart of the pool before it notes the tip that the restart
-  moved to (`memberTick`), and the path into the pool reads the tip and
-  then that count (`FleetPool` in `Haskoin.Store.Ingest.Run`), so it is
-  told of the emptying first. In a fleet of several stores, a store that
-  comes back says `syncing` until every live store has its blocks.
-- **`syncing`, not `unknown`, while the store's node is away** (2.1.1). A
-  store whose options name a node of the operator (`--node-rpc`, or
-  `--peer` with `--peer-permission mempool`) says `syncing` while no such
-  node is connected, as when the node restarts, and from its start until
-  one is. In 3.0.0 `unknown` is gone, and with it `operated` (above).
 - **An offset or a limit of 2^32 or more is no longer taken for a small
   one.** The parameters `offset`, `limit` and `n` are read as natural
   numbers of any size and were cut to 32 bits before they were compared
@@ -989,7 +421,35 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
 - **`MAX_OFFSET=0` is no limit for the API of Blockchain.info too.** Its
   endpoints refused every offset above 0 with that setting.
 
-## [2.1.0]
+## [2.2.0] - 2026-12-03
+
+Two wrong words in `mempool.sync` of `/health`, found by the regtests of
+haskoin-wallet. A new version under the PVP, not a patch: the machine of
+`Haskoin.Store.Ingest` has a new input (`AtTip`) and its `Config` a new
+field (`operated`). A program that only runs the store sees no change but
+the two fixes below.
+
+### Fixed
+- **No `synced` before a long move empties the pool.** After a move of
+  more than 50 blocks the store had its blocks, read its node and said
+  `synced`; a second later its member moved the fleet tip and started the
+  shared mempool again there, and the store said `syncing` for ten
+  seconds more. The store now does not say `synced` before the fleet tip
+  is at its best block (`AtTip` in `Haskoin.Store.Ingest`). The member
+  counts a restart of the pool before it notes the tip that the restart
+  moved to (`memberTick`), and the path into the pool reads the tip and
+  then that count (`FleetPool` in `Haskoin.Store.Ingest.Run`), so it is
+  told of the emptying first. In a fleet of several stores, a store that
+  comes back says `syncing` until every live store has its blocks.
+- **`syncing`, not `unknown`, while the store's node is away.** A store
+  whose options name a node of the operator (`--node-rpc`, or `--peer`
+  with `--peer-permission mempool`) says `syncing` while no such node is
+  connected, as when the node restarts, and from its start until one is.
+  `unknown` is for a store whose options name none (`operated` in
+  `Haskoin.Store.Ingest.Config`). A client that accepted `unknown` from a
+  store with no node could not tell it from one that lost its node.
+
+## [2.1.0] - 2026-12-02
 
 A store whose node is given with `--node-rpc` says that its mempool is in
 sync a moment after it has its blocks, where it waited twenty seconds
