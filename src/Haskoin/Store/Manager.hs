@@ -557,9 +557,9 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 
 -- | The store as a member of its fleet, on the Redis that 'connectRedis'
 -- connected and checked ('Nothing' only without one, in tests): under a
--- name of its own, with the lease of its clocks ('StoreClocks'), views of
--- its last six blocks, and the store's limit on the
--- age of unconfirmed transactions.
+-- name of its own, with the lease of its clocks (the @clocks@ of its
+-- configuration), views of its last six blocks, and the store's limit on
+-- the age of unconfirmed transactions.
 storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> Maybe Validation -> IO (Maybe Member)
 storeMember cfg redis db validation = case redis of
   Just conn -> do
