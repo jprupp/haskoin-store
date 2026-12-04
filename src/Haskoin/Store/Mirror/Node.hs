@@ -20,6 +20,7 @@
 module Haskoin.Store.Mirror.Node
   ( -- * Requests
     readPool,
+    PoolRead (..),
     fetchTxs,
     sendBack,
     proofList,
@@ -43,36 +44,63 @@ import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Haskoin (Tx, TxHash, decodeHex, encodeHex, hexToTxHash, txHash, txHashToHex)
+import Haskoin (BlockHash, Tx, TxHash, decodeHex, encodeHex, hexToBlockHash, hexToTxHash, txHash, txHashToHex)
 import Haskoin.Store.Mirror (Chain (..), Heard (..), Sent (..))
 import Haskoin.Store.Node.Link (NodeLink, rpcCalls)
 import Haskoin.Store.NodeRpc (RpcFailure (..))
 import Haskoin.Store.Fleet.Proofs (ProofEntry, proofEntry)
+
+-- | A reading of the node's mempool, between two looks at its best block.
+data PoolRead = PoolRead
+  { -- | the node's best block just before the ids were read
+    before :: !BlockHash,
+    -- | the ids of the mempool, in the node's order
+    ids :: ![TxHash],
+    -- | Bitcoin Core: the mempool's sequence number, read with the ids
+    sequence :: !(Maybe Word64),
+    -- | the node's best block just after
+    after :: !BlockHash
+  }
+  deriving (Eq, Show)
 
 -- | The ids of the node's mempool, with the mempool's sequence number on
 -- Bitcoin Core, read under the same lock as the ids
 -- (@getrawmempool false true@, @MempoolToJSON@ of @src\/rpc\/mempool.cpp@).
 -- Bitcoin Cash Node has no such number (@getrawmempool@). Both list a
 -- transaction after those of the mempool that it spends from.
-readPool :: NodeLink -> Chain -> IO ([TxHash], Maybe Word64)
-readPool link chain = case chain of
-  BitcoinCore ->
-    one "getrawmempool" [A.Bool False, A.Bool True] >>= \case
-      A.Object o
+--
+-- The best block of the node is read just before and just after, in the
+-- same batch: both nodes run the calls of a batch one after the other, in
+-- their order (@JSONRPCExecBatch@ of @src\/rpc\/server.cpp@ in Bitcoin
+-- Cash Node, the loop over the batch in @HTTPReq_JSONRPC@ of
+-- @src\/httprpc.cpp@ in Bitcoin Core). The node can connect a block between
+-- two calls, so one look would not do: the ids are of the chain of the
+-- best block only when both looks agree. The mirror uses it to tell a
+-- transaction that the node dropped from one that it confirmed
+-- ("Haskoin.Store.Mirror", @onTip@ of t'Haskoin.Store.Mirror.Listing').
+readPool :: NodeLink -> Chain -> IO PoolRead
+readPool link chain =
+  rpcCalls link [best, listing, best] >>= \case
+    [Right b0, Right v, Right b1] -> do
+      before <- blockOf b0
+      after <- blockOf b1
+      (ids, number) <- idsOf v
+      return PoolRead {before, ids, sequence = number, after}
+    other -> unexpected "getrawmempool" other
+  where
+    best = ("getbestblockhash", [])
+    listing = case chain of
+      BitcoinCore -> ("getrawmempool", [A.Bool False, A.Bool True])
+      BitcoinCashNode -> ("getrawmempool", [])
+    idsOf v = case (chain, v) of
+      (BitcoinCore, A.Object o)
         | Just (A.Array ids) <- KeyMap.lookup "txids" o,
           Just (A.Number n) <- KeyMap.lookup "mempool_sequence" o,
           n >= 0 ->
             (,Just (round n)) <$> mapM txidOf (toList ids)
-      v -> unexpected "getrawmempool" v
-  BitcoinCashNode ->
-    one "getrawmempool" [] >>= \case
-      A.Array ids -> (,Nothing) <$> mapM txidOf (toList ids)
-      v -> unexpected "getrawmempool" v
-  where
-    one name params =
-      rpcCalls link [(name, params)] >>= \case
-        [Right v] -> return v
-        other -> unexpected name other
+      (BitcoinCashNode, A.Array ids) -> (,Nothing) <$> mapM txidOf (toList ids)
+      _ -> unexpected "getrawmempool" v
+    blockOf v = maybe (unexpected "getbestblockhash" v) return (hexToBlockHash =<< text v)
     txidOf v = maybe (unexpected "getrawmempool" v) return (hexToTxHash =<< text v)
 
 -- | Transactions of the node's mempool, by their ids, in one batch

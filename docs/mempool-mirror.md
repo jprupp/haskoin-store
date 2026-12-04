@@ -206,7 +206,10 @@ machine's memory does not grow with the mempool.
    - what the node has and the pool lacks is wanted;
    - what the store keeps and the node said was removed leaves;
    - what the store keeps and the node lacks otherwise is sent back
-     (restoring), or leaves (mirroring);
+     (restoring), or leaves (mirroring), but only if the node's chain was
+     the store's while it listed (below, "A reading while the node
+     mines"); otherwise nothing is sent back or taken out, and the
+     reading, with its reason, is owed at the next move;
    - what leaving drags along, and the node still has, is wanted again;
    - if the first message of the subscription came while it was out, and
      the reading may have been made before it, a mirroring reading is
@@ -455,11 +458,42 @@ Two effects of the gap are repaired where they happen, with no wait for a
 later block:
 
 - A reading taken while the store is behind does not list what the node
-  confirmed. Taking that out of the store drags along what spends from
-  it, which the node still has. Those are wanted again at once.
+  confirmed. Such a reading takes nothing out (next section).
+- What leaves the store drags along what spends from it, which the node
+  may still have. Those are wanted again at once.
 - The pool refuses a transaction that spends from a block that the store
   has not taken. It is tried again when the store's tip moves, and the
   refusal owes a reading at that move.
+
+### A reading while the node mines
+
+A list of the node's mempool says that a transaction is absent. Absent
+means dropped only if the node's chain was the store's when the list was
+taken. If the node was ahead, absent may mean confirmed in a block that
+the store has not taken yet. Taking such a transaction out told the
+clients of `/events` that it left the mempool, when the next block
+confirms it, and the store answered 404 for it until that block came.
+One run of `EndToEndSpec` on Bitcoin Cash Node saw it: a reading asked
+at one move was listed after the node mined the next block.
+
+So the runner reads the node's best block just before and just after
+the list, in the same batch of calls, which both nodes run one after
+the other in their order (`readPool` of `Haskoin.Store.Mirror.Node`).
+The listing is at the tip (`onTip` of `Listing`) when both are the
+fleet tip that the machine was last told of. A reading that is not at
+the tip:
+
+- takes nothing out and sends nothing back for what the node lacks;
+- still takes out what the node said it removed (`R` of Bitcoin Core,
+  which is never for a block);
+- still wants what the node has and the pool lacks: a transaction of the
+  node's mempool is not confirmed;
+- owes a reading of the same kind at the next move of the store's tip.
+
+The cost is that reading at the next move: one more listing of the
+mempool for each reading that came while the node and the store were
+apart, which, at the tip of the chain, is a block of difference for a
+moment.
 
 ## In the store
 
@@ -658,15 +692,20 @@ next message. The owner accepted that: no clock looks for it.
   move;
 - a node that does not take back into its mempool a transaction of a
   block taken back, as Bitcoin Core does not take back a spend of a
-  coinbase that is no longer mature.
+  coinbase that is no longer mature;
+- a reading that the node carries out after it mined a block that the
+  store has not taken: the answer carries the node's chain, set against
+  the store's tip when the answer comes, as the runner does.
 
-It goes through every order of events. In every state it checks M1. In
+It goes through every order of events. In every state it checks M1, and
+that no transaction is taken out as lacking in the node when the node
+had confirmed it at the moment it listed its mempool. In
 every state at rest it checks M3 or M4. It fails on a cycle, which a
 machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 29 small | 326 to 316,634 | 47 s |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 31 small | 326 to 316,634 | 47 s |
 | `scripts/check-mirror.sh longer` | 6 of five transactions | 56,892 to 2,633,639 | 5 min |
 
 The script builds the machine and its model with GHC alone, without the
@@ -686,6 +725,7 @@ Each rule was broken on purpose once, and a world failed:
 | the first message of a subscription taken as following the last | 6, on both nodes |
 | a removal that the pool refused during a move taken as done | 0, 10 |
 | a refused offer owing no reading at the next move | 22 |
+| a reading taken while the node's chain was not the store's taking out what the node lacks | 2 and 3 |
 
 ### Sampled
 

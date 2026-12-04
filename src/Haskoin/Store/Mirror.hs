@@ -102,9 +102,18 @@
 --   where it happens, with no wait for a block:
 --
 --     * a reading may not list what the node confirmed in a block that
---       the store has not taken; taking it out of the store takes with it
---       what spends from it, which the node may still have. Those are
---       wanted again at once, and offered after the removal;
+--       the store has not taken. So a transaction that a reading lacks is
+--       dropped only if the node's best block, read just before and just
+--       after the list, was both times the tip of the store's pool
+--       (@onTip@ of t'Listing'). Otherwise the reading takes nothing out,
+--       and is made again at the next move of the tip: taken out, a
+--       transaction that the next block confirms would be told to the
+--       clients of the events as one that left the mempool, and answered
+--       as unknown meanwhile. The cost is a reading more at that move;
+--
+--     * what leaves takes with it what spends from it, which the node may
+--       still have. Those are wanted again at once, and offered after the
+--       removal;
 --
 --     * the pool refuses what spends from a transaction that it lacks, or
 --       from a block that the store has not taken. The refused ids are
@@ -355,7 +364,14 @@ data Listing i = Listing
     -- Cash Node, which has none: every change heard during the reading is
     -- then taken to come after it.
     sequence :: !(Maybe Word64),
-    kept :: ![Kept i]
+    kept :: ![Kept i],
+    -- | whether the node's chain was the store's while it listed its
+    -- mempool: its best block, read just before the ids and just after
+    -- them, was both times the tip of the store's pool that the machine
+    -- was last told of ('StoreMoved'). Otherwise a transaction that the
+    -- list lacks may be one that the node confirmed in a block that the
+    -- store has not taken, and the reading takes nothing out ('listed').
+    onTip :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -495,11 +511,13 @@ data Owed = Owed
     -- | a reading once the ids to fetch are all asked for: some did not
     -- fit
     drained :: !Bool,
-    -- | a reading at the next move of the store's tip: the pool did not
-    -- take an offer ('NotTaken'), or could not take a transaction out
-    -- while a move held it ('NotRemoved'). What the machine could not
-    -- apply, it reads again at the next move, once however many
-    atMove :: !Bool
+    -- | a reading at the next move of the store's tip, and why: the pool
+    -- did not take an offer ('NotTaken'), or could not take a
+    -- transaction out while a move held it ('NotRemoved'), or a reading
+    -- was made while the node's chain was not the store's (@onTip@ of
+    -- t'Listing'). What the machine could not apply, it reads again at the
+    -- next move, once however many
+    atMove :: !(Maybe Why)
   }
   deriving (Eq, Ord, Show)
 
@@ -585,10 +603,10 @@ start c =
     }
 
 restore :: Owed
-restore = Owed {now = Just Restoring, drained = False, atMove = False}
+restore = Owed {now = Just Restoring, drained = False, atMove = Nothing}
 
 clear :: Owed
-clear = Owed {now = Nothing, drained = False, atMove = False}
+clear = Owed {now = Nothing, drained = False, atMove = Nothing}
 
 -- | Owe a reading at once, for a reason, or the stronger of that and the
 -- one owed already.
@@ -596,6 +614,16 @@ need :: Why -> Owed -> Owed
 need w o = case o.now of
   Nothing -> o {now = Just w}
   Just v -> o {now = Just (max v w)}
+
+-- | Owe a reading at the next move, for a reason, or the stronger of that
+-- and the one owed then already.
+needAtMove :: Why -> Owed -> Owed
+needAtMove w o = o {atMove = Just (maybe w (max w) o.atMove)}
+
+-- | At a move of the store's tip: what was owed for it is owed now, with
+-- its reason, and at least to mirror.
+moved :: Owed -> Owed
+moved o = need (maybe Mirroring (max Mirroring) o.atMove) o {atMove = Nothing}
 
 -------------------------------------------------------------------------------
 -- The step
@@ -637,16 +665,16 @@ react input m = case input of
   Offered i verdict -> case verdict of
     Taken -> (retry m, [])
     NotTaken -> case Capped.insert i () m.refused of
-      Just r -> (m {refused = r, owed = m.owed {atMove = True}}, [])
-      Nothing -> (m {owed = m.owed {atMove = True}}, [])
-  NotRemoved _ -> (m {owed = m.owed {atMove = True}}, [])
+      Just r -> (m {refused = r, owed = needAtMove Mirroring m.owed}, [])
+      Nothing -> (m {owed = needAtMove Mirroring m.owed}, [])
+  NotRemoved _ -> (m {owed = needAtMove Mirroring m.owed}, [])
   _
     | not m.linked -> (m, [])
     | otherwise -> case input of
         Heard c h -> hear c h m
-        StoreMoved Back -> (retry m {owed = need Mirroring m.owed}, [])
+        StoreMoved Back -> (retry m {owed = moved m.owed}, [])
         StoreMoved Forward
-          | m.settings.chain == BitcoinCashNode || m.owed.atMove -> (retry m {owed = need Mirroring m.owed}, [])
+          | m.settings.chain == BitcoinCashNode || isJust m.owed.atMove -> (retry m {owed = moved m.owed}, [])
           | otherwise -> (retry m, [])
         PoolLost -> (m {owed = need Mirroring m.owed}, [])
         Listed r l -> case m.out of
@@ -797,6 +825,16 @@ fetched f got m =
 --   'NotInNode'.
 -- * What leaves drags along what spends from it, of what the store keeps:
 --   what of that the node has is wanted again.
+-- * A reading made while the node's chain was not the store's (@onTip@
+--   of t'Listing' false) takes nothing out and sends nothing back for
+--   what the node lacks: lacking may mean confirmed in a block that the
+--   store has not taken, and taken out, the transaction would be told to
+--   the clients of the events as one that left the mempool, and answered
+--   as unknown until the block came. Only what the node said that it
+--   removed (@R@ of Bitcoin Core, which is never for a block) leaves. The
+--   reading is made again at the next move of the store's tip, for the
+--   same reason. What the node has and the pool lacks is wanted all the
+--   same: a transaction of the node's mempool is never confirmed.
 -- * On Bitcoin Core, what was wanted or asked and is gone is dropped. On
 --   Bitcoin Cash Node, where a reading cannot be placed among the
 --   messages, what is wanted or asked was heard after the reading was
@@ -830,13 +868,16 @@ listed rd l m
           pooled = Set.fromList [k.txid | k <- kept, k.pooled]
           late = [i | (i, SawAdded s) <- Capped.toList rd.heard, after s, Set.notMember i inNode]
           gone = [k | k <- kept, not (present k.txid)]
-          (saidGone, lacking) = partition (leftNode . (.txid)) gone
+          (saidGone, lacking0) = partition (leftNode . (.txid)) gone
+          -- absent from a list taken while the node's chain was not the
+          -- store's says nothing: it may be confirmed
+          lacking = if l.onTip then lacking0 else []
           -- what leaves the store takes what spends from it along, of
           -- which the node may still have some: a transaction that it
           -- confirmed in a block that the store has not taken yet. Those
           -- are wanted again, and offered after the removals.
           leaving = case rd.why of
-            Mirroring -> map (.txid) gone
+            Mirroring -> map (.txid) (saidGone <> lacking)
             Restoring -> map (.txid) saidGone
           dragged = spenders kept leaving
           toWant =
@@ -854,10 +895,11 @@ listed rd l m
             (Nothing, _) -> False
             (Just (FirstNumbered s), Just q) -> s > q
             (Just _, _) -> True
+          owed0 = if l.onTip || null lacking0 then m.owed else needAtMove rd.why m.owed
           owed1
-            | full = m.owed {drained = True}
-            | before = need Mirroring m.owed
-            | otherwise = m.owed
+            | full = owed0 {drained = True}
+            | before = need Mirroring owed0
+            | otherwise = owed0
           base =
             m
               { out = Nothing,
@@ -1021,7 +1063,7 @@ isDirty m =
     || isJust m.out
     || isJust m.owed.now
     || m.owed.drained
-    || m.owed.atMove
+    || isJust m.owed.atMove
 
 -- | Whether the store's pool is the node's mempool as far as the machine
 -- knows: not dirty, and nothing to fetch or send back. On Bitcoin Cash

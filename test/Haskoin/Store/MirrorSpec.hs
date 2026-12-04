@@ -26,6 +26,7 @@ import Control.Monad (forM_)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
+import Data.Word (Word64)
 import Haskoin.Store.Mirror hiding (step)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Capped qualified as Capped
@@ -63,7 +64,7 @@ spec = do
           r = readingOf m1
           (m2, _) = step (Heard Unbroken (Added 5 10)) m1
           (m3, _) = step (Heard Unbroken (Added 6 9)) m2
-          (_, out) = step (Listed r (Listing [] (Just 10) [])) m3
+          (_, out) = step (Listed r (Listing [] (Just 10) [] True)) m3
       fetches out `shouldBe` [[5]]
     it "after a reading, ignores a change numbered below it and follows one at it" $ do
       let m = following core [] 10
@@ -79,7 +80,7 @@ spec = do
       let (m1, _) = step Linked (start core)
           r = readingOf m1
           (m2, _) = step (Heard Unbroken (Removed 2 12)) m1
-          (_, out) = step (Listed r (Listing [1, 2] (Just 11) [kept 2 0 [] True])) m2
+          (_, out) = step (Listed r (Listing [1, 2] (Just 11) [kept 2 0 [] True] True)) m2
       out `shouldBe` [Remove 2 LeftNode, Ask (Fetch (Req 1) [1])]
     it "reads again after a lost message, and not after a block" $ do
       let m = following core [] 10
@@ -105,38 +106,38 @@ spec = do
       let (m1, _) = step Linked (start core)
           r = readingOf m1
           (m2, _) = step (Heard First (Added 5 9)) m1
-          (m3, out) = step (Listed r (Listing [5] (Just 10) [])) m2
+          (m3, out) = step (Listed r (Listing [5] (Just 10) [] True)) m2
       readings out `shouldBe` 0
       isDirty m3 `shouldBe` False
     it "heard during a reading, reads once more after it on Bitcoin Core if it came before" $ do
       let (m1, _) = step Linked (start core)
           r = readingOf m1
           (m2, _) = step (Heard First (Added 5 11)) m1
-          (_, out) = step (Listed r (Listing [] (Just 10) [])) m2
+          (_, out) = step (Listed r (Listing [] (Just 10) [] True)) m2
       readings out `shouldBe` 1
     it "heard during a reading, reads once more after it on Bitcoin Cash Node" $ do
       let (m1, _) = step Linked (start cash)
           r = readingOf m1
           (m2, _) = step (Heard First (Announced 5)) m1
-          (_, out) = step (Listed r (Listing [5] Nothing [])) m2
+          (_, out) = step (Listed r (Listing [5] Nothing [] True)) m2
       readings out `shouldBe` 1
     it "adds no reading to one that is owed and not asked yet" $ do
       -- a reading that restores sends back what the node lacks; meanwhile
       -- the pool is lost, which owes a reading after the sending
       let (m1, _) = step Linked (start cash)
-          (m2, _) = step (Listed (readingOf m1) (Listing [] Nothing [kept 1 0 [] True])) m1
+          (m2, _) = step (Listed (readingOf m1) (Listing [] Nothing [kept 1 0 [] True] True)) m1
           s = case sendingBack m2 of
             Just q -> q
             Nothing -> Req 99
           (m3, _) = step PoolLost m2
           (m4, o4) = step (Heard First (Announced 2)) m3
           (m5, o5) = step (SentBack s [(1, Accepted)]) m4
-          (_, o6) = step (Listed (readingOf m5) (Listing [1, 2] Nothing [kept 1 0 [] True])) m5
+          (_, o6) = step (Listed (readingOf m5) (Listing [1, 2] Nothing [kept 1 0 [] True] True)) m5
       (readings o4, readings o5, readings o6) `shouldBe` (0, 1, 0)
     it "does not start the windows of a mempool larger than the room again" $ do
       -- the next window is owed already, and it comes after the message
       let (m1, _) = step Linked (start (conf BitcoinCore 2 1))
-          (m2, _) = step (Listed (readingOf m1) (Listing [1, 2, 3, 4, 5] (Just 6) [])) m1
+          (m2, _) = step (Listed (readingOf m1) (Listing [1, 2, 3, 4, 5] (Just 6) [] True)) m1
           (m3, out) = step (Heard First (Added 9 7)) m2
       readings out `shouldBe` 0
       (owed m3).now `shouldBe` Nothing
@@ -160,7 +161,7 @@ spec = do
       let (m1, _) = step Linked (start core)
           r = readingOf m1
           ks = [kept 2 5 [1] True, kept 1 5 [] True, kept 3 1 [] False]
-          (m2, o2) = step (Listed r (Listing [] (Just 1) ks)) m1
+          (m2, o2) = step (Listed r (Listing [] (Just 1) ks True)) m1
           s = case sendingBack m2 of
             Just q -> q
             Nothing -> Req 99
@@ -179,13 +180,23 @@ spec = do
       isLinked m2 `shouldBe` False
       fmap snd (reading m3) `shouldBe` Just Restoring
       [() | Ask (ReadPool _) <- o3] `shouldBe` [()]
+  describe "a reading while the node's chain is not the store's" $
+    forM_ [core, cash] $ \c -> it ("takes nothing out, and reads again at the next move: " <> show (chainOf c)) $ do
+      -- the node lists its mempool after a block that the store has not
+      -- taken: 1 is confirmed there, not dropped
+      let (m1, _) = step Linked (start c)
+          (m2, _) = step (Listed (readingOf m1) (Listing [] (seqOf c) [] True)) m1
+          (m3, _) = step PoolLost m2
+          (m4, o4) = step (Listed (readingOf m3) (Listing [2] (seqOf c) [kept 1 0 [] True] False)) m3
+          (_, o5) = step (StoreMoved Forward) m4
+      ([i | Remove i _ <- o4], fetches o4, length [() | Ask (ReadPool _) <- o5]) `shouldBe` ([], [[2]], 1)
   describe "a removal that drags along what the node still has" $
     it "wants it again, after the removal" $ do
       -- 2 spends from 1, which a block that the store has not taken yet
       -- confirmed: the node lists 2 and not 1
       let (m1, _) = step PoolLost (following core [] 0)
           r = readingOf m1
-          (_, out) = step (Listed r (Listing [2] (Just 3) [kept 1 0 [] True, kept 2 1 [1] True])) m1
+          (_, out) = step (Listed r (Listing [2] (Just 3) [kept 1 0 [] True, kept 2 1 [1] True] True)) m1
       out `shouldBe` [Remove 1 NotInNode, Ask (Fetch (Req 2) [2])]
   describe "the bound" $ do
     prop "a burst of more changes than the room holds no more than the limit, and reads once drained" $
@@ -263,6 +274,13 @@ conf c r b = either error id (config c r b)
 core :: Config
 core = conf BitcoinCore 8 4
 
+-- | A sequence number for a listing of Bitcoin Core, none for Bitcoin
+-- Cash Node.
+seqOf :: Config -> Maybe Word64
+seqOf c = case chainOf c of
+  BitcoinCore -> Just 1
+  BitcoinCashNode -> Nothing
+
 cash :: Config
 cash = conf BitcoinCashNode 8 4
 
@@ -285,7 +303,7 @@ following c node s =
       seqNo = case chainOf c of
         BitcoinCore -> Just (fromIntegral s)
         BitcoinCashNode -> Nothing
-      (m2, _) = step (Listed (readingOf m1) (Listing node seqNo [])) m1
+      (m2, _) = step (Listed (readingOf m1) (Listing node seqNo [] True)) m1
    in m2
 
 -- | Transactions that each come, are fetched and leave, a few at a time:
@@ -359,7 +377,7 @@ filling order c n rate busy = go (0 :: Int) m1 (asks o1) Set.empty (Set.fromList
                   let (answer, nReads', sizes') = case r of
                         ReadPool q ->
                           let kepts = [kept i 0 [] True | i <- Set.toList p2]
-                              listing = Listing (order (Set.toList node)) (seqNo node) kepts
+                              listing = Listing (order (Set.toList node)) (seqNo node) kepts True
                            in (Listed q listing, nReads + 1, Set.size p2 : sizes)
                         Fetch q ids ->
                           let body i = if Set.member i node then Just i else Nothing
@@ -384,7 +402,9 @@ input =
       Heard <$> elements [Unbroken, Broken, First] <*> heard,
       StoreMoved <$> elements [Forward, Back],
       pure PoolLost,
-      Listed <$> req <*> (Listing <$> listOf small <*> (Just . fromIntegral <$> chooseInt (0, 9)) <*> listOf keptG),
+      Listed
+        <$> req
+        <*> (Listing <$> listOf small <*> (Just . fromIntegral <$> chooseInt (0, 9)) <*> listOf keptG <*> arbitrary),
       Fetched <$> req <*> listOf ((,) <$> small <*> oneof [pure Nothing, Just <$> small]),
       SentBack <$> req <*> listOf ((,) <$> small <*> elements [Accepted, Refused]),
       Failed <$> req,
@@ -414,7 +434,7 @@ quiet c = go (20 :: Int)
     go n m
       | null (outstanding m) = True
       | n == 0 = False
-      | Just (r, _) <- reading m = go (n - 1) (fst (step (Listed r (Listing [] seqNo [])) m))
+      | Just (r, _) <- reading m = go (n - 1) (fst (step (Listed r (Listing [] seqNo [] True)) m))
       | Just (r, ids) <- fetching m = go (n - 1) (fst (step (Fetched r [(i, Nothing) | i <- ids]) m))
       | Just r <- sendingBack m = go (n - 1) (fst (step (SentBack r []) m))
       | otherwise = isNothing (sendingBack m)

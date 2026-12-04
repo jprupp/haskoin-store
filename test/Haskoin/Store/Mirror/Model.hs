@@ -212,7 +212,8 @@ data Msg = Msg !(M.Heard H)
 
 -- | An answer of the RPC, computed at the node.
 data Answer
-  = AListed !M.Req ![H] !(Maybe Word64)
+  = -- | the ids, the sequence number, and the node's chain when it listed
+    AListed !M.Req ![H] !(Maybe Word64) ![[H]]
   | AFetched !M.Req ![(H, Maybe H)]
   | ASent !M.Req ![(H, M.Sent)]
   | AFailed !M.Req
@@ -239,7 +240,11 @@ data World = World
     sinceMove :: !(Set H),
     -- | what is left of the node's script
     todo :: ![Act],
-    budget :: !(Map Disturbance Int)
+    budget :: !(Map Disturbance Int),
+    -- | what the machine did wrong, seen when it did it: a transaction
+    -- taken out as one that the node lacks, which the node had confirmed
+    -- in a block when it listed its mempool
+    fault :: !(Maybe String)
   }
   deriving (Eq, Ord, Show)
 
@@ -439,7 +444,7 @@ carryOut sc req w
         let s = case sc.chain of
               M.BitcoinCore -> Just w.node.sequenceNo
               M.BitcoinCashNode -> Nothing
-         in (w, AListed r (topological sc w.node.pool) s)
+         in (w, AListed r (topological sc w.node.pool) s w.node.blocks)
       M.Fetch r ids -> (w, AFetched r [(i, if i `elem` w.node.pool then Just i else Nothing) | i <- ids])
       M.SendBack r ids ->
         let send (acc, out) i
@@ -622,7 +627,7 @@ normal w =
 
 answerReq :: Answer -> M.Req
 answerReq = \case
-  AListed r _ _ -> r
+  AListed r _ _ _ -> r
   AFetched r _ -> r
   ASent r _ -> r
   AFailed r -> r
@@ -635,7 +640,7 @@ reRequest f = \case
 
 reAnswer :: (M.Req -> M.Req) -> Answer -> Answer
 reAnswer f = \case
-  AListed r ids s -> AListed (f r) ids s
+  AListed r ids s b -> AListed (f r) ids s b
   AFetched r got -> AFetched (f r) got
   ASent r got -> ASent (f r) got
   AFailed r -> AFailed (f r)
@@ -654,7 +659,8 @@ initial sc =
       unseen = Set.empty,
       sinceMove = Set.empty,
       todo = sc.script,
-      budget = sc.disturbances
+      budget = sc.disturbances,
+      fault = Nothing
     }
 
 -- | How many steps of the world a move of the tip may let come before
@@ -722,7 +728,7 @@ going sc w =
       [ ("node: Mine [] after a refusal", actN sc (Mine []) w)
       | null w.todo,
         not w.lost,
-        (M.owed w.store.mirror).atMove,
+        isJust (M.owed w.store.mirror).atMove,
         Seq.null w.msgs,
         Seq.null w.requests,
         Seq.null w.answers,
@@ -737,10 +743,31 @@ going sc w =
 -- now; a reading that the machine takes resets what is unseen.
 deliver :: Scenario -> Answer -> Set H -> World -> World
 deliver sc a u w = case a of
-  AListed r ids s ->
+  AListed r ids s chain ->
     let taken = fmap fst (M.reading w.store.mirror) == Just r
         w' = if taken then w {unseen = u} else w
-     in feed sc (M.Listed r (M.Listing ids s (keptList sc w.store))) w'
+        -- as the runner: the node's chain when it listed, against the
+        -- store's tip that the machine was last told of
+        listing = M.Listing ids s (keptList sc w.store) (chain == w.store.taken)
+        input = M.Listed r listing
+        confirmed = Set.fromList (concat chain)
+        wrong =
+          [ h
+          | M.Remove h M.NotInNode <- snd (M.step input w'.store.mirror),
+            Set.member h confirmed
+          ]
+        w'' = case wrong of
+          [] -> w'
+          _ ->
+            w'
+              { fault =
+                  Just
+                    ( "the machine takes out "
+                        <> show wrong
+                        <> " as lacking in the node, which had confirmed them when it listed its mempool"
+                    )
+              }
+     in feed sc input w''
   AFetched r got -> feed sc (M.Fetched r got) w
   ASent r got -> feed sc (M.SentBack r got) w
   AFailed r -> feed sc (M.Failed r) w
@@ -809,6 +836,7 @@ disturbed sc w = concatMap one [minBound .. maxBound]
 -- | What must hold in every state.
 safe :: Scenario -> World -> Maybe String
 safe sc w
+  | Just why <- w.fault = Just why
   | M.held w.store.mirror > M.limit sc.config =
       Just ("the machine holds " <> show (M.held w.store.mirror) <> " ids, over its limit")
   | otherwise = Nothing
@@ -941,6 +969,9 @@ scenarios =
   concat
     [ both "a transaction that comes and is evicted" pair [Accept 1, Evict 1] [(Lose, 1), (Cut, 1)],
       both "a chain of two and a block" pair [Accept 1, Accept 2, Mine [1]] [(Lose, 1), (RpcFails, 1)],
+      -- a reading out while the node mines: it lists the mempool after
+      -- the block, before the store takes it
+      both "a reading in flight while the node mines" pair [Accept 1, Mine [1], Accept 3] [],
       both
         "a chain of two, a block, and the store restarting"
         pair

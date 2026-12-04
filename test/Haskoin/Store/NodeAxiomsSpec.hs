@@ -45,7 +45,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), chainOf, fund, send, submit, withBed)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror qualified as Mirror
-import Haskoin.Store.Mirror.Node (fetchTxs, readPool)
+import Haskoin.Store.Mirror.Node (PoolRead (..), fetchTxs, readPool)
 import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
 import Haskoin.Store.NodeRpc (RpcFailure (..))
 import Haskoin.Store.NodeZmq
@@ -197,8 +197,13 @@ overRpc kind bed = do
         BitcoinCashNode -> Mirror.BitcoinCashNode
   submit bed chains
   link <- linkTo bed.node.url (Just bed.node.rpcSocket)
-  (named, sequenced) <- readPool link chain
+  got <- readPool link chain
+  let named = got.ids
+      sequenced = got.sequence
   has <- rawMempool bed.node
+  -- the best block read before and after the ids, in the same batch
+  best <- bestBlockHash bed.node
+  (blockHashToHex got.before, blockHashToHex got.after) `shouldBe` (best, best)
   length named `shouldBe` 15
   Set.fromList (map txHashToHex named) `shouldBe` Set.fromList has
   -- the mempool sequence of Bitcoin Core, read with the ids

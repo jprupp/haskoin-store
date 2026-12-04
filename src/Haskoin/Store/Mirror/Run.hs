@@ -157,7 +157,7 @@ import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdrawNow)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
-import Haskoin.Store.Mirror.Node (fetchTxs, proofList, readPool, sendBack, sequenceHeard)
+import Haskoin.Store.Mirror.Node (PoolRead (..), fetchTxs, proofList, readPool, sendBack, sequenceHeard)
 import Haskoin.Store.Node.Link (NodeLink)
 import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..))
 
@@ -188,7 +188,7 @@ data Job
 
 -- | What the node answered.
 data Answer
-  = AnsListed !M.Req ![TxHash] !(Maybe Word64)
+  = AnsListed !M.Req !PoolRead
   | AnsFetched !M.Req ![(TxHash, Maybe Tx)]
   | AnsSent !M.Req ![(TxHash, M.Sent)]
   | AnsFailed !M.Req !T.Text
@@ -341,7 +341,7 @@ worker :: Runner -> IO a
 worker r = forever $ do
   job <- atomically (readTQueue r.jobs)
   said <- case job of
-    JobRead q -> answered q (uncurry (AnsListed q) <$> readPool r.config.link chain)
+    JobRead q -> answered q (AnsListed q <$> readPool r.config.link chain)
     JobFetch q ids -> answered q (AnsFetched q <$> fetchTxs r.config.link ids)
     JobSend q txs missing ->
       answered q $ do
@@ -607,16 +607,20 @@ fleetMoved r st old new = do
 -- | An answer of the node.
 answer :: Runner -> Loop -> Answer -> IO Loop
 answer r st = \case
-  AnsListed q ids sq ->
+  AnsListed q got ->
     tryAny (keptNow r) >>= \case
       Right kept -> do
         say r LevelDebug . T.unwords $
           [ "The node lists",
-            T.pack (show (length ids)),
+            T.pack (show (length got.ids)),
             "transactions, and the store keeps",
             T.pack (show (length kept))
           ]
-        st' <- feed r st (Listed q Listing {node = ids, sequence = sq, kept})
+        -- the node's chain was the store's while it listed its mempool:
+        -- its best block, before and after the list, is the fleet tip
+        -- that the machine was last told of
+        let onTip = got.before == got.after && Just got.before == st.atTip
+        st' <- feed r st (Listed q Listing {node = got.ids, sequence = got.sequence, kept, onTip})
         askProofs r st'
       Left e -> do
         say r LevelWarn ("The mirror could not read what the store keeps: " <> T.pack (show e))
