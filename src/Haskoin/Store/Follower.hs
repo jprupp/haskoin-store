@@ -85,7 +85,7 @@
 -- A node that cannot be followed is not walked at all until the next
 -- session of the link finds it right ('followerAccept'). A problem of the
 -- walk is looked at again at the first event after the node or its files
--- changed, or a new session of the link ('Witness', 'walkDue'), and
+-- changed, or a new session of the link ('walkDue'), and
 -- clears when the node is right again: a walk that would see the same
 -- would only do the same work again.
 module Haskoin.Store.Follower
@@ -93,7 +93,7 @@ module Haskoin.Store.Follower
     Follower (..),
     Stopped (..),
     StopKind (..),
-    Witness (..),
+    StopWitness (..),
     walkDue,
     withFollower,
     followerWakeSTM,
@@ -223,18 +223,18 @@ data Stopped = Stopped
     kind :: !StopKind,
     -- | for a stop of kind 'Walked': the node and its files as they were
     -- when the walk that stopped began. The follower walks again only
-    -- once they changed, or at a new session of the link ('Witness')
-    waits :: !(Maybe Witness)
+    -- once they changed, or at a new session of the link ('walkDue')
+    waits :: !(Maybe StopWitness)
   }
 
 -- | What can change the outcome of a walk that stopped: the node's best
--- block, and its files (t'FilesWitness'), each 'Nothing' if it could not
+-- block, and its files ('Haskoin.Store.Node.Shared.filesWitness'), each 'Nothing' if it could not
 -- be read. The node's next block changes the first; a record written in
 -- a file, a flush, a start of the node and a file written over in place
 -- change the second. A walk that stopped and would see the same again
 -- would only do the same work again, as the take-backs and the looks in
 -- the files that lead to the stop, and stop again.
-data Witness = Witness
+data StopWitness = StopWitness
   { best :: !(Maybe BlockHash),
     files :: !(Maybe FilesWitness)
   }
@@ -377,7 +377,7 @@ say self level = logAt level self.config.logger
 
 -- | One walk, and what came of it. After a stop of kind 'Walked', only
 -- once the node or its files changed since the walk that stopped began,
--- or a new session of the link began ('Witness').
+-- or a new session of the link began ('walkDue').
 follow :: Follower -> IO ()
 follow self = do
   stop <- readTVarIO self.stopped
@@ -434,15 +434,15 @@ follow self = do
 -- | Whether a walk is due: always, but after a stop of kind 'Walked',
 -- which waits on what its walk saw, only once the node or its files
 -- changed since, or at a new session of the link.
-walkDue :: Bool -> Maybe Witness -> Witness -> Bool
+walkDue :: Bool -> Maybe StopWitness -> StopWitness -> Bool
 walkDue relinked waits now = relinked || maybe True (/= now) waits
 
--- | What the node and its files are now ('Witness').
-witness :: Follower -> IO Witness
+-- | What the node and its files are now, for 'walkDue'.
+witness :: Follower -> IO StopWitness
 witness self = do
   best <- either (const Nothing) (Just . (.hash)) <$> tryAny (bestSeen self.config.link)
   files <- either (const Nothing) id <$> tryAny (filesWitness self.config.shared)
-  return Witness {best, files}
+  return StopWitness {best, files}
 
 -- | The block that a problem is about, for @\/health@.
 problemBlock :: Problem -> (BlockHash, BlockHeight)
@@ -602,7 +602,7 @@ filesFolded db shared _ to =
 
 -- | Stop following, and say why, once for each new reason; for a stop of
 -- kind 'Walked', with what the walk that stopped saw when it began.
-stopWith :: Follower -> StopKind -> Maybe Witness -> BlockHash -> BlockHeight -> Text -> IO ()
+stopWith :: Follower -> StopKind -> Maybe StopWitness -> BlockHash -> BlockHeight -> Text -> IO ()
 stopWith self kind waits h height reason = do
   now <- getCurrentTime
   was <- readTVarIO self.stopped

@@ -223,7 +223,7 @@ by an event. A stop that an event can end is not tried again at every
 event: a walk that would find the same node and the same files would do
 the same work again (the take-backs and the looks in the files that led
 to the stop) and stop again. So the walk that stops keeps what it saw
-when it began (`Witness`): the node's best block, and the node's files
+when it began (`StopWitness`): the node's best block, and the node's files
 (`filesWitness` of `Haskoin.Store.Node.Shared`: the names of the
 manifests and the sizes of the logs of the block index, and the size and
 the time of the last change of each block and undo file that is not left

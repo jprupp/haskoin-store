@@ -29,7 +29,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Database.RocksDB.Query (writeBatch)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Follower (StopKind (..), Witness (..), filesStopKind, walkDue)
+import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
 import Haskoin.Store.Node.Shared
 import Haskoin.Store.Node.Watch
   ( Located (..),
@@ -243,7 +243,7 @@ spec = describe "The node's files shared by a store" $ do
         now `shouldReturn` w4
   describe "walkDue" $
     it "walks after a stop only once the node or its files changed, or at a new session of the link" $ do
-      let seen = Witness {best = Just (chain !! 1), files = Nothing}
+      let seen = StopWitness {best = Just (chain !! 1), files = Nothing}
           moved = seen {best = Just (chain !! 2)}
       walkDue False Nothing seen `shouldBe` True
       walkDue False (Just seen) seen `shouldBe` False
