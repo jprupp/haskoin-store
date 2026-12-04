@@ -1,6 +1,7 @@
 module Haskoin.Store.Fleet.RedisSpec
   ( spec,
     withRedis,
+    wipedAfter,
     parts,
     inPart,
 
@@ -15,6 +16,7 @@ module Haskoin.Store.Fleet.RedisSpec
   )
 where
 
+import Control.Exception (finally)
 import Control.Monad (foldM_, forM_, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -22,6 +24,7 @@ import Data.ByteString.Char8 qualified as C
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (sort, sortOn)
+import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
 import Data.Serialize (decode, encode)
@@ -77,7 +80,8 @@ spec = do
           it "keeps the shared mempool as the rules say, step by step" $ \(conn, fresh) ->
             inPart part $ \steps -> ioProperty $ do
               keys <- fresh
-              foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
+              wipedAfter conn [keys] $
+                foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
   describe "fleet tip in Redis" $ case usable of
     Left why -> it "does what the rules say" (pendingWith why)
     Right () -> aroundAll withRedis $ do
@@ -85,7 +89,8 @@ spec = do
         it "does what the rules say, step by step" $ \(conn, fresh) ->
           property $ \steps -> ioProperty $ do
             keys <- fresh
-            foldM_ (check conn keys) (empty :: F.Fleet ByteString ByteString, 1000) (steps :: [Step])
+            wipedAfter conn [keys] $
+              foldM_ (check conn keys) (empty :: F.Fleet ByteString ByteString, 1000) (steps :: [Step])
       it "counts leases on the clock of Redis when given no other" $ \(conn, fresh) -> do
         keys <- fresh
         fleetReport conn keys Nothing 60000 "a" [block 2, block 1] [] `shouldReturn` True
@@ -715,6 +720,23 @@ advancing conn keys tsize clock store seen target known path = do
   marked <- poolLeaving conn keys
   unless (null marked) (void (poolTakeOut conn keys tsize marked))
   return moved
+
+-- | One case of a property against a Redis, on keys of its own, which are
+-- deleted after it. A case reads only under its own keys, but Redis finds
+-- them ('Redis.keys') by going through all the keys it has, and those
+-- that the cases before left made every reading slower than the one
+-- before (a tenth of the time of a part of a hundred cases). Deleting them
+-- changes nothing that a case sees: no other case writes under its keys.
+wipedAfter :: Redis.Connection -> [FleetKeys] -> IO a -> IO a
+wipedAfter conn keys act = act `finally` forM_ keys wipe
+  where
+    wipe (k :: FleetKeys) =
+      Redis.runRedis conn (Redis.keys (k.prefix <> "*")) >>= \case
+        Left e -> error (show e)
+        Right [] -> return ()
+        Right ks ->
+          Redis.runRedis conn (Redis.del (NonEmpty.fromList ks))
+            >>= either (error . show) (const (return ()))
 
 -- | The parts of a property of many cases against a Redis, each a group
 -- of its own with a Redis of its own ('withRedis'), so that the parts run

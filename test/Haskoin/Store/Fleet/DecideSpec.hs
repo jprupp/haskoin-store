@@ -50,6 +50,7 @@ import Haskoin.Store.Fleet.RedisSpec
     parts,
     timeOf,
     txOf,
+    wipedAfter,
     withRedis,
   )
 import Haskoin.Store.Fleet.XPub (Begun (..), cacheBeat, cacheBegin)
@@ -188,7 +189,8 @@ spec = do
             inPart part $ \steps -> ioProperty $ do
               marked <- fresh
               out' <- fresh
-              foldM_ (reading conn marked out') (Nothing, 0) (steps :: [PoolStep])
+              wipedAfter conn [marked, out'] $
+                foldM_ (reading conn marked out') (Nothing, 0) (steps :: [PoolStep])
   forM_ (parts 3) $ \(part, name) ->
     describe ("the shared mempool in Redis, against the script, " <> name) $ case usable of
       Left why -> it "is decided in Haskell as the script decides it" (pendingWith why)
@@ -198,8 +200,9 @@ spec = do
             inPart part $ \steps -> ioProperty $ do
               lua <- fresh
               ours <- fresh
-              forM_ [lua, ours] (watched conn)
-              foldM_ (both conn lua ours) ([], [], Nothing, 0) (steps :: [PoolStep])
+              wipedAfter conn [lua, ours] $ do
+                forM_ [lua, ours] (watched conn)
+                foldM_ (both conn lua ours) ([], [], Nothing, 0) (steps :: [PoolStep])
 
 -- | A move of the tip that is carried out twelve seconds after it was
 -- decided, as that of a full block is on a slow machine, while
@@ -777,25 +780,29 @@ everything :: Redis.Connection -> ByteString -> IO Dump
 everything conn p = do
   let list :: Redis.Redis (Either Redis.Reply a) -> IO a
       list = fmap (either (error . show) id) . Redis.runRedis conn
-      name = B.drop (B.length p)
+      -- the commands of a list in one call, which hedis pipelines: one
+      -- round trip for them all rather than one each
+      each :: (b -> Redis.Redis (Either Redis.Reply a)) -> [b] -> IO [a]
+      each f = fmap (map (either (error . show) id)) . Redis.runRedis conn . mapM f
   ks <- sort . filter ((/= "fleet:seen") . name) <$> list (Redis.keys (p <> "*"))
-  forM ks $ \key ->
-    (name key,) <$> do
-      kind <- list (Redis.getType key)
-      case kind of
-        Redis.String -> maybe [] pure <$> list (Redis.get key)
-        Redis.Hash
-          | name key == "pool:entries" -> sort . map fst <$> list (Redis.hgetall key)
-          -- a count of zero is no count, as in the model ('marking')
-          | any (`B.isPrefixOf` name key) ["pool:asum:", "pool:csum:", "pool:tsum:"] ->
-              sort . map (\(f, v) -> f <> " = " <> v) . filter ((/= "0") . snd) <$> list (Redis.hgetall key)
-          | otherwise -> sort . map (\(f, v) -> f <> " = " <> v) <$> list (Redis.hgetall key)
-        Redis.Set -> sort <$> list (Redis.smembers key)
-        Redis.ZSet ->
-          map (\(x, sc) -> x <> " @ " <> C.pack (show sc)) <$> list (Redis.zrangeWithscores key 0 (-1))
-        -- transactions that spend from the same one leave in the
-        -- order in which Redis lists a set, which is no order
-        Redis.Stream ->
-          sort . map (B.intercalate " " . concatMap (\(f, v) -> [f, v]) . (.keyValues))
-            <$> list (Redis.xrange key "-" "+" Nothing)
-        other -> return [C.pack (show other)]
+  kinds <- each Redis.getType ks
+  zip (map name ks) <$> each (uncurry contents) (zip ks kinds)
+  where
+    name = B.drop (B.length p)
+    contents key = \case
+      Redis.String -> fmap (maybe [] pure) <$> Redis.get key
+      Redis.Hash
+        | name key == "pool:entries" -> fmap (sort . map fst) <$> Redis.hgetall key
+        -- a count of zero is no count, as in the model ('marking')
+        | any (`B.isPrefixOf` name key) ["pool:asum:", "pool:csum:", "pool:tsum:"] ->
+            fmap (sort . map (\(f, v) -> f <> " = " <> v) . filter ((/= "0") . snd)) <$> Redis.hgetall key
+        | otherwise -> fmap (sort . map (\(f, v) -> f <> " = " <> v)) <$> Redis.hgetall key
+      Redis.Set -> fmap sort <$> Redis.smembers key
+      Redis.ZSet ->
+        fmap (map (\(x, sc) -> x <> " @ " <> C.pack (show sc))) <$> Redis.zrangeWithscores key 0 (-1)
+      -- transactions that spend from the same one leave in the
+      -- order in which Redis lists a set, which is no order
+      Redis.Stream ->
+        fmap (sort . map (B.intercalate " " . concatMap (\(f, v) -> [f, v]) . (.keyValues)))
+          <$> Redis.xrange key "-" "+" Nothing
+      other -> return (Right [C.pack (show other)])

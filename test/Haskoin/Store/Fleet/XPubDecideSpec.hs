@@ -19,7 +19,7 @@ import Haskoin.Store.Fleet.DecideSpec (Dump, everything)
 import Haskoin.Store.Fleet.Oracle
 import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Fleet.RedisSpec (address, block, inPart, out, parts, txOf, withRedis)
+import Haskoin.Store.Fleet.RedisSpec (address, block, inPart, out, parts, txOf, wipedAfter, withRedis)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec
@@ -41,7 +41,8 @@ spec = do
             inPart part $ \steps -> ioProperty $ do
               lua <- fresh
               ours <- fresh
-              foldM_ (both conn lua ours) (Nothing, Nothing, 0) (steps :: [CacheStep])
+              wipedAfter conn [lua, ours] $
+                foldM_ (both conn lua ours) (Nothing, Nothing, 0) (steps :: [CacheStep])
 
 -- | Where a sequence of steps is: the fleet tip, the token of the move of
 -- the cache that began last, and how many times the tip was moved.
