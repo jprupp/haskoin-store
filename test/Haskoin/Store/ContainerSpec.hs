@@ -15,7 +15,7 @@
 module Haskoin.Store.ContainerSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, readMVar, tryPutMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar)
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_, forever, void, when)
 import Data.Aeson (Value (..))
@@ -267,11 +267,7 @@ nodeSpec kind = describe (show kind) $ do
     p <- podmanOf
     log' <- logger
     loaded <- newEmptyMVar
-    let watch t = do
-          log' t
-          when (any (`T.isInfixOf` t) ["Failed to open mempool file", "Imported mempool transactions from"]) $
-            void (tryPutMVar loaded ())
-    n <- startNode (nodeConfig p kind dir watch) >>= orFail
+    n <- startNode (nodeConfig p kind dir (mempoolRead loaded log')) >>= orFail
     ports <- podmanRun p ["port", n.running.name] `finallyStop` n
     ports `shouldBe` Right ""
     -- the node writes its mempool at its stop only once it has read it
@@ -315,7 +311,8 @@ nodeSpec kind = describe (show kind) $ do
       -- the exit of the container: it is gone, or podman waits for it
       _ <- podmanStatus p ["wait", "--ignore", name]
       logText <- B.readFile (dir </> "node" </> "regtest" </> "debug.log")
-      ("Shutdown: done" `B.isInfixOf` logText) `shouldBe` True
+      -- "Shutdown done" on Bitcoin Core, "Shutdown: done" on Bitcoin Cash Node
+      any (`B.isInfixOf` logText) ["Shutdown done", "Shutdown: done"] `shouldBe` True
       doesFileExist (dir </> "node" </> "regtest" </> "mempool.dat") `shouldReturn` True
   where
     toListV = foldr (:) []
@@ -341,11 +338,22 @@ ownerRole what = do
       dir = drop 1 rest
   p <- podmanOf
   log' <- logger
-  n <- startNode (nodeConfig p kind dir log') >>= orFail
+  loaded <- newEmptyMVar
+  n <- startNode (nodeConfig p kind dir (mempoolRead loaded log')) >>= orFail
+  -- the node writes its mempool at its stop only once it has read it
+  readMVar loaded
   hSetBuffering stdout LineBuffering
   putStrLn ("READY " <> n.running.name)
   hFlush stdout
   forever (threadDelay 1000000000)
+
+-- | A log that also signals when the node has read its mempool file, or
+-- found none: both nodes log one of these lines once.
+mempoolRead :: MVar () -> (Text -> IO ()) -> Text -> IO ()
+mempoolRead loaded log' t = do
+  log' t
+  when (any (`T.isInfixOf` t) ["Failed to open mempool file", "Imported mempool transactions from"]) $
+    void (tryPutMVar loaded ())
 
 -- | A node shared by the examples that only look at it, with its ports
 -- published on 127.0.0.1.

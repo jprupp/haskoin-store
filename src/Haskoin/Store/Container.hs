@@ -137,6 +137,7 @@ import System.Exit (ExitCode (..))
 import System.Posix.User (getEffectiveUserName)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hSetBuffering, openFile)
+import System.IO.Error (isAlreadyInUseError)
 import System.Process
   ( CreateProcess (..),
     StdStream (..),
@@ -514,10 +515,16 @@ lockFile runDir kind = runDir </> (kind <> ".lock")
 lockDirectory :: FilePath -> String -> IO (Either ContainerError Lock)
 lockDirectory runDir kind = do
   createDirectoryIfMissing True runDir
-  h <- openFile (lockFile runDir kind) ReadWriteMode
-  hTryLock h ExclusiveLock >>= \case
-    True -> return (Right (Lock h))
-    False -> hClose h >> return (Left (DirectoryInUse runDir))
+  -- GHC refuses a second open of a file that the process has open for
+  -- writing: a second owner in the same process
+  try (openFile (lockFile runDir kind) ReadWriteMode) >>= \case
+    Left e
+      | isAlreadyInUseError e -> return (Left (DirectoryInUse runDir))
+      | otherwise -> ioError e
+    Right h ->
+      hTryLock h ExclusiveLock >>= \case
+        True -> return (Right (Lock h))
+        False -> hClose h >> return (Left (DirectoryInUse runDir))
 
 -- | Let the lock go.
 unlockDirectory :: Lock -> IO ()
