@@ -12,10 +12,11 @@
 --
 -- * __Following a node__ (@--node-rpc@ with @--node-zmq@): the link to
 --   the node ("Haskoin.Store.Node.Link"), the follower that takes the
---   node's best chain into the database ("Haskoin.Store.Follower"), and
---   the path of the node's mempool into the pool
---   ("Haskoin.Store.Ingest.Run", with the node as a feed). No peer, no
---   header chain, no validation: the node is the judge.
+--   node's best chain into the database ("Haskoin.Store.Follower"), the
+--   watch of the node's block files when the store shares them
+--   ("Haskoin.Store.Manager.Files"), and the mirror of the node's mempool
+--   in the pool ("Haskoin.Store.Mirror.Run"). No peer, no header chain,
+--   no validation: the node is the judge.
 --
 -- * __Peer to peer__, without them: the peer-to-peer node of
 --   haskoin-node, the validation, the path into the pool, the block store
