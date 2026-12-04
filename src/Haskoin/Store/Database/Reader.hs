@@ -98,6 +98,7 @@ import Haskoin.Store.BlockFiles (StoreBlocks)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
+import Haskoin.Store.Database.Types (BlockFileVal)
 import System.Metrics.StatsD
 import Text.Read (readMaybe)
 
@@ -122,6 +123,15 @@ data DatabaseReader = DatabaseReader
     -- only reads (@docs\/shared-files.md@); 'Nothing' before, and for the
     -- tests and benchmarks that do without them
     blockFiles :: !(Maybe StoreBlocks),
+    -- | where a block is now, asked when the bytes at the places that the
+    -- database recorded for it are not the block: the node's files may
+    -- have changed under a store that shares them (@docs\/shared-files.md@).
+    -- A store that follows its node puts the question to the follower
+    -- here ("Haskoin.Store.Follower.followerRelocate"), which also checks
+    -- its tip layer at once; until then, and for block files of the
+    -- store's own, which nothing moves, the answer is that the block is
+    -- not in the files
+    relocate :: !(IORef (BlockHash -> IO (Maybe BlockFileVal))),
     -- | the settled files, for a store that has them
     -- ("Haskoin.Store.Settled.Generations"): the queries of
     -- "Haskoin.Store.Database.Query.Settled" read the generation that a
@@ -284,6 +294,7 @@ withReader ::
 withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWal jobs blockCache stats m =
   withDBCF dir cfg (families bloom False) $ \db -> do
     derived <- newIORef (DerivedCache HashMap.empty HashMap.empty)
+    relocate <- newIORef (\_ -> return Nothing)
     let bdb =
           DatabaseReader
             { db = db,
@@ -293,6 +304,7 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
               metrics = stats,
               derived = derived,
               blockFiles = Nothing,
+              relocate,
               settled = Nothing
             }
     check bdb

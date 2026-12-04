@@ -48,11 +48,14 @@ module Haskoin.Store.Database.BlockIndex
 where
 
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, mfilter, unless)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
+import Data.Serialize (decode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Database.RocksDB (BatchOp, DB)
@@ -66,7 +69,7 @@ import Database.RocksDB.Query
     writeBatch,
   )
 import Data.Word (Word32)
-import Haskoin (BlockHash)
+import Haskoin (BlockHash, headerHash)
 import Haskoin.Store.BlockFiles
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF)
 import Haskoin.Store.Database.Types
@@ -212,13 +215,37 @@ getBlockFileVal r h = retrieveCF r.db (blockCF r.db) (BlockFileKey h)
 -- | A block as the bytes of the network, read from the block files with
 -- one read: 'Nothing' if the reader has no block files, or they do not
 -- hold the block.
+--
+-- = Never other bytes
+--
+-- The bytes leave only if their header hashes to the block asked for. A
+-- store that shares its node's files records places that the node may
+-- write other blocks over after a crash (@docs\/shared-files.md@): the
+-- blocks of the tip layer until the follower checks them, and for ever
+-- the blocks that it took back, which no check looks at. Bytes that are
+-- not the block make the store ask where the block is now ('relocate'),
+-- which starts the check of the tip layer at once, and read it there; a
+-- block that the files no longer hold is 'Nothing', as for a store without
+-- files. The check costs a double SHA-256 of 80 bytes a read, and is made
+-- for every place, durable or not, since the reader does not know which
+-- are: a few hundred nanoseconds beside the read of the block.
 getRawBlock :: DatabaseReader -> BlockHash -> IO (Maybe ByteString)
 getRawBlock r h = case r.blockFiles of
   Nothing -> return Nothing
-  Just bf ->
+  Just bf -> do
+    let readAt v = mfilter (holdsBlock h) <$> readBlockBytes (storeReader bf) v.block
     getBlockFileVal r h >>= \case
       Nothing -> return Nothing
-      Just v -> readBlockBytes (storeReader bf) v.block
+      Just v ->
+        readAt v >>= \case
+          Just bytes -> return (Just bytes)
+          Nothing -> readIORef r.relocate >>= ($ h) >>= maybe (return Nothing) readAt
+
+-- | Whether bytes start with the header of a block: its hash. The rest of
+-- the block is not hashed: a place holds one record, and a record that
+-- starts with the header of a block is that block's, unless the disk lies.
+holdsBlock :: BlockHash -> ByteString -> Bool
+holdsBlock h bytes = B.length bytes >= 80 && (headerHash <$> decode (B.take 80 bytes)) == Right h
 
 -- | The writes of the batch of a block whose records were written: where
 -- they are, the new records of the files, and the last file.

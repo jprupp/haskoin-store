@@ -23,23 +23,39 @@ import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (onException)
 import Control.Monad (forM, forM_, unless, void, when, (<=<))
 import Data.Aeson (Value (..))
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, partition)
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
-import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, hexToBlockHash)
+import Haskoin
+  ( BlockHash,
+    BlockHeader,
+    BlockHeight,
+    Network (..),
+    Tx,
+    blockHashToHex,
+    decodeHex,
+    headerHash,
+    hexToBlockHash,
+    txHash,
+    txHashToHex,
+  )
 import Haskoin.Store (SettledConfig (..), Store (..), StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Bootstrap (HandOver (..), Settings (..), Source (..), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap qualified as Bootstrap
 import Haskoin.Store.Bootstrap.Node (nodeFlush)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, settingsIn, varied)
 import Haskoin.Store.CommandLineSpec (programPath)
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.EndToEndSpec (valkey, valkeyURL)
 import Haskoin.Store.Integration.Image (podmanReady)
@@ -238,7 +254,8 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
     gone <- getNewAddress node
     lost <- generateTo node late gone
     waitBest store =<< hashOf (last lost)
-    lostTxs <- concat <$> mapM (blockTxids node) lost
+    lostBlocks <- forM lost $ \h -> (h,) <$> blockTxids node h
+    let lostTxs = concatMap snd lostBlocks
     -- killed, and started again at its flush
     let named = containerName p (nodeContainer kind).name
     void (podman ["kill", "--signal", "KILL", named])
@@ -254,7 +271,19 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
     other <- getNewAddress node
     new <- generateTo node (late + 5) other
     top <- hashOf (last new)
+    -- the new blocks are where the forgotten ones were, the same size: a
+    -- forgotten block asked for at once, maybe before the store has
+    -- checked its tip layer, and after, when it is off the chain and no
+    -- check looks at it, is the block or an error, never other bytes
+    neverOther server lostBlocks
     waitBest store top
+    -- the store kept the places of the forgotten blocks, which hold new
+    -- blocks now: a read there finds other bytes
+    let placesOf = fmap (map (fmap (.block)) . filter isJust) . mapM (getBlockFileVal store.db <=< hashOf)
+    lostPlaces <- placesOf lost
+    newPlaces <- placesOf new
+    filter (`elem` newPlaces) lostPlaces `shouldSatisfy` (not . null)
+    neverOther server lostBlocks
     -- the forgotten blocks are off the store's chain, as after any
     -- reorganisation, and their coinbases are gone
     forM_ lost $ \h -> do
@@ -430,6 +459,37 @@ showingLog logged action =
     let others = filter (not . ("Best block: " `C.isInfixOf`)) ls
     hPutStrLn stderr "The log of the stores, but the blocks taken in, and its last lines:"
     forM_ (drop (length others - 150) others <> drop (length ls - 10) ls) (C.hPutStrLn stderr . C.take 400)
+
+-- | What the store answers for blocks and their transactions, by the raw
+-- routes and the decoded ones: each answer that is not an error holds the
+-- block asked for, or transactions of it, and nothing else.
+neverOther :: Server -> [(Text, [Text])] -> IO ()
+neverOther server blocks = do
+  wrong <- fmap concat . forM blocks $ \(h, txids) -> do
+    let raw = "/block/" <> T.unpack h <> "/raw"
+        txsRaw = "/transactions/block/" <> T.unpack h <> "/raw"
+        txs = "/transactions/block/" <> T.unpack h
+    (s1, a1) <- getJSON server raw
+    (s2, a2) <- getJSON server txsRaw
+    (s3, a3) <- getJSON server txs
+    let rawRight = case textField "result" a1 of
+          Just hex -> (blockHashToHex . headerHash <$> (decodeHeader =<< decodeHex hex)) == Just h
+          Nothing -> False
+        txsRawRight = all (\t -> fmap (txHashToHex . txHash) (decodeTx t) `elem` map Just txids) (strings a2)
+        txsRight = all (`elem` txids) (mapMaybe (textField "txid") (arrayList a3))
+    return $
+      [raw | s1 == 200, not rawRight]
+        <> [txsRaw | s2 == 200, not txsRawRight]
+        <> [txs | s3 == 200, not txsRight]
+  wrong `shouldBe` []
+  where
+    decodeHeader bytes = either (const Nothing) Just (decode (B.take 80 bytes)) :: Maybe BlockHeader
+    decodeTx t = decodeHex t >>= either (const Nothing) Just . decode :: Maybe Tx
+    strings = \case
+      String t -> [t]
+      Array xs -> concatMap strings (toList xs)
+      Object o -> concatMap strings (toList o)
+      _ -> []
 
 -- | Makes blocks one at a time, each taken in by the store, until a test
 -- holds a second after one: ten blocks at most.

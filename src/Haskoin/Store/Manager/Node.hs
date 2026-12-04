@@ -185,6 +185,7 @@ import Haskoin.Store.Node.Link
     subscribe,
   )
 import Haskoin.Store.Node.Link qualified as Link
+import Haskoin.Store.Exception (bracket_)
 import Haskoin.Store.Follower
   ( BlockSource (..),
     Follower (..),
@@ -199,6 +200,7 @@ import Haskoin.Store.Follower
     followerSynced,
     followerBehind,
     followerRelinkedSTM,
+    followerRelocate,
     followerWakeSTM,
     withFollower,
   )
@@ -359,7 +361,7 @@ withFollowing cfg lc files redis db pub action = do
   -- before it so that the follower can tell it of each block
   ref <- newIORef Nothing
   withIngest (followIngestCfg cfg db member ref) $ \ing ->
-    withFollower (followerCfg lk ing member source) $ \follower -> do
+    withFollower (followerCfg lk ing member source) $ \follower -> relocating follower source $ do
       writeIORef ref (Just follower)
       withAsync (keepLinked lk (session lk ing follower)) $ \linking ->
         withAsync (probing lk (probed follower)) $ \probe -> do
@@ -376,6 +378,15 @@ withFollowing cfg lc files redis db pub action = do
                 p2p = Nothing
               }
   where
+    -- a reader that finds other bytes at the places of a block in the
+    -- node's files asks the follower where it is now, while it runs
+    relocating follower source act = case source of
+      FromRpc -> act
+      FromFiles shared ->
+        bracket_
+          (writeIORef db.relocate (followerRelocate follower shared))
+          (writeIORef db.relocate (\_ -> return Nothing))
+          act
     followerCfg lk ing member source =
       FollowerConfig
         { importer =

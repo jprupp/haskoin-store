@@ -34,6 +34,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   block whose bytes are not the block, or whose undo record's checksum
   fails, stops the following until a walk finds the node's files right
   (`FilesWrong` of `Haskoin.Store.Follow`).
+- **No request is answered with bytes that are not the block asked for**
+  (`docs/shared-files.md`, "Reading a block to answer a request"). A raw
+  block read from the block files (`getRawBlock` of
+  `Haskoin.Store.Database.BlockIndex`) must start with a header that
+  hashes to the block's hash, and the transactions of a block
+  (`blockFileTxs`) need that header and an undo record whose checksum
+  holds. When the bytes are not the block, the reader asks where it is now
+  (`relocate` of `DatabaseReader`, set to `followerRelocate` while a store
+  that shares its node's files follows it). That wakes the follower to
+  check its tip layer at once. The block is then read at its new place,
+  or it is not found. The cost is one double SHA-256 of 80 bytes for each
+  raw block read.
 - **Version 26 of the database**: the key `0x1a` (`BlockModeKey`) says
   whether the places of the blocks are in files of the store's own or in
   the node's, with the node's blocks folder and block index. It is

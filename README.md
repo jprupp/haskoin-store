@@ -1175,7 +1175,10 @@ for byte as Bitcoin Core and Bitcoin Cash Node write them, with an
 `xor.dat` key of its own on Bitcoin. The database says where each block
 is, and a raw block (`/block/:hash/raw`,
 `/blockchain/rawblock/:hash?format=hex` and the other raw blocks) is one
-read of a file. The store syncs its own files to the disk before the
+read of a file, whose header must hash to the block asked for: the
+files of a node can hold other blocks where the database recorded one,
+after the node crashed, and a store never answers with them
+([docs/shared-files.md](docs/shared-files.md)). The store syncs its own files to the disk before the
 database names them, so a crash leaves nothing half written that the
 database points at. Bitcoin Core can rebuild its chain from a copy of the
 folder with `-reindex`.

@@ -192,6 +192,8 @@ repaired in silence: it needs a new bootstrap.
 | A store bootstrapped in place from a running node follows blocks and a reorganisation, folds only after the node's flush, and serves the spent outputs of settled transactions from the node's undo records, with no block files of its own | tested on both nodes (`SharedNodeSpec`) |
 | After `SIGKILL`, and other blocks over those that the node forgot, a store that shares the files answers as a store that never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
 | The program shares the folder given, refuses without one and names both options, and keeps its own with `--own-blocks` | tested on both nodes (`SharedNodeSpec`) |
+| A raw block read at a place that holds another block is the block, read where the follower finds it, or not found; never the other bytes | tested on the regtest data (`SharedSpec`) |
+| After `SIGKILL`, with new blocks at the places of the forgotten ones, the raw block and the transactions of a forgotten block, asked before the check of the tip layer and after, are the block or an error, never other bytes; the test fails without the check | tested on both nodes (`SharedNodeSpec`) |
 
 ## In the store
 
@@ -235,6 +237,41 @@ A block's transactions in the database are of the block, not of a file,
 so a block that moved needs only its places written again. This check
 also gives each block of the tip layer an answer of the present instance
 of the node, which the node's next flush makes durable.
+
+**Reading a block to answer a request.** Between a crash of the node
+and the check above, and for ever for the blocks that the store took
+back, the database holds places where the node may have written other
+blocks. So no bytes read at a recorded place leave the reader unless
+they are the block asked for. A raw block (`getRawBlock` of
+`Haskoin.Store.Database.BlockIndex`, which serves `/block/:hash/raw`,
+the other raw blocks and the raw transactions of a block) must start with
+a header that hashes to the block's hash. The transactions of a block
+(`blockFileTxs` of `Haskoin.Store.Database.Query.Pooled`) need that
+header, the block's number of transactions, and an undo record whose
+checksum over the hash of the parent holds. If the bytes are not the
+block, the reader asks the follower where the block is now
+(`followerRelocate`): this wakes the follower to check its tip layer at
+once, an event and not a clock. If the block is still on the store's
+chain, the follower locates it in the node's files, checks it, and the
+reader reads it there. A block off the chain is not looked for: the node
+has it nowhere, or has it on its chain again, where the store takes it
+in anew. When the files do not hold the block, a raw block is not found
+(the error for a block that the files do not hold, as for a store
+without files), and transactions come from the database. A request is
+never answered with other bytes.
+
+What it costs: a raw block costs one double SHA-256 of its 80-byte
+header for each read, a few hundred nanoseconds beside the read itself.
+The transactions of a block cost nothing more than before: the reader
+already compared the header and checked the undo record. The check is
+made at every place, durable or not, because the reader does not know
+which places are durable. A store with files of its own makes the same
+check, and nothing moves there. The importer reads its blocks through
+the watch, which checks the hash and the Merkle root (`fetchBlock`).
+The fold, and the revert of a block whose undo record it reads, go
+through the same checked reads. The settled files
+(`Haskoin.Store.Settled.Read.Txs`) hold only durable places, and check
+the undo checksum of each block as they always did.
 
 **Folding.** A fold that is due waits until every block that it would
 take has durable places, and says so in the log. After a fold the watch

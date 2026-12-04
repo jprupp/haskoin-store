@@ -13,12 +13,19 @@ import Control.Monad (filterM, forM, forM_)
 import Data.ByteString qualified as B
 import Data.Either (isLeft)
 import Data.List (sort)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (Block (..), BlockHash, btcRegTest, headerHash, hexToBlockHash)
-import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockFiles (StoreBlocks (..), closeBlockReader, openNodeReader, readBlockBytes)
+import Haskoin.Store.Database.BlockIndex (blockFileOps, getRawBlock)
+import Haskoin.Store.Database.Reader (DatabaseReader (..))
+import Haskoin.Store.Database.Reader qualified as Reader
+import Haskoin.Store.Histories (openLayered)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Database.RocksDB.Query (writeBatch)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Follower (StopKind (..), filesStopKind)
 import Haskoin.Store.Node.Shared
@@ -74,6 +81,35 @@ spec = describe "The node's files shared by a store" $ do
           fetchBlock shared h >>= \case
             NotInFiles (NoUndoYet _) -> return ()
             other -> expectationFailure ("a broken undo record was taken: " <> T.unpack (describeFetched h other))
+  describe "a raw block read through the database" $
+    it "is never other bytes: a place that holds another block asks where the block is, or gives nothing" $
+      withShared $ \_ shared -> do
+        let h = chain !! 120
+            other = chain !! 121
+        right <- either (fail . show) return =<< placeOf shared h
+        wrong <- either (fail . show) return =<< placeOf shared other
+        let val l = BlockFileVal {block = l.block, undo = l.undo}
+        expected <- readBlockBytes shared.reader right.block
+        withSystemTempDirectory "haskoin-store-raw-" $ \out ->
+          openLayered btcRegTest out $ \db0 -> do
+            let db :: DatabaseReader
+                db = db0 {Reader.blockFiles = Just (NodeBlocks shared.reader)}
+            writeBatch db.db (blockFileOps db.db h (val wrong) [])
+            asked <- newIORef (0 :: Int)
+            -- nobody to ask: the block is not in the files
+            getRawBlock db h `shouldReturn` Nothing
+            -- the follower finds it at its place
+            writeIORef db.relocate (\_ -> modifyIORef' asked (+ 1) >> return (Just (val right)))
+            getRawBlock db h `shouldReturn` expected
+            readIORef asked `shouldReturn` 1
+            -- a follower that is wrong too: still nothing
+            writeIORef db.relocate (\_ -> return (Just (val wrong)))
+            getRawBlock db h `shouldReturn` Nothing
+            -- the place recorded right: read at once, nobody asked
+            writeBatch db.db (blockFileOps db.db h (val right) [])
+            writeIORef db.relocate (\_ -> fail "asked for a block at its place")
+            getRawBlock db h `shouldReturn` expected
+        expected `shouldSatisfy` isJust
   describe "checkBytes" $ do
     blocks <- runIO (mapM (fmap (decode . snd) . loadBlockAt) [1, 2, 120])
     it "takes the bytes of the block of the hash, and only those" $

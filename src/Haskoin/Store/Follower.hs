@@ -99,6 +99,7 @@ module Haskoin.Store.Follower
     withFollower,
     followerWakeSTM,
     followerRelinkedSTM,
+    followerRelocate,
     filesStopKind,
     filesFoldable,
     filesFolded,
@@ -127,6 +128,7 @@ import Control.Concurrent.STM
   )
 import Control.Exception (Exception (..), SomeException, fromException, onException, throwIO)
 import Control.Monad (filterM, forM_, forever, unless, when)
+import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (isJust, listToMaybe)
@@ -300,6 +302,31 @@ followerWakeSTM self = writeTVar self.wake True
 -- its tip layer at the walk (@checkTipLayer@).
 followerRelinkedSTM :: Follower -> STM ()
 followerRelinkedSTM self = writeTVar self.recheck True >> followerWakeSTM self
+
+-- | Where a block is now in the node's files, asked by a reader that found
+-- other bytes at the places that the database recorded for it
+-- ('Haskoin.Store.Database.Reader.relocate'): the block read and checked
+-- where the watch finds it, or 'Nothing' if the files do not hold it, or
+-- the watch failed. It wakes the follower to check its tip layer at once,
+-- which writes the new places, so that the next read finds them; the
+-- reader does not wait for that.
+--
+-- A block off the store's chain, which it took back, is not looked for:
+-- the node wrote other blocks over it after a crash, and has it nowhere,
+-- or has it again on its chain, where the store takes it in anew. So a
+-- request for such a block costs one read of the database, and not a walk
+-- of the node's files each time.
+followerRelocate :: Follower -> Shared -> BlockHash -> IO (Maybe BlockFileVal)
+followerRelocate self shared h =
+  Q.getBlock self.importer.config.db h >>= \case
+    Just bd | bd.main -> do
+      atomically (followerRelinkedSTM self)
+      say self LevelInfo $
+        "The bytes at the places of block " <> blockHashToHex h <> " are not the block: looking for it"
+      tryAny (fetchBlock shared h) <&> \case
+        Right (Fetched _ located) -> Just BlockFileVal {block = located.block, undo = located.undo}
+        _ -> Nothing
+    _ -> return Nothing
 
 awaitWake :: Follower -> IO ()
 awaitWake self = atomically (readTVar self.wake >>= check >> writeTVar self.wake False)

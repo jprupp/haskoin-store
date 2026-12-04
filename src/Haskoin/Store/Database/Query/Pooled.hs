@@ -78,6 +78,7 @@ import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
+import Data.IORef (readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -427,6 +428,11 @@ poolSpenders pool hs = do
 -- | The transactions of a block of the main chain from the block files, as
 -- the database has them but for the spenders of their outputs, or
 -- 'Nothing': see 'tipBlockTransactions'.
+--
+-- Bytes that are not the block (another header, or an undo record whose
+-- checksum over the hash of the parent fails) are never used: the store
+-- asks where the block is now, as 'getRawBlock' does, and reads it there,
+-- or gives 'Nothing', and the transactions come from the database.
 blockFileTxs :: DatabaseReader -> BlockData -> IO (Maybe [(TxHash, TxData)])
 blockFileTxs r b
   | not b.main || sharesCoinbaseId r.net b.height = return Nothing
@@ -434,22 +440,28 @@ blockFileTxs r b
       Nothing -> return Nothing
       Just bf ->
         getBlockFileVal r h >>= \case
-          Just BlockFileVal {block = place, undo = Just undoPlace} -> do
-            raw <- readBlockBytes (storeReader bf) place
-            undo <- readUndoData (storeReader bf) undoPlace b.header.prev
-            return $ do
-              block :: Block <- eitherToMaybe . decode =<< raw
-              coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)
-              guard (block.header == b.header && length block.txs == length b.txs)
-              guard (length coins + 1 == length block.txs)
-              prevs <- sequence (zipWith prevsOf block.txs ([] : coins))
-              return
-                [ (txid, TxData (BlockRef b.height i) tx ps False False time IntMap.empty)
-                | (i, txid, tx, ps) <- zip4 [0 ..] b.txs block.txs prevs
-                ]
-          -- the genesis block, which has no undo data
+          -- the genesis block has no undo data
+          Just v@BlockFileVal {undo = Just _} ->
+            readAt bf v >>= \case
+              Just txs -> return (Just txs)
+              Nothing -> readIORef r.relocate >>= ($ h) >>= maybe (return Nothing) (readAt bf)
           _ -> return Nothing
   where
+    readAt bf v = case v.undo of
+      Nothing -> return Nothing
+      Just undoPlace -> do
+        raw <- readBlockBytes (storeReader bf) v.block
+        undo <- readUndoData (storeReader bf) undoPlace b.header.prev
+        return $ do
+          block :: Block <- eitherToMaybe . decode =<< raw
+          coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)
+          guard (block.header == b.header && length block.txs == length b.txs)
+          guard (length coins + 1 == length block.txs)
+          prevs <- sequence (zipWith prevsOf block.txs ([] : coins))
+          return
+            [ (txid, TxData (BlockRef b.height i) tx ps False False time IntMap.empty)
+            | (i, txid, tx, ps) <- zip4 [0 ..] b.txs block.txs prevs
+            ]
     h = headerHash b.header
     time = fromIntegral b.header.timestamp
     prevsOf tx coins
