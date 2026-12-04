@@ -68,10 +68,19 @@
 -- transaction that the keeper's database has in a block, and the fleet
 -- tip does not, is then left out of what the store keeps: the node no
 -- longer has it in its mempool, but the pool must keep it until the fleet
--- tip moves to that block, which takes it out. And a transaction that the
--- node no longer has when the store fetches it, because a block confirmed
--- it, is taken from the keeper's database if the fleet tip does not have
--- that block yet: the pool must not lack what is unconfirmed at its tip.
+-- tip moves to that block, which takes it out.
+--
+-- A transaction enters the pool only if the node has it in its mempool
+-- when it is fetched, with the time at which the node took it
+-- ("Haskoin.Store.Mirror.Node", 'NodeTx'). One that a block confirmed
+-- between its announcement and its fetch is not offered, even while the
+-- fleet tip is behind that block: the pool lacks it until the fleet tip
+-- moves to the block, which confirms it, as it would lack a transaction
+-- that the node took and confirmed while the stores were apart. The pool
+-- once took such a transaction from the keeper's database, with the
+-- store's clock for its time; on Bitcoin Cash Node, which announces every
+-- transaction of a block, that put into the pool transactions of a block
+-- that the node never had in its mempool.
 --
 -- = Double-spend proofs
 --
@@ -138,7 +147,6 @@ import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), TxData (..), conf
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Views (withViewAt)
 import Haskoin.Store.Exception (handleAny, tryAny)
 import Haskoin.Store.Fleet.Lease (Lease (..), holdLease)
 import Haskoin.Store.Fleet.Member
@@ -158,7 +166,7 @@ import Haskoin.Store.Fleet.Redis (FleetKeys (..), TipMoved (..), poolWithdrawGon
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
-import Haskoin.Store.Mirror.Node (PoolRead (..), fetchTxs, proofList, readPool, sendBack, sequenceHeard)
+import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sendBack, sequenceHeard)
 import Haskoin.Store.Node.Link (NodeLink)
 import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..))
 
@@ -190,7 +198,7 @@ data Job
 -- | What the node answered.
 data Answer
   = AnsListed !M.Req !PoolRead
-  | AnsFetched !M.Req ![(TxHash, Maybe Tx)]
+  | AnsFetched !M.Req ![(TxHash, Maybe NodeTx)]
   | AnsSent !M.Req ![(TxHash, M.Sent)]
   | AnsFailed !M.Req !T.Text
   | AnsProofs ![ProofEntry]
@@ -631,9 +639,7 @@ answer r st = \case
       Left e -> do
         say r LevelWarn ("The mirror could not read what the store keeps: " <> T.pack (show e))
         feed r st (Failed q)
-  AnsFetched q got -> do
-    got' <- mapM (confirmedAhead r) got
-    feed r st (Fetched q got')
+  AnsFetched q got -> feed r st (Fetched q got)
   AnsSent q got -> do
     let refused = length [() | (_, M.Refused) <- got]
     unless (null got) . say r LevelInfo $
@@ -655,33 +661,6 @@ answer r st = \case
   AnsProofsFailed why -> do
     say r LevelWarn ("The double-spend proofs of the node could not be read: " <> why)
     return st {proofsOut = False}
-  where
-    m = r.config.member
-
--- | A transaction that the node did not have when it was fetched, taken
--- from the store's database if a block of the store confirms it and the
--- fleet tip does not have that block yet: unconfirmed at the fleet tip,
--- where the pool is, so the pool must have it.
-confirmedAhead :: Runner -> (TxHash, Maybe Tx) -> IO (TxHash, Maybe Tx)
-confirmedAhead r = \case
-  (h, Nothing) -> do
-    tip <- readTVarIO m.tip
-    best <- Q.getBestBlock m.db
-    if tip == best || isNothing tip
-      then return (h, Nothing)
-      else
-        Q.getTxData m.db h >>= \case
-          Just td
-            | not td.deleted,
-              confirmed td.block,
-              not (coinbase td.tx),
-              Just t <- tip ->
-                withViewAt m.views t (\at -> Q.getTxData at h) >>= \case
-                  Just Nothing -> return (h, Just td.tx)
-                  Just (Just atTip) | atTip.deleted -> return (h, Just td.tx)
-                  _ -> return (h, Nothing)
-          _ -> return (h, Nothing)
-  found -> return found
   where
     m = r.config.member
 
@@ -757,14 +736,14 @@ coinbase :: Tx -> Bool
 coinbase tx = any ((== nullOutPoint) . (.outpoint)) tx.inputs
 
 -- | Give the machine inputs, one after the other.
-feedAll :: Runner -> Loop -> [Input TxHash Tx] -> IO Loop
+feedAll :: Runner -> Loop -> [Input TxHash NodeTx] -> IO Loop
 feedAll r = go
   where
     go st [] = return st
     go st (i : is) = feed r st i >>= \st' -> go st' is
 
 -- | Give the machine an input, and carry out what it says, in order.
-feed :: Runner -> Loop -> Input TxHash Tx -> IO Loop
+feed :: Runner -> Loop -> Input TxHash NodeTx -> IO Loop
 feed r st input = do
   let (machine, outs) = M.step input st.machine
   carry r st {machine} outs
@@ -772,7 +751,7 @@ feed r st input = do
 -- | Carry out the outputs of the machine, in their order. The answer of
 -- the pool to an offer is an input of its own, whose outputs are carried
 -- out before those that came after the offer.
-carry :: Runner -> Loop -> [Output TxHash Tx] -> IO Loop
+carry :: Runner -> Loop -> [Output TxHash NodeTx] -> IO Loop
 carry r st = \case
   [] -> settled r st
   out : rest -> case out of
@@ -787,12 +766,13 @@ carry r st = \case
           return (JobSend q [tx | (_, Just tx) <- found] [h | (h, Nothing) <- found])
       atomically (writeTQueue r.jobs job)
       carry r st rest
-    Add h tx -> do
-      now <- seconds
+    -- with the time at which the node took it, which every store and
+    -- every fleet that follows the node shows alike
+    Add h got -> do
       taken <-
-        memberOffer m (fromIntegral now) tx >>= \case
+        memberOffer m got.time got.tx >>= \case
           -- the pool has it: the store keeps a record of it
-          Pooled -> M.Taken <$ RocksDB.write m.db.db (changeOps [(tx, now)] [])
+          Pooled -> M.Taken <$ RocksDB.write m.db.db (changeOps [(got.tx, fromIntegral got.time)] [])
           -- a block of the store's view has it: nothing enters the pool,
           -- and nothing is recorded, but nothing is owed either
           InBlock -> return M.Taken

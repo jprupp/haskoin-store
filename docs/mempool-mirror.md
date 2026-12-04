@@ -579,12 +579,14 @@ move of the tip would fetch it all again.
 ### What it carries out
 
 - `Ask`: the worker calls `getrawmempool` (with `false true` on Bitcoin
-  Core), `getrawtransaction` in one batch, or `sendrawtransaction` in one
-  batch with no limit on the fee (each was in a mempool already). A call
-  that fails is `Failed`.
+  Core), `getmempoolentry` and `getrawtransaction` of each id in one batch,
+  or `sendrawtransaction` in one batch with no limit on the fee (each was
+  in a mempool already). A call that fails is `Failed`.
 - `Resubscribe`: the session of the link ends, and the link makes another.
 - `Add`: an offer to the pool, with nothing judged (`memberOffer`), and
-  the transaction recorded in the store's database if the pool took it.
+  the transaction recorded in the store's database if the pool took it,
+  with the time at which the node took it into its mempool (below, "The
+  time of a transaction of the pool").
   The offer says what became of the transaction (`OfferResult`): `Pooled`,
   and a record is written; `InBlock`, which the machine hears as taken,
   since a block of the store has the transaction and nothing is owed; and
@@ -621,13 +623,57 @@ the fleet tip while another store has not taken that block. Then:
   so a transaction that the node confirmed is not taken for one that the
   node dropped. The pool keeps it, as it must at its tip, until the fleet
   tip moves to that block and takes it out.
-- A fetch that finds nothing, because a block of the keeper confirmed the
-  transaction, takes it from the keeper's database if the fleet tip does
-  not have that block, so the pool does not lack what is unconfirmed at
-  its tip.
+- A fetch that finds nothing, because a block confirmed the transaction
+  after the node announced it, offers nothing, even while the fleet tip is
+  behind that block. The pool lacks the transaction until the fleet tip
+  moves to the block, which confirms it: the same difference as for a
+  transaction that the node took and confirmed while the stores were
+  apart, gone at rest, when the fleet tip is the node's.
 
-So the pool neither shows as missing a transaction that the keeper has in a
-block, nor drops one early.
+So the pool does not drop early a transaction that the keeper has in a
+block, and holds nothing that the node did not have in its mempool. The
+pool once filled that gap from the keeper's database, with the store's
+clock for the time; on Bitcoin Cash Node, which announces every
+transaction of a block, it put into the pool transactions of a block that
+the node never had in its mempool.
+
+### The time of a transaction of the pool
+
+The rule: a transaction that the mirror takes from the node carries the
+node's time; a transaction that a move of the tip puts back carries the
+time of that move.
+
+A transaction of the pool has the time at which the node took it into its
+mempool: `time` of `getmempoolentry`, asked in the same batch as the
+transaction itself, so it costs no call more (`fetchTxs` of
+`Haskoin.Store.Mirror.Node`). A transaction that the node says is not in
+its mempool, by either call, is not offered. The time is the node's in
+both nodes, in seconds: the time of its entry (`CTxMemPoolEntry`), kept
+across a restart in `mempool.dat`. So every store, and every fleet, that
+follows a node gives the same time, which orders the pool's lists and is
+`block.mempool` of the answers. Each store's own clock gave it before,
+and two fleets that followed one node, as in `EndToEndSpec`, differed by
+a second.
+
+A transaction that a reorganisation brings back into the pool still has
+the time of the move of the fleet tip, by the clock of the store that
+moved it: the move puts it back from the store's own data, so that the
+pool does not lack it for a moment, before the node is asked anything.
+The node gives it a time of its own (Bitcoin Core the time of its return,
+`MaybeUpdateMempoolForReorg`; Bitcoin Cash Node the same for the
+transactions of the blocks, and their old time for those of the mempool,
+`updateMempoolForReorg`). That is a clock read at the moment of the
+reorganisation too, and the store's at its own move is the same kind of
+value, a moment apart: re-timing those transactions after the move would
+take a new operation of the pool, rewriting bodies, entries, the index of
+times and the records in the most delicate path of the fleet, for an
+exact second on a rare event. Two fleets that follow one node may differ
+by that moment on such a transaction (`EndToEndSpec` compares two, and
+its abandoned blocks are empty).
+
+The store's clock is still used for that, for the time of the records of
+what a move gave back, and for `/health`: the age of the newest
+transaction of the pool and of the best block, against the store's clock.
 
 ### What the stores tell `/health`
 

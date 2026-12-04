@@ -300,7 +300,12 @@ releases.
   `sourced` of its `MempoolHealth` (`healthBody`).
 - **The mempool is the node's.** What it takes and lets go, replacements
   and expiry included, is what the node does; the store judges nothing,
-  and no longer expires transactions by its own clock.
+  and no longer expires transactions by its own clock. The time of an
+  unconfirmed transaction (`block.mempool`, and `time` of the
+  Blockchain.info routes) is the time at which the node took it into its
+  mempool (`time` of `getmempoolentry`), the same on every server that
+  follows that node, where it was the time at which the server, or the
+  first server of its fleet, first saw it. A user of the RPC limited by `rpcwhitelist` needs `getmempoolentry`.
 - `--max-pending-txs` counts the transactions of the node's mempool that
   the mirror asked for and has not taken in yet. `connected` of the
   `info` of `/blockchain/multiaddr`, the peers of the server, is 0.

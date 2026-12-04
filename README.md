@@ -267,14 +267,14 @@ node for a block: both read blocks in the node's files.
 
 | Program | Methods |
 | --- | --- |
-| `haskoin-store` | `getblockchaininfo`, `getnetworkinfo`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getrawmempool`, `getrawtransaction`, `sendrawtransaction`; `getrpcinfo`, at start, to find and check the node's folder; on Bitcoin Cash Node also `getdsprooflist` |
+| `haskoin-store` | `getblockchaininfo`, `getnetworkinfo`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getrawmempool`, `getmempoolentry`, `getrawtransaction`, `sendrawtransaction`; `getrpcinfo`, at start, to find and check the node's folder; on Bitcoin Cash Node also `getdsprooflist` |
 | `haskoin-store-bootstrap` | `getbestblockhash`, `getrpcinfo`, `gettxoutsetinfo` |
 
 So a user of the RPC that both programs may use is for Bitcoin Core
 
 ```ini
 # One line: two lines for one user would keep only the methods that both name.
-rpcwhitelist=haskoin:getblockchaininfo,getnetworkinfo,getbestblockhash,getblockhash,getblockheader,getrawmempool,getrawtransaction,sendrawtransaction,getrpcinfo,gettxoutsetinfo
+rpcwhitelist=haskoin:getblockchaininfo,getnetworkinfo,getbestblockhash,getblockhash,getblockheader,getrawmempool,getmempoolentry,getrawtransaction,sendrawtransaction,getrpcinfo,gettxoutsetinfo
 ```
 
 and for Bitcoin Cash Node the same list with `getdsprooflist`. Both nodes

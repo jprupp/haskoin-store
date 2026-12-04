@@ -45,7 +45,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), chainOf, fund, send, submit, withBed)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror qualified as Mirror
-import Haskoin.Store.Mirror.Node (PoolRead (..), fetchTxs, readPool)
+import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
 import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
 import Haskoin.Store.NodeRpc (RpcFailure (..))
 import Haskoin.Store.NodeZmq
@@ -67,7 +67,7 @@ spec = do
     Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
       let on what = describe (name kind <> " " <> what)
       on "asked for its mempool over its RPC" $
-        it "gives all of it, the transactions asked for, and its word for one that it has not" $
+        it "gives all of it, the transactions asked for with the time it took each, and its word for one it has not" $
           withBed kind (overRpc kind)
       on "publishes over ZeroMQ" $
         it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
@@ -216,7 +216,12 @@ overRpc kind bed = do
       never = TxHash (doubleSHA256 ("never sent" :: ByteString))
       asked = take 2 mine <> [never] <> drop 13 mine
   found <- fetchTxs link asked
-  map (fmap (fmap txHash)) found `shouldBe` zip asked (map Just (take 2 mine) <> [Nothing] <> map Just (drop 13 mine))
+  map (fmap (fmap (txHash . (.tx)))) found
+    `shouldBe` zip asked (map Just (take 2 mine) <> [Nothing] <> map Just (drop 13 mine))
+  -- each with the time at which the node took it into its mempool
+  forM_ [(h, n) | (h, Just n) <- found] $ \(h, n) -> do
+    entry <- rpc bed.node "getmempoolentry" [String (txHashToHex h)]
+    field "time" entry `shouldBe` Just (Number (fromIntegral n.time))
   -- nobody listens
   deaf <- linkTo bed.node.url (Just "/nowhere/rpc.sock")
   readPool deaf chain `shouldThrow` anyException

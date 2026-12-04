@@ -51,8 +51,8 @@ info:
     ## Lists are newest first
 
     Every list of transactions or unspent outputs starts with the newest:
-    unconfirmed transactions first, by the time this server first saw them, then
-    confirmed ones, from the highest block down, and within a block from the last
+    unconfirmed transactions first, by the time their node took them into its
+    mempool, then confirmed ones, from the highest block down, and within a block from the last
     transaction to the first.
 
     This is the order in which wallets and explorers show activity, and the
@@ -157,9 +157,11 @@ info:
 
     The mempool is indexed like the chain. A payment shows up in balances and
     histories as soon as the node that this server follows has it in its
-    mempool, with `"block": {"mempool": <time first seen>}` instead of a block
-    height. The mempool of the server mirrors the node's: the node judges every
-    transaction, and the server holds what the node holds, a moment later.
+    mempool, with `"block": {"mempool": <time>}` instead of a block height: the
+    time at which the node took it into its mempool, by the node's clock, the
+    same on every server that follows that node. The mempool of the server
+    mirrors the node's: the node judges every transaction, and the server holds
+    what the node holds, a moment later.
 
     A transaction can leave the mempool without being confirmed: when a block
     confirms another transaction that spends the same coins, when a
@@ -2492,8 +2494,8 @@ paths:
       operationId: getMempool
       summary: Mempool Transaction Hashes
       description: |
-        The ids of the unconfirmed transactions, newest first, by the time this
-        server first saw them.
+        The ids of the unconfirmed transactions, newest first, by the time the
+        node took them into its mempool.
 
         There is no maximum `limit` here: the mempool is bounded by the network, and
         ids are small.
@@ -6140,7 +6142,7 @@ components:
     BlockRef:
       description: |
         Where a transaction or output is: in a block, with its height and position,
-        or in the mempool, with the time this server first saw it. A transaction
+        or in the mempool, with the time at which the node took it. A transaction
         moves from one form to the other when it is confirmed, or back after a
         reorganisation.
       oneOf:
@@ -6174,8 +6176,15 @@ components:
         mempool:
           type: integer
           description: |
-            Unix time when this server first saw the transaction. Other servers may
-            have seen it at another time; it orders the unconfirmed transactions.
+            Unix time at which the node that the server follows took the
+            transaction into its mempool, by the node's clock (`time` of
+            `getmempoolentry`), so that every server that follows the node gives
+            the same time; it orders the unconfirmed transactions. A transaction
+            loaded from the node's `mempool.dat` at a restart keeps the time that
+            the node saved. One that a reorganisation brings back to the mempool
+            from an abandoned block has the time at which the fleet's tip left
+            that block, by the clock of the server that moved it. Before version
+            3.0.0 it was the time at which the server first saw the transaction.
           format: int64
 
     XPubBalance:
@@ -6740,8 +6749,8 @@ components:
         time:
           type: integer
           description: |
-            Timestamp of its block, or, if unconfirmed, the Unix time this server first
-            saw it; in a fleet, the time at which the first server of the fleet did. A
+            Timestamp of its block, or, if unconfirmed, the Unix time at which the
+            node that the server follows took it into its mempool. A
             confirmed transaction has the time of its block on every server, whether
             the server saw it before the block or not: until database version 22 a
             server that had seen it unconfirmed went on giving the time of that. A

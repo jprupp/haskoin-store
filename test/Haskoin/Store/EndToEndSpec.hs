@@ -18,6 +18,12 @@
 --    addresses, the extended key, the pool and tokens (made below and
 --    above the end height of the bootstrap). They must answer alike, and
 --    they must have sent the same events.
+--
+-- The time of a transaction of the pool is the node's, so two stores agree
+-- on it. The comparison holds also because the abandoned blocks of the
+-- reorganisation are empty: a transaction that a move puts back into the
+-- pool has the time of that move, by the clock of each store, and would
+-- differ by the moment between the two moves ("Haskoin.Store.Mirror.Run").
 module Haskoin.Store.EndToEndSpec (spec, valkey, valkeyURL) where
 
 import Control.Concurrent (threadDelay)

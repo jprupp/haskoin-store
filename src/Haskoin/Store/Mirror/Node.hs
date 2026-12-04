@@ -22,6 +22,7 @@ module Haskoin.Store.Mirror.Node
     readPool,
     PoolRead (..),
     fetchTxs,
+    NodeTx (..),
     sendBack,
     proofList,
 
@@ -103,27 +104,73 @@ readPool link chain =
     blockOf v = maybe (unexpected "getbestblockhash" v) return (hexToBlockHash =<< text v)
     txidOf v = maybe (unexpected "getrawmempool" v) return (hexToTxHash =<< text v)
 
--- | Transactions of the node's mempool, by their ids, in one batch
--- (@getrawtransaction ID true@): 'Nothing' for one that the mempool does
--- not have. Without @-txindex@ the call looks in the mempool alone, and
+-- | A transaction of the node's mempool, with the time at which the node
+-- took it into its mempool.
+data NodeTx = NodeTx
+  { tx :: !Tx,
+    -- | seconds since 1970, by the node's clock: @time@ of
+    -- @getmempoolentry@, the time of the node's entry
+    -- (@CTxMemPoolEntry::GetTime@)
+    time :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | Transactions of the node's mempool, by their ids, each with the time
+-- at which the node took it, in one batch: for each id
+-- @getmempoolentry ID@, then @getrawtransaction ID true@. 'Nothing' for
+-- one that the node says is not in its mempool, by either call.
+--
+-- The time is the node's, so that every store that follows a node, and
+-- every fleet, shows the same time for a transaction of the pool, and
+-- the time means what it means at the node: when the node took the
+-- transaction into its mempool. Both nodes keep it in the entry, in
+-- seconds, and give it as @time@ of @getmempoolentry@ (@entryToJSON@ of
+-- @src\/rpc\/blockchain.cpp@ in Bitcoin Cash Node, @entryToJSON@ of
+-- @src\/rpc\/mempool.cpp@ in Bitcoin Core). A transaction loaded from
+-- @mempool.dat@ at a start keeps the time that the file saved
+-- (@LoadMempool@). One that a reorganisation returns to the mempool from
+-- a block taken back has the time of its return on Bitcoin Core
+-- (@MaybeUpdateMempoolForReorg@); on Bitcoin Cash Node, which takes the
+-- whole mempool out and back in at a reorganisation, those of the
+-- mempool keep their time, and those of the blocks have the time of
+-- their return (@DisconnectedBlockTransactions::updateMempoolForReorg@).
+--
+-- Without @-txindex@, @getrawtransaction@ looks in the mempool alone, and
 -- answers @RPC_INVALID_ADDRESS_OR_KEY@ (-5, in both nodes) for the rest.
 -- With it, a node also finds a transaction of a block, and says which
 -- block (@blockhash@): such a transaction is not in the mempool either.
 -- So the answer is asked for in full, whatever the node's options; the
 -- fields other than @hex@ and @blockhash@ are not read.
-fetchTxs :: NodeLink -> [TxHash] -> IO [(TxHash, Maybe Tx)]
+-- @getmempoolentry@ answers -5 too for a transaction that is not in the
+-- mempool. The node runs the calls of a batch in their order, and can
+-- take the transaction out between the two: either says so.
+fetchTxs :: NodeLink -> [TxHash] -> IO [(TxHash, Maybe NodeTx)]
 fetchTxs _ [] = return []
 fetchTxs link ids = do
-  answers <- rpcCalls link [("getrawtransaction", [A.String (txHashToHex h), A.Bool True]) | h <- ids]
-  if length answers /= length ids
-    then unexpected "getrawtransaction" (length answers)
-    else mapM read' (zip ids answers)
+  answers <- rpcCalls link (concat [[entry h, raw h] | h <- ids])
+  if length answers /= 2 * length ids
+    then unexpected "getmempoolentry and getrawtransaction" (length answers)
+    else mapM read' (zip ids (pairs answers))
   where
-    read' (h, answer) = case answer of
-      Left e | code e == Just (-5) -> return (h, Nothing)
+    entry h = ("getmempoolentry", [A.String (txHashToHex h)])
+    raw h = ("getrawtransaction", [A.String (txHashToHex h), A.Bool True])
+    pairs (a : b : rest) = (a, b) : pairs rest
+    pairs _ = []
+    read' (h, (e, r)) = do
+      time <- timeOf e
+      body <- bodyOf h r
+      return (h, NodeTx <$> body <*> time)
+    -- the time of the node's entry, if the mempool has the transaction
+    timeOf = \case
+      Left e | code e == Just (-5) -> return Nothing
       Right (A.Object o)
-        | KeyMap.member "blockhash" o -> return (h, Nothing)
-        | Just tx <- txOf =<< KeyMap.lookup "hex" o, txHash tx == h -> return (h, Just tx)
+        | Just (A.Number t) <- KeyMap.lookup "time" o, t >= 0 -> return (Just (round t))
+      other -> unexpected "getmempoolentry" other
+    bodyOf h = \case
+      Left e | code e == Just (-5) -> return Nothing
+      Right (A.Object o)
+        | KeyMap.member "blockhash" o -> return Nothing
+        | Just tx <- txOf =<< KeyMap.lookup "hex" o, txHash tx == h -> return (Just tx)
       other -> unexpected "getrawtransaction" other
     txOf v = text v >>= decodeHex >>= either (const Nothing) Just . runGetS deserialize
 
