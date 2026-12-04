@@ -142,6 +142,7 @@ library
       Haskoin.Store.Manager.Fleet
       Haskoin.Store.Manager.Node
       Haskoin.Store.Node.Link
+      Haskoin.Store.Node.Watch
       Haskoin.Store.NodeFiles
       Haskoin.Store.NodeFiles.BlockTable
       Haskoin.Store.NodeFiles.ChainMap
@@ -443,6 +444,7 @@ executable haskoin-node-files
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
     , nqe >=0.7.0 && <0.8
+    , process >=1.6.26.1 && <1.7
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
