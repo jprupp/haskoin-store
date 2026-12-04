@@ -19,6 +19,7 @@ module Haskoin.Store.Scripted
     connectTo,
     serve,
     announce,
+    announceOnly,
     askedFor,
 
     -- * Blocks
@@ -86,6 +87,18 @@ serve s bs = atomically (modifyTVar' s.known (\m -> foldr (\b -> HashMap.insert 
 announce :: Scripted -> [Block] -> IO ()
 announce s chain = do
   serve s chain
+  atomically (writeTVar s.best chain)
+  ps <- readTVarIO s.links
+  forM_ (listToMaybe (reverse chain)) $ \tip ->
+    forM_ ps $ \p ->
+      runPut (putMessage s.net (MInv (Inv [InvVector InvBlock (headerHash tip.header).get]))) `send` p
+
+-- | Make a chain the best chain of the peer and announce its tip, as
+-- 'announce', without giving the blocks that it was not told of
+-- ('serve'): the peer then says nothing when asked for one, as a node
+-- says nothing when asked for a block of a branch that it marked invalid.
+announceOnly :: Scripted -> [Block] -> IO ()
+announceOnly s chain = do
   atomically (writeTVar s.best chain)
   ps <- readTVarIO s.links
   forM_ (listToMaybe (reverse chain)) $ \tip ->

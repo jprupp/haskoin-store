@@ -114,6 +114,12 @@ machine (`Sync`), each a property of `SyncSpec`:
   `forget` is for a peer that disconnected. `finish` is for one that is
   still connected, and keeps what it owes.
 - **Once each.** A peer owes each block once, and a block is wanted once.
+- **A block that the chain left is owed no more.** When the best header
+  moves to another branch, the blocks wanted that it left are dropped
+  (`abandon`), and the peers that were asked for them are excused them:
+  never disconnected for them, and a copy that comes is dropped as late.
+  A node sends nothing for a block of a branch that it marked invalid;
+  waiting for one stopped the store until the timeout.
 
 A block that no peer was asked for is not accepted by the machine, but it
 is not thrown away either: the downloader of haskoin-node fetches the

@@ -28,6 +28,8 @@ data Event
   | -- | a peer sends a block, which is imported if it is accepted
     Deliver Int Int
   | Forget
+  | -- | the chain of headers left these blocks
+    Abandon [Int]
   | Wait Int
   deriving stock (Show)
 
@@ -41,6 +43,7 @@ instance Arbitrary Event where
         (3, Request <$> listOf block),
         (4, Deliver <$> peer <*> block),
         (1, pure Forget),
+        (1, Abandon <$> listOf block),
         (2, Wait <$> choose (0, 30))
       ]
     where
@@ -72,6 +75,7 @@ step (now, s) = \case
     (Requested, s') -> (now, imported now (hash b) s')
     (_, s') -> (now, s')
   Forget -> (now, forgetRequests s)
+  Abandon bs -> (now, abandon (map hash bs) s)
   Wait secs -> (addUTCTime (fromIntegral secs) now, s)
 
 -- | Every state that a sequence of events goes through.
@@ -92,6 +96,10 @@ owed p s = case [a.owes | a <- maybe [] pure s.current <> s.passed, a.peer == p]
   [] -> Nothing
   os -> Just (concat os)
 
+-- | What a peer was asked for and is excused, the chain having left it.
+excusedOf :: Int -> Sync Int -> [BlockHash]
+excusedOf p s = concat [a.excused | a <- maybe [] pure s.current <> s.passed, a.peer == p]
+
 spec :: Spec
 spec = describe "Block download" $ do
   prop "never wants a block twice" $ \es ->
@@ -99,7 +107,7 @@ spec = describe "Block download" $ do
 
   prop "has each peer once, and no peer passed over that owes nothing" $ \es ->
     and
-      [ nub peers == peers && all (not . null . (.owes)) s.passed
+      [ nub peers == peers && all (\a -> not (null a.owes) || not (null a.excused)) s.passed
       | (_, s) <- run es,
         let peers = maybe [] pure (syncingPeer s) <> passedPeers s
       ]
@@ -148,18 +156,23 @@ spec = describe "Block download" $ do
     forAll (choose (0, 3)) $ \peer -> forAll (hash <$> choose (0, 9)) $ \h ->
       let (_, s) = last (run es)
           (verdict, s') = accept peer h s
-          copies = length . filter (== h) . fromMaybe []
+          copies = length . filter (== h)
+          asked q st = fromMaybe [] (owed q st) <> excusedOf q st
        in conjoin
             [ verdict === case owed peer s of
                 Nothing -> NotSyncingPeer
+                -- a block that the chain left and that is wanted again
+                -- is taken from a peer that was excused it, as from one
+                -- that owes it
                 Just os
-                  | h `notElem` os -> NotRequested
+                  | h `notElem` os && h `notElem` excusedOf peer s -> NotRequested
                   | h `elem` outstanding s -> Requested
                   | otherwise -> Late,
               -- the peer owes one copy fewer: it may send a block as many
               -- times as it was asked for it, as after a reorganisation
               counterexample "still owed" $
-                verdict `notElem` [Requested, Late] || copies (owed peer s') == copies (owed peer s) - 1
+                verdict `notElem` [Requested, Late]
+                  || copies (asked peer s') == copies (asked peer s) - 1
             ]
 
   prop "imports a block from whichever peer delivers it first" $ \es ->
@@ -213,8 +226,25 @@ spec = describe "Block download" $ do
 
   prop "expires the peers passed over that owe blocks for longer than the timeout" $ \es ->
     and
-      [ expired timeout now s == [a.peer | a <- s.passed, now `diffUTCTime` a.since > timeout]
+      [ expired timeout now s == [a.peer | a <- s.passed, not (null a.owes), now `diffUTCTime` a.since > timeout]
       | (now, s) <- run es
+      ]
+
+  prop "wants no block that the chain left, and keeps those before it in their order" $ \es bs ->
+    let (_, s) = last (run es)
+        left = map hash bs
+        s' = abandon left s
+     in conjoin
+          [ property (all (`notElem` left) (outstanding s')),
+            outstanding s' === take (length (outstanding s')) (outstanding s)
+          ]
+
+  prop "has a peer owe no block that the chain left, nor owe and be excused the same block" $ \es ->
+    and
+      [ all (`notElem` excusedOf q s') (fromMaybe [] (owed q s'))
+          && all (`notElem` fromMaybe [] (owed q s')) [hash b | b <- bs, hash b `elem` outstanding s]
+      | ((_, s), Abandon bs, (_, s')) <- steps es,
+        q <- [0 .. 3]
       ]
 
   prop "asks for more blocks exactly when the window has room" $ \es (Positive window) ->
@@ -295,6 +325,26 @@ spec = describe "Block download" $ do
       fst (accept 1 (hash 1) s3) `shouldBe` Late
       expired timeout (at 72) s3 `shouldBe` []
       expired timeout (at 73) s3 `shouldBe` [1]
+    it "is excused a block that the chain left, never disconnected for it, and drops it if it comes" $ do
+      -- peer 0 was asked for blocks 1 and 2, and the chain left block 2:
+      -- the node will not send it
+      let s1 = abandon [hash 2] (request [hash 2] asked)
+      outstanding s1 `shouldBe` [hash 1]
+      lastRequested s1 `shouldBe` Just (hash 1)
+      -- the store is in sync on the new chain, and stops syncing from it
+      let s2 = case accept 0 (hash 1) s1 of
+            (Requested, s') -> imported (at 1) (hash 1) s'
+            (v, _) -> error ("not taken: " <> show v)
+          (_, s3) = finish (at 1) 0 s2
+      passedPeers s3 `shouldBe` [0]
+      expired timeout (at 1000) s3 `shouldBe` []
+      -- a copy that the node had sent before it moved is no fault
+      fst (accept 0 (hash 2) s3) `shouldBe` Late
+      passedPeers (snd (accept 0 (hash 2) s3)) `shouldBe` []
+    it "owes again a block that the chain left and is asked for once more" $ do
+      let s1 = request [hash 1] (abandon [hash 1] asked)
+      outstanding s1 `shouldBe` [hash 1]
+      fst (accept 0 (hash 1) s1) `shouldBe` Requested
     it "still owes its blocks if it becomes the syncing peer again" $ do
       let (_, s1) = pass (at 11) 1 asked
           (_, s2) = forget 1 s1

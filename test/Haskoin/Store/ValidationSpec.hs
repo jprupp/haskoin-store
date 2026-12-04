@@ -25,7 +25,9 @@
 --   ("Haskoin.Store.Scripted"): a reorganisation onto a branch whose
 --   third block is invalid ends on the branch that the store came from,
 --   with the coins that it had, key for key, and the block after the bad
---   one is never asked for;
+--   one is never asked for; and a block that the peer will not send any
+--   more, since the chain left it while it was asked for, does not hold
+--   the store back from the new branch;
 --
 -- * __a store, a scripted peer and a real node__ in Podman, the node as
 --   the oracle: each block with one thing wrong is given to the node
@@ -125,6 +127,8 @@ spec = do
       it "are refused with the words of the node, or enter the pool" (mempoolTest kind)
     describe ("A reorganisation onto a branch whose third block is invalid, on " <> name) $
       it "ends on the branch that the store came from, with the coins that it had" (reorgTest net)
+    describe ("A block that the chain left while it was asked for, on " <> name) $
+      it "is given up at once for the new branch, without waiting for the peer to time out" (leftTest net)
     describe ("A block that has the work of a miner and breaks a rule, on " <> name) $ do
       it "fails the health until a block passes every check, and a header without the work does not" $
         consensusTest net
@@ -1032,6 +1036,37 @@ reorgTest net = do
     let longer = grow net 3 old
     announce s longer
     waitBest store (last longer)
+
+-- | The stall of the end-to-end test on Bitcoin Cash Node, made certain.
+-- The peer announces a block and does not give it, as a node that marked
+-- it invalid after its header went out: Bitcoin Cash Node and Bitcoin
+-- Core say nothing when asked for a block of a branch that is not valid.
+-- Then it announces a branch with more work, which it gives. The store
+-- must ask for that branch at once: it once went on waiting for the block
+-- that would never come, and asked for the new branch only once the
+-- syncing peer timed out, two minutes later ('peerTimeout').
+--
+-- The wait is shorter than the stall of the store ('blockStall', ten
+-- seconds), after which it asks its other peer, which is no fix: with one
+-- peer, as a store with only its own node, it waits for the timeout.
+leftTest :: Network -> IO ()
+leftTest net = do
+  let base = grow net 5 []
+      -- the block that the peer will not give, a second later than the
+      -- first block of the branch that it gives, which has more work
+      gone = base <> [mineWith net base [coinbase net 6] later]
+      later h = BlockHeader h.version h.prev h.merkle (h.timestamp + 1) h.bits h.nonce
+      new = grow net 2 base
+  s <- newScripted net
+  announce s base
+  withScriptedStore net s $ \store -> do
+    waitBest store (last base)
+    announceOnly s gone
+    waitUntil 30 "the peer to be asked for the block that it will not give" $
+      askedFor s (headerHash (last gone).header)
+    announce s new
+    waitUntil 5 "the store to have the tip of the new branch" $
+      (== Just (headerHash (last new).header)) <$> Q.getBestBlock store.db
 
 --------------------------------------------------------------------------------
 -- A store, a scripted peer and a node

@@ -1258,6 +1258,32 @@ revertToMainChain self = do
         transition self $ \st -> ((), Sync.forgetRequests st)
     revertToMainChain self
 
+-- | The chain followed moved: drop the blocks that are asked for and that
+-- it left, and ask the syncing peer for the new chain at once
+-- ("Haskoin.Store.BlockStore.Sync", "A block that the chain left"). A node
+-- serves no block of a branch that it marked invalid, and says nothing;
+-- without this, the store waited for such a block until the syncing peer
+-- timed out, two minutes, before it asked for the new chain.
+--
+-- The blocks wanted are a chain, so that one look at the last of them
+-- tells whether the chain followed still has them all, and each new
+-- header costs one look.
+dropLeft :: BlockStore -> IO ()
+dropLeft self =
+  Sync.outstanding <$> readTVarIO self.sync >>= \case
+    [] -> return ()
+    wanted ->
+      onTarget self (last wanted) >>= \case
+        True -> return ()
+        False -> do
+          left <- filterM (fmap not . onTarget self) wanted
+          logInfo self $
+            "The chain followed left "
+              <> cs (show (length left))
+              <> " of the blocks asked for: asking for those of the new chain"
+          transition self $ \st -> ((), Sync.abandon left st)
+          syncMe self
+
 -- | Header of the best block in the database.
 getBest :: BlockStore -> IO BlockNode
 getBest self = do
@@ -1549,6 +1575,7 @@ processBlockStoreMessage self (BlockNewBest node) = do
       <> cs (show node.height)
       <> ": "
       <> blockHashToHex (headerHash node.header)
+  dropLeft self
   trySyncing self
 processBlockStoreMessage self (BlockPeerConnect p) = do
   logDebug self $

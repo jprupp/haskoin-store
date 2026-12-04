@@ -245,6 +245,21 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `KeeperNodeSpec` run a group a process (`haskell-dev.toml`).
 
 ### Fixed
+- **A store follows a reorganisation at once when its node will not send
+  a block of the branch that it left.** A node serves no block of a branch
+  that it marked invalid, and says nothing when asked for one (Bitcoin
+  Cash Node and Bitcoin Core, `ProcessGetBlockData`). A store that asked
+  for such a block in the milliseconds before its node moved, as after an
+  `invalidateblock` with blocks mined at once on the other branch, waited
+  for the block until the syncing peer timed out, two minutes
+  (`--peer-timeout`), before it asked for the new branch; with its own
+  node as its only peer, every time. Now, when the best header moves, the
+  blocks asked for that the chain left are dropped from those wanted, the
+  new branch is asked for at once, and the peer owes those blocks no more:
+  it is not disconnected for them, and a late copy is dropped
+  (`Sync.abandon`, `dropLeft` of `Haskoin.Store.BlockStore`). The
+  end-to-end test on Bitcoin Cash Node stalled for 120 seconds in most
+  runs under load.
 - **The heap of a store no longer grows with each block it syncs**: the
   state of the path into the pool that `/health` reads was written
   unevaluated, and since `ever-synced` each one held the one before it and

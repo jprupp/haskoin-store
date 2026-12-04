@@ -965,7 +965,12 @@ peers ──► haskoin-node ──► block store ──► RocksDB ──► w
   `--peer-timeout`, so that a slow link still gets its blocks; a peer that
   still owes blocks after `--peer-timeout` is disconnected.
 - **Reorganisations** are handled by reverting blocks until the best block
-  is back on the main chain of headers.
+  is back on the main chain of headers. When the best header moves to
+  another branch, the blocks asked for that the new chain does not have
+  are given up at once, and the new branch is asked for: a node says
+  nothing when asked for a block of a branch that it marked invalid, and
+  the store would otherwise wait `--peer-timeout` for it. The peer is not
+  disconnected for those blocks.
 - The **web server** answers from the view of RocksDB at the fleet tip,
   with the fleet's pool in Redis on top, and xpubs from their cache in
   Redis.

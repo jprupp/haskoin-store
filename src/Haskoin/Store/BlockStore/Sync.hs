@@ -34,6 +34,8 @@
 -- * A block is accepted only from a peer that was asked for it ('accept'),
 --   so a block that nobody asked that peer for is a reason to disconnect it.
 -- * A block is wanted at most once ('request').
+-- * A block that the chain left while it was asked for is no longer
+--   wanted, and the peer that was asked owes it no more ('abandon').
 -- * A peer that has delivered nothing for a while is passed over
 --   ('stalled', 'pass'), and one that has delivered nothing for long is
 --   disconnected ('timedOut', 'expired').
@@ -89,6 +91,31 @@
 -- Which peers could be asked is not decided here: the block store pings
 -- only those that have announced the block that it needs.
 --
+-- = A block that the chain left
+--
+-- The chain of headers can move to another branch while blocks of the
+-- branch that it left are asked for. A node serves no block of a branch
+-- that it marked invalid, and Bitcoin Cash Node and Bitcoin Core say
+-- nothing when they refuse one (@ProcessGetBlockData@ of
+-- @net_processing.cpp@, by @BlockRequestAllowed@): no block and no
+-- @notfound@. The operator's @invalidateblock@ does that, and so does a
+-- block that a node announced and then found invalid. A store that went on
+-- waiting for such a block waited for the long timeout, two minutes, before
+-- it asked for the new branch: the block store asks for the next blocks
+-- only when one is imported, and none came.
+--
+-- So the blocks that the chain left are dropped from those wanted as soon
+-- as the block store hears of the new best header ('abandon'), and the
+-- new branch is asked for at once, after the blocks of the wanted list
+-- that it still has. The peer that was asked owes them no more: they are
+-- never a reason to disconnect it ('expired'). They are not forgotten
+-- either: a node may have sent one before it moved, and a copy that comes
+-- late is dropped ('Late'), or imported if the chain came back to it and
+-- it is wanted again, never taken for a block that nobody asked for.
+-- Bitcoin Core does much the same: it asks for the blocks of the new best
+-- chain of headers whatever is still in flight, and leaves the requests of
+-- the old one to run out.
+--
 -- The peer is a type parameter so that the tests can use plain numbers.
 module Haskoin.Store.BlockStore.Sync
   ( -- * State
@@ -113,6 +140,7 @@ module Haskoin.Store.BlockStore.Sync
     imported,
     request,
     forgetRequests,
+    abandon,
     ping,
     pong,
     skip,
@@ -131,7 +159,7 @@ module Haskoin.Store.BlockStore.Sync
   )
 where
 
-import Data.List (delete, find, nub, sortOn)
+import Data.List (delete, find, nub, partition, sortOn)
 import Data.Maybe (isJust, isNothing)
 import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime)
 import Data.Word (Word64)
@@ -183,7 +211,10 @@ data Asked p = Asked
     -- | when it became the syncing peer or, once passed over, when it
     -- last delivered: the start of its silence
     since :: !UTCTime,
-    owes :: ![BlockHash]
+    owes :: ![BlockHash],
+    -- | blocks that it was asked for and that the chain left ('abandon'):
+    -- it owes them no more, and a copy that it sends is dropped
+    excused :: ![BlockHash]
   }
   deriving stock (Eq, Show)
 
@@ -228,12 +259,13 @@ start now p s = case s.current of
 enlist :: (Eq p) => UTCTime -> p -> [BlockHash] -> Sync p -> Sync p
 enlist now p hs s =
   s
-    { current = Just (Asked p now (before <> filter (`notElem` before) hs)),
+    { current = Just (Asked p now (before <> filter (`notElem` before) hs) (filter (`notElem` hs) pardoned)),
       passed = filter ((/= p) . (.peer)) s.passed,
       probe = Nothing
     }
   where
     before = concat [a.owes | a <- s.passed, a.peer == p]
+    pardoned = concat [a.excused | a <- s.passed, a.peer == p]
 
 -- | Pass over the syncing peer for another, which the caller has locked,
 -- and gives what the new peer is to be asked for: the blocks that are
@@ -247,7 +279,7 @@ pass now p s = case s.current of
     | old.peer == p -> (Nothing, s)
     | otherwise ->
         ( Just (old.peer, s.wanted),
-          (enlist now p s.wanted s {passed = [old {since = s.time} | not (null old.owes)] <> s.passed})
+          (enlist now p s.wanted s {passed = [old {since = s.time} | owing old] <> s.passed})
             { time = now,
               passes = s.passes + 1
             }
@@ -288,7 +320,7 @@ finish now p s = case s.current of
             { current = Nothing,
               wanted = [],
               passes = 0,
-              passed = [a {since = now} | not (null a.owes)] <> filter ((/= p) . (.peer)) s.passed
+              passed = [a {since = now} | owing a] <> filter ((/= p) . (.peer)) s.passed
             }
         )
   _ -> (False, s)
@@ -315,7 +347,7 @@ accept p h s
       Just a' -> (verdict, s {current = Just a'})
   | Just a <- lookupPassed = case sent a of
       Nothing -> (NotRequested, s)
-      Just a' -> (verdict, s {passed = [a' | not (null a'.owes)] <> filter ((/= p) . (.peer)) s.passed})
+      Just a' -> (verdict, s {passed = [a' | owing a'] <> filter ((/= p) . (.peer)) s.passed})
   | otherwise = (NotSyncingPeer, s)
   where
     lookupPassed = case filter ((== p) . (.peer)) s.passed of
@@ -323,8 +355,14 @@ accept p h s
       [] -> Nothing
     sent a
       | h `elem` a.owes = Just a {owes = delete h a.owes}
+      | h `elem` a.excused = Just a {excused = delete h a.excused}
       | otherwise = Nothing
     verdict = if h `elem` s.wanted then Requested else Late
+
+-- | Whether a peer is still to be kept among those passed over: it owes
+-- blocks, or may still send one that the chain left ('abandon').
+owing :: Asked p -> Bool
+owing a = not (null a.owes) || not (null a.excused)
 
 -- | A block was imported: it is no longer wanted, and the clock and the
 -- stall start again. The time since the clock last started goes into the
@@ -345,7 +383,11 @@ imported now h s = s {wanted = delete h s.wanted, time = now, passes = 0, gap = 
 request :: [BlockHash] -> Sync p -> Sync p
 request hs s = case s.current of
   Nothing -> s
-  Just a -> s {wanted = s.wanted <> new, current = Just a {owes = a.owes <> filter (`notElem` a.owes) new}}
+  Just a ->
+    s
+      { wanted = s.wanted <> new,
+        current = Just a {owes = a.owes <> filter (`notElem` a.owes) new, excused = filter (`notElem` new) a.excused}
+      }
   where
     new = foldl' (\bs h -> if h `elem` bs || h `elem` s.wanted then bs else bs <> [h]) [] hs
 
@@ -354,6 +396,25 @@ request hs s = case s.current of
 -- were asked still owe them, so that sending one is no fault of theirs.
 forgetRequests :: Sync p -> Sync p
 forgetRequests s = s {wanted = []}
+
+-- | The chain of headers left some of the blocks that are wanted: they are
+-- wanted no more, and each peer that was asked for one owes it no more,
+-- but may still send it, which is then dropped ('Late'). The blocks that
+-- stay wanted are those before the first that the chain left, so that the
+-- next request goes on from the last of them along the new chain. See
+-- "A block that the chain left" above.
+abandon :: [BlockHash] -> Sync p -> Sync p
+abandon left s =
+  s
+    { wanted = takeWhile (`notElem` left) s.wanted,
+      current = excuse <$> s.current,
+      passed = map excuse s.passed
+    }
+  where
+    excuse a =
+      let (gone, kept) = partition (`elem` dropped) a.owes
+       in a {owes = kept, excused = a.excused <> filter (`notElem` a.excused) gone}
+    dropped = dropWhile (`notElem` left) s.wanted <> left
 
 -- | Peers are to be pinged, to ask the first that answers for blocks. Gives
 -- the nonce to ping them with and those to ping: the ones that were not
@@ -470,6 +531,8 @@ timedOut timeout now s
   | otherwise = Nothing
 
 -- | The peers passed over that still owe blocks longer than the timeout
--- after they were asked: they are to be disconnected.
+-- after they were asked: they are to be disconnected. A block that the
+-- chain left is owed no more ('abandon'): a peer that is only excused one
+-- is not.
 expired :: NominalDiffTime -> UTCTime -> Sync p -> [p]
-expired timeout now s = [a.peer | a <- s.passed, now `diffUTCTime` a.since > timeout]
+expired timeout now s = [a.peer | a <- s.passed, not (null a.owes), now `diffUTCTime` a.since > timeout]
