@@ -16,7 +16,8 @@ import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
-import Test.Podman (podmanUsable, withContainer)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (withContainer)
 import Test.QuickCheck
 
 spec :: Spec
@@ -162,7 +163,7 @@ spec = do
       case outcome of
         Stuck _ -> n `shouldBe` 2
         Decided {} -> expectationFailure "a stopped decision decided"
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   describe "a decision, in Redis" $ case usable of
     Left why -> it "is carried out in one step" (pendingWith why)
     Right () -> aroundAll withRedis $ do

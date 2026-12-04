@@ -66,11 +66,12 @@ import Network.Socket (Socket, close)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (address, connectTo, podmanUsable)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (address, connectTo)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why -> describe "What is assumed of a node" $ it "is what the nodes do" (pendingWith why)
     Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do

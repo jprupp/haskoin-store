@@ -21,14 +21,14 @@ import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.RedisSpec (address, block, inPart, out, parts, txOf, withRedis)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.Podman (podmanUsable)
 import Test.QuickCheck
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   -- 300 cases in three parts, each a group with a Redis of its own that
   -- runs apart from the others (@slow-specs@), and each drawing its cases
   -- from a generator of its own ('inPart')

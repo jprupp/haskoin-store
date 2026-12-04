@@ -49,15 +49,15 @@ import Haskoin.Store.Keeper (Verdict (..))
 import Haskoin.Store.MempoolSpec (Bed (..), withBed, withBedOf, withMember, withMemberOf)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (ContainerSpec (..))
 import Haskoin.Store.Scripted (payScript, testKey)
 import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof (..), DspId (..))
 import Test.Hspec
-import Test.Podman (podmanUsable)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   let real what kind test = case usable of
         Left why -> describe what (it "is as the node says" (pendingWith why))
         Right () -> describe what (it "is as the node says" (test kind))

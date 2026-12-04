@@ -48,11 +48,12 @@ import System.Mem (performMajorGC)
 import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), pod, podmanUsable, withPod)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), pod, withPod)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why ->
       describe "Downloads from regtest nodes in Podman" $

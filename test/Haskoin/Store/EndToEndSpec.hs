@@ -59,11 +59,12 @@ import Network.HTTP.Client (brRead, parseRequest, responseBody, withResponse)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Hspec
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why ->
       describe "The store from a bootstrap to the tip" $

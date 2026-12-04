@@ -36,7 +36,8 @@ import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.Podman (podmanUsable, withContainer)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (withContainer)
 import Test.QuickCheck
 
 -- | A step of a fleet of three stores with blocks numbered from 0 to 9.
@@ -63,7 +64,7 @@ instance Arbitrary Step where
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   -- the 300 cases of the property of the shared mempool are in three
   -- parts, each a group with a Redis of its own that runs apart from the
   -- rest (@slow-specs@), and each drawing its cases from a generator of its

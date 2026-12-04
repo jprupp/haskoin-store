@@ -220,6 +220,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
 import Test.Hspec
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
@@ -231,7 +232,6 @@ import Test.Podman
     containerName,
     execWithin,
     pod,
-    podmanUsable,
     socketFolder,
     socketInside,
     withPod,
@@ -247,7 +247,7 @@ import Text.Read (readMaybe)
 -- temporary folder of its own, so nothing is shared between them.
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why ->
       describe "Regtest chains in Podman" $

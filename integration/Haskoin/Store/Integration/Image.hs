@@ -39,11 +39,31 @@ module Haskoin.Store.Integration.Image
     coreBin,
     bchnBin,
     valkeyBin,
+    podmanReady,
   )
 where
 
+import Control.Exception (evaluate)
 import Data.ByteString.Char8 qualified as C8
-import Test.Podman (Image (..), ImageSpec (..))
+import System.IO.Unsafe (unsafePerformIO)
+import Test.Podman (Image (..), ImageSpec (..), podmanUsable)
+
+-- | Whether this machine can run the containers of the tests, and why not
+-- ('Test.Podman.podmanUsable'), asked once in a process.
+--
+-- Every module of the tests that runs containers asks it while hspec
+-- builds the tree of the tests, and every process of @haskell-dev test@
+-- builds the whole tree, whatever part of it it runs. Asked each time, it
+-- was fifteen runs of @podman info@ in each process, about four thousand
+-- in a run of the suite and a sixth of its processor time, for an answer
+-- that cannot change while the tests run.
+podmanReady :: IO (Either String ())
+podmanReady = evaluate podmanAnswer
+
+-- | The answer of 'podmanReady', worked out the first time it is needed.
+podmanAnswer :: Either String ()
+podmanAnswer = unsafePerformIO podmanUsable
+{-# NOINLINE podmanAnswer #-}
 
 -- | Ubuntu 26.04, by the digest of its multi-architecture index.
 base :: String

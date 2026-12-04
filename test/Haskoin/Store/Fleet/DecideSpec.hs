@@ -54,9 +54,9 @@ import Haskoin.Store.Fleet.RedisSpec
   )
 import Haskoin.Store.Fleet.XPub (Begun (..), cacheBeat, cacheBegin)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
-import Test.Podman (podmanUsable)
 import Test.QuickCheck
 
 spec :: Spec
@@ -82,7 +82,7 @@ spec = do
     modifyMaxSuccess (const 3000) $
       prop "lets go of what was marked, and ends as after the move that took it out, whatever others try" $
         \earlier during confirmed used order -> marking earlier during confirmed used order
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   -- a group of its own, and so a process of its own: it takes its time
   describe "the floor, in Redis" $ case usable of
     Left why -> it "is the store's for as long as it says that it is at its move" (pendingWith why)

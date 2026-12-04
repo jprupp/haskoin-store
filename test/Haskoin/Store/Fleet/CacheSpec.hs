@@ -97,14 +97,14 @@ import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer (Answer (..), Settings (..), defaultSettings, retryAfter)
 import Haskoin.Store.XPub.Lock (Lock (..), LockConfig (..), Taken (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Session (..), xpubAsk)
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.Podman (podmanUsable)
 import Test.QuickCheck
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   describe "xpub cache of a fleet" $ case usable of
     Left why -> it "keeps entries equal to the chain and the pool" (pendingWith why)
     Right () -> aroundAll withRedis $ do

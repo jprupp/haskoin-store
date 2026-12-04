@@ -53,11 +53,12 @@ import Haskoin.Store.Startup (redisConnectInfo)
 import System.Directory (copyFileWithMetadata, createDirectory, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), podmanUsable)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (ContainerSpec (..))
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why -> describe "The pool of a store with no source" $ it "survives a loss of Redis" (pendingWith why)
     Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do

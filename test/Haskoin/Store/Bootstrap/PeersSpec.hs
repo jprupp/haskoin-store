@@ -53,13 +53,14 @@ import Network.Socket (SockAddr)
 import System.Log.FastLogger (fromLogStr)
 import System.IO (Handle, IOMode (..), hClose, hFlush, openBinaryFile, stdout)
 import Test.Hspec
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
 
 spec :: Spec
 spec = do
   describe "the join of a bootstrap from peers" joinSpec
   describe "a fetch from peers with every block on the drive" onDriveSpec
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("bootstrap from the peers of " <> name kind) $ case usable of
       Left why -> it "runs three nodes in Podman" (pendingWith why)

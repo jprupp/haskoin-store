@@ -35,11 +35,12 @@ import Haskoin.Store.IntegrationSpec (Server, arr, difference, getJSON, grantedB
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Hspec
+import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("the API of a bootstrapped store of " <> name kind) $
       it "answers every route as a store synced over the peer-to-peer protocol" $

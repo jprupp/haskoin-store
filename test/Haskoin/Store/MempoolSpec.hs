@@ -109,7 +109,8 @@ import Network.HTTP.Client (HttpException)
 import System.IO (hPutStrLn, stderr)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), containerName, pod, podman, podmanUsable, withPod)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), containerName, pod, podman, withPod)
 
 spec :: Spec
 spec = do
@@ -118,7 +119,7 @@ spec = do
       fresh (Set.fromList "abd") "dcbea" `shouldBe` "ce"
       fresh Set.empty "cab" `shouldBe` "cab"
       fresh (Set.fromList "abc") "" `shouldBe` ""
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why -> describe "The mempool of a store and that of its node" $ it "are the same" (pendingWith why)
     Right () -> do

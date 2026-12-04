@@ -109,11 +109,12 @@ import Haskoin.Validation.BitcoinCore.Block qualified as Core
 import Haskoin.Validation.BitcoinCore.Transaction qualified as CoreTx
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Podman (PodSpec (..), pod, podmanUsable, withPod)
+import Haskoin.Store.Integration.Image (podmanReady)
+import Test.Podman (PodSpec (..), pod, withPod)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   forM_ chains $ \(name, kind) -> do
     let net = Node.nodeNetwork kind
         real what test = case usable of
