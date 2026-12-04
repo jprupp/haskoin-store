@@ -73,7 +73,7 @@ import Haskoin.Store
     noPeering,
     withStore,
   )
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.BlockStore (blockStoreConsensus)
 import Haskoin.Store.Consensus (consensusHealth)
 import Haskoin.Store.Consensus qualified as Consensus
@@ -380,7 +380,7 @@ withRig net config go = withRamDir $ \dir ->
           return BlockNode {header = g, height = h, work = net.minimumChainWork, skip = headerHash g}
     v <- newValidation net config ChainFacts {contextAfter, tipNode}
     r <- go Rig {net, db, v, tip, headers}
-    mapM_ closeBlockFiles db.blockFiles
+    mapM_ closeStoreBlocks db.blockFiles
     return r
 
 -- | Connect the last block of a chain, whose blocks before it are

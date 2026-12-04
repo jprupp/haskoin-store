@@ -47,7 +47,7 @@ import Data.Serialize (encode)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
@@ -156,7 +156,7 @@ measure net dir chain how =
       _ -> acceptBlock v FromNetwork w full node
     total <- subtract start <$> getMonotonicTime
     totals <- readTotals v
-    mapM_ closeBlockFiles db.blockFiles
+    mapM_ closeStoreBlocks db.blockFiles
     times <- maybe (fail "the batch has no times") return report.block
     return (total, times, if how == NotValidated then Nothing else totals.lastBlock)
 

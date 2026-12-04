@@ -134,7 +134,7 @@ import Haskoin.Store.Data
     toTransactionWithId,
     zeroBalance,
   )
-import Haskoin.Store.BlockFiles (readBlockBytes, readUndoData)
+import Haskoin.Store.BlockFiles (readBlockBytes, readUndoData, storeReader)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -435,8 +435,8 @@ blockFileTxs r b
       Just bf ->
         getBlockFileVal r h >>= \case
           Just BlockFileVal {block = place, undo = Just undoPlace} -> do
-            raw <- readBlockBytes bf place
-            undo <- readUndoData bf undoPlace b.header.prev
+            raw <- readBlockBytes (storeReader bf) place
+            undo <- readUndoData (storeReader bf) undoPlace b.header.prev
             return $ do
               block :: Block <- eitherToMaybe . decode =<< raw
               coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **A store shares the block files of a node on its machine**
+  (`docs/shared-files.md`). `Haskoin.Store.BlockFiles` is split by type:
+  a `BlockReader` reads records and nothing else, and a node's folder is
+  opened only as one (`openNodeReader`); `BlockFiles`, the store's own
+  folder, holds a reader and the cursor that writes, and only
+  `openBlockFiles` makes one and repairs what a crash left. The database
+  reader holds a `StoreBlocks`, `OwnBlocks` or `NodeBlocks`, and the
+  import keeps a block only in `OwnBlocks`: the code that writes, cuts or
+  removes files has no value to be called with for a node's folder.
 - **A store follows a node** (`--node-rpc` with `--node-zmq`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
   by `getblock HASH 0` into its own block files, with no validation, and

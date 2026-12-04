@@ -93,6 +93,26 @@
 -- again. A reader reads with @pread@ on a descriptor opened for reading,
 -- which any number of threads share, so no lock is held across a read of
 -- the disk.
+--
+-- = A node's folder: read, never written
+--
+-- A store on the machine of its node reads the node's block files where
+-- they are, and keeps none of its own (@docs\/shared-files.md@). The
+-- types keep it from writing there:
+--
+-- * t'BlockReader' reads records, and does nothing else: no function of
+--   this module takes it and writes, cuts, removes or locks a file. A
+--   node's folder is opened only as one ('openNodeReader'), from the
+--   folder that "Haskoin.Store.Node.Locate" checked.
+-- * t'BlockFiles' is the store's own folder: the reader, and the cursor
+--   that writes. Only 'openBlockFiles' makes one, from a
+--   t'BlockFilesConfig', and only it repairs what a crash left.
+-- * t'StoreBlocks' is what the database reader holds: one or the other.
+--   The import keeps a block only in t'BlockFiles'.
+--
+-- So the code that writes, cuts or removes files is not reachable from a
+-- node's folder: there is no value to call it with, which the compiler
+-- checks, rather than a flag checked when the store runs.
 module Haskoin.Store.BlockFiles
   ( -- * Settings
     BlockFilesConfig (..),
@@ -109,7 +129,15 @@ module Haskoin.Store.BlockFiles
     Committed (..),
     Written (..),
 
-    -- * The folder
+    -- * Reading a folder
+    BlockReader,
+    openNodeReader,
+    closeBlockReader,
+    readerFolder,
+    readerMagic,
+    readerKey,
+
+    -- * The store's own folder
     BlockFiles,
     Kind (..),
     fileName,
@@ -117,9 +145,15 @@ module Haskoin.Store.BlockFiles
     Repair (..),
     openBlockFiles,
     closeBlockFiles,
+    ownReader,
     blockFilesMagic,
     blockFilesKey,
     blockFilesConfigOf,
+
+    -- * What the store reads its blocks from
+    StoreBlocks (..),
+    storeReader,
+    closeStoreBlocks,
 
     -- * Writing
     appendBlock,
@@ -331,22 +365,67 @@ data Cursor = Cursor
     dirty :: ![(Kind, Int)]
   }
 
--- | The open folder.
-data BlockFiles = BlockFiles
-  { config :: !BlockFilesConfig,
+-- | A folder of block and undo files opened for reading only: the
+-- store's own, inside its t'BlockFiles', or a node's ('openNodeReader').
+-- Nothing that takes it writes.
+data BlockReader = BlockReader
+  { folder :: !FilePath,
     magic :: !Word32,
     key :: !XorKey,
-    cursor :: !(MVar Cursor),
+    -- | descriptors open for reading, shared by every reader
     readers :: !(IORef (Map (Kind, Int) Fd))
   }
 
+-- | The store's own folder, open: its reader, and where the next record
+-- goes.
+data BlockFiles = BlockFiles
+  { config :: !BlockFilesConfig,
+    reader :: !BlockReader,
+    cursor :: !(MVar Cursor)
+  }
+
+-- | What the store reads its blocks from: block files of its own, which
+-- it also writes, or the files of the node that it follows, which it only
+-- reads (@docs\/shared-files.md@).
+data StoreBlocks
+  = OwnBlocks !BlockFiles
+  | NodeBlocks !BlockReader
+
+-- | The reader of either.
+storeReader :: StoreBlocks -> BlockReader
+storeReader = \case
+  OwnBlocks bf -> bf.reader
+  NodeBlocks r -> r
+
+-- | Close the descriptors of either. It must not be used after.
+closeStoreBlocks :: StoreBlocks -> IO ()
+closeStoreBlocks = \case
+  OwnBlocks bf -> closeBlockFiles bf
+  NodeBlocks r -> closeBlockReader r
+
+-- | The reader of the store's own folder.
+ownReader :: BlockFiles -> BlockReader
+ownReader bf = bf.reader
+
+-- | The folder that a reader reads.
+readerFolder :: BlockReader -> FilePath
+readerFolder r = r.folder
+
+-- | The disk magic that frames the records of a folder.
+readerMagic :: BlockReader -> Word32
+readerMagic r = r.magic
+
+-- | The key that masks the files of a folder: 'noXorKey' on Bitcoin Cash.
+readerKey :: BlockReader -> XorKey
+readerKey r = r.key
+
 -- | The disk magic that frames the records.
 blockFilesMagic :: BlockFiles -> Word32
-blockFilesMagic bf = bf.magic
+blockFilesMagic bf = bf.reader.magic
 
 -- | The key that masks the files: 'noXorKey' on Bitcoin Cash.
 blockFilesKey :: BlockFiles -> XorKey
-blockFilesKey bf = bf.key
+blockFilesKey bf = bf.reader.key
 
 -- | The settings that the folder was opened with.
 blockFilesConfigOf :: BlockFiles -> BlockFilesConfig
@@ -477,7 +556,36 @@ openBlockFiles cfg committed =
     make magic key cur = do
       var <- newMVar cur
       readers <- newIORef Map.empty
-      return BlockFiles {config = cfg, magic, key, cursor = var, readers}
+      return BlockFiles {config = cfg, reader = BlockReader {folder = cfg.folder, magic, key, readers}, cursor = var}
+
+-- | Open the blocks folder of a node for reading only: its disk magic, and
+-- on Bitcoin its key (@xor.dat@, which a node of Bitcoin Core 28 or later
+-- always has). Nothing in the folder is written, cut, removed or locked,
+-- now or later: a t'BlockReader' cannot. The folder is the one that
+-- "Haskoin.Store.Node.Locate" checked to be the node's.
+openNodeReader :: Network -> FilePath -> IO (Either OpenError BlockReader)
+openNodeReader net dir = case diskMagic net of
+  Nothing -> return (Left (NoDiskMagic net.name))
+  Just magic -> do
+    exists <- doesDirectoryExist dir
+    if not exists
+      then return (Left (FolderMissing dir))
+      else case net.chain of
+        BitcoinCash -> Right <$> make magic noXorKey
+        Bitcoin -> do
+          let path = dir </> "xor.dat"
+          have <- doesFileExist path
+          if have
+            then B.readFile path >>= either (return . Left . BadKey) (fmap Right . make magic) . xorKey
+            else return (Left (KeyMissing dir))
+  where
+    make magic key = do
+      readers <- newIORef Map.empty
+      return BlockReader {folder = dir, magic, key, readers}
+
+-- | Close every descriptor of a reader. It must not be used after.
+closeBlockReader :: BlockReader -> IO ()
+closeBlockReader r = readIORef r.readers >>= mapM_ closeFd . Map.elems
 
 -- | The size of a file up to the end of its last whole record.
 wholeRecords :: Word32 -> XorKey -> Kind -> Int -> FilePath -> Int -> IO Int
@@ -514,7 +622,7 @@ numberOf name = go BlockKind <|> go UndoKind
 closeBlockFiles :: BlockFiles -> IO ()
 closeBlockFiles bf = do
   withMVar bf.cursor $ \c -> mapM_ closeFd (Map.elems c.writers)
-  readIORef bf.readers >>= mapM_ closeFd . Map.elems
+  closeBlockReader bf.reader
 
 -------------------------------------------------------------------------------
 -- Writing
@@ -527,7 +635,7 @@ closeBlockFiles bf = do
 -- where this one would have, over what it left.
 appendBlock :: BlockFiles -> BlockHeight -> Word64 -> Block -> IO Written
 appendBlock bf height time block = modifyMVar bf.cursor $ \c0 -> do
-  let record = blockRecordBytes bf.magic block
+  let record = blockRecordBytes bf.reader.magic block
       add = B.length record
   (c1, finished) <- roll c0 add
   let n = c1.current
@@ -563,7 +671,7 @@ appendBlock bf height time block = modifyMVar bf.cursor $ \c0 -> do
 -- Nothing is synced, as for 'appendBlock'.
 appendUndo :: BlockFiles -> Int -> BlockHash -> [[Utxo]] -> IO Written
 appendUndo bf n parent undo = modifyMVar bf.cursor $ \c0 -> do
-  let record = undoRecordBytes bf.magic parent undo
+  let record = undoRecordBytes bf.reader.magic parent undo
       add = B.length record
       info = IntMap.findWithDefault emptyFileInfo n c0.infos
       start = fromIntegral info.undoSize
@@ -626,7 +734,7 @@ writeRecord bf fd chunk start record = do
   let end = start + B.length record
       reserved = ((end + chunk - 1) `div` chunk) * chunk
   when (len < end) (allocate fd len (reserved - len))
-  pwriteAll fd start (unmask bf.key start record)
+  pwriteAll fd start (unmask bf.reader.key start record)
     `onException` setFdSize fd (fromIntegral (max start len))
 
 -------------------------------------------------------------------------------
@@ -636,10 +744,11 @@ writeRecord bf fd chunk start record = do
 -- | The block at a place, as the bytes of the network, unmasked, or
 -- 'Nothing' if the file does not have all of them. Its hash is not
 -- checked: a place comes from the database, which names only what was
--- synced.
-readBlockBytes :: BlockFiles -> Place -> IO (Maybe ByteString)
+-- synced, or in a node's folder what the watch of the store found there
+-- ("Haskoin.Store.Node.Watch").
+readBlockBytes :: BlockReader -> Place -> IO (Maybe ByteString)
 readBlockBytes bf place = do
-  fd <- reader bf BlockKind place.file
+  fd <- descriptor bf BlockKind place.file
   bytes <- preadBytes fd place.offset place.size
   return $
     if B.length bytes == place.size
@@ -648,9 +757,9 @@ readBlockBytes bf place = do
 
 -- | The undo data at a place, checked against the hash of the parent of
 -- its block ('checkUndo').
-readUndoData :: BlockFiles -> Place -> BlockHash -> IO (Either String ByteString)
+readUndoData :: BlockReader -> Place -> BlockHash -> IO (Either String ByteString)
 readUndoData bf place parent = do
-  fd <- reader bf UndoKind place.file
+  fd <- descriptor bf UndoKind place.file
   bytes <- preadBytes fd place.offset (place.size + 32)
   return $
     if B.length bytes == place.size + 32
@@ -659,12 +768,12 @@ readUndoData bf place parent = do
 
 -- | The descriptor open for reading of a file, shared by every reader.
 -- Two readers that open it at once keep one, and the other closes its own.
-reader :: BlockFiles -> Kind -> Int -> IO Fd
-reader bf kind n =
+descriptor :: BlockReader -> Kind -> Int -> IO Fd
+descriptor bf kind n =
   Map.lookup (kind, n) <$> readIORef bf.readers >>= \case
     Just fd -> return fd
     Nothing -> do
-      fd <- openFd (bf.config.folder </> fileName kind n) ReadOnly defaultFileFlags
+      fd <- openFd (bf.folder </> fileName kind n) ReadOnly defaultFileFlags
       (kept, extra) <- atomicModifyIORef' bf.readers $ \m -> case Map.lookup (kind, n) m of
         Just other -> (m, (other, Just fd))
         Nothing -> (Map.insert (kind, n) fd m, (fd, Nothing))

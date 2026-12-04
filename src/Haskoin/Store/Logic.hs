@@ -165,9 +165,9 @@ import Haskoin
 import Haskoin.Store.Log (LogLevel (..), logAt)
 import Data.Maybe (maybeToList)
 import Data.String.Conversions (cs)
-import Haskoin.Store.BlockFiles (BlockFiles, Written (..), appendBlock, appendUndo, syncBlockFiles)
+import Haskoin.Store.BlockFiles (BlockFiles, StoreBlocks (..), Written (..), appendBlock, appendUndo, syncBlockFiles)
 import Haskoin.Store.Common (nub', replacedKept, sortTxs, sortTxsWith)
-import Haskoin.Store.BlockFiles (readUndoData)
+import Haskoin.Store.BlockFiles (readUndoData, storeReader)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Validate
@@ -320,7 +320,7 @@ importBlock wr b n = do
   (pb, preparing) <- stopwatch (prepareBlock (writerNet wr) b)
   (kinds, reading) <- stopwatch (readAheadBlock wr pb [])
   ((done, spent), applying) <- stopwatch (applyBlock wr b n pb (getUnspent wr))
-  forM_ (writerReader wr).blockFiles $ \bf -> keepBlock wr bf b n (CoinChanges (mapMaybe coin spent) [])
+  forM_ (ownFiles (writerReader wr)) $ \bf -> keepBlock wr bf b n (CoinChanges (mapMaybe coin spent) [])
   noteBlockTimes wr preparing reading kinds applying
   return done
   where
@@ -387,7 +387,7 @@ acceptBlock v source wr b n = do
   ((done, applied), applying) <- stopwatch (applyBlock wr b n pb coinOf)
   unless (isGenesis n || map (.outpoint) applied == map fst changes.spent) $
     throwIO (CoinsDiffer hash "the rules of the import spent other coins than validation")
-  forM_ r.blockFiles $ \bf -> keepBlock wr bf b n changes
+  forM_ (ownFiles r) $ \bf -> keepBlock wr bf b n changes
   let st = checked.state
   writeRaw wr (chainStateOp hash st)
   forM_ (chainStateUtxoHash st) $ \h -> writeRaw wr (coinHashOp hash (encode h))
@@ -498,7 +498,7 @@ disconnectBlock v wr bh = do
         getBlockFileVal r bh >>= \case
           Just val | Just place <- val.undo -> do
             raw <- getRawBlock r bh
-            undo <- readUndoData bf place bd.header.prev
+            undo <- readUndoData (storeReader bf) place bd.header.prev
             let read' = do
                   block <- maybe (Left "the block is not in the block files") decode raw
                   coins <- first show . decodeUndo r.net =<< undo
@@ -509,6 +509,15 @@ disconnectBlock v wr bh = do
                 logError wr $ "Undo record of block " <> blockHashToHex bh <> " cannot be read: " <> cs e
                 return Nothing
           _ -> return Nothing
+
+-- | The block files of the store's own, which an import writes to: none
+-- for a store that reads the files of its node, where the follower names
+-- the places that the node wrote (@docs\/shared-files.md@), and none for
+-- a database without block files.
+ownFiles :: DatabaseReader -> Maybe BlockFiles
+ownFiles r = case r.blockFiles of
+  Just (OwnBlocks bf) -> Just bf
+  _ -> Nothing
 
 -- | Write a block and its undo data to the block files, sync them, and add
 -- where they are to the batch ("Haskoin.Store.Database.BlockIndex"), given

@@ -48,7 +48,7 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Util.Marshal (MarshalJSON (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Common (StoreRead (..), getTransactions)
 import Haskoin.Store.Data
   ( BlockData (..),
@@ -282,7 +282,7 @@ withWorld action = do
                       pure [(Nothing, Map.findWithDefault IntMap.empty h inPool) | h <- hs]
                   }
           action World {generation = g, db, settledBlocks, tipBlocks = tips, pool, asked}
-            `finally` mapM_ closeBlockFiles db.blockFiles
+            `finally` mapM_ closeStoreBlocks db.blockFiles
     either (fail . describeOpenFailure) pure result
   where
     blockOf db h = Q.getBlock db h >>= maybe (fail "a mined block is not in the database") pure

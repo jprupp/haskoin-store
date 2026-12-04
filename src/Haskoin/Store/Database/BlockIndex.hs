@@ -126,7 +126,7 @@ openStoreBlockFiles report cfg r = do
       infoOps
         <> [deleteOpCF (blockCF r.db) (BlockFileKey h) | Left h <- found]
         <> [insertOpCF (blockCF r.db) (BlockFileKey h) v | Right (h, v) <- found]
-  return r {blockFiles = Just bf}
+  return r {blockFiles = Just (OwnBlocks bf)}
   where
     describe = \case
       Truncated kind n from to ->
@@ -151,7 +151,7 @@ getRawBlock r h = case r.blockFiles of
   Just bf ->
     getBlockFileVal r h >>= \case
       Nothing -> return Nothing
-      Just v -> readBlockBytes bf v.block
+      Just v -> readBlockBytes (storeReader bf) v.block
 
 -- | The writes of the batch of a block whose records were written: where
 -- they are, the new records of the files, and the last file.

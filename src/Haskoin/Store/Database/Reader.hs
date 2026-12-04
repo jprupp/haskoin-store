@@ -94,7 +94,7 @@ import Data.Text qualified as T
 import Data.Word (Word32)
 import Database.RocksDB hiding (withDB)
 import Haskoin
-import Haskoin.Store.BlockFiles (BlockFiles)
+import Haskoin.Store.BlockFiles (StoreBlocks)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
@@ -115,11 +115,13 @@ data DatabaseReader = DatabaseReader
     metrics :: !(Maybe DataMetrics),
     -- | addresses derived from recently queried xpubs
     derived :: !(IORef DerivedCache),
-    -- | the block files of the store, where the blocks that it imports are
-    -- written and raw blocks are read ("Haskoin.Store.BlockFiles"), once
-    -- they are opened ("Haskoin.Store.Database.BlockIndex"); 'Nothing'
-    -- before, and for the tests and benchmarks that do without them
-    blockFiles :: !(Maybe BlockFiles),
+    -- | where raw blocks and undo records are read
+    -- ("Haskoin.Store.BlockFiles"), once opened: the block files of the
+    -- store, where the blocks that it imports are written too
+    -- ("Haskoin.Store.Database.BlockIndex"), or the node's files, which it
+    -- only reads (@docs\/shared-files.md@); 'Nothing' before, and for the
+    -- tests and benchmarks that do without them
+    blockFiles :: !(Maybe StoreBlocks),
     -- | the settled files, for a store that has them
     -- ("Haskoin.Store.Settled.Generations"): the queries of
     -- "Haskoin.Store.Database.Query.Settled" read the generation that a

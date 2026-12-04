@@ -15,6 +15,7 @@ import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
+    ChainFamily (..),
     Network (..),
     VarInt (..),
     bchRegTest,
@@ -47,7 +48,16 @@ import Haskoin.Store.NodeFiles
     undoRecords,
     xorKey,
   )
-import System.Directory (doesFileExist, getFileSize, listDirectory)
+import System.Directory
+  ( Permissions (..),
+    doesFileExist,
+    getFileSize,
+    getModificationTime,
+    getPermissions,
+    listDirectory,
+    removeFile,
+    setPermissions,
+  )
 import System.FilePath ((</>))
 import System.IO (IOMode (..), hSetFileSize, withFile)
 import Test.Hspec
@@ -95,11 +105,15 @@ store bf h (b, undo) = do
 
 -- | Whether a block read from a place is the block, by its bytes, without
 -- printing either.
-holds :: BlockFiles -> Place -> Block -> IO Bool
+holds :: BlockReader -> Place -> Block -> IO Bool
 holds bf p b = (== Just (runPutS (serialize b))) <$> readBlockBytes bf p
 
-holdsUndo :: BlockFiles -> Place -> BlockHash -> [[Utxo]] -> IO Bool
+holdsUndo :: BlockReader -> Place -> BlockHash -> [[Utxo]] -> IO Bool
 holdsUndo bf p parent undo = (== Right (undoBytes undo)) <$> readUndoData bf p parent
+
+-- | A function on what an action gives, when it gives something.
+(<$$>) :: (a -> b) -> IO (Either e a) -> IO (Either e b)
+f <$$> action = fmap f <$> action
 
 empty :: Committed
 empty = Committed 0 IntMap.empty
@@ -117,8 +131,8 @@ spec = describe "the block files" $ do
         let committed = commit empty (concatMap (\(_, (_, _, w)) -> w) stored)
             check f = forM_ stored $ \((b, undo), (pb, pu, _)) -> do
               f `holds'` (pb, b)
-              holdsUndo f pu b.header.prev undo `shouldReturn` True
-            holds' f (p, b) = holds f p b `shouldReturn` True
+              holdsUndo (ownReader f) pu b.header.prev undo `shouldReturn` True
+            holds' f (p, b) = holds (ownReader f) p b `shouldReturn` True
         committed.lastFile `shouldSatisfy` (> 3)
         check bf
         closeBlockFiles bf
@@ -179,7 +193,7 @@ spec = describe "the block files" $ do
         (bf, _) <- open cfg Nothing
         stored <- forM (zip [1 ..] blocks) $ \(h, bu) -> store bf h bu
         map (\(pb, _, _) -> pb.file) stored `shouldBe` [0 .. 4]
-        forM_ (zip blocks stored) $ \((b, _), (pb, _, _)) -> holds bf pb b `shouldReturn` True
+        forM_ (zip blocks stored) $ \((b, _), (pb, _, _)) -> holds (ownReader bf) pb b `shouldReturn` True
 
     it "are read by many readers while one writer appends" $
       withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
@@ -206,8 +220,8 @@ spec = describe "the block files" $ do
                       when (length ps == seen && not finished) retry
                       return (ps, finished)
                     bad <- fmap or . forM (take 20 (drop (k * 3) ps)) $ \(pb, pu, b, undo) -> do
-                      okb <- holds bf pb b
-                      oku <- holdsUndo bf pu b.header.prev undo
+                      okb <- holds (ownReader bf) pb b
+                      oku <- holdsUndo (ownReader bf) pu b.header.prev undo
                       return (not (okb && oku))
                     when bad (fail "a reader read what was not written")
                     unless finished (go (length ps))
@@ -230,8 +244,8 @@ spec = describe "the block files" $ do
               (bf', repairs) <- open cfg (Just committed)
               -- what the database names is all there
               forM_ (zip kept stored) $ \((b, undo), (pb, pu, _)) -> do
-                holds bf' pb b `shouldReturn` True
-                holdsUndo bf' pu b.header.prev undo `shouldReturn` True
+                holds (ownReader bf') pb b `shouldReturn` True
+                holdsUndo (ownReader bf') pu b.header.prev undo `shouldReturn` True
               -- the files end where the database says
               forM_ [0 .. committed.lastFile] $ \n -> do
                 let info = committed.infos IntMap.! n
@@ -245,13 +259,13 @@ spec = describe "the block files" $ do
               -- and the next block goes right after
               (b, undo) : _ <- return blocks
               (pb, pu, w) <- store bf' 99 (b, undo)
-              holds bf' pb b `shouldReturn` True
-              holdsUndo bf' pu b.header.prev undo `shouldReturn` True
+              holds (ownReader bf') pb b `shouldReturn` True
+              holdsUndo (ownReader bf') pu b.header.prev undo `shouldReturn` True
               let later = commit committed w
               closeBlockFiles bf'
               (bf'', again) <- open cfg (Just later)
               again `shouldBe` []
-              holds bf'' pb b `shouldReturn` True
+              holds (ownReader bf'') pb b `shouldReturn` True
               -- and it said what it repaired
               repairs `shouldSatisfy` (not . null)
       crashed "drop a block whose batch never reached the database, with its undo record" $ \_ bf _ lost ->
@@ -283,7 +297,48 @@ spec = describe "the block files" $ do
         repairs `shouldBe` [Shortened BlockKind n end]
         getFileSize (cfg.folder </> fileName BlockKind n) `shouldReturn` fromIntegral end
         forM_ (zip blocks stored) $ \((b, _), (pb, _, _)) ->
-          when (pb /= last inLast) (holds bf' pb b `shouldReturn` True)
+          when (pb /= last inLast) (holds (ownReader bf') pb b `shouldReturn` True)
+
+    it "are read where a node keeps them, and nothing in the folder changes" $
+      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+        let cfg = small net (dir </> "blocks")
+        blocks <- blocksWithUndo net 30
+        (bf, _) <- open cfg Nothing
+        stored <- forM (zip [1 ..] blocks) $ \(h, bu) -> store bf h bu
+        closeBlockFiles bf
+        -- a folder of the node that the store may only read
+        names <- listDirectory cfg.folder
+        let paths = map (cfg.folder </>) names
+            look = forM paths $ \path -> (,,) path <$> B.readFile path <*> getModificationTime path
+        earlier <- look
+        forM_ paths $ \path -> getPermissions path >>= setPermissions path . \perms -> perms {writable = False}
+        getPermissions cfg.folder >>= setPermissions cfg.folder . \perms -> perms {writable = False}
+        reader <- openNodeReader net cfg.folder >>= either throwIO return
+        forM_ (zip blocks stored) $ \((b, undo), (pb, pu, _)) -> do
+          holds reader pb b `shouldReturn` True
+          holdsUndo reader pu b.header.prev undo `shouldReturn` True
+        closeBlockReader reader
+        later <- look
+        listDirectory cfg.folder `shouldReturn` names
+        -- the bytes and the times of the files, not the blocks themselves
+        map (\(path, bytes, time) -> (path, B.length bytes, time)) later
+          `shouldBe` map (\(path, bytes, time) -> (path, B.length bytes, time)) earlier
+        and (zipWith (\(_, a, _) (_, b, _) -> a == b) earlier later) `shouldBe` True
+        getPermissions cfg.folder >>= setPermissions cfg.folder . \perms -> perms {writable = True}
+
+    it "refuse a node's folder that is gone, and on Bitcoin one without its key" $
+      withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
+        let cfg = small net (dir </> "blocks")
+        blocks <- blocksWithUndo net 2
+        (bf, _) <- open cfg Nothing
+        mapM_ (\(h, bu) -> store bf h bu) (zip [1 ..] blocks)
+        closeBlockFiles bf
+        (const () <$$> openNodeReader net (dir </> "elsewhere")) `shouldReturn` Left (FolderMissing (dir </> "elsewhere"))
+        case net.chain of
+          Bitcoin -> do
+            removeFile (cfg.folder </> "xor.dat")
+            (const () <$$> openNodeReader net cfg.folder) `shouldReturn` Left (KeyMissing cfg.folder)
+          BitcoinCash -> (const () <$$> openNodeReader net cfg.folder) `shouldReturn` Right ()
 
     it "refuse a folder with files for a new database, and a folder that is gone" $
       withSystemTempDirectory "haskoin-store-blockfiles-" $ \dir -> do
@@ -316,7 +371,7 @@ spec = describe "the block files" $ do
           _ <- mine db []
           listSizes cfg `shouldReturn` sizes
           checkAll db
-          mapM_ (maybe (return ()) closeBlockFiles . (.blockFiles)) [db]
+          mapM_ (maybe (return ()) closeStoreBlocks . (.blockFiles)) [db]
           return hs
         -- a file loses its end: the blocks past it are dropped from the
         -- index, and served from the database

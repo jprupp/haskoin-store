@@ -36,7 +36,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Data (BlockData)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
@@ -101,7 +101,7 @@ measure reads' dir files funding full =
     imported <- subtract start <$> getMonotonicTime
     Just bd <- Q.getBlock db (headerHash (fst full).header)
     answers <- forM [1 .. reads'] $ \_ -> answer db bd
-    mapM_ closeBlockFiles db.blockFiles
+    mapM_ closeStoreBlocks db.blockFiles
     case answers of
       (bytes, _) : _
         | all ((== bytes) . fst) answers -> return (imported, (bytes, map snd answers))

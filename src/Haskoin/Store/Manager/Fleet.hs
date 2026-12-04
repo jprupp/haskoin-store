@@ -36,7 +36,7 @@ import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Network (..))
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
+import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
@@ -196,5 +196,5 @@ connectDB cfg f = do
       let report = logAt LevelWarn (withSource "Database" cfg.logger)
       bracket
         (openStoreBlockFiles report (blockFilesConfig cfg.net cfg.blocks) db)
-        (mapM_ closeBlockFiles . (.blockFiles))
+        (mapM_ closeStoreBlocks . (.blockFiles))
         g
