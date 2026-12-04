@@ -40,7 +40,18 @@ import Haskoin.Store.Fleet.Atomic.Redis (Planned (..), carry, plan, transact)
 import Haskoin.Store.Fleet.Oracle
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Fleet.RedisSpec (PoolStep (..), address, block, number, out, timeOf, txOf, withRedis)
+import Haskoin.Store.Fleet.RedisSpec
+  ( PoolStep (..),
+    address,
+    block,
+    inPart,
+    number,
+    out,
+    parts,
+    timeOf,
+    txOf,
+    withRedis,
+  )
 import Haskoin.Store.Fleet.XPub (Begun (..), cacheBeat, cacheBegin)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Test.Hspec
@@ -164,25 +175,31 @@ spec = do
   -- once all of it is out: here every kind of read, of every address,
   -- transaction and output of these histories, from a pool that has
   -- only been marked, against the same pool with everything out.
-  describe "the shared mempool in Redis, while a block's transactions leave" $ case usable of
-    Left why -> it "is read as it is read once they are out" (pendingWith why)
-    Right () -> aroundAll withRedis $
-      modifyMaxSuccess (const 300) $
-        it "is read while a block's transactions leave as it is read once they are out" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            marked <- fresh
-            out' <- fresh
-            foldM_ (reading conn marked out') (Nothing, 0) (steps :: [PoolStep])
-  describe "the shared mempool in Redis, against the script" $ case usable of
-    Left why -> it "is decided in Haskell as the script decides it" (pendingWith why)
-    Right () -> aroundAll withRedis $
-      modifyMaxSuccess (const 300) $
-        it "is decided in Haskell as the script decides it, state by state" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            lua <- fresh
-            ours <- fresh
-            forM_ [lua, ours] (watched conn)
-            foldM_ (both conn lua ours) ([], [], Nothing, 0) (steps :: [PoolStep])
+  --
+  -- The 300 cases of each of these two are in parts, each a group with a
+  -- Redis of its own that runs apart from the others (@slow-specs@), and
+  -- each part draws its cases from a generator of its own ('inPart').
+  forM_ (parts 2) $ \(part, name) ->
+    describe ("the shared mempool in Redis, while a block's transactions leave, " <> name) $ case usable of
+      Left why -> it "is read as it is read once they are out" (pendingWith why)
+      Right () -> aroundAll withRedis $
+        modifyMaxSuccess (const 150) $
+          it "is read while a block's transactions leave as it is read once they are out" $ \(conn, fresh) ->
+            inPart part $ \steps -> ioProperty $ do
+              marked <- fresh
+              out' <- fresh
+              foldM_ (reading conn marked out') (Nothing, 0) (steps :: [PoolStep])
+  forM_ (parts 3) $ \(part, name) ->
+    describe ("the shared mempool in Redis, against the script, " <> name) $ case usable of
+      Left why -> it "is decided in Haskell as the script decides it" (pendingWith why)
+      Right () -> aroundAll withRedis $
+        modifyMaxSuccess (const 100) $
+          it "is decided in Haskell as the script decides it, state by state" $ \(conn, fresh) ->
+            inPart part $ \steps -> ioProperty $ do
+              lua <- fresh
+              ours <- fresh
+              forM_ [lua, ours] (watched conn)
+              foldM_ (both conn lua ours) ([], [], Nothing, 0) (steps :: [PoolStep])
 
 -- | A move of the tip that is carried out twelve seconds after it was
 -- decided, as that of a full block is on a slow machine, while

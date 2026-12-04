@@ -19,7 +19,7 @@ import Haskoin.Store.Fleet.DecideSpec (Dump, everything)
 import Haskoin.Store.Fleet.Oracle
 import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Fleet.RedisSpec (address, block, out, txOf, withRedis)
+import Haskoin.Store.Fleet.RedisSpec (address, block, inPart, out, parts, txOf, withRedis)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -29,15 +29,19 @@ import Test.QuickCheck
 spec :: Spec
 spec = do
   usable <- runIO podmanUsable
-  describe "the cache of extended public keys in Redis" $ case usable of
-    Left why -> it "is written in Haskell as the script wrote it" (pendingWith why)
-    Right () -> aroundAll withRedis $ do
-      modifyMaxSuccess (const 300) $
-        it "is written in Haskell as the script wrote it, state by state" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            lua <- fresh
-            ours <- fresh
-            foldM_ (both conn lua ours) (Nothing, Nothing, 0) (steps :: [CacheStep])
+  -- 300 cases in three parts, each a group with a Redis of its own that
+  -- runs apart from the others (@slow-specs@), and each drawing its cases
+  -- from a generator of its own ('inPart')
+  forM_ (parts 3) $ \(part, name) ->
+    describe ("the cache of extended public keys in Redis, " <> name) $ case usable of
+      Left why -> it "is written in Haskell as the script wrote it" (pendingWith why)
+      Right () -> aroundAll withRedis $ do
+        modifyMaxSuccess (const 100) $
+          it "is written in Haskell as the script wrote it, state by state" $ \(conn, fresh) ->
+            inPart part $ \steps -> ioProperty $ do
+              lua <- fresh
+              ours <- fresh
+              foldM_ (both conn lua ours) (Nothing, Nothing, 0) (steps :: [CacheStep])
 
 -- | Where a sequence of steps is: the fleet tip, the token of the move of
 -- the cache that began last, and how many times the tip was moved.

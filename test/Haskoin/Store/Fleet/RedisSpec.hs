@@ -1,6 +1,8 @@
 module Haskoin.Store.Fleet.RedisSpec
   ( spec,
     withRedis,
+    parts,
+    inPart,
 
     -- * For the spec of the decisions of the pool
     PoolStep (..),
@@ -704,6 +706,19 @@ advancing conn keys tsize clock store seen target known path = do
   marked <- poolLeaving conn keys
   unless (null marked) (void (poolTakeOut conn keys tsize marked))
   return moved
+
+-- | The parts of a property of many cases against a Redis, each a group
+-- of its own with a Redis of its own ('withRedis'), so that the parts run
+-- at the same time: their numbers and the labels of their groups.
+parts :: Int -> [(Int, String)]
+parts n = [(k, "part " <> show k <> " of " <> show n) | k <- [1 .. n]]
+
+-- | A property over the cases of one part ('parts'). hspec gives every
+-- property the same seed, so parts that drew their cases as 'property'
+-- does would all try the same ones: each draws them from 'arbitrary' set
+-- apart by its number ('variant'), and shrinks them as 'arbitrary' does.
+inPart :: (Arbitrary a, Show a, Testable p) => Int -> (a -> p) -> Property
+inPart k = forAllShrink (variant k arbitrary) shrink
 
 -- | A Redis in a container, reached through a socket of its pod, and a way
 -- to get the keys of a fleet that no test has used.
