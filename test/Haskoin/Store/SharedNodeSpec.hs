@@ -1,20 +1,18 @@
--- | A store that shares the block files of the node that it follows
+-- | A store that reads the block files of the node that it follows
 -- (@docs\/shared-files.md@), against the real nodes of both chains in
--- Podman, whose data directory is a folder of this machine
--- ("Haskoin.Store.Node.WatchNodeSpec.sharedNode"):
+-- Podman, whose data directory is in the folder of the pod
+-- ("Haskoin.Store.Integration.Node", "Haskoin.Store.Node.WatchNodeSpec.sharedNode"):
 --
 -- * a store bootstrapped in place from the folder of the running node
 --   follows blocks and a reorganisation, folds only after the node's
 --   flush, and serves the spent outputs of settled transactions, which
---   come from the undo records of the node's files: the store has no
---   block files of its own;
+--   come from the undo records of the node's files;
 -- * a store that follows the node from the genesis block, when the node is
 --   killed with @SIGKILL@ and makes other blocks over those that it
 --   forgot, ends as a store that never saw them;
 -- * the program decides where it reads its blocks from its command line:
---   it shares the folder given, refuses with no folder and names both
---   options, keeps its own with @--own-blocks@, and refuses a change of
---   either on its database.
+--   it reads the folder given, refuses with no folder and says what to
+--   do, and refuses another folder on its database.
 module Haskoin.Store.SharedNodeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -67,7 +65,7 @@ import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.WatchNodeSpec (sharedNode)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Haskoin.Store.Web (runWebSocket)
-import System.Directory (canonicalizePath, createDirectory, doesDirectoryExist, doesFileExist)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -76,6 +74,7 @@ import System.Log.FastLogger (fromLogStr)
 import System.Process
   ( CreateProcess (..),
     StdStream (..),
+    callProcess,
     createProcess,
     proc,
     terminateProcess,
@@ -98,7 +97,7 @@ spec = do
       it "ends as a store that never saw the blocks that the node forgot" $
         run killed
     on "Where the program reads its blocks" $
-      it "shares the folder given, refuses without one naming both options, keeps its own with --own-blocks" $
+      it "reads the folder given, refuses without one and says what to do, refuses another folder on its database" $
         run commandLine
   where
     name BitcoinCore = "Bitcoin Core"
@@ -125,13 +124,12 @@ inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis
   let flush = nodeFlush session node.url
       folder = SharedFolder {blocks, index = blocks </> "index"}
       out = dir </> "store"
-      settings = (settingsIn net out (asked net node)) {Bootstrap.source = NodeFolder folder flush}
+      settings = (settingsIn net blocks out (asked net node)) {Bootstrap.source = NodeFolder folder flush}
   handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
   (logger, logged) <- keeping
   let cfg =
-        (shareFiles (storeConfig net logger out (valkeyURL p "redis") node))
+        (storeConfig net logger out (valkeyURL p "redis") node)
           { db = settings.dbDir,
-            blocks = settings.blocksDir,
             settled = Just (settledConfig settings.indexDir) {depth, every},
             followBlocks = Just blocks
           }
@@ -164,8 +162,6 @@ inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis
     -- every transaction of the settled blocks, those of the bootstrap and
     -- those of the fold, with the outputs that it spends
     spentServed node server settled.height
-    -- the store never made block files of its own
-    doesDirectoryExist settings.blocksDir `shouldReturn` False
 
 -- | Every transaction of the blocks up to a height but the coinbases is
 -- served with the amount and the script of each output that it spends,
@@ -228,7 +224,7 @@ spentInAnswer answer = forM (arrayOf "inputs" answer) $ \input ->
 -------------------------------------------------------------------------------
 
 killed :: NodeKind -> IO ()
-killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "redis-own"] $ \p node dir blocks -> do
+killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "redis-later"] $ \p node dir blocks -> do
   ensureWallet node
   let net = nodeNetwork kind
       -- Bitcoin Core leaves a file of 64 KiB (-fastprune) after about 255
@@ -238,9 +234,10 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
   void (generateTo node 101 miner)
   (logger, logged) <- keeping
   let base folder fleet =
-        shareFiles (storeConfig net logger (dir </> folder) (valkeyURL p fleet) node)
-      shared = (base "shared" "redis-shared") {followBlocks = Just blocks}
-      own = (base "own" "redis-own") {ownBlocks = True}
+        (storeConfig net logger (dir </> folder) (valkeyURL p fleet) node) {followBlocks = Just blocks}
+      shared = base "shared" "redis-shared"
+      -- a store started after the crash, on the same files
+      later = base "later" "redis-later"
   showingLog logged $ served logger shared $ \store server -> do
     to <- getNewAddress node
     forM_ [1 .. 3 :: Int] $ \_ -> sendTo node to 1000000
@@ -289,8 +286,9 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
     forM_ lost $ \h -> do
       (status, answer) <- getJSON server ("/block/" <> T.unpack h <> "?notx=true")
       (status == 404 || field "mainchain" answer == Just (Bool False)) `shouldBe` True
-    -- a store that never saw them answers alike
-    served logger own $ \reference fromOwn -> do
+    -- a store started after the crash, which never saw them, answers
+    -- alike
+    served logger later $ \reference fromLater -> do
       waitBest reference top
       topHeight <- heightOf node top
       newTxs <- concat <$> mapM (blockTxids node) new
@@ -308,7 +306,7 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
       kept <- newIORef []
       results <- forM paths $ \path -> do
         (status, a) <- getJSON server path
-        (status', b) <- getJSON fromOwn path
+        (status', b) <- getJSON fromLater path
         a' <-
           if "/block/heights" `isInfixOf` path
             then do
@@ -353,27 +351,23 @@ commandLine kind = do
               valkeyURL p "redis",
               "--noweb"
             ]
-          ownFolder folder = dir </> folder </> net.name </> "blocks"
           says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
           refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
       -- the node is on this machine (a Unix socket), and its log path is
       -- inside its container: no folder of this machine is at it
       refusal <- runUntil program (args "refused") (const False)
       refused "Give the folder with --node-blocks DIR" refusal
-      says "or pass --own-blocks to keep a second copy of the blocks" refusal
+      says "and keeps none of its own" refusal
       doesDirectoryExist (dir </> "refused" </> net.name </> "db") `shouldReturn` False
-      -- the folder given: shared, and the store makes no folder of its own
+      -- the folder given
       sharing <- runUntil program (args "shared" <> ["--node-blocks", blocks]) (reads' "in the node's block files in")
       says ("The store reads the node's block files in " <> blocks) sharing
-      doesDirectoryExist (ownFolder "shared") `shouldReturn` False
-      -- overridden
-      owning <- runUntil program (args "own" <> ["--own-blocks"]) (reads' "in block files of the store's own")
-      says "The store keeps block files of its own, as --own-blocks asks." owning
-      -- and neither database starts with the other choice
-      refused "start it with --own-blocks" =<< runUntil program (args "own" <> ["--node-blocks", blocks]) (const False)
-      refused ("Let the store read " <> blocks <> " again")
-        =<< runUntil program (args "shared" <> ["--own-blocks"]) (const False)
-      doesDirectoryExist (ownFolder "shared") `shouldReturn` False
+      -- a copy of the node's folder, which passes every check of a
+      -- node's folder, is not the folder of the database
+      let copy = dir </> "copy"
+      callProcess "cp" ["-r", blocks, copy]
+      refused ("Name " <> blocks <> " with --node-blocks")
+        =<< runUntil program (args "shared" <> ["--node-blocks", copy]) (const False)
   where
     -- the line of the database that writes the mode
     reads' text line = "The database " `isInfixOf` line && text `isInfixOf` line
@@ -383,7 +377,7 @@ commandLine kind = do
 -- how it ended, if it did by itself, and every line that it wrote.
 runUntil :: FilePath -> [String] -> (String -> Bool) -> IO (Maybe ExitCode, [String])
 runUntil program args done = do
-  outer <- filter ((`notElem` ["NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
+  outer <- filter ((`notElem` ["NODE_BLOCKS", "OWN_BLOCKS", "BLOCKS_DIR"]) . fst) <$> getEnvironment
   (_, Just out, Just err, process) <-
     createProcess (proc program args) {std_out = CreatePipe, std_err = CreatePipe, env = Just outer}
   seen <- newIORef []
@@ -409,25 +403,19 @@ runUntil program args done = do
 -- Helpers
 -------------------------------------------------------------------------------
 
--- | A pod of a node whose data directory is a folder of this machine, with
--- an option more, and other containers; the action is given the folder of
--- the test and the node's blocks folder as an absolute path.
+-- | A pod of a node of small block files ('sharedNode'), with options
+-- more, and other containers; the action is given a folder for the test
+-- and the node's blocks folder as an absolute path, as the program
+-- records it.
 withChain ::
   String -> NodeKind -> [String] -> [ContainerSpec] -> (Pod -> Node -> FilePath -> FilePath -> IO a) -> IO a
 withChain named kind extra others go = withRamDir $ \dir -> do
-  let chain = dir </> "chain"
-      c = sharedNode kind chain
-  createDirectory chain
+  let c = sharedNode kind
   withPod (pod named (c {command = c.command <> extra} : others)) {readyWithin = 120} $ \p -> do
     node <- nodeOf kind p
     waitRpc node
-    blocks <- canonicalizePath (chain </> "regtest" </> "blocks")
+    blocks <- canonicalizePath node.blocks
     go p node dir blocks
-
--- | A configuration that follows the node ('storeConfig') and keeps no
--- block files of its own unless told to: the rule of the files decides.
-shareFiles :: StoreConfig -> StoreConfig
-shareFiles c = c {ownBlocks = False}
 
 -- | A store with its web server, while an action runs.
 served :: Logger -> StoreConfig -> (Store -> Server -> IO a) -> IO a

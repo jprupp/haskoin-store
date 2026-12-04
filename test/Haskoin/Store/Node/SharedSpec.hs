@@ -18,7 +18,7 @@ import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (Block (..), BlockHash, btcRegTest, headerHash, hexToBlockHash)
-import Haskoin.Store.BlockFiles (StoreBlocks (..), closeBlockReader, openNodeReader, readBlockBytes)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getRawBlock)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Reader qualified as Reader
@@ -93,8 +93,8 @@ spec = describe "The node's files shared by a store" $ do
         withSystemTempDirectory "haskoin-store-raw-" $ \out ->
           openLayered btcRegTest out $ \db0 -> do
             let db :: DatabaseReader
-                db = db0 {Reader.blockFiles = Just (NodeBlocks shared.reader)}
-            writeBatch db.db (blockFileOps db.db h (val wrong) [])
+                db = db0 {Reader.blockFiles = Just shared.reader}
+            writeBatch db.db [blockFileOps db.db h (val wrong)]
             asked <- newIORef (0 :: Int)
             -- nobody to ask: the block is not in the files
             getRawBlock db h `shouldReturn` Nothing
@@ -106,7 +106,7 @@ spec = describe "The node's files shared by a store" $ do
             writeIORef db.relocate (\_ -> return (Just (val wrong)))
             getRawBlock db h `shouldReturn` Nothing
             -- the place recorded right: read at once, nobody asked
-            writeBatch db.db (blockFileOps db.db h (val right) [])
+            writeBatch db.db [blockFileOps db.db h (val right)]
             writeIORef db.relocate (\_ -> fail "asked for a block at its place")
             getRawBlock db h `shouldReturn` expected
         expected `shouldSatisfy` isJust

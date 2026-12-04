@@ -1,36 +1,28 @@
-# The block files of the store
+# The block files
 
-How the store keeps the blocks that it imports, and why in the files of a
-full node. The code is `Haskoin.Store.BlockFiles` (the files) and
-`Haskoin.Store.Database.BlockIndex` (what the database says of them).
-This page describes the code; it is not part of the package.
+How the store reads the blocks that it imports in the block files of its
+node, why it never writes one, and what the database says of them. The
+code is `Haskoin.Store.BlockFiles` (the reader) and
+`Haskoin.Store.Database.BlockIndex` (what the database says of the
+files). How the store finds a block in the node's files, and why a crash
+of the node cannot make it read the wrong bytes, is in
+[shared-files.md](shared-files.md). This page describes the code; it is
+not part of the package.
 
 ## In short
 
-A store keeps every block that it imports, and the coins that each block
-spent, in block files in the format of the full nodes, byte for byte:
-`blk*.dat` for the blocks and `rev*.dat` for the coins spent, with the
-`xor.dat` key of Bitcoin Core on Bitcoin. The database says where each
-block is. A raw block is one read of a file.
+A node keeps every block of its chain, and the coins that each block
+spent, in block files: `blk*.dat` for the blocks and `rev*.dat` for the
+coins spent, with an `xor.dat` key on Bitcoin Core. The store keeps no
+block files: it reads the node's where they are, and never writes there.
+The database says where each block and its undo record are in them, and
+a raw block is one read of a file.
 
-The files are the node's own when the store follows a node on its machine
-([shared-files.md](shared-files.md)): the store reads them where they
-are, and keeps none. This page is about the other case, files of the
-store's own: a store whose node is on another machine, or one started
-with `--own-blocks`. Because the format is that of the
-nodes, one reader serves both cases (`BlockReader`), and Bitcoin Core can
-`-reindex` from the store's files. A block is written and synced to the
-disk before the database names it, so a crash leaves nothing that the
-database points at half written.
-
-**Two types, so that a node's folder is never written.** `BlockFiles` is
-a folder of the store's own: the code that appends, rolls, cuts, repairs
-and removes files takes one. `BlockReader` reads records at their places,
-and has no function that writes; `openNodeReader` opens a node's folder
-as a reader only, and never writes, renames, truncates or locks anything
-there. The database holds `StoreBlocks`: `OwnBlocks` with the files, or
-`NodeBlocks` with a reader, and the import keeps a block only in
-`OwnBlocks`.
+**One type, which cannot write.** `BlockReader` reads records at their
+places and has no function that writes; `openNodeReader` opens a node's
+folder for reading only, and never writes, renames, truncates or locks
+anything there. No module of the program creates, extends, cuts or
+removes a `blk`, `rev` or `xor.dat` file.
 
 ## Words used here
 
@@ -39,197 +31,185 @@ The shared words (store, node, the chain, the tip) are in
 
 | Word | What it means here |
 | --- | --- |
-| **block file** | A file `blkNNNNN.dat` of the folder: blocks, one after another. |
+| **block file** | A file `blkNNNNN.dat` of the node's folder: blocks, one after another, in the order in which the node wrote them. |
 | **undo file** | A file `revNNNNN.dat`: for each block, the coins that it spent. |
 | **record** | One block in a block file, or the coins of one block in an undo file, with the few bytes that frame it. |
 | **undo data** | The coins that a block spent: for each, its amount, its script, the height of its block and whether a coinbase made it. It is what it takes to undo the block. |
 | **place** | Where a record is: the number of its file, where it starts, and how long it is. |
 | **the index** | The places of the records of every block, in the database. |
-| **file record** | What the database keeps of a pair of files of one number: their sizes, and the heights and times of their blocks. |
-| **roll** | To leave the current block file and start the next number. |
-| **sync** | To make the disk hold what was written (`fdatasync`), so that a crash or a power cut cannot lose it. |
-| **reserved space** | Zeros written ahead at the end of the current files, so that the file system finds room once and not at every block. |
 
 ## What is stored where
 
 | What | Where |
 | --- | --- |
-| Each block, as the node gave it | a record of a block file |
-| The coins each block spent | a record of the undo file of the same number |
-| The key that masks the files (Bitcoin only) | `xor.dat`, 8 bytes, made at random with the folder |
+| Each block, as the node wrote it | a record of a block file of the node |
+| The coins each block spent | a record of the undo file of the same number, in the node's folder |
+| The key that masks the files (Bitcoin only) | the node's `xor.dat`, 8 bytes |
 | The place of the records of each block | the database, key `0x17` and the hash, in the column family of the blocks |
-| The record of each pair of files | the database, key `0x18` and the number |
-| The number of the last file | the database, key `0x19` |
+| The node's folder: its `blocks` folder and its block index, as absolute paths | the database, key `0x1a` (`BlockModeKey`) |
 | Everything else of the store | the database, as before |
 
 A block record is four bytes of magic, the length of the block, and the
 block. An undo record is the magic, the length, the undo data, and a
 checksum of 32 bytes over the hash of the parent block and the undo data.
-The bytes come from `Haskoin.Store.NodeFiles`, which
-reads and writes the records of both nodes. Where the nodes differ:
+The bytes are read by `Haskoin.Store.NodeFiles`, which knows the records
+of both nodes. Where the nodes differ:
 
 | | Bitcoin Core 32.1 | Bitcoin Cash Node 29.2.0 |
 | --- | --- | --- |
 | The magic | the magic of the network | a disk magic of its own (`diskMagic`) |
 | The mask | every byte, with the key of `xor.dat` | none, and no `xor.dat` |
 
-The folder is `blocks` in the folder of the network, beside `db`, or the
-one that `--blocks-dir` names. It belongs to the store as its database
-does: one folder, one store.
+## Read, never written
 
-## Why the format of the nodes
+The node's files are the node's. It writes them, prunes them and
+reindexes them, and a byte that the store changed would be a block that
+the node no longer has, or a chain that it cannot start from. So the
+store only reads, and the type of the reader says so: there is nothing
+in `Haskoin.Store.BlockFiles` that a writer could call.
 
-The store needs its own copy of each block, when it does not read its
-node's: a raw block made again from its transactions in the database, a
-hundred at a time, is slower than one read from a file, and a store that
-kept no undo data would have to read a block's transactions and those
-that they spent to undo it.
+**Why not a copy of the store's own.** A store could take each block over
+the node's RPC and keep it in files of its own, so that it would not
+need the node's. That was rejected:
 
-The format of the nodes was chosen over one of our own:
+- it keeps the chain twice on one machine: hundreds of gigabytes, for
+  bytes that the node already has;
+- it has to sync its files to the disk before the database names them,
+  two syncs for each block, and to repair at its start what a crash left
+  half written;
+- the node's files hold all that the store needs, in the format that the
+  bootstrap reads anyway ([bootstrap.md](bootstrap.md)).
 
-- It is what the tools read. Bitcoin Core rebuilds its chain from such a
-  folder with `-reindex`, and the store's folder is tested that way.
-- A store on the machine of a node reads the node's files, and a
-  bootstrap reads them in place: no translation, and no second copy, of
-  hundreds of gigabytes.
-- The undo data of the nodes has all that undoing a block needs, and
-  nothing more.
-- Its readers and writers are the store's own (`Haskoin.Store.NodeFiles`),
-  tested on the files of a real Bitcoin Core node.
+**Why not the blocks in RocksDB.** A raw block made again from its
+transactions in the database is slower than one read of a file (see
+"The benchmark"), and a database that held the undo data too would hold
+the chain twice, as a copy would.
 
-What RocksDB keeps is what is the store's alone: the places, the sizes,
-and every index of addresses and transactions. No block goes in RocksDB,
-and the files say nothing that the store needs to find a block.
+**What it costs.** The node must run on the store's machine, and its
+`blocks` folder must be readable by the store's user. Otherwise the store
+and the bootstrap do not start, and say which folder they tried and what
+the operator can do: give the folder with `--node-blocks`, and run the
+store as the node's user or give the store's user read access
+(`describeDecision` of `Haskoin.Store.Node.Locate`; the permissions of
+each node are in [shared-files.md](shared-files.md), "File
+permissions"). A node on another machine meets the same refusal.
 
-## How a block is written
+**The tests.** Tests and benchmarks that need the files of a made-up
+chain write them with a writer of their own, in the code of the tests
+(`Haskoin.Store.Integration.BlockWriter`), byte for byte as a node writes
+them, and read them through `BlockReader`, as the store reads a node's.
+That writer syncs nothing and repairs nothing: nothing there has to
+survive a crash.
 
-1. The import reads the coins that the block spends
-   ([block-import.md](block-import.md)). Each is an unspent output of the
-   database with its amount, its script, the height of its block and its
-   place in it; a coinbase is the first transaction of its block. That is
-   all the undo data needs.
-2. Its undo data is made from those coins and the block
-   (`undoFromChanges`). The node judged the block: nothing is checked
-   here, and a coin that the database lacks makes the import fail
-   (`Orphan`).
-3. The block record goes at the end of the current block file, and the
-   undo record at the end of the undo file of the same number.
-4. Both files are synced.
-5. The places and the new sizes go into the batch of the block, with
-   everything else that the block writes to the database. The batch is
-   written.
+## Opening the folder
 
-The genesis block has no undo record, as in the nodes. A block that the
-store imported before, reverted in a reorganisation and imports again is
-not written again: its records are where they were.
+`openNodeReader` takes the folder that `Haskoin.Store.Node.Locate`
+checked to be the node's, and refuses:
 
-On a reorganisation nothing in the files changes. The records of a
-reverted block stay, as they stay in a node's files.
+- a folder that is not there (`FolderMissing`);
+- on Bitcoin, a folder without `xor.dat` (`KeyMissing`), which every
+  node of Bitcoin Core 28 or later makes, or with a key of the wrong size
+  (`BadKey`);
+- a network of Bitcoin Cash made by hand, whose disk magic is not known
+  (`NoDiskMagic`).
 
-## Rolling, as the nodes do
+It opens no file then. A file is opened for reading the first time that
+a record of it is read, so the files that the node makes later are read
+as well as those that it had.
 
-The numbers are those of Bitcoin Core (`node/blockstorage.*`,
-`flatfile.*`):
+## The places
 
-- A block file takes no block that would bring it to 128 MiB. The next
-  number is started.
-- Space is reserved in chunks: 16 MiB for a block file, 1 MiB for an
-  undo file. Reserved space is zeros, not masked.
-- When a file is left, it and its undo file are cut to their true sizes
-  and synced.
-- A block larger than a whole file goes alone into an empty file. Bitcoin
-  Core stops there; the size limit of Bitcoin Cash grows with use, and a
-  block may one day be that large.
+The follower finds each new block in the node's files through its watch
+(`Haskoin.Store.Node.Watch`), reads it there and checks it
+([shared-files.md](shared-files.md), "Finding a block"). It then imports
+the block with the places that the watch found (`importBlockAt` of
+`Haskoin.Store.Logic`), and the places of the block and of its undo
+record (`blockFileOps`) go into the batch of the block, with everything
+else that the block writes. So the database never names the places of a
+block that it does not have, and has the places of every block that it
+imported: both are in one write.
 
-Undo records follow their blocks at once in the store, so its undo files
-are always as far as its block files, and are left with them.
+The genesis block has no undo record, as in the nodes. On a
+reorganisation nothing changes: the records of a reverted block stay in
+the node's files, and its places in the database; a block imported again
+is given its places again, as the node has them.
 
-## Safe through a crash
+A bootstrap writes the places of the blocks up to its end height in the
+same index, and those of the settled files (`blocks.dat`) name the same
+folder ([bootstrap.md](bootstrap.md)). The database records that folder
+(`settleBlockMode`): a start that would read another is refused, and
+nothing is changed (`ModeChanged`), since every place is of the first
+folder. Name the recorded folder with `--node-blocks` if it is still the
+node's; a folder that moved, or was made again, needs a new bootstrap.
 
-The rule: **the database never names a byte that is not on the disk.**
-The files are synced before the batch that names them is written. So
-the database is always behind the files, never ahead. This holds by
-construction: the one function that writes the index (`keepBlock` of
-`Haskoin.Store.Logic`) syncs first.
+## Reading
 
-When the store starts, it opens the files with what the database says
-of them, and repairs:
+- `readBlockBytes` reads the block at a place, unmasked, or nothing if
+  the file does not hold all of it. It checks no hash: the caller does.
+- `readUndoData` reads the undo record at a place, and checks its
+  checksum against the hash of the parent of its block.
+- A raw block (`getRawBlock` of `Haskoin.Store.Database.BlockIndex`,
+  for `/block/:hash/raw` and the other raw blocks) is one read at the
+  block's place, and leaves the reader only if its header hashes to the
+  block asked for. The node may have written other blocks over a place
+  after a crash: the reader then asks the follower where the block is
+  now, and reads it there or answers that it is not found
+  ([shared-files.md](shared-files.md), "In the store"). The check costs
+  a double SHA-256 of 80 bytes for each read.
 
-| What a crash left | What the store does |
-| --- | --- |
-| A record after the size that the database has, whole or cut short, with or without its undo record | cuts the file to its size; the block is imported again from the node |
-| Files numbered after the last one that the database knows: a roll whose batch was never written | removes them |
-| Zeros reserved after the records | cuts them, without a word, and reserves again with the next block |
-| A file shorter than the database says (a disk that lost what it said it had synced, or a hand) | cuts it after its last whole record, drops the places that point past that, and says so; those blocks are served from the database, as before the files |
-
-The store refuses to start, and changes nothing, when the database is
-new and the folder holds block or undo files (they are not its own: a
-node's folder, or another store's), when the database names files and the
-folder is gone, and on Bitcoin when the folder has files and no
-`xor.dat`.
-
-The cost of the rule is two syncs a block. A store that syncs the chain
-from the start spends that much more on each block; the benchmark below
-measures it.
-
-## Many readers, one writer
-
-The block store is the one writer. It keeps where the next record goes
-under a lock. Readers do not take that lock:
-
-- A reader is given a place by the database. A place that the database
-  names was written and synced before it was named, and is never written
-  again.
-- A reader reads with `pread` on a descriptor that is open for reading,
-  shared by every thread. No lock is held across a read of the disk.
-- Cutting a file that was left, and the repairs, touch only bytes after
-  every place that the database names.
+**Many readers.** A reader reads with `pread` on a descriptor open for
+reading, which every thread shares, so no lock is held across a read of
+the disk; two threads that open one file at once keep one descriptor.
+Nothing in the store writes the files, so no read of the store waits for
+a write of the store. The node does write them, and what that means for a
+place that the database named is in [shared-files.md](shared-files.md).
 
 ## What changed for the database
 
-The block files came with version 25 of the database; version 26 adds
-the mode, own files or the node's ([shared-files.md](shared-files.md)).
-The store converts no database of another version: it refuses one when
-it starts, says to remove it or to point the store at a new data
-directory, and changes nothing in it
+Version 25 of the database brought the places of the blocks in block
+files; version 26 records the node's folder that they are in
+([shared-files.md](shared-files.md)). The store converts no database of
+another version: it refuses one when it starts, says to remove it or to
+point the store at a new data directory, and changes nothing in it
 (`Haskoin.Store.Database.Version`).
 
 ## How it is tested
 
 | Test | What it holds |
 | --- | --- |
-| `Haskoin.Store.BlockFilesSpec` | Every block and its undo data come back, on both chains, after many rolls and after the folder is opened again. Each file walks with the readers of `Haskoin.Store.NodeFiles` as a node's file does. Eight readers read while one writer appends 200 blocks. Each state that a crash can leave is repaired, and the next block goes right after. A block imported again after a reorganisation is not written again. A raw block from the files is the same bytes that the database gives. |
-| `Haskoin.Store.IntegrationSpec` (`blockFilesTest`) | Against a real node of each chain, after blocks that spend coins and a reorganisation of the tip: every block of the main chain has the record that the node wrote for it, byte for byte, and every one but the genesis block an undo record that the node wrote too; the reverted block is in both folders; the raw-block routes give what `getblock HASH 0` gives; and a node of the same kind started on a copy of the store's folder with `-reindex` comes to the same tip. |
-| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was. |
+| `Haskoin.Store.BlockFilesSpec` | On both chains, in a folder written as a node writes it, over several files: every block and its undo data come back. Eight threads read at once and share the descriptors. A folder that the test made read-only is read, and nothing in it changes: its names, and the sizes, the bytes and the times of its files. A folder that is gone is refused, and on Bitcoin one without its key. In a store, every block that it imports is served from its places, the same after a reorganisation, whose reverted block keeps its places. |
+| `Haskoin.Store.IntegrationSpec` (`blockFilesTest`) | Against a real node of each chain, after blocks that spend coins and a reorganisation of the tip: every block of the main chain has the place of the record that the node wrote for it, every one but the genesis block that of its undo record, which reads back with its checksum; the reverted block keeps its places; and the raw-block routes give what `getblock HASH 0` gives. |
+| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was; the folder is recorded for a new database, and a change of it is refused, untouched. |
 
 ## The benchmark
 
-`haskoin-store-bench rawblock [TXS [READS]]` (`bench/RawBlock.hs`)
-imports a block of TXS transactions (7,000 by default, about 1.6 MB),
-with the block files and without them, and times the import of each.
+`haskoin-store-bench rawblock [TXS [READS [DIR]]]` (`bench/RawBlock.hs`)
+imports a block of TXS transactions (7,000 by default, about 1.6 MB)
+into two databases: one that reads block files, written first by the
+writer of the tests as a node would write them, and whose import records
+the places of the records; and one without them. It times each import.
 Then it answers the raw block READS times (100) as the route does, from
 the files and from the database, and checks that the bytes are the same.
 
 Measured once, on four cores of an AMD Ryzen 9 3900X, built with
 `stack bench`, the folders on an encrypted SSD (LUKS), a block of 7,000
-transactions and 1,582,177 bytes:
+transactions and 1,582,177 bytes, with an earlier version of the
+benchmark whose read of the raw block was the same:
 
-| What | Without the files | With the files |
+| What | From the database | From the files |
 | --- | --- | --- |
-| The raw block, median of 100 answers | 14.1 ms, from the database | 6.0 ms, from the files |
+| The raw block, median of 100 answers | 14.1 ms | 6.0 ms |
 | The same, 90th percentile | 17.7 ms | 8.9 ms |
-| The import of the block | 219 ms | 321 ms |
 
 The answer is the same bytes either way, 3.2 MB of hexadecimal, and
 making the hexadecimal is most of what is left of its time. The import
-pays about 100 ms for this block: the two records, and the two syncs of
-the disk. On a disk that syncs faster it pays less, and a block of a few
-transactions pays the syncs alone, a few milliseconds.
+writes only the places of the records now, and has not been measured
+since.
 
 ## What later phases add
 
 - **Transaction bodies out of RocksDB.** A transaction is then read from
-  its block in the files, at a place that the index gives.
+  its block in the node's files, at a place that the index gives.
 - **Undo from the files.** A reorganisation then undoes a block with its
   undo record, without reading the transactions that it spent. Today a
   revert reads the transactions of the block, and the coins that it had

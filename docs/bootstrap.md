@@ -28,7 +28,7 @@ and never works block by block:
 The node keeps running the whole time.
 
 **Status.** The bootstrap runs for both chains, from the folder of a node
-or from its REST interface, and is tested against both nodes. The store
+on the same machine, and is tested against both nodes. The store
 trusts the node for the rules of the chain: the bootstrap checks that the
 files are whole and agree with each other, and that the coins are the
 node's by count and amount, not that the chain obeys the rules.
@@ -37,9 +37,9 @@ node's by count and amount, not that the chain obeys the rules.
 
 | Word | What it means here |
 | --- | --- |
-| **source** | Where the blocks come from: the `blocks` folder of a node, read in place, or its REST interface, which ends as block and undo files of the store's own. |
+| **source** | Where the blocks come from: the `blocks` folder of a node on the same machine, read in place and never written. |
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
-| **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. |
+| **spent outputs** | What an undo record says of the outputs that a block spends. |
 | **end height** | The height where the bootstrap ends. The best block of the source when the bootstrap first starts, less a margin (100 blocks). It never moves afterwards. |
 | **settled files** | The flat files that hold the history up to the end height. They are not a database. |
 | **coin** | An output that nothing spends, up to the end height, and that can be spent. |
@@ -72,14 +72,14 @@ at a random place, in a file or in a database.
 
 | Step | What it does | What it reads | What it writes |
 | --- | --- | --- | --- |
-| 1. Files | A node's folder is read in place, and the stamp of its block index kept; the REST interface fills block files of the store's own. | the node's block index; the REST interface | the stamp; the store's `blocks` folder for the REST interface |
+| 1. Files | The node's folder is read in place, and the stamp of its block index kept. | the node's block index | the stamp |
 | 2. Map | Finds every block of the files, links them into chains, gives each block its undo record, and fixes the end height. | the first 97 bytes of each block, 17 of each undo record | nothing: the map is held in memory |
 | 3. Scan | Reads every block with its undo record. | all the files | `txs.dat`, and temporary files: the start of each transaction id, a record for each input, for each output with an address, for each spend from an address |
 | 4. Join | Matches each input with the output that it spends. | the records of the inputs, the starts of the ids | `blocks.dat`, `spenders.dat`, one bit for each output: unspent or not |
 | 5. Ids | Sorts the transaction ids. | the starts of the ids | `txids` |
 | 6. Addresses | One record for each address: its balance, its unspent outputs, its history. | the records of the addresses, the bits | `addresses` |
 | 7. Coins | Reads the unspent outputs from the block files, counts them and adds up their amounts. | the bits, `txs.dat`, the block files | temporary bucket files of coins |
-| 7b. Flush | For a node's folder: the node is still the instance of the first start, and flushes its files. | the node's block index | a marker |
+| 7b. Flush | The node is still the instance of the first start, and flushes its files. | the node's block index | a marker |
 | 8. Check | Compares the count and the amount of the coins with the node's. | | |
 | 9. Load | Writes the coins and the place of each block to the database. | the bucket files | the database |
 | 10. Hand-over | Writes one small file that says where the store stands. | | `handover` |
@@ -92,14 +92,24 @@ addresses, when the memory holds both.
 
 ### 1. The files
 
-**A node's folder** (`--node-blocks`, with `--node-rpc`) is read where it
-is. The program checks it as the store does
+**The node's folder** is read where it is: `--node-blocks`, or the
+folder beside the log that the node's `getrpcinfo` names. The program
+needs `--node-rpc`, and checks the folder as the store does
 ([shared-files.md](shared-files.md)): its first block file starts with
 the genesis block of the network, a file holds the node's best block,
-and a block index is beside it. Nothing is copied, and nothing is ever
-written, renamed, truncated or locked in the node's folder; no folder of
-block files of the store's own is made. The store that follows the node
-reads the same files afterwards.
+and a block index is beside it. A folder that is not found, cannot be
+read, or is not the node's stops the program with the same text as the
+store, which says what to do. Nothing is copied, and nothing is ever
+written, renamed, truncated or locked in the node's folder; the
+bootstrap makes no block file. The store that follows the node reads the
+same files afterwards.
+
+Why the node's folder, and no other source: the bootstrap needs the undo
+record of each block, which holds the height and the coinbase flag of
+every output that the block spends; the node's files have them, already
+on the machine, and nothing has to be fetched, written or kept twice.
+The cost is that the node must run on the store's machine, which the
+store needs anyway ([block-files.md](block-files.md)).
 
 The node keeps running, and a node that is killed writes again, after
 it starts, the records that it had not flushed. So the steps must read
@@ -132,34 +142,6 @@ chain up to the end height, in the node's files. The blocks above it,
 those of the margin, are not named: the store takes them from the node
 into its tip layer, and folds them once the node flushed their places.
 
-**From the REST interface instead** (`--node-rest`), for a node whose
-files this machine cannot read. The node gives each block
-(`/rest/block/HASH.bin`) and what each block spends
-(`/rest/spenttxouts/HASH.bin`): the amount and the script of each spent
-output, but not the height of the block that made it, nor whether a
-coinbase made it. An undo record holds both, and the steps below need both.
-
-1. The headers of the node's best chain are fetched, 2,000 at a request,
-   and the chain is written down.
-2. The blocks are fetched on several connections, in no order, into block
-   files of the store. Each transaction leaves a small record: the start
-   of its id, its height, whether it is a coinbase. Each input leaves
-   another: the start of the id that it names, and where the input is.
-   Both go to buckets by the first bits of the id.
-3. Each bucket is joined in memory: an input finds the transaction that
-   made what it spends, and so its height.
-4. The undo file of each block file is written with those heights, through
-   the writers of haskoin-core, in the order a node writes it.
-
-The folder is then that of a node, and every step below runs unchanged:
-there is one build, whatever the source. What the node said of the amounts
-and scripts is checked as an undo record's is (step 7).
-
-With the REST interface, nothing reads the node again after this step but
-the check of the coins: the bootstrap works on block files of its own. Give
-`--node-rpc` all the same, for the check (step 8) and the best block of
-the node (step 2).
-
 ### 2. Map, and the end height
 
 The files hold the blocks in the order in which they arrived, with stale
@@ -167,14 +149,15 @@ blocks among them. The map
 (`Haskoin.Store.NodeFiles.ChainMap`) links the blocks
 by the hash of the block before, and pairs each with its undo record.
 
-The chain of the bootstrap is the chain of the node's best block, when the
-program could ask the node (`--node-rpc`). Otherwise it is the chain with
-the most work whose every block has an undo record.
+The chain of the bootstrap is the chain of the node's best block, which
+the program asks the node first. A caller of the library that gives no
+best block (`bestBlock` of `Settings`) gets the chain with the most work
+whose every block has an undo record.
 
 The difference matters when an undo record is missing or damaged. With the
 node's best block, the bootstrap stops and names the block. Without it,
 the chain ends just below that block, and the bootstrap ends lower than it
-could, without a word. Give `--node-rpc`.
+could, without a word. So the program always asks the node.
 
 The end height is that chain's tip less the margin. It is written down by
 the first start. A later start keeps it, whatever the node did since.
@@ -321,9 +304,9 @@ of the two numbers. A hash (MuHash3072 on Bitcoin, the EC multiset hash
 on Bitcoin Cash) would need the code of both in the store, to say what
 the node says for itself, and the node is the judge of its chain here.
 
-With no `--node-rpc`, the hand-over says `Unconfirmed`: the coins are
-those of the files, and nobody else agreed, and the program prints that
-the coins are unverified.
+The program always asks the node. A caller of the library that gives no
+way to ask it (`nodeCoins` of `Settings`) gets a hand-over that says
+`Unconfirmed`: the coins are those of the files, and nobody else agreed.
 
 ### 9. Load
 
@@ -378,7 +361,7 @@ With it, a start does nothing. It holds:
 | --- | --- |
 | `network` | the network |
 | `height`, `hash` | the end height and its block |
-| `confirmed` | who agreed on the coins: `ByNode` (the node's count and amount are the same) or `Unconfirmed` (the node was not asked) |
+| `confirmed` | who agreed on the coins: `ByNode` (the node's count and amount are the same) or `Unconfirmed` (the node was not asked, which only a caller of the library can choose) |
 | `coins`, `amount` | the count of the coins and the sum of their amounts |
 | `transactions`, `outputs` | the counts of the settled files |
 
@@ -398,11 +381,10 @@ node has above the end height, as it imports every block
    height.
 3. **The coins after that block**, in the database, with their count, their
    amount and who confirmed them.
-4. **The blocks in the block index.** For block files of the store's own,
-   every block of the files, also the blocks between the end height and
-   the tip that the source had: the tip layer reads those from the files,
-   not from the node. For a node's folder, the blocks up to the end
-   height: the store takes the others from the node.
+4. **The blocks in the block index**: the places, in the node's files,
+   of the blocks up to the end height. The store takes the others into
+   its tip layer as it follows the node, and folds them once the node
+   flushed their places.
 
 The store checks none of the rules of the chain, and neither does the
 bootstrap: the node judged every block, those above the end height
@@ -440,7 +422,7 @@ its most significant byte first, so that bytes sort as keys.
 
 | File | One record for each | Record |
 | --- | --- | --- |
-| `blocks.dat` | block of the chain | 180 bytes: the header, the place of the block and of its undo data **in the store's files**, the number of its first transaction and of its first output, its counts, its fees, its output value, its weight, its chain work (the sum of the work that each header claims; not checked against any rule) |
+| `blocks.dat` | block of the chain | 180 bytes: the header, the place of the block and of its undo data **in the node's files**, the number of its first transaction and of its first output, its counts, its fees, its output value, its weight, its chain work (the sum of the work that each header claims; not checked against any rule) |
 | `txs.dat` | transaction, by its number | 8 bytes: its offset in its block, and the position of its first output in the block |
 | `spenders.dat` | output, by its number | 4 bytes: the number of the transaction that spends it, or none |
 | `txids`, `txids.keys` | transaction, sorted by id | 12 bytes: the first 8 of the id, and its number; the second file is the first key of each 4 kB |
@@ -455,7 +437,7 @@ flat file is arithmetic. A lookup in a sorted file is one read.
 
 | File | Decision | Why |
 | --- | --- | --- |
-| `blocks.dat` | kept; the places are in the store's own files | The store owns its blocks. Two bootstraps of one chain from files laid out differently give the same bytes but for these two fields. |
+| `blocks.dat` | kept; the places are in the node's files | The store reads its blocks where the node keeps them, as haskoin-indexer does. Two bootstraps of one chain from files laid out differently give the same bytes but for these two fields. |
 | `txs.dat`, `spenders.dat`, `txids` | kept as they are | |
 | `addresses` | kept, with one change: on Bitcoin Cash an output that holds tokens has the address of its script after the token prefix | haskoin-indexer left these outputs out. An index without them is wrong the day one is spent. |
 | base and recent parts, the manifest | kept | A fold writes recent files; the bootstrap writes the base. |
@@ -492,12 +474,11 @@ user. A start looks at the folders and goes on.
 | What it finds | What it does |
 | --- | --- |
 | `handover` | nothing |
-| a node's folder, and no stamp | keeps the stamp of the node's block index |
-| the REST interface, and no marker of the source | goes on with the source, as its section says |
+| no stamp | keeps the stamp of the node's block index |
 | the files | maps them, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
 | the manifest, and no marker of the coins | reads the coins again |
 | no manifest, and a marker of the coins of the same end block | goes on with the settled files, and takes the coins of the marker: the coins ran beside the addresses and were complete |
-| the marker of the coins | for a node's folder, the flush if it has no marker; then checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
+| the marker of the coins | the flush if it has no marker; then checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
 
 The chain is the chain of the first start. A build that starts again never
 takes the best chain of the moment.
@@ -527,12 +508,10 @@ haskoin-store-bootstrap \
 | Option | Variable | Meaning |
 | --- | --- | --- |
 | `--net` | `NET` | the network of the node |
-| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of a node on this machine, read in place: nothing is copied, and the store that follows the node reads the same files. Needs `--node-rpc` (the program refuses without it). Without it and without `--node-rest`, the block files that are already in the store's folder. |
-| `--node-rest URL` | `NODE_REST` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
-| `--node-rpc URL` | `NODE_RPC` | the RPC of the node: its best block, asked first, and the count and amount of its coins, asked at the check. Without it the coins are not checked: the hand-over says `Unconfirmed` |
+| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of the node of `--node-rpc`, on this machine, read in place: nothing is copied or written, and the store that follows the node reads the same files. Without it, the folder beside the node's log (`getrpcinfo`) |
+| `--node-rpc URL` | `NODE_RPC` | the RPC of the node, needed: its best block, asked first, where its files are, the flush of its files, and the count and amount of its coins, asked at the check |
 | `--node-rpc-socket PATH` | `NODE_RPC_SOCKET` | a Unix socket of that RPC |
 | `--dir DIR` | `DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
-| `--blocks-dir DIR` | `BLOCKS_DIR` | the folder of the store's block files (`DIR/NET/blocks`), for the REST interface; not made for a node's folder |
 | `--build-dir DIR` | `BUILD_DIR` | the folder of the temporary files (`DIR/NET/bootstrap`), removed at the end |
 | `--cores N` | `CORES` | the cores to use (all) |
 | `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
@@ -556,8 +535,6 @@ block (`EndHeight`), the count and the amount of the coins (`Counted`) and
 who confirmed them (`Checked`). With `--bench`, the cost of each step goes
 to the standard output at the end. A failure goes to the standard error as
 one message (`describeFailure`), and the program exits with status 1.
-When the coins are `Unconfirmed`, it says so on the standard output at the
-end.
 
 It is a program of its own, and not a command of `haskoin-store`, because
 it gives the whole process one arena of `malloc`: its steps take and free
@@ -644,8 +621,8 @@ The same, as rates inside 4 cores:
    with 4. Each `S.encode`, `runPutS` or `toLazyByteString` starts with a
    buffer of about 4 kB, which the runtime takes as a large object, under
    one lock for all the cores: several for each coin, and the cores
-   queued there. The bytes of a coin, of its value in the database and
-   of the records of the REST join are now made at their size
+   queued there. The bytes of a coin and of its value in the database
+   are now made at their size
    (`coinRecordBytes`, `unspentValBytes` of
    `Haskoin.Store.Bootstrap.Coins`; a property checks each against the
    encoder that it replaces). The step went from 129 s to 61 s with 24

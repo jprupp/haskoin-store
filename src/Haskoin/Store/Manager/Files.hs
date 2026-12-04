@@ -6,17 +6,14 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Where a store reads its blocks, decided at its start: block files of
--- its own, or the files of the node that it follows, read where they are
--- (@docs\/shared-files.md@).
+-- Where a store reads its blocks, decided at its start: the files of the
+-- node that it follows, read where they are (@docs\/shared-files.md@).
 --
 -- = The problem
 --
--- The owner's rule: a store shares the block files of a node on its
--- machine, and keeps none of its own; it keeps its own when it cannot
--- reach the node's files because the node is on another machine; a node
--- on its machine whose files it cannot read is an error, not a reason to
--- keep a second copy in silence; and @--own-blocks@ overrides the rule.
+-- The owner's rule: a store reads the block files of a node on its
+-- machine, and keeps none of its own; a node whose files it cannot read,
+-- or that it cannot find, is an error that says what to do.
 -- "Haskoin.Store.Node.Locate" holds the rule. This module asks the node
 -- what the rule needs ('decideFiles'), and starts the watch of the node's
 -- files for the follower ('startShared').
@@ -26,14 +23,10 @@
 -- 'decideFiles' runs before the database is opened, since the database
 -- opens the folder that it decides, and checks that it is the one that
 -- the database recorded ('Haskoin.Store.Database.BlockIndex.settleBlockMode').
--- When the rule needs the node (the node is on this machine, or a folder
--- was given), it asks the node's RPC for its log path and its best block,
--- again every @rpcWait@ while the node does not answer, as the link does;
--- a store with @--own-blocks@, and a store whose node is on another
--- machine with no folder given, ask nothing.
+-- It asks the node's RPC for its log path and its best block, again every
+-- @rpcWait@ while the node does not answer, as the link does.
 module Haskoin.Store.Manager.Files
-  ( StoreFiles (..),
-    blockModeOf,
+  ( blockModeOf,
     decideFiles,
     startShared,
   )
@@ -43,11 +36,9 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.ByteString.Char8 qualified as C
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text qualified as T
 import Haskoin (Network, hexToBlockHash)
-import Haskoin.Store.BlockFiles (StoreBlocks (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -58,59 +49,34 @@ import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink, rpcCalls)
 import Haskoin.Store.Node.Locate
   ( Ask (..),
     Decision (..),
-    Plan (..),
-    Reach (..),
     SharedFolder (..),
     describeDecision,
     locateFiles,
-    plan,
   )
 import Haskoin.Store.Node.Shared (Shared, openShared, settledOf)
 import Haskoin.Store.Node.Watch (describeWatchFailure, openWatchFolder)
 import Haskoin.Store.Startup (StartupError (..))
-import Network.HTTP.Client (host, parseRequest)
 import System.Directory (canonicalizePath)
 
--- | Where the store reads its blocks.
-data StoreFiles
-  = -- | block files of its own, in its blocks folder (@--blocks-dir@)
-    OwnStoreFiles
-  | -- | the node's, read where they are, with absolute paths
-    SharedStoreFiles !SharedFolder
-  deriving (Eq, Show)
+-- | What the database records of the node's folder.
+blockModeOf :: SharedFolder -> BlockMode
+blockModeOf shared = SharedFilesMode shared.blocks shared.index
 
--- | What the database records of it.
-blockModeOf :: StoreFiles -> BlockMode
-blockModeOf = \case
-  OwnStoreFiles -> OwnFilesMode
-  SharedStoreFiles shared -> SharedFilesMode shared.blocks shared.index
-
--- | Where the store reads its blocks: see the head of the module. Throws
--- a t'StartupError' that names both options when the rule refuses.
-decideFiles :: Network -> Logger -> Maybe FilePath -> Bool -> LinkConfig -> IO StoreFiles
-decideFiles net logger blocksFolder ownFiles lc = do
-  reach <- reachOf
-  let ask = Ask {network = net, reach, logPath = Nothing, blocksFolder, ownFiles}
-  decision <- case plan ask of
-    -- the rule needs nothing of the node
-    Decided d@(OwnFiles _) -> return d
-    _ -> do
-      (logPath, best) <- askNode
-      locateFiles ask {logPath} best
+-- | The node's folder that the store reads: see the head of the module.
+-- Throws a t'StartupError' that says what the operator can do when the
+-- rule refuses.
+decideFiles :: Network -> Logger -> Maybe FilePath -> LinkConfig -> IO SharedFolder
+decideFiles net logger blocksFolder lc = do
+  (logPath, best) <- askNode
+  decision <- locateFiles Ask {network = net, logPath, blocksFolder} best
   logAt LevelInfo logger (T.pack (describeDecision decision))
   case decision of
-    OwnFiles _ -> return OwnStoreFiles
     Refuse _ -> throwIO (StartupError (T.pack (describeDecision decision)))
     Share shared -> do
       blocks <- canonicalizePath shared.blocks
       index <- canonicalizePath shared.index
-      return (SharedStoreFiles SharedFolder {blocks, index})
+      return SharedFolder {blocks, index}
   where
-    reachOf = case lc.socket of
-      Just path -> return (ReachSocket path)
-      Nothing -> case parseRequest lc.url of
-        Just req -> return (ReachHost (C.unpack (host req)))
-        Nothing -> throwIO (StartupError ("The URL of the node's RPC cannot be read: " <> T.pack lc.url))
     -- the log path, if the node gives one, and the best block, asked again
     -- every rpcWait while the node does not answer
     askNode = do
@@ -150,9 +116,7 @@ decideFiles net logger blocksFolder ownFiles lc = do
 startShared :: Network -> SharedFolder -> DatabaseReader -> IO Shared
 startShared net shared db = do
   folder <- openWatchFolder net shared.blocks shared.index >>= either (refuse . describeWatchFailure) return
-  reader <- case db.blockFiles of
-    Just (NodeBlocks r) -> return r
-    _ -> refuse "The database was opened without the node's block files"
+  reader <- maybe (refuse "The database was opened without the node's block files") return db.blockFiles
   settled <-
     Q.getSettled db >>= \case
       Nothing -> return []

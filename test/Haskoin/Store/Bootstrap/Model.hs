@@ -4,10 +4,11 @@
 module Haskoin.Store.Bootstrap.Model
   ( Coin,
     chainOf,
+    placesOf,
     undoPlacesOf,
     plantUndo,
     copyFolder,
-    fromCopy,
+    stillFolder,
     replay,
     countOf,
     coinsOfDb,
@@ -15,9 +16,10 @@ module Haskoin.Store.Bootstrap.Model
   )
 where
 
-import Control.Monad (filterM, foldM, forM, unless)
-import Data.List (isPrefixOf)
-import Haskoin.Store.Bootstrap (Event, Failure, HandOver, Settings (..), Source (..), bootstrap)
+import Control.Monad (filterM, foldM, forM)
+import Haskoin.Store.Bootstrap (Source (..))
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Data.Bifunctor (first)
 import Data.Maybe (mapMaybe)
 import Data.Serialize qualified as S
@@ -30,10 +32,10 @@ import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Data.ByteString qualified as B
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Text (Text)
 import Database.RocksDB.Query (matchingAsListCF)
 import Haskoin
   ( Block (..),
+    BlockHash,
     BlockHeader (..),
     TxHash,
     BlockHeight,
@@ -90,6 +92,18 @@ chainOf net path = do
         readBlock folder.key file b.block.place b.block.hash
     either fail (pure . (,) b.block.height) block
 
+-- | Where each block of the best chain of a folder is, and its undo data,
+-- as the watch of a node's files gives them to the follower of a store.
+placesOf :: Network -> FilePath -> IO (Map BlockHash BlockFileVal)
+placesOf net path = do
+  folder <- openBlocksFolder net path
+  survey <- either (fail . show) pure =<< surveyFolder 2 folder
+  pure $
+    Map.fromList
+      [ (b.block.hash, BlockFileVal {block = b.block.place, undo = b.undo})
+      | b <- chainBlocks (bestChain survey.tree survey.pairing)
+      ]
+
 -- | Where the undo data of each block of the best chain of a folder is.
 undoPlacesOf :: Network -> FilePath -> IO [(BlockHeight, Place)]
 undoPlacesOf net path = do
@@ -104,23 +118,12 @@ copyFolder from to = do
   names <- filterM (doesFileExist . (from </>)) =<< listDirectory from
   mapM_ (\name -> copyFile (from </> name) (to </> name)) names
 
--- | A bootstrap from a copy of the files of a node's folder, made in the
--- folder of the store's block files when it is not there yet, as files of
--- the store's own ('OwnFiles'). A bootstrap reads only the folder of a
--- running node in place, and asks it to flush; a static copy of a folder,
--- which has no node, is given to the store as files of its own, as the
--- take of the files of a node did before the bootstrap read them in
--- place.
-fromCopy :: FilePath -> Settings -> (Event -> IO ()) -> IO (Either Failure HandOver)
-fromCopy node settings tell = do
-  there <- doesFileExist (settings.blocksDir </> "blk00000.dat")
-  unless there $ do
-    names <- filter taken <$> listDirectory node
-    createDirectoryIfMissing True settings.blocksDir
-    mapM_ (\name -> copyFile (node </> name) (settings.blocksDir </> name)) names
-  bootstrap settings {source = OwnFiles} tell
-  where
-    taken name = name == "xor.dat" || any (`isPrefixOf` name) ["blk", "rev"]
+-- | The source of a bootstrap from a folder that no node writes while the
+-- bootstrap runs: a copy of a node's folder, or a folder of a made-up
+-- chain ('Haskoin.Store.Bootstrap.StillFolder'), with its block index in
+-- it.
+stillFolder :: FilePath -> Source
+stillFolder blocks = StillFolder SharedFolder {blocks, index = blocks </> "index"}
 
 -- | Plants a false undo record in a folder: the record of the highest
 -- block, at this height at most, whose first spent output can be changed

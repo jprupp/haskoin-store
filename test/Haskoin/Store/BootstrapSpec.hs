@@ -4,7 +4,7 @@ import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM, forM_, when)
 import Data.Maybe (isJust)
 import Database.RocksDB.Query (retrieve)
-import Haskoin.Store.BlockFiles (StoreBlocks (..), closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..))
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Data.ByteString qualified as B
@@ -15,10 +15,9 @@ import Data.Map.Strict qualified as Map
 import Haskoin (Block (..), TxOut (..), btcRegTest, headerHash)
 import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
-import Haskoin.Store.Database.BlockIndex (getRawBlock, openStoreBlockFiles)
+import Haskoin.Store.Database.BlockIndex (getRawBlock)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Settled.RegtestData (changeByte, regtestFiles, withFolderOf)
 import Haskoin.Store.Settled.Build.Step (Step (..))
@@ -43,7 +42,6 @@ settingsIn node out margin =
   Settings
     { net = btcRegTest,
       source = NodeFolder SharedFolder {blocks = node, index = node </> "index"} (flushOf node),
-      blocksDir = out </> "blocks",
       indexDir = out </> "index",
       buildDir = out </> "build",
       dbDir = out </> "db",
@@ -116,11 +114,11 @@ spec = describe "bootstrap from the folder of a node" $ do
       opened settings.dbDir $ \reader -> do
         retrieve reader.db BlockModeKey `shouldReturn` Just (SharedFilesMode node (node </> "index"))
         files <- either (fail . show) pure =<< openNodeReader btcRegTest node
-        let inPlace = reader {blockFiles = Just (NodeBlocks files)}
+        let inPlace = reader {blockFiles = Just files}
         served <- forM blocks $ \(h, block) -> (h,) . isJust <$> getRawBlock inPlace (headerHash block.header)
         closeBlockReader files
         [h | (h, False) <- served] `shouldBe` [h | (h, _) <- blocks, h > handOver.height]
-      doesDirectoryExist settings.blocksDir `shouldReturn` False
+      doesDirectoryExist (out </> "blocks") `shouldReturn` False
       -- a second start does nothing
       again <- bootstrap settings (\_ -> modifyIORef' events (+ 1000000))
       fmap (\h -> (h.height, h.coins, h.amount)) again `shouldBe` Right (handOver.height, handOver.coins, handOver.amount)
@@ -130,19 +128,6 @@ spec = describe "bootstrap from the folder of a node" $ do
       before' <- filesOf node
       _ <- either (fail . describeFailure) pure =<< bootstrap (settingsIn node out 10) (\_ -> pure ())
       filesOf node `shouldReturn` before'
-  it "with files of the store's own, serves every block of the files, those above the end height too" $
-    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
-      blocks <- chainOf btcRegTest node
-      let settings = settingsIn node out 100
-      handOver <- either (fail . describeFailure) pure =<< fromCopy node settings (\_ -> pure ())
-      model <- either fail pure (replay btcRegTest handOver.height blocks)
-      (handOver.coins, handOver.amount) `shouldBe` countOf model
-      -- the storage module opens the folder with the key of the node
-      opened settings.dbDir $ \reader -> do
-        retrieve reader.db BlockModeKey `shouldReturn` Just OwnFilesMode
-        storeFiles <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
-        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock storeFiles (headerHash block.header)
-        length (filter (== Nothing) served) `shouldBe` 0
   describe "of a node's folder read in place" $ do
     it "stops, before the database, when the node started again since its first start" $
       withNodeFolder $ \node -> withFolderOf [] $ \out -> do

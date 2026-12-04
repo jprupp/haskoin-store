@@ -103,9 +103,6 @@ haskoinStoreVersion = "Unavailable"
 -- the list.
 data Config = Config
   { dir :: !FilePath,
-    -- | the folder of the block files; empty for @blocks@ in the folder
-    -- of the network in 'dir'
-    blocksDir :: !FilePath,
     host :: !String,
     port :: !Int,
     socketPath :: !FilePath,
@@ -140,7 +137,6 @@ data Config = Config
     nodeRpcSocket :: !String,
     nodeZmq :: !String,
     nodeBlocks :: !String,
-    ownBlocks :: !Bool,
     tlsCert :: !String,
     tlsKey :: !String,
     bloom :: !Bool,
@@ -163,8 +159,6 @@ defConfig :: IO Config
 defConfig = do
   dir <-
     getDir
-  blocksDir <-
-    env "BLOCKS_DIR" "" pure
   host <-
     env "HOST" "*" pure
   port <-
@@ -231,8 +225,6 @@ defConfig = do
     env "NODE_ZMQ" "" pure
   nodeBlocks <-
     env "NODE_BLOCKS" "" pure
-  ownBlocks <-
-    env "OWN_BLOCKS" False parseBool
   bloom <-
     env "BLOOM" True parseBool
   noWeb <-
@@ -336,18 +328,6 @@ config c = do
         <> helpEnv "DIR" "Data directory"
         <> showDefault
         <> value c.dir
-  blocksDir <-
-    strOption $
-      metavar "DIRECTORY"
-        <> long "blocks-dir"
-        <> helpEnv
-          "BLOCKS_DIR"
-          ( unwords
-              [ "Folder of the block files of the store, in the format of the nodes",
-                "(default: blocks in the folder of the network)"
-              ]
-          )
-        <> value c.blocksDir
   host <-
     strOption $
       metavar "ADDRESS"
@@ -691,23 +671,13 @@ config c = do
         <> helpEnv
           "NODE_BLOCKS"
           ( unwords
-              [ "The blocks folder of the node of --node-rpc, which the store reads in place and keeps no",
-                "block files of its own. Without it, a node on this machine is found by its log path, and",
-                "the store refuses to start if it cannot read the node's files; a node on another machine",
-                "makes the store keep its own files in --blocks-dir"
+              [ "The blocks folder of the node of --node-rpc, which the store reads in place: it keeps no",
+                "block files of its own and writes none. Without it, the folder is found by the node's log",
+                "path. The node must run on this machine, and the store refuses to start if it cannot read",
+                "the node's files"
               ]
           )
         <> value c.nodeBlocks
-  ownBlocks <-
-    flag c.ownBlocks True $
-      long "own-blocks"
-        <> helpEnv
-          "OWN_BLOCKS"
-          ( unwords
-              [ "Keep block files of the store's own in --blocks-dir, taken over the node's RPC, even when",
-                "the node is on this machine: a second copy of the chain"
-              ]
-          )
   tlsCert <-
     strOption $
       metavar "FILE"
@@ -833,11 +803,6 @@ main = handle startupError $ do
       ]
   when (not (null c.nodeZmq)) $
     either (misconfigured . T.pack) (const (return ())) (parseZmqAddress c.nodeZmq)
-  when (not (null c.nodeBlocks) && c.ownBlocks) $
-    misconfigured . T.unwords $
-      [ "--node-blocks (or NODE_BLOCKS) and --own-blocks (or OWN_BLOCKS) cannot be given together:",
-        "the store reads the node's files, or keeps its own"
-      ]
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
@@ -886,7 +851,6 @@ run cfg =
       withStore
         StoreConfig
           { db = dir </> "db",
-            blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
             -- where haskoin-store-bootstrap leaves the settled files
             settled =
               Just
@@ -916,7 +880,6 @@ run cfg =
             followRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
             followZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
             followBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
-            ownBlocks = cfg.ownBlocks,
             clocks = defaultClocks,
             stats = stats,
             bloom = cfg.bloom,

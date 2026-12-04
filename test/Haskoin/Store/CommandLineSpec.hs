@@ -45,7 +45,7 @@ spec = do
     it "is refused without --node-rpc, over which what the node publishes is fetched" $
       withProgram $ \run ->
         refused "what the node publishes is fetched over its RPC" =<< run [] zmq
-  describe "The options of the peer-to-peer mode" $ do
+  describe "The options of the peer-to-peer mode and of block files of the store's own" $ do
     let gone =
           [ ("--discover", []),
             ("--peer", ["127.0.0.1:18444"]),
@@ -67,7 +67,9 @@ spec = do
             ("--max-peer-life", ["60"]),
             ("--mempool-wait", ["20"]),
             ("--max-mempool", ["300"]),
-            ("--mempool-timeout", ["14"])
+            ("--mempool-timeout", ["14"]),
+            ("--own-blocks", []),
+            ("--blocks-dir", ["/srv/blocks"])
           ]
     it "are gone: each is refused as unknown, and none is in the help" $
       withProgram $ \run -> do
@@ -80,27 +82,16 @@ spec = do
               out `shouldNotSatisfy` ((name <> " ") `isInfixOf`)
           )
           gone
-  describe "The node's block files, --node-blocks or NODE_BLOCKS, and --own-blocks or OWN_BLOCKS" $ do
-    let rpc = ["--node-rpc", "http://user:password@127.0.0.1:1/", "--node-zmq", "tcp://127.0.0.1:1"]
-        refused why (code, _, err) = do
-          code `shouldBe` ExitFailure 1
-          unwords (words err) `shouldSatisfy` (why `isInfixOf`)
-    it "are in the help, with their variables and what each does" $
+  describe "The node's block files, --node-blocks or NODE_BLOCKS" $
+    it "are in the help, with the variable and what the store does with them" $
       withProgram $ \run -> do
         (code, out, _) <- run [] ["--help"]
         code `shouldBe` ExitSuccess
         let text = unwords (words out)
         text `shouldSatisfy` ("--node-blocks DIR" `isInfixOf`)
         text `shouldSatisfy` ("[env: NODE_BLOCKS]" `isInfixOf`)
-        text `shouldSatisfy` ("reads in place and keeps no block files of its own" `isInfixOf`)
-        text `shouldSatisfy` ("--own-blocks" `isInfixOf`)
-        text `shouldSatisfy` ("[env: OWN_BLOCKS]" `isInfixOf`)
-        text `shouldSatisfy` ("a second copy of the chain" `isInfixOf`)
-    it "refuse the folder of a node with files of the store's own, from options or variables" $
-      withProgram $ \run -> do
-        let both = "cannot be given together: the store reads the node's files, or keeps its own"
-        refused both =<< run [] (rpc <> ["--node-blocks", "/var/lib/bitcoind/blocks", "--own-blocks"])
-        refused both =<< run [("NODE_BLOCKS", "/b"), ("OWN_BLOCKS", "true")] rpc
+        text `shouldSatisfy` ("which the store reads in place: it keeps no block files of its own" `isInfixOf`)
+        text `shouldSatisfy` ("The node must run on this machine" `isInfixOf`)
 
 -- | Run an action with a way to run the program: with variables added to
 -- the environment of the tests, less any of the program's that the
@@ -115,7 +106,8 @@ withProgram action = do
   if not built
     then pendingWith ("The program is not built at " <> program)
     else do
-      outer <- filter ((`notElem` ["NODE_RPC", "NODE_ZMQ", "NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
+      let theirs = ["NODE_RPC", "NODE_ZMQ", "NODE_BLOCKS", "OWN_BLOCKS", "BLOCKS_DIR"]
+      outer <- filter ((`notElem` theirs) . fst) <$> getEnvironment
       action $ \vars args ->
         readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""
 

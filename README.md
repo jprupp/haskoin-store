@@ -90,7 +90,7 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
 | Area            | What you get                                                                                |
 | --------------- | ------------------------------------------------------------------------------------------- |
 | Networks        | Bitcoin and Bitcoin Cash: mainnet, testnets and regtest                                     |
-| Node            | Follows Bitcoin Core or Bitcoin Cash Node over its JSON-RPC and ZeroMQ, and reads its block files in place when it runs on the same machine ([The node](#the-node)) |
+| Node            | Follows Bitcoin Core or Bitcoin Cash Node on the same machine over its JSON-RPC and ZeroMQ, and reads its block files in place ([The node](#the-node)) |
 | Addresses       | Balances, transactions and unspent outputs (UTXO) of any address, alone or many at once      |
 | Xpubs           | Balances, transactions and UTXO of extended public keys, for legacy, nested SegWit and native SegWit addresses, from the fleet's cache in Redis |
 | Tokens          | CashTokens on Bitcoin Cash: the tokens of every output, token balances of addresses, and the holders, transactions and UTXO of each category |
@@ -117,9 +117,10 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
 The store needs two things that run beside it:
 
 - **A full node** of the network: Bitcoin Core for `btc` and its test
-  networks, Bitcoin Cash Node for `bch` and its. It must not be pruned,
-  and it must publish its ZeroMQ messages. For Bitcoin Core on this
-  machine, in `bitcoin.conf`:
+  networks, Bitcoin Cash Node for `bch` and its, on this machine: the
+  store reads its block files where they are. It must not be pruned,
+  and it must publish its ZeroMQ messages. For Bitcoin Core, in
+  `bitcoin.conf`:
 
   ```ini
   rpcuser=haskoin
@@ -140,22 +141,31 @@ git clone https://github.com/jprupp/haskoin-store.git
 cd haskoin-store
 docker build -t haskoin-store .
 docker run -d --name valkey --network host valkey/valkey
+sudo install -d -o bitcoin -g bitcoin /srv/haskoin-store
 docker run -d --name haskoin-store --network host \
+  --user "$(id -u bitcoin):$(id -g bitcoin)" \
   -e NET=btc \
   -e NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ \
   -e NODE_ZMQ=tcp://127.0.0.1:28332 \
-  -e OWN_BLOCKS=true \
-  -v haskoin-store-data:/home/haskoin/.haskoin-store \
+  -v /home/bitcoin/.bitcoin:/node:ro \
+  -e NODE_BLOCKS=/node/blocks \
+  -v /srv/haskoin-store:/data \
+  -e DIR=/data \
   haskoin-store
 curl -s 'http://localhost:3000/block/best' | jq
 ```
 
-`OWN_BLOCKS=true` because the container cannot read the node's block
-files: the store keeps a copy of its own, taken over the RPC
-([Shared block files](#shared-block-files)). The first sync takes every
-block of the node's chain, in order, which takes a long time and a lot of
-disk; [the bootstrap](#the-bootstrap-build) is the fast way. The API
-answers while it syncs; `/health` says how far it is.
+The store reads the node's block files where they are, and keeps none of
+its own ([Shared block files](#shared-block-files)). So the container
+mounts the node's data directory read-only, and runs as a user that can
+read it: for Bitcoin Core, the node's own user (`bitcoin` here, with its
+data in `/home/bitcoin/.bitcoin`), since the node makes its files
+readable by that user alone ([The node](#the-node)). The data of the
+store then goes in a folder that this user can write, `/srv/haskoin-store`.
+A container that cannot read the node's files does not start, and says
+which folder it tried. The first sync takes every block of the node's
+chain, in order, which takes a long time; [the bootstrap](#the-bootstrap-build)
+is the fast way. The API answers while it syncs; `/health` says how far it is.
 
 ## Building from source
 
@@ -206,13 +216,12 @@ to keep its password out of the list of processes. The store takes the
 node's best chain and the node's mempool, and gives the node every
 transaction that a client posts ([docs/node.md](docs/node.md)).
 
-A node on the same machine, reached at a loopback address or through
-`--node-rpc-socket`, shares its block files with the store, which keeps
-none of its own ([Shared block files](#shared-block-files)). Data goes in
-a directory named after the network inside `--dir`, so one data
-directory can hold several networks: the database in `db`, the settled
-files of a bootstrap in `settled`, and the block files of the store, when
-it keeps its own, in `blocks` (`--blocks-dir` puts them elsewhere).
+The node must run on the same machine: the store reads its block files
+where they are, keeps none of its own, and does not start if it cannot
+read them ([Shared block files](#shared-block-files)). Data goes in a
+directory named after the network inside `--dir`, so one data directory
+can hold several networks: the database in `db`, and the settled files of
+a bootstrap in `settled`.
 
 It needs a Redis or Valkey server, at `redis://localhost:6379` unless
 `--redis-url` names another, and stops at start with a message if there is
@@ -249,27 +258,23 @@ to the address. A missing topic shows only as what the store then does
 not hear. Bitcoin Core writes a Unix socket `unix:/run/node/zmq.sock`
 and Bitcoin Cash Node `ipc:///run/node/zmq.sock`; the store takes both
 forms ([docs/node.md](docs/node.md), "Setting it up"). The socket has no
-password: keep it on the machine of the node, or on a network that you
-trust.
+password: keep it on the machine of the node and the store.
 
 **JSON-RPC.** These are all the methods that the store and the bootstrap
-call, by mode (from `Haskoin.Store.Node.Link`, `Mirror.Node`,
-`Manager.Files`, `Bootstrap.Node` and `sendNode` of `Haskoin.Store.Web`):
+call (from `Haskoin.Store.Node.Link`, `Mirror.Node`, `Manager.Files`,
+`Bootstrap.Node` and `sendNode` of `Haskoin.Store.Web`). Neither asks the
+node for a block: both read blocks in the node's files.
 
-| Mode | Methods |
+| Program | Methods |
 | --- | --- |
-| `haskoin-store`, in every mode | `getblockchaininfo`, `getnetworkinfo`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getrawmempool`, `getrawtransaction`, `sendrawtransaction`; on Bitcoin Cash Node also `getdsprooflist` |
-| `haskoin-store` reading the node's files in place | also `getrpcinfo`, at start, to find and check the node's folder |
-| `haskoin-store` with block files of its own (`--own-blocks`, or a node on another machine) | also `getblock` |
-| `haskoin-store-bootstrap --node-blocks` (the node's folder in place) | `getbestblockhash`, `getrpcinfo`, `gettxoutsetinfo` |
-| `haskoin-store-bootstrap --node-rest`, or from the store's own files | with `--node-rpc`: `getbestblockhash`, `gettxoutsetinfo`; without it, none |
+| `haskoin-store` | `getblockchaininfo`, `getnetworkinfo`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getrawmempool`, `getrawtransaction`, `sendrawtransaction`; `getrpcinfo`, at start, to find and check the node's folder; on Bitcoin Cash Node also `getdsprooflist` |
+| `haskoin-store-bootstrap` | `getbestblockhash`, `getrpcinfo`, `gettxoutsetinfo` |
 
-So a user of the RPC that the store alone may use, with every mode, is
-for Bitcoin Core
+So a user of the RPC that both programs may use is for Bitcoin Core
 
 ```ini
 # One line: two lines for one user would keep only the methods that both name.
-rpcwhitelist=haskoin:getblockchaininfo,getnetworkinfo,getbestblockhash,getblockhash,getblockheader,getblock,getrawmempool,getrawtransaction,sendrawtransaction,getrpcinfo,gettxoutsetinfo
+rpcwhitelist=haskoin:getblockchaininfo,getnetworkinfo,getbestblockhash,getblockhash,getblockheader,getrawmempool,getrawtransaction,sendrawtransaction,getrpcinfo,gettxoutsetinfo
 ```
 
 and for Bitcoin Cash Node the same list with `getdsprooflist`. Both nodes
@@ -285,23 +290,19 @@ Node). The store then says that the node does not answer its RPC, without
 the name of the method; the node's `debug.log` names it: "RPC User
 haskoin not allowed to call method …".
 
-**REST.** The node's REST interface (`-rest=1`) is needed only by
-`haskoin-store-bootstrap --node-rest`, for a node whose files this
-machine cannot read. The server never uses it.
-
 **Coin statistics.** The bootstrap checks the coins that it built against
 the node's, which needs `-coinstatsindex=1` on the node: without it, the
 bootstrap cannot be checked ([The bootstrap build](#the-bootstrap-build)).
 
-**The permissions of the node's files.** A store on the node's machine
-reads the node's `blocks` folder in place: `blk*.dat`, `rev*.dat`,
-`xor.dat` on Bitcoin Core, and the block index in `blocks/index`.
+**The permissions of the node's files.** The store reads the node's
+`blocks` folder in place: `blk*.dat`, `rev*.dat`, `xor.dat` on Bitcoin
+Core, and the block index in `blocks/index`. It never writes there, and
+keeps no copy of its own: the chain is on the machine once.
 
 - **Bitcoin Core** sets the umask 0077 when it starts, whatever it is
   given (`SetupEnvironment` in `src/common/system.cpp`), and has no
-  option to change it. Its files can be read by its own user only. Run
-  the store as the node's user, or give it `--own-blocks` for a copy of
-  its own.
+  option to change it. Its files can be read by its own user only: run
+  the store as the node's user.
 - **Bitcoin Cash Node** does the same unless it is started with
   `-sysperms` (`AppInitBasicSetup` in `src/init.cpp`). With it, the files
   that it makes take the umask of its process, so a group that the
@@ -474,12 +475,10 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | --- | --- | --- | --- |
 | `-n`, `--net` | `NET` | `bch` | Network: `btc`, `bch`, the testnets `btctest4`, `bchtest4`, `bchtest3` and `btctest` (Bitcoin testnet3, deprecated), or regtest `btcreg`, `bchreg` |
 | `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory |
-| `--blocks-dir` | `BLOCKS_DIR` | `blocks` in the folder of the network | Folder of the block files of the store, in the format of the nodes, when it keeps its own ([The block files](#the-block-files)); an empty folder for a new database |
 | `--node-rpc` | `NODE_RPC` | none: needed | JSON-RPC URL of the node to follow, such as `http://user:password@127.0.0.1:8332/`. The store takes the node's best chain and its mempool over it, unchecked, and publishes transactions through it ([The node](#the-node), [docs/node.md](docs/node.md)). Needed, with `--node-zmq` |
-| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat. A node reached this way is on this machine |
+| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat |
 | `--node-zmq` | `NODE_ZMQ` | none: needed | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock` (`unix:/run/node/zmq.sock` is the same): the store hears of a transaction and of a block as the node takes them. The topics to publish there are in [The node](#the-node). Needed with `--node-rpc`, and needs it |
-| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, a node on this machine is found by the log path that its `getrpcinfo` gives, and the store refuses to start if it cannot read the node's files; a node on another machine makes the store keep its own files in `--blocks-dir`. Refused with `--own-blocks` |
-| `--own-blocks` | `OWN_BLOCKS=true` | off | Keep block files of the store's own in `--blocks-dir`, taken over the node's RPC, even when the node is on this machine: a second copy of the chain |
+| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, the folder beside the log that the node's `getrpcinfo` names. The store refuses to start if it cannot find or read the node's files, naming the folder that it tried |
 | `--fold-depth` | `FOLD_DEPTH` | `144` | For a store started from a bootstrap: blocks the tip layer keeps above the settled files, the deepest reorganisation it follows; 100 at least ([docs/tip-layer.md](docs/tip-layer.md)) |
 | `--fold-every` | `FOLD_EVERY` | `6` | For a store started from a bootstrap: blocks that each fold moves into the settled files |
 
@@ -587,7 +586,7 @@ The `node` section says how the store stands with its node
 
 ```json
 "node": {"rpc": true, "zmq": true, "synced": true, "following": true,
-         "embedded": false, "shared": true, "ok": true, "text": "The node answers its RPC. …"}
+         "embedded": false, "ok": true, "text": "The node answers its RPC. …"}
 ```
 
 | Field | What it says |
@@ -597,7 +596,6 @@ The `node` section says how the store stands with its node
 | `synced` | The node is out of its initial block download, as it last said. A check |
 | `following` | The store follows the node's chain: its follower has not stopped. A check. When it is `false`, `stop` says why, in one sentence |
 | `embedded` | The store runs the node itself: always `false` for now. Decides nothing |
-| `shared` | The store reads the node's block files and keeps none of its own. Decides nothing |
 | `ok` | Every check passes |
 
 Each request of `/health` makes the store ask the node how it stands
@@ -950,7 +948,7 @@ full node ─────────────► follower ──► RocksDB 
   chain. When the node says that its chain moved, it asks the node's RPC
   where the chain is, takes back the blocks that the node left, and
   imports the blocks that it lacks, each read from the node's files in
-  place or with `getblock` ([docs/node.md](docs/node.md)). It checks no
+  place ([docs/node.md](docs/node.md)). It checks no
   rule of the chain: only that the bytes are the block that it asked for.
   Each block is one atomic RocksDB batch, so a crash never leaves a
   half-written block.
@@ -1103,57 +1101,53 @@ The layout of the keys is described in `Haskoin.Store.Database.Types`.
 
 ### The block files
 
-A store that follows a node on its machine reads the node's block files
-([Shared block files](#shared-block-files)). A store whose node is on
-another machine, or one started with `--own-blocks`, takes each block
-over the node's RPC (`getblock`), and keeps every block that it imports,
-and the coins that each block spent, in a folder of its own: `blk*.dat`
-and `rev*.dat`, byte
-for byte as Bitcoin Core and Bitcoin Cash Node write them, with an
-`xor.dat` key of its own on Bitcoin. The database says where each block
-is, and a raw block (`/block/:hash/raw`,
+The store keeps no block files of its own: every block that it imports,
+and the coins that each block spent, are in the node's `blk*.dat` and
+`rev*.dat`, which it reads where they are
+([Shared block files](#shared-block-files)). The database says where
+each block and its undo record are in them, written in the batch of the
+block's import, and a raw block (`/block/:hash/raw`,
 `/blockchain/rawblock/:hash?format=hex` and the other raw blocks) is one
-read of a file, whose header must hash to the block asked for: the
-files of a node can hold other blocks where the database recorded one,
-after the node crashed, and a store never answers with them
-([docs/shared-files.md](docs/shared-files.md)). The store syncs its own files to the disk before the
-database names them, so a crash leaves nothing half written that the
-database points at. Bitcoin Core can rebuild its chain from a copy of the
-folder with `-reindex`.
+read of a file, whose header must hash to the block asked for: the files
+of a node can hold other blocks where the database recorded one, after
+the node crashed, and a store never answers with them
+([docs/shared-files.md](docs/shared-files.md)).
 
-- **Room on the disk**: as much as a node's `blocks` folder, not pruned.
-- **One folder, one store**: a new database refuses a folder that has
-  block files already, such as a node's.
-- **The cost**: two syncs of the disk for each block imported.
+- **Room on the disk**: none for the blocks, which are in the node's
+  folder, not pruned: the chain is on the machine once.
+- **The cost**: no write of a block; one read of the node's files for a
+  raw block, and one more of an undo record for the transactions of a
+  block.
 
-`docs/block-files.md` has the design, what a restart repairs, and what
-later phases will do with the files.
+`docs/block-files.md` has the reader, why it never writes, the places in
+the database, and what later phases will do with the files.
 
 ### Shared block files
 
-A store that follows a node on its own machine (`--node-rpc`) keeps no
-block files: it reads the node's `blk*.dat` and `rev*.dat` where they
-are, and never writes, renames, truncates or locks anything in the
-node's folder. The folder is `--node-blocks`, or else the `blocks`
-folder beside the log that the node's `getrpcinfo` names, checked to be
-the node's (its first block is the genesis block of the network, a file
+The store reads the node's `blk*.dat` and `rev*.dat` where they are,
+and never writes, renames, truncates or locks anything in the node's
+folder. The folder is `--node-blocks`, or else the `blocks` folder
+beside the log that the node's `getrpcinfo` names, checked to be the
+node's (its first block is the genesis block of the network, a file
 holds the node's best block, and its block index is beside it).
 
-- **A node on another machine** (a host that is not a loopback one):
-  the store keeps its own files, taken over the RPC, as above.
-- **A node on this machine whose files the store cannot read**: the
-  store does not start, and says to give the folder with
-  `--node-blocks`, to let its user read the node's data directory, or to
-  pass `--own-blocks` for a second copy of the chain. Bitcoin Core makes
-  its files readable by its own user only, so the store runs as that
-  user; Bitcoin Cash Node can share them with a group (`-sysperms`):
-  see the permissions in [The node](#the-node).
+- **The node must run on this machine, with files that the store can
+  read.** Otherwise the store does not start: it names the folder that
+  it tried, and says to give the folder with `--node-blocks` if it is
+  elsewhere, and to run the store as the node's user or give the store's
+  user read access. Bitcoin Core makes its files readable by its own
+  user only, so the store runs as that user; Bitcoin Cash Node can share
+  them with a group (`-sysperms`): see the permissions in
+  [The node](#the-node). A node on another machine meets the same
+  refusal: the store does not ask where the node is, only whether its
+  files are found and can be read.
 - **The bootstrap reads the same files**: `haskoin-store-bootstrap
   --node-blocks` builds the store from the node's folder in place, and the
   store then follows the node from the same files (below).
-- **The choice is kept**: the database records it at the first start,
+- **The folder is kept**: the database records it at the first start,
   and a start that would read another folder is refused with what to do
-  (start with the same choice, or bootstrap a new database).
+  (name the recorded folder with `--node-blocks` if it is still the
+  node's, or bootstrap a new database).
 - **What can move**: a node that is killed writes again, after it starts,
   the blocks that it had not flushed, at other places. The store folds a
   block into its settled files only once the node has flushed its places
@@ -1221,27 +1215,24 @@ the database, with the place of every block.
   node's, and asks the node to flush once it has read the files, so that
   a node that starts again cannot change what it read. The check of the
   coins needs `-coinstatsindex=1` on the node.
-- **A node whose files this machine cannot read**: `--node-rest URL`
-  takes the blocks from its REST interface (`-rest=1`) into block files of
-  the store's own, in `--blocks-dir`. The store keeps its own files from
-  then on: start it with `--own-blocks` if its node is on this machine,
-  since the database records where its blocks are.
+- **What it writes**: the settled files and the database, in `--dir`,
+  and temporary files in `--build-dir`. Nothing in the node's folder, and
+  no block file: the database names the places of the blocks in the
+  node's files, so the store that follows must read the same folder.
 
-Without `--node-rpc`, the coins are not checked, and the program says
-plainly that they are unverified.
+Without `--node-rpc` the program does not start: it needs the node to
+find and check its folder, to flush it, and to check the coins.
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--net` | `NET` | none: needed | Network of the node |
-| `--node-blocks` | `NODE_BLOCKS` | none | The `blocks` folder of a node on this machine, read in place: nothing is copied, and the store then reads the same files. Needs `--node-rpc`. Without it, the block files already in the store's folder |
-| `--node-rest` | `NODE_REST` | none | The REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
+| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node of `--node-rpc`, on this machine, read in place: nothing is copied or written, and the store then reads the same files |
 | `--dir` | `DIR` | none: needed | Data directory of the store, as `--dir` of `haskoin-store` |
-| `--blocks-dir` | `BLOCKS_DIR` | `DIR/NET/blocks` | Folder of the store's block files |
 | `--build-dir` | `BUILD_DIR` | `DIR/NET/bootstrap` | Folder of the temporary files, removed at the end |
 | `--cores` | `CORES` | all | Cores to use |
 | `--memory` | `MEMORY` | half of what is available | Memory to use, such as `24G` |
 | `--margin` | `MARGIN` | `100` | Blocks below the best block of the files where the bootstrap ends |
-| `--node-rpc` | `NODE_RPC` | none | RPC of the node, such as `http://user:password@127.0.0.1:8332`, to check the coins against |
+| `--node-rpc` | `NODE_RPC` | none: needed | RPC of the node, such as `http://user:password@127.0.0.1:8332`: where its files are, the flush of its files, and the coins to check against |
 | `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket of that RPC |
 | `--keep` | `KEEP` | off | Keep the temporary files at the end |
 | `--bench` | `BENCH` | off | Print the cost of each step at the end |
@@ -1256,8 +1247,8 @@ is trusted, what was measured, and what is not written yet.
 
 ### A database of another version
 
-This is version 26 of the database, which says whether the store keeps
-block files of its own or reads its node's (`docs/shared-files.md`). **The
+This is version 26 of the database, which records the node's folder
+whose block files the store reads (`docs/shared-files.md`). **The
 store converts no database of another version**: it refuses one when it
 starts, says so, and leaves it as it was. Remove the database folder, or
 point the store at a new data directory (`--dir`), and make the store
@@ -1339,7 +1330,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Mirror.Node` | What the mirror asks the node: its mempool, its transactions, the transactions given back, the double-spend proofs |
 | `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
 | `Haskoin.Store.NodeRpc`, `Haskoin.Store.NodeZmq` | The JSON-RPC client of a node, and a ZeroMQ subscriber written on the store's own sockets, with no library |
-| `Haskoin.Store.Node.Locate` | Whether a store shares the block files of its node, and where they are: the rule, pure, and the check of a folder |
+| `Haskoin.Store.Node.Locate` | Where the block files of the store's node are, and whether the store can read them: the rule, pure, and the check of a folder |
 | `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
 | `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved, what may be folded |
 | `Haskoin.Store.Manager.Files` | Where a store reads its blocks, decided at its start, and the start of the watch |
@@ -1357,11 +1348,10 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Bootstrap` | The bootstrap build: the steps, their markers, the check of the coins and the hand-over |
 | `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, counted with their amounts, and loaded into the database |
 | `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, its log path, a flush of its files, and the count and amount of its coins |
-| `Haskoin.Store.Bootstrap.Rest` | The blocks of a node's REST interface into block files, and the undo records completed by a join of every input with the transaction that it spends |
 | `Haskoin.Store.Settled.Build.*` | The settled files, step by step: the scan, the join of spends and outputs, the ids, the addresses |
 | `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |
 | `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |
-| `Haskoin.Store.BlockFiles` | The block and undo files of the store, in the format of the nodes: writing, reading, rolling, repairs |
+| `Haskoin.Store.BlockFiles` | The reader of the node's block and undo files, which reads records at their places and has no function that writes |
 | `Haskoin.Store.NodeFiles` | The records of the block and undo files of either node: the mask, the walk of a file, a block, the checksum and the coins of an undo record, and the same records written |
 | `Haskoin.Store.NodeFiles.ChainMap` | The map of the chain from a node's files: which blocks are the main chain, where each is, and where its undo record is (with `BlockTable` and `HashIndex`, its columns) |
 | `Haskoin.Store.NodeFiles.Compress` | The compact forms in which the nodes write a coin: amounts, scripts and the numbers of the disk formats |
@@ -1913,7 +1903,7 @@ modules, whose groups are shared out between the processes:
 - `Haskoin.Store.PoolKept`: the pool kept across a loss of Redis;
 - `Haskoin.Store.EndToEnd`: a store against each node, end to end;
 - `Haskoin.Store.Node.WatchNode` and `Haskoin.Store.SharedNode`: the
-  watch of a node's files and a store that shares them, a node killed and
+  watch of a node's files and a store that reads them, a node killed and
   started again in some;
 - `Haskoin.Store.Fleet.Decide`, `Haskoin.Store.Fleet.XPubDecide`,
   `Haskoin.Store.Fleet.Redis` and `Haskoin.Store.Fleet.Leaving`: the

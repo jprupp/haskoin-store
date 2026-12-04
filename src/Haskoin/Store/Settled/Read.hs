@@ -196,10 +196,10 @@ data Generation = Generation
     keyOf :: KeyOf
   }
 
--- | Opens the settled files of a folder, on the block files of the store
+-- | Opens the settled files of a folder, on the block files of the node
 -- in another, with the action that closes them. The folder of the block
--- files is the one that the table of blocks names places in: the store's
--- own (@docs\/block-files.md@).
+-- files is the one that the table of blocks names places in: the node's,
+-- which the bootstrap read (@docs\/block-files.md@).
 openGeneration :: Network -> FilePath -> FilePath -> IO (Either OpenFailure (Generation, IO ()))
 openGeneration network settled blocks = do
   folder <- openBlocksFolder network blocks

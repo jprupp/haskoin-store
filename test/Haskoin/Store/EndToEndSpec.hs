@@ -37,8 +37,7 @@ import Haskoin (BlockHeight, Network, XPubKey, addrToText, deriveXPubKey, makeXP
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store (StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Model (fromCopy)
-import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, tokens, varied)
+import Haskoin.Store.Bootstrap.NodeSpec (liveSettings, tokens, varied)
 import Haskoin.Store.Common (childKey, deriveFunction)
 import Haskoin.Store.Data (DeriveType (..))
 import Haskoin.Store.Integration.Image (podmanReady)
@@ -112,9 +111,10 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
   forM_ [(0, 0), (0, 1), (0, 2), (1, 0)] $ \(ch, i) -> xkey.at ch i >>= \a -> sendTo node a 2000000
   void (generateTo node 8 miner)
   withSystemTempDirectory "haskoin-store-end-to-end" $ \dir -> do
-    copyBlocks p kind (dir </> "node")
-    let settings = settingsIn net (dir </> "boot") (asked net node)
-    handOver <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ())
+    -- the node's folder, read in place, as the store that follows it
+    -- reads it
+    settings <- liveSettings net node (dir </> "boot")
+    handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
     withTestLog $ \logger recent -> do
       -- each store is a fleet of its own, with a Valkey of its own: a
       -- store without one answers 503 to every route
@@ -122,7 +122,6 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           booted =
             (config (dir </> "boot-store") "redis-boot")
               { db = settings.dbDir,
-                blocks = settings.blocksDir,
                 settled = Just (settledConfig settings.indexDir)
               }
           synced = config (dir </> "genesis-store") "redis-genesis"
@@ -217,7 +216,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           length evA `shouldSatisfy` (> 0)
   where
     c = nodeContainer kind
-    indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
+    indexed = c {command = c.command <> ["-coinstatsindex=1"]}
     containers = [indexed, valkey "redis-boot", valkey "redis-genesis"]
     name' = show kind <> ":"
     describe' (path, (sa, a), (sb, b)) =

@@ -24,7 +24,7 @@
 -- == What is read
 --
 -- Only the blocks from the first one where an output may hold tokens
--- ('firstTokenHeight', one above @upgrade9Height@ of Bitcoin Cash Node):
+-- (@firstTokenHeight@, one above @upgrade9Height@ of Bitcoin Cash Node):
 -- each block is decoded with haskoin-core, with its undo record, which
 -- gives the script of every output that it spends. An
 -- output of a lower block with a valid token prefix is left out: the node

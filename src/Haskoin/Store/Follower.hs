@@ -42,15 +42,11 @@
 --
 -- = Where the blocks come from, and go
 --
--- A store with block files of its own ('FromRpc') takes each block from
--- @getblock HASH 0@, and the importer ("Haskoin.Store.BlockStore.Import")
--- writes it to those files as every block
--- ('Haskoin.Store.Logic.importBlock').
---
--- A store that shares its node's files ('FromFiles',
--- @docs\/shared-files.md@) reads each block where the node wrote it
--- ("Haskoin.Store.Node.Shared"), and the import records its places, block
--- and undo record, in the same batch: nothing is copied. Before each walk
+-- The store keeps no block files of its own (@docs\/shared-files.md@):
+-- it reads each block where the node wrote it ("Haskoin.Store.Node.Shared"),
+-- and the import records its places, block and undo record, in the same
+-- batch ('Haskoin.Store.Logic.importBlockAt'): nothing is copied, and
+-- nothing is written to the node's files. Before each walk
 -- it updates its watch of the node's files, and at the first walk, after
 -- each new session of the link, after the node started again, and when
 -- the update found an answer that no longer holds, it checks the place
@@ -92,7 +88,6 @@
 -- right again.
 module Haskoin.Store.Follower
   ( FollowerConfig (..),
-    BlockSource (..),
     Follower (..),
     Stopped (..),
     StopKind (..),
@@ -178,8 +173,8 @@ import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Follow (Outcome (..), Problem, Seen (..), Tip (..), Walk (..), describeProblem, walk)
 import Haskoin.Store.Follow qualified as Follow
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Logic (ImportException, importBlock, revertBlock)
-import Haskoin.Store.Node.Link (NodeLink, bestSeen, blockOf, hashesAt, headerAt, seenOf)
+import Haskoin.Store.Logic (ImportException, importBlockAt, revertBlock)
+import Haskoin.Store.Node.Link (NodeLink, bestSeen, hashesAt, headerAt, seenOf)
 import Haskoin.Store.Node.Shared
   ( Fetched (..),
     Recorded (..),
@@ -203,21 +198,12 @@ import NQE (publish)
 data FollowerConfig = FollowerConfig
   { importer :: !ImporterConfig,
     link :: !NodeLink,
-    -- | where the blocks come from
-    source :: !BlockSource,
+    -- | the watch of the node's block files, where the blocks come from
+    shared :: !Shared,
     -- | the most blocks taken in to a round of the walk
     batch :: !Int,
     logger :: !Logger
   }
-
--- | Where the follower takes the blocks from.
-data BlockSource
-  = -- | the RPC of the node (@getblock HASH 0@), for a store that keeps
-    -- block files of its own
-    FromRpc
-  | -- | the node's block files, read where they are, for a store that
-    -- shares them
-    FromFiles !Shared
 
 -- | Why the follower stopped.
 data Stopped = Stopped
@@ -417,27 +403,26 @@ filesStopKind = \case
   DurableMoved _ _ -> Lasting
   FileShrank {} -> Lasting
 
--- | Before a walk, for a store that shares its node's files: the update
--- of the watch, and the check of the tip layer when it is due. A check
--- that fails is due again at the next walk.
+-- | Before a walk: the update of the watch of the node's files, and the
+-- check of the tip layer when it is due. A check that fails is due again
+-- at the next walk.
 prepareFiles :: Follower -> IO ()
-prepareFiles self = case self.config.source of
-  FromRpc -> return ()
-  FromFiles shared -> do
-    change <- refresh shared
-    stale <- takeStale shared
-    again <- atomically (stateTVar self.recheck (,False))
-    forM_ stale $ \(s :: Stale) ->
-      say self LevelWarn . cs . unwords $
-        [ "The node's files no longer hold block",
-          cs (blockHashToHex s.was.hash),
-          "where they did:",
-          describePlaces s.was.block s.was.undo
-        ]
-    when (again || change == Reopened || not (null stale)) $ do
-      when (change == Reopened) $
-        say self LevelWarn "The node started again: checking where its files hold the blocks of the tip layer"
-      checkTipLayer self shared `onException` atomically (writeTVar self.recheck True)
+prepareFiles self = do
+  let shared = self.config.shared
+  change <- refresh shared
+  stale <- takeStale shared
+  again <- atomically (stateTVar self.recheck (,False))
+  forM_ stale $ \(s :: Stale) ->
+    say self LevelWarn . cs . unwords $
+      [ "The node's files no longer hold block",
+        cs (blockHashToHex s.was.hash),
+        "where they did:",
+        describePlaces s.was.block s.was.undo
+      ]
+  when (again || change == Reopened || not (null stale)) $ do
+    when (change == Reopened) $
+      say self LevelWarn "The node started again: checking where its files hold the blocks of the tip layer"
+    checkTipLayer self shared `onException` atomically (writeTVar self.recheck True)
 
 -- | The places recorded for each block of the tip layer, against where the
 -- node's files hold it now. The watch holds no answer for a block that a
@@ -509,7 +494,7 @@ checkTipLayer self shared = do
         Right _ -> return ()
         Left what -> throwIO (FilesBroken h height (describeFetched h (OtherBytes located.block what)))
       let val = BlockFileVal {block = located.block, undo = located.undo}
-      runImport self.importer net (\wr -> mapM_ (writeRaw wr) (blockFileOps db.db h val [])) >>= \case
+      runImport self.importer net (\wr -> writeRaw wr (blockFileOps db.db h val)) >>= \case
         Left e -> throwIO (ImportFailed e)
         Right () -> tell (describePlaces located.block located.undo)
 
@@ -633,7 +618,7 @@ storeTip self = do
         Just bd -> return Tip {hash = h, height = bd.height}
 
 -- | The walk, on the node through the link and on the database.
-walking :: Follower -> Walk IO (Block, Maybe BlockFileVal)
+walking :: Follower -> Walk IO (Block, BlockFileVal)
 walking self =
   Walk
     { tip = storeTip self,
@@ -647,13 +632,11 @@ walking self =
         return seen,
       seen = seenOf lk,
       hashesAt = hashesAt lk,
-      block = case self.config.source of
-        FromRpc -> fmap (Right . fmap (,Nothing)) . blockOf lk
-        FromFiles shared -> \h ->
-          fetchBlock shared h >>= \case
-            Fetched blk located ->
-              return (Right (Just (blk, Just BlockFileVal {block = located.block, undo = located.undo})))
-            other -> return (Left (describeFetched h other)),
+      block = \h ->
+        fetchBlock self.config.shared h >>= \case
+          Fetched blk located ->
+            return (Right (Just (blk, BlockFileVal {block = located.block, undo = located.undo})))
+          other -> return (Left (describeFetched h other)),
       headerOf = (.header) . fst,
       revert = \h -> do
         say self LevelWarn ("Taking back block " <> blockHashToHex h <> ": the node left it")
@@ -676,10 +659,7 @@ walking self =
                   work = parent.work + headerWork blk.header
                 }
             -- the places in the node's files, in the batch of the import
-            keep wr = do
-              imported <- importBlock wr blk node
-              forM_ places $ \v -> mapM_ (writeRaw wr) (blockFileOps db.db h v [])
-              return imported
+            keep wr = importBlockAt wr blk node places
         r <- withBlockTiming self.importer (runImportNotify self.importer (Just h) keep)
         case r of
           Left e -> throwIO (ImportFailed e)

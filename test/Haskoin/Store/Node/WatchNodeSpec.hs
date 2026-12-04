@@ -27,12 +27,11 @@ import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
-import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Node.Locate (Ask (..), Decision (..), Reach (..), SharedFolder (..), locateFiles)
+import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)
 import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (Place (..))
 import System.Directory (listDirectory)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import Test.Hspec
 import Test.Podman
 import Text.Read (readMaybe)
@@ -57,14 +56,13 @@ counts :: NodeKind -> (Int, Int, Int)
 counts BitcoinCore = (300, 300, 350)
 counts BitcoinCashNode = (100, 40, 60)
 
--- | A node whose data directory is this folder of the machine.
-sharedNode :: NodeKind -> FilePath -> ContainerSpec
-sharedNode kind dir =
-  c
-    { tmpfs = [],
-      options = ["--security-opt", "label=disable", "--volume", dir <> ":/chain"],
-      command = c.command <> fastprune
-    }
+-- | A node whose block files are small, so that a few hundred blocks
+-- cross several files: @-fastprune@ of Bitcoin Core, which makes files of
+-- 64 KiB. Its data directory is in the folder of its pod, as every node of
+-- the tests ('Haskoin.Store.Integration.Node.blocks').
+sharedNode :: NodeKind -> ContainerSpec
+sharedNode kind =
+  c {command = c.command <> fastprune}
   where
     c = nodeContainer kind
     fastprune = case kind of
@@ -72,15 +70,15 @@ sharedNode kind dir =
       BitcoinCashNode -> []
 
 crashTest :: NodeKind -> IO ()
-crashTest kind = withRamDir $ \dir ->
-  withPod (pod "watch" [sharedNode kind dir]) {readyWithin = 120} $ \p -> do
+crashTest kind =
+  withPod (pod "watch" [sharedNode kind]) {readyWithin = 120} $ \p -> do
     node <- nodeOf kind p
     waitRpc node
     ensureWallet node
     addressA <- getNewAddress node
     addressB <- getNewAddress node
     let net = nodeNetwork kind
-        blocks = dir </> "regtest" </> "blocks"
+        blocks = node.blocks
         (early, late, again) = counts kind
     folder <- orFailWith =<< openWatchFolder net blocks (blocks </> "index")
     watch0 <- orFailWith =<< startWatch folder []
@@ -88,11 +86,12 @@ crashTest kind = withRamDir $ \dir ->
     -- after each batch, as after each announcement
     (watch1, first) <- mine node folder watch0 addressA early
     -- the node says where its log is, and the store finds its blocks
-    -- beside it: inside the container the data directory is /chain
+    -- beside it: inside the container the data directory is in the
+    -- folder of the pod, which this machine sees elsewhere
     info <- rpc node "getrpcinfo" []
-    textField "logpath" info `shouldBe` Just "/chain/regtest/debug.log"
+    textField "logpath" info `shouldBe` Just (T.pack (socketFolder </> "chain" </> "regtest" </> "debug.log"))
     best <- maybe (fail "no best block") pure . hexToBlockHash =<< bestBlockHash node
-    let ask = Ask net (ReachSocket node.rpcSocket) (Just (dir </> "regtest" </> "debug.log")) Nothing False
+    let ask = Ask net (Just (takeDirectory blocks </> "debug.log")) Nothing
     locateFiles ask best `shouldReturn` Share SharedFolder {blocks, index = blocks </> "index"}
     -- a branch that the node leaves for a longer one
     tipBefore <- bestBlockHash node

@@ -139,9 +139,8 @@ spec = describe "bootstrap of made-up chains" . modifyMaxSuccess (const 12) $
         let settings =
               Settings
                 { net = btcRegTest,
-                  -- a folder written here, as files of the store's own
-                  source = OwnFiles,
-                  blocksDir = out </> "blocks",
+                  -- a folder written here, as a node writes it
+                  source = stillFolder node,
                   indexDir = out </> "index",
                   buildDir = out </> "build",
                   dbDir = out </> "db",
@@ -152,7 +151,7 @@ spec = describe "bootstrap of made-up chains" . modifyMaxSuccess (const 12) $
                   nodeCoins = Nothing,
                   keepTemporary = False
                 }
-        handOver <- either (fail . describeFailure) pure =<< fromCopy node settings (\_ -> pure ())
+        handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
         blocks <- forM (zip [1 ..] made) (\(h, (b, _)) -> pure (h, b))
         model <- either fail pure (replay btcRegTest handOver.height blocks)
         inDb <- coinsOfDb btcRegTest settings.dbDir

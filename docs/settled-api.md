@@ -45,9 +45,9 @@ not written".
 
 | Question | Settled files | Tip layer | Pool |
 | --- | --- | --- | --- |
-| A block | `blocks.dat` in memory; the coinbase from our block files | `BlockKey`, `HeightKey` | |
-| A raw block | our block files, one read | our block files, one read | |
-| A transaction | `txids` (8 bytes), `txs.dat`, our block files; the whole id compared | `TxKey` | the pool first |
+| A block | `blocks.dat` in memory; the coinbase from the node's block files | `BlockKey`, `HeightKey` | |
+| A raw block | the node's block files, one read | the node's block files, one read | |
+| A transaction | `txids` (8 bytes), `txs.dat`, the node's block files; the whole id compared | `TxKey` | the pool first |
 | What it spends | the undo record of its block | `TxKey` | |
 | Who spends its outputs | `SpenderKey` first, then `spenders.dat` (rule 2) | `SpenderKey` | the pool, after the chain |
 | A balance | the start of the record | plus the delta of `BalKey` (rule 3) | the summary of the pool |
@@ -95,7 +95,7 @@ Now the block is read once, and its transactions are cut out of it:
 | Block | Read once from | Then, for the whole block at once |
 | --- | --- | --- |
 | settled | the settled files: the block, its undo data and its spenders, with the merkle root checked (`Haskoin.Store.Settled.Read.blockTransactions`) | the spenders of the tip layer, one multi-get (`chainSpendersOf`), and of the pool, a question for each thousand ids; laid over as rule 2 says |
-| of the tip layer, main chain | our block files: the block and its undo data | the spenders of the tip layer and of the pool, the same way |
+| of the tip layer, main chain | the node's block files: the block and its undo data | the spenders of the tip layer and of the pool, the same way |
 | raw, settled or tip | the block, cut where each transaction starts and ends | nothing: the bytes of a confirmed transaction are those of its block |
 
 The ids come from the record of the block, so no hash is computed. A
@@ -171,7 +171,7 @@ lists with repeats, unknown ids and ids of the tip layer.
 | Route | Source | Through |
 | --- | --- | --- |
 | `/transaction/{txid}`, `/transactions` | merged: pool, tip layer, settled files; spenders by rule 2 | `getTxData`, `getManyTxData` |
-| `/transaction/{txid}/raw`, `/transactions/raw` | merged; settled ones from our block files, one read | `getManyTxBytes` |
+| `/transaction/{txid}/raw`, `/transactions/raw` | merged; settled ones from the node's block files, one read | `getManyTxBytes` |
 | `/transaction/{txid}/after/{height}` | merged | `getTxData`, `getSpender` |
 | `POST /transactions` | the pool and the nodes | not a read of the chain |
 
@@ -303,8 +303,8 @@ server. Taken as they are, with their module names changed:
 
 The files they read were taken by the bootstrap
 (`Haskoin.Store.Settled.Files.*`). The places of `blocks.dat` name the
-store's own block files, which have the format of the node's: the
-readers open them as haskoin-indexer opens a node's.
+node's block files, which the readers open where they are, as
+haskoin-indexer opens a node's.
 
 ## How it is known
 

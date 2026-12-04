@@ -46,7 +46,7 @@
 -- must be that of the same transactions read once.
 module Main (main) where
 
-import Control.Exception (evaluate)
+import Control.Exception (bracket, evaluate)
 import Control.Monad (foldM, foldM_, forM, forM_, when)
 import Data.Aeson.Encoding (encodingToLazyByteString, list)
 import Data.List (isPrefixOf, sort)
@@ -79,17 +79,18 @@ import Haskoin
 import GHC.Clock (getMonotonicTime)
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Database.RocksDB.Query (retrieve)
+import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..), BlockModeKey (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool)
 import Haskoin.Store.Database.Query.Settled (settledRead)
-import Haskoin.Store.Database.Reader (DatabaseReader, withLayeredReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer (runWriter)
-import Haskoin.Store.Logic (importBlock)
+import Haskoin.Store.Logic (importBlockAt)
 import Haskoin.Store.Settled.Node.BlocksFolder
   ( BlocksFolder (..),
     Kind (..),
@@ -165,23 +166,32 @@ main =
         ]
 
 -- | The database of a bootstrapped store (the folder of its network, with
--- @db@, @blocks@ and @settled@), with its block files.
-withStore :: FilePath -> (DatabaseReader -> IO a) -> IO a
+-- @db@ and @settled@), which reads the blocks in the node's folder that
+-- it records, and that folder.
+withStore :: FilePath -> (DatabaseReader -> FilePath -> IO a) -> IO a
 withStore store go =
-  withLayeredReader btcRegTest 20 20 (store </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader ->
-    openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest (store </> "blocks")) reader >>= go
+  withLayeredReader btcRegTest 20 20 (store </> "db") True none none none none none none $ \reader -> do
+    blocks <-
+      retrieve reader.db BlockModeKey >>= \case
+        Just (SharedFilesMode blocks _) -> pure blocks
+        Nothing -> die "the database records no folder of block files: no bootstrap made it"
+    bracket (openNodeReader btcRegTest blocks >>= either (die . show) pure) closeBlockReader $ \files ->
+      go reader {blockFiles = Just files} blocks
+  where
+    none = Nothing
 
 quiet :: Logger
 quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
 
 -- | Takes over from the bootstrap, and imports the blocks of the node's
--- folder above its end height, without validation.
+-- folder above its end height, without validation, with the places of
+-- their records, as the follower of a store imports them.
 foldPrepare :: FilePath -> FilePath -> IO ()
 foldPrepare store node = do
   folder <- openBlocksFolder btcRegTest node
   survey <- either (die . show) pure =<< surveyFolder 2 folder
   let chain = chainBlocks (bestChain survey.tree survey.pairing)
-  withStore store $ \db -> do
+  withStore store $ \db _ -> do
     taken <-
       runWriter btcRegTest db quiet (`takeOver` (store </> "settled")) >>= maybe (die "nothing to take over") pure
     top <- Q.getBlock db taken.hash >>= maybe (die "no block of the end height") pure
@@ -192,7 +202,8 @@ foldPrepare store node = do
           block <- either die pure raw
           let work' = work + Store.headerWork block.header
               n = Store.BlockNode block.header b.block.height work'
-          _ <- runWriter btcRegTest db quiet (\w -> importBlock w block n)
+              places = BlockFileVal {block = b.block.place, undo = b.undo}
+          _ <- runWriter btcRegTest db quiet (\w -> importBlockAt w block n places)
           pure work'
     foldM_ next top.work [b | b <- chain, b.block.height > taken.height]
     done <- getMonotonicTime
@@ -202,9 +213,9 @@ foldPrepare store node = do
 -- largest block of the tip layer, read once and read by key: see the head
 -- of the module.
 blockRead :: FilePath -> Int -> IO ()
-blockRead store rounds = withStore store $ \db -> do
+blockRead store rounds = withStore store $ \db blocks -> do
   now <- Q.getSettled db >>= maybe (die "no settled files") pure
-  gens <- newGenerations btcRegTest (store </> "settled") (store </> "blocks")
+  gens <- newGenerations btcRegTest (store </> "settled") blocks
   generation <- generationAt gens now.generation
   best <- Q.getBestBlock db >>= maybe (die "no best block") pure
   top <- Q.getBlock db best >>= maybe (die "no best block data") pure
@@ -278,9 +289,9 @@ peakMemory = do
 -- seconds of the join, the bytes joined and the most memory of the
 -- process.
 joinMeasure :: FilePath -> IO ()
-joinMeasure store = withStore store $ \db -> do
+joinMeasure store = withStore store $ \db blocks -> do
   now <- Q.getSettled db >>= maybe (die "no settled files") pure
-  gens <- newGenerations btcRegTest (store </> "settled") (store </> "blocks")
+  gens <- newGenerations btcRegTest (store </> "settled") blocks
   generation <- generationAt gens now.generation
   let manifest = generation.index.manifest
   started <- getMonotonicTime
@@ -297,7 +308,7 @@ joinMeasure store = withStore store $ \db -> do
 -- fold and the most memory of the process (its resident set, which
 -- counts RocksDB too).
 foldMeasure :: FilePath -> Word32 -> IO ()
-foldMeasure store count = withStore store $ \db -> do
+foldMeasure store count = withStore store $ \db _ -> do
   now <- Q.getSettled db >>= maybe (die "no settled files") pure
   started <- getMonotonicTime
   new <- foldStore btcRegTest db quiet (store </> "settled") (now.height + count) (\_ -> pure ())

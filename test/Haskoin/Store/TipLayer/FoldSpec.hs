@@ -8,7 +8,7 @@
 -- a store are those of a store that imported the whole chain.
 module Haskoin.Store.TipLayer.FoldSpec (spec) where
 
-import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Exception (ErrorCall (..), bracket, throwIO, try)
 import Control.Monad (foldM_, forM, forM_, replicateM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -26,19 +26,19 @@ import Haskoin
   )
 import Haskoin.Store.BlockNode (BlockNode (..), headerWork)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Model (chainOf, fromCopy)
+import Haskoin.Store.Bootstrap.Model (chainOf, placesOf, stillFolder)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Bootstrap.NodeSpec (copyBlocks, varied, withNode)
 import Haskoin.Store.Data (BlockData (..))
-import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayeredReader)
 import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer (runWriter)
 import Haskoin.Store.Histories (dump)
 import Haskoin.Store.Integration.Node (NodeKind (..), generateTo, getNewAddress, nodeNetwork, sendTo)
-import Haskoin.Store.Logic (importBlock, initBest)
+import Haskoin.Store.Logic (importBlock, importBlockAt, initBest)
 import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Files.Address.Join (joinData)
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), decodeRecord, encodeRecord, recordFrame)
@@ -89,16 +89,18 @@ import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 
-settingsIn :: FilePath -> Int -> Settings
+-- | The settings of a bootstrap of the regtest chain from a folder of
+-- block files, read in place.
+settingsIn :: FilePath -> FilePath -> Int -> Settings
 settingsIn = settingsOn btcRegTest
 
-settingsOn :: Network -> FilePath -> Int -> Settings
-settingsOn net out margin =
+-- | The settings of a bootstrap from a folder of block files that no node
+-- writes while it runs, read in place, into a folder of its own.
+settingsOn :: Network -> FilePath -> FilePath -> Int -> Settings
+settingsOn net blocks out margin =
   Settings
     { net,
-      -- a copy of the node's folder, which 'fromCopy' makes
-      source = OwnFiles,
-      blocksDir = out </> "blocks",
+      source = stillFolder blocks,
       indexDir = out </> "settled",
       buildDir = out </> "build",
       dbDir = out </> "db",
@@ -113,25 +115,34 @@ settingsOn net out margin =
 quiet :: Logger
 quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
 
--- | A store on the folders of a bootstrap: its database, with its block
--- files.
+-- | A store on the folders of a bootstrap: its database, which reads the
+-- block files where the bootstrap read them.
 withStoreOf :: Settings -> (DatabaseReader -> IO a) -> IO a
 withStoreOf settings go =
   withLayeredReader settings.net 20 20 settings.dbDir True Nothing Nothing Nothing Nothing Nothing Nothing $ \reader ->
-    openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig settings.net settings.blocksDir) reader >>= go
+    bracket (openNodeReader settings.net (blocksOf settings) >>= either throwIO pure) closeBlockReader $ \files ->
+      go reader {blockFiles = Just files}
 
--- | The store takes over, and imports the blocks of the chain above its
--- end height, without validation: each with the work of its chain, as
--- the header chain of a store gives it.
-follow :: DatabaseReader -> FilePath -> [(a, Block)] -> IO SettledVal
-follow db settled blocks = do
-  taken <- runWriter db.net db quiet (`takeOver` settled) >>= maybe (fail "nothing to take over") return
+-- | The folder of block files that a bootstrap read.
+blocksOf :: Settings -> FilePath
+blocksOf settings = (sourceFolder settings.source).blocks
+
+-- | The store takes over from a bootstrap, and imports the blocks of the
+-- chain above its end height, without validation: each with the work of
+-- its chain, and with the places of its records in the files that the
+-- bootstrap read, as the follower of a store imports them.
+follow :: DatabaseReader -> Settings -> [(a, Block)] -> IO SettledVal
+follow db settings blocks = do
+  places <- placesOf db.net (blocksOf settings)
+  taken <- runWriter db.net db quiet (`takeOver` settings.indexDir) >>= maybe (fail "nothing to take over") return
   top <- Q.getBlock db taken.hash >>= maybe (fail "no block of the end height") return
   let above = drop 1 (dropWhile ((/= taken.hash) . headerHash . (.header)) (map snd blocks))
       step (height, work) block = do
         let work' = work + headerWork block.header
             node = BlockNode {header = block.header, height = height + 1, work = work'}
-        _ <- runWriter db.net db quiet (\w -> importBlock w block node)
+        at <- maybe (fail "a block of the chain has no place in the files") return $
+          Map.lookup (headerHash block.header) places
+        _ <- runWriter db.net db quiet (\w -> importBlockAt w block node at)
         return (height + 1, work')
   foldM_ step (top.height, top.work) above
   return taken
@@ -210,9 +221,9 @@ spec = describe "the fold of a store" $ do
   it "starts from a bootstrap with the unspent outputs, key for key, of a store that imported the whole chain" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn (out </> "lower") 125
-      _ <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
-      taken <- withStoreOf lower $ \db -> follow db lower.indexDir chain >> dump db (unspentCF db.db)
+      let lower = settingsIn node (out </> "lower") 125
+      _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      taken <- withStoreOf lower $ \db -> follow db lower chain >> dump db (unspentCF db.db)
       let none = Nothing
       whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True none none none none none none $
         \db -> do
@@ -233,12 +244,12 @@ spec = describe "the fold of a store" $ do
   it "leaves settled files that say what a first build to the new fold height says" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn (out </> "lower") 125
-          higher = settingsIn (out </> "higher") 20
-      first <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
-      second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
       new <- withStoreOf lower $ \db -> do
-        _ <- follow db lower.indexDir chain
+        _ <- follow db lower chain
         foldStore btcRegTest db quiet lower.indexDir second.height (\_ -> pure ())
       (new.generation, new.height, new.hash) `shouldBe` (1, second.height, second.hash)
       (first.height + 105) `shouldBe` second.height
@@ -252,7 +263,7 @@ spec = describe "the fold of a store" $ do
       -- requests open both generations, the later one on the tables of
       -- the first; the first is closed when it is retired, and its files
       -- then go
-      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      gens <- newGenerations btcRegTest lower.indexDir (blocksOf lower)
       g0 <- generationAt gens 0
       g1 <- generationAt gens 1
       (settledTop g0, settledTop g1) `shouldBe` ((first.height, first.hash), (second.height, second.hash))
@@ -278,14 +289,14 @@ spec = describe "the fold of a store" $ do
     it ("that stops after " <> show stop <> " leaves the files of before, and folds again") $
       withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
         chain <- chainOf btcRegTest node
-        let lower = settingsIn (out </> "lower") 125
-            higher = settingsIn (out </> "higher") 20
-        _ <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
-        second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
+        let lower = settingsIn node (out </> "lower") 125
+            higher = settingsIn node (out </> "higher") 20
+        _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+        second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
         earlier <- manifestAt lower.indexDir 0 >>= said lower.indexDir
         names <- sort <$> listDirectory lower.indexDir
         withStoreOf lower $ \db -> do
-          _ <- follow db lower.indexDir chain
+          _ <- follow db lower chain
           let stopping step = when (step == stop) (throwIO (ErrorCall "stopped"))
           stopped <- try (foldStore btcRegTest db quiet lower.indexDir second.height stopping)
           fmap (const ()) stopped `shouldBe` Left (ErrorCall "stopped")
@@ -316,13 +327,13 @@ spec = describe "the fold of a store" $ do
   it "opens each generation after a fold on the table of blocks of the one before, with the folded blocks only" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn (out </> "lower") 125
-      first <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
+      let lower = settingsIn node (out </> "lower") 125
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
       withStoreOf lower $ \db -> do
-        _ <- follow db lower.indexDir chain
+        _ <- follow db lower chain
         forM_ [1 .. 5 :: Int] $ \k ->
           foldStore btcRegTest db quiet lower.indexDir (first.height + 21 * fromIntegral k) (\_ -> pure ())
-      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      gens <- newGenerations btcRegTest lower.indexDir (blocksOf lower)
       opened <- forM [0 .. 5] (generationAt gens)
       -- the table of generation 0, read whole, is the base of every later
       -- one, which holds only the blocks above it
@@ -330,7 +341,7 @@ spec = describe "the fold of a store" $ do
         `shouldBe` (fromIntegral first.height + 1) : [21 * k | k <- [1 .. 5]]
       -- and answers as the same generation opened alone, which reads its
       -- table whole
-      alone <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      alone <- newGenerations btcRegTest lower.indexDir (blocksOf lower)
       whole <- generationAt alone 5
       let answers g =
             let t = g.index.blocks
@@ -348,17 +359,17 @@ spec = describe "the fold of a store" $ do
   it "folds five times in a row, then joins the recent files into the base files of a bootstrap" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn (out </> "lower") 125
-          higher = settingsIn (out </> "higher") 20
-      first <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
-      second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
       joined <- withStoreOf lower $ \db -> do
-        _ <- follow db lower.indexDir chain
+        _ <- follow db lower chain
         forM_ [1 .. 5 :: Int] $ \k ->
           foldStore btcRegTest db quiet lower.indexDir (first.height + 21 * fromIntegral k) (\_ -> pure ())
         folded <- Q.getSettled db >>= maybe (fail "no settled files") pure
         (folded.generation, folded.height) `shouldBe` (5, second.height)
-        gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+        gens <- newGenerations btcRegTest lower.indexDir (blocksOf lower)
         g5 <- generationAt gens 5
         names <- prepareJoin lower.indexDir folded g5.index
         new <- finishJoin btcRegTest db quiet names
@@ -380,19 +391,19 @@ spec = describe "the fold of a store" $ do
       left <- sort <$> listDirectory lower.indexDir
       filter (`elem` ["txids", "addresses", "manifest"]) left `shouldBe` []
       [n | n <- left, "-recent-" `isInfixOf` n] `shouldBe` []
-      gens <- newGenerations btcRegTest lower.indexDir lower.blocksDir
+      gens <- newGenerations btcRegTest lower.indexDir (blocksOf lower)
       g6 <- generationAt gens 6
       settledTop g6 `shouldBe` (second.height, second.hash)
       closeGenerations gens
   it "that stops after its batch, before its journal goes, keeps the new generation at the next start" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn (out </> "lower") 125
-          higher = settingsIn (out </> "higher") 20
-      _ <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
-      second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
+      let lower = settingsIn node (out </> "lower") 125
+          higher = settingsIn node (out </> "higher") 20
+      _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
       withStoreOf lower $ \db -> do
-        _ <- follow db lower.indexDir chain
+        _ <- follow db lower chain
         -- 'foldStore' without its last step
         manifest <- manifestAt lower.indexDir 0
         _ <- runWriter btcRegTest db quiet $ \wr -> do
@@ -409,7 +420,7 @@ spec = describe "the fold of a store" $ do
       differing folded built `shouldBe` []
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     it ("on the files of " <> nameOf kind <> ", folds twice as bootstraps to the two heights say") $
-      withNode kind $ \p n -> do
+      withNode kind $ \_ n -> do
         let net = nodeNetwork kind
         _ <- varied kind n
         miner <- getNewAddress n
@@ -419,17 +430,19 @@ spec = describe "the fold of a store" $ do
           replicateM_ 3 (void (sendTo n to 120000))
           void (generateTo n 15 miner)
         withFolderOf [] $ \out -> do
-          copyBlocks p kind (out </> "node")
+          -- a copy of the node's folder, which no flush moves on while
+          -- the bootstraps read it
+          copyBlocks n (out </> "node")
           chain <- chainOf net (out </> "node")
-          let at margin = settingsOn net (out </> show margin) margin
+          let at margin = settingsOn net (out </> "node") (out </> show margin) margin
               (a, b, c) = (at 40, at 25, at 8)
               boot settings =
-                either (fail . describeFailure) pure =<< fromCopy (out </> "node") settings (\_ -> pure ())
+                either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
           _ <- boot a
           toB <- boot b
           toC <- boot c
           (once, first', twice) <- withStoreOf a $ \db -> do
-            _ <- follow db a.indexDir chain
+            _ <- follow db a chain
             once <- foldStore net db quiet a.indexDir toB.height (\_ -> pure ())
             first' <- manifestAt a.indexDir 1 >>= said a.indexDir
             twice <- foldStore net db quiet a.indexDir toC.height (\_ -> pure ())

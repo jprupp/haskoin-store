@@ -8,20 +8,19 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The part of the block store that writes to the database, whatever the
--- blocks come from: an import or a revert in one batch, the event of the
--- new best block after it, the metrics of the import, and the folds of
--- the tip layer into the settled files.
+-- The part of the store that writes blocks to the database: an import or
+-- a revert in one batch, the event of the new best block after it, the
+-- metrics of the import, and the folds of the tip layer into the settled
+-- files.
 --
 -- = Why apart
 --
--- A store takes its blocks from one of two places: the peers of the
--- network ("Haskoin.Store.BlockStore"), or the node that it follows
--- through its RPC ("Haskoin.Store.Follower"). How a block is found
--- differs; what is done with it once it is there does not. Both hold an
--- t'Importer', and every write of a block goes through it, so that the
--- member of the fleet, the subscribers of the events and the tip layer
--- see the same thing whichever way the block came.
+-- The follower of the node ("Haskoin.Store.Follower") decides which
+-- blocks to take and where they are in the node's files; what is done
+-- with a block once it is there is here. Every write of a block goes
+-- through an t'Importer', so that the member of the fleet, the
+-- subscribers of the events and the tip layer see each block the same
+-- way, and the folds run beside the follower without racing its batches.
 module Haskoin.Store.BlockStore.Import
   ( -- * The importer
     Importer (..),
@@ -133,10 +132,8 @@ data ImporterConfig = ImporterConfig
     retired :: !(Word64 -> Set.Set Word64 -> IO (Set.Set Word64)),
     -- | whether the blocks of the store's chain above the first height, up
     -- to the second, may be folded into the settled files now, or why they
-    -- wait. Blocks of the store's own files always may: they were synced
-    -- before the database named them. Blocks in the files of the node
-    -- that the store shares wait until the node has flushed their places
-    -- (@docs\/shared-files.md@)
+    -- wait: blocks in the node's files wait until the node has flushed
+    -- their places (@docs\/shared-files.md@)
     foldable :: !(BlockHeight -> BlockHeight -> IO (Maybe Text)),
     -- | told of each fold written, with the fold height before and after
     folded :: !(BlockHeight -> BlockHeight -> IO ()),

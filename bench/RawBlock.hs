@@ -1,7 +1,7 @@
--- | What the block files of the store change for a raw block: how long the
--- import of a full block takes with them and without them, and how long
--- the route of a raw block takes to answer from the files and from the
--- database.
+-- | What the block files of the node change for a raw block: how long the
+-- import of a full block takes with the places of its records and without
+-- them, and how long the route of a raw block takes to answer from the
+-- files and from the database.
 --
 -- > haskoin-store-bench rawblock [TXS [READS [DIR]]] +RTS -N4
 --
@@ -9,8 +9,11 @@
 -- (7,000), then imports a block of TXS transactions, each spending one of
 -- them with an input script of 107 bytes, as a signature and a key take,
 -- and paying two outputs: about 1.6 MB, a full block of Bitcoin by its
--- bytes. It does so twice, in two databases: one with block files, which
--- the import writes and syncs, and one without, as before them.
+-- bytes. It does so twice, in two databases: one that reads block files,
+-- which the writer of the tests writes first, as a node would
+-- ("Haskoin.Store.Integration.BlockWriter"), and whose import records the
+-- places of the records ('Haskoin.Store.Logic.importBlockAt'), and one
+-- without them, whose import records none ('Haskoin.Store.Logic.importBlock').
 --
 -- Then it answers the raw block of that block READS times (100) as the
 -- route @\/block\/:hash\/raw@ does ('Haskoin.Store.Web.rawBlock'): from
@@ -20,8 +23,7 @@
 -- answer, so this measures the work of the store, not of the disk.
 --
 -- DIR is where the databases go: a temporary directory unless given. Give
--- a directory on the disk of a store to time the syncs of the import on
--- that disk: @\/dev\/shm@ or a tmpfs sync nothing.
+-- a directory on the disk of a store to time the import on that disk.
 module RawBlock (rawBlockBench) where
 
 import Control.Monad (forM, unless, void)
@@ -37,16 +39,16 @@ import Haskoin
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Data (BlockData)
-import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Writer (runWriter)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
-import Haskoin.Store.Logic (importBlock, initBest)
+import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
+import Haskoin.Store.Logic (importBlock, importBlockAt, initBest)
 import Haskoin.Store.Web (rawBlock)
 import Haskoin.Store.Web.Pieces (piecesResponse)
 import Network.Wai.Internal (Response (..))
@@ -72,8 +74,8 @@ rawBlockBench args = do
     printf "block: %d transactions, %d bytes\n" txs (B.length (encode (fst full)))
     (withFiles, fromFiles) <- measure reads' (dir </> "files") True funding full
     (without, fromDb) <- measure reads' (dir </> "plain") False funding full
-    printf "import of the block, with the block files: %8.1f ms\n" (withFiles * 1000)
-    printf "import of the block, without them:         %8.1f ms\n" (without * 1000)
+    printf "import of the block, with its places in the files: %8.1f ms\n" (withFiles * 1000)
+    printf "import of the block, without them:                 %8.1f ms\n" (without * 1000)
     report "raw block from the block files" fromFiles
     report "raw block from the database   " fromDb
     unless (fst fromFiles == fst fromDb) (fail "the files and the database answer differently")
@@ -85,25 +87,33 @@ rawBlockBench args = do
           at q = sorted !! min (n - 1) (floor (q * fromIntegral n :: Double))
       printf "%s: median %7.2f ms, 90%% %7.2f ms, %d answers\n" what (at 0.5 * 1000) (at 0.9 * 1000) n
 
--- | Import the two blocks into a new database, with block files or not,
--- timing the second; then answer its raw block a number of times.
+-- | Import the two blocks into a new database, which reads block files or
+-- not, timing the second; then answer its raw block a number of times.
 measure ::
   Int -> FilePath -> Bool -> (Block, Store.BlockNode) -> (Block, Store.BlockNode) -> IO (Double, (L.ByteString, [Double]))
 measure reads' dir files funding full =
   withLayeredReader net 20 32 (dir </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \db0 -> do
     checkVersion (\_ -> return ()) db0
-    db <-
+    -- the blocks written first, as a node writes them, untimed: the
+    -- import only records their places
+    (reader, places) <-
       if files
-        then openStoreBlockFiles (\_ -> return ()) (blockFilesConfig net (dir </> "blocks")) db0
-        else return db0
+        then do
+          writer <- newChainWriter net (dir </> "blocks") maxBlockFileSize
+          [atFunding, atFull] <- mapM (\(b, n) -> writeChainBlock writer n.height b) [funding, full]
+          r <- openNodeReader net (dir </> "blocks") >>= either (fail . show) return
+          return (Just r, (Just atFunding, Just atFull))
+        else return (Nothing, (Nothing, Nothing))
+    let import' at w (b, n) = void (maybe (importBlock w b n) (importBlockAt w b n) at)
+    let db = db0 {blockFiles = reader}
     void (runWriter net db quiet initBest)
-    void (runWriter net db quiet (\w -> importBlock w (fst funding) (snd funding)))
+    void (runWriter net db quiet (\w -> import' (fst places) w funding))
     start <- getMonotonicTime
-    void (runWriter net db quiet (\w -> importBlock w (fst full) (snd full)))
+    void (runWriter net db quiet (\w -> import' (snd places) w full))
     imported <- subtract start <$> getMonotonicTime
     Just bd <- Q.getBlock db (headerHash (fst full).header)
     answers <- forM [1 .. reads'] $ \_ -> answer db bd
-    mapM_ closeStoreBlocks db.blockFiles
+    mapM_ closeBlockReader reader
     case answers of
       (bytes, _) : _
         | all ((== bytes) . fst) answers -> return (imported, (bytes, map snd answers))

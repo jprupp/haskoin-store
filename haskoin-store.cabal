@@ -7,9 +7,11 @@ cabal-version: 2.0
 name:           haskoin-store
 version:        3.0.0
 synopsis:       Storage and index for Bitcoin and Bitcoin Cash
-description:    An indexer for Bitcoin and Bitcoin Cash. It downloads blocks and mempool
-                transactions from the peer-to-peer network, indexes the chain in RocksDB and
-                the mempool in Redis, and serves a REST API with balances, transactions and
+description:    An indexer for Bitcoin and Bitcoin Cash. It follows a full node on the same
+                machine, Bitcoin Core or Bitcoin Cash Node, which validates everything: it
+                reads the blocks in the node's block files, keeps the mempool of the node by
+                its RPC and ZeroMQ, indexes the chain in RocksDB and the mempool in Redis,
+                and serves a REST API with balances, transactions and
                 unspent outputs of addresses and extended public keys, a Blockchain.info
                 compatible API, and events over WebSockets. Redis also holds the balances of
                 extended public keys, and lets several stores answer as one. See the README
@@ -84,7 +86,6 @@ library
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
       Haskoin.Store.Bootstrap.Node
-      Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
@@ -320,6 +321,7 @@ library
 
 library integration
   exposed-modules:
+      Haskoin.Store.Integration.BlockWriter
       Haskoin.Store.Integration.Image
       Haskoin.Store.Integration.Node
       Haskoin.Store.Integration.Temp

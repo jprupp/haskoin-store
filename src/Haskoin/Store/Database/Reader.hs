@@ -94,7 +94,7 @@ import Data.Text qualified as T
 import Data.Word (Word32)
 import Database.RocksDB hiding (withDB)
 import Haskoin
-import Haskoin.Store.BlockFiles (StoreBlocks)
+import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
@@ -116,13 +116,11 @@ data DatabaseReader = DatabaseReader
     metrics :: !(Maybe DataMetrics),
     -- | addresses derived from recently queried xpubs
     derived :: !(IORef DerivedCache),
-    -- | where raw blocks and undo records are read
-    -- ("Haskoin.Store.BlockFiles"), once opened: the block files of the
-    -- store, where the blocks that it imports are written too
-    -- ("Haskoin.Store.Database.BlockIndex"), or the node's files, which it
-    -- only reads (@docs\/shared-files.md@); 'Nothing' before, and for the
-    -- tests and benchmarks that do without them
-    blockFiles :: !(Maybe StoreBlocks),
+    -- | where raw blocks and undo records are read, once opened: the
+    -- node's block files, which the store only reads
+    -- ("Haskoin.Store.BlockFiles", @docs\/shared-files.md@); 'Nothing'
+    -- before, and for the tests and benchmarks that do without them
+    blockFiles :: !(Maybe BlockReader),
     -- | where a block is now, asked when the bytes at the places that the
     -- database recorded for it are not the block: the node's files may
     -- have changed under a store that shares them (@docs\/shared-files.md@).

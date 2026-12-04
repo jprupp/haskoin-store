@@ -28,9 +28,6 @@ import System.Metrics.StatsD (Stats)
 data StoreConfig = StoreConfig
   { -- | RocksDB database path
     db :: !FilePath,
-    -- | the folder of the block files of the store
-    -- ("Haskoin.Store.BlockFiles"), which it owns as it owns its database
-    blocks :: !FilePath,
     -- | the settled files: their folder, where a bootstrap leaves its
     -- hand-over ("Haskoin.Store.TipLayer.Start"), and the depth and the
     -- interval of the folds ('Haskoin.Store.TipLayer.Fold.settledConfig'
@@ -72,13 +69,11 @@ data StoreConfig = StoreConfig
     followRpc :: !(Maybe String),
     followRpcSocket :: !(Maybe FilePath),
     followZmq :: !(Maybe String),
-    -- | the blocks folder of that node, to share its files
-    -- (@--node-blocks@), and whether the store keeps block files of its
-    -- own whatever the node's are (@--own-blocks@): see
-    -- "Haskoin.Store.Manager.Files". A node on this machine whose folder
-    -- is found neither from this nor from its log path is refused
+    -- | the blocks folder of that node (@--node-blocks@), which the store
+    -- reads in place and never writes: see "Haskoin.Store.Manager.Files".
+    -- Without it, the folder is found from the node's log path; a folder
+    -- found neither way, or that the store cannot read, is refused
     followBlocks :: !(Maybe FilePath),
-    ownBlocks :: !Bool,
     -- | StatsD
     stats :: !(Maybe Stats),
     -- | Bloom filters on the column families that are read by key

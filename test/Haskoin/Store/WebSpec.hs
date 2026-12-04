@@ -109,11 +109,11 @@ well =
 
 -- | A node that passes its checks, and that the store follows.
 up :: NodeState
-up = NodeState {rpc = True, zmq = True, synced = True, embedded = False, shared = True, stop = Nothing}
+up = NodeState {rpc = True, zmq = True, synced = True, embedded = False, stop = Nothing}
 
 -- | A node in its initial block download.
 downloading :: NodeState
-downloading = NodeState {rpc = True, zmq = True, synced = False, embedded = False, shared = True, stop = Nothing}
+downloading = NodeState {rpc = True, zmq = True, synced = False, embedded = False, stop = Nothing}
 
 -- | A field of a JSON object.
 field :: T.Text -> Value -> Maybe Value
@@ -174,8 +174,10 @@ spec = do
       let node = field "node" (healthBody well up)
       (node >>= field "following") `shouldBe` Just (Bool True)
       (node >>= field "stop") `shouldBe` Nothing
-      mapM (\k -> node >>= field k) ["rpc", "zmq", "synced", "embedded", "shared"]
-        `shouldBe` Just (map Bool [True, True, True, False, True])
+      mapM (\k -> node >>= field k) ["rpc", "zmq", "synced", "embedded"]
+        `shouldBe` Just (map Bool [True, True, True, False])
+      -- the store always reads its node's block files: no field says so
+      (node >>= field "shared") `shouldBe` Nothing
       let why = "the node's chain no longer holds block 100 of the settled files."
           off = field "node" (healthBody well up {stop = Just why})
       (off >>= field "following") `shouldBe` Just (Bool False)
@@ -186,7 +188,7 @@ spec = do
         (\n -> healthOK well n `shouldBe` False)
         [up {rpc = False}, up {zmq = False}, downloading, up {stop = Just "x"}]
       -- how the store is set up with its node decides nothing
-      healthOK well up {shared = False, embedded = True} `shouldBe` True
+      healthOK well up {embedded = True} `shouldBe` True
       let body = healthBody well up {rpc = False}
       field "ok" body `shouldBe` Just (Bool False)
       case field "text" body of

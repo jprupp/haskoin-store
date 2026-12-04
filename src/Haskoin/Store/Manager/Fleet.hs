@@ -36,16 +36,10 @@ import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Network (..))
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
-import Haskoin.Store.BlockFiles
-  ( StoreBlocks (..),
-    blockFilesConfig,
-    closeBlockReader,
-    closeStoreBlocks,
-    openNodeReader,
-  )
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.BlockIndex (ModeChanged, openStoreBlockFiles, settleBlockMode)
+import Haskoin.Store.Database.BlockIndex (ModeChanged, settleBlockMode)
 import Haskoin.Store.Database.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -66,7 +60,7 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
-import Haskoin.Store.Manager.Files (StoreFiles (..), blockModeOf)
+import Haskoin.Store.Manager.Files (blockModeOf)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
 import Haskoin.Store.TipLayer.Fold (FoldFailed (..), SettledConfig (..), checkSettledConfig)
@@ -154,13 +148,14 @@ withFleetEvents _ _ (Just member) action =
     hash = either (const Nothing) Just . decode
 
 -- | Open the database described by the configuration, check its version
--- ('checkVersion'), open the block files with what the database holds
--- of them ("Haskoin.Store.Database.BlockIndex"), and run an action with
--- the reader. A database of another version is refused before the folder
--- of the block files is touched, and is left as it was.
+-- ('checkVersion'), check that it names places in the node's folder that
+-- this start reads ("Haskoin.Store.Database.BlockIndex"), open that
+-- folder for reading, and run an action with the reader. A database of
+-- another version, or of another folder, is refused before the folder is
+-- opened, and is left as it was.
 connectDB ::
   StoreConfig ->
-  StoreFiles ->
+  SharedFolder ->
   (DatabaseReader -> IO a) ->
   IO a
 connectDB cfg files f = do
@@ -192,28 +187,17 @@ connectDB cfg files f = do
       Nothing -> g db
       Just settled ->
         bracket
-          (newGenerations cfg.net settled.folder blocksFolder)
+          (newGenerations cfg.net settled.folder files.blocks)
           closeGenerations
           (\gens -> g (withGenerations gens db))
-    blocksFolder = case files of
-      OwnStoreFiles -> cfg.blocks
-      SharedStoreFiles shared -> shared.blocks
     -- the mode first: a database whose places are of another folder is
     -- refused before any folder is opened, as a fault of the start that
     -- the program reports in words
     withBlockFiles db g = do
       handle (\(m :: ModeChanged) -> throwIO (StartupError (T.pack (displayException m)))) $
         settleBlockMode (logAt LevelInfo (withSource "Database" cfg.logger)) db (blockModeOf files)
-      case files of
-        OwnStoreFiles -> do
-          let report = logAt LevelWarn (withSource "Database" cfg.logger)
-          bracket
-            (openStoreBlockFiles report (blockFilesConfig cfg.net cfg.blocks) db)
-            (mapM_ closeStoreBlocks . (.blockFiles))
-            g
-        -- read where they are: nothing of the store's own is opened
-        SharedStoreFiles shared ->
-          bracket
-            (openNodeReader cfg.net shared.blocks >>= either throwIO return)
-            closeBlockReader
-            (\r -> g db {blockFiles = Just (NodeBlocks r)})
+      -- read where they are, and never written
+      bracket
+        (openNodeReader cfg.net files.blocks >>= either throwIO return)
+        closeBlockReader
+        (\r -> g db {blockFiles = Just r})

@@ -8,8 +8,8 @@
 --
 -- A coin as the undo files of a node write it, and what a block does to
 -- the coins: the two types that the readers of the node's files
--- ("Haskoin.Store.NodeFiles") and the store's own block files give and
--- take.
+-- ("Haskoin.Store.NodeFiles") give, and that the writer of block files of
+-- the tests takes.
 --
 -- They came from the validation of haskoin-core, which the store no longer
 -- has: the node judges the blocks, and the store reads what it wrote. They

@@ -95,11 +95,12 @@ A store has two halves, each started by a module of its own, and
 | The fleet | `Manager.Fleet` |
 | The node | `Manager.Node` |
 
-- **The fleet** is the database and its block files, the watch on its
-  stalls, the member of the fleet in Redis, and the events of the fleet.
+- **The fleet** is the database with the reader of the node's block
+  files, the watch on its stalls, the member of the fleet in Redis, and
+  the events of the fleet.
 - **The node** (`--node-rpc` with `--node-zmq`, which a store requires)
   is the link to the node, the follower that takes the node's chain in,
-  the watch of the node's block files when the store shares them, and the
+  the watch of the node's block files, and the
   mirror of the node's mempool in the pool ([node.md](node.md),
   [mempool-mirror.md](mempool-mirror.md)). The store does no peer-to-peer
   networking and validates nothing: the node does both.
@@ -143,14 +144,14 @@ written by it alone, through the importer (`Haskoin.Store.BlockStore.Import`).
 
 ## The database and the block files
 
-The follower's thread writes the chain into the database, and into the
-block files when the store keeps its own, through the importer
-(`Haskoin.Store.BlockStore.Import`). It owns:
+The follower's thread writes the chain into the database through the
+importer (`Haskoin.Store.BlockStore.Import`). The block files are the
+node's, and nothing in the store writes them. The state:
 
 | State | Machine | Rule |
 | --- | --- | --- |
-| the chain in the database | the importer, one RocksDB batch per block | single owner: the follower's thread |
-| the block files: where the next record goes, the open files to write | `Haskoin.Store.BlockFiles`, under one lock that only the import of a block takes | single owner |
+| the chain in the database, with the places of each block in the node's files | the importer, one RocksDB batch per block | single owner: the follower's thread |
+| the descriptors that the reader of the node's files keeps open | `Haskoin.Store.BlockFiles`, one `IORef` changed with `atomicModifyIORef'` | any thread opens a file; two that open one at once keep one descriptor, and the other is closed |
 
 The keeper's records of the mempool are in the same database, under a
 key of their own that only the mirror's thread writes (below).
@@ -159,15 +160,16 @@ A reader of the database never sees half a block: a batch is one write,
 and the web server reads through a snapshot that the follower's
 thread takes right after the write (`noteBest`).
 
-A reader of the block files never sees half a record either, and takes
-no lock ([block-files.md](block-files.md)). It reads at a place that the
-database gave it, and the importer wrote and synced that place before
-the batch that names it: so a place that a snapshot has is whole on the
-disk, and nothing writes it again. Readers share descriptors that are
-open for reading, with `pread`, which reads at an offset without moving
-anything that another reader uses. Sampled: `BlockFilesSpec` reads with
-eight threads, checking every byte, while one writer appends 200 blocks
-across many files.
+A reader of the block files takes no lock ([block-files.md](block-files.md)).
+The files are the node's, and nothing in the store writes them. A reader
+reads at a place that the database gave it, which the follower found in
+the node's files and recorded in the batch of the block; the node may
+write other bytes there after a crash, so a block leaves the reader only
+if its header has the hash asked for ([shared-files.md](shared-files.md),
+"Reading a block to answer a request"). Readers share descriptors that
+are open for reading, with `pread`, which reads at an offset without
+moving anything that another reader uses. Tested: `BlockFilesSpec` reads
+a folder of many files with eight threads at once, checking every byte.
 
 ## The mirror of the node's mempool
 

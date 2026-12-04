@@ -47,9 +47,10 @@
 -- * "Haskoin.Store.Logic": the rules that import and revert blocks, and
 --   "Haskoin.Store.Database.Version", the version of the database. The
 --   database has no mempool; see @docs\/one-fleet.md@.
--- * "Haskoin.Store.BlockFiles": the block and undo files of the store, in
---   the format of the full nodes, and "Haskoin.Store.Database.BlockIndex",
---   where each block is in them; see @docs\/block-files.md@.
+-- * "Haskoin.Store.BlockFiles": the reader of the block and undo files of
+--   the node, read where the node wrote them and never written, and
+--   "Haskoin.Store.Database.BlockIndex", where each block is in them; see
+--   @docs\/block-files.md@.
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
 --   "Haskoin.Store.Fleet.Redis", which carries them out.

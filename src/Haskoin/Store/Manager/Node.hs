@@ -65,8 +65,7 @@ import Haskoin.Store.Database.Views (retiredGenerations)
 import Haskoin.Store.Exception (bracket_)
 import Haskoin.Store.Fleet.Member (Member (..), memberTip, noteBest)
 import Haskoin.Store.Follower
-  ( BlockSource (..),
-    Follower (..),
+  ( Follower (..),
     FollowerConfig (..),
     Stopped (..),
     filesFoldable,
@@ -83,7 +82,7 @@ import Haskoin.Store.Follower
   )
 import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
-import Haskoin.Store.Manager.Files (StoreFiles (..), startShared)
+import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Manager.Fleet (storeMember)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Run
@@ -110,6 +109,7 @@ import Haskoin.Store.Node.Link
     subscribe,
   )
 import Haskoin.Store.Node.Link qualified as Link
+import Haskoin.Store.Node.Locate (SharedFolder)
 import Haskoin.Store.NodeHealth (NodeHealth (..), NodeState (..))
 import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..), parseZmqAddress)
 import Haskoin.Store.Startup (StartupError (..))
@@ -167,8 +167,7 @@ nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
   where
     refuse = throwIO . StartupError
 
--- | Follow a node: the watch of its files when the store shares them,
--- the member of the fleet, the follower, the mirror of the node's mempool
+-- | Follow a node: the watch of its files, the member of the fleet, the follower, the mirror of the node's mempool
 -- and the link, in that order ("Haskoin.Store.Follower",
 -- "Haskoin.Store.Manager.Files", "Haskoin.Store.Mirror.Run").
 --
@@ -185,7 +184,7 @@ nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
 withStoreNode ::
   StoreConfig ->
   LinkConfig ->
-  StoreFiles ->
+  SharedFolder ->
   Maybe Redis.Connection ->
   DatabaseReader ->
   Publisher StoreEvent ->
@@ -196,13 +195,11 @@ withStoreNode cfg lc files redis db pub action = do
     either (throwIO . StartupError . T.pack) return $
       Mirror.config chain cfg.mirrorRoom (min Mirror.defaultBatch cfg.mirrorRoom)
   lk <- newNodeLink lc
-  -- a store that shares the node's files watches them from its start
-  source <- case files of
-    OwnStoreFiles -> return FromRpc
-    SharedStoreFiles shared -> FromFiles <$> startShared cfg.net shared db
+  -- the node's files, watched from the start
+  shared <- startShared cfg.net files db
   -- nothing is judged: the node is the judge of what it takes
   member <- storeMember cfg redis db
-  withFollower (followerCfg lk member source) $ \follower -> relocating follower source $
+  withFollower (followerCfg lk member shared) $ \follower -> relocating follower shared $
     withMirror bounds lk member (followerSynced follower) $ \mirror ->
       withAsync (keepLinked lk (session lk mirror follower)) $ \linking ->
         withAsync (probing lk (probed follower)) $ \probe -> do
@@ -212,19 +209,16 @@ withStoreNode cfg lc files redis db pub action = do
             Started
               { mirror,
                 chainView = followerChainView db follower,
-                health = followHealth files lk mirror follower,
+                health = followHealth lk mirror follower,
                 member
               }
   where
     -- a reader that finds other bytes at the places of a block in the
     -- node's files asks the follower where it is now, while it runs
-    relocating follower source act = case source of
-      FromRpc -> act
-      FromFiles shared ->
-        bracket_
-          (writeIORef db.relocate (followerRelocate follower shared))
-          (writeIORef db.relocate (\_ -> return Nothing))
-          act
+    relocating follower shared =
+      bracket_
+        (writeIORef db.relocate (followerRelocate follower shared))
+        (writeIORef db.relocate (\_ -> return Nothing))
     chain = if isJust cfg.net.cashAddrPrefix then Mirror.BitcoinCashNode else Mirror.BitcoinCore
     -- without Redis there is no pool to mirror into: the store is unwell
     -- and answers 503
@@ -234,7 +228,7 @@ withStoreNode cfg lc files redis db pub action = do
         withRunner
           RunConfig {bounds, link = lk, member = m, ready, logger = withSource "Mirror" cfg.logger}
           (go . Just)
-    followerCfg lk member source =
+    followerCfg lk member shared =
       FollowerConfig
         { importer =
             ImporterConfig
@@ -246,18 +240,12 @@ withStoreNode cfg lc files redis db pub action = do
                 settled = cfg.settled,
                 fleetHeight = fleetHeightOf db member,
                 retired = retiredOf member,
-                foldable = case source of
-                  -- the store's own files: synced before the database
-                  -- names them
-                  FromRpc -> \_ _ -> return Nothing
-                  FromFiles shared -> filesFoldable db shared,
-                folded = case source of
-                  FromRpc -> \_ _ -> return ()
-                  FromFiles shared -> filesFolded db shared,
+                foldable = filesFoldable db shared,
+                folded = filesFolded db shared,
                 logger = withSource "Follower" cfg.logger
               },
           link = lk,
-          source,
+          shared,
           batch = 100,
           logger = withSource "Follower" cfg.logger
         }
@@ -335,8 +323,8 @@ anyM f = \case
 -- Redis, a mempool that is not in sync. A request of @\/health@ asks for
 -- a probe of the link ('nodeAsked'), which also reads the node's download
 -- again.
-followHealth :: StoreFiles -> Link.NodeLink -> Maybe Runner -> Follower -> NodeHealth
-followHealth files lk mirror follower =
+followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> NodeHealth
+followHealth lk mirror follower =
   NodeHealth
     { node = do
         rpc <- readTVarIO lk.rpcUp
@@ -349,9 +337,6 @@ followHealth files lk mirror follower =
               zmq,
               synced,
               embedded = False,
-              shared = case files of
-                OwnStoreFiles -> False
-                SharedStoreFiles _ -> True,
               stop
             },
       consensus = followerConsensus follower,

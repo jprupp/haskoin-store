@@ -6,15 +6,19 @@
 --
 -- The chain is made up: its blocks have no work and its transactions no
 -- signatures, so no node would take it, and the store, which follows a
--- node, cannot be given it as it runs. The server imports each block
--- itself, with the import that the follower of a store runs
--- ('Haskoin.Store.Logic.importBlock', which writes the store's own block
--- files too), and serves through a t'Store' that it puts together from
--- the parts that 'Haskoin.Store.withStore' starts: the same database,
--- block files, member of the fleet and its events, and the same readers
--- of the chain ('Haskoin.Store.Follower.storeChainView'), with a node
--- whose health is always up. A request goes through the same web server
--- and the same readers as in a store that follows a node.
+-- node, cannot be given it as it runs. The server writes each block to
+-- block files as a node writes them, with the writer of the tests
+-- ("Haskoin.Store.Integration.BlockWriter": the store itself writes no
+-- block file), and imports it with the places of its records, with the
+-- import that the follower of a store runs
+-- ('Haskoin.Store.Logic.importBlockAt'). It serves through a t'Store'
+-- that it puts together from the parts that 'Haskoin.Store.withStore'
+-- starts: the same database, the same reader of the node's block files,
+-- member of the fleet and its events, and the same readers of the chain
+-- ('Haskoin.Store.Follower.storeChainView'), with a node whose health is
+-- always up. A request goes through the same web server and the same
+-- readers as in a store that follows a node. The genesis block is not in
+-- the files, and its raw block is not served.
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
@@ -85,8 +89,9 @@ import Haskoin.Store.Follower (storeChainView)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
-import Haskoin.Store.Logic (importBlock, initBest)
-import Haskoin.Store.Manager.Files (StoreFiles (..))
+import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
+import Haskoin.Store.Logic (importBlockAt, initBest)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
 import Haskoin.Store.NodeHealth (NodeState (..))
@@ -97,6 +102,7 @@ import Merge (mergeBench)
 import NQE (publish, withPublisher)
 import RawBlock (rawBlockBench)
 import System.Environment (getArgs, lookupEnv)
+import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
 
 main :: IO ()
@@ -134,30 +140,33 @@ server args = do
     cache <- maybe 1024 read <$> lookupEnv "BLOCK_CACHE_MB"
     buffer <- fmap read <$> lookupEnv "WRITE_BUFFER_MB"
     let withLog f = if logged then withLogger LevelDebug f else f quiet
-    withLog $ \logger -> benchStore (storeConfig net dir redis logger cache buffer) $ \store add -> do
-      mapM_ add blocks
-      T.putStrLn $ "hot address: " <> addrText net hotAddr
-      T.putStrLn $ "xpub: " <> xPubExport net benchXPub
-      T.putStrLn $ "xpub address: " <> addrText net (xpubAddr 0 0)
-      bh <- Q.getBestBlock store.db
-      T.putStrLn $ "best block: " <> maybe "" blockHashToHex bh
-      putStrLn $ "serving on port " <> show port
-      hFlush stdout
-      let limits = def {maxRequests = capped, minRequests = floored, targetDelay = delay}
-      -- with BENCH_LOG=1 the web server logs each request too
-      withAsync (commands blocks add) $ \_ ->
-        runWeb ((webConfig store port) {limits = limits, logger = if logged then logger else quiet} :: WebConfig)
+    withLog $ \logger ->
+      benchStore (dir </> "blocks") (storeConfig net (dir </> "db") redis logger cache buffer) $ \store add -> do
+        mapM_ add blocks
+        T.putStrLn $ "hot address: " <> addrText net hotAddr
+        T.putStrLn $ "xpub: " <> xPubExport net benchXPub
+        T.putStrLn $ "xpub address: " <> addrText net (xpubAddr 0 0)
+        bh <- Q.getBestBlock store.db
+        T.putStrLn $ "best block: " <> maybe "" blockHashToHex bh
+        putStrLn $ "serving on port " <> show port
+        hFlush stdout
+        let limits = def {maxRequests = capped, minRequests = floored, targetDelay = delay}
+        -- with BENCH_LOG=1 the web server logs each request too
+        withAsync (commands blocks add) $ \_ ->
+          runWeb ((webConfig store port) {limits = limits, logger = if logged then logger else quiet} :: WebConfig)
 
 -- | The store of the benchmark, with a way to import a block of the chain
 -- after its best block: the parts that 'withStore' starts, but the node
 -- and its follower, with a node whose health is always up (see the head
--- of the module). An imported block is the best block of the store, of
--- its member of the fleet and of its events, as one that the follower
--- imports.
-benchStore :: StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
-benchStore cfg action = do
+-- of the module). A block is written to the block files of the folder
+-- given, which the store reads as a node's, and imported with its places;
+-- it is then the best block of the store, of its member of the fleet and
+-- of its events, as one that the follower imports.
+benchStore :: FilePath -> StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
+benchStore folder cfg action = do
   redis <- mapM connectRedis cfg.redis
-  connectDB cfg OwnStoreFiles $ \db ->
+  writer <- newChainWriter cfg.net folder maxBlockFileSize
+  connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
     withStalls cfg db $ \writes ->
       withPublisher $ \pub -> do
         member <- storeMember cfg redis db
@@ -169,7 +178,8 @@ benchStore cfg action = do
                   >>= maybe (fail "The database lacks its best block") return
               let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
                   h = headerHash b.header
-              _ <- runWriter cfg.net db cfg.logger (\w -> importBlock w b node)
+              places <- writeChainBlock writer node.height b
+              _ <- runWriter cfg.net db cfg.logger (\w -> importBlockAt w b node places)
               forM_ member (`noteBest` h)
               publish (StoreBestBlock h) pub
         withStoreFleet member . withFleetEvents cfg pub member $ \events ->
@@ -192,7 +202,7 @@ benchStore cfg action = do
 upHealth :: NodeHealth
 upHealth =
   NodeHealth
-    { node = return NodeState {rpc = True, zmq = True, synced = True, embedded = False, shared = False, stop = Nothing},
+    { node = return NodeState {rpc = True, zmq = True, synced = True, embedded = False, stop = Nothing},
       consensus = return ConsensusHealth {sound = True, lastRefusal = Nothing},
       mempool =
         return
@@ -246,7 +256,6 @@ storeConfig :: Network -> FilePath -> Maybe String -> Logger -> Int -> Maybe Int
 storeConfig net dir redis logger cache buffer =
   StoreConfig
     { db = dir,
-      blocks = dir <> "/blocks",
       settled = Nothing,
       net = net,
       redis = redis,
@@ -260,9 +269,8 @@ storeConfig net dir redis logger cache buffer =
       followZmq = Nothing,
       -- no mirror runs: the store has no node
       mirrorRoom = Mirror.defaultRoom,
-      -- the server imports its blocks itself, to block files of its own
+      -- the server writes its blocks itself, and gives their places
       followBlocks = Nothing,
-      ownBlocks = True,
       stats = Nothing,
       bloom = True,
       maxOpenFiles = Nothing,

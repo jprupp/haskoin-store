@@ -464,13 +464,11 @@ paths:
                   synced: true
                   following: true
                   embedded: false
-                  shared: true
                   ok: true
                   text: >-
                     The node answers its RPC. Its ZeroMQ messages arrive. It is out of
                     its initial block download. The store follows its chain. The node
-                    runs apart from the store. The store reads the node's block files
-                    and keeps none of its own.
+                    runs apart from the store.
                 time: '2021-06-14 10:21:43 UTC'
         '503':
           description: unavailable
@@ -546,14 +544,12 @@ paths:
                   synced: true
                   following: true
                   embedded: false
-                  shared: true
                   ok: false
                   text: >-
                     The node does not answer its RPC: the store can read nothing more
                     from it until it does. Its ZeroMQ messages arrive. It is out of its
                     initial block download. The store follows its chain. The node runs
-                    apart from the store. The store reads the node's block files and
-                    keeps none of its own.
+                    apart from the store.
                 time: '2021-06-14 10:21:43 UTC'
 
   '/address/{address}/transactions':
@@ -6915,15 +6911,14 @@ components:
             or Bitcoin Cash Node, through its JSON-RPC and its ZeroMQ socket).
             `ok` is true when the first four booleans are all true: the node
             answers, its messages arrive, it has the chain of the network, and
-            the server follows it. `embedded` and `shared` say how the server
-            is set up and decide nothing.
+            the server follows it. `embedded` says how the server is set up
+            and decides nothing.
           required:
             - rpc
             - zmq
             - synced
             - following
             - embedded
-            - shared
             - ok
             - text
           properties:
@@ -6955,11 +6950,6 @@ components:
               description: |
                 Whether the server runs the node itself. Always false in this
                 version: the operator runs the node.
-            shared:
-              type: boolean
-              description: |
-                Whether the server reads the block files of the node in place
-                and keeps none of its own.
             ok:
               type: boolean
               description: |

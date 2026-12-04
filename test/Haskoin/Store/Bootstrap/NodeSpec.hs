@@ -1,7 +1,7 @@
 -- | The bootstrap against the real nodes, in Podman: a regtest chain with
 -- spends in and across blocks, a reorganisation and, on Bitcoin Cash,
--- tokens, taken from the files of the node while it runs, and compared
--- with what the node says of its own coins and with a replay.
+-- tokens, read from the files of the node in place while it runs, and
+-- compared with what the node says of its own coins and with a replay.
 module Haskoin.Store.Bootstrap.NodeSpec
   ( spec,
 
@@ -12,6 +12,7 @@ module Haskoin.Store.Bootstrap.NodeSpec
     copyBlocks,
     asked,
     settingsIn,
+    liveSettings,
   )
 where
 
@@ -38,16 +39,18 @@ import Haskoin
 import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
-import Haskoin.Store.Bootstrap.Node (coinsAnswer)
-import Haskoin.Store.Bootstrap.Rest (restNode)
+import Haskoin.Store.Bootstrap.Node (coinsAnswer, nodeFlush)
 import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.RegtestData (changeByte)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
-import Data.ByteString qualified as B
-import System.Directory (listDirectory)
+import Haskoin.Store.NodeRpc (nodeSession)
+
+import System.Directory (canonicalizePath)
+import System.Process (callProcess)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Podman
@@ -57,14 +60,15 @@ spec :: Spec
 spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
   describe ("bootstrap from the files of " <> name kind) $
     it "finds the coins that the node has, and names a damaged undo record" $
-      withNode kind $ \p node -> do
+      withNode kind $ \_ node -> do
         let net = nodeNetwork kind
         category <- varied kind node
         withSystemTempDirectory "haskoin-store-bootstrap" $ \dir -> do
-          copyBlocks p kind (dir </> "node")
-          let settings = settingsIn net (dir </> "store") (asked net node)
-          handOver <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ())
+          settings <- liveSettings net node (dir </> "store")
+          handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
           handOver.confirmed `shouldBe` ByNode
+          -- a copy of the node's folder, which the tests below damage
+          copyBlocks node (dir </> "node")
           blocks <- chainOf net (dir </> "node")
           model <- either fail pure (replay net handOver.height blocks)
           (handOver.coins, handOver.amount) `shouldBe` countOf model
@@ -76,27 +80,13 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             (holders, txs, outputs) <- tokensOfDb net settings.dbDir c
             map snd holders `shouldBe` [TokBalVal {amount = 1000, nfts = 0, outputs = 1, count = 2, received = 2000}]
             (txs, outputs) `shouldBe` (2, 1)
-          -- the same chain through the REST interface of the node: the
-          -- same hand-over, and the same settled files byte for byte, but
-          -- for the table of blocks, which says where each block is in
-          -- files that are laid out differently
-          let rest = (settingsIn net (dir </> "rest") (asked net node))
-                {source = NodeRest (restNode node.manager "http://test:test@localhost") 4}
-          viaRest <- either (fail . describeFailure) pure =<< bootstrap rest (\_ -> pure ())
-          viaRest `shouldBe` handOver
-          let settled out = do
-                names <- filter (/= "blocks.dat") . sort <$> listDirectory (dir </> out </> "index")
-                mapM (\file -> (,) file <$> B.readFile (dir </> out </> "index" </> file)) names
-          fromFiles <- settled "store"
-          fromRest <- settled "rest"
-          (map fst fromRest, fromRest == fromFiles) `shouldBe` (map fst fromFiles, True)
           -- an undo record that lies about who made an output, with a
           -- right checksum: the bootstrap stops and names the spend (the
           -- flag, as a record with another amount is seldom as long)
           copyFolder (dir </> "node") (dir </> "lying")
           let other (Utxo out h c) = Utxo out h (not c)
           (lied, spender) <- plantUndo net (dir </> "lying") handOver.height other
-          fromCopy (dir </> "lying") (settingsIn net (dir </> "lied") Nothing) (\_ -> pure ()) >>= \case
+          bootstrap (settingsIn net (dir </> "lying") (dir </> "lied") Nothing) (\_ -> pure ()) >>= \case
             Left (SpentDiffers _ found) ->
               map (\m -> (m.height, m.tx, m.input)) found `shouldBe` [(lied, spender, 0)]
             unnamed ->
@@ -112,12 +102,12 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           -- it, the chain of the files ends below the damaged block, and
           -- the bootstrap ends lower: right, and not what was asked.
           let best = headerHash . (.header) . snd <$> listToMaybe (reverse blocks)
-              again = (settingsIn net (dir </> "damaged") (asked net node)) {bestBlock = best}
-          fromCopy (dir </> "node") again (\_ -> pure ()) >>= \case
+              again = (settingsIn net (dir </> "node") (dir </> "damaged") (asked net node)) {bestBlock = best}
+          bootstrap again (\_ -> pure ()) >>= \case
             Right _ -> expectationFailure "a damaged undo record was taken"
             Left failure ->
               describeFailure failure `shouldSatisfy` \said -> any (`isInfixOf` said) (hashAt height blocks)
-          lower <- fromCopy (dir </> "node") (settingsIn net (dir </> "lower") (asked net node)) (\_ -> pure ())
+          lower <- bootstrap (settingsIn net (dir </> "node") (dir </> "lower") (asked net node)) (\_ -> pure ())
           fmap (\h -> h.height < height) lower `shouldBe` Right True
   where
     hashAt height blocks = [T.unpack (blockHashToHex (headerHash b.header)) | (h, b) <- blocks, h == height]
@@ -125,7 +115,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     name BitcoinCashNode = "Bitcoin Cash Node"
 
 -- | A node with the index of the statistics of its coins, which answers
--- for a height of the past, and its REST interface.
+-- for a height of the past.
 withNode :: NodeKind -> (Pod -> Node -> IO ()) -> IO ()
 withNode kind go =
   withPod (pod "bootstrap" [indexed]) {readyWithin = 120} $ \p -> do
@@ -135,7 +125,7 @@ withNode kind go =
     go p node
   where
     c = nodeContainer kind
-    indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
+    indexed = c {command = c.command <> ["-coinstatsindex=1"]}
 
 -- | A chain with coinbases that mature, payments within a block and
 -- across blocks, a branch that the node leaves, and tokens on Bitcoin
@@ -195,17 +185,12 @@ tokens node = do
     Just (String t) | Just c <- hexToTxHash t -> pure c
     _ -> fail "no id of the first output"
 
--- | The folder of the blocks of the node, copied to this machine while
--- the node runs. Its data directory is in memory, so it is first copied
--- to the file system of the container, which @podman cp@ reads.
-copyBlocks :: Pod -> NodeKind -> FilePath -> IO ()
-copyBlocks p kind to = do
-  _ <- exec p container' ["rm", "-rf", staged]
-  _ <- exec p container' ["cp", "-r", "/chain/regtest/blocks", staged]
-  void (podman ["cp", containerName p container' <> ":" <> staged, to])
-  where
-    staged = "/tmp/copy-out"
-    container' = (nodeContainer kind).name
+-- | A copy of the blocks folder of the node, with its block index, made
+-- while the node runs, for a test that changes it or that reads it after
+-- the node moved on. The node's own folder is read in place, never
+-- written.
+copyBlocks :: Node -> FilePath -> IO ()
+copyBlocks node to = callProcess "cp" ["-r", node.blocks, to]
 
 -- | The question to the node about its coins, asked again while its index
 -- is behind.
@@ -220,17 +205,18 @@ asked _ node = Just (go (60 :: Int))
           | n > 0 -> threadDelay 500000 >> go (n - 1) height hash
           | otherwise -> pure (Left (show e))
 
+-- | The settings of a bootstrap from a folder that no node writes while
+-- it runs ('stillFolder'): a copy of a node's folder, read in place.
 settingsIn ::
   Network ->
   FilePath ->
+  FilePath ->
   Maybe (BlockHeight -> BlockHash -> IO (Either String (Int, Integer))) ->
   Settings
-settingsIn net out nodeCoins =
+settingsIn net blocks out nodeCoins =
   Settings
     { net,
-      -- a copy of the node's folder, which 'fromCopy' makes
-      source = OwnFiles,
-      blocksDir = out </> "blocks",
+      source = stillFolder blocks,
       indexDir = out </> "index",
       buildDir = out </> "build",
       dbDir = out </> "db",
@@ -241,3 +227,15 @@ settingsIn net out nodeCoins =
       nodeCoins,
       keepTemporary = False
     }
+
+-- | The settings of a bootstrap from the folder of a running node, read in
+-- place, with the flush of the node at its end, as the program makes them:
+-- the store that follows the node then reads the same files.
+liveSettings :: Network -> Node -> FilePath -> IO Settings
+liveSettings net node out = do
+  session <- nodeSession (Just node.rpcSocket)
+  -- the paths as the program records them, which a store that follows
+  -- the node must find again
+  blocks <- canonicalizePath node.blocks
+  let folder = SharedFolder {blocks, index = blocks </> "index"}
+  return (settingsIn net blocks out (asked net node)) {source = NodeFolder folder (nodeFlush session node.url)}

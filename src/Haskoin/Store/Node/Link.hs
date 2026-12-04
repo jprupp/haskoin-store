@@ -52,7 +52,7 @@
 --    second, as @bitcoin-cli -rpcwait@ tries its node: @UninterruptibleSleep(1s)@
 --    in @ConnectAndCallRPC@ of @src\/bitcoin-cli.cpp@ of Bitcoin Core, and
 --    @MilliSleep(1000)@ in @CommandLineRPC@ of @src\/bitcoin-cli.cpp@ of
---    Bitcoin Cash Node. No event says that a node on another machine is
+--    Bitcoin Cash Node. No event says that a node that stopped is
 --    back. The wait runs only while the link is down, and stops the
 --    moment that it is up.
 --
@@ -87,7 +87,6 @@ module Haskoin.Store.Node.Link
     seenOf,
     headerAt,
     hashesAt,
-    blockOf,
 
     -- * The node to follow
     checkNode,
@@ -118,7 +117,6 @@ import Control.Exception (Exception, throwIO)
 import Control.Monad (forever, unless, when)
 import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.ByteString qualified as B
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
 import Data.Serialize (decode)
@@ -126,8 +124,7 @@ import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin
-  ( Block (..),
-    BlockHash,
+  ( BlockHash,
     BlockHeader,
     BlockHeight,
     Network (..),
@@ -337,16 +334,6 @@ hashesAt link hs = do
       Right v : rest | Just h <- hexToBlockHash =<< text v -> (h :) <$> go rest
       Left e : _ | code e == Just (-8) -> return []
       other : _ -> unexpected "getblockhash" other
-
--- | A block (@getblock HASH 0@), as its bytes say: 'Nothing' for one that
--- the node does not have. Whether the bytes are the block asked for is
--- checked by whoever asked ('Haskoin.Store.Follow.fits').
-blockOf :: NodeLink -> BlockHash -> IO (Maybe Block)
-blockOf link h =
-  rpcCall link "getblock" [A.String (blockHashToHex h), A.Number 0] >>= \case
-    Left e | code e == Just (-5) -> return Nothing
-    Right (A.String hex) | Just bytes <- decodeHex hex, Right b <- decode bytes -> return (Just b)
-    other -> unexpected "getblock" (B.take 200 . cs . show <$> other)
 
 -- | Whether the node is one that the store can follow: of the store's
 -- network, by its first block and by the node it is, and not pruned:

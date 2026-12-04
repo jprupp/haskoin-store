@@ -71,6 +71,7 @@ import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
 import Haskoin.Store.Web (unixSocketManager)
 import Network.HTTP.Client (Manager, newManager)
 import Network.Wreq qualified as Wreq
+import System.FilePath (takeDirectory, (</>))
 import Test.Podman
   ( Address (..),
     ContainerSpec (..),
@@ -79,6 +80,7 @@ import Test.Podman
     address,
     container,
     containerName,
+    socketFolder,
     socketInside,
   )
 import Test.Podman.Command (podman)
@@ -102,7 +104,12 @@ data Node = Node
     peer :: !String,
     -- | where the node publishes what it takes over ZeroMQ, as the
     -- address that a subscriber is given: @ipc:\/\/PATH@
-    zmq :: !String
+    zmq :: !String,
+    -- | the node's blocks folder, as this machine sees it: the data
+    -- directory of the node is in the folder of its pod, which the tests
+    -- read, so that a store reads the node's block files where they are,
+    -- as it does in production
+    blocks :: !FilePath
   }
 
 -- | The node of a pod that runs 'nodeContainer' or 'strangerContainer'.
@@ -123,7 +130,8 @@ nodeAt i kind p = do
         rpcSocket,
         manager,
         peer = "unix:" <> p2pSocket,
-        zmq = "ipc://" <> zmqSocket
+        zmq = "ipc://" <> zmqSocket,
+        blocks = takeDirectory rpcSocket </> dataFolder i </> "regtest" </> "blocks"
       }
   where
     socketOf e = case address p e of
@@ -157,9 +165,18 @@ nodeNetwork :: NodeKind -> Network
 nodeNetwork BitcoinCore = btcRegTest
 nodeNetwork BitcoinCashNode = bchRegTest
 
+-- | The folder of the data directory of node number @i@, in the folder of
+-- its pod.
+dataFolder :: Int -> FilePath
+dataFolder i = "chain" <> suffix i
+
 -- | Container of a regtest node, from the test image
--- ("Haskoin.Store.Integration.Image"): its chain is in a tmpfs of 512 MiB,
--- it may use 1 GiB of memory, and its caches and mempool are kept small.
+-- ("Haskoin.Store.Integration.Image"): its data directory is in the folder
+-- of its pod, where the tests read its block files ('blocks'), it may use
+-- 1 GiB of memory, and its caches and mempool are kept small. A shell
+-- makes the data directory, which the nodes do not make themselves, and
+-- gives way to the node, which is then the first process of the
+-- container and takes the signals sent to it.
 -- Its RPC and peer-to-peer ports are bridged to the sockets @rpc@ and
 -- @p2p@ of its pod: neither node listens on a Unix socket for those. It
 -- publishes over ZeroMQ on the socket @zmq@ of its pod, which it makes
@@ -186,14 +203,14 @@ nodeContainerAt i kind =
       )
       testImage
   )
-    { entrypoint = Just $ case kind of
-        BitcoinCore -> coreBin
-        BitcoinCashNode -> bchnBin,
+    { entrypoint = Just "/bin/sh",
       memory = Just "1g",
-      tmpfs = [("/chain", "512m")],
       command =
-        [ "-regtest",
-          "-datadir=/chain",
+        [ "-c",
+          "mkdir -p " <> dataDir <> " && exec " <> bin <> " \"$@\"",
+          "node",
+          "-regtest",
+          "-datadir=" <> dataDir,
           "-printtoconsole",
           "-server",
           "-rpcuser=test",
@@ -232,6 +249,10 @@ nodeContainerAt i kind =
         ]
     }
   where
+    bin = case kind of
+      BitcoinCore -> coreBin
+      BitcoinCashNode -> bchnBin
+    dataDir = socketFolder </> dataFolder i
     rpcPort = 18443 + 10 * i
     p2pPort = 18444 + 10 * i
     -- The two nodes write a Unix socket differently. Bitcoin Core 32

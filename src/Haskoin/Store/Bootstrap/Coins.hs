@@ -348,7 +348,7 @@ coinRecordBytes c =
 
 -- | The value of a coin in the database: the bytes of @S.encode@ of its
 -- @UnspentVal@ ("Haskoin.Store.Database.Types"), written with no builder,
--- for the reason of 'filled'.
+-- for the reason of @filled@.
 -- The block reference is a tag of 1 and the height and the position each
 -- subtracted from the largest 'Word32'; then the amount in 8 bytes and the
 -- script with its length in 8 bytes, the most significant byte first.

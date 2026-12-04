@@ -21,7 +21,7 @@
 -- ('S.blockTransactions'): the JSON of each must be the same.
 module Haskoin.Store.BlockReadSpec (spec) where
 
-import Control.Exception (finally)
+import Control.Exception (finally, throwIO)
 import Control.Monad (forM, forM_, (<=<))
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString qualified as B
@@ -48,7 +48,7 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Util.Marshal (MarshalJSON (..))
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Common (StoreRead (..), getTransactions)
 import Haskoin.Store.Data
   ( BlockData (..),
@@ -56,13 +56,13 @@ import Haskoin.Store.Data
     Transaction,
     toBinfoTxSimple,
   )
-import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, pooledRead, tipBlockTransactions)
 import Haskoin.Store.Database.Query.Settled (settledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), spenderCF)
 import Haskoin.Store.Database.Types (SpenderVal (..), spenderKey)
-import Haskoin.Store.Histories (mine, openLayered, startChain)
+import Haskoin.Store.Histories (mineIn, openLayered, startChainIn)
+import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.Build.Runs (builtIndex)
 import Haskoin.Store.Settled.Node.BlocksFolder (openBlocksFolder)
@@ -250,9 +250,13 @@ withWorld action = do
     result <- S.withGeneration (out </> "index") folder $ \g ->
       withSystemTempDirectory "haskoin-store-block-read" $ \dir ->
         openLayered btcRegTest (dir </> "db") $ \db0 -> do
-          db <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest (dir </> "blocks")) db0
-          startChain db
-          hashes <- mapM (mine db) tipChain
+          -- the blocks of the tip layer in files written as a node
+          -- writes them, which the store reads
+          writer <- newChainWriter btcRegTest (dir </> "blocks") maxBlockFileSize
+          files <- openNodeReader btcRegTest (dir </> "blocks") >>= either throwIO pure
+          let db = db0 {blockFiles = Just files}
+          startChainIn writer db
+          hashes <- mapM (mineIn writer db) tipChain
           tips <- mapM (blockOf db) hashes
           settledBlocks <- forM [0 .. fold] $ \height ->
             S.blockAtHeight g EveryTx height
@@ -282,7 +286,7 @@ withWorld action = do
                       pure [(Nothing, Map.findWithDefault IntMap.empty h inPool) | h <- hs]
                   }
           action World {generation = g, db, settledBlocks, tipBlocks = tips, pool, asked}
-            `finally` mapM_ closeStoreBlocks db.blockFiles
+            `finally` closeBlockReader files
     either (fail . describeOpenFailure) pure result
   where
     blockOf db h = Q.getBlock db h >>= maybe (fail "a mined block is not in the database") pure

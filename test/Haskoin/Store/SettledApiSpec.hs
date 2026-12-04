@@ -25,9 +25,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store (Store, StoreConfig (..), runWebSocket, settledConfig, withStore)
-import Haskoin.Store.Bootstrap (Settings (indexDir), describeFailure)
-import Haskoin.Store.Bootstrap.Model (fromCopy)
-import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
+import Haskoin.Store.Bootstrap (Settings (indexDir), bootstrap, describeFailure)
+import Haskoin.Store.Bootstrap.NodeSpec (liveSettings, varied)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
@@ -57,7 +56,7 @@ compareStores :: NodeKind -> IO ()
 compareStores kind = do
   let net = nodeNetwork kind
       c = nodeContainer kind
-      indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
+      indexed = c {command = c.command <> ["-coinstatsindex=1"]}
   withPod (pod "settled-api" [redisContainer, indexed]) {readyWithin = 120} $ \p ->
     withPod (pod "settled-api-cache" [redisContainer]) {readyWithin = 60} $ \q -> do
       node <- nodeOf kind p
@@ -65,17 +64,15 @@ compareStores kind = do
       ensureWallet node
       void (varied kind node)
       withSystemTempDirectory "haskoin-store-settled-api" $ \dir -> do
-        copyBlocks p kind (dir </> "node")
         let out = dir </> "store"
-            settings = (settingsIn net out (asked net node)) {indexDir = out </> "settled"}
-        void (either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ()))
+        settings <- (\s -> s {indexDir = out </> "settled"}) <$> liveSettings net node out
+        void (either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ()))
         withRamDir $ \synced -> do
           let quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
               old = storeConfig net quiet synced (Valkey.redisURL p) node
               new =
                 (storeConfig net quiet (out </> "db") (Valkey.redisURL q) node)
-                  { blocks = out </> "blocks",
-                    settled = Just (settledConfig (out </> "settled"))
+                  { settled = Just (settledConfig (out </> "settled"))
                   }
           withServed quiet old $ \oldServer -> withServed quiet new $ \newServer -> do
             best <- bestBlockHash node

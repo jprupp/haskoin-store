@@ -80,37 +80,28 @@
 -- | 0x17      | t'BlockFileKey'  | t'BlockFileVal': where the records of a   |
 -- |           |                  | block are in the block files              |
 -- +-----------+------------------+-------------------------------------------+
--- | 0x18      | t'FileInfoKey'   | t'Haskoin.Store.BlockFiles.FileInfo': a   |
--- |           |                  | pair of block and undo files              |
--- +-----------+------------------+-------------------------------------------+
--- | 0x19      | t'LastFileKey'   | the number of the last block file         |
--- +-----------+------------------+-------------------------------------------+
--- | 0x1a      | t'BlockModeKey'  | t'BlockMode': files of the store's own,   |
--- |           |                  | or the node's, and where                  |
+-- | 0x1a      | t'BlockModeKey'  | t'BlockMode': where the node's files are  |
 -- +-----------+------------------+-------------------------------------------+
 --
 -- Another module keeps keys of its own in the default column family:
 -- @0x48@, the records of the mempool of the keeper, one for each
 -- transaction, in "Haskoin.Store.Fleet.Records". Those records are not
 -- the old mempool of @0x07@ and @0x08@. @0x40@ to @0x44@ and @0x47@ held
--- the state of the store's own validation, which is gone: a database of
--- this version may still hold them, and nothing reads them.
+-- the state of the store's own validation, which is gone, and @0x18@ and
+-- @0x19@ the sizes and the last number of block files of the store's own,
+-- which it no longer keeps: a database of this version may still hold
+-- them, and nothing reads them.
 --
 -- Since version 23 the values of t'BalKey' and of t'SpenderKey' can also
 -- be written as merge records, which RocksDB combines into the value:
 -- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'
 -- and t'HolderKey' too, with the operator of the balances.
 --
--- Since version 25 the store keeps its blocks in files of its own
--- ("Haskoin.Store.BlockFiles", @docs\/block-files.md@), and the database
--- says where each is: t'BlockFileKey' in the column family of the blocks,
--- t'FileInfoKey' and t'LastFileKey' in the default one, all written in the
--- batch of the import of a block.
---
--- Since version 26 a store may read the block files of its node instead
--- of keeping its own (@docs\/shared-files.md@). t'BlockModeKey' says
--- which, and t'BlockFileKey' then names places in the node's files; the
--- keys of the store's own files are not written.
+-- Since version 25 the database says where each block is in block files:
+-- t'BlockFileKey' in the column family of the blocks, written in the
+-- batch of the import of a block. Since version 26 those are the files of
+-- the node that the store follows, read where they are
+-- (@docs\/shared-files.md@), and t'BlockModeKey' says where they are.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     AddrOutKey (..),
@@ -143,8 +134,6 @@ module Haskoin.Store.Database.Types
     VersionKey (..),
     BlockFileKey (..),
     BlockFileVal (..),
-    FileInfoKey (..),
-    LastFileKey (..),
     BlockModeKey (..),
     BlockMode (..),
     BalVal (..),
@@ -202,7 +191,6 @@ import Haskoin
     eitherToMaybe,
     scriptToAddressBS,
   )
-import Haskoin.Store.BlockFiles (FileInfo)
 import Haskoin.Store.Common (Replaced)
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Data
@@ -692,40 +680,6 @@ instance Serialize BlockFileVal where
     where
       int = fromIntegral <$> getWord32be
 
--- | Key of the record of a pair of block and undo files of a number, in
--- the default column family.
-newtype FileInfoKey = FileInfoKey Word32
-  deriving stock (Show, Eq, Ord, Generic)
-  deriving anyclass (Hashable)
-
-instance Serialize FileInfoKey where
-  -- 0x18 · number
-  put (FileInfoKey n) = putWord8 0x18 >> putWord32be n
-  get = do
-    guard . (== 0x18) =<< getWord8
-    FileInfoKey <$> getWord32be
-
-instance Key FileInfoKey
-
-instance KeyValue FileInfoKey FileInfo
-
--- | Key of the number of the last block file, in the default column
--- family. A database without it has no block files yet.
-data LastFileKey = LastFileKey
-  deriving stock (Show, Eq, Ord, Generic)
-  deriving anyclass (Hashable)
-
-instance Serialize LastFileKey where
-  -- 0x19
-  put LastFileKey = putWord8 0x19
-  get = do
-    guard . (== 0x19) =<< getWord8
-    return LastFileKey
-
-instance Key LastFileKey
-
-instance KeyValue LastFileKey Word32
-
 -- | Key of where the store reads its blocks from, t'BlockMode', in the
 -- default column family. Written once, by the first start of a store or
 -- by the bootstrap that filled the database.
@@ -744,20 +698,20 @@ instance Key BlockModeKey
 
 instance KeyValue BlockModeKey BlockMode
 
--- | Where the store reads its blocks from. Every place of t'BlockFileKey'
--- and of the settled files is in that folder: a store cannot change it
--- without a new bootstrap (@docs\/shared-files.md@).
+-- | Where the store reads its blocks from: the files of the node that it
+-- follows, read where they are, its blocks folder, then its block index,
+-- as absolute paths. Every place of t'BlockFileKey' and of the settled
+-- files is in that folder: a store cannot change it without a new
+-- bootstrap (@docs\/shared-files.md@).
+--
+-- The first byte of the value is 1: a 0 marked block files of the store's
+-- own, which no version that was released wrote and this one refuses.
 data BlockMode
-  = -- | block files of the store's own ("Haskoin.Store.BlockFiles")
-    OwnFilesMode
-  | -- | the files of the node that the store follows, read where they
-    -- are: its blocks folder, then its block index, as absolute paths
-    SharedFilesMode !FilePath !FilePath
+  = SharedFilesMode !FilePath !FilePath
   deriving stock (Show, Eq, Generic)
 
 instance Serialize BlockMode where
   put = \case
-    OwnFilesMode -> putWord8 0
     SharedFilesMode blocks index -> putWord8 1 >> path blocks >> path index
     where
       path p = do
@@ -766,9 +720,8 @@ instance Serialize BlockMode where
         putByteString bytes
   get =
     getWord8 >>= \case
-      0 -> return OwnFilesMode
       1 -> SharedFilesMode <$> path <*> path
-      _ -> fail "Not a mode of the block files"
+      _ -> fail "Not the place of a node's block files"
     where
       path = getWord32be >>= getByteString . fromIntegral >>= either (fail . show) (return . T.unpack) . decodeUtf8'
 

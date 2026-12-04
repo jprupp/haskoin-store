@@ -31,12 +31,10 @@ import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCoinsOf, nodeFlush, node
 import Haskoin.Store.Node.Locate
   ( Ask (..),
     Decision (Share),
-    Reach (..),
     SharedFolder (..),
     describeDecision,
     locateFiles,
   )
-import Haskoin.Store.Bootstrap.Rest (restNode)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
 import Haskoin.Store.Settled.Build.Addresses (AddressesCost (..))
 import Haskoin.Store.Settled.Build.Addresses qualified as Addresses
@@ -44,8 +42,6 @@ import Haskoin.Store.Settled.Build.Scan (ScanCost (..), Scanned (..))
 import Haskoin.Store.Settled.Build.Spenders (Spent (..), SpendersCost (..))
 import Haskoin.Store.Settled.Build.Txids (TxidsCost (..))
 import Haskoin.Store.Settled.Build.Txids qualified as Txids
-import Data.ByteString.Char8 qualified as C
-import Network.HTTP.Client (defaultManagerSettings, host, newManager, parseRequest)
 import System.Directory (canonicalizePath)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Options.Applicative
@@ -60,9 +56,7 @@ import Text.Read (readMaybe)
 data Options = Options
   { net :: !Network,
     nodeBlocks :: !(Maybe FilePath),
-    nodeRest :: !(Maybe String),
     dir :: !FilePath,
-    blocksDir :: !(Maybe FilePath),
     buildDir :: !(Maybe FilePath),
     cores :: !(Maybe Int),
     memory :: !(Maybe Int),
@@ -89,9 +83,7 @@ options :: [(String, String)] -> Either String (Parser Options)
 options environment = do
   net <- var "NET" network
   nodeBlocks <- var "NODE_BLOCKS" Right
-  nodeRest <- var "NODE_REST" Right
   dir <- var "DIR" Right
-  blocksDir <- var "BLOCKS_DIR" Right
   buildDir <- var "BUILD_DIR" Right
   cores <- var "CORES" number
   memory <- var "MEMORY" size
@@ -117,21 +109,11 @@ options environment = do
                 <> helpEnv
                   "NODE_BLOCKS"
                   ( unwords
-                      [ "The blocks folder of a node on this machine, read in place: nothing is copied, and the",
-                        "store then reads the same files. Needs --node-rpc. Without it, the block files already",
-                        "in the store's folder"
+                      [ "The blocks folder of the node of --node-rpc, on this machine, read in place: nothing is",
+                        "copied or written, and the store then reads the same files. Without it, the folder is",
+                        "found by the node's log path"
                       ]
                   )
-            )
-        )
-      <*> optionOr
-        nodeRest
-        ( strOption
-            ( long "node-rest"
-                <> metavar "URL"
-                <> helpEnv
-                  "NODE_REST"
-                  "The REST interface of the node (-rest=1), such as http://127.0.0.1:8332, instead of its files"
             )
         )
       <*> strOption
@@ -139,14 +121,6 @@ options environment = do
             <> metavar "DIR"
             <> foldMap value dir
             <> helpEnv "DIR" "Data directory of the store, as --dir of haskoin-store"
-        )
-      <*> optionOr
-        blocksDir
-        ( strOption
-            ( long "blocks-dir"
-                <> metavar "DIR"
-                <> helpEnv "BLOCKS_DIR" "Folder of the store's block files (default: DIR/NET/blocks)"
-            )
         )
       <*> optionOr
         buildDir
@@ -183,7 +157,11 @@ options environment = do
                 <> metavar "URL"
                 <> helpEnv
                   "NODE_RPC"
-                  "RPC of the node, such as http://user:password@127.0.0.1:8332, to check the coins against"
+                  ( unwords
+                      [ "RPC of the node, such as http://user:password@127.0.0.1:8332: where its files are, the",
+                        "flush of its files, and the coins to check against. Needed"
+                      ]
+                  )
             )
         )
       <*> optionOr
@@ -233,50 +211,36 @@ main = do
   scans <- newIORef Nothing
   -- the lines of --bench on the threads of the steps after the scan
   threads <- newIORef []
-  manager <- newManager defaultManagerSettings
-  -- The chain of the node, when it can be asked: before its files are read
-  best <- case opts.rpc of
-    Nothing -> pure Nothing
-    Just url ->
-      nodeBestBlock session url >>= \case
-        Right hash -> pure (Just hash)
-        Left e -> hPutStrLn stderr ("The node did not name its best block: " <> e) >> exitFailure
+  url <-
+    maybe (stop "--node-rpc (or NODE_RPC) is needed: the bootstrap reads the files of a running node") pure opts.rpc
+  -- The chain of the node, before its files are read
+  best <-
+    nodeBestBlock session url >>= \case
+      Right hash -> pure hash
+      Left e -> stop ("The node did not name its best block: " <> e)
   -- A node's folder, read in place: checked to be the node's, as the store
   -- checks it, and the node made to flush once the steps have read it
-  inPlace <- case (opts.nodeBlocks, opts.rpc, best) of
-    (Nothing, _, _) -> pure Nothing
-    (Just path, Just url, Just hash) -> do
-      logPath <- nodeLogPath session url >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
-      reach <- either stop pure (reachOf opts.rpcSocket url)
-      let ask = Ask {network = opts.net, reach, logPath, blocksFolder = Just path, ownFiles = False}
-      locateFiles ask hash >>= \case
-        Share shared -> do
-          blocks <- canonicalizePath shared.blocks
-          index <- canonicalizePath shared.index
-          pure (Just (NodeFolder SharedFolder {blocks, index} (nodeFlush session url)))
-        decision -> stop (describeDecision decision)
-    (Just _, _, _) ->
-      stop . unwords $
-        [ "--node-blocks (or NODE_BLOCKS) needs --node-rpc (or NODE_RPC):",
-          "the folder is read in place while the node runs"
-        ]
+  logPath <- nodeLogPath session url >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
+  source <-
+    locateFiles Ask {network = opts.net, logPath, blocksFolder = opts.nodeBlocks} best >>= \case
+      Share shared -> do
+        blocks <- canonicalizePath shared.blocks
+        index <- canonicalizePath shared.index
+        pure (NodeFolder SharedFolder {blocks, index} (nodeFlush session url))
+      decision -> stop (describeDecision decision)
   let base = opts.dir </> opts.net.name
       settings =
         Settings
           { net = opts.net,
-            source = case (inPlace, opts.nodeRest) of
-              (Just folder, _) -> folder
-              (Nothing, Just url) -> NodeRest (restNode manager url) 16
-              (Nothing, Nothing) -> OwnFiles,
-            blocksDir = fromMaybe (base </> "blocks") opts.blocksDir,
+            source,
             indexDir = base </> "settled",
             buildDir = fromMaybe (base </> "bootstrap") opts.buildDir,
             dbDir = base </> "db",
             processors = opts.cores,
             memory = opts.memory,
             margin = opts.margin,
-            bestBlock = best,
-            nodeCoins = nodeCoinsOf session <$> opts.rpc,
+            bestBlock = Just best,
+            nodeCoins = Just (nodeCoinsOf session url),
             keepTemporary = opts.keep
           }
       say = hPutStrLn stderr
@@ -328,20 +292,9 @@ main = do
     readIORef threads >>= mapM_ putStrLn . reverse
   case result of
     Left failure -> say (describeFailure failure) >> exitFailure
-    Right done -> do
-      putStrLn (printf "height %d, %d coins of %d satoshis" done.height done.coins done.amount)
-      when (done.confirmed == Unconfirmed) . putStrLn $
-        unwords
-          [ "The coins are UNVERIFIED: no node was asked (--node-rpc).",
-            "They are what the block files say, and nobody agreed."
-          ]
+    Right done -> putStrLn (printf "height %d, %d coins of %d satoshis" done.height done.coins done.amount)
   where
     mb :: Integer -> Double
     mb n = fromIntegral n / 1048576
+    stop :: String -> IO a
     stop message = hPutStrLn stderr message >> exitFailure
-    -- how the RPC is reached, for the rule of "Haskoin.Store.Node.Locate"
-    reachOf socket url = case socket of
-      Just path -> Right (ReachSocket path)
-      Nothing -> case parseRequest url of
-        Just req -> Right (ReachHost (C.unpack (host req)))
-        Nothing -> Left ("The URL of the node's RPC cannot be read: " <> url)

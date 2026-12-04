@@ -32,7 +32,7 @@
 -- (@src\/rpc\/dsproof.cpp@ of Bitcoin Cash Node): its id, its transaction,
 -- the coin that both spenders spend, and the two spenders. The store
 -- decodes no proof: it reads only the three fields that it files the
--- proof under ('ProofEntry'), and serves the node's object as it is. A
+-- proof under, a t'ProofEntry', and serves the node's object as it is. A
 -- decoder of its own could only disagree with the node, and would follow
 -- each change of the format behind it.
 --

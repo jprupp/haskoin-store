@@ -7,7 +7,6 @@ import Data.Serialize (encode)
 import Database.RocksDB (columnFamilies)
 import Haskoin
   ( Block (..),
-    BlockHeader (..),
     NFToken (..),
     Network (..),
     OutPoint (..),
@@ -20,7 +19,6 @@ import Haskoin
     bchRegTest,
     btcRegTest,
     eitherToMaybe,
-    nullOutPoint,
     encodeTokenPrefix,
     scriptToAddressBS,
     sha256,
@@ -33,9 +31,7 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), catOutCF, catTxCF, ho
 import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Store.Logic (PreparedBlock (..), PreparedTx (..), prepareBlock)
-import Haskoin.Store.NodeFiles.Coin (CoinChanges (..), Utxo (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -165,26 +161,3 @@ payments = do
       chained _ [] = []
       chained prev (x : xs) = let t = tx prev x in t : chained (Just t) xs
   return (reverse (chained Nothing (zip [0 :: Int ..] seeds)))
-
--- | A block of a coinbase and one transaction that spends two coins, the
--- second of which the coinbase made.
-spender :: Block
-spender = Block header [spenderCoinbase, spending]
-  where
-    root =
-      either (const (sha256 ("no root" :: B.ByteString))) id $
-        buildMerkleRoot (map txHash [spenderCoinbase, spending])
-    header = BlockHeader 1 "0000000000000000000000000000000000000000000000000000000000000001" root 0 0 0
-
--- | The coinbase of 'spender'.
-spenderCoinbase :: Tx
-spenderCoinbase = Tx 1 [TxIn nullOutPoint "\x01\x05" 0xffffffff] [TxOut 5000 "\x51"] [] 0
-
--- | The transaction of 'spender' that spends a coin of an earlier block
--- and one of the coinbase.
-spending :: Tx
-spending = Tx 2 [TxIn earlier "" 0, TxIn (OutPoint (txHash spenderCoinbase) 0) "" 0] [TxOut 100 "\x52"] [] 0
-
--- | The coin of an earlier block that 'spending' spends.
-earlier :: OutPoint
-earlier = OutPoint (TxHash (sha256 ("earlier" :: B.ByteString))) 3

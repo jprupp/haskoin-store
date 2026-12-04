@@ -1,15 +1,16 @@
 # Shared files
 
-How a store on the machine of its node reads the node's block files
-instead of keeping its own, and why a crash of the node cannot make it
-read the wrong bytes.
+How a store reads the block files of its node, on the node's machine,
+when it refuses to start, and why a crash of the node cannot make it read
+the wrong bytes.
 
 ## In short
 
 A node keeps every block of the chain in its block files: hundreds of
-gigabytes. A store on the same machine reads them where they are. It
-finds each new block in the node's files, records where it is, and reads
-it from there whenever a request needs it.
+gigabytes. The store, on the same machine, reads them where they are,
+and keeps no block files of its own. It finds each new block in the
+node's files, records where it is, and reads it from there whenever a
+request needs it.
 
 The node never moves a block while it runs. After a crash it can write
 other blocks over the last ones. So the store folds a block into its
@@ -19,7 +20,8 @@ the node may have started again.
 
 The code:
 
-- `Haskoin.Store.Node.Locate`: whether to share, and where;
+- `Haskoin.Store.Node.Locate`: where the node's files are, and whether
+  the store can read them;
 - `Haskoin.Store.Manager.Files`: the decision at the start of a store, and
   the start of the watch;
 - `Haskoin.Store.Node.Watch`: finding a block, and knowing when its place
@@ -29,7 +31,7 @@ The code:
 - `Haskoin.Store.Follower`: the walk, the check of the tip layer, and the
   fold that waits for a flush;
 - `Haskoin.Store.BlockFiles`: `BlockReader`, the only way to read a node's
-  folder, which has no function that writes.
+  folder, which has no function that writes ([block-files.md](block-files.md)).
 
 ## Words used here
 
@@ -48,33 +50,43 @@ The code:
 
 The words of the whole store are in [README.md](README.md).
 
-## Sharing or not
+## Finding the folder
 
 The owner's rule: a node and a store on one machine keep the chain once.
-If the node runs on this machine and the store cannot read its block
-files, the store does not start. The option `--own-blocks` overrides
-this, and the store then keeps files of its own.
+The store reads the node's block files and keeps none of its own, so the
+node must run on the store's machine, with files that the store's user
+can read. If the store cannot find or read them, it does not start.
 
 The first rule that applies decides:
 
-1. `--own-blocks`: own files.
-2. `--node-blocks DIR`: that folder is checked.
-3. The node is on another machine: own files.
-4. The node is on this machine: the folder beside its log is checked.
-5. The node is on this machine and gives no log path: the store stops.
+1. `--node-blocks DIR`: that folder is checked.
+2. The node gives its log path: the folder beside its log is checked.
+3. The node gives no log path: the store stops.
 
-The node is on this machine when the store reaches its RPC through a Unix
-socket or a loopback address. Both nodes give the path of their log
-(`getrpcinfo`). The log is in the data directory, beside `blocks`. The
-options `-debuglogfile` and `-blocksdir` can move one or the other, so a
-folder is shared only after a check:
+Both nodes give the path of their log (`getrpcinfo`). The log is in the
+data directory, beside `blocks`. The options `-debuglogfile` and
+`-blocksdir` can move one or the other, so a folder is read only after a
+check:
 
 - its first block file starts with the genesis block of the network;
 - a block file holds the node's best block;
 - a block index is beside it.
 
 A folder that is missing, unreadable, or not the node's stops the store
-with what the user can do: see "File permissions" below.
+with what the user can do: see "File permissions" below. The store does
+not ask whether the node is on this machine. A node on another one gives
+a log path that names a folder of its own machine: here that folder is
+missing, or holds no block file with the node's best block, and the
+store stops the same way. That is what the check of the best block is
+for.
+
+The text of the refusal (`describeDecision` of
+`Haskoin.Store.Node.Locate`) names the folder tried, if any, and says:
+the store reads the block files of its node where they are, and keeps
+none of its own; the node must run on this machine, and its blocks
+folder must be readable by the store's user; give the folder with
+`--node-blocks DIR` if it is elsewhere, and run the store as the node's
+user, or give the store's user read access.
 
 ## File permissions
 
@@ -96,23 +108,20 @@ So the user that runs the store must be able to read the node's files:
   permissions that the system's umask gives them, which another user can
   read when the umask lets it (the usual 022 does), if the node's data
   directory lets that user in.
-- **Or use `--own-blocks`**, and the store keeps block files of its own,
-  a second copy of the chain, needing nothing of the node's files.
 
 A folder that the store cannot read stops it (`CannotRead` of
 `Haskoin.Store.Node.Locate`), with the folder and the error of the
 system.
 
-The decision is made at the first start and recorded in the database
-(`BlockModeKey`, version 26): own files, or the node's blocks folder and
-block index, as absolute paths. A start that would read another folder
-is refused, and nothing is changed: every place in the database and in
-the settled files is of the first folder. The program says so, with what
-to do, and ends with the code 1. To go on, start the store with
-the same choice; to change it, bootstrap a new database. Nothing cheaper
-is safe: a folder that moved, or a node that was made again, would need
-every settled place checked one by one, and a store of its own files has
-no node's places at all.
+The folder is found at the first start and recorded in the database
+(`BlockModeKey`, version 26): the node's blocks folder and block index,
+as absolute paths. A start that would read another folder is refused,
+and nothing is changed: every place in the database and in the settled
+files is of the first folder. The program says so, with what to do, and
+ends with the code 1 (`ModeChanged`): name the recorded folder with
+`--node-blocks`, if it is still the node's; to read another, bootstrap
+a new database. Nothing cheaper is safe: a folder that moved, or a node
+that was made again, would need every settled place checked one by one.
 
 ## Finding a block
 
@@ -210,13 +219,13 @@ repaired in silence: it needs a new bootstrap.
 | After `SIGKILL`, every block of the new chain is found and every stale place reported | tested (`WatchNodeSpec`) |
 | The index is written only at a flush once the node runs | read in the sources; tested while blocks are made |
 | Leftovers lie after what the present instance wrote | read in the sources; not tested on a real network |
-| Every rule of sharing or not | tested (`LocateSpec`) |
+| Every rule of finding the folder, and that each refusal says what to do | tested (`LocateSpec`) |
 | A block is read at its place and checked against its hash and Merkle root; a changed byte, or an undo record whose checksum fails, is refused | tested on the regtest data (`SharedSpec`) |
 | A block becomes foldable only after a confirmed answer and a flush, and never from an instance that stopped | tested (`SharedSpec`) |
-| A change of the mode of an existing database is refused, untouched | tested (`VersionSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
-| A store bootstrapped in place from a running node follows blocks and a reorganisation, folds only after the node's flush, and serves the spent outputs of settled transactions from the node's undo records, with no block files of its own | tested on both nodes (`SharedNodeSpec`) |
-| After `SIGKILL`, and other blocks over those that the node forgot, a store that shares the files answers as a store that never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
-| The program shares the folder given, refuses without one and names both options, and keeps its own with `--own-blocks` | tested on both nodes (`SharedNodeSpec`) |
+| A change of the folder of an existing database is refused, untouched | tested (`VersionSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
+| A store bootstrapped in place from a running node follows blocks and a reorganisation, folds only after the node's flush, and serves the spent outputs of settled transactions from the node's undo records | tested on both nodes (`SharedNodeSpec`) |
+| After `SIGKILL`, and other blocks over those that the node forgot, a store that followed the node through the crash answers as a store started after the crash on the same files, which never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
+| The program reads the folder given, refuses without one and says what to do, and refuses another folder on its database | tested on both nodes (`SharedNodeSpec`) |
 | A raw block read at a place that holds another block is the block, read where the follower finds it, or not found; never the other bytes | tested on the regtest data (`SharedSpec`) |
 | After `SIGKILL`, with new blocks at the places of the forgotten ones, the raw block and the transactions of a forgotten block, asked before the check of the tip layer and after, are the block or an error, never other bytes; the test fails without the check | tested on both nodes (`SharedNodeSpec`) |
 
@@ -225,9 +234,8 @@ repaired in silence: it needs a new bootstrap.
 **At its start.** Before the database is opened, the store decides
 where its blocks are (`decideFiles`). That needs the node's log path and
 its best block, so the store asks the node, again every second while it
-does not answer, as the link does; a store with `--own-blocks`, or whose
-node is on another machine with no folder given, asks nothing. The
-database checks the mode, and the store opens the node's folder with
+does not answer, as the link does. The database checks the folder
+(`settleBlockMode`), and the store opens the node's folder with
 `openNodeReader`: a reader, with no function that writes, renames,
 truncates or locks anything. The watch starts from the last settled
 block and its places: a first block of another network
@@ -281,8 +289,8 @@ chain, the follower locates it in the node's files, checks it, and the
 reader reads it there. A block off the chain is not looked for: the node
 has it nowhere, or has it on its chain again, where the store takes it
 in anew. When the files do not hold the block, a raw block is not found
-(the error for a block that the files do not hold, as for a store
-without files), and transactions come from the database. A request is
+(the error for a block that the files do not hold), and transactions
+come from the database. A request is
 never answered with other bytes.
 
 What it costs: a raw block costs one double SHA-256 of its 80-byte
@@ -290,8 +298,7 @@ header for each read, a few hundred nanoseconds beside the read itself.
 The transactions of a block cost nothing more than before: the reader
 already compared the header and checked the undo record. The check is
 made at every place, durable or not, because the reader does not know
-which places are durable. A store with files of its own makes the same
-check, and nothing moves there. The importer reads its blocks through
+which places are durable. The importer reads its blocks through
 the watch, which checks the hash and the Merkle root (`fetchBlock`).
 The fold goes through the same checked reads. A revert reads no
 record of the node's files: it takes the transactions of the block and

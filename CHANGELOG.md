@@ -13,19 +13,24 @@ socket (`docs/node.md`), and publishes every transaction through it. It
 makes no peer-to-peer connection and validates nothing: the node judges
 every block and every transaction, and the store indexes what the node
 has. `--node-rpc` and `--node-zmq` are required: a store started without
-both refuses to start, with a message that says so. A store on the
-machine of its node reads the node's block files where they are
-(`docs/shared-files.md`); one whose node is elsewhere keeps block files of
-its own. A later version will run the node itself, in Podman; until then
-the operator runs it.
+both refuses to start, with a message that says so. The node must run on
+the store's machine, with block files that the store's user can read: the
+store reads them where they are, keeps no block files of its own, and
+refuses to start otherwise, naming the folder that it tried
+(`docs/shared-files.md`). A later version will run the node itself, in
+Podman; until then the operator runs it.
 
 **Upgrading from 2.2.0:**
 
-- **Run a node for the store**, not pruned, with its RPC open to the store
-  and its ZeroMQ topics `hashtx` and `hashblock` at one address, with
-  `sequence` on Bitcoin Core and `hashds` on Bitcoin Cash Node (README,
-  Configuration; `docs/node.md`, "Setting it up"), and give the store
-  `--node-rpc` and `--node-zmq`. Every option of the peer-to-peer mode is
+- **Run a node for the store**, on the same machine and not pruned, with
+  its RPC open to the store and its ZeroMQ topics `hashtx` and
+  `hashblock` at one address, with `sequence` on Bitcoin Core and
+  `hashds` on Bitcoin Cash Node (README, Configuration; `docs/node.md`,
+  "Setting it up"), and give the store `--node-rpc` and `--node-zmq`.
+  Run the store as the node's user, or give the store's user read access
+  to the node's `blocks` folder: Bitcoin Core makes its files readable by
+  its own user only, and Bitcoin Cash Node shares them with a group when
+  started with `-sysperms` (README, "The node"). Every option of the peer-to-peer mode is
   gone (Removed, below): the command line refuses one that is still
   given, and their environment variables are no longer read.
 - **Make the database again**: there is no migration. The database is at
@@ -52,8 +57,8 @@ releases.
 ### Added
 - **A store follows a node** (`--node-rpc` with `--node-zmq`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
-  by `getblock HASH 0`, with no validation, and takes back what the node
-  left. It asks the node only on an event: the link coming up,
+  read in the node's block files, with no validation, and takes back what
+  the node left. It asks the node only on an event: the link coming up,
   `hashblock`, a gap of a ZeroMQ counter, a block connected or
   disconnected on `sequence` (Bitcoin Core), a transaction that it has in
   a block published as one that the node takes (a forced disconnect on
@@ -62,8 +67,8 @@ releases.
   following, and fails `/health` (`following` and `stop` of the `node`
   section), if the node is on another network or pruned, if the node's
   chain leaves the settled block (a new bootstrap is then needed), if the
-  node gives bytes that are not the block asked for, or if an import
-  fails. The plan of each step is pure (`Haskoin.Store.Follow`, checked
+  node's files give bytes that are not the block asked for, or if an
+  import fails. The plan of each step is pure (`Haskoin.Store.Follow`, checked
   against a model of a node that reorganises at any moment in
   `Haskoin.Store.FollowSpec`); the follower (`Haskoin.Store.Follower`),
   the link (`Haskoin.Store.Node.Link`) and the importer
@@ -109,25 +114,28 @@ releases.
   The store decodes no proof. On Bitcoin the list is empty.
   `Haskoin.Store.MirrorNodeSpec` checks them against the node's, across a
   take-over of the keeping and a restart.
-- **A store shares the block files of a node on its machine**
-  (`docs/shared-files.md`; `--node-blocks DIR`, or the folder beside the
+- **A store reads the block files of its node** (`docs/shared-files.md`,
+  `docs/block-files.md`; `--node-blocks DIR`, or the folder beside the
   log path of the node's `getrpcinfo`) and keeps none of its own: each
   block is read where the node wrote it, checked against its hash and its
   Merkle root, and its places, block and undo record, are written in the
   batch of its import (`Haskoin.Store.Node.Watch`, `Node.Locate`,
-  `Node.Shared`, `Haskoin.Store.Manager.Files`). A node on another
-  machine, or `--own-blocks`, gives files of the store's own; a node on
-  this machine whose files cannot be read stops the store at start, with
-  a message that names both options. A block is folded into the settled
+  `Node.Shared`, `Haskoin.Store.Manager.Files`). A folder that is not
+  found, cannot be read or is not the node's stops the store at start,
+  with a message that names the folder and says what to do: give it with
+  `--node-blocks`, and run the store as the node's user or give the
+  store's user read access. A node on another machine meets the same
+  refusal. A block is folded into the settled
   files only once the node flushed its places; after each new session of
   the link and after the node started again, the follower checks the
   place of every block of its tip layer, and mends one that moved, with a
   warning. A settled or durable block that moved, a file that shrank, or
   another first block stops the store for good; a block whose bytes are not the
   block, or whose undo record's checksum fails, stops the following until
-  a walk finds the node's files right (`FilesWrong`). A node's folder is
-  opened only as a `BlockReader`, which reads and nothing else: the code
-  that writes, cuts or removes files cannot be called for it.
+  a walk finds the node's files right (`FilesWrong`). The node's folder is
+  opened only as a `BlockReader` (`Haskoin.Store.BlockFiles`), which
+  reads and nothing else: no module of the program writes, cuts or
+  removes a block file.
 - **No request is answered with bytes that are not the block asked for.**
   A raw block read from the block files (`getRawBlock` of
   `Haskoin.Store.Database.BlockIndex`) must start with a header that
@@ -136,22 +144,12 @@ releases.
   asks where the block is now (`relocate`), which wakes the follower to
   check its tip layer, and the block is read at its new place or not
   found. The cost is one double SHA-256 of 80 bytes for each raw block.
-- **Block files of the store** (`docs/block-files.md`), for a store that
-  does not share its node's: every block that it imports, and the coins
-  that the block spent, go to `blk*.dat` and `rev*.dat` of its own, byte
-  for byte the records of Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0
-  (with an `xor.dat` key of its own on Bitcoin), synced before the batch
-  of the block, which says where they are. The files roll at 128 MiB as
-  the nodes' do, and a restart repairs what a crash left. Bitcoin Core can
-  `-reindex` from a copy of the folder. `--blocks-dir` (`BLOCKS_DIR`):
-  their folder, `blocks` in the folder of the network by default.
 - **The bootstrap build** (`docs/bootstrap.md`), and its program
   `haskoin-store-bootstrap`: a new store from the `blocks` folder of a
-  running node of Bitcoin or of Bitcoin Cash, read in place
-  (`--node-blocks`, with `--node-rpc`), or from the REST interface of a
-  node on another machine (`--node-rest`, `Haskoin.Store.Bootstrap.Rest`;
-  the heights that `/rest/spenttxouts` lacks are found by a join of each
-  input with the transaction that it names). Every block is read once, on
+  running node of Bitcoin or of Bitcoin Cash on the same machine, read in
+  place and never written (`--node-blocks`, or the folder beside the
+  node's log; `--node-rpc` is needed, to find and check the folder, to
+  flush it and to check the coins). Every block is read once, on
   every core and in no order, into settled files (`blocks.dat`,
   `txs.dat`, `spenders.dat`, `txids`, `addresses`, a manifest); every
   input is joined with the output that it spends, and what an undo record
@@ -163,18 +161,18 @@ releases.
   the token indexes of the database are filled from the blocks with
   tokens. Every step ends with a marker, and a start goes on from the
   last. No script is run, and no proof of work is checked: the node did.
-  From a node's folder, before the database, the node must flush and
-  still be the instance whose files were read (`NodeFilesChanged`
-  otherwise). Every option has
-  an environment variable, shown in `--help`: `NET`, `NODE_BLOCKS`,
-  `NODE_REST`, `DIR`, `BLOCKS_DIR`, `BUILD_DIR`, `CORES`, `MEMORY`,
-  `MARGIN`, `NODE_RPC`, `NODE_RPC_SOCKET`, `KEEP`, `BENCH`; `--bench`
+  Before the database, the node must flush and still be the instance
+  whose files were read (`NodeFilesChanged` otherwise). The settled
+  `blocks.dat` names the places of the blocks in the node's files. Every
+  option has an environment variable, shown in `--help`: `NET`,
+  `NODE_BLOCKS`, `DIR`, `BUILD_DIR`, `CORES`, `MEMORY`, `MARGIN`,
+  `NODE_RPC`, `NODE_RPC_SOCKET`, `KEEP`, `BENCH`; `--bench`
   prints, for each step, the seconds of processor and of the clock, the
   heap allocated and the peak of memory. The kernels are in C: SHA-256
   with the SHA instructions, eight lanes with AVX2, or plain C, and the
   scan, the sort and the coins (`Haskoin.Store.Settled.Kernel.*`).
-  Library: `Haskoin.Store.Bootstrap` with `.Coins`, `.Node`, `.Rest`,
-  `.Spent` and `.Tokens`, and `Haskoin.Store.Settled.*`, the first build of
+  Library: `Haskoin.Store.Bootstrap` with `.Coins`, `.Node`, `.Spent` and
+  `.Tokens`, and `Haskoin.Store.Settled.*`, the first build of
   haskoin-indexer (MIT).
 - **The settled files and the tip layer** (`docs/tip-layer.md`,
   `docs/settled-api.md`). A store starts from a bootstrap at its end
@@ -192,11 +190,10 @@ releases.
   the tip layer and the pool (`Haskoin.Store.Database.Query.Settled`); the
   answers of the API are the same. The rules that join the two are pure
   functions with their properties (`Haskoin.Store.TipLayer.Rules`).
-- **Version 26 of the database**: the places of the blocks in block files,
-  and under the key `0x1a` (`BlockModeKey`) whether those files are the
-  store's own or the node's, with the node's blocks folder and block
-  index. A start that would read another folder is refused with what to
-  do (`ModeChanged`, `settleBlockMode`).
+- **Version 26 of the database**: the places of the blocks in the node's
+  block files, and under the key `0x1a` (`BlockModeKey`) the node's
+  blocks folder and block index. A start that would read another folder
+  is refused with what to do (`ModeChanged`, `settleBlockMode`).
 - The readers and writers of the block and undo files of a node, the map
   of its chain from its files, and the compact forms of a coin
   (`Haskoin.Store.NodeFiles` with `BlockTable`, `ChainMap`, `HashIndex`,
@@ -234,7 +231,7 @@ releases.
   does not fall back on them when the node is down.
 - **`/health` has a `node` section** (`Haskoin.Store.NodeHealth`): `rpc`,
   `zmq`, `synced` (out of its initial block download), `following`,
-  `embedded`, `shared`, `ok` and `text`, and `stop`, why the follower
+  `embedded`, `ok` and `text`, and `stop`, why the follower
   stopped, while it does not follow. A store whose node fails one of the
   first four is unhealthy (503). It replaces `peers` in the decision; the
   last transaction and the pending transactions still decide nothing.
@@ -262,8 +259,8 @@ releases.
   `Manager.Config`. `Store` has the fields `chainView`, `nodeHealth` and
   `mirror` in place of `peerMgr`, `chain`, `block`, `ingest` and
   `connect`. The fields of `StoreConfig` for the node are `followRpc`,
-  `followRpcSocket`, `followZmq`, `followBlocks` and `ownBlocks`, with
-  `blocks`, `settled`, `mirrorRoom` and `clocks`.
+  `followRpcSocket`, `followZmq` and `followBlocks`, with `settled`,
+  `mirrorRoom` and `clocks`.
 - The log is the store's own, `Haskoin.Store.Log`, with the same lines.
 - **Raw blocks are read from the block files**: one read of the bytes of
   the block, where it was made again from its transactions; and the

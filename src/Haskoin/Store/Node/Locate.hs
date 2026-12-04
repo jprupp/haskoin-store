@@ -6,25 +6,22 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- Whether the store shares the block files of the node that it follows,
--- and where they are.
+-- Where the block files of the node that the store follows are, and
+-- whether the store can read them.
 --
 -- = The problem
 --
--- A node and a store on one machine would keep the chain twice: hundreds
--- of gigabytes. So a store on the machine of its node reads the node's
--- files where they are ("Haskoin.Store.Node.Watch"). A store whose node
--- is on another machine cannot, and keeps block files of its own. The
--- owner's rule decides the rest: if the node runs on this machine and the
--- store cannot read its block files, that is an error, not a reason to
--- keep a second copy in silence. A command-line option overrides it.
+-- The store keeps no block files of its own: it reads the node's where
+-- they are ("Haskoin.Store.Node.Watch", "Haskoin.Store.BlockFiles"), so
+-- the chain is on the machine once. The node must therefore run on the
+-- store's machine, and its files must be readable by the store's user.
+-- When they are not found, or cannot be read, the store does not start,
+-- and says which folder it tried and what the operator can do. A node on
+-- another machine is that same refusal: the store does not ask whether
+-- the node is local, only whether its files are found and can be read.
 --
 -- = Words used here
 --
--- * __Local__: the store reaches the node's RPC through a Unix socket, or
---   through a loopback host (@localhost@, @127.0.0.0\/8@, @::1@, and
---   @0.0.0.0@, which reaches this machine). Any other host is __remote__,
---   even a name of this machine: give the folder to share it then.
 -- * __The guess__: the node does not say where its blocks are. Both nodes
 --   say where their log is (@getrpcinfo@, field @logpath@), and the log is
 --   in the data directory of the network, beside @blocks@. Two options of
@@ -34,6 +31,9 @@
 -- * __The check__: a folder is the node's when its first block file starts
 --   with the genesis block of the network, a block file holds the node's
 --   best block, and a block index (@blocks\/index@) is found beside it.
+--   The best block is what keeps a folder of this machine from being taken
+--   for the folder of a node on another one, whose log path names a folder
+--   that may exist here.
 --
 -- = The decision
 --
@@ -44,27 +44,18 @@
 --
 -- In order, the first rule that applies decides:
 --
--- 1. @--own-blocks@ given: own files ('Overridden'), whatever else holds.
--- 2. @--node-blocks@ given: that folder is checked.
--- 3. The node is remote: own files ('NodeRemote').
--- 4. The node is local and gave its log path: the guess is checked.
--- 5. The node is local and gave no log path: refused ('NotFound').
+-- 1. @--node-blocks@ given: that folder is checked.
+-- 2. The node gave its log path: the guess is checked.
+-- 3. Otherwise: refused ('NotFound').
 --
--- A check gives the decision: a usable folder is shared ('Share'); a
--- folder missing, unreadable, or not the node's is refused ('NotFound',
+-- A check gives the decision: a usable folder is read ('Share'); a folder
+-- missing, unreadable, or not the node's is refused ('NotFound',
 -- 'CannotRead', 'OtherFolder'), with what the user can do.
---
--- A folder that the user gave is checked even for a remote node: a
--- network file system can make it readable, and the check finds a wrong
--- one. A guess is never tried for a remote node: its log path names a
--- folder of another machine, which may exist here and hold another node.
 --
 -- The decision is made once, at the first start: the database records it,
 -- and a change needs a new bootstrap.
 module Haskoin.Store.Node.Locate
   ( -- * What the store knows
-    Reach (..),
-    isLocal,
     Ask (..),
 
     -- * The pure decision
@@ -75,7 +66,6 @@ module Haskoin.Store.Node.Locate
     Mismatch (..),
     SharedFolder (..),
     Decision (..),
-    OwnReason (..),
     Refusal (..),
     afterProbe,
     describeDecision,
@@ -87,7 +77,6 @@ module Haskoin.Store.Node.Locate
 where
 
 import Control.Exception (IOException, try)
-import Data.Char (isDigit)
 import Data.List (sortOn)
 import Data.Ord (Down (..))
 import Data.Text qualified as T
@@ -105,61 +94,18 @@ import Haskoin.Store.Settled.Node.BlocksFolder
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Error (isDoesNotExistError, isPermissionError)
-import Text.Read (readMaybe)
 
 -------------------------------------------------------------------------------
 -- What the store knows
 -------------------------------------------------------------------------------
 
--- | How the store reaches the node's RPC.
-data Reach
-  = -- | a Unix socket, which is always on this machine
-    ReachSocket !FilePath
-  | -- | a host, as the user wrote it: a name, an IPv4 address, or an IPv6
-    -- address with or without brackets
-    ReachHost !String
-  deriving (Eq, Show)
-
--- | Whether the node is on this machine: a Unix socket, or a loopback
--- host. A name or address of this machine that is not a loopback one
--- counts as remote: the store does not ask the system for its addresses,
--- which a container or a second interface would make wrong anyway.
-isLocal :: Reach -> Bool
-isLocal = \case
-  ReachSocket _ -> True
-  ReachHost host -> case strip host of
-    name | name `elem` ["localhost", "localhost.", "ip6-localhost", "ip6-loopback"] -> True
-    "::1" -> True
-    "0:0:0:0:0:0:0:1" -> True
-    "0.0.0.0" -> True
-    address -> case ipv4 address of
-      Just (127 : _) -> True
-      _ -> False
-  where
-    strip h = case (h, reverse h) of
-      ('[' : _, ']' : inner) -> drop 1 (reverse inner)
-      _ -> h
-    ipv4 address = case splitOn '.' address of
-      parts@[_, _, _, _]
-        | all (\p -> not (null p) && length p <= 3 && all isDigit p) parts,
-          Just octets <- mapM readMaybe parts,
-          all (<= (255 :: Int)) octets ->
-            Just octets
-      _ -> Nothing
-    splitOn c s = case break (== c) s of
-      (part, []) -> [part]
-      (part, _ : rest) -> part : splitOn c rest
-
 -- | What the store knows of its node before it reads a file.
 data Ask = Ask
   { network :: !Network,
-    reach :: !Reach,
     -- | the field @logpath@ of the node's @getrpcinfo@, if it gave one
     logPath :: !(Maybe FilePath),
     -- | the node's blocks folder that the user gave (@--node-blocks@)
-    blocksFolder :: !(Maybe FilePath),
-    -- | the user asked for files of the store's own (@--own-blocks@)
-    ownFiles :: !Bool
+    blocksFolder :: !(Maybe FilePath)
   }
   deriving (Show)
 
@@ -189,10 +135,8 @@ data Plan
 -- | The first half of the decision: see the head of the module.
 plan :: Ask -> Plan
 plan ask
-  | ask.ownFiles = Decided (OwnFiles Overridden)
   | Just dir <- ask.blocksFolder =
       Check Candidate {blocks = dir, indexes = (dir </> "index") : fromLog, given = True}
-  | not (isLocal ask.reach) = Decided (OwnFiles NodeRemote)
   | Just log' <- ask.logPath =
       let dir = takeDirectory log' </> "blocks"
        in Check Candidate {blocks = dir, indexes = [dir </> "index"], given = False}
@@ -236,24 +180,13 @@ data SharedFolder = SharedFolder
 data Decision
   = -- | the node's files, read where they are
     Share !SharedFolder
-  | -- | block files of the store's own
-    OwnFiles !OwnReason
   | -- | an error for the user, who has a choice to make
     Refuse !Refusal
   deriving (Eq, Show)
 
--- | Why the store keeps files of its own.
-data OwnReason
-  = -- | the node is on another machine
-    NodeRemote
-  | -- | the user asked for it (@--own-blocks@)
-    Overridden
-  deriving (Eq, Show)
-
 -- | Why the store does not start.
 data Refusal
-  = -- | the node is local, and its blocks folder was not found: the folder
-    -- tried, if any
+  = -- | the node's blocks folder was not found: the folder tried, if any
     NotFound !(Maybe FilePath)
   | -- | the system refused a read of the folder, with its error
     CannotRead !FilePath !String
@@ -275,23 +208,23 @@ describeDecision :: Decision -> String
 describeDecision = \case
   Share shared ->
     "The store reads the node's block files in " <> shared.blocks <> " and its block index in " <> shared.index <> "."
-  OwnFiles NodeRemote -> "The node is on another machine: the store keeps block files of its own."
-  OwnFiles Overridden -> "The store keeps block files of its own, as --own-blocks asks."
   Refuse refusal ->
     unwords
       [ case refusal of
           NotFound Nothing ->
-            "The node runs on this machine, and the store cannot tell where its blocks folder is."
+            "The store cannot tell where the node's blocks folder is: the node did not give its log path."
           NotFound (Just path) ->
-            "The node runs on this machine, and its blocks folder is not at " <> path <> "."
+            "The node's blocks folder is not at " <> path <> "."
           CannotRead path why ->
             "The node's blocks folder " <> path <> " cannot be read by the store: " <> why <> "."
           OtherFolder path mismatch ->
             "The folder " <> path <> " is not the node's: " <> describeMismatch mismatch <> ".",
-        "The store shares the block files of a node on its machine, so as not to keep the chain twice.",
-        "Give the folder with --node-blocks DIR; let the store's user read it (run the store as the",
-        "node's user, or give that user's group read access to the node's data directory);",
-        "or pass --own-blocks to keep a second copy of the blocks."
+        "The store reads the block files of its node where they are, and keeps none of its own:",
+        "the node must run on this machine, and its blocks folder must be readable by the store's user.",
+        "Give the folder with --node-blocks DIR if it is elsewhere, and run the store as the node's user,",
+        "or give the store's user read access: Bitcoin Core makes its files readable by its own user only",
+        "(a fixed umask of 0077), so a store of Bitcoin runs as that user; Bitcoin Cash Node started with",
+        "-sysperms keeps the umask of its user, and a group that both users share can read its files."
       ]
   where
     describeMismatch = \case

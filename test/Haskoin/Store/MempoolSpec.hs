@@ -1204,9 +1204,8 @@ withMemberWeb ::
   (Store -> Server -> IO a) ->
   IO a
 withMemberWeb change changeWeb bed dir f =
-  -- following the node, by its RPC and its ZeroMQ socket; the node's
-  -- files are in its container, and the store keeps its own, as with a
-  -- node on another machine
+  -- following the node, by its RPC and its ZeroMQ socket, and reading its
+  -- block files where they are
   withStore (change (storeConfig bed.net bed.logger dir bed.redisURL bed.node)) $ \store ->
     listening $ \(sock, server) ->
       withAsync (runWebSocket (changeWeb (nodeWeb bed.node (webConfig bed.logger store))) sock) $ \running ->

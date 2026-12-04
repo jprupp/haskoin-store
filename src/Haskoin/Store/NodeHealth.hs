@@ -27,10 +27,10 @@
 -- @NodeHealth@ of the next haskoin-store-data, with its JSON and its texts
 -- ('nodeJSON'). The store still builds against the release that lacks it,
 -- whose t'Haskoin.Store.Data.HealthCheck' has a @consensus@ field and no
--- @node@: the stop of the follower fills that field too ('consensus'), so
--- that the type's own 'Haskoin.Store.Data.isOK' fails the health while
--- the store does not follow its node. When the store takes the next
--- release, t'NodeState' gives way to its @NodeHealth@, and 'consensus' to
+-- @node@: the stop of the follower fills that field too (@consensus@ of
+-- t'NodeHealth'), so that the type's own 'Haskoin.Store.Data.isOK' fails
+-- the health while the store does not follow its node. When the store takes the next
+-- release, t'NodeState' gives way to its @NodeHealth@, and @consensus@ to
 -- its field @following@.
 --
 -- The body of @\/health@ is made in one place, 'healthBody': the JSON of
@@ -97,8 +97,8 @@ data NodeHealth = NodeHealth
   }
 
 -- | How a store stands with its node: four checks, each one word that
--- says what true means, and two facts of how the store is set up with
--- it. The same fields, with the same meaning, as @NodeHealth@ of the next
+-- says what true means, and a fact of how the store is set up with it.
+-- The same fields, with the same meaning, as @NodeHealth@ of the next
 -- haskoin-store-data, and why the follower stopped, for the text.
 data NodeState = NodeState
   { -- | the node answers its JSON-RPC: its last call answered
@@ -109,9 +109,6 @@ data NodeState = NodeState
     synced :: !Bool,
     -- | the store runs the node itself: never yet
     embedded :: !Bool,
-    -- | the store reads the block files of its node and keeps none of its
-    -- own
-    shared :: !Bool,
     -- | why the follower stopped, while it is stopped, in one sentence for
     -- an operator: @following@ of the section is that it is not
     -- ('following')
@@ -125,12 +122,12 @@ following :: NodeState -> Bool
 following n = isNothing n.stop
 
 -- | Whether the node passes its checks: it answers, its messages arrive,
--- it has the chain of the network, and the store follows it. The two
--- facts decide nothing.
+-- it has the chain of the network, and the store follows it. The fact
+-- decides nothing.
 nodeOK :: NodeState -> Bool
 nodeOK n = n.rpc && n.zmq && n.synced && following n
 
--- | The @node@ section of @\/health@: the six fields, @ok@ and a @text@
+-- | The @node@ section of @\/health@: the five fields, @ok@ and a @text@
 -- for people, and @stop@, why the follower stopped, exactly when
 -- @following@ is false.
 nodeJSON :: NodeState -> Value
@@ -141,7 +138,6 @@ nodeJSON n =
       "synced" .= n.synced,
       "following" .= following n,
       "embedded" .= n.embedded,
-      "shared" .= n.shared,
       "ok" .= nodeOK n,
       "text" .= nodeText n
     ]
@@ -156,10 +152,7 @@ nodeText n =
       if n.zmq then "Its ZeroMQ messages arrive." else noZmqText,
       if n.synced then "It is out of its initial block download." else downloadText,
       maybe "The store follows its chain." stoppedText n.stop,
-      if n.embedded then "The store runs the node itself." else "The node runs apart from the store.",
-      if n.shared
-        then "The store reads the node's block files and keeps none of its own."
-        else "The store keeps block files of its own."
+      if n.embedded then "The store runs the node itself." else "The node runs apart from the store."
     ]
 
 -- | What is wrong with the node of a store, for the text of the whole

@@ -2,6 +2,8 @@ module Haskoin.Store.Database.VersionSpec (spec) where
 
 import Control.Exception (Exception (..))
 import Control.Monad (forM, forM_, replicateM_)
+import Data.ByteString qualified as B
+import Data.Either (isLeft)
 import Data.List (isInfixOf)
 import Data.Word (Word32)
 import Database.RocksDB (columnFamilies)
@@ -59,10 +61,13 @@ spec = describe "the version of the database" $ do
             settleBlockMode (\_ -> return ()) db wanted `shouldThrow` (== ModeChanged recorded wanted)
             contents db `shouldReturn` stored
             displayException (ModeChanged recorded wanted) `shouldSatisfy` \said ->
-              any (`isInfixOf` said) ["--own-blocks", "--node-blocks"] && "bootstrap" `isInfixOf` said
+              "--node-blocks" `isInfixOf` said && "bootstrap" `isInfixOf` said
 
     it "is read as it was written" $
       forAll mode $ \m -> decode (encode m) == Right m
+
+    it "refuses the mode of block files of the store's own, which the store no longer keeps" $
+      (decode (B.singleton 0) :: Either String BlockMode) `shouldSatisfy` isLeft
 
   it "cannot be opened by a store that does not know the merge operators, which leaves its merge records be" $
     withSystemTempDirectory "haskoin-store-merges-" $ \dir -> do
@@ -83,8 +88,8 @@ spec = describe "the version of the database" $ do
   where
     net = btcRegTest
     shared = SharedFilesMode "/srv/node/blocks" "/srv/node/blocks/index"
-    modes = [OwnFilesMode, shared, SharedFilesMode "/mnt/node/blocks" "/srv/node/blocks/index"]
+    modes = [shared, SharedFilesMode "/mnt/node/blocks" "/srv/node/blocks/index"]
     mode :: Gen BlockMode
-    mode = oneof [pure OwnFilesMode, SharedFilesMode <$> path <*> path]
+    mode = SharedFilesMode <$> path <*> path
     path = listOf (oneof [elements "/abc é_-", arbitrary])
     contents db = forM (columnFamilies db.db) (dump db)

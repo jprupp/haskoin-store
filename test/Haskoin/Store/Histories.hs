@@ -14,6 +14,10 @@ module Haskoin.Store.Histories
     mine,
     mineAs,
     revert,
+
+    -- * Blocks in block files
+    startChainIn,
+    mineIn,
   )
 where
 
@@ -21,7 +25,7 @@ import Control.Exception (try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
 import Database.RocksDB (ColumnFamily, Config (..), iterEntry, iterFirst, iterNext, withIterCF)
-import Haskoin (Block (..), BlockHash, Network, Tx, headerHash)
+import Haskoin (Block (..), BlockHash, Network, Tx, genesisBlock, headerHash)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -34,7 +38,9 @@ import Haskoin.Store.Database.Reader
     withReader,
   )
 import Haskoin.Store.Database.Writer (Writer, runWriter)
-import Haskoin.Store.Logic (ImportException, importBlock, initBest, revertBlock)
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode)
+import Haskoin.Store.Integration.BlockWriter (ChainWriter, writeChainBlock)
+import Haskoin.Store.Logic (ImportException, importBlock, importBlockAt, initBest, revertBlock)
 import Haskoin.Store.TestBlocks (nextBlock)
 
 -- | Open a database as the store does.
@@ -107,6 +113,26 @@ revert :: DatabaseReader -> IO ()
 revert db = do
   best <- Q.getBestBlock db >>= maybe (fail "no best block") return
   run db (`revertBlock` best) >>= either (fail . show) return
+
+-- | 'startChain' for a database that reads block files: the genesis block
+-- is written to the files of a made-up node first
+-- ("Haskoin.Store.Integration.BlockWriter"), and imported with its places,
+-- as the follower imports the blocks of a node's files.
+startChainIn :: ChainWriter -> DatabaseReader -> IO ()
+startChainIn w db = do
+  let genesis = genesisBlock db.net
+  places <- writeChainBlock w 0 genesis
+  run db (\wr -> importBlockAt wr genesis (genesisNode db.net) places) >>= either (fail . show) (void . return)
+
+-- | 'mine' for a database that reads block files, as 'startChainIn'.
+mineIn :: ChainWriter -> DatabaseReader -> [Tx] -> IO BlockHash
+mineIn w db txs = do
+  best <- Q.getBestBlock db >>= maybe (fail "no best block") return
+  parent <- Q.getBlock db best >>= maybe (fail "no data for the best block") return
+  let (block, node) = nextBlock parent.height parent.header txs
+  places <- writeChainBlock w node.height block
+  run db (\wr -> importBlockAt wr block node places) >>= either (fail . show) (void . return)
+  return (headerHash block.header)
 
 -- | Every key and value of a column family.
 dump :: DatabaseReader -> ColumnFamily -> IO [(ByteString, ByteString)]

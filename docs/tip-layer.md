@@ -69,11 +69,10 @@ blocks or the block files do not hold, stops the start (`TakeOverFailed`).
 
 Then the follower walks the node's best chain from `S`, whatever the
 source of the blocks ([node.md](node.md)): each block above `S` is
-imported as any block ([block-import.md](block-import.md)), taken from
-the node's files if the store shares them, or from its RPC. A store that
-shares the node's files records the places of each block above `S` there;
-the bootstrap named the places of the blocks up to `S` only, since the
-node had not flushed the others ([shared-files.md](shared-files.md)).
+imported as any block ([block-import.md](block-import.md)), read in the
+node's files. The store records the places of each block above `S`
+there; the bootstrap named the places of the blocks up to `S` only, since
+the node had not flushed the others ([shared-files.md](shared-files.md)).
 
 A node whose best chain does not hold the block `S` has left the settled
 files: see "Reorganisations".
@@ -270,8 +269,7 @@ the blocks `F+1 .. F+N`. So the tip layer holds between `D` and `D + N - 1`
 blocks, and a view that a request can hold is never of a block that a
 fold moves.
 
-A store that shares its node's files folds a block only once the node
-has flushed its places: until then the node may write other blocks over
+A store folds a block only once the node has flushed its places: until then the node may write other blocks over
 them after a crash, and a settled place is never mended. A fold that is
 due and finds such a block waits, says so in the log, and is weighed
 again after the next block; the tip layer holds the blocks of one

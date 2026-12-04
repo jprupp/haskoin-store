@@ -10,7 +10,7 @@
 module Haskoin.Store.TipLayer.StartSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (filterM, forM, forM_, unless, void, when)
+import Control.Monad (filterM, forM, forM_, unless, void, when, (<=<))
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -33,13 +33,15 @@ import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
-import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), describeFailure)
+import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.Coins (isCoin)
-import Haskoin.Store.Bootstrap.Model (coinsOfDb, countOf, fromCopy)
-import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied, withNode)
+import Haskoin.Store.Bootstrap.Node (nodeFlush)
+import Haskoin.Store.Bootstrap.Model (coinsOfDb, countOf)
+import Haskoin.Store.Bootstrap.NodeSpec (asked, liveSettings, varied, withNode)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.NodeRpc (nodeSession)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.Log.FastLogger (fromLogStr)
@@ -49,14 +51,13 @@ spec :: Spec
 spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
   describe ("a store that starts from a bootstrap of " <> name kind) $
     it "follows the node from the end height, through spends, reorganisations and a fold, and refuses one below it" $
-      withNode kind $ \p node -> do
+      withNode kind $ \_ node -> do
         let net = nodeNetwork kind
         void (varied kind node)
         withSystemTempDirectory "haskoin-store-takeover" $ \dir -> do
-          copyBlocks p kind (dir </> "node")
           let out = dir </> "store"
-              settings = (settingsIn net out (asked net node)) {indexDir = out </> "settled"}
-          handOver <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ())
+          settings <- (\s -> s {indexDir = out </> "settled"}) <$> liveSettings net node out
+          handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
           -- the node goes on while the store is not there: a payment
           -- from coins that are settled
           miner <- getNewAddress node
@@ -84,7 +85,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             waitBest store top
             -- enough blocks for several folds, of 'every' blocks each,
             -- which keep 'depth' blocks in the tip layer
-            mined <- generateTo node 300 miner
+            mined <- generateFlushed node store 300 miner
             end <- hashOf (last mined)
             waitBest store end
             -- the folds run beside the follower, which writes each
@@ -100,7 +101,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             -- the blocks up to the next fold: then the tip layer holds
             -- 'depth' blocks exactly
             tipHeight <- blockHeight node end
-            atFold <- generateTo node (fromIntegral (settledAt.height + depth + every - tipHeight)) miner
+            atFold <- generateFlushed node store (fromIntegral (settledAt.height + depth + every - tipHeight)) miner
             waitBest store =<< hashOf (last atFold)
             folded <- waitSettled node store
             topHeight <- blockHeight node =<< hashOf (last atFold)
@@ -189,6 +190,26 @@ every = 10
 joinAt :: Int
 joinAt = 4 * 1024
 
+-- | Blocks mined to an address in batches of 'every' at most, the node
+-- made to flush before the last block of each batch, once the store has
+-- the others. The store folds only blocks whose places in the node's files
+-- it saw before a flush of the node, and sees the flush at the next block
+-- (@docs\/shared-files.md@): so each batch lets a fold through, and the
+-- last block of the call is the one that makes the fold due. A flush
+-- before the store saw a block proves nothing to it of that block.
+generateFlushed :: Node -> Store -> Int -> Text -> IO [Text]
+generateFlushed node store n to = do
+  session <- nodeSession (Just node.rpcSocket)
+  let batch k = do
+        first <- if k > 1 then generateTo node (k - 1) to else pure []
+        mapM_ (waitBest store <=< hashOf) (take 1 (reverse first))
+        nodeFlush session node.url >>= either fail pure
+        (first <>) <$> generateTo node 1 to
+      sizes m
+        | m <= 0 = []
+        | otherwise = min (fromIntegral every) m : sizes (m - fromIntegral every)
+  concat <$> mapM batch (sizes n)
+
 -- | Waits until the store has the node's best block and no fold is due,
 -- nor running, and gives what its database names then.
 waitSettled :: Node -> Store -> IO SettledVal
@@ -228,13 +249,12 @@ waitBest store h = go (240 * 4 :: Int)
         go (n - 1)
 
 -- | A store on the folders that a bootstrap filled, that follows the node
--- by its RPC and its ZeroMQ socket and keeps block files of its own (the
--- node's are in its container), with no Redis.
+-- by its RPC and its ZeroMQ socket and reads its block files where the
+-- bootstrap read them, with no Redis.
 configWith :: Logger -> Network -> Node -> FilePath -> StoreConfig
 configWith logger net node out =
   StoreConfig
     { db = out </> "db",
-      blocks = out </> "blocks",
       settled = Just SettledConfig {folder = out </> "settled", depth, every, joinAt},
       net = net,
       redis = Nothing,
@@ -246,8 +266,7 @@ configWith logger net node out =
       followRpc = Just node.url,
       followRpcSocket = Just node.rpcSocket,
       followZmq = Just node.zmq,
-      followBlocks = Nothing,
-      ownBlocks = True,
+      followBlocks = Just node.blocks,
       clocks = defaultClocks,
       stats = Nothing,
       bloom = True,

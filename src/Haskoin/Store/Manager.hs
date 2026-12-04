@@ -115,7 +115,7 @@ withStore ::
 withStore cfg action = do
   lc <- nodeMode cfg
   -- where the blocks are, before the database that records it
-  files <- decideFiles cfg.net (withSource "Files" cfg.logger) cfg.followBlocks cfg.ownBlocks lc
+  files <- decideFiles cfg.net (withSource "Files" cfg.logger) cfg.followBlocks lc
   -- Redis first: a store cannot run without it, and finding out after the
   -- database opened and the node started only takes longer
   redis <- mapM connectRedis cfg.redis

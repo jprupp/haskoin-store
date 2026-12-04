@@ -145,24 +145,22 @@ Each step is decided from fresh answers of the node (`next` of
 2. The tip is the node's best block (`getbestblockhash`): nothing to do.
 3. Otherwise take in the blocks at the next heights, up to a hundred in
    a round: their hashes come in one batch of `getblockhash`, and each
-   block from the node's block files, read where the node wrote it, for
-   a store that shares them ([shared-files.md](shared-files.md)), or
-   from `getblock HASH 0` for a store with files of its own.
+   block from the node's block files, read where the node wrote it
+   ([shared-files.md](shared-files.md)). The store asks the node for no
+   block.
 
 Each block is checked before it is imported: its bytes must hash to the
-block asked for, and it must build on the tip; a block read in the
-node's files must also have the transactions of its Merkle root. A block
-that does not build on the tip means that the node moved: the store asks
-again. A store that shares the node's files records the places of the
-block and of its undo record in the batch of the import, and copies
-nothing; a store with files of its own writes the block there, as every
-block ([block-files.md](block-files.md)). No rule of the chain is
+block asked for, and it must have the transactions of its Merkle root,
+and build on the tip. A block that does not build on the tip means that
+the node moved: the store asks again. The store records the places of
+the block and of its undo record in the batch of the import, and copies
+nothing ([block-files.md](block-files.md)). No rule of the chain is
 checked.
 
-A store that shares the node's files also updates its watch of them
-before each walk, and checks the places of its tip layer at its first
-walk, after each new session of the link and after the node started
-again ([shared-files.md](shared-files.md)).
+The store also updates its watch of the node's files before each walk,
+and checks the places of its tip layer at its first walk, after each new
+session of the link and after the node started again
+([shared-files.md](shared-files.md)).
 
 The walk is tested against a model of a node whose best chain moves at
 any moment, the walk included (`Haskoin.Store.FollowSpec`): it ends on
@@ -177,7 +175,7 @@ Two waits are left, both those of the nodes themselves:
 | Wait | Value | Source | What it does |
 | --- | --- | --- | --- |
 | a call of the RPC | 30 seconds | `DEFAULT_HTTP_SERVER_TIMEOUT` in `src/httpserver.h` of Bitcoin Core and of Bitcoin Cash Node: the default of `-rpcservertimeout` | A call that takes longer marks the RPC down, and ends the session. After it the node itself has given up on the request |
-| trying the link again | 1 second | `bitcoin-cli -rpcwait`: `UninterruptibleSleep(1s)` in `ConnectAndCallRPC` of `src/bitcoin-cli.cpp` of Bitcoin Core, `MilliSleep(1000)` in `CommandLineRPC` of `src/bitcoin-cli.cpp` of Bitcoin Cash Node | Only while the link is down; it stops the moment that the link is up. No event says that a node on another machine is back |
+| trying the link again | 1 second | `bitcoin-cli -rpcwait`: `UninterruptibleSleep(1s)` in `ConnectAndCallRPC` of `src/bitcoin-cli.cpp` of Bitcoin Core, `MilliSleep(1000)` in `CommandLineRPC` of `src/bitcoin-cli.cpp` of Bitcoin Cash Node | Only while the link is down; it stops the moment that the link is up. No event says that the node is back |
 
 Both are fields of `StoreClocks` (`rpcServerTimeout`, `rpcWait`), so
 that the tests can shorten them.
@@ -194,7 +192,6 @@ The body has a `node` section (`healthBody` and `nodeJSON` of
 | `synced` | the node says that it is out of its initial block download |
 | `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)) |
 | `embedded` | the store runs the node itself: false until it can |
-| `shared` | the store reads the node's block files and keeps none of its own ([shared-files.md](shared-files.md)) |
 | `ok` | `rpc`, `zmq`, `synced` and `following` are all true |
 
 `text` is a sentence for people: the state of each check and of the
@@ -224,7 +221,7 @@ follower records how each can end (`StopKind`):
 | --- | --- | --- |
 | The node's best chain leaves the settled block (`LeavesSettled`) | `Walked` | By itself, at the first walk that finds the node's best chain holding the settled block again: any event that wakes the follower makes that walk. Otherwise only a new bootstrap follows the new chain |
 | The node gives bytes that do not hash to the block asked for (`WrongBytes`) | `Walked` | By itself, at the first walk that is given the right bytes |
-| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record whose checksum fits it is there, or a block of the tip layer that the node has is not in them (a store that shares them) | `Walked` | By itself, at the first walk that finds the files right (the check of the tip layer is made again at each walk until it passes) |
+| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record whose checksum fits it is there, or a block of the tip layer that the node has is not in them | `Walked` | By itself, at the first walk that finds the files right (the check of the tip layer is made again at each walk until it passes) |
 | The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | By itself, at the first walk that can read them |
 | The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's (`SettledMoved`, `DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Not by itself: it lasts until the store is started again, and only a new bootstrap mends what the store recorded of the files |
 | The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, found by a session of the link, `followerRefuse`) | `Unfollowable` | By itself, at the next session that finds the node right (`followerAccept`). The follower walks not at all until then. A request of `/health` makes the link look at the node again, which ends the session and starts another one second later; no clock does it |
@@ -292,11 +289,11 @@ haskoin-store --net btc --node-rpc http://user:password@127.0.0.1:8332/ \
 ```
 
 The store speaks the protocol of ZeroMQ itself and needs no library for
-it. A store that shares its node's block files reads each block there
-([shared-files.md](shared-files.md)); one with block files of its own
-takes each block in one call, as hexadecimal in JSON. A whole chain is
-better taken by the bootstrap ([bootstrap.md](bootstrap.md)) than by
-importing it block by block.
+it. The node must run on the store's machine, with files that the store
+can read: the store reads each block in the node's block files, and does
+not start without them ([shared-files.md](shared-files.md)). A whole
+chain is better taken by the bootstrap ([bootstrap.md](bootstrap.md))
+than by importing it block by block.
 
 ## How it is known
 

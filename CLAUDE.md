@@ -57,9 +57,18 @@
 
 ## The files of a node
 
-- `Haskoin.Store.NodeFiles` and its modules read and write the block and
-  undo files of both nodes and map a node's chain from them. They check
-  no rule of the chain: keep it so, the node is the judge.
+- `Haskoin.Store.NodeFiles` and its modules read the block and undo files
+  of both nodes and map a node's chain from them. They check no rule of
+  the chain: keep it so, the node is the judge.
+- No module of a running store writes a `blk`, `rev` or `xor.dat` file
+  (`Haskoin.Store.BlockFiles`). A test or benchmark that needs files of a
+  made-up chain writes them with `Haskoin.Store.Integration.BlockWriter`
+  and imports with their places (`startChainIn`, `mineIn` of `Histories`).
+- A node of the tests keeps its data directory in the folder of its pod,
+  and a store reads it at `Node.blocks`. Such a store folds only blocks
+  whose places it saw before a flush, and sees the flush at the next
+  block: a test that waits for a fold flushes the node once the store has
+  the blocks, then mines one (`generateFlushed` of `TipLayer.StartSpec`).
 - Their specs read `test/data/regtest` (its README lists each case by
   height), and `Haskoin.Store.NodeFiles.ChainMapSpec` exports the loaders
   that the other specs of the files use.

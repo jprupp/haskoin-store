@@ -5,10 +5,11 @@
 # chain, waits until it serves, then runs wrk against a fixed list of
 # endpoints and prints requests per second and latency percentiles for each.
 #
-# The chain is made up, and no node would take it: the server imports its
-# blocks itself, with the import that a store runs for the blocks of its
-# node, and serves them through the store's own web server and readers,
-# with no node behind it. /health answers 503 there: the blocks of the
+# The chain is made up, and no node would take it: the server writes its
+# blocks to block files as a node writes them, with the writer of the
+# tests, and imports them with the import that a store runs for the blocks
+# of its node, then serves them through the store's own web server and
+# readers, which read those files as a node's, with no node behind it. /health answers 503 there: the blocks of the
 # made-up chain are years old, and a store whose last block is that old is
 # not healthy.
 #

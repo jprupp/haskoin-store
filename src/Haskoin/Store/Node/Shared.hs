@@ -13,7 +13,7 @@
 --
 -- = The problem
 --
--- A store on the machine of its node keeps no block files of its own
+-- A store keeps no block files of its own: it reads its node's
 -- (@docs\/shared-files.md@). When the node announces a block, the store
 -- takes it from the node's files, and records its places in its database.
 -- After a crash the node can write other bytes at places that it had not
