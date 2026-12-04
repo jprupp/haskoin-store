@@ -396,7 +396,7 @@ sharedCount blocks = if blocks.own == 0 then blocks.count else blocks.own
 -- records above it, given as the bytes of the file from 'sharedCount' of
 -- the earlier table on. A fold only appends to the file, and a fold that
 -- stopped is cut back to the last settled block of its generation
--- ('Haskoin.Store.Settled.Fold.undoStoppedFold'), so the records of the
+-- (@undoStoppedFold@ of "Haskoin.Store.Settled.Fold"), so the records of the
 -- base are those of the file. The first record above the base must follow
 -- the last record of the base; a table of fewer blocks than the base, or
 -- bytes for fewer records than the count asks, are refused.
