@@ -52,6 +52,7 @@ module Haskoin.Store.IntegrationSpec
     grantedBy,
     listening,
     storeConfig,
+    testClocks,
     webConfig,
     withTestLog,
   )
@@ -138,6 +139,8 @@ import Haskoin.Node
   )
 import Haskoin.Store
   ( defaultValidationConfig,
+    defaultClocks,
+    StoreClocks (..),
     DeriveType (..),
     Store (..),
     StoreConfig (..),
@@ -531,6 +534,13 @@ storeConfig net logger dir redisURL peer granted =
       nodePeerRpcSocket = Nothing,
       nodePeerZmq = Nothing,
       peering = noPeering,
+      -- the clocks of a store whose node holds a handful of transactions:
+      -- sources read every two seconds at least, every six while
+      -- transactions come, a lease of five seconds (the member renews it
+      -- every two), and a node without a socket asked every second. A store
+      -- then does what it does in production, sooner, and a test waits
+      -- less for it
+      clocks = testClocks,
       stats = Nothing,
       bloom = True,
       maxOpenFiles = Just 256,
@@ -540,6 +550,10 @@ storeConfig net logger dir redisURL peer granted =
       blockCache = Just (16 * 1024 * 1024),
       logger = logger
     }
+
+-- | The clocks of the stores of the tests ('storeConfig').
+testClocks :: StoreClocks
+testClocks = defaultClocks {readGap = 2000, readFast = 6000, lease = 5000, nodePoll = 1000000}
 
 webConfig :: Logger -> Store -> WebConfig
 webConfig logger store =

@@ -37,6 +37,7 @@ import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
+    defaultClocks,
     SettledConfig (..),
     defaultJoinAt,
     ValidationConfig (..),
@@ -1206,6 +1207,7 @@ run cfg =
             nodePeerRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
             nodePeerZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
             peering = peering,
+            clocks = defaultClocks,
             stats = stats,
             bloom = cfg.bloom,
             maxOpenFiles = if cfg.maxOpenFiles > 0 then Just cfg.maxOpenFiles else Nothing,

@@ -75,7 +75,15 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Node (Grants, Logger)
-import Haskoin.Store (Store (..), StoreConfig (..), WebConfig (..), cachePrefix, runWebSocket, withStore)
+import Haskoin.Store
+  ( Store (..),
+    StoreClocks (..),
+    StoreConfig (..),
+    WebConfig (..),
+    cachePrefix,
+    runWebSocket,
+    withStore,
+  )
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
@@ -91,6 +99,7 @@ import Haskoin.Store.IntegrationSpec
     grantedBy,
     listening,
     storeConfig,
+    testClocks,
     webConfig,
     withTestLog,
   )
@@ -388,8 +397,8 @@ readyAtOnce bed = withRamDir $ \dir -> do
     -- that it is in sync. Either way it is in sync a moment after it has
     -- them, with no wait for a peer, nor for the gap between readings.
     -- This is before the store is started again: the store that was
-    -- stopped keeps its report in the fleet for the ten seconds of its
-    -- lease, and the tip of the fleet waits for it.
+    -- stopped keeps its report in the fleet for the time of its lease
+    -- ('testClocks'), and the tip of the fleet waits for it.
     hs <- generateTo bed.node 20 bed.miner
     mined <- getPOSIXTime
     converges bed server 60
@@ -531,20 +540,21 @@ noPeerEver bed = withRamDir $ \dir -> do
 
 -- | A store that is given no peer at all, and the RPC of its node with
 -- no ZeroMQ socket (@--node-rpc@ alone). The node is its one source all
--- the same, and nothing announces: the peer asks the node every five seconds
--- for its best block and for its mempool ("Haskoin.Store.NodePeer"). Its
--- health is good, and warns that the socket is missing.
+-- the same, and nothing announces: the peer asks the node by its clock
+-- ('nodePoll' of 'StoreClocks', a second here) for its best block and for
+-- its mempool ("Haskoin.Store.NodePeer"). Its health is good, and warns
+-- that the socket is missing.
 --
--- The store reads the mempool of a source by the clock too, thirty
--- seconds after a reading in which something new was named, and that
--- reading would bring one batch within any limit. So three batches go in
--- thirteen seconds apart, each with twelve seconds to be in the store:
--- readings thirty seconds apart cannot fall in all three. With the peer
--- asking every sixty seconds, this test failed.
+-- The store reads the mempool of a source by its own clock too, which
+-- would bring a batch all the same. That clock is set here beyond the
+-- length of the test, so that only the peer can bring the three batches,
+-- each with twelve seconds to be in the store. With the peer asking every
+-- sixty seconds, this test failed.
 polls :: Bed -> IO ()
 polls bed = withRamDir $ \dir -> do
   roots <- fund bed 30
-  withMemberOf (\c -> c {initPeers = []} :: StoreConfig) bed dir $ \_ server -> do
+  let noClock = testClocks {readFast = 600000, readEvery = 600000}
+  withMemberOf (\c -> c {initPeers = [], clocks = noClock} :: StoreConfig) bed dir $ \_ server -> do
     converges bed server 120
     (_, health) <- getJSON server "/health"
     (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
@@ -555,11 +565,8 @@ polls bed = withRamDir $ \dir -> do
       Just v@(Array _) | [String w] <- arr v -> T.unpack w `shouldSatisfy` isInfixOf "ZeroMQ"
       other -> expectationFailure ("Expected one warning, and the health says: " <> show other)
     forM_ (batches roots) $ \batch -> do
-      from <- getPOSIXTime
       submit bed (map (chainOf 2) batch)
       converges bed server 12
-      took <- subtract from <$> getPOSIXTime
-      threadDelay (max 0 (round ((13 - took) * 1000000)))
     void (generateTo bed.node 1 bed.miner)
     converges bed server 12
   where
@@ -697,10 +704,11 @@ cutOff bed = do
   withMember bed $ \_ server -> do
     converges bed server 60
     -- A store that starts on a new database starts its pool again once it
-    -- has its blocks, and reads the RPC again for that, ten seconds after
-    -- the first time. The node is cut off after that reading, so that
-    -- nothing but the peer that connects again makes the store read.
-    threadDelay 15000000
+    -- has its blocks, and reads the RPC again for that, the gap between
+    -- two readings after the first time (two seconds in 'testClocks'). The
+    -- node is cut off after that reading, so that nothing but the peer
+    -- that connects again makes the store read.
+    threadDelay (3 * testClocks.readGap * 1000)
     void (rpc bed.node "setnetworkactive" [Bool False])
     -- the node closes its connections a moment after it is told to
     let onlyOne = null . arr <$> rpc bed.node "getpeerinfo" []
@@ -858,7 +866,7 @@ strangers vouched bed = withRamDir $ \dir -> do
 -- The store reads the mempool of its node, a peer of the network, when
 -- it connects and by no clock after that: what brings the pool back is
 -- the store noticing, which makes it read the node again after the gap
--- of ten seconds.
+-- between two readings (ten seconds in production, two in 'testClocks').
 valkeyFlush :: Bed -> IO ()
 valkeyFlush bed = do
   roots <- fund bed 40

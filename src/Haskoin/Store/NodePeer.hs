@@ -84,7 +84,7 @@
 -- A node is meant to be given with both, and a store that has only the
 -- RPC says so, in its log and in its health. It is a peer all the same,
 -- and since the RPC announces nothing, the thread asks instead, every
--- five seconds ('pollEvery'):
+-- five seconds ('pollEvery', the 'every' of its configuration):
 --
 -- * for the best block of the node, which it announces if it is new;
 -- * for the ids of the mempool of the node, of which it names those that
@@ -200,8 +200,12 @@ data NodePeer = NodePeer
     -- | the URL of the RPC, with its user and password
     url :: !String,
     -- | where the node publishes, or 'Nothing' for a node whose RPC is
-    -- all that the store has: it is then asked every 'pollEvery'
+    -- all that the store has: it is then asked every 'every'
     zmq :: !(Maybe ZmqAddress),
+    -- | how often a node without a ZeroMQ socket is asked, in
+    -- microseconds: 'pollEvery' for a store in production, shorter in a
+    -- test that would only wait for it
+    every :: !Int,
     -- | whether no other node of the operator is a peer of the store now:
     -- the mempool of a node without a ZeroMQ socket is read only then
     alone :: !(IO Bool),
@@ -299,7 +303,7 @@ nodePeerConnect cfg act = do
         Nothing -> forever (threadDelay maxBound)
       socketUp b = forM_ cfg.links.zmq (\v -> atomically (writeTVar v b))
       down = atomically (writeTVar cfg.links.rpc False) >> socketUp False
-      wait = if isNothing cfg.zmq then pollEvery else 30000000
+      wait = if isNothing cfg.zmq then cfg.every else 30000000
       polling = forever (threadDelay wait >> atomically (writeTBQueue events Poll))
   race_ (act conduits) (race_ served (race_ hearing polling)) `finally` down
 

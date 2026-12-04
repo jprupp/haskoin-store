@@ -63,6 +63,7 @@ import NQE (withPublisher)
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
+    defaultClocks,
     defaultXPubConfig,
     noPeering,
     withStore,
@@ -846,6 +847,7 @@ withScriptedStoreIn dir net s go =
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
           peering = noPeering,
+          clocks = defaultClocks,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,
@@ -1181,6 +1183,7 @@ syncTest kind = withOracle kind $ \n -> do
           nodePeerRpcSocket = Nothing,
           nodePeerZmq = Nothing,
           peering = noPeering,
+          clocks = defaultClocks,
           stats = Nothing,
           bloom = True,
           maxOpenFiles = Just 256,

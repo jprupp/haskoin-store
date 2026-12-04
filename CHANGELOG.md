@@ -127,6 +127,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   queries that join them with the tip layer and the pool
   (`Haskoin.Store.Database.Query.Settled`), which requests and the cache of
   xpubs now read through. The REST API does not change.
+- `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`): the clocks
+  that no option of the command line names, which were constants: how often
+  a source's mempool is read (`readGap`, `readFast`, `readEvery`), the
+  lease of the keeper of the fleet's pool (`lease`), and how often a node
+  without a ZeroMQ socket is asked (`nodePoll`). `defaultClocks` holds the
+  values of before, and the command line uses them; the tests set them
+  shorter, and wait less for the same behaviour.
 
 ### Changed
 - The size of the keeper's mempool is counted as it changes, where it was

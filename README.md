@@ -1918,7 +1918,9 @@ api.haskoin.com. To reach your own server, put it behind a proxy that maps
 Or embed the indexer in your own program with `haskoin-store`:
 
 - `withStore` starts the node, the block store and the cache from a
-  `StoreConfig`.
+  `StoreConfig`. Its `clocks` are the timings that no option of the command
+  line names: give it `defaultClocks`, those of the program, unless the
+  store runs against a node of a test that holds a few transactions.
 - The functions of `Haskoin.Store.Database.Query` query the chain in its
   database in `IO`, such as `getBalance store.db addr`, and `chainRead`
   gives them as a `StoreRead`.

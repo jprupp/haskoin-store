@@ -100,6 +100,8 @@ module Haskoin.Store
   ( -- * Store
     Store (..),
     StoreConfig (..),
+    StoreClocks (..),
+    defaultClocks,
     SettledConfig (..),
     settledConfig,
     defaultJoinAt,

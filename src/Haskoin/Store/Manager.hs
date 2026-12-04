@@ -18,6 +18,8 @@
 -- starts them in dependency order and stops them all together.
 module Haskoin.Store.Manager
   ( StoreConfig (..),
+    StoreClocks (..),
+    defaultClocks,
     SettledConfig (..),
     settledConfig,
     defaultJoinAt,
@@ -141,7 +143,7 @@ import Haskoin.Store.Fleet.Member
     memberTip,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Ingest (Config (sweepWait), defaultConfig)
+import Haskoin.Store.Ingest (Config (sweepEvery, sweepFast, sweepGap, sweepWait), defaultConfig)
 import Haskoin.Store.Peer (Late (..), Peering (..), Serving (..), newServing, relayPool, storeApplication)
 import Haskoin.Store.Validate (Validation, ValidationConfig (..), newValidation)
 import Haskoin.Store.Validate.Chain (ValidChain, newValidChain, validBest, validHeaders)
@@ -168,6 +170,7 @@ import Haskoin.Store.NodePeer
     nodePeerAddress,
     nodePeerConnect,
     nodePeerName,
+    pollEvery,
   )
 import Haskoin.Store.NodeRpc (nodeSession)
 import Haskoin.Store.NodeZmq (parseZmqAddress)
@@ -354,9 +357,63 @@ data StoreConfig = StoreConfig
     -- encrypted transport ("Haskoin.Store.Peer"). 'Haskoin.Store.Peer.noPeering' for the
     -- store of before, which serves nothing and accepts no connection
     peering :: !Peering,
+    -- | the clocks that no setting of the command line names: those of a
+    -- store in production are 'defaultClocks'
+    clocks :: !StoreClocks,
     -- | log messages here
     logger :: !Logger
   }
+
+-- | The clocks of a store that no setting of the command line names: how
+-- often it reads the mempool of a source, how long its keeping of the
+-- pool of its fleet lasts, and how often it asks a node without a ZeroMQ
+-- socket for what the socket would announce.
+--
+-- They are what a store needs on a real network, where a reading of a
+-- mempool can be large, and a keeper that stops must not be replaced
+-- while it only paused. A test that runs a store against a node of its
+-- own, with a handful of transactions, waits for them all the same: a
+-- store that took over the pool only once the lease of the one before ran
+-- out, ten seconds later. Such a test sets them shorter, and checks the
+-- same behaviour sooner. They are no setting of the command line on
+-- purpose: an operator has no reason to change them, and a shorter clock
+-- reads a busy node more often, or lets a keeper that paused lose the
+-- pool to another.
+data StoreClocks = StoreClocks
+  { -- | the least time between two readings of a source, in milliseconds
+    -- ('Haskoin.Store.Ingest.sweepGap')
+    readGap :: !Int,
+    -- | how often a source is read while peers name transactions that
+    -- the pool lacks, in milliseconds ('Haskoin.Store.Ingest.sweepFast')
+    readFast :: !Int,
+    -- | how often the RPC of a node is read at least, in milliseconds
+    -- ('Haskoin.Store.Ingest.sweepEvery')
+    readEvery :: !Int,
+    -- | how long a keeping of the pool of the fleet lasts without a
+    -- renewal, in milliseconds ('Haskoin.Store.Fleet.Member.MemberConfig').
+    -- The member renews it every two seconds, so it must be well above
+    -- that
+    lease :: !Word64,
+    -- | how often a node without a ZeroMQ socket is asked for its best
+    -- block and its mempool, in microseconds
+    -- ('Haskoin.Store.NodePeer.pollEvery')
+    nodePoll :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The clocks of a store in production: a source read at most every ten
+-- seconds, every thirty while transactions come, and at least every
+-- minute ('Haskoin.Store.Ingest.defaultConfig'); a lease of ten seconds;
+-- a node without a socket asked every five seconds.
+defaultClocks :: StoreClocks
+defaultClocks =
+  StoreClocks
+    { readGap = defaultConfig.sweepGap,
+      readFast = defaultConfig.sweepFast,
+      readEvery = defaultConfig.sweepEvery,
+      lease = 10000,
+      nodePoll = pollEvery
+    }
 
 -- | Run a store and pass its handles to the given action. Everything is stopped
 -- when the action returns, and an exception in any component is re-thrown in
@@ -441,7 +498,7 @@ withNodePeer alone cfg = case cfg.nodePeerRpc of
     session <- nodeSession cfg.nodePeerRpcSocket
     links <- newNodeLinks (isJust zmq)
     let logger = withSource "Node RPC" cfg.logger
-        peer = NodePeer {net = cfg.net, session, url, zmq, alone, links, logger}
+        peer = NodePeer {net = cfg.net, session, url, zmq, every = cfg.clocks.nodePoll, alone, links, logger}
         connect sa
           | sa == nodePeerAddress = nodePeerConnect peer
           | otherwise = cfg.connect sa
@@ -500,8 +557,8 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 
 -- | The store as a member of its fleet, on the Redis that 'connectRedis'
 -- connected and checked ('Nothing' only without one, in tests): under a
--- name of its own, with a lease of
--- ten seconds, views of its last six blocks, and the store's limit on the
+-- name of its own, with the lease of its clocks ('StoreClocks'), views of
+-- its last six blocks, and the store's limit on the
 -- age of unconfirmed transactions.
 storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> Maybe Validation -> IO (Maybe Member)
 storeMember cfg redis db validation = case redis of
@@ -512,7 +569,7 @@ storeMember cfg redis db validation = case redis of
         MemberConfig
           { prefix = cachePrefix cfg.net,
             name,
-            lease = 10000,
+            lease = cfg.clocks.lease,
             depth = 6,
             expiry = fromIntegral cfg.mempoolTimeout * 24 * 3600,
             maxMempool = cfg.maxMempool,
@@ -700,7 +757,10 @@ ingestCfg begun lastBest cfg node db member validation =
     { net = cfg.net,
       config =
         defaultConfig
-          { sweepWait = max 1 (round (cfg.mempoolWait * 1000))
+          { sweepWait = max 1 (round (cfg.mempoolWait * 1000)),
+            sweepGap = cfg.clocks.readGap,
+            sweepFast = cfg.clocks.readFast,
+            sweepEvery = cfg.clocks.readEvery
           },
       member,
       -- The first time, the headers too: while the node still takes
