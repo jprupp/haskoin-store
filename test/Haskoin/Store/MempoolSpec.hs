@@ -71,6 +71,7 @@ import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin
   ( Network,
+    blockHashToHex,
     OutPoint (..),
     Tx (..),
     TxIn (..),
@@ -84,7 +85,7 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store.Log (Logger)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
   ( Store (..),
     StoreClocks (..),
@@ -724,7 +725,9 @@ outbid bed = do
 -- | The heap of a store does not grow with the blocks that it follows.
 -- When a loop of the store of peers went through a dictionary, each of
 -- six loops kept 33 to 107 bytes per message, a few hundred bytes per
--- block in all: over 5,000 blocks, megabytes.
+-- block in all: over 5,000 blocks, megabytes. The watch of the node's
+-- files that kept every block since the node's last flush kept 1,500
+-- bytes a block, 7.5 MB here.
 --
 -- The store follows the node to its tip, and the heap is measured once it
 -- is quiet; the node then finds 5,000 blocks more, in five pieces of a
@@ -734,27 +737,51 @@ outbid bed = do
 -- both ends, it reads tens of kilobytes. The limit, 256 kB, fails a leak
 -- of 52 bytes a block. The test suite runs with @+RTS -T@; without it,
 -- the test is pending.
+--
+-- What is measured is the store alone: no web server and a logger that
+-- keeps nothing. Two buffers that are bounded by design would fill during
+-- the 5,000 blocks and hide a leak, as they did when the test ran with
+-- them: the log of @\/events@ of the web server (@logLength@, 10,000
+-- events, about 150 bytes a block event: 640 kB here), whose bound
+-- "Haskoin.Store.Web.EventsSpec" tests, and the tail of the log that the
+-- helpers of the tests keep (@withTestLog@, 850 kB of lines).
 heapFlat :: Bed -> IO ()
 heapFlat bed = do
   enabled <- getRTSStatsEnabled
   unless enabled $ pendingWith "run with +RTS -T to measure the heap"
-  withMember bed $ \_ server -> do
-    converges bed server 60
-    early <- quiet
-    -- in pieces, each within the time that an RPC call may take
-    forM_ [1 .. 5 :: Int] $ \_ -> generateTo bed.node 1000 bed.miner
-    converges bed server 120
-    late <- quiet
-    let growth = fromIntegral late - fromIntegral early :: Integer
-    growth `shouldSatisfy` (< 256 * 1024)
+  withRamDir $ \dir ->
+    withStore (storeConfig bed.net silent dir bed.redisURL bed.node) $ \store -> do
+      reaches store 60
+      early <- rested
+      -- in pieces, each within the time that an RPC call may take
+      forM_ [1 .. 5 :: Int] $ \_ -> generateTo bed.node 1000 bed.miner
+      reaches store 120
+      late <- rested
+      let growth = fromIntegral late - fromIntegral early :: Integer
+      growth `shouldSatisfy` (< 256 * 1024)
   where
+    silent = Logger {level = LevelError, source = "", push = \_ -> return ()}
+    -- the store has the best block of its node, within so many seconds
+    reaches store seconds = do
+      start <- getPOSIXTime
+      let go = do
+            best <- bestBlockHash bed.node
+            ours <- fmap blockHashToHex <$> Q.getBestBlock store.db
+            now <- getPOSIXTime
+            if ours == Just best
+              then return ()
+              else
+                if now - start > fromIntegral (seconds :: Int)
+                  then expectationFailure ("The store does not reach the best block of its node: " <> show ours)
+                  else threadDelay 200000 >> go
+      go
     live = do
       performMajorGC
       (.gc.gcdetails_live_bytes) <$> getRTSStats
     -- the least live heap of samples a third of a second apart, once five
     -- in a row find no less: what the store holds when it is done with
     -- what it was doing; for twelve seconds at most
-    quiet = live >>= settle (40 :: Int) (0 :: Int)
+    rested = live >>= settle (40 :: Int) (0 :: Int)
     settle left still least
       | left <= 0 || still >= 5 = return least
       | otherwise = do
