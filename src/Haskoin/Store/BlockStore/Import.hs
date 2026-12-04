@@ -41,6 +41,7 @@ module Haskoin.Store.BlockStore.Import
     pendingThread,
     settleFiles,
     foldIfDue,
+    pendingDoneSTM,
 
     -- * Metrics
     StoreMetrics (..),
@@ -50,8 +51,8 @@ module Haskoin.Store.BlockStore.Import
   )
 where
 
-import Control.Concurrent.Async (Async, async, cancel, poll)
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVarIO, writeTVar)
+import Control.Concurrent.Async (Async, async, cancel, poll, pollSTM)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM, forM_, void, (>=>))
 import Data.ByteString qualified as B
@@ -193,6 +194,16 @@ logError self = logAt LevelError self.config.logger
 data Pending
   = Folding !(Async FoldPlan)
   | Joining !(Async (SettledVal, SettledVal))
+
+-- | Whether a fold or a join runs beside the block store and has ended:
+-- 'foldIfDue' then finishes it, and starts the next if one is due. A
+-- caller that has no other event to call 'foldIfDue' at waits for this
+-- one, so that a fold is finished when it ends and not at the next block.
+pendingDoneSTM :: Importer -> STM Bool
+pendingDoneSTM self =
+  readTVar self.folding >>= \case
+    Nothing -> return False
+    Just p -> maybe False (const True) <$> pollSTM (pendingThread p)
 
 -- | The thread of what runs beside the block store.
 pendingThread :: Pending -> Async ()

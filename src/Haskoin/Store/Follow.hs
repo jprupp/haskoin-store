@@ -35,11 +35,18 @@
 --
 -- = The steps
 --
--- 'next' decides one step, from the settled block, the tip, what the node
--- says of the tip, and the node's best block:
+-- 'next' decides one step, from the settled block, whether the node has
+-- it on its best chain, the tip, what the node says of the tip, and the
+-- node's best block:
 --
 -- 1. The node does not have the tip on its best chain: take the tip back
---    ('Revert'), unless it is the settled block or below it ('Stop').
+--    ('Revert'), unless it is the settled block or below it, or the node
+--    does not have the settled block on its best chain either ('Stop').
+--    The second is checked before anything is taken back: a node whose
+--    best chain leaves the settled block, for a moment or for good, would
+--    otherwise have the store take back its tip layer down to the settled
+--    block, and then stop there, with a chain that is neither its own nor
+--    the node's.
 -- 2. The tip is the node's best block: nothing to do ('InSync').
 -- 3. The tip is on the best chain, below the best block: take in the
 --    blocks at the next heights ('Import'), at most so many at once.
@@ -129,15 +136,17 @@ data Step
   deriving (Eq, Show)
 
 -- | The next step, from the settled block (if the store has settled
--- files), the tip, what the node says of the tip ('Nothing' for a block
--- that it does not have), and the node's best block. At most so many
--- blocks are taken in at once.
-next :: Int -> Maybe Tip -> Tip -> Maybe Seen -> Seen -> Step
-next batch settled tip ours best = case ours of
+-- files), whether the node has it on its best chain (asked only when the
+-- tip is not on it: 'True' otherwise, and without settled files), the
+-- tip, what the node says of the tip ('Nothing' for a block that it does
+-- not have), and the node's best block. At most so many blocks are taken
+-- in at once.
+next :: Int -> Maybe Tip -> Bool -> Tip -> Maybe Seen -> Seen -> Step
+next batch settled settledOnBest tip ours best = case ours of
   Just seen | seen.onBest -> forward
   _
     | Just s <- settled,
-      tip.height <= s.height ->
+      tip.height <= s.height || not settledOnBest ->
         Stop (LeavesSettled s best.hash best.height)
     | otherwise -> Revert tip.hash
   where
@@ -255,7 +264,13 @@ walk batch w = go 0 0
       s <- w.settled
       b <- w.best
       ours <- if t.hash == b.hash then return (Just b) else w.seen t.hash
-      case next batch s t ours b of
+      -- whether the settled block is on the node's best chain, asked only
+      -- before a block would be taken back
+      settledOn <- case (ours, s) of
+        (Just o, _) | o.onBest -> return True
+        (_, Just st) | st.hash /= t.hash -> maybe False (.onBest) <$> w.seen st.hash
+        _ -> return True
+      case next batch s settledOn t ours b of
         InSync -> return (Followed reverted imported)
         Again -> go reverted imported
         Stop p -> return (Refused p)

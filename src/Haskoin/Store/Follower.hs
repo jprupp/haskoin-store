@@ -121,6 +121,7 @@ import Control.Concurrent.STM
     check,
     modifyTVar',
     newTVarIO,
+    orElse,
     readTVar,
     readTVarIO,
     stateTVar,
@@ -152,6 +153,7 @@ import Haskoin.Store.BlockStore.Import
     ImporterConfig (..),
     blockText,
     foldIfDue,
+    pendingDoneSTM,
     newImporter,
     runImport,
     runImportNotify,
@@ -161,9 +163,11 @@ import Haskoin.Store.BlockStore.Import
     withBlockTiming,
   )
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
-import Haskoin.Store.Common (StoreEvent (..))
+import Haskoin.Store.Common (StoreEvent (..), StoreRead (..))
 import Haskoin.Store.Data (BlockData (..), ConsensusHealth (..), RefusalHealth (..), UnixTime)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (emptyPool)
+import Haskoin.Store.Database.Query.Settled (layeredRead)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -285,7 +289,7 @@ withFollower config action = do
   lastBest <- newIORef Nothing
   let self = Follower {config, importer, wake, nodeBest, stopped, recheck, reverts, lastBest}
   startImporter importer
-  withAsync (forever (awaitWake self >> follow self)) $ \a ->
+  withAsync (forever (awaitWork self)) $ \a ->
     link a >> action self `finallyIO` stopImporter importer
   where
     finallyIO act after = do
@@ -328,8 +332,16 @@ followerRelocate self shared h =
         _ -> Nothing
     _ -> return Nothing
 
-awaitWake :: Follower -> IO ()
-awaitWake self = atomically (readTVar self.wake >>= check >> writeTVar self.wake False)
+-- | Wait for what there is to do, and do it: a walk when the follower was
+-- woken, or the end of a fold or a join that ran beside it, which is
+-- finished at once ('pendingDoneSTM'), and not at the next block.
+awaitWork :: Follower -> IO ()
+awaitWork self = do
+  woken <-
+    atomically $
+      (readTVar self.wake >>= check >> writeTVar self.wake False >> return True)
+        `orElse` (pendingDoneSTM self.importer >>= check >> return False)
+  if woken then follow self else foldIfDue self.importer
 
 say :: Follower -> LogLevel -> Text -> IO ()
 say self level = logAt level self.config.logger
@@ -683,7 +695,8 @@ walking self =
 -- | The chain as its readers see it, in this mode: the best block is the
 -- node's, as the follower last heard it, or the store's own before it
 -- first asked; a header at a height and the searches by time are of the
--- store's own chain, in its database.
+-- store's own chain: its settled files up to the fold height, and its
+-- database above ("Haskoin.Store.Database.Query.Settled").
 --
 -- The searches halve on the heights of the store's chain as those of
 -- haskoin-core halve on the header chain (@binSearch@ of
@@ -714,9 +727,12 @@ followerChainView db self =
       Q.getBestBlock db >>= \case
         Just h -> Q.getBlock db h >>= maybe (throwIO (userError "The store lacks its best block")) return
         Nothing -> throwIO (userError "The database of the store has no best block")
+    -- through the settled files too: below the fold height the database
+    -- holds no block, and the searches start at the genesis block
     mainAt height = do
-      hs <- Q.getBlocksAtHeight db height
-      bds <- mapM (Q.getBlock db) hs
+      q <- layeredRead db emptyPool
+      hs <- q.getBlocksAtHeight height
+      bds <- mapM q.getBlock hs
       return (listToMaybe [bd | Just bd <- bds, bd.main])
     byTime :: UnixTime -> BlockData -> IO (Either () Ordering)
     byTime q bd = return (Right (fromIntegral bd.header.timestamp `compare` q))

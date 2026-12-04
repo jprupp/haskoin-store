@@ -37,21 +37,25 @@ spec :: Spec
 spec = do
   describe "The next step of a store that follows a node" $ do
     it "is nothing when the tip is the node's best block" $
-      next 10 Nothing (tip 5 'a') (Just (seen 5 'a' True)) (seen 5 'a' True) `shouldBe` InSync
+      next 10 Nothing True (tip 5 'a') (Just (seen 5 'a' True)) (seen 5 'a' True) `shouldBe` InSync
     it "takes in the next blocks, at most so many, when the tip is on the best chain below its end" $ do
-      next 10 Nothing (tip 5 'a') (Just (seen 5 'a' True)) (seen 30 'z' True) `shouldBe` Import [6 .. 15]
-      next 10 Nothing (tip 5 'a') (Just (seen 5 'a' True)) (seen 7 'z' True) `shouldBe` Import [6, 7]
-      next 0 Nothing (tip 5 'a') (Just (seen 5 'a' True)) (seen 7 'z' True) `shouldBe` Import [6]
+      next 10 Nothing True (tip 5 'a') (Just (seen 5 'a' True)) (seen 30 'z' True) `shouldBe` Import [6 .. 15]
+      next 10 Nothing True (tip 5 'a') (Just (seen 5 'a' True)) (seen 7 'z' True) `shouldBe` Import [6, 7]
+      next 0 Nothing True (tip 5 'a') (Just (seen 5 'a' True)) (seen 7 'z' True) `shouldBe` Import [6]
     it "takes the tip back when the node has it off its best chain, or not at all" $ do
-      next 10 Nothing (tip 5 'a') (Just (seen 5 'a' False)) (seen 7 'z' True) `shouldBe` Revert (hashOf 'a')
-      next 10 Nothing (tip 5 'a') Nothing (seen 7 'z' True) `shouldBe` Revert (hashOf 'a')
+      next 10 Nothing True (tip 5 'a') (Just (seen 5 'a' False)) (seen 7 'z' True) `shouldBe` Revert (hashOf 'a')
+      next 10 Nothing True (tip 5 'a') Nothing (seen 7 'z' True) `shouldBe` Revert (hashOf 'a')
     it "asks again when the node's answers do not agree" $
-      next 10 Nothing (tip 5 'a') (Just (seen 5 'a' True)) (seen 5 'z' True) `shouldBe` Again
+      next 10 Nothing True (tip 5 'a') (Just (seen 5 'a' True)) (seen 5 'z' True) `shouldBe` Again
     it "stops rather than take back the settled block or one below it" $ do
       let settled = tip 5 'a'
-      next 10 (Just settled) (tip 5 'a') (Just (seen 5 'a' False)) (seen 9 'z' True)
+      next 10 (Just settled) True (tip 5 'a') (Just (seen 5 'a' False)) (seen 9 'z' True)
         `shouldBe` Stop (LeavesSettled settled (hashOf 'z') 9)
-      next 10 (Just settled) (tip 6 'b') (Just (seen 6 'b' False)) (seen 9 'z' True) `shouldBe` Revert (hashOf 'b')
+      next 10 (Just settled) True (tip 6 'b') (Just (seen 6 'b' False)) (seen 9 'z' True) `shouldBe` Revert (hashOf 'b')
+    it "stops before it takes anything back when the node's best chain leaves the settled block" $ do
+      let settled = tip 5 'a'
+      next 10 (Just settled) False (tip 6 'b') (Just (seen 6 'b' False)) (seen 4 'z' True)
+        `shouldBe` Stop (LeavesSettled settled (hashOf 'z') 4)
   describe "Whether a block that came fits on the tip" $ do
     let parent = header btcRegTest.genesisHeader.prev 1
         child = header (headerHash parent) 2
