@@ -111,7 +111,8 @@ spec = do
         on "when transactions expire" $
           it (expiryText kind) (mirrored kind (expired kind))
         on "when a message of ZeroMQ is lost" $
-          it "has what the lost message said once the next message shows the gap" (mirrored kind (lost kind))
+          it "has what the lost message said once the next message is heard, the first of a session too" $
+            mirrored kind (lost kind)
         on "when the node is killed and starts without its mempool" $
           it "gives the node back what the store keeps, parents first" $
             withBedOf (durable kind) kind (killed . following)
@@ -195,6 +196,10 @@ expired kind bed = do
   roots <- fund bed 5
   let (old, new) = splitAt 4 roots
   withMember bed $ \_ server -> do
+    -- linked before the node publishes, so that the first message of the
+    -- session, which makes the mirror read once more, is of these
+    converges bed server 60
+    standing server True 40
     submit bed (map (chainOf 3) old)
     converges bed server 60
     now <- round <$> getPOSIXTime :: IO Integer
@@ -210,34 +215,46 @@ expired kind bed = do
         void (generateTo bed.node 1 bed.miner)
         converges bed server 30
 
--- | A message of the node's mempool is lost on its way, by a proxy of
--- ZeroMQ between the node and the store: the store does not have that
--- transaction, and has it once the next message shows the gap. The store
--- hears one message of the topic first: the counter of the first message
--- of a session can be any number, and shows no gap before it
--- (@docs\/mempool-mirror.md@, A1).
+-- | Messages of the node's mempool are lost on their way, by a proxy of
+-- ZeroMQ between the node and the store; the store does not have their
+-- transactions until the next message is heard, and has them then.
+--
+-- The first lost is the first message of the topic in the session, which
+-- no counter can show: the counter of the first message heard can be any
+-- number. The mirror reads the node's mempool once more after the first
+-- message heard (@docs\/mempool-mirror.md@, A1); on Bitcoin Core that
+-- message is numbered above the restoring reading, since the lost one
+-- came between. The second is lost later in the session, and the counter
+-- of the next message shows the gap.
 lost :: NodeKind -> Bed -> IO ()
 lost kind bed = do
-  roots <- fund bed 3
+  roots <- fund bed 4
   withDropper bed.node.zmq topic $ \address dropping ->
-    withRamDir $ \dir ->
+    withRamDir $ \dir -> do
+      -- the first message of the topic that the proxy hears is dropped
+      atomically (writeTVar dropping True)
       withMemberOf (\c -> c {followZmq = Just address}) bed dir $ \_ server -> do
         case roots of
-          [heard, a, b] -> do
-            -- linked first, so that the node publishes the first after the
-            -- subscription is made
+          [a, b, c, d] -> do
+            -- linked first, so that the node publishes after the
+            -- subscription is made, and after the reading that restores
             converges bed server 60
             standing server True 40
-            submit bed [chainOf 1 heard]
-            converges bed server 60
-            atomically (writeTVar dropping True)
             submit bed [chainOf 1 a]
             threadDelay 3000000
-            Set.size <$> storeMempool server `shouldReturn` 1
+            Set.size <$> storeMempool server `shouldReturn` 0
+            atomically (readTVar dropping) `shouldReturn` False
             submit bed [chainOf 1 b]
             converges bed server 30
-            length <$> rawMempool bed.node `shouldReturn` 3
-          _ -> expectationFailure "Not three roots"
+            Set.size <$> storeMempool server `shouldReturn` 2
+            atomically (writeTVar dropping True)
+            submit bed [chainOf 1 c]
+            threadDelay 3000000
+            Set.size <$> storeMempool server `shouldReturn` 2
+            submit bed [chainOf 1 d]
+            converges bed server 30
+            length <$> rawMempool bed.node `shouldReturn` 4
+          _ -> expectationFailure "Not four roots"
   where
     topic = case kind of
       BitcoinCore -> "sequence"

@@ -87,6 +87,60 @@ spec = do
           (_, o2) = step (StoreMoved Forward) m
       [() | Ask (ReadPool _) <- o1] `shouldBe` [()]
       o2 `shouldBe` []
+  describe "the first message of a subscription" $ do
+    -- its counter shows nothing of what was lost before it; the mirror
+    -- makes sure that a reading made after it comes, and makes no more
+    let readings out = length [() | Ask (ReadPool _) <- out]
+    it "needs no reading on Bitcoin Core when it is numbered at or below the last reading's number" $ do
+      let m = following core [] 10
+      readings (snd (step (Heard First (Added 7 10)) m)) `shouldBe` 0
+      readings (snd (step (Heard First (Removed 7 9)) m)) `shouldBe` 0
+    it "reads once more on Bitcoin Core when it is numbered above, or is a block" $ do
+      let m = following core [] 10
+      readings (snd (step (Heard First (Added 7 11)) m)) `shouldBe` 1
+      readings (snd (step (Heard First Other) m)) `shouldBe` 1
+    it "reads once more on Bitcoin Cash Node, which numbers nothing" $
+      readings (snd (step (Heard First (Announced 3)) (following cash [] 0))) `shouldBe` 1
+    it "heard during a reading, needs no other on Bitcoin Core if the reading came after it" $ do
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          (m2, _) = step (Heard First (Added 5 9)) m1
+          (m3, out) = step (Listed r (Listing [5] (Just 10) [])) m2
+      readings out `shouldBe` 0
+      isDirty m3 `shouldBe` False
+    it "heard during a reading, reads once more after it on Bitcoin Core if it came before" $ do
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          (m2, _) = step (Heard First (Added 5 11)) m1
+          (_, out) = step (Listed r (Listing [] (Just 10) [])) m2
+      readings out `shouldBe` 1
+    it "heard during a reading, reads once more after it on Bitcoin Cash Node" $ do
+      let (m1, _) = step Linked (start cash)
+          r = readingOf m1
+          (m2, _) = step (Heard First (Announced 5)) m1
+          (_, out) = step (Listed r (Listing [5] Nothing [])) m2
+      readings out `shouldBe` 1
+    it "adds no reading to one that is owed and not asked yet" $ do
+      -- a reading that restores sends back what the node lacks; meanwhile
+      -- the pool is lost, which owes a reading after the sending
+      let (m1, _) = step Linked (start cash)
+          (m2, _) = step (Listed (readingOf m1) (Listing [] Nothing [kept 1 0 [] True])) m1
+          s = case sendingBack m2 of
+            Just q -> q
+            Nothing -> Req 99
+          (m3, _) = step PoolLost m2
+          (m4, o4) = step (Heard First (Announced 2)) m3
+          (m5, o5) = step (SentBack s [(1, Accepted)]) m4
+          (_, o6) = step (Listed (readingOf m5) (Listing [1, 2] Nothing [kept 1 0 [] True])) m5
+      (readings o4, readings o5, readings o6) `shouldBe` (0, 1, 0)
+    it "does not start the windows of a mempool larger than the room again" $ do
+      -- the next window is owed already, and it comes after the message
+      let (m1, _) = step Linked (start (conf BitcoinCore 2 1))
+          (m2, _) = step (Listed (readingOf m1) (Listing [1, 2, 3, 4, 5] (Just 6) [])) m1
+          (m3, out) = step (Heard First (Added 9 7)) m2
+      readings out `shouldBe` 0
+      (owed m3).now `shouldBe` Nothing
+      (owed m3).drained `shouldBe` True
   describe "the reading of Bitcoin Cash Node" $ do
     it "reads at every block that the store takes" $ do
       let m = following cash [] 0
@@ -327,7 +381,7 @@ input =
   oneof
     [ pure Linked,
       pure Unlinked,
-      Heard <$> elements [Unbroken, Broken] <*> heard,
+      Heard <$> elements [Unbroken, Broken, First] <*> heard,
       StoreMoved <$> elements [Forward, Back],
       pure PoolLost,
       Listed <$> req <*> (Listing <$> listOf small <*> (Just . fromIntegral <$> chooseInt (0, 9)) <*> listOf keptG),

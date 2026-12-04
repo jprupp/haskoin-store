@@ -20,7 +20,8 @@ and that the node take some back.
 
 On Bitcoin Core the store is exact. Once the node is quiet, the store has
 taken the node's last block, and the store's questions are answered, the
-store's pool is the node's mempool. Nothing more has to happen.
+store's pool is the node's mempool, whatever ZeroMQ lost on the way.
+Nothing more has to happen.
 
 On Bitcoin Cash Node the node never says that a transaction left. So the
 store reads the whole list at each block. Between two blocks, the store's
@@ -45,7 +46,9 @@ checked, sampled, tested) are in [README.md](README.md).
 - **subscription**: The ZeroMQ connection to the node. A new one starts
   with `Linked`.
 - **counter**: The number that the node puts on each message of a topic. A
-  jump means messages were lost.
+  jump means messages were lost. The first message of a topic in a
+  subscription can bear any number, so it shows nothing of what came
+  before it.
 - **reading**: Asking the node for the ids of its whole mempool
   (`ReadPool`), and then the store for what it keeps.
 - **sequence number**: Bitcoin Core's count of the changes of its mempool.
@@ -113,7 +116,11 @@ it ("takes a change numbered at the reading's sequence number as newer").
 
 - Each message carries a counter per topic. The node drops messages that
   a slow reader leaves, 1000 a topic by default on Bitcoin Core. A jump
-  in the counter shows the loss, at the next message.
+  in the counter shows the loss, at the next message. The counter is the
+  publisher's, not the subscriber's, so the first message that a new
+  subscription hears has no number to follow: what the node published
+  while the subscription was being made is lost without a trace
+  (`zmqpublishnotifier.cpp`).
 - Both nodes write `mempool.dat` only when they stop cleanly (`init.cpp`).
   A node that crashed starts with the mempool of its last clean stop, or
   none.
@@ -133,7 +140,9 @@ input.
 - `Unlinked`: The subscription ended.
 - `Heard continuity what`: A message: `Added id seq`, `Removed id seq`
   (Bitcoin Core), `Announced id` (Bitcoin Cash Node), or `Other`. `Broken`
-  if messages were lost before it, or it could not be read.
+  if messages were lost before it, or it could not be read; `First` if it
+  is the first of the topic in the subscription, whose counter shows
+  nothing; `Unbroken` otherwise.
 - `StoreMoved Forward` or `Back`: The store took a block, or took one
   back.
 - `PoolLost`: The store's pool was emptied, as when Redis is lost. The
@@ -161,7 +170,8 @@ input.
 
 - linked: Whether the subscription is made. Nothing is asked without it.
 - the reading out: At most one. With what was heard since it was asked, so
-  that the answer can be placed among the messages.
+  that the answer can be placed among the messages, and whether the first
+  message of the subscription came meanwhile, with its number.
 - the fetch out: At most one, of at most `batch` ids.
 - the sending back out: At most one. No reading starts while it runs, or
   the reading would take out what is about to be sent.
@@ -181,6 +191,8 @@ machine's memory does not grow with the mempool.
    restoring reading.
 2. **A message comes.**
    - `Broken`: a mirroring reading is owed.
+   - `First`: a reading made after this message is made sure of, at the
+     least cost (below, "The first message of a subscription").
    - During a reading, `Added` and `Removed` are kept with their numbers.
    - Otherwise a change below the last reading's number is skipped.
      `Added` and `Announced` want the id. `Removed` takes it out of the
@@ -192,7 +204,10 @@ machine's memory does not grow with the mempool.
    - what the store keeps and the node said was removed leaves;
    - what the store keeps and the node lacks otherwise is sent back
      (restoring), or leaves (mirroring);
-   - what leaving drags along, and the node still has, is wanted again.
+   - what leaving drags along, and the node still has, is wanted again;
+   - if the first message of the subscription came while it was out, and
+     the reading may have been made before it, a mirroring reading is
+     owed.
 4. **A fetch is answered.** What the node still had is offered, in the
    order of the question, so parents first. What it no longer had is left
    alone: a removal or a block says why.
@@ -240,11 +255,18 @@ machine's memory does not grow with the mempool.
 - **M6.** A loss of Redis is refilled from the node; what the records hold
   and the node lacks leaves. *How it is known:* Checked (the worlds with
   Redis emptied).
-- **M7.** A lost message is repaired at the next message of the topic,
-  which shows the gap (but see A1 for the first message of a
-  subscription). On Bitcoin Cash Node also at the store's next
-  block. *How it is known:* Checked: the model loses messages, and lets
+- **M7.** A lost message is repaired at the next message of the topic
+  that the store hears: its counter shows the gap, or it is the first of
+  the subscription, after which a reading comes. No loss stays unseen
+  once a later message comes, on either node, the losses of a new
+  subscription included. On Bitcoin Cash Node also at the store's next
+  block. *How it is known:* Checked: the model loses messages, gives the
+  first message that each subscription delivers as `First` whatever was
+  lost before it, in every world (so in every world with a loss, a loss
+  before the first message is among the orders gone through), and lets
   the node mine one more block when the loss was the last message.
+  Tested against both nodes: a proxy drops the first message of the
+  session, then a later one.
 - **M8.** A mempool of N transactions larger than the room is taken whole.
   From a quiet node, a store that starts empty reads it `max 1 (ceiling
   (N / room))` times, and each reading adds a room. With w new
@@ -287,6 +309,51 @@ readings in place of one happen only when a store starts far behind a
 full mempool, and cost the node four sorts. A larger room raises, for
 ever, the most that the machine may hold: `limit` is three rooms and a
 fetch, about 45 MB at the default.
+
+### The first message of a subscription
+
+The counter of the first message of a topic in a subscription can bear any
+number. Messages lost before it, while the subscription was being made,
+show in no counter. From that message on, every loss shows. So one reading
+made after the first message sees whatever was lost before it, and the
+machine makes sure that one comes (`firstHeard`). It decides by where the
+first message falls, correctness first:
+
+- **A reading owed and not asked yet** (owed at once, or owed once the
+  wanted ids are asked for): it is asked after the message, which the
+  machine heard first, and the node answers it after publishing the
+  message. Nothing more.
+- **A reading out**: it may have been made at the node before or after the
+  message. On Bitcoin Core its answer says which: a message numbered `s`,
+  and a reading numbered `q`, the number of the next change; `s <= q`
+  means that every change before the message is in the list. Otherwise,
+  and for a block (`C`, `D`, which carry no number), and always on Bitcoin
+  Cash Node, a mirroring reading is owed when the answer comes.
+- **No reading out or owed**: the last reading came before the message. On
+  Bitcoin Core, if `s <= q` for that reading, no change came between them,
+  and nothing can have been lost. Otherwise, and always on Bitcoin Cash
+  Node, a mirroring reading is owed.
+
+A mempool larger than the room keeps its windows: the reading owed for
+the next window is a reading made after the message, so the first message
+adds none, and a reading that it makes owed lists what the store lacks, as
+any reading does. Nothing starts over.
+
+The machine is linked a moment after its subscription in the store (once
+the store keeps the pool and has the node's tip): a first message heard
+before that is seen by the restoring reading of the link, and the runner
+forgets it.
+
+*The cost.* At most one reading more for each subscription, which comes
+when the store starts, after the node restarts, after a failed call, or
+after a ZeroMQ connection breaks: rare events. On Bitcoin Core it is
+usually none: the restoring reading comes first, and the first `A` or `R`
+after it carries its number exactly when no change came between, as on a
+quiet node; a block between them takes numbers in silence and costs the
+one reading. On Bitcoin Cash Node it is always one, at the first `hashtx`.
+A reading costs what "What a reading costs the node" says above: on
+Bitcoin Core a sort of the mempool under its lock, on Bitcoin Cash Node a
+copy of the ids.
 
 ### How far Bitcoin Cash Node can differ, and for how long
 
@@ -351,7 +418,7 @@ out, by a timer of that length, because by then another store may keep.
 | --- | --- |
 | `Linked` | the store keeps, its link has subscribed, and it has had the node's best block once since it started |
 | `Unlinked` | the session ended, or the store no longer keeps |
-| `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken` |
+| `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken`, the first message of the topic in the session `First` (`HeardFirst` of `Haskoin.Store.NodeZmq`) |
 | `StoreMoved` | the fleet tip moved: `Back` if the blocks between abandoned any, or cannot be read |
 | `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
 | `Listed`, `Fetched`, `SentBack`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
@@ -445,15 +512,11 @@ ZeroMQ client gathers the messages of a burst (`Haskoin.Store.NodeZmq`).
 ## What is assumed
 
 - **A1.** Messages of one topic arrive in the node's order, with a counter
-  that shows losses. *Why it holds:* ZeroMQ over one connection; the
-  counter is the node's (`zmqpublishnotifier.cpp`). *Where it does not:*
-  the counter shows a loss only after the first message of the topic in a
-  subscription, since the first can bear any number. A message lost before
-  it is unseen until the next reading: on Bitcoin Cash Node the next
-  block, on Bitcoin Core the next loss, reconnection, loss of Redis or
-  reorganisation. A node drops messages only when its queue for the
-  subscriber is full (1,000 by default), which a new subscription's is
-  not. The test against the nodes hears one message before it drops one.
+  that shows every loss between two messages of one subscription. *Why it
+  holds:* ZeroMQ over one connection; the counter is the node's
+  (`zmqpublishnotifier.cpp`). What was lost before the first message of a
+  subscription no counter shows, and the machine reads after that message
+  instead ("The first message of a subscription").
 - **A2.** The RPC answers the machine's questions in the order asked. *Why
   it holds:* One connection to the node, used in turn. The runner must
   keep it so.
@@ -492,8 +555,8 @@ machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 25 small | 266 to 128,828 | 25 s |
-| `scripts/check-mirror.sh longer` | 4 of five transactions | 41,108 to 1,387,712 | 2 to 3 min |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 25 small | 326 to 200,161 | 25 s |
+| `scripts/check-mirror.sh longer` | 4 of five transactions | 46,299 to 2,007,331 | 4 min |
 
 The script builds the machine and its model with GHC alone, without the
 store.
@@ -509,6 +572,7 @@ Each rule was broken on purpose once, and a world failed:
 | nothing sent back after a new subscription | 12 |
 | a failed question not ending the subscription | 4 |
 | no reading at a block on Bitcoin Cash Node | 1 |
+| the first message of a subscription taken as following the last | 6, on both nodes |
 
 ### Sampled
 
@@ -525,8 +589,12 @@ busy, and counts their readings (M8), in under two seconds.
 Named examples: the boundary of the sequence number, a change below it
 after a reading, a removal during a reading, a reading after a lost
 message and none after a block (Bitcoin Core), a reading at each block
-(Bitcoin Cash Node), the order of sending back, a failed question, and a
-removal that drags along what the node still has.
+(Bitcoin Cash Node), the order of sending back, a failed question, a
+removal that drags along what the node still has, and each case of the
+first message of a subscription: no reading on Bitcoin Core at or below
+the last reading's number, one above it or for a block, one on Bitcoin
+Cash Node, the same placed against a reading out, none added to a reading
+owed, and the windows of a large mempool kept.
 
 ## What it does not cover
 

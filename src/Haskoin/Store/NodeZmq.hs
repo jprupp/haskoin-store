@@ -317,6 +317,11 @@ data Heard
     -- mempool (@hashds@): Bitcoin Cash Node only, and only if it publishes
     -- that topic (@-zmqpubhashds@)
     HeardProof !TxHash
+  | -- | the next message heard of this topic is its first since the
+    -- subscription was made: its counter can be any number, so what was
+    -- lost before it cannot show. Said once a topic in a subscription,
+    -- before the message (or the run of messages) that it comes with.
+    HeardFirst !ByteString
   | -- | something may not have been heard: the subscription was just
     -- made, or the counter of a topic skipped. Only a reading of the
     -- mempool of the node brings back what was lost.
@@ -348,6 +353,16 @@ sequenceEvent body = case B.unpack (B.drop 32 body) of
   where
     hash = either (const Nothing) Just (decode (B.reverse (B.take 32 body)))
 
+-- | What the reader of the socket hands to the thread that tells, in the
+-- order in which it came: a message, with before it what its counter
+-- says when it does not follow the last of its topic.
+data Item
+  = -- | the first message of a topic in the subscription comes next
+    FirstOf !ByteString
+  | -- | messages were lost, or the subscription was just made
+    Lost
+  | Body !ByteString !ByteString
+
 -- | Subscribe to the transactions and blocks of a node (@hashtx@,
 -- @hashblock@), to its changes of chain and mempool (@sequence@, which
 -- Bitcoin Cash Node does not have and does not publish), and to its
@@ -365,7 +380,8 @@ sequenceEvent body = case B.unpack (B.drop 32 body) of
 --
 -- 'Missed' is said first, since what the node took before the
 -- subscription was made was not heard, and again whenever the counter of a
--- topic is not the one after the last.
+-- topic is not the one after the last. 'HeardFirst' comes before the first
+-- message of each topic, whose counter has no last to follow.
 hearNode :: ZmqAddress -> (Heard -> IO ()) -> IO a
 hearNode address tell = do
   queue <- newTQueueIO
@@ -373,8 +389,13 @@ hearNode address tell = do
   let deliver m = do
         seen <- Map.lookup m.topic <$> readIORef counters
         modifyIORef' counters (Map.insert m.topic m.number)
-        forM_ seen $ \before -> when (m.number /= before + 1) (atomically (writeTQueue queue Nothing))
-        atomically (writeTQueue queue (Just (m.topic, m.body)))
+        let mark = case seen of
+              Nothing -> Just (FirstOf m.topic)
+              Just before
+                | m.number /= before + 1 -> Just Lost
+                | otherwise -> Nothing
+        forM_ mark (atomically . writeTQueue queue)
+        atomically (writeTQueue queue (Body m.topic m.body))
       -- what waits, in the order in which it came: runs of transactions
       -- and of events of the sequence together, a block or a loss by
       -- itself
@@ -386,21 +407,22 @@ hearNode address tell = do
         go [] [] (first : rest)
       go txs evs [] = flush txs evs
       go txs evs (item : items) = case item of
-        Just ("hashtx", h)
+        FirstOf t -> flush txs evs >> tell (HeardFirst t) >> go [] [] items
+        Body "hashtx" h
           | Right t <- decode (B.reverse h) ->
               if length txs >= 999 then flush (t : txs) evs >> go [] [] items else go (t : txs) evs items
-        Just ("hashblock", h)
+        Body "hashblock" h
           | Right b <- decode (B.reverse h) -> flush txs evs >> tell (HeardBlock b) >> go [] [] items
-        Just ("hashds", h)
+        Body "hashds" h
           | Right t <- decode (B.reverse h) -> flush txs evs >> tell (HeardProof t) >> go [] [] items
-        Just ("sequence", body)
+        Body "sequence" body
           | Just e <- sequenceEvent body ->
               if length evs >= 999 then flush txs (e : evs) >> go [] [] items else go txs (e : evs) items
-        Nothing -> flush txs evs >> tell Missed >> go [] [] items
+        Lost -> flush txs evs >> tell Missed >> go [] [] items
         _ -> go txs evs items
       flush txs evs = do
         unless (null txs) (tell (HeardTxs (reverse txs)))
         unless (null evs) (tell (HeardSequence (reverse evs)))
-      started = writeIORef counters Map.empty >> atomically (writeTQueue queue Nothing)
+      started = writeIORef counters Map.empty >> atomically (writeTQueue queue Lost)
   race_ batches (zmqSubscribe address ["hashtx", "hashblock", "sequence", "hashds"] started deliver)
   throwIO ZmqClosed

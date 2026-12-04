@@ -217,9 +217,10 @@ keeps it ([mempool-mirror.md](mempool-mirror.md)): what the node takes
 enters the pool, and what it lets go leaves it, on Bitcoin Core as the
 node says it on `sequence`, on Bitcoin Cash Node, which does not say it,
 at the store's next block. The store judges nothing. It reads the node's
-mempool when a subscription starts, when a message was lost, when Redis
-lost the pool, when a block was taken back, and on Bitcoin Cash Node at
-each block; never on a clock. After a crash of the node it gives the
+mempool when a subscription starts, when a message was lost, after the
+first message of a subscription (whose counter cannot show what was lost
+before it), when Redis lost the pool, when a block was taken back, and on
+Bitcoin Cash Node at each block; never on a clock. After a crash of the node it gives the
 node back what it keeps. Its records of the mempool, in its database,
 keep the pool across a loss of Redis and a restart of the store.
 

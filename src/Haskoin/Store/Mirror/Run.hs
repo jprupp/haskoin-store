@@ -35,7 +35,9 @@
 --   keeps), the subscription gone ('runnerUnsubscribed', @Unlinked@), and
 --   what the node publishes ('runnerHeard'): on Bitcoin Core the messages
 --   of @sequence@, on Bitcoin Cash Node those of @hashtx@. A counter that
---   skipped is a message heard with a break before it.
+--   skipped is a message heard with a break before it, and the first
+--   message of that topic in the session, whose counter shows nothing
+--   before it, is heard as the first (@First@).
 -- * The fleet tip ('Haskoin.Store.Fleet.Member.tip'): the pool in Redis is
 --   at the fleet tip, so a move of it is the machine's @StoreMoved@,
 --   forward or back as the blocks between say ('wayBetween').
@@ -236,7 +238,11 @@ data Loop = Loop
     proofsOut :: !Bool,
     proofsAgain :: !Bool,
     -- | the status last written to Redis
-    written :: !(Maybe ByteString)
+    written :: !(Maybe ByteString),
+    -- | whether the next message of the machine's topic is the first of
+    -- the subscription ('Haskoin.Store.NodeZmq.HeardFirst'), heard since
+    -- the machine was linked
+    firstNext :: !Bool
   }
 
 -- | What wakes the machine's thread.
@@ -371,7 +377,8 @@ machineThread r = do
           everSynced = False,
           proofsOut = False,
           proofsAgain = False,
-          written = Nothing
+          written = Nothing,
+          firstNext = False
         }
   forever $ do
     st <- readIORef ref
@@ -434,7 +441,9 @@ relink r st0 = do
       else return st0
   let up = keeps && isJust st.seenSession && st.caughtUp
   case (st.up, up) of
-    (False, True) -> feed r st {up} Linked
+    -- what the node published before is seen by the reading that this
+    -- asks for: a first message heard before it needs nothing more
+    (False, True) -> feed r st {up, firstNext = False} Linked
     (True, False) -> feed r st {up} Unlinked
     _ -> return st
 
@@ -534,20 +543,29 @@ heardFrom r st = \case
   Missed -> do
     say r LevelDebug "A message of the node was lost: the mirror reads its mempool again"
     feed r st (M.Heard M.Broken M.Other)
+  HeardFirst topic
+    | topic == ours -> return st {firstNext = True}
+    | otherwise -> return st
   HeardTxs hs -> case chain of
     -- Bitcoin Core says what its mempool does on @sequence@
     BitcoinCore -> return st
-    BitcoinCashNode -> feedAll r st [M.Heard M.Unbroken (M.Announced h) | h <- hs]
+    BitcoinCashNode -> feedAll r st {firstNext = False} (marked (map M.Announced hs))
   HeardSequence evs -> case chain of
-    BitcoinCore -> feedAll r st (map ofSequence evs)
+    BitcoinCore -> feedAll r st {firstNext = False} (marked (map ofSequence evs))
     BitcoinCashNode -> return st
   HeardBlock _ -> return st
   HeardProof _ -> askProofs r st
   where
     chain = M.chainOf r.config.bounds
+    -- the topic whose messages the machine hears
+    ours = case chain of
+      BitcoinCore -> "sequence"
+      BitcoinCashNode -> "hashtx"
     ofSequence = \case
-      MempoolEvent body | Just h <- sequenceHeard body -> M.Heard M.Unbroken h
-      _ -> M.Heard M.Unbroken M.Other
+      MempoolEvent body | Just h <- sequenceHeard body -> h
+      _ -> M.Other
+    -- the first of a run is the first of the subscription, if it is
+    marked = zipWith M.Heard ((if st.firstNext then M.First else M.Unbroken) : repeat M.Unbroken)
 
 -- | Ask the node for its double-spend proofs, on Bitcoin Cash Node: once
 -- at a time, and once more after it if asked meanwhile.

@@ -60,7 +60,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   (`docs/mempool-mirror.md`). One pure machine (`Haskoin.Store.Mirror`),
   run by the keeper of the pool (`Haskoin.Store.Mirror.Run`), takes the
   node's events (`sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash
-  Node, a skipped counter, a new subscription), the moves of the fleet
+  Node, a skipped counter, a new subscription, the first message of the
+  topic in a subscription, whose counter cannot show what was lost before
+  it and after which the mirror reads once more), the moves of the fleet
   tip, a loss of Redis and the answers to its own calls, and nothing on a
   clock. What the node takes enters the pool, and what it lets go leaves:
   on Bitcoin Core at once, on Bitcoin Cash Node, which does not say it, at

@@ -72,7 +72,10 @@
 --   durable records still hold it. After a lost message, a block taken
 --   back by the store, a loss of the pool, or a block on Bitcoin Cash Node,
 --   the mirror reads the mempool and takes out of the store what the node
---   lacks ('Mirroring').
+--   lacks ('Mirroring'). So it does after the first message of a
+--   subscription, unless a reading that comes after it is owed already,
+--   since no counter shows what was lost before that message
+--   (@firstHeard@).
 --
 -- * __One request of a kind at a time.__ One reading, one fetch, one
 --   sending back. What comes meanwhile waits in the machine, and goes in
@@ -269,12 +272,23 @@ limit c = 3 * c.room + c.batch
 newtype Req = Req Word64
   deriving (Eq, Ord, Show)
 
--- | Whether messages of the node's topic were lost before a message. The
--- runner says 'Broken' when the counter of the message is not the one
--- after the last on the connection, and for a message that cannot be
--- read, which counts as lost. The first message of a topic on a connection
--- is 'Unbroken': 'Linked' said that nothing before it was heard.
-data Continuity = Unbroken | Broken
+-- | Whether messages of the node's topic were lost before a message, as
+-- far as the counters of ZeroMQ show.
+data Continuity
+  = -- | the counter of the message is the one after the last of the
+    -- subscription: nothing was lost between them
+    Unbroken
+  | -- | the counter is another: messages were lost before this one. Also
+    -- said for a message that cannot be read, which counts as lost
+    Broken
+  | -- | the first message of the topic since the subscription was made.
+    -- Its counter can be any number, and shows nothing of what was lost
+    -- before it: what the node published while the subscription was
+    -- being made, or what it dropped then. From this message on the
+    -- counters show every loss, so a reading made after it sees whatever
+    -- was lost before it: the machine makes sure that one is
+    -- (@firstHeard@).
+    First
   deriving (Eq, Ord, Show)
 
 -- | What a message of the node says that matters to the mirror.
@@ -455,10 +469,23 @@ data Owed = Owed
 data Seen = SawAdded !Word64 | SawRemoved !Word64
   deriving (Eq, Ord, Show)
 
+-- | The first message of the subscription, heard while a reading was out:
+-- with its sequence number on Bitcoin Core, if it has one. The answer
+-- says whether the reading was made after it ('listed').
+data FirstHeard
+  = FirstNumbered !Word64
+  | -- | a block of Bitcoin Core, or any message of Bitcoin Cash Node: it
+    -- cannot be placed among the changes that a reading lists
+    FirstUnnumbered
+  deriving (Eq, Ord, Show)
+
 -- | A reading out.
 data Reading i = Reading
   { request :: !Req,
     why :: !Why,
+    -- | the first message of the subscription, if it came while this
+    -- reading was out
+    first :: !(Maybe FirstHeard),
     -- | the last change of each transaction heard since it was asked
     heard :: !(Capped i Seen),
     -- | whether a change did not fit: the answer is then of no use, and
@@ -603,6 +630,7 @@ hear c h m0 =
   let m = case c of
         Unbroken -> m0
         Broken -> m0 {owed = need Mirroring m0.owed}
+        First -> firstHeard h m0
    in case h of
         Added i s -> case m.out of
           Just rd -> (record i (SawAdded s) rd m, [])
@@ -616,6 +644,45 @@ hear c h m0 =
             | otherwise -> (retry (unwant i m), [Remove i LeftNode])
         Announced i -> (wantId i m, [])
         Other -> (m, [])
+
+-- | The first message of the subscription: make sure that a reading made
+-- after it comes, at the least cost.
+--
+-- * A reading owed and not asked yet (the @now@ or the @drained@ of @Owed@) is
+--   asked after this message, since the machine heard it first, and the
+--   node publishes a message before it answers a request that comes
+--   after it: it sees what was lost. Nothing more is needed.
+--
+-- * A reading out may have been made at the node before or after the
+--   message. On Bitcoin Core the answer says which: its sequence number
+--   @q@ is that of the next change, so a message numbered @s <= q@ came
+--   before it, and every change before the message is in the listing
+--   ('listed'). On Bitcoin Cash Node, or for a block of Bitcoin Core, the
+--   answer cannot say, and the mirror reads once more after it.
+--
+-- * With no reading out or owed, the last reading of the subscription
+--   came before the message. On Bitcoin Core, if the message is numbered
+--   @s <= q@, the number of that reading, no change came between that
+--   reading and the message, and nothing can have been lost. Otherwise,
+--   and always on Bitcoin Cash Node, the mirror reads once more.
+--
+-- Over the room, the windows go on: a reading owed with @drained@ is the
+-- next window, which is the reading after the message, and a reading
+-- that this message makes owed lists what the store lacks, as every
+-- reading does. Nothing starts over.
+firstHeard :: Heard i -> Mirror i -> Mirror i
+firstHeard h m = case m.out of
+  Just rd -> m {out = Just rd {first = Just (maybe FirstUnnumbered FirstNumbered number)}}
+  Nothing
+    | isJust m.owed.now || m.owed.drained -> m
+    | Just s <- number, Just q <- m.listedAt, s <= q -> m
+    | otherwise -> m {owed = need Mirroring m.owed}
+  where
+    number = case h of
+      Added _ s -> Just s
+      Removed _ s -> Just s
+      Announced _ -> Nothing
+      Other -> Nothing
 
 -- | Whether a change numbered so is in the last reading already.
 stale :: Word64 -> Mirror i -> Bool
@@ -734,6 +801,18 @@ listed rd l m
               not (pending i)
             ]
           (want2, full) = wantAll toWant want1
+          -- the first message of the subscription came while this reading
+          -- was out: if the reading may have been made before it, read
+          -- once more (@firstHeard@), unless the next window will
+          -- ('drained')
+          before = case (rd.first, l.sequence) of
+            (Nothing, _) -> False
+            (Just (FirstNumbered s), Just q) -> s > q
+            (Just _, _) -> True
+          owed1
+            | full = m.owed {drained = True}
+            | before = need Mirroring m.owed
+            | otherwise = m.owed
           base =
             m
               { out = Nothing,
@@ -741,7 +820,7 @@ listed rd l m
                 refused = Capped.empty m.settings.room,
                 asked = asked1,
                 listedAt = l.sequence,
-                owed = if full then m.owed {drained = True} else m.owed
+                owed = owed1
               }
           removedSaid = [Remove k.txid LeftNode | k <- saidGone]
        in case rd.why of
@@ -847,7 +926,7 @@ readIfOwed m
   where
     issue w =
       let r = Req m.next
-          rd = Reading {request = r, why = w, heard = Capped.empty m.settings.room, spoiled = False}
+          rd = Reading {request = r, why = w, first = Nothing, heard = Capped.empty m.settings.room, spoiled = False}
        in (m {out = Just rd, owed = clear, next = m.next + 1}, [Ask (ReadPool r)])
 
 fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])

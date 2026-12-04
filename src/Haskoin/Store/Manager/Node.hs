@@ -475,6 +475,7 @@ withFollowing cfg lc files redis db pub action = do
             when back (atomically (followerWakeSTM follower))
           HeardBlock _ -> atomically (followerWakeSTM follower)
           HeardProof _ -> return ()
+          HeardFirst _ -> return ()
           -- Bitcoin Core says each block that it connects or disconnects,
           -- a forced disconnect of blocks of coinbases alone included
           HeardSequence evs ->

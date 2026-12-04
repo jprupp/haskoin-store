@@ -30,7 +30,11 @@
 --   crash loses the mempool; a clean stop keeps it in @mempool.dat@.
 --
 -- * __The connection__ carries messages in order, and only while it is
---   up. A message can be lost; the next one then says so.
+--   up. A message can be lost; the next one then says so, unless it is
+--   the first that the subscription delivers, whose counter shows nothing
+--   before it: that one comes as the first ('M.First'), whatever was lost
+--   before it, which is how a node's message lost while the subscription
+--   is being made looks to the store.
 --
 -- * __The RPC__ answers the machine's requests in order. A request is
 --   carried out at the node at one moment, and its answer reaches the
@@ -192,6 +196,9 @@ data World = World
     msgs :: !(Seq Msg),
     -- | whether a message was lost since the last delivered
     lost :: !Bool,
+    -- | whether the subscription delivered a message yet: the counter of
+    -- the first shows nothing of what was lost before it
+    heard :: !Bool,
     -- | the requests not carried out yet, each reading with what the node
     -- let go silently since it was asked
     requests :: !(Seq (M.Request H, Set H)),
@@ -386,7 +393,9 @@ actN sc act w = case act of
   where
     dropN h = if h `elem` w.node.pool then removeN sc True [h] w else w
     -- the node's sockets close: the store hears it at once
-    down x = if x.linked then feed sc M.Unlinked x {linked = False, msgs = Seq.empty, lost = False} else x
+    down x
+      | x.linked = feed sc M.Unlinked x {linked = False, msgs = Seq.empty, lost = False, heard = False}
+      | otherwise = x
 
 -- | Carry out a request at the node.
 carryOut :: Scenario -> M.Request H -> World -> (World, Answer)
@@ -514,7 +523,7 @@ carry sc w = \case
     let (s, v) = offerS sc h w.store
      in feed sc (M.Offered h v) w {store = s}
   M.Remove h _ -> w {store = removeS sc [h] w.store}
-  M.Resubscribe -> w {linked = False, msgs = Seq.empty, lost = False}
+  M.Resubscribe -> w {linked = False, msgs = Seq.empty, lost = False, heard = False}
 
 -- | Give the requests of the world numbers from 0, in their order, and
 -- the store's times too: two states that differ only in those are one.
@@ -569,6 +578,7 @@ initial sc =
       linked = False,
       msgs = Seq.empty,
       lost = False,
+      heard = False,
       requests = Seq.empty,
       answers = Seq.empty,
       unseen = Set.empty,
@@ -588,8 +598,12 @@ calm sc w =
         _ -> [],
       case viewl w.msgs of
         Msg h :< rest | w.linked ->
-          let c = if w.lost then M.Broken else M.Unbroken
-           in [("hear " <> show c <> " " <> show h, feed sc (M.Heard c h) w {msgs = rest, lost = False})]
+          let c
+                | not w.heard = M.First
+                | w.lost = M.Broken
+                | otherwise = M.Unbroken
+              w' = w {msgs = rest, lost = False, heard = True}
+           in [("hear " <> show c <> " " <> show h, feed sc (M.Heard c h) w')]
         _ -> [],
       case viewl w.requests of
         (r, u) :< rest ->
@@ -636,7 +650,9 @@ disturbed sc w = concatMap one [minBound .. maxBound]
             m :< rest -> [("lose " <> show m, spend d w {msgs = rest, lost = True})]
             EmptyL -> []
           Cut ->
-            [ ("connection cut", feed sc M.Unlinked (spend d w {linked = False, msgs = Seq.empty, lost = False}))
+            [ ( "connection cut",
+                feed sc M.Unlinked (spend d w {linked = False, msgs = Seq.empty, lost = False, heard = False})
+              )
             | w.linked
             ]
           RpcFails -> case viewl w.requests of
@@ -652,6 +668,7 @@ disturbed sc w = concatMap one [minBound .. maxBound]
                       linked = False,
                       msgs = Seq.empty,
                       lost = False,
+                      heard = False,
                       requests = Seq.empty,
                       answers = Seq.empty
                     }
