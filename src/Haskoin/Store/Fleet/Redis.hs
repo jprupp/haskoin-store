@@ -89,6 +89,7 @@ module Haskoin.Store.Fleet.Redis
     poolOffer,
     poolWithdraw,
     poolWithdrawNow,
+    poolWithdrawGone,
     poolExpire,
     poolLeaving,
     poolTakeOut,
@@ -122,6 +123,7 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
 import Data.Maybe (fromMaybe, isJust)
+import Data.Word (Word32)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
 import Haskoin.Store.Fleet (Time)
@@ -215,6 +217,12 @@ poolWithdraw conn keys tsize ts = insist conn (D.withdraw (D.poolKeys keys.prefi
 -- the tip holds it ('Haskoin.Store.Fleet.Pool.Decide.withdrawNow').
 poolWithdrawNow :: Connection -> FleetKeys -> Int -> [ByteString] -> IO (Maybe [ByteString])
 poolWithdrawNow conn keys tsize ts = insist conn (D.withdrawNow (D.poolKeys keys.prefix tsize) ts)
+
+-- | 'poolWithdrawNow' for the mirror of a node's mempool: what leaves is
+-- kept as gone, at a height of the tip, and a block that later spends
+-- what it spent replaced it ('Haskoin.Store.Fleet.Pool.Decide.withdrawGone').
+poolWithdrawGone :: Connection -> FleetKeys -> Int -> Word32 -> [ByteString] -> IO (Maybe [ByteString])
+poolWithdrawGone conn keys tsize height ts = insist conn (D.withdrawGone (D.poolKeys keys.prefix tsize) height ts)
 
 -- | Take out of the pool what has been in it since before a time, in
 -- seconds of the clock of Redis, so many at most, with all that spends

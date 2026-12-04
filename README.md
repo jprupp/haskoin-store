@@ -1092,7 +1092,8 @@ RocksDB holds the chain alone. The mempool is the fleet's pool in Redis.
   node replaced it, a block spent its coins, or the node let it go. The
   store expires nothing by a clock of its own. The API answers 404 for
   it, or 410, with the transaction that won, for one that a block replaced
-  in the last 2016 blocks.
+  in the last 2016 blocks: a block that spent what it spent while it was
+  in the pool, or after the node dropped it ([docs/fleet-mempool.md](docs/fleet-mempool.md)).
 - **Each request reads one snapshot** of the database, at the fleet tip, so
   everything in an answer is of the same moment.
 

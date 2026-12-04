@@ -133,7 +133,7 @@ import Data.Word (Word64)
 import Database.Redis qualified as R
 import Database.RocksDB qualified as RocksDB
 import Haskoin (BlockHash, OutPoint (..), Tx (..), TxHash, TxIn (..), nullOutPoint, txHash)
-import Haskoin.Store.Data (MempoolHealth (..), TxData (..), confirmed)
+import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), TxData (..), confirmed)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -153,7 +153,7 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Proofs (ProofEntry, writeProofSet)
 import Haskoin.Store.Fleet.Records (Record (..), changeOps, readRecord, readRecords)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdrawNow)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdrawGone, poolWithdrawNow)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
@@ -795,10 +795,22 @@ carry r st = \case
           Again -> return M.NotTaken
       let (machine, outs) = M.step (Offered h taken) st.machine
       carry r st {machine} (outs <> rest)
-    Remove h why ->
+    Remove h why -> do
+      -- what leaves is kept as gone at the height of the fleet tip, so
+      -- that a block that spends what it spent marks it replaced; a tip
+      -- that the database does not have yet keeps nothing, and says so
+      height <- maybe (return Nothing) (fmap (fmap (.height)) . Q.getBlock m.db) st.atTip
+      when (isNothing height) . say r LevelWarn . T.unwords $
+        [ "The fleet tip is not in the database: what replaces",
+          T.pack (show h),
+          "will not be told for it"
+        ]
+      let withdraw = case height of
+            Just at -> poolWithdrawGone m.redis m.keys 32 at
+            Nothing -> poolWithdrawNow m.redis m.keys 32
       -- a move of the tip holds the pool: nothing changes, and the
       -- machine reads the node's mempool again at the move
-      poolWithdrawNow m.redis m.keys 32 [encode h] >>= \case
+      withdraw [encode h] >>= \case
         Nothing -> do
           say r LevelDebug ("A move of the tip held the pool: not taken out now, " <> T.pack (show h))
           let (machine, outs) = M.step (NotRemoved h) st.machine

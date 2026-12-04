@@ -50,6 +50,8 @@ module Haskoin.Store.Fleet.Pool.Decide
     offer,
     withdraw,
     withdrawNow,
+    withdrawGone,
+    goneMost,
     expire,
     How (..),
     advance,
@@ -134,6 +136,13 @@ data Keys = Keys
     lost :: !(K 'Hash),
     lostby :: !(Family 'Group),
     lostat :: !(K 'Sorted),
+    -- | what the mirror of the node's mempool took out of the pool
+    -- ('withdrawGone'): the outputs that each spent, the transactions
+    -- that spent each output, and all by the height of the tip when they
+    -- left. A block that spends one of the outputs replaced them.
+    gone :: !(K 'Hash),
+    goneout :: !(K 'Hash),
+    goneat :: !(K 'Sorted),
     -- | the transactions that a move of the tip marked as leaving, and
     -- that are still in the pool ('takeOut'): nothing for one that a
     -- block confirmed, and for one that a block is in conflict with the
@@ -191,6 +200,9 @@ poolKeys p tsize =
       lost = ours (p <> "pool:lost"),
       lostby = oursFamily (p <> "pool:lostby:"),
       lostat = ours (p <> "pool:lostat"),
+      gone = ours (p <> "pool:gone"),
+      goneout = ours (p <> "pool:goneout"),
+      goneat = ours (p <> "pool:goneat"),
       leaving = named mark,
       xtip = ours (p <> "fx:tip"),
       moving = ours (p <> "fx:moving"),
@@ -498,7 +510,10 @@ foreseen k saw target now light change =
         <> [ only (askingRange z MinusInf (At (fromIntegral (h - 2016))) Nothing)
            | h <- maybe [] pure change.height,
              h >= 2016,
-             z <- [k.repat, k.lostat]
+             z <- [k.repat, k.lostat, k.goneat]
+           ]
+        <> [ only (askingField k.goneout (B.take (k.tsize + 4) item))
+           | item <- concatMap (pieces (2 * k.tsize + 8)) change.spent
            ]
         <> [ thenField k.spender (B.take (k.tsize + 4) item) (maybe [] rival)
            | item <- concatMap (pieces (2 * k.tsize + 8)) change.spent
@@ -566,6 +581,8 @@ remove k quiet t =
 insert :: (Monad m) => Keys -> PoolTx -> Atomic m ()
 insert k tx = do
   let t = tx.txid
+  -- back in the pool: it is not gone any more
+  forgetGone k t
   hset k.spends t (B.concat tx.inputs)
   hset k.body t tx.body
   forM_ tx.inputs $ \o -> do
@@ -670,6 +687,94 @@ withdrawNow k from = do
   busy <- leavingHeld k
   if held || busy then return Nothing else Just <$> withdrawn k from
 
+-- | 'withdrawNow' for the mirror of the node's mempool, which takes out
+-- what the node no longer has: each transaction that leaves is kept as
+-- gone, by the outputs that it spent, at the height of the tip given,
+-- so that a block that spends one of them later marks it replaced, and
+-- a request for it is answered 410 with what replaced it, as for a
+-- transaction that a block replaced while it was in the pool. A
+-- transaction that the node dropped because something else spent what
+-- it spent, in its mempool or in a block, is replaced as much.
+--
+-- Kept for the time that a node keeps a transaction in its mempool
+-- (@-mempoolexpiry@, 336 hours by default in both nodes, 2016 blocks),
+-- and 'goneMost' at most, the oldest forgotten first. Kept in Redis with
+-- the pool, where what the blocks replaced is kept, and with it lost
+-- when the pool is emptied.
+withdrawGone :: (Monad m) => Keys -> Word32 -> [ByteString] -> Atomic m (Maybe [ByteString])
+withdrawGone k height from = do
+  held <- floorHeld k
+  busy <- leavingHeld k
+  if held || busy
+    then return Nothing
+    else do
+      order <- descendants k from
+      -- room first: the count is read before anything is written
+      trimGone k (length order)
+      forM_ order (remember k height)
+      forM_ order (remove k False)
+      return (Just order)
+
+-- | The most transactions kept as gone ('withdrawGone'): a hundred
+-- thousand, the room of the mirror.
+goneMost :: Integer
+goneMost = 100000
+
+-- | Keep a transaction of the pool as gone, by the outputs that it
+-- spends, at a height.
+remember :: (Monad m) => Keys -> Word32 -> ByteString -> Atomic m ()
+remember k height t =
+  hget k.spends t >>= mapM_ (\inputs -> do
+    forgetGone k t
+    hset k.gone t inputs
+    zadd k.goneat (fromIntegral height) t
+    forM_ (outputs k inputs) $ \o -> do
+      others <- maybe [] (pieces k.tsize) <$> hget k.goneout o
+      hset k.goneout o (B.concat (filter (/= t) others <> [t])))
+
+-- | Forget that a transaction is gone.
+forgetGone :: (Monad m) => Keys -> ByteString -> Atomic m ()
+forgetGone k t =
+  hget k.gone t >>= mapM_ (\inputs -> do
+    forM_ (outputs k inputs) $ \o -> do
+      others <- maybe [] (pieces k.tsize) <$> hget k.goneout o
+      case filter (/= t) others of
+        [] -> hdel k.goneout o
+        rest -> hset k.goneout o (B.concat rest)
+    hdel k.gone t
+    zrem k.goneat t)
+
+-- | Forget the oldest of what is gone, to make room for so many more
+-- within 'goneMost'.
+trimGone :: (Monad m) => Keys -> Int -> Atomic m ()
+trimGone k more = do
+  n <- zcard k.goneat
+  let over = n + toInteger more - goneMost
+  when (over > 0) $ do
+    oldest <- zrangeByScore k.goneat MinusInf PlusInf (Just (fromIntegral over))
+    forM_ oldest (forgetGone k . fst)
+
+-- | What the new blocks of a move do to what is gone: one that a block
+-- spends an output of is replaced by the transaction of the block, at
+-- its height, unless it is that transaction; either way it is not gone
+-- any more. Each item is an output, the transaction of a block that
+-- spends it, and the height of the block, as in the @spent@ of a
+-- t'PoolChange'.
+replaceGone :: (Monad m) => Keys -> [ByteString] -> Atomic m ()
+replaceGone k items =
+  forM_ items $ \item -> do
+    let (o, value) = B.splitAt (k.tsize + 4) item
+    ts <- maybe [] (pieces k.tsize) <$> hget k.goneout o
+    forM_ ts $ \t -> do
+      forgetGone k t
+      unless (t == B.take k.tsize value) (replaced k t value)
+
+-- | Forget what is gone since before a height.
+expireGone :: (Monad m) => Keys -> Score -> Atomic m ()
+expireGone k limit = do
+  old <- zrangeByScore k.goneat MinusInf (At limit) Nothing
+  forM_ old (forgetGone k . fst)
+
 -- | 'withdraw' whoever has the floor: for the move of the tip itself.
 withdrawn :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]
 withdrawn k from = do
@@ -739,7 +844,8 @@ likely k tx =
     asking k.moving,
     askingWhether k.leaving,
     askingWhetherField k.spends t,
-    askingField k.spends t
+    askingField k.spends t,
+    askingField k.gone t
   ]
     <> concat
       [ [askingField k.spender o, askingWhetherField k.spends (maker k o)]
@@ -967,8 +1073,11 @@ advance k saw target given bsize how path token = do
         )
         Set.empty
         (concatMap (pieces (2 * k.tsize + 8)) change.spent)
+      -- what the mirror took out, and a block now spends what it spent
+      replaceGone k (concatMap (pieces (2 * k.tsize + 8)) change.spent)
       forM_ change.height $ \h -> when (h >= 2016) $ do
         let limit = At (fromIntegral (h - 2016 :: Word32))
+        expireGone k (fromIntegral (h - 2016 :: Word32))
         old <- zrangeByScore k.repat MinusInf limit Nothing
         unreplaced k (map fst old)
         stale <- zrangeByScore k.lostat MinusInf limit Nothing
@@ -1025,10 +1134,13 @@ advance k saw target given bsize how path token = do
         forM_ s $ \rival -> do
           left <- withdrawn k [rival]
           forM_ left (\t -> replaced k t by)
-      -- forget what was replaced, or waits, 2016 blocks before the block
-      -- of the tip
+      -- what the mirror took out, and a block now spends what it spent
+      replaceGone k (concatMap (pieces (2 * k.tsize + 8)) change.spent)
+      -- forget what was replaced, or waits, or is gone, 2016 blocks
+      -- before the block of the tip
       forM_ change.height $ \h -> when (h >= 2016) $ do
         let limit = At (fromIntegral (h - 2016 :: Word32))
+        expireGone k (fromIntegral (h - 2016 :: Word32))
         old <- zrangeByScore k.repat MinusInf limit Nothing
         unreplaced k (map fst old)
         stale <- zrangeByScore k.lostat MinusInf limit Nothing

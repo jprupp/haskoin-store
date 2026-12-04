@@ -90,10 +90,21 @@ releases.
   enters the pool, and what it lets go leaves: on Bitcoin Core at once, on
   Bitcoin Cash Node, which does not say it, at the next block. It holds at
   most three rooms of ids and a fetch (`mirrorRoom`, 100,000 by default)
-  whatever the traffic, and reads a larger mempool in windows.
+  whatever the traffic, and reads a larger mempool in windows. A reading
+  takes out what the node lacks only if the node's best block, read just
+  before and just after its list, was the fleet tip both times: lacking
+  may otherwise mean confirmed in a block that the store has not taken,
+  and the reading is made again at the next move.
   Model-checked in small worlds of both nodes (`scripts/check-mirror.sh`),
   and tested against both nodes in Podman
   (`Haskoin.Store.MirrorNodeSpec`).
+- **A transaction that the node dropped, and that a block then
+  replaced, is answered 410** with the transaction of the block, as one
+  replaced while it was in the pool: replaced by fee, a spend of a
+  coinbase that a reorganisation made immature again, a double spend.
+  The pool keeps what the mirror takes out by the outputs that it spent,
+  for 2016 blocks and a hundred thousand transactions at most
+  (`docs/fleet-mempool.md`).
 - **The pool survives a loss of Redis, and a node that lost its
   mempool.** The keeper writes each transaction that the pool takes, with
   the time it entered, and each that leaves, to its own database, as

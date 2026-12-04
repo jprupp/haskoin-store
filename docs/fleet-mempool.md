@@ -239,12 +239,29 @@ The pool also keeps what the blocks replaced, so that every store answers
   (`pool:lost`) until a move confirms the transaction that replaced it. The
   tip may stop at the fork before it goes on, when the stores reach the new
   blocks at different times.
-- **It is forgotten** in three cases: the transaction that replaced it
+- **A transaction that the mirror took out** of the pool, because the node
+  no longer had it (`withdrawGone`, `Haskoin.Store.Fleet.Pool.Decide`), is
+  kept as gone, by the outputs that it spent, with the height of the
+  fleet tip when it left (`pool:gone`, `pool:goneout` by output,
+  `pool:goneat` by height). A later block that spends one of those
+  outputs replaced it: it is kept as above, with the transaction of the
+  block and its height, and answered 410. A block that confirms the
+  transaction itself only forgets it, and so does its return to the pool.
+  This covers what the node dropped because something else spent the
+  same: replaced by fee on Bitcoin Core, a spend of a coinbase that a
+  reorganisation made immature again, a double spend that a block
+  carried. A spender that is only in the pool does not make it replaced
+  yet: the 410 names the block that replaced it, and comes with that
+  block.
+- **It is forgotten** in these cases: the transaction that replaced it
   comes back from an abandoned block; the tip is 2,016 blocks past its
-  height; the pool is restarted.
+  height; the pool is restarted. What is gone is forgotten 2,016 blocks
+  after it left, the two weeks for which both nodes keep a transaction in
+  their mempool (`-mempoolexpiry`, 336 hours), and a hundred thousand at
+  most are kept, the oldest forgotten first (`goneMost`).
 
-Not kept: a transaction of the pool that was replaced by fee, or that the
-node let go. Those answer 404.
+Not kept: a transaction that the node let go and that no block replaced.
+That answers 404.
 
 ## When nobody can say what the blocks did
 

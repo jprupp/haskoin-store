@@ -83,6 +83,25 @@ spec = do
     modifyMaxSuccess (const 3000) $
       prop "lets go of what was marked, and ends as after the move that took it out, whatever others try" $
         \earlier during confirmed used order -> marking earlier during confirmed used order
+  describe "what the mirror takes out of the pool, in the model of Redis" $ do
+    it "is replaced by the transaction of a block that spends what it spent, at its height" $ do
+      let (gone, db) = goneThen (D.Changing (blockChange 2 [out 0 0]))
+      gone `shouldBe` Just [block 1]
+      replacedIn db (block 1) `shouldBe` Just (block 2 <> encode (100 :: Word32))
+    it "is not replaced by its own confirmation, and is forgotten" $ do
+      let (_, db) = goneThen (D.AtOnce (blockChange 1 [out 0 0]))
+      replacedIn db (block 1) `shouldBe` Nothing
+      Map.lookup "pool:gone" db `shouldBe` Nothing
+    it "is forgotten when it comes back into the pool" $ do
+      let (_, db0) = goneThen' []
+          db = decide (D.offer (D.poolKeys "" 4) Nothing [True] [] (txOf 1 [out 0 0])) db0
+      Map.lookup "pool:gone" db0 `shouldSatisfy` (/= Nothing)
+      Map.lookup "pool:gone" db `shouldBe` Nothing
+    it "is forgotten 2016 blocks after it left" $ do
+      let (_, db0) = goneThen' []
+          late = (blockChange 2 [out 0 0]) {height = Just (100 + 2016 + 1)}
+          (_, db) = goneThenFrom db0 (D.AtOnce late {spent = []})
+      Map.lookup "pool:gone" db `shouldBe` Nothing
   usable <- runIO podmanReady
   -- a group of its own, and so a process of its own: it takes its time
   describe "the floor, in Redis" $ case usable of
@@ -810,3 +829,49 @@ everything conn p = do
         fmap (sort . map (B.intercalate " " . concatMap (\(f, v) -> [f, v]) . (.keyValues)))
           <$> Redis.xrange key "-" "+" Nothing
       other -> return (Right [C.pack (show other)])
+
+-- | A pool with transaction 1, which spends output 0 of transaction 0,
+-- taken out by the mirror at height 100, then a move of the tip; what
+-- the mirror took out, and the pool after the move.
+goneThen :: D.How -> (Maybe [ByteString], Db)
+goneThen how = let (g, db) = goneThen' [] in (g, snd (goneThenFrom db how))
+
+-- | The pool of 'goneThen' before the move.
+goneThen' :: [ByteString] -> (Maybe [ByteString], Db)
+goneThen' _ =
+  let pooled = decide (D.offer k Nothing [True] [] (txOf 1 [out 0 0])) leased
+   in either (error . show) id (runPure 5000 (D.withdrawGone k 100 [block 1]) pooled)
+  where
+    k = D.poolKeys "" 4
+
+-- | A move of the tip from a pool, to block 1000.
+goneThenFrom :: Db -> D.How -> (Maybe [ByteString], Db)
+goneThenFrom db how = (Nothing, decide (D.advance k Nothing (block 1000) (Just 5000) 4 how [] "") db)
+  where
+    k = D.poolKeys "" 4
+
+-- | A store that is live, and reports block 1000.
+leased :: Db
+leased = foldl (flip perform) emptyDb [HSet "fleet:lease" "a" "900000", HSet "fleet:recent" "a" (block 1000)]
+
+-- | A change of the tip whose block, at height 100, confirms a
+-- transaction that spends these outputs.
+blockChange :: Word32 -> [ByteString] -> PoolChange
+blockChange t spends =
+  PoolChange
+    { returned = [],
+      gone = [],
+      confirmed = [block t],
+      spent = [o <> block t <> encode (100 :: Word32) | o <- spends],
+      height = Just 100,
+      lost = []
+    }
+
+-- | What the pool has as replacing a transaction.
+replacedIn :: Db -> ByteString -> Maybe ByteString
+replacedIn db t = case Map.lookup "pool:rep" db of
+  Just (Hash fields) -> Map.lookup t fields
+  _ -> Nothing
+
+decide :: (forall m. (Monad m) => Atomic m a) -> Db -> Db
+decide decision db = either (error . show) snd (runPure 5000 decision db)
