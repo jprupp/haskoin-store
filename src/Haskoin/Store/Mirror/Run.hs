@@ -72,7 +72,7 @@
 --
 -- A transaction enters the pool only if the node has it in its mempool
 -- when it is fetched, with the time at which the node took it
--- ("Haskoin.Store.Mirror.Node", 'NodeTx'). One that a block confirmed
+-- ("Haskoin.Store.Mirror.Node", t'NodeTx'). One that a block confirmed
 -- between its announcement and its fetch is not offered, even while the
 -- fleet tip is behind that block: the pool lacks it until the fleet tip
 -- moves to the block, which confirms it, as it would lack a transaction
