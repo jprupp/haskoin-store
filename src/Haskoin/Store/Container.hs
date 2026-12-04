@@ -12,7 +12,7 @@
 -- them, running the @podman@ program, and the life of an owned container
 -- from its start to its exit. "Haskoin.Store.Container.Image" builds their
 -- images, "Haskoin.Store.Container.Node" and
--- "Haskoin.Store.Container.Valkey" run them. @docs/containers.md@ is the
+-- "Haskoin.Store.Container.Valkey" run them. @docs\/containers.md@ is the
 -- design as a whole.
 --
 -- = Owned: the container runs only while the store does
@@ -21,7 +21,7 @@
 -- @conmon@, keeps it running when the store exits, and a store killed with
 -- @SIGKILL@ runs no cleanup. So the container watches its owner itself.
 -- Before it starts the container, the store listens on a Unix socket of
--- the run directory, the /owner socket/. The entry point of the image
+-- the run directory, the __owner socket__. The entry point of the image
 -- (@entrypoint.sh@ next to this module) connects to it and holds the
 -- connection. When the connection ends, it sends @SIGTERM@ to the program,
 -- which stops as it does at any clean stop. The kernel closes the store's
@@ -162,7 +162,7 @@ data ContainerError
   | -- | @podman@ with these arguments exited with this code, and printed
     -- this on its standard error
     PodmanFailed ![String] !Int !Text
-  | -- | this Podman is older than 'minimumPodman'
+  | -- | this Podman is older than 4.0
     PodmanTooOld !Text
   | -- | rootless Podman without a range of subordinate user and group ids
     -- for the user: it cannot unpack the images, whose files belong to
@@ -358,7 +358,7 @@ data Launch = Launch
     name :: !String,
     -- | its label, which 'removeStale' looks for
     labelled :: !(String, String),
-    -- | the run directory, mounted in the container at 'runInside'
+    -- | the run directory, mounted in the container at @\/run\/haskoin@
     runDir :: !FilePath,
     -- | the file name of the owner socket in the run directory
     owner :: !FilePath,

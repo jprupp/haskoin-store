@@ -41,11 +41,15 @@ starts both itself, with rootless Podman:
 
 | What | How it is fixed | Who vouches for it |
 | --- | --- | --- |
-| The node's binary | The SHA-256 of the official release archive, per node and architecture, checked inside the build | Us: the hash was checked against the signed checksums of the release when it was pinned |
-| The base image | Ubuntu 26.04, the official image, by the digest of its multi-architecture index | Docker Hub serves those bytes or nothing |
-| Ubuntu's packages | The Ubuntu archive at a fixed snapshot date | Ubuntu's own signatures, which apt checks. Not us |
+| The node's binary | SHA-256 of the release archive, per node and architecture | Us (below) |
+| The base image | Ubuntu 26.04, by the digest of its multi-architecture index | The digest itself |
+| Ubuntu's packages | The Ubuntu archive at a fixed snapshot date | Ubuntu's signatures, checked by apt |
 
-The node's binary is the only thing that the store pins by its own hash.
+The node's binary is the only thing that the store pins by its own hash:
+the hash was checked against the signed checksums of the release when it
+was pinned. The base is fixed by its digest: a registry serves those
+bytes or nothing. The packages are fixed by a date and vouched for by
+Ubuntu.
 The store does not check a signature and does not build from source: the
 owner chose a hash checked once, by hand, against the signatures of the
 release's builders, over a check of signatures at every build. A release
@@ -137,7 +141,9 @@ The options that this takes:
   rewrite the label of every file of a data directory of hundreds of
   gigabytes, and would take them away from the store's other readers. So
   SELinux separation is turned off for these two containers. It also lets
-  the container connect to the owner socket that the store made.
+  the container connect to the owner socket that the store made. (Tested
+  on Fedora with SELinux enforcing: without it, the container cannot
+  write to a mounted directory.)
 
 Bitcoin Core obfuscates its block files with the key in `blocks/xor.dat`;
 Bitcoin Cash Node does not. The store reads both.
@@ -148,11 +154,17 @@ Everything meets in the run directory, mounted at `/run/haskoin`:
 
 | Socket | Who makes it | What it is |
 | --- | --- | --- |
-| `zmq.sock` | the node | ZeroMQ. Bitcoin Core is given `unix:PATH` (it reads `ipc://` as a host and a port, and does not start), Bitcoin Cash Node `ipc://PATH` |
-| `rpc.sock` | `socat` in the container | JSON-RPC. Neither node serves it on a Unix socket, so `socat` joins the socket to the RPC port on the container's own 127.0.0.1 |
+| `zmq.sock` | the node | ZeroMQ, published by the node itself |
+| `rpc.sock` | `socat` in the container | JSON-RPC, joined to the RPC port on the container's 127.0.0.1 |
 | `node-owner.sock` | the store | the owner socket of the node |
 | `valkey.sock` | Valkey | Valkey's only way in: it listens on no port |
 | `valkey-owner.sock` | the store | the owner socket of Valkey |
+
+The node is given the address of `zmq.sock` as each node reads it.
+Bitcoin Core takes `unix:PATH`, and refuses to start on `ipc://PATH`,
+which it reads as a host and a port (`init.cpp`, the check of ports).
+Bitcoin Cash Node takes `ipc://PATH`, as libzmq names it. Neither node
+serves JSON-RPC on a Unix socket, hence `socat`.
 
 `socat` was chosen as the relay because it is the smallest thing that
 does it: one Ubuntu package, one command line, a process per connection.
@@ -173,7 +185,8 @@ sockets would be longer is refused (`SocketPathTooLong`).
 | `-disablewallet=1` | no wallet: its RPC methods do not exist (tested: `getwalletinfo` answers -32601) |
 | `-prune=0` | the store reads every block file |
 | `-rpcauth=haskoin-store:SALT$HMAC` | the store's credentials, made at each start |
-| `-zmqpubhashblock`, `-zmqpubhashtx`, and `-zmqpubsequence` on Bitcoin Core | on `zmq.sock`; Bitcoin Cash Node has no `sequence` topic |
+| `-zmqpubhashblock`, `-zmqpubhashtx` | on `zmq.sock` |
+| `-zmqpubsequence`, on Bitcoin Core | Bitcoin Cash Node has no `sequence` topic |
 | the chain's flag, port and RPC port | `-regtest`, `-testnet`, `-testnet4` or none |
 
 The caller's extra arguments come after these. Those that would break

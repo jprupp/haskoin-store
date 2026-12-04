@@ -491,7 +491,9 @@ recvExactly s n = go B.empty
 readMessage :: Network -> Socket -> IO (Either String Message)
 readMessage net s = do
   header <- recvExactly s 24
-  let size = fromIntegral (B.foldr (\w acc -> acc * 256 + fromIntegral w) (0 :: Integer) (B.take 4 (B.drop 16 header)))
+  -- the length of the payload: four bytes, little-endian
+  let lengthBytes = B.take 4 (B.drop 16 header)
+      size = fromIntegral (B.foldr (\w acc -> acc * 256 + fromIntegral w) (0 :: Integer) lengthBytes)
   payload <- recvExactly s size
   return (runGetS (getMessage net) (header <> payload))
 
@@ -512,7 +514,8 @@ versionOf port =
   where
     host :: Int -> HostAddress
     host p =
-      fromMaybe (error "no host") (sockToHostAddress (SockAddrInet (fromIntegral p) (tupleToHostAddress (127, 0, 0, 1))))
+      fromMaybe (error "no host") . sockToHostAddress $
+        SockAddrInet (fromIntegral p) (tupleToHostAddress (127, 0, 0, 1))
 
 -- | The bytes of a block file without the obfuscation of Bitcoin Core
 -- (@xor.dat@, eight bytes repeated from the start of the file); a folder

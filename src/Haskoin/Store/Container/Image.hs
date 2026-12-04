@@ -25,7 +25,7 @@
 -- signed checksum files of each release, checked against the keys of the
 -- project's builders when they were pinned, and a release of the store
 -- pins them for good. Moving to a new release of a node is a change of
--- this module, checked the same way (@docs/containers.md@).
+-- this module, checked the same way (@docs\/containers.md@).
 --
 -- = The tag is the recipe
 --
@@ -163,7 +163,7 @@ data Release = Release
 
 -- | Bitcoin Core 32.1. The hashes are those of @SHA256SUMS@ of
 -- bitcoincore.org, which had good signatures from eight of the builders
--- whose keys are in the @bitcoin-core/guix.sigs@ repository.
+-- whose keys are in the @bitcoin-core\/guix.sigs@ repository.
 coreRelease :: Release
 coreRelease =
   Release
@@ -175,9 +175,9 @@ coreRelease =
     }
 
 -- | Bitcoin Cash Node 29.2.0. The hashes are those of
--- @SHA256SUMS.29.2.0.asc.*@ of the @bitcoin-cash-node/announcements@
+-- @SHA256SUMS.29.2.0.asc.*@ of the @bitcoin-cash-node\/announcements@
 -- repository, which had good signatures from two maintainers whose keys
--- are in @contrib/gitian-signing/pubkeys.txt@.
+-- are in @contrib\/gitian-signing\/pubkeys.txt@.
 bchnRelease :: Release
 bchnRelease =
   Release
@@ -219,7 +219,8 @@ data Recipe = Recipe
 recipeImage :: Recipe -> String
 recipeImage r = "localhost/" <> r.name <> ":" <> take 16 (T.unpack (encodeHex digest))
   where
-    digest = fromShort (sha256 (B.concat (part r.containerfile : concat [[part (C8.pack p), part b] | (p, b) <- r.files]))).get
+    digest = fromShort (sha256 (B.concat (part r.containerfile : concat pieces))).get
+    pieces = [[part (C8.pack p), part b] | (p, b) <- r.files]
     part b = C8.pack (show (B.length b) <> ":") <> b
 
 -- | The entry point of every image: see its header, and

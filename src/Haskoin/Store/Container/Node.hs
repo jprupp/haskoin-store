@@ -327,7 +327,9 @@ checkNodeArguments = mapM_ check
 -- of the password keyed with the salt's text, in hexadecimal.
 rpcAuth :: Text -> Text -> Text -> String
 rpcAuth user salt password =
-  T.unpack (user <> ":" <> salt <> "$" <> encodeHex (fromShort (hmac256 (T.encodeUtf8 salt) (T.encodeUtf8 password)).get))
+  T.unpack (user <> ":" <> salt <> "$" <> encodeHex (fromShort mac.get))
+  where
+    mac = hmac256 (T.encodeUtf8 salt) (T.encodeUtf8 password)
 
 -- | Bytes from the kernel's generator, in hexadecimal.
 randomHex :: Int -> IO Text
@@ -433,7 +435,8 @@ startNode cfg = do
                 options =
                   ["--volume", dataDir <> ":" <> dataInside]
                     <> case cfg.p2p of
-                      P2pPublished host port -> ["--publish", host <> ":" <> show port <> ":" <> show cfg.chain.p2pPort]
+                      P2pPublished host port ->
+                        ["--publish", host <> ":" <> show port <> ":" <> show cfg.chain.p2pPort]
                       P2pUnpublished -> []
                     <> case published of
                       Just p -> ["--publish", "127.0.0.1:" <> show p.port <> ":" <> show cfg.chain.rpcPort]
@@ -524,7 +527,13 @@ nodeRpc n = rpcCall n.manager "http://localhost/" n.credentials
 rpcCall :: Manager -> String -> RpcCredentials -> Text -> [Value] -> IO (Either RpcFailure Value)
 rpcCall manager url creds m params = do
   req0 <- parseRequest url
-  let body = object ["jsonrpc" .= ("1.0" :: Text), "id" .= ("haskoin-store" :: Text), "method" .= m, "params" .= params]
+  let body =
+        object
+          [ "jsonrpc" .= ("1.0" :: Text),
+            "id" .= ("haskoin-store" :: Text),
+            "method" .= m,
+            "params" .= params
+          ]
       req =
         applyBasicAuth (T.encodeUtf8 creds.user) (T.encodeUtf8 creds.password) $
           req0
