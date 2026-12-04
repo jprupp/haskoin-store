@@ -135,7 +135,10 @@ releases.
   found, cannot be read or is not the node's stops the store at start,
   with a message that names the folder and says what to do: give it with
   `--node-blocks`, and run the store as the node's user or give the
-  store's user read access. A node on another machine meets the same
+  store's user read access: an access control list, with a default entry
+  on the node's folders for the files that the node makes later, was seen
+  to work with Bitcoin Core. The store decides by reading the files, never
+  from their mode bits or owner. A node on another machine meets the same
   refusal. A block is folded into the settled
   files only once the node flushed its places; after each new session of
   the link and after the node started again, the follower checks the
@@ -146,7 +149,11 @@ releases.
   a walk finds the node's files right (`FilesWrong`). The node's folder is
   opened only as a `BlockReader` (`Haskoin.Store.BlockFiles`), which
   reads and nothing else: no module of the program writes, cuts or
-  removes a block file.
+  removes a block file. The watch reads each record of the node's files
+  once while the node runs, and forgets each block that it gives, since a
+  node only appends to its files until it starts again: a block costs the
+  same work and memory whatever the blocks since the node's last flush
+  (`Haskoin.Store.Node.WatchCostSpec`).
 - **No request is answered with bytes that are not the block asked for.**
   A raw block read from the block files (`getRawBlock` of
   `Haskoin.Store.Database.BlockIndex`) must start with a header that

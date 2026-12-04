@@ -124,12 +124,12 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (Exception (..), SomeException, fromException, onException, throwIO)
-import Control.Monad (filterM, forM_, forever, unless, when)
+import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
-import Data.Maybe (isJust, listToMaybe)
+import Data.Maybe (listToMaybe)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -181,17 +181,18 @@ import Haskoin.Store.Node.Shared
     Shared (..),
     SharedFailed (..),
     checkBytes,
-    compareRecorded,
     describeFetched,
     describePlaces,
     fetchBlock,
     isDurable,
-    placeOf,
     refresh,
     settleWhere,
-    takeStale,
+    checkRecorded,
+    isChecked,
+    markChecked,
+    startsSeen,
   )
-import Haskoin.Store.Node.Watch (Located (..), Stale (..), StampChange (..), WatchFailure (..))
+import Haskoin.Store.Node.Watch (Located (..), StampChange (..), WatchFailure (..))
 import NQE (publish)
 
 -- | What the follower needs.
@@ -314,7 +315,7 @@ followerRelocate self shared h =
       atomically (followerRelinkedSTM self)
       say self LevelInfo $
         "The bytes at the places of block " <> blockHashToHex h <> " are not the block: looking for it"
-      tryAny (fetchBlock shared h) <&> \case
+      tryAny (fetchBlock shared Nothing h) <&> \case
         Right (Fetched _ located) -> Just BlockFileVal {block = located.block, undo = located.undo}
         _ -> Nothing
     _ -> return Nothing
@@ -410,16 +411,9 @@ prepareFiles :: Follower -> IO ()
 prepareFiles self = do
   let shared = self.config.shared
   change <- refresh shared
-  stale <- takeStale shared
   again <- atomically (stateTVar self.recheck (,False))
-  forM_ stale $ \(s :: Stale) ->
-    say self LevelWarn . cs . unwords $
-      [ "The node's files no longer hold block",
-        cs (blockHashToHex s.was.hash),
-        "where they did:",
-        describePlaces s.was.block s.was.undo
-      ]
-  when (again || change == Reopened || not (null stale)) $ do
+  checked <- isChecked shared
+  when (again || not checked) $ do
     when (change == Reopened) $
       say self LevelWarn "The node started again: checking where its files hold the blocks of the tip layer"
     checkTipLayer self shared `onException` atomically (writeTVar self.recheck True)
@@ -444,6 +438,7 @@ prepareFiles self = do
 -- for good if one moved.
 checkTipLayer :: Follower -> Shared -> IO ()
 checkTipLayer self shared = do
+  since <- startsSeen shared
   tip <- storeTip self
   from <- maybe 0 ((+ 1) . (.height)) <$> Q.getSettled db
   forM_ [from .. tip.height] $ \height ->
@@ -451,8 +446,7 @@ checkTipLayer self shared = do
       Nothing -> throwIO (FilesBroken tip.hash tip.height (lacks height))
       Just h -> do
         recorded <- getBlockFileVal db h
-        now <- placeOf shared h
-        case compareRecorded recorded now of
+        checkRecorded shared h recorded >>= \case
           Holds -> return ()
           Unrecorded located -> mend h height located $ \placed ->
             say self LevelInfo . cs . unwords $
@@ -479,6 +473,7 @@ checkTipLayer self shared = do
             seen <- seenOf self.config.link h
             when (maybe False (.onBest) seen) $
               throwIO (FilesBroken h height (describeFetched h (NotInFiles notYet)))
+  markChecked shared since
   where
     db = self.importer.config.db
     net = self.importer.config.net
@@ -503,20 +498,30 @@ checkTipLayer self shared = do
 -- when the node flushed the places of each, and never writes over them
 -- (@docs\/shared-files.md@). The reason of the wait otherwise.
 filesFoldable :: DatabaseReader -> Shared -> BlockHeight -> BlockHeight -> IO (Maybe Text)
-filesFoldable db shared from to = do
-  hs <- mapM main' [from + 1 .. to]
-  waiting <- filterM (fmap not . isDurable shared) [h | Just h <- hs]
-  return $ case (waiting, filter (not . isJust) hs) of
-    ([], []) -> Nothing
-    (_, _ : _) -> Just "the database lacks a block of its chain below that height"
-    (h : _, []) ->
-      Just . T.unwords $
-        [ "block",
-          blockHashToHex h,
-          "is at places of the node's files that the node has not flushed yet;",
-          "the fold goes on after the node's next flush"
-        ]
+filesFoldable db shared from to =
+  isChecked shared >>= \case
+    False -> return (Just "the places of the tip layer are not checked yet since the node or the store started")
+    True -> go (from + 1)
   where
+    -- the first block that waits: the next ones wait too, and are not read
+    go height
+      | height > to = return Nothing
+      | otherwise =
+          main' height >>= \case
+            Nothing -> return (Just "the database lacks a block of its chain below that height")
+            Just h ->
+              getBlockFileVal db h >>= \case
+                Nothing -> return (Just ("the database has no places for block " <> blockHashToHex h))
+                Just val ->
+                  isDurable shared val >>= \case
+                    True -> go (height + 1)
+                    False ->
+                      return . Just . T.unwords $
+                        [ "block",
+                          blockHashToHex h,
+                          "is at places of the node's files that the node has not flushed yet;",
+                          "the fold goes on after the node's next flush"
+                        ]
     main' height = do
       hs <- Q.getBlocksAtHeight db height
       bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
@@ -633,7 +638,7 @@ walking self =
       seen = seenOf lk,
       hashesAt = hashesAt lk,
       block = \h ->
-        fetchBlock self.config.shared h >>= \case
+        getBlockFileVal db h >>= \recorded -> fetchBlock self.config.shared recorded h >>= \case
           Fetched blk located ->
             return (Right (Just (blk, BlockFileVal {block = located.block, undo = located.undo})))
           other -> return (Left (describeFetched h other)),

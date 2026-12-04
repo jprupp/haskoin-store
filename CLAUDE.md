@@ -69,6 +69,10 @@
   whose places it saw before a flush, and sees the flush at the next
   block: a test that waits for a fold flushes the node once the store has
   the blocks, then mines one (`generateFlushed` of `TipLayer.StartSpec`).
+- A test that drives `Node.Watch` itself must look for a block as
+  `Shared.placeOf` does (an update, then `deepen` and an update): after a
+  restart of the node, a block written over leftovers that a walk read is
+  found only that way (`locateAll` of `WatchNodeSpec`).
 - Their specs read `test/data/regtest` (its README lists each case by
   height), and `Haskoin.Store.NodeFiles.ChainMapSpec` exports the loaders
   that the other specs of the files use.

@@ -655,6 +655,7 @@ test-suite spec
       Haskoin.Store.MirrorSpec
       Haskoin.Store.Node.LocateSpec
       Haskoin.Store.Node.SharedSpec
+      Haskoin.Store.Node.WatchCostSpec
       Haskoin.Store.Node.WatchNodeSpec
       Haskoin.Store.Node.WatchSpec
       Haskoin.Store.NodeAxiomsSpec

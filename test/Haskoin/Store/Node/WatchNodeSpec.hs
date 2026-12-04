@@ -20,7 +20,6 @@ module Haskoin.Store.Node.WatchNodeSpec (spec, sharedNode) where
 
 import Control.Monad (forM, forM_, unless, void)
 import Data.Aeson (Value (..))
-import Data.List (sort)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -41,7 +40,7 @@ spec = do
   usable <- runIO podmanReady
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe (name kind) $
-      it "follows the node's files, and after a SIGKILL finds the new chain and reports every stale place" $
+      it "follows the node's files, and after a SIGKILL vouches only for what it flushed and finds the new chain" $
         case usable of
           Left why -> pendingWith why
           Right () -> crashTest kind
@@ -106,14 +105,16 @@ crashTest kind =
     flushedHeight <- blockCount node
     u4 <- updated folder u3.watch
     u4.change `shouldBe` Flushed
-    [h | (h, _) <- answered, durable u4.watch h /= Just True] `shouldBe` []
+    [h | (h, l) <- answered, not (durable u4.watch l.block l.undo)] `shouldBe` []
     let lastFile = maximum [l.block.file | (_, l) <- answered]
     leftForGood u4.watch `shouldBe` lastFile
     -- more blocks, which no flush covers
     (watch5, lost) <- mine node folder u4.watch addressA late
     u6 <- updated folder watch5
     u6.change `shouldBe` Unchanged
-    [h | (h, _) <- lost, durable u6.watch h /= Just False] `shouldBe` []
+    [h | (h, l) <- lost, durable u6.watch l.block l.undo] `shouldBe` []
+    -- and this instance of the node vouches for them
+    [h | (h, l) <- lost, not (vouched u6.watch l.block l.undo)] `shouldBe` []
     files <- blockFiles blocks
     -- On Bitcoin Core the node left the file of the flush for the next:
     -- left, and not left for good
@@ -128,11 +129,13 @@ crashTest kind =
     blockCount node `shouldReturn` flushedHeight
     u7 <- updated folder u6.watch
     u7.change `shouldBe` Reopened
+    -- the new instance vouches for none of the places that the flush did
+    -- not cover, and for every one that it did
+    [h | (h, l) <- lost, vouched u7.watch l.block l.undo] `shouldBe` []
+    [h | (h, l) <- answered, not (durable u7.watch l.block l.undo)] `shouldBe` []
     -- other blocks over the forgotten ones
-    (watch8, stale8, new) <- mineReporting node folder u7.watch addressB again
+    (watch8, new) <- mine node folder u7.watch addressB again
     u9 <- updated folder watch8
-    let stale = map (\s -> s.was.hash) (u7.stale <> stale8 <> u9.stale)
-    sort stale `shouldBe` sort (map fst lost)
     -- every place given after the crash holds its block; every place that
     -- went stale holds another
     forM_ new $ \(h, l) -> checkBlockAt folder h l.block >>= (`shouldSatisfy` isRight')
@@ -143,24 +146,17 @@ crashTest kind =
     void (rpc node "gettxoutsetinfo" [])
     u10 <- updated folder u9.watch
     u10.change `shouldBe` Flushed
-    [h | (h, _) <- new, durable u10.watch h /= Just True] `shouldBe` []
+    [h | (h, l) <- new, not (durable u10.watch l.block l.undo)] `shouldBe` []
   where
     isRight' = either (const False) (const True)
 
 -- | Makes blocks in batches of 50 at most, with an update and a locate of
 -- each block after each batch. Every block must be found.
 mine :: Node -> WatchFolder -> Watch -> Text -> Int -> IO (Watch, [(BlockHash, Located)])
-mine node folder watch to count = do
-  (w, stale, found) <- mineReporting node folder watch to count
-  stale `shouldBe` []
-  pure (w, found)
-
--- | 'mine', with the places that went stale on the way.
-mineReporting :: Node -> WatchFolder -> Watch -> Text -> Int -> IO (Watch, [Stale], [(BlockHash, Located)])
-mineReporting node folder watch0 to count = go watch0 count [] []
+mine node folder watch0 to count = go watch0 count []
   where
-    go w left stale found
-      | left <= 0 = pure (w, stale, found)
+    go w left found
+      | left <= 0 = pure (w, found)
       | otherwise = do
           let n = min 50 left
           hashes <- mapMaybe hexToBlockHash <$> generateTo node n to
@@ -169,16 +165,24 @@ mineReporting node folder watch0 to count = go watch0 count [] []
           located <- forM (zip hashes answers) $ \(h, answer) -> case answer of
             Right l -> pure (h, l)
             Left why -> fail (describeNotYet h why)
-          go w' (left - n) (stale <> u.stale) (found <> located)
+          go w' (left - n) (found <> located)
 
--- | Each block located.
+-- | Each block located, as the store does ('Haskoin.Store.Node.Shared.placeOf'):
+-- once more after an update if it is not found, and once more after a
+-- walk again from the cursors, which a block written over a leftover that
+-- a walk had read needs.
 locateAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
 locateAll folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
     go w (h : hs) done = do
-      (w', answer) <- orFailWith =<< locate folder w h
+      (w', answer) <- look w h >>= \case
+        (w1, Left _) -> (.watch) <$> updated folder w1 >>= (`look` h) >>= \case
+          (w2, Left _) -> (.watch) <$> updated folder (deepen w2) >>= (`look` h)
+          found -> pure found
+        found -> pure found
       go w' hs (answer : done)
+    look w h = orFailWith =<< locate folder w h
 
 -- | The watch after an update.
 updated :: WatchFolder -> Watch -> IO Update

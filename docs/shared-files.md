@@ -47,6 +47,8 @@ The code:
 - **An instance**: one run of the node, from its start to its stop.
 - **Leftovers**: records that a crashed instance wrote after its last flush.
   The next instance no longer knows them, and writes over them.
+- **Vouched for**: a place that the present instance of the node wrote, or
+  that is durable. The node writes nothing over it until it starts again.
 
 The words of the whole store are in [README.md](README.md).
 
@@ -144,10 +146,13 @@ that was made again, would need every settled place checked one by one.
 When the node announces a new best block:
 
 1. The store **updates its watch**. It walks the node's last block file,
-   and the files after it, from where the durable records end. It reads
-   about 100 bytes a record: at the tip, a few records.
+   and the files after it, from where the last walk stopped, and the undo
+   files from the same number. It reads about 100 bytes a record, and each
+   record once while the node runs: at the tip, one record.
 2. It **locates** the block: its first copy in the order of the files, and
    the first undo record of the same file whose checksum fits the block.
+   A copy past what the node is known to have written in this instance is
+   walked again from there first (see below).
 3. If the block or its undo record is not there yet, the store is told
    why. It tries again at the next event of the node. Nothing waits on a
    clock.
@@ -181,6 +186,30 @@ On regtest the forgotten blocks never come back. On a real network the
 node downloads them again, perhaps in another order, so the same block
 can then be in the files twice: its new copy, and a leftover.
 
+## What a node does while it runs
+
+Read in the sources of both nodes (`FindNextBlockPos`, `FindUndoPos`,
+`FlatFileSeq::Allocate` and `FlatFileSeq::Flush` of Bitcoin Core;
+`FindBlockPos`, `FindUndoPos` and `FlushBlockFile` of Bitcoin Cash Node):
+within one instance, a node only appends to its block and undo files, and
+never writes over a record.
+
+- A block goes at the used size of the last block file, which grows by
+  the record. A new file takes the next number. A block that the node has
+  is not written again.
+- An undo record goes at the used size of the undo file of the block's own
+  number. That can be an older file than the last block file: blocks
+  arrive out of order and are connected in order.
+- Room reserved ahead lies after the used size. A file is cut, when the
+  node leaves it or stops, to its used size only. Bitcoin Cash Node cuts
+  an undo file that later grows again, at its end.
+- Bitcoin Core with an assumeutxo snapshot appends to two block files at
+  once: blocks below the snapshot's height to one, the others to the
+  other. Each is still only appended to. The store does not refuse such
+  a node: the blocks below the snapshot are not in its files until its
+  background validation has downloaded them, and the store waits for them
+  as for any block that the node does not have.
+
 ## How the store stays right
 
 **The first copy.** A new instance writes each file in order from the
@@ -188,11 +217,34 @@ end of its flush, and cuts a file to its size when it leaves it. So every
 leftover lies after what the present instance wrote. The node's own copy
 of a block that it has is the first copy in the files.
 
+**Cursors.** In each file, the end of the last record that the store
+took in this instance of the node is a cursor. Below it, only this
+instance wrote, or the records are durable, and the node writes nothing
+there until it starts again. A place below the cursors is vouched for: a
+check of its frame and header is enough to take it again, with no walk,
+as when the store takes back a block and then takes it again. Above the
+cursors, records may be leftovers.
+
+**Each record read once.** Each update walks each file from where the
+last walk stopped. Before the store takes a place above the cursors, the
+watch walks again from the cursors up to it: the node may have written
+its own copy of the block over a leftover that the earlier walk had read,
+before the leftover's copy. The cursors then move past those bytes, which
+are not read again. A block that no look finds makes the watch walk again
+from the cursors. The watch forgets every block that it gives: the
+database keeps its places. It holds only the records that it found and
+did not give, the blocks ahead of the store, and the cursors and floors.
+So a block costs the same work and memory whatever the blocks before it
+since the last flush, which a test of time checks
+(`Haskoin.Store.Node.WatchCostSpec`).
+
 **Seeing a flush.** The block index of the node is a LevelDB folder,
 `blocks/index` in the data directory. The node writes to it only at a
 flush once it runs. LevelDB appends each write to its log, and makes a
-new manifest only when the database opens, at each start of the node. So
-the store compares the names of the manifests and the sizes of the logs:
+new manifest each time the database opens, at each start of the node:
+neither node sets `reuse_logs`, without which LevelDB never reuses a
+manifest, and a new manifest has a larger number than the last. So the
+store compares the names of the manifests and the sizes of the logs:
 
 | Manifest | Logs | Meaning |
 | --- | --- | --- |
@@ -200,18 +252,27 @@ the store compares the names of the manifests and the sizes of the logs:
 | same | other | the node flushed |
 | other | any | the node started again |
 
-**Becoming durable.** At each update the store reads again every place
-that is not durable yet, then reads the block index. A place becomes
-durable when the next update sees a flush of the same instance. Its bytes
-were on disk before the node wrote its index, so the index covers them.
-A place given before the node started again never becomes durable: the
-store locates the block again when it checks its tip layer, after it
-sees that the node started again.
+A start of the node cannot be missed. Each update compares the block
+index with what it was after the last update, and an update during which
+the manifest changed keeps what it was before, so that the next update
+sees the start.
 
-**Stale places.** Each update reports the places that no longer hold their
-block: another first copy, other bytes, or no block at all. A durable
-place that changes stops the store. Either the folder was replaced, or
-the reasoning above is wrong. The store must not go on in silence.
+**Becoming durable.** Each update ends with the cursors as they are, then
+reads the block index: the bytes below the cursors were in the files
+before. When the next update sees a flush of the same instance, the
+places below those cursors become durable. Their bytes were on disk
+before the node wrote its index, so the index covers them.
+
+**A start of the node.** An update that sees the node started again goes
+back to the durable places. The node vouches for nothing above them, and
+everything above them is walked again. Until the store has checked every
+place of its tip layer again (see below), no place is durable. A place
+recorded before the start, above the durable ones, can now hold other
+bytes, or the same bytes that the node is about to write over.
+
+**A durable place that changes** stops the store. Either the folder was
+replaced, or the reasoning above is wrong. The store must not go on in
+silence. It is found when the tip layer is checked.
 
 **Folding.** The store folds into its settled files only blocks whose
 places are durable. Every block file below the last file of a durable
@@ -230,14 +291,17 @@ repaired in silence: it needs a new bootstrap.
 | Every block of a masked folder of five files is found at its place | tested on the regtest data (`WatchSpec`) |
 | A record cut at any byte, with or without reserved zeros, is never given | sampled (`WatchSpec`, properties) |
 | A folder caught at any moment of its writing gives no wrong place | sampled (`WatchSpec`, properties) |
-| Nothing is durable before a confirmed answer and a flush of the same instance | tested (`WatchSpec`) |
+| Nothing is durable before an update after it was given and a flush of the same instance | tested (`WatchSpec`) |
+| A leftover that a walk read and the node wrote its own copy over is walked again before a place is given | tested (`WatchSpec`) |
+| Within an instance a node only appends, and truncates only unused room | read in the sources of both nodes |
+| Following blocks that no flush covers costs time linear in their count | tested (`WatchCostSpec`) |
 | After `SIGKILL`, both nodes start at their flush and write over what followed | tested (`WatchNodeSpec`) |
-| After `SIGKILL`, every block of the new chain is found and every stale place reported | tested (`WatchNodeSpec`) |
+| After `SIGKILL`, the new instance vouches for no place that the flush did not cover and for every one it did, and every block of the new chain is found | tested (`WatchNodeSpec`) |
 | The index is written only at a flush once the node runs | read in the sources; tested while blocks are made |
 | Leftovers lie after what the present instance wrote | read in the sources; not tested on a real network |
 | Every rule of finding the folder, and that each refusal says what to do | tested (`LocateSpec`) |
 | A block is read at its place and checked against its hash and Merkle root; a changed byte, or an undo record whose checksum fails, is refused | tested on the regtest data (`SharedSpec`) |
-| A block becomes foldable only after a confirmed answer and a flush, and never from an instance that stopped | tested (`SharedSpec`) |
+| A block becomes foldable only after an update, a flush and a check of the tip layer, and never from an instance that stopped | tested (`SharedSpec`) |
 | A change of the folder of an existing database is refused, untouched | tested (`VersionSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
 | A store bootstrapped in place from a running node follows blocks and a reorganisation, folds only after the node's flush, and serves the spent outputs of settled transactions from the node's undo records | tested on both nodes (`SharedNodeSpec`) |
 | After `SIGKILL`, and other blocks over those that the node forgot, a store that followed the node through the crash answers as a store started after the crash on the same files, which never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
@@ -259,20 +323,26 @@ block and its places: a first block of another network
 file shorter than the settled records, stop the start with what to do.
 
 **At the tip.** Before each walk the follower updates the watch. For
-each block that it takes in, it locates the block in the node's files
-(once more after another update if it is not there yet), reads it at its
-place, and checks it: its header has the hash asked for, and its
+each block that it takes in, it takes the places that the database
+recorded for it if the node vouches for them and they hold the block (a
+block taken back and taken again), or else locates the block in the
+node's files (once more after another update, and once more after a walk
+again from the cursors, if it is not there yet). It reads the block at
+its place, and checks it: its header has the hash asked for, and its
 transactions hash to the header's Merkle root. Its places, block and
 undo record, are written in the batch of its import. The node writes a
 block and its undo record before it makes the block part of its chain,
-so a block that the node has and two looks do not find is a fault of the
-files, not a wait.
+so a block that the node has and three looks do not find is a fault of
+the files, not a wait.
 
 **Checking the tip layer.** At the first walk of the store, after each
-new session of the link, after the node started again (another
-manifest), and when an update found an answer that no longer holds, the
-follower looks at every block of its tip layer, from the settled block
-up:
+new session of the link, and after the node started again (another
+manifest), the follower looks at every block of its tip layer, from the
+settled block up. A place that the node vouches for is checked where it
+is, from its frame and header and the checksum of its undo record, with
+no walk; a durable place that fails that check stops the store
+(`DurableMoved`), once a check has passed since the node started. Any
+other block is located:
 
 | The node's files hold the block | What the store does |
 | --- | --- |
@@ -283,9 +353,9 @@ up:
 | nowhere, and the node no longer has it | nothing: the walk takes it back, which reads nothing of the files |
 
 A block's transactions in the database are of the block, not of a file,
-so a block that moved needs only its places written again. This check
-also gives each block of the tip layer an answer of the present instance
-of the node, which the node's next flush makes durable.
+so a block that moved needs only its places written again. Until a check
+passes with no start of the node in the middle, no block is durable, and
+the fold waits.
 
 **Reading a block to answer a request.** Between a crash of the node
 and the check above, and for ever for the blocks that the store took
@@ -323,10 +393,11 @@ the coins that it had spent from the database. The settled files
 the undo checksum of each block as they always did.
 
 **Folding.** A fold that is due waits until every block that it would
-take has durable places, and says so in the log. After a fold the watch
-forgets the blocks that the settled files now hold. Durability is held
-in memory: a store that starts again folds only after the node's next
-flush.
+take has durable places, and says so in the log; it reads the places of
+its blocks from the database, and stops at the first that waits. After a
+fold the watch forgets the blocks that it saw and the settled files now
+hold. Durability is held in memory: a store that starts again folds only
+after the node's next flush.
 
 That wait costs a client nothing: a block that is not folded is served
 from the tip layer, as every block above the fold height is. It costs
@@ -352,7 +423,7 @@ these stops the following, logs an error, and fails `/health` by its
 | --- | --- | --- |
 | The first block file does not start with the genesis block (`GenesisDiffers`) | the start of the store, or an update | a new bootstrap |
 | A settled block is not at its recorded place (`SettledMoved`) | the start of the store | a new bootstrap |
-| A durable place no longer holds its block (`DurableMoved`) | an update | a new bootstrap |
+| A durable place no longer holds its block (`DurableMoved`) | the check of the tip layer | a new bootstrap |
 | A file is shorter than its durable records (`FileShrank`) | an update | a new bootstrap |
 | The node started again (`Reopened`) | an update | nothing stops: the tip layer is checked, as above |
 | The bytes at a block's place are not the block: another hash, or transactions that do not hash to its Merkle root | reading a block to take in, or one that moved | a walk finds the files right |

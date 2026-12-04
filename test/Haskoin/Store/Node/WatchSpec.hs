@@ -120,16 +120,26 @@ undoBytesAt dir place = do
   file <- B.readFile (dir </> printf "rev%05d.dat" place.file)
   pure (unmask key place.offset (B.take (place.size + 32) (B.drop place.offset file)))
 
--- | Whether no answer of a watch is durable.
-notDurable :: Watch -> Bool
-notDurable watch = all (\h -> durable watch h == Just False) (Map.keys watch.answers)
+-- | How many of these places a watch holds durable.
+durableCount :: Watch -> [Located] -> Int
+durableCount watch located = length [() | l <- located, durable watch l.block l.undo]
 
--- | How many of the 250 blocks of the files 'locate' finds with an undo
--- record, or as the genesis block: 246 undo records, the genesis block,
--- and the stale blocks that the node never connected whose undo data and
--- parent are those of a block that it did.
+-- | The places that 'locate' gave.
+given :: [Either NotYet Located] -> [Located]
+given answers = [l | Right l <- answers]
+
+-- | How many of the 250 blocks of the files 'locate' gives, asked in the
+-- order of 'allHashes': the 246 that have an undo record and the genesis
+-- block. A stale block that the node never connected has none of its
+-- own; a sibling's of the same undo data fits it, but is forgotten once
+-- 'locate' gave it to the sibling, asked first.
 found :: Int
-found = 248
+found = 247
+
+-- | The blocks of the main chain, the genesis block first: those that a
+-- store asks for.
+mainHashes :: IO [BlockHash]
+mainHashes = map (hashOf . (.hash)) <$> loadChain
 
 -- | Every block of the files: the main chain, then the stale blocks.
 allHashes :: IO [BlockHash]
@@ -227,15 +237,19 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
     forAll ((,) <$> elements (map fst truth.order) <*> elements undone) $ \(lastBlock, lastUndo) ->
       ioProperty . withWatched $ \dir folder -> do
         grownTo dir (hex lastBlock) (hex lastUndo)
-        hashes <- allHashes
+        hashes <- mainHashes
         watch <- started folder []
         (watch1, early) <- follow folder watch hashes
         let wrong = [h | (h, Right l) <- zip hashes early, Just l.block /= Map.lookup h truth.blocks]
         -- then every file whole: the watch walks again what changed
         forM_ regtestFiles $ \name -> B.readFile (blocksFolder </> name) >>= B.writeFile (dir </> name)
-        (_, late) <- follow folder watch1 hashes
-        pure . counterexample (show (wrong, [(h, a) | (h, a) <- zip hashes late, isLeft a])) $
-          wrong == [] && length [() | Right _ <- late] == found
+        -- the blocks that it gave are forgotten: the others are asked
+        let gave = [h | (h, Right _) <- zip hashes early]
+            rest = filter (`notElem` gave) hashes
+        (_, late) <- follow folder watch1 rest
+        let wrongLate = [h | (h, Right l) <- zip rest late, Just l.block /= Map.lookup h truth.blocks]
+        pure . counterexample (show (wrong, wrongLate, [(h, a) | (h, a) <- zip rest late, isLeft a])) $
+          wrong == [] && wrongLate == [] && length gave + length [() | Right _ <- late] == length hashes
   it "stops before a record cut at any byte of the last block file, with or without the zeros after it" $ do
     let file4 = blockFileOf files 4
     forAll ((,) <$> choose (0, file4.recordsEnd) <*> elements [False, True]) $ \(cut, zeros) ->
@@ -311,56 +325,64 @@ placeSpec = describe "checkBlockAt and checkUndoAt" $ do
 
 durableSpec :: Spec
 durableSpec = describe "durable and leftForGood" $ do
-  it "make durable what an update confirmed before a flush, and the files before the last one left for good" $
+  it "make durable what was given before an update that a flush follows, and the files before the last left for good" $
     withWatched $ \dir folder -> do
       hashes <- allHashes
       watch <- started folder []
-      (w1, _) <- follow folder watch hashes
+      (w1, answers) <- follow folder watch hashes
+      let located = given answers
       leftForGood w1 `shouldBe` 0
-      notDurable w1 `shouldBe` True
-      -- an update confirms the answers; no flush yet
+      durableCount w1 located `shouldBe` 0
+      -- it keeps nothing of what it gave: the two blocks that it could
+      -- not give, with no undo record, are left
+      Map.size w1.seen `shouldBe` length hashes - found
+      -- an update; no flush yet
       u2 <- updated folder w1
-      (u2.change, notDurable u2.watch) `shouldBe` (Unchanged, True)
+      (u2.change, durableCount u2.watch located) `shouldBe` (Unchanged, 0)
       flush dir
       u3 <- updated folder u2.watch
       u3.change `shouldBe` Flushed
-      length [() | Just True <- map (durable u3.watch) hashes] `shouldBe` found
+      durableCount u3.watch located `shouldBe` found
       leftForGood u3.watch `shouldBe` 4
-      -- the next walks read nothing below the floors, and lose nothing
-      (_, again) <- follow folder u3.watch hashes
-      length [() | Right _ <- again] `shouldBe` found
-  it "does not make durable an answer that no update confirmed before the flush" $
+      -- each place holds its block, with no walk
+      forM_ located $ \l -> (isRight <$> checkPlaces folder l.hash l.block l.undo) `shouldReturn` True
+  it "does not make durable what was given after the last update before the flush" $
     withWatched $ \dir folder -> do
       hashes <- allHashes
       watch <- started folder []
-      (w1, _) <- follow folder watch hashes
+      (w1, answers) <- follow folder watch hashes
       flush dir
       u2 <- updated folder w1
       u2.change `shouldBe` Flushed
-      notDurable u2.watch `shouldBe` True
-  it "never makes durable an answer of an instance of the node that stopped, until it is asked again" $
+      durableCount u2.watch (given answers) `shouldBe` 0
+      -- this instance of the node still vouches for them
+      all (\l -> vouched u2.watch l.block l.undo) (given answers) `shouldBe` True
+  it "never makes durable what an instance of the node that stopped wrote, until it is given again" $
     withWatched $ \dir folder -> do
       hashes <- allHashes
       watch <- started folder []
-      (w1, _) <- follow folder watch hashes
+      (w1, answers) <- follow folder watch hashes
       u2 <- updated folder w1
       reopen dir
       u3 <- updated folder u2.watch
       u3.change `shouldBe` Reopened
+      -- the new instance vouches for none of it
+      any (\l -> vouched u3.watch l.block l.undo) (given answers) `shouldBe` False
       flush dir
       u4 <- updated folder u3.watch
       u4.change `shouldBe` Flushed
-      (notDurable u4.watch, leftForGood u4.watch) `shouldBe` (True, 0)
-      -- asked again in the new instance, confirmed, then a flush
-      (w5, _) <- locateAll folder u4.watch hashes
+      (durableCount u4.watch (given answers), leftForGood u4.watch) `shouldBe` (0, 0)
+      -- given again in the new instance, then an update and a flush
+      (w5, again) <- locateAll folder u4.watch hashes
+      map (fmap (.block)) again `shouldBe` map (fmap (.block)) answers
       u6 <- updated folder w5
       flush dir
       u7 <- updated folder u6.watch
-      length [() | Just True <- map (durable u7.watch) hashes] `shouldBe` found
+      durableCount u7.watch (given again) `shouldBe` found
 
 staleSpec :: Spec
-staleSpec = describe "stale places" $ do
-  it "are reported when the node writes over records that were not durable" $
+staleSpec = describe "leftovers" $ do
+  it "are walked again after a start of the node, which finds the blocks at the places where they are now" $
     withWatched $ \dir folder -> do
       files <- loadFiles
       let file4 = blockFileOf files 4
@@ -372,32 +394,47 @@ staleSpec = describe "stale places" $ do
         b : _ -> B.take (b.size + 8) . B.drop (b.offset - 8) <$> loadUnmaskedBlockFile 3
         [] -> fail "no block in file 3"
       watch <- started folder []
-      (w1, _) <- follow folder watch (map (hashOf . (.hash)) file4.blocks)
-      let answered = filter (`Map.member` w1.answers) . map (hashOf . (.hash))
+      (w1, answers) <- follow folder watch (map (hashOf . (.hash)) file4.blocks)
       -- the records after the third one of file 4 become other bytes: the
       -- first block of file 3, then zeros, as a node started again writes
       zeroBytes (dir </> "blk00004.dat") from file4.recordsEnd
       putBytes dir "blk00004.dat" from other
+      reopen dir
       u2 <- updated folder w1
-      map (\s -> s.was.hash) u2.stale `shouldMatchList` answered over
-      all (\s -> s.now == Left NotWritten) u2.stale `shouldBe` True
-      Map.keys u2.watch.answers `shouldMatchList` answered kept
-  it "stop the watch when a durable place changes" $
+      u2.change `shouldBe` Reopened
+      let placed = [(l.hash, l) | l <- given answers]
+          overHashes = map (hashOf . (.hash)) over
+      [h | (h, l) <- placed, h `elem` overHashes, vouched u2.watch l.block l.undo] `shouldBe` []
+      -- asked again: those that the node wrote over are not there, the
+      -- others are where they were
+      (_, again) <- locateAll folder u2.watch (map fst placed)
+      sequence_
+        [ if h `elem` overHashes then a `shouldBe` Left NotWritten else fmap (.block) a `shouldBe` Right l.block
+        | ((h, l), a) <- zip placed again
+        ]
+      length [() | b <- kept, hashOf b.hash `elem` map fst placed] `shouldSatisfy` (> 0)
+  it "that a walk read and the node wrote over are walked again before a block is given" $
     withWatched $ \dir folder -> do
-      truth <- loadTruth
-      hashes <- allHashes
+      files <- loadFiles
+      unmasked4 <- loadUnmaskedBlockFile 4
+      (b0, b1, b2, b3) <- case (blockFileOf files 4).blocks of
+        x0 : x1 : x2 : x3 : _ -> pure (x0, x1, x2, x3)
+        _ -> fail "not four blocks in file 4"
+      let record b = B.take (b.size + 8) (B.drop (b.offset - 8) unmasked4)
+          start b = b.offset - 8
+      -- the copy of the fourth block, written over the second, must leave
+      -- room before the fourth
+      (start b1 + b3.size + 8 < start b3) `shouldBe` True
       watch <- started folder []
-      (w1, _) <- follow folder watch hashes
-      u2 <- updated folder w1
-      flush dir
-      u3 <- updated folder u2.watch
-      let (hash, place) = Map.findMin (Map.filter (\p -> p.file == 2) truth.blocks)
-      durable u3.watch hash `shouldBe` Just True
-      changeByte (dir </> "blk00002.dat") (place.offset + 4)
-      updateWatch folder u3.watch >>= \case
-        Left (DurableMoved moved (OtherBlock _)) -> moved `shouldBe` hash
-        other ->
-          expectationFailure ("a durable place changed silently: " <> either describeWatchFailure (const "") other)
+      (w1, first) <- follow folder watch [hashOf b0.hash]
+      map (fmap (.block)) first `shouldBe` [Right (Place 4 b0.offset b0.size)]
+      -- the node, started again before the watch, writes the fourth block
+      -- where the second was, over leftovers that the walk read
+      zeroBytes (dir </> "blk00004.dat") (start b1) (start b3)
+      putBytes dir "blk00004.dat" (start b1) (record b3)
+      (_, answers) <- locateAll folder w1 [hashOf b3.hash]
+      map (fmap (.block)) answers `shouldBe` [Right (Place 4 (start b1 + 8) b3.size)]
+      void (pure b2)
 
 replacedSpec :: Spec
 replacedSpec = describe "a folder reindexed or replaced" $ do

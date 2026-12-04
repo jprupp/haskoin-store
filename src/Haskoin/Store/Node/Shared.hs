@@ -7,9 +7,9 @@
 -- Portability : POSIX
 --
 -- The watch of a node's files ("Haskoin.Store.Node.Watch") as a store
--- that shares them holds it: one watch for the life of the store, the
--- places that its updates found stale until the follower mends them, and
--- the blocks of the node read where the node wrote them.
+-- that shares them holds it: one watch for the life of the store, whether
+-- the places of the tip layer were checked since the node last started,
+-- and the blocks of the node read where the node wrote them.
 --
 -- = The problem
 --
@@ -21,18 +21,24 @@
 -- module gives the follower ("Haskoin.Store.Follower") the few questions
 -- that it asks of it, and keeps what one question learns for the next:
 --
--- * where a block is, read and checked ('fetchBlock');
--- * which places moved since it last asked ('refresh', 'takeStale');
+-- * where a block is, read and checked ('fetchBlock'): at the places that
+--   the database recorded for it, when the node vouches for them, or
+--   where the watch finds it;
+-- * whether the node started again since the places of the tip layer were
+--   last checked ('refresh', 'isChecked', 'markChecked');
 -- * whether a block may be folded into the settled files: only when its
 --   places are durable ('isDurable');
--- * what to do with a place that the database recorded ('compareRecorded').
+-- * what to do with a place that the database recorded ('checkRecorded').
 --
 -- = What it does not do
 --
 -- It writes nothing: neither in the node's folder, which it reads through
 -- the watch and a t'BlockReader', nor in the database, which the follower
 -- writes through its importer. It keeps durability in memory only: a
--- store that starts again folds only after the node's next flush.
+-- store that starts again folds only after the node's next flush. It
+-- keeps nothing for each block that the store took in: the database holds
+-- the places, and the watch only what is needed to tell whether the node
+-- vouches for them.
 module Haskoin.Store.Node.Shared
   ( -- * The shared files
     Shared (..),
@@ -42,7 +48,9 @@ module Haskoin.Store.Node.Shared
 
     -- * Updates
     refresh,
-    takeStale,
+    isChecked,
+    startsSeen,
+    markChecked,
 
     -- * Blocks
     Fetched (..),
@@ -54,6 +62,7 @@ module Haskoin.Store.Node.Shared
     -- * Recorded places
     Recorded (..),
     compareRecorded,
+    checkRecorded,
     describePlaces,
 
     -- * The fold
@@ -64,10 +73,10 @@ where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (filterM)
+import Control.Monad (filterM, when)
 import Data.ByteString (ByteString)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Serialize (decode)
 import Data.Text (Text)
@@ -80,11 +89,12 @@ import Haskoin.Store.Node.Watch
     NotYet (..),
     Settled (..),
     StampChange (..),
-    Stale (..),
     Update (..),
     Watch (..),
-    WatchFailure,
+    WatchFailure (..),
     WatchFolder,
+    checkPlaces,
+    deepen,
     describeNotYet,
     describeWatchFailure,
     durable,
@@ -92,6 +102,7 @@ import Haskoin.Store.Node.Watch
     settleWatch,
     startWatch,
     updateWatch,
+    vouched,
   )
 import Haskoin.Store.NodeFiles (Place (..))
 import Text.Printf (printf)
@@ -102,9 +113,10 @@ data Shared = Shared
     -- | reads blocks at their places, as the database reader does
     reader :: !BlockReader,
     watch :: !(MVar Watch),
-    -- | the answers that updates found stale and the follower has not
-    -- taken yet, the latest first
-    stale :: !(IORef [Stale])
+    -- | the starts of the node that updates saw, and whether the places of
+    -- the tip layer were checked since the last one: none is durable until
+    -- they are ('markChecked')
+    checked :: !(IORef (Int, Bool))
   }
 
 -- | A failure of the watch, thrown: the follower stops on it, for good
@@ -129,36 +141,59 @@ openShared folder reader settled =
     Left failure -> pure (Left failure)
     Right started -> do
       watch <- newMVar started
-      stale <- newIORef []
-      pure (Right Shared {folder, reader, watch, stale})
+      -- the places that the database recorded for the tip layer are not
+      -- checked yet in this run of the store
+      checked <- newIORef (0, False)
+      pure (Right Shared {folder, reader, watch, checked})
 
--- | An update of the watch, at an event of the node: the walk again of
--- the files where the node may write, and the check of every answer. The
--- answers that no longer hold are kept for 'takeStale'. Throws
+-- | An update of the watch, at an event of the node: the walk of what the
+-- node wrote since the last one. After a start of the node, the places of
+-- the tip layer are to be checked again ('isChecked'). Throws
 -- t'SharedFailed'.
 refresh :: Shared -> IO StampChange
-refresh self = modifyMVar self.watch $ \w ->
-  updateWatch self.folder w >>= \case
+refresh = refreshWith id
+
+-- | 'refresh' of the watch changed first.
+refreshWith :: (Watch -> Watch) -> Shared -> IO StampChange
+refreshWith change self = modifyMVar self.watch $ \w ->
+  updateWatch self.folder (change w) >>= \case
     Left failure -> throwIO (SharedFailed failure)
     Right update -> do
-      atomicModifyIORef' self.stale (\old -> (reverse update.stale <> old, ()))
+      when (update.change == Reopened) $ atomicModifyIORef' self.checked (\(n, _) -> ((n + 1, False), ()))
       pure (update.watch, update.change)
 
--- | The answers that updates found stale since the last call, the oldest
--- first.
-takeStale :: Shared -> IO [Stale]
-takeStale self = reverse <$> atomicModifyIORef' self.stale ([],)
+-- | Whether the places that the database recorded for the tip layer were
+-- checked since the store started and the node last started
+-- ('checkRecorded' for each, then 'markChecked'). Until they are, no
+-- block is durable, and the follower checks them at its next walk.
+isChecked :: Shared -> IO Bool
+isChecked self = snd <$> readIORef self.checked
 
--- | Where a block that the node has is in its files: 'locate', and once
--- more after an update if it is not found. The node writes a block and
--- its undo record before it makes the block part of its chain, so a block
--- of its chain that two looks do not find is a fault, not a wait. Throws
+-- | The count of the starts of the node that updates saw, for
+-- 'markChecked'.
+startsSeen :: Shared -> IO Int
+startsSeen self = fst <$> readIORef self.checked
+
+-- | Say that the places of the tip layer were checked, each with
+-- 'checkRecorded', from a moment when 'startsSeen' gave this count:
+-- nothing changes if the node started again since.
+markChecked :: Shared -> Int -> IO ()
+markChecked self since = atomicModifyIORef' self.checked $ \(n, ok) -> ((n, ok || n == since), ())
+
+-- | Where a block that the node has is in its files: 'locate', once more
+-- after an update if it is not found, and once more after a walk again
+-- from the cursors ('deepen'). The node writes a block and its undo
+-- record before it makes the block part of its chain, so a block of its
+-- chain that three looks do not find is a fault, not a wait. Throws
 -- t'SharedFailed'.
 placeOf :: Shared -> BlockHash -> IO (Either NotYet Located)
 placeOf self hash =
   look >>= \case
     Right located -> pure (Right located)
-    Left _ -> refresh self >> look
+    Left _ ->
+      refresh self >> look >>= \case
+        Right located -> pure (Right located)
+        Left _ -> refreshWith deepen self >> look
   where
     look = modifyMVar self.watch $ \w ->
       locate self.folder w hash >>= \case
@@ -175,21 +210,52 @@ data Fetched
   | -- | the bytes at the place are not the block: what they are
     OtherBytes !Place !Text
 
--- | A block that the node has, read in its files at the place that the
--- watch found: its bytes must be a block of that hash whose transactions
+-- | A block that the node has, read in its files at the places that the
+-- database recorded for it, if the node vouches for them ('vouched'), or
+-- else at those that the watch finds: its bytes must be a block of that hash whose transactions
 -- hash to the Merkle root of its header. The node is trusted for what a
 -- block holds (it validated it), but not to have kept the bytes that the
 -- store reads in place: a disk, or a node started again over places that
 -- it had not flushed, can change them, and the header alone would not
 -- see a changed transaction. Throws t'SharedFailed'.
-fetchBlock :: Shared -> BlockHash -> IO Fetched
-fetchBlock self hash =
-  placeOf self hash >>= \case
-    Left notYet -> pure (NotInFiles notYet)
-    Right located ->
-      readBlockBytes self.reader located.block <&> \bytes -> case checkBytes hash bytes of
-        Right block -> Fetched block located
-        Left what -> OtherBytes located.block what
+fetchBlock :: Shared -> Maybe BlockFileVal -> BlockHash -> IO Fetched
+fetchBlock self recorded hash =
+  atRecorded >>= \case
+    Just fetched -> pure fetched
+    Nothing ->
+      placeOf self hash >>= \case
+        Left notYet -> pure (NotInFiles notYet)
+        Right located ->
+          readBlockBytes self.reader located.block <&> \bytes -> case checkBytes hash bytes of
+            Right block -> Fetched block located
+            Left what -> OtherBytes located.block what
+  where
+    -- the places recorded, if the node vouches for them and they hold the
+    -- block: a block that the store took back and takes again, which the
+    -- node wrote once
+    atRecorded = case recorded of
+      Nothing -> pure Nothing
+      Just val -> do
+        w <- readMVar self.watch
+        if not (vouched w val.block val.undo)
+          then pure Nothing
+          else
+            checkPlaces self.folder hash val.block val.undo >>= \case
+              Left _ -> pure Nothing
+              Right header ->
+                readBlockBytes self.reader val.block <&> \bytes -> case checkBytes hash bytes of
+                  -- the node wrote the block there and nothing over it
+                  -- since: the bytes changed under it
+                  Left what -> Just (OtherBytes val.block what)
+                  Right block ->
+                    Just . Fetched block $
+                      Located
+                        { hash,
+                          parent = header.prev,
+                          block = val.block,
+                          undo = val.undo,
+                          txCount = length block.txs
+                        }
 
 -- | Whether bytes read at a place are the block of a hash: the block, or
 -- what they are.
@@ -257,15 +323,43 @@ describePlaces block undo =
 describePlace :: Place -> String
 describePlace p = printf "byte %d of file %d (%d bytes)" p.offset p.file p.size
 
--- | Whether the places of a block are durable: the node flushed after the
--- watch confirmed them, and never writes over them. A block that the
--- watch holds no answer for is not.
-isDurable :: Shared -> BlockHash -> IO Bool
-isDurable self hash = (== Just True) . (`durable` hash) <$> readMVar self.watch
+-- | Whether the places that the database recorded for a block are
+-- durable: the node flushed them, and never writes over them. None is
+-- until the places of the tip layer are checked ('isChecked'): a place
+-- recorded before the node started again may hold other bytes now.
+isDurable :: Shared -> BlockFileVal -> IO Bool
+isDurable self val = do
+  ok <- isChecked self
+  w <- readMVar self.watch
+  pure (ok && durable w val.block val.undo)
 
--- | Forget the blocks of the answers of the watch that a test picks: those
--- that the settled files now hold, after a fold.
+-- | The places recorded for a block, if any, against what the node's files
+-- hold. Places that the node vouches for are checked where they are, with
+-- no walk; a durable place that no longer holds the block fails
+-- ('DurableMoved'), once the places were checked since the node started
+-- ('isChecked'): before that, it can be a place recorded in a past
+-- instance, which the node wrote over before a later flush. Any other is
+-- looked for ('placeOf'). Throws t'SharedFailed'.
+checkRecorded :: Shared -> BlockHash -> Maybe BlockFileVal -> IO Recorded
+checkRecorded self hash recorded = case recorded of
+  Nothing -> look
+  Just val -> do
+    w <- readMVar self.watch
+    ok <- isChecked self
+    if not (vouched w val.block val.undo)
+      then look
+      else
+        checkPlaces self.folder hash val.block val.undo >>= \case
+          Right _ -> pure Holds
+          Left problem
+            | ok && durable w val.block val.undo -> throwIO (SharedFailed (DurableMoved hash problem))
+            | otherwise -> look
+  where
+    look = compareRecorded recorded <$> placeOf self hash
+
+-- | Forget the blocks that the watch saw and that a test picks: those that
+-- the settled files now hold, after a fold.
 settleWhere :: Shared -> (BlockHash -> IO Bool) -> IO ()
 settleWhere self gone = modifyMVar self.watch $ \w -> do
-  hashes <- filterM gone (Map.keys w.answers)
+  hashes <- filterM gone (Map.keys w.seen)
   pure (settleWatch hashes w, ())

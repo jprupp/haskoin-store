@@ -68,6 +68,30 @@
 -- writes each file in order from the size of the flush, and it cuts a file
 -- to its size when it leaves it.
 --
+-- = What the nodes do within one instance
+--
+-- Read in their sources (@FindNextBlockPos@, @FindUndoPos@,
+-- @FlatFileSeq::Allocate@ and @FlatFileSeq::Flush@ of Bitcoin Core;
+-- @FindBlockPos@, @FindUndoPos@ and @FlushBlockFile@ of Bitcoin Cash
+-- Node): __within one instance a node only appends to its block and undo
+-- files and never writes over a record__.
+--
+-- * A block goes at the used size of the node's last block file, which
+--   then grows by the record; a new file takes the next number. A block
+--   that the node has already is not written again.
+-- * An undo record goes at the used size of the undo file of the block's
+--   own number, which can be an older file than the last block file:
+--   blocks arrive out of order, and are connected in order.
+-- * Room reserved ahead (@AllocateFileRange@) lies after the used size,
+--   and a file is cut, when the node leaves it or stops, to its used size
+--   only: Bitcoin Cash Node cuts an undo file that later grows again, at
+--   its end.
+-- * Bitcoin Core with an assumeutxo snapshot appends to two block files
+--   at once (@m_blockfile_cursors@): blocks below the snapshot's height to
+--   one, above it to the other. Each is still only appended to. The walks
+--   here look for new blocks from the last file where 'locate' gave one;
+--   a block in the other is found when a look fails ('deepen').
+--
 -- = The design
 --
 -- __Which copy.__ A leftover can be a copy of a block that the node wrote
@@ -78,42 +102,64 @@
 -- checksum fits the block. This holds for a block that the node has, which
 -- is why 'locate' is meant for blocks that the node announced.
 --
--- __Which walks.__ Above the durable places, bytes can change. So each
--- 'updateWatch' walks again, from the end of the durable records, every
--- block file from the last that holds a durable record, and the undo files
--- of the same numbers and of the blocks whose places are not durable yet.
--- At the tip of the chain this is the records of the last hour or so: a
--- few. 'startWatch' walks every file once from that last file of the
--- settled blocks, and checks the places of the settled blocks that it is
--- given.
+-- __Cursors.__ In each file, the end of the last record that 'locate'
+-- gave in this instance is a __cursor__: everything below it was written
+-- by this instance, or is durable, and the node writes nothing there until
+-- it starts again. A place below the cursors is 'vouched' for: a check of
+-- its frame and header ('checkBlockAt', 'checkUndoAt') is enough to take
+-- it again, with no walk, as when the store takes back a block and takes
+-- it again. Above the cursors, records may be leftovers.
+--
+-- __Which walks.__ Each 'updateWatch' walks each file from where the last
+-- walk stopped: every record is read once in an instance, whatever the
+-- count of blocks since the last flush. Before 'locate' gives a place
+-- above the cursors, it walks again from the cursors up to it
+-- (@walkGaps@): the node may have written its own copy of the block over
+-- a leftover that the earlier walk had read, at a place before the
+-- leftover's. The cursors then move past those bytes, which are not walked
+-- again. A block that no look finds makes the next update walk again from
+-- the cursors ('deepen').
+--
+-- __Forgetting.__ 'locate' forgets the block that it gives, and its undo
+-- record: the caller records the places in its database, and the watch
+-- keeps only what tells whether the node vouches for them, the cursors and
+-- the floors. What it holds is the records that walks found and 'locate'
+-- did not give: blocks ahead of the store, and the few that the node
+-- wrote and never connected. The memory and the work of a block do not
+-- grow with the blocks before it.
 --
 -- __Seeing a flush.__ The node writes its block index, a LevelDB folder
 -- (@blocks\/index@ of its data directory), only at a flush, once it runs.
 -- LevelDB appends each write to its log (@*.log@), and makes a new
--- manifest (@MANIFEST-*@) only when the database is opened, so at each
--- start of the node. A t'IndexStamp' is the names of the manifests and
--- the names and sizes of the logs:
+-- manifest (@MANIFEST-*@) each time the database is opened, so at each
+-- start of the node: neither node sets @reuse_logs@, without which
+-- @VersionSet::ReuseManifest@ declines, and the number of a new manifest
+-- is always larger than the last. A t'IndexStamp' is the names of the
+-- manifests and the names and sizes of the logs:
 --
 -- * the same manifest and other logs: a flush happened in between;
 -- * another manifest: the node started again, perhaps after a crash.
 --
 -- Seek compaction, the only change that LevelDB makes without a write,
--- touches neither the logs nor the manifest's name.
+-- touches neither the logs nor the manifest's name. A start of the node
+-- cannot be missed: each update compares its stamp with the stamp after
+-- the last one, and an update during which the manifest changed keeps the
+-- stamp from before it, so that the next update sees the start.
 --
--- __Becoming durable.__ Each update re-reads every answer that is not yet
--- durable, and then reads the stamp. An answer that the update confirmed
--- becomes durable when the next update sees a flush with the same
--- manifest: its bytes were on disk before the node wrote its index. The
--- ends of the durable records are the floors of the next walks, and the
--- last block file of a durable record is 'leftForGood'. An answer given
--- before another manifest appeared never becomes durable: the caller asks
--- for it again ('locate') once the node, started again, announces it.
+-- __Becoming durable.__ Each update ends with the cursors as they are,
+-- its __marks__, and then reads the stamp: the bytes below the marks were
+-- in the files before. When the next update sees a flush with the same
+-- manifest, the floors move to the marks: those bytes were on disk before
+-- the node wrote its index. The last block file of a floor is
+-- 'leftForGood'.
 --
--- __Stale places.__ Each update tells which answers no longer hold, each
--- a t'Stale': another first copy, other bytes, or no block at all. An
--- answer that was durable and no longer holds stops the watch
--- ('DurableMoved'): either the folder was replaced, or the reasoning
--- above is wrong, and the store must not go on silently.
+-- __A start of the node.__ An update that sees another manifest goes back
+-- to the floors: the cursors and the marks are the floors again, every
+-- record above them is forgotten and walked again, and the node vouches
+-- for no place above them. The caller checks again the places that it
+-- recorded above the floors ("Haskoin.Store.Node.Shared",
+-- @checkRecorded@): a place recorded in the past instance can now hold
+-- other bytes, or the same bytes that the node is about to write over.
 --
 -- = What the caller does
 --
@@ -124,11 +170,12 @@
 --    'updateWatch', then 'locate' for each block wanted. A block that is
 --    not there yet is 'NotYet', and the next event tries again. Nothing
 --    here waits on a clock.
--- 3. Fold into the settled files only answers that are 'durable', and
---    then 'settleWatch' them.
--- 4. At every start and reconnection, check each place that the store
---    recorded and the watch does not hold ('checkBlockAt',
---    'checkUndoAt').
+-- 3. Fold into the settled files only blocks whose places are 'durable',
+--    and then 'settleWatch' them.
+-- 4. At every start of the store and of the node, and at a reconnection,
+--    check each place that the store recorded above the settled files:
+--    where the node vouches for it, at its place ('checkBlockAt',
+--    'checkUndoAt'); elsewhere, with 'locate'.
 --
 -- = What it does not do
 --
@@ -150,14 +197,13 @@ module Haskoin.Store.Node.Watch
     -- * The watch
     Watch (..),
     Copies (..),
-    Answer (..),
     Settled (..),
     WatchFailure (..),
     describeWatchFailure,
     startWatch,
     Update (..),
-    Stale (..),
     updateWatch,
+    deepen,
 
     -- * Finding a block
     Located (..),
@@ -168,6 +214,7 @@ module Haskoin.Store.Node.Watch
     -- * What may be folded
     leftForGood,
     durable,
+    vouched,
     settleWatch,
 
     -- * Checking a recorded place
@@ -175,6 +222,7 @@ module Haskoin.Store.Node.Watch
     describePlaceProblem,
     checkBlockAt,
     checkUndoAt,
+    checkPlaces,
   )
 where
 
@@ -193,7 +241,8 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Data.Word (Word32, Word64)
+import Data.Word (Word32)
+import GHC.Records (HasField)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashToHex, headerHash)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Data (Network (..))
@@ -315,46 +364,54 @@ data Copies = Copies
   }
   deriving (Eq, Show)
 
--- | A block that 'locate' found, as the watch keeps it.
-data Answer = Answer
-  { located :: !Located,
-    -- | the manifests of the block index when the answer was given: it
-    -- becomes durable only in that instance of the node
-    instance_ :: ![FilePath],
-    -- | the last update that read its bytes again and found them the
-    -- same, if one did
-    confirmed :: !(Maybe Word64)
-  }
-  deriving (Eq, Show)
-
--- | What the walks of the node's files found: see the head of the module.
--- The fields are open for tests and reports; change a watch only through
--- the functions of this module.
+-- | What the walks of the node's files found, and how far this instance
+-- of the node vouches for them: see the head of the module. Its size does
+-- not grow with the blocks that the store takes in: what 'locate' gave is
+-- forgotten, and the store's database keeps it. The fields are open for
+-- tests and reports; change a watch only through the functions of this
+-- module.
 data Watch = Watch
   { -- | the genesis block of the network, which has no undo record
     genesis :: !BlockHash,
-    -- | every block file below it is left for good, and is not walked
+    -- | every block file below it is left for good
     low :: !Int,
+    -- | the block file from which updates walk: the last one where
+    -- 'locate' gave a block in this instance of the node, or 'low'. The
+    -- node writes blocks only in its last file until it starts again, and
+    -- undo records in older files only for blocks of those files, which
+    -- 'locate' asks for ('wanted').
+    current :: !Int,
     -- | where the records that are not durable start, in each block file
     -- from 'low' (0 for a file not named)
     floors :: !(IntMap Int),
     -- | the same in each undo file
     undoFloors :: !(IntMap Int),
-    -- | the blocks of the durable records, by hash
-    fixed :: !(Map BlockHash Copies),
-    -- | the blocks of the last walks above the floors, by hash
-    fresh :: !(Map BlockHash Copies),
-    -- | the durable undo records of each undo file, in its order
-    fixedUndo :: !(IntMap [UndoRecord]),
-    -- | the undo records of the last walks above the floors
-    freshUndo :: !(IntMap [UndoRecord]),
+    -- | in each block file, the end of the records that this instance of
+    -- the node wrote or that are durable: the floor, or the end of the last
+    -- block that 'locate' gave there, if further. The node writes nothing
+    -- below it until it starts again.
+    cursors :: !(IntMap Int),
+    -- | the same in each undo file
+    undoCursors :: !(IntMap Int),
+    -- | the cursors at the end of the last update: what the next update
+    -- makes durable if it sees a flush
+    marks :: !(IntMap Int),
+    -- | the same in each undo file
+    undoMarks :: !(IntMap Int),
+    -- | in each block file, where the last walk stopped: the next one
+    -- starts there. Records between a cursor and this end may be leftovers
+    -- of a past instance, which 'locate' walks again before it gives one.
+    walked :: !(IntMap Int),
+    -- | the same in each undo file
+    undoWalked :: !(IntMap Int),
+    -- | the blocks that walks found and 'locate' has not given, by hash
+    seen :: !(Map BlockHash Copies),
+    -- | the undo records that walks found and 'locate' has not given, by
+    -- file
+    seenUndo :: !(IntMap [UndoRecord]),
     -- | the undo files below 'low' that the next update walks, for a
     -- block that 'locate' found without its undo record
     wanted :: !IntSet,
-    -- | the answers of 'locate' that the caller has not settled
-    answers :: !(Map BlockHash Answer),
-    -- | the count of updates, the start included
-    generation :: !Word64,
     -- | the stamp of the block index after the last update
     stamp :: !IndexStamp
   }
@@ -430,8 +487,8 @@ describeWatchFailure = \case
 -- | The first walk: see the head of the module. The settled blocks given
 -- are checked at their places; the last block file among them is where
 -- the walks start, and the end of their records the first floors. With
--- none, every file is walked from its start, at each update until a
--- flush: right for a test, slow for a node of a real network.
+-- none, every file is walked from its start once: right for a test, slow
+-- for a node of a real network.
 startWatch :: WatchFolder -> [Settled] -> IO (Either WatchFailure Watch)
 startWatch folder settled = runAttempt $ do
   stamp0 <- attempt (readIndexStamp folder.index)
@@ -444,123 +501,146 @@ startWatch folder settled = runAttempt $ do
         Watch
           { genesis,
             low,
+            current = low,
             floors,
             undoFloors,
-            fixed = Map.empty,
-            fresh = Map.empty,
-            fixedUndo = IntMap.empty,
-            freshUndo = IntMap.empty,
+            cursors = floors,
+            undoCursors = undoFloors,
+            marks = floors,
+            undoMarks = undoFloors,
+            walked = IntMap.empty,
+            undoWalked = IntMap.empty,
+            seen = Map.empty,
+            seenUndo = IntMap.empty,
             wanted = IntSet.empty,
-            answers = Map.empty,
-            generation = 0,
             stamp = stamp0
           }
-  -- every record of the files from the last settled one: those below the
-  -- floors are durable, and the walks never read them again
-  blockWalks <- walkBlocks (\_ -> 0) floors low folder
-  undoWalks <- walkUndo (\_ -> 0) undoFloors (>= low) folder
+  -- every record of the files from the last settled one, for the blocks
+  -- after the settled ones that a past instance of the node wrote there
+  blockWalks <- walkBlocks (const 0) floors low folder
+  undoWalks <- walkUndo (const 0) undoFloors (>= low) folder
   stamp1 <- attempt (readIndexStamp folder.index)
-  let started = sortRecords empty {stamp = stamp1} blockWalks undoWalks
-  -- a node that started again during the walks: nothing that they read
-  -- is durable, which the empty answers already say
-  pure started
+  -- a node that started again during the walks: the next update goes back
+  -- to the floors
+  pure (absorb empty blockWalks undoWalks) {stamp = laterStamp stamp0 stamp1}
   where
     genesis = headerHash folder.blocks.network.genesisHeader
+
+-- | The stamp to keep after reads made between two stamps: the later one,
+-- unless the node started again in between, when the earlier one makes
+-- the next update see the start, and go back to the floors.
+laterStamp :: IndexStamp -> IndexStamp -> IndexStamp
+laterStamp before after
+  | before.manifests == after.manifests = after
+  | otherwise = before
 
 -- | What an update did.
 data Update = Update
   { watch :: !Watch,
     -- | what happened to the block index since the last update
-    change :: !StampChange,
-    -- | the answers that no longer hold, which the watch has forgotten
-    stale :: ![Stale]
+    change :: !StampChange
   }
 
--- | An answer that no longer holds.
-data Stale = Stale
-  { was :: !Located,
-    -- | what 'locate' would answer now
-    now :: !(Either NotYet Located)
-  }
-  deriving (Eq, Show)
-
--- | A walk again of the files where the node may write, a check of every
--- answer, and what became durable: see the head of the module. Call it at
--- each event of the node, before 'locate'.
+-- | A walk of the files where the node may have written since the last
+-- walk, and what became durable: see the head of the module. Call it at
+-- each event of the node, before 'locate'. It reads each record once in
+-- an instance of the node: what it costs does not grow with the blocks
+-- that the node wrote before.
 updateWatch :: WatchFolder -> Watch -> IO (Either WatchFailure Update)
 updateWatch folder watch = runAttempt $ do
   stamp0 <- attempt (readIndexStamp folder.index)
   let change = compareStamps watch.stamp stamp0
-      promoted = case change of
-        Flushed -> promote stamp0 watch
-        _ -> watch
-      generation = watch.generation + 1
-      pending = [a.located | a <- Map.elems promoted.answers, not (durableAnswer promoted a.located)]
-      undoWanted number =
-        number >= promoted.low
-          || IntSet.member number promoted.wanted
-          || any (\l -> fmap (.file) l.undo == Just number) pending
-  blockWalks <- walkBlocks (floorOf promoted.floors) promoted.floors promoted.low folder
-  undoWalks <- walkUndo (floorOf promoted.undoFloors) promoted.undoFloors undoWanted folder
-  let cleared = promoted {fresh = Map.empty, freshUndo = IntMap.empty, wanted = IntSet.empty}
-      walked = sortRecords cleared blockWalks undoWalks
-  (kept, stale) <- recheck folder generation walked
+      w = case change of
+        Flushed -> promote watch
+        Reopened -> backToFloors watch
+        Unchanged -> watch
+      undoChosen number = number >= w.current || IntSet.member number w.wanted
+  blockWalks <- walkBlocks (walkedFrom w) w.floors w.current folder
+  undoWalks <- walkUndo (undoWalkedFrom w) w.undoFloors undoChosen folder
   stamp1 <- attempt (readIndexStamp folder.index)
-  pure Update {watch = kept {generation, stamp = stamp1}, change, stale}
+  let done = absorb w {wanted = IntSet.empty} blockWalks undoWalks
+  pure
+    Update
+      { watch = done {marks = done.cursors, undoMarks = done.undoCursors, stamp = laterStamp stamp0 stamp1},
+        change
+      }
 
--- | The answers that the last update confirmed in this instance of the
--- node made durable by a flush: the floors move to their ends, and the
--- records below the floors become durable.
-promote :: IndexStamp -> Watch -> Watch
-promote now watch =
+-- | The watch for the walks again from the cursors: every record at or
+-- above them is forgotten, and walked again by the next update. For a
+-- block that the node has and the walks did not find: the node can have
+-- written it over a leftover that a walk had read.
+deepen :: Watch -> Watch
+deepen watch =
+  watch
+    { current = watch.low,
+      walked = IntMap.empty,
+      undoWalked = IntMap.empty,
+      seen = fst (splitCopies (vouchedBlock watch) watch.seen),
+      seenUndo = IntMap.map (filter (vouchedUndo watch . (.place))) watch.seenUndo
+    }
+
+-- | The marks of the last update made durable by a flush: the floors move
+-- to them. The bytes below a mark were in the files before that update
+-- read the stamp, so before the node wrote its index.
+promote :: Watch -> Watch
+promote watch =
   watch
     { low,
+      current = max low watch.current,
       floors,
       undoFloors,
-      fixed = Map.unionWith joinCopies watch.fixed lowered,
-      fresh = raised,
-      fixedUndo = IntMap.unionWith (<>) watch.fixedUndo undoLowered,
-      freshUndo = undoRaised
+      cursors = IntMap.unionWith max watch.cursors floors,
+      undoCursors = IntMap.unionWith max watch.undoCursors undoFloors
     }
   where
-    flushed =
-      [ a.located
-      | a <- Map.elems watch.answers,
-        a.instance_ == now.manifests,
-        a.confirmed == Just watch.generation
-      ]
-    low = maximum (watch.low : [l.block.file | l <- flushed])
-    floors = IntMap.unionWith max watch.floors (IntMap.fromListWith max [(l.block.file, end l.block) | l <- flushed])
-    undoFloors =
-      IntMap.unionWith
-        max
-        watch.undoFloors
-        (IntMap.fromListWith max [(u.file, end u + checksumSize) | l <- flushed, Just u <- [l.undo]])
-    below place = place.file < low || end place <= floorOf floors place.file
-    (lowered, raised) = splitCopies below watch.fresh
-    undoBelow record = end record.place + checksumSize <= floorOf undoFloors record.place.file
-    undoLowered = IntMap.map (filter undoBelow) watch.freshUndo
-    undoRaised = IntMap.map (filter (not . undoBelow)) watch.freshUndo
+    low = maximum (watch.low : [n | (n, e) <- IntMap.toList floors, e > 0])
+    floors = IntMap.unionWith max watch.floors watch.marks
+    undoFloors = IntMap.unionWith max watch.undoFloors watch.undoMarks
 
--- | The records of walks, sorted into durable ones and the others by the
--- floors of the watch.
-sortRecords :: Watch -> [(Int, [BlockRecord])] -> [(Int, [UndoRecord])] -> Watch
-sortRecords watch blockWalks undoWalks =
+-- | The watch after a start of the node: it vouches for nothing above the
+-- floors, and walks again from them.
+backToFloors :: Watch -> Watch
+backToFloors watch =
   watch
-    { fixed = Map.unionWith joinCopies watch.fixed lowered,
-      fresh = Map.unionWith joinCopies watch.fresh raised,
-      fixedUndo = IntMap.unionWith (<>) watch.fixedUndo (IntMap.map (filter undoBelow) undoByFile),
-      freshUndo = IntMap.unionWith (<>) watch.freshUndo (IntMap.map (filter (not . undoBelow)) undoByFile)
+    { current = watch.low,
+      cursors = watch.floors,
+      undoCursors = watch.undoFloors,
+      marks = watch.floors,
+      undoMarks = watch.undoFloors,
+      walked = IntMap.empty,
+      undoWalked = IntMap.empty,
+      seen = fst (splitCopies (durableBlock watch) watch.seen),
+      seenUndo = IntMap.map (filter (durableUndo watch . (.place))) watch.seenUndo
+    }
+
+-- | The records of walks added to the watch, each walk with its file, the
+-- offset where it started, and the offset where it was to end if it was
+-- not to go to the end of the file. The records that the watch held in
+-- the bytes of a walk go first: the walk read those bytes again. A walk to
+-- the end of a file is where the next one starts.
+absorb :: Watch -> [(Int, Int, Maybe Int, [BlockRecord])] -> [(Int, Int, Maybe Int, [UndoRecord])] -> Watch
+absorb watch blockWalks undoWalks =
+  watch
+    { seen = Map.unionWith joinCopies kept found,
+      seenUndo = foldr addUndo watch.seenUndo undoWalks,
+      walked = foldr (walkedTo 0) watch.walked blockWalks,
+      undoWalked = foldr (walkedTo checksumSize) watch.undoWalked undoWalks
     }
   where
-    copies =
+    ranges = IntMap.fromList [(n, (from, upto)) | (n, from, upto, _) <- blockWalks]
+    covered after (from, upto) place = end place + after > from && maybe True (end place + after <=) upto
+    outside place = maybe True (\range -> not (covered 0 range place)) (IntMap.lookup place.file ranges)
+    kept = fst (splitCopies outside watch.seen)
+    found =
       Map.fromListWith
         joinCopies
-        [(headerHash r.header, Copies r.header r.txCount [r.place]) | (_, rs) <- blockWalks, r <- rs]
-    below place = place.file < watch.low || end place <= floorOf watch.floors place.file
-    (lowered, raised) = splitCopies below copies
-    undoByFile = IntMap.fromList undoWalks
-    undoBelow record = end record.place + checksumSize <= floorOf watch.undoFloors record.place.file
+        [(headerHash r.header, Copies r.header r.txCount [r.place]) | (_, _, _, rs) <- blockWalks, r <- rs]
+    addUndo (n, from, upto, rs) =
+      IntMap.alter (\old -> Just (filter (not . covered checksumSize (from, upto) . (.place)) (concat old) <> rs)) n
+    walkedTo :: (HasField "place" r Place) => Int -> (Int, Int, Maybe Int, [r]) -> IntMap Int -> IntMap Int
+    walkedTo after (n, from, upto, rs) = case upto of
+      Nothing -> IntMap.insert n (stopOf from after rs)
+      Just _ -> id
 
 -- | The copies of each block split by a test on their places: those that
 -- pass, and the others.
@@ -573,37 +653,21 @@ splitCopies test copies = (keep (filter test), keep (filter (not . test)))
 joinCopies :: Copies -> Copies -> Copies
 joinCopies a b = a {places = sort (a.places <> b.places)}
 
--- | Every answer read again: the durable ones at their places, the others
--- worked out again from the walks. Gives the answers that hold, confirmed
--- by this update, and those that do not.
-recheck :: WatchFolder -> Word64 -> Watch -> Attempt WatchFailure (Watch, [Stale])
-recheck folder generation watch = do
-  checked <- forM (Map.elems watch.answers) $ \answer ->
-    if durableAnswer watch answer.located
-      then do
-        problem <- io (checkLocated folder answer.located)
-        maybe (pure ()) (failWith . DurableMoved answer.located.hash) problem
-        pure (Right answer {confirmed = Just generation})
-      else do
-        now <- answerFor folder watch answer.located.hash
-        pure $
-          if now == Right answer.located
-            then Right answer {confirmed = Just generation}
-            else Left Stale {was = answer.located, now}
-  let kept = [a | Right a <- checked]
-  pure
-    ( watch {answers = Map.fromList [(a.located.hash, a) | a <- kept]},
-      [s | Left s <- checked]
-    )
+-- | Where the next walk of a block file starts.
+walkedFrom :: Watch -> Int -> Int
+walkedFrom watch number = max (cursorOf watch number) (IntMap.findWithDefault 0 number watch.walked)
 
--- | The problem of the places of an answer, if they have one.
-checkLocated :: WatchFolder -> Located -> IO (Maybe PlaceProblem)
-checkLocated folder located =
-  checkBlockAt folder located.hash located.block >>= \case
-    Left problem -> pure (Just problem)
-    Right _ -> case located.undo of
-      Nothing -> pure Nothing
-      Just undo -> either Just (const Nothing) <$> checkUndoAt folder located.parent undo
+-- | Where the next walk of an undo file starts.
+undoWalkedFrom :: Watch -> Int -> Int
+undoWalkedFrom watch number = max (undoCursorOf watch number) (IntMap.findWithDefault 0 number watch.undoWalked)
+
+-- | The cursor of a block file.
+cursorOf :: Watch -> Int -> Int
+cursorOf watch number = max (floorOf watch.floors number) (IntMap.findWithDefault 0 number watch.cursors)
+
+-- | The cursor of an undo file.
+undoCursorOf :: Watch -> Int -> Int
+undoCursorOf watch number = max (floorOf watch.undoFloors number) (IntMap.findWithDefault 0 number watch.undoCursors)
 
 -------------------------------------------------------------------------------
 -- Finding a block
@@ -645,23 +709,68 @@ describeNotYet hash = \case
   where
     hex = T.unpack (blockHashToHex hash)
 
--- | The places of a block that the node has, from the last update, and the
--- watch that keeps the answer to check it at each update. A block that the
+-- | The places of a block that the node has, and the watch that forgot
+-- the block and vouches for its places from then on. A block that the
 -- node has not announced may be a leftover of a past instance: the first
 -- copy is the node's only for a block that the node has.
+--
+-- A place above the cursors is walked again first, from the cursors: the
+-- node may have written its own copy of the block over a leftover that a
+-- walk had read, at a place before the leftover's. That walk covers each
+-- byte once, since the cursors then move past it.
 locate :: WatchFolder -> Watch -> BlockHash -> IO (Either WatchFailure (Watch, Either NotYet Located))
 locate folder watch hash = runAttempt $ do
-  found <- answerFor folder watch hash
-  pure $ case found of
-    Right located -> (watch {answers = Map.alter (keep located) hash watch.answers}, found)
-    Left (NoUndoYet place)
-      | place.file < watch.low -> (watch {wanted = IntSet.insert place.file watch.wanted}, found)
-    Left _ -> (watch, found)
+  first <- answerFor folder watch hash
+  case first of
+    Right located | not (vouched watch located.block located.undo) -> do
+      checked <- walkGaps folder watch located
+      found <- answerFor folder checked hash
+      pure (settle checked found)
+    _ -> pure (settle watch first)
   where
-    keep located = \case
-      Just answer
-        | answer.located == located && answer.instance_ == watch.stamp.manifests -> Just answer
-      _ -> Just Answer {located, instance_ = watch.stamp.manifests, confirmed = Nothing}
+    settle w = \case
+      Right located -> (gave located w, Right located)
+      Left (NoUndoYet place)
+        | place.file < w.current -> (w {wanted = IntSet.insert place.file w.wanted}, Left (NoUndoYet place))
+      Left notYet -> (w, Left notYet)
+
+-- | The watch once 'locate' gave a block: it forgets the block and its
+-- undo record, and its cursors move past them.
+gave :: Located -> Watch -> Watch
+gave located watch =
+  watch
+    { current = max watch.current located.block.file,
+      seen = Map.delete located.hash watch.seen,
+      seenUndo = maybe id (\u -> IntMap.adjust (filter (\r -> r.place /= u)) u.file) located.undo watch.seenUndo,
+      cursors = IntMap.insertWith max located.block.file (end located.block) watch.cursors,
+      undoCursors = maybe id (\u -> IntMap.insertWith max u.file (end u + checksumSize)) located.undo watch.undoCursors
+    }
+
+-- | The records between the cursors and the places of a block walked
+-- again: the block files from the current one to the block's, the last
+-- one up to the block, and the undo file up to its record.
+walkGaps :: WatchFolder -> Watch -> Located -> Attempt WatchFailure Watch
+walkGaps folder watch located = do
+  numbers <- readFolder (fileNumbers folder.blocks BlockFile)
+  -- a file before the current one was cut to its records when the node
+  -- left it, in this instance: no leftover lies there
+  let blockFiles = [n | n <- numbers, n >= watch.current, n <= located.block.file]
+  blockWalks <-
+    if vouchedBlock watch located.block
+      then pure []
+      else forM blockFiles $ \n -> do
+        let from = cursorOf watch n
+            upto = if n == located.block.file then Just (end located.block) else Nothing
+        rs <- walkFile folder BlockFile blockRecords n from (floorOf watch.floors n) upto
+        pure (n, from, upto, rs)
+  undoWalks <- case located.undo of
+    Just u | not (vouchedUndo watch u) -> do
+      let from = undoCursorOf watch u.file
+      let upto = Just (end u + checksumSize)
+      rs <- walkFile folder UndoFile undoRecords u.file from (floorOf watch.undoFloors u.file) upto
+      pure [(u.file, from, upto, rs)]
+    _ -> pure []
+  pure (absorb watch blockWalks undoWalks)
 
 -- | What 'locate' answers for a block, from the records of the watch.
 answerFor :: WatchFolder -> Watch -> BlockHash -> Attempt WatchFailure (Either NotYet Located)
@@ -683,7 +792,7 @@ answerFor folder watch hash = case firstCopy watch hash of
 
 -- | The first copy of a block in the order of the files.
 firstCopy :: Watch -> BlockHash -> Maybe (Copies, Place)
-firstCopy watch hash = case Map.unionWith joinCopies watch.fixed watch.fresh Map.!? hash of
+firstCopy watch hash = case watch.seen Map.!? hash of
   Just copies | place : _ <- copies.places -> Just (copies, place)
   _ -> Nothing
 
@@ -691,9 +800,7 @@ firstCopy watch hash = case Map.unionWith joinCopies watch.fixed watch.fresh Map
 -- file.
 undoCandidates :: Watch -> Int -> Int -> [UndoRecord]
 undoCandidates watch number entries =
-  sortOn (\r -> r.place.offset) [r | r <- inFile watch.fixedUndo <> inFile watch.freshUndo, r.txCount == entries]
-  where
-    inFile = IntMap.findWithDefault [] number
+  sortOn (\r -> r.place.offset) [r | r <- IntMap.findWithDefault [] number watch.seenUndo, r.txCount == entries]
 
 -- | The first of these undo records of a file whose checksum fits a block
 -- of this parent.
@@ -732,34 +839,36 @@ readWhole folder hash place =
 leftForGood :: Watch -> Int
 leftForGood watch = watch.low
 
--- | Whether the places of an answer are durable: a flush covers them, and
--- the node never writes over them. 'Nothing' for a block that the watch
--- holds no answer for.
-durable :: Watch -> BlockHash -> Maybe Bool
-durable watch hash = durableAnswer watch . (.located) <$> Map.lookup hash watch.answers
+-- | Whether the places that the store recorded for a block are durable:
+-- a flush covers them, and the node never writes over them, even after an
+-- unclean stop.
+durable :: Watch -> Place -> Maybe Place -> Bool
+durable watch block undo = durableBlock watch block && maybe True (durableUndo watch) undo
 
--- | Whether the places of a block are durable.
-durableAnswer :: Watch -> Located -> Bool
-durableAnswer watch located = blockDurable && undoDurable
-  where
-    blockDurable = located.block.file < watch.low || end located.block <= floorOf watch.floors located.block.file
-    undoDurable = case located.undo of
-      Nothing -> True
-      Just u -> end u + checksumSize <= floorOf watch.undoFloors u.file
+-- | Whether the node vouches for the places of a block: they are durable,
+-- or below the cursors, where only this instance of the node wrote, and
+-- it writes nothing over them until it starts again. A block that holds
+-- its places there is the node's own copy: 'checkBlockAt' and
+-- 'checkUndoAt' tell, with no walk.
+vouched :: Watch -> Place -> Maybe Place -> Bool
+vouched watch block undo = vouchedBlock watch block && maybe True (vouchedUndo watch) undo
 
--- | The watch without these blocks, once the settled files hold them: it
--- forgets their answers and their records.
+durableBlock :: Watch -> Place -> Bool
+durableBlock watch place = place.file < watch.low || end place <= floorOf watch.floors place.file
+
+durableUndo :: Watch -> Place -> Bool
+durableUndo watch place = end place + checksumSize <= floorOf watch.undoFloors place.file
+
+vouchedBlock :: Watch -> Place -> Bool
+vouchedBlock watch place = place.file < watch.low || end place <= cursorOf watch place.file
+
+vouchedUndo :: Watch -> Place -> Bool
+vouchedUndo watch place = end place + checksumSize <= undoCursorOf watch place.file
+
+-- | The watch without the records of these blocks, once the settled files
+-- hold them.
 settleWatch :: [BlockHash] -> Watch -> Watch
-settleWatch hashes watch =
-  watch
-    { answers = Map.withoutKeys watch.answers settled,
-      fixed = Map.withoutKeys watch.fixed settled,
-      fresh = Map.withoutKeys watch.fresh settled,
-      fixedUndo = IntMap.map (filter (\r -> notElem r.place undoGone)) watch.fixedUndo
-    }
-  where
-    settled = Set.fromList hashes
-    undoGone = [u | h <- hashes, Just a <- [Map.lookup h watch.answers], Just u <- [a.located.undo]]
+settleWatch hashes watch = watch {seen = Map.withoutKeys watch.seen (Set.fromList hashes)}
 
 -------------------------------------------------------------------------------
 -- Checking a recorded place
@@ -813,6 +922,16 @@ checkUndoAt folder parent place =
     Left problem -> pure (Left problem)
     Right bytes -> pure (either (const (Left ChecksumWrong)) (const (Right ())) (checkUndo parent bytes))
 
+-- | Whether a block and its undo record are at their places: the header
+-- of the block, then the undo record against its parent.
+checkPlaces :: WatchFolder -> BlockHash -> Place -> Maybe Place -> IO (Either PlaceProblem BlockHeader)
+checkPlaces folder hash block undo =
+  checkBlockAt folder hash block >>= \case
+    Left problem -> pure (Left problem)
+    Right header -> case undo of
+      Nothing -> pure (Right header)
+      Just u -> fmap (const header) <$> checkUndoAt folder header.prev u
+
 -- | So many bytes from a place, unmasked, once the frame before it is
 -- checked and the record, its checksum included, is found inside the
 -- file.
@@ -864,23 +983,38 @@ checkSettled folder settled = do
     Just undo -> attempt (either (Left . SettledMoved settled.hash) Right <$> checkUndoAt folder parent undo)
 
 -- | The block records of every block file from a number, each file from
--- an offset. A file that has a floor, the end of its durable records, and
--- is gone or shorter, fails.
-walkBlocks :: (Int -> Int) -> IntMap Int -> Int -> WatchFolder -> Attempt WatchFailure [(Int, [BlockRecord])]
+-- an offset, with where each walk started and stopped. A file that has a
+-- floor, the end of its durable records, and is gone or shorter, fails.
+walkBlocks ::
+  (Int -> Int) -> IntMap Int -> Int -> WatchFolder -> Attempt WatchFailure [(Int, Int, Maybe Int, [BlockRecord])]
 walkBlocks from floors low folder = do
   numbers <- readFolder (fileNumbers folder.blocks BlockFile)
   gone floors BlockFile numbers folder
-  forM (filter (>= low) numbers) $ \number ->
-    (number,) <$> walkFile folder BlockFile blockRecords number (from number) (floorOf floors number)
+  forM (filter (>= low) numbers) $ \number -> do
+    rs <- walkFile folder BlockFile blockRecords number (from number) (floorOf floors number) Nothing
+    pure (number, from number, Nothing, rs)
 
 -- | The undo records of the undo files that a test chooses, each from an
 -- offset, with the same check of the floors.
-walkUndo :: (Int -> Int) -> IntMap Int -> (Int -> Bool) -> WatchFolder -> Attempt WatchFailure [(Int, [UndoRecord])]
+walkUndo ::
+  (Int -> Int) ->
+  IntMap Int ->
+  (Int -> Bool) ->
+  WatchFolder ->
+  Attempt WatchFailure [(Int, Int, Maybe Int, [UndoRecord])]
 walkUndo from floors chosen folder = do
   numbers <- readFolder (fileNumbers folder.blocks UndoFile)
   gone floors UndoFile numbers folder
-  forM (filter chosen numbers) $ \number ->
-    (number,) <$> walkFile folder UndoFile undoRecords number (from number) (floorOf floors number)
+  forM (filter chosen numbers) $ \number -> do
+    rs <- walkFile folder UndoFile undoRecords number (from number) (floorOf floors number) Nothing
+    pure (number, from number, Nothing, rs)
+
+-- | Where a walk from an offset stopped: after its last record, and so
+-- many bytes after each record.
+stopOf :: (HasField "place" r Place) => Int -> Int -> [r] -> Int
+stopOf from after records = case reverse records of
+  r : _ -> end r.place + after
+  [] -> from
 
 -- | Fails if a file that has durable records is no longer in the folder.
 gone :: IntMap Int -> Kind -> [Int] -> WatchFolder -> Attempt WatchFailure ()
@@ -891,9 +1025,10 @@ gone floors kind numbers folder =
   where
     present = IntSet.fromList numbers
 
--- | The records of a file from an offset. A file shorter than its floor
--- fails. A walk that meets a record that passes the end of the file, which
--- the node may be writing, stops before it.
+-- | The records of a file from an offset, up to another if one is given.
+-- A file shorter than its floor fails. A walk that meets a record that
+-- passes the end of the file, which the node may be writing, stops before
+-- it.
 walkFile ::
   WatchFolder ->
   Kind ->
@@ -901,22 +1036,24 @@ walkFile ::
   Int ->
   Int ->
   Int ->
+  Maybe Int ->
   Attempt WatchFailure [record]
-walkFile folder kind walk number from floor' = do
-  result <- readFolder . withNodeFile folder.blocks kind number $ \file -> do
-    size <- file.size
+walkFile folder kind walk number from floor' upto = do
+  result <- readFolder . withNodeFile folder.blocks kind number $ \whole -> do
+    size <- whole.size
+    let file = maybe whole (`upTo` whole) upto
     if size < floor'
       then pure (Left size)
-      else Right <$> walkUpTo file
+      else Right <$> walkUpTo (min from size) file
   case result of
     Left size -> failWith (FileShrank (folder.blocks.path </> fileName kind number) size floor')
     Right records -> pure records
   where
-    run = walk folder.blocks.magic folder.blocks.key number from
-    walkUpTo file =
-      run file >>= \case
+    run start = walk folder.blocks.magic folder.blocks.key number start
+    walkUpTo start file =
+      run start file >>= \case
         Right done -> pure done.records
-        Left (TruncatedRecord _ at) -> either (const []) (.records) <$> run (upTo at file)
+        Left (TruncatedRecord _ at) -> either (const []) (.records) <$> run start (upTo at file)
 
 -- | A file as if it ended at an offset.
 upTo :: Int -> File IO -> File IO

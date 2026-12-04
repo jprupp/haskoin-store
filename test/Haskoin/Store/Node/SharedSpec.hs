@@ -3,16 +3,18 @@
 -- Bitcoin Core (@test\/data\/regtest@), with a block index made here as in
 -- "Haskoin.Store.Node.WatchSpec": a block read where the node wrote it,
 -- the bytes that are not the block, an undo record whose checksum fails,
--- the places that an update finds stale, what a recorded place is to the
--- watch, durability for the fold, and what stops the follower. The store
+-- what a recorded place is to the watch before and after a start of the
+-- node, durability for the fold, and what stops the follower. The store
 -- following real nodes is in "Haskoin.Store.SharedNodeSpec".
 module Haskoin.Store.Node.SharedSpec (spec) where
 
+import Control.Concurrent.MVar (readMVar)
 import Control.Exception (Exception (..), finally, try)
 import Control.Monad (filterM, forM, forM_)
 import Data.ByteString qualified as B
 import Data.Either (isLeft)
 import Data.List (sort)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
@@ -33,8 +35,8 @@ import Haskoin.Store.Node.Watch
   ( Located (..),
     NotYet (..),
     PlaceProblem (..),
-    Stale (..),
     StampChange (..),
+    Watch (..),
     WatchFailure (..),
     describeWatchFailure,
     openWatchFolder,
@@ -54,7 +56,7 @@ spec = describe "The node's files shared by a store" $ do
       withShared $ \dir shared -> do
         earlier <- snapshot dir
         fetched <- forM chain $ \h ->
-          fetchBlock shared h >>= \case
+          fetchBlock shared Nothing h >>= \case
             Fetched blk located -> return (headerHash blk.header == h && located.hash == h)
             other -> expectationFailure (T.unpack (describeFetched h other)) >> return False
         and fetched `shouldBe` True
@@ -63,10 +65,11 @@ spec = describe "The node's files shared by a store" $ do
     it "refuses a block whose transactions changed at its place" $
       withShared $ \dir shared -> do
         let h = chain !! 120
-        place <- placeIn shared h
+        val <- valIn shared h
+        let place = val.block
         -- a byte of the transactions, after the header and the count
         changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + 100)
-        fetchBlock shared h >>= \case
+        fetchBlock shared (Just val) h >>= \case
           OtherBytes at what -> (at, what) `shouldBe` (place, merkleWords)
           NotInFiles (BlockNotWhole at _) -> at `shouldBe` place
           other -> expectationFailure ("changed bytes were taken: " <> T.unpack (describeFetched h other))
@@ -78,7 +81,7 @@ spec = describe "The node's files shared by a store" $ do
           maybe (fail "no undo record") return located.undo
         changeByte (dir </> printf "rev%05d.dat" undo.file) (undo.offset + 3)
         withSharedIn dir $ \shared ->
-          fetchBlock shared h >>= \case
+          fetchBlock shared Nothing h >>= \case
             NotInFiles (NoUndoYet _) -> return ()
             other -> expectationFailure ("a broken undo record was taken: " <> T.unpack (describeFetched h other))
   describe "a raw block read through the database" $
@@ -126,16 +129,36 @@ spec = describe "The node's files shared by a store" $ do
           checkBytes (hashOfBlock one) (Just (encode one {txs = two.txs})) `shouldBe` Left merkleWords
           checkBytes (hashOfBlock many) (Just (encode many {txs = many.txs <> two.txs})) `shouldBe` Left merkleWords
         _ -> expectationFailure "the regtest blocks"
-  describe "refresh and takeStale" $
-    it "give each answer that an update found at bytes that changed, once" $
+  describe "checkRecorded" $ do
+    it "takes a place that the node vouches for where it is, and looks again for one it no longer does" $
       withShared $ \dir shared -> do
-        let h = chain !! 200
-        place <- placeIn shared h
-        changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + 4)
+        vals <- mapM (valIn shared) chain
+        forM_ (zip chain vals) $ \(h, val) -> checkRecorded shared h (Just val) `shouldReturn` Holds
+        -- a place of another block, which the node vouches for: the block
+        -- is looked for, and was given before
+        checkRecorded shared (chain !! 10) (Just (vals !! 11)) `shouldReturn` Lost NotWritten
+        -- after a start of the node, each is walked again and found
+        reopen dir
+        refresh shared `shouldReturn` Reopened
+        isChecked shared `shouldReturn` False
+        forM_ (zip chain vals) $ \(h, val) -> checkRecorded shared h (Just val) `shouldReturn` Holds
+    it "fails when a durable place changed, once the places were checked since the node started" $
+      withShared $ \dir shared -> do
+        vals <- mapM (valIn shared) chain
         _ <- refresh shared
-        stale <- takeStale shared
-        map (\s -> (s.was.hash, s.was.block)) stale `shouldBe` [(h, place)]
-        takeStale shared `shouldReturn` []
+        flush dir
+        refresh shared `shouldReturn` Flushed
+        let h = chain !! 150
+            val = vals !! 150
+        changeByte (dir </> printf "blk%05d.dat" val.block.file) (val.block.offset + 4)
+        -- not checked yet since the store started: it may be a place of a
+        -- past instance of the node, and the block is looked for
+        checkRecorded shared h (Just val) `shouldReturn` Lost NotWritten
+        markChecked shared =<< startsSeen shared
+        try (checkRecorded shared h (Just val)) >>= \case
+          Left (SharedFailed (DurableMoved moved _)) -> moved `shouldBe` h
+          Left (SharedFailed other) -> expectationFailure (describeWatchFailure other)
+          Right recorded -> expectationFailure ("a durable place changed silently: " <> show recorded)
   describe "compareRecorded" $ do
     let here = Place 1 100 80
         there = Place 2 8 80
@@ -153,49 +176,49 @@ spec = describe "The node's files shared by a store" $ do
       compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Left NotWritten)
         `shouldBe` Lost NotWritten
   describe "isDurable and settleWhere" $ do
-    it "make a block foldable once an update confirmed it and the node flushed, and forget it settled" $
+    it "make a block foldable once an update followed it, the node flushed and the places were checked" $
       withShared $ \dir shared -> do
-        mapM_ (fetchBlock shared) chain
-        durables shared chain `shouldReturn` 0
-        -- an update confirms the answers; no flush yet
+        vals <- mapM (valIn shared) chain
+        durables shared vals `shouldReturn` 0
+        -- an update; no flush yet
         refresh shared `shouldReturn` Unchanged
-        durables shared chain `shouldReturn` 0
+        durables shared vals `shouldReturn` 0
         flush dir
         refresh shared `shouldReturn` Flushed
-        durables shared chain `shouldReturn` length chain
-        -- the fold took the first hundred blocks
-        let folded = take 100 chain
-        settleWhere shared (return . (`elem` folded))
-        durables shared chain `shouldReturn` (length chain - 100)
-        durables shared folded `shouldReturn` 0
+        -- none until the places of the tip layer are checked
+        durables shared vals `shouldReturn` 0
+        since <- startsSeen shared
+        markChecked shared since
+        durables shared vals `shouldReturn` length chain
+        -- a start of the node seen during a check: the check does not count
+        reopen dir
+        refresh shared `shouldReturn` Reopened
+        markChecked shared since
+        isChecked shared `shouldReturn` False
+    it "forget the blocks that the walks saw and the settled files hold" $
+      withShared $ \_ shared -> do
+        _ <- refresh shared
+        let seenCount = Map.size . (.seen) <$> readMVar shared.watch
+        walked <- seenCount
+        settleWhere shared (return . (`elem` take 100 chain))
+        seenCount `shouldReturn` (walked - 100)
     it "never makes durable a block of an instance of the node that stopped, until it is read again" $
       withShared $ \dir shared -> do
-        mapM_ (fetchBlock shared) chain
+        vals <- mapM (valIn shared) chain
         _ <- refresh shared
         reopen dir
         refresh shared `shouldReturn` Reopened
         flush dir
         refresh shared `shouldReturn` Flushed
-        durables shared chain `shouldReturn` 0
-        mapM_ (placeOf shared) chain
+        markChecked shared =<< startsSeen shared
+        durables shared vals `shouldReturn` 0
+        again <- mapM (valIn shared) chain
+        again `shouldBe` vals
         _ <- refresh shared
         flush dir
         _ <- refresh shared
-        durables shared chain `shouldReturn` length chain
+        durables shared again `shouldReturn` length chain
   describe "a failure of the watch" $ do
-    it "is thrown by refresh when a durable place changed" $
-      withShared $ \dir shared -> do
-        mapM_ (fetchBlock shared) chain
-        _ <- refresh shared
-        flush dir
-        _ <- refresh shared
-        let h = chain !! 150
-        place <- placeIn shared h
-        changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + 4)
-        try (refresh shared) >>= \case
-          Left (SharedFailed (DurableMoved moved _)) -> moved `shouldBe` h
-          Left (SharedFailed other) -> expectationFailure (describeWatchFailure other)
-          Right change -> expectationFailure ("a durable place changed silently: " <> show change)
     it "stops the follower for good when the folder was replaced or cut, and until a walk when unread" $ do
       let h = chain !! 0
       let replaced =
@@ -233,9 +256,10 @@ withSharedIn dir action = do
 withShared :: (FilePath -> Shared -> IO a) -> IO a
 withShared action = withFolder $ \dir -> withSharedIn dir (action dir)
 
--- | Where the node wrote a block.
-placeIn :: Shared -> BlockHash -> IO Place
-placeIn shared h = either (fail . show) (return . (.block)) =<< placeOf shared h
+-- | Where the node wrote a block and its undo record, as the database
+-- records them.
+valIn :: Shared -> BlockHash -> IO BlockFileVal
+valIn shared h = either (fail . show) (\l -> return BlockFileVal {block = l.block, undo = l.undo}) =<< placeOf shared h
 
 -- | What a flush of the node does to its block index: its log grows.
 flush :: FilePath -> IO ()
@@ -247,9 +271,9 @@ reopen dir = do
   renameFile (dir </> "index" </> "MANIFEST-000002") (dir </> "index" </> "MANIFEST-000004")
   flush dir
 
--- | How many of the blocks are durable.
-durables :: Shared -> [BlockHash] -> IO Int
-durables shared hs = length <$> filterM (isDurable shared) hs
+-- | How many of the places recorded are durable.
+durables :: Shared -> [BlockFileVal] -> IO Int
+durables shared vals = length <$> filterM (isDurable shared) vals
 
 -- | The names and the bytes of the files of a folder, its block index
 -- apart.
