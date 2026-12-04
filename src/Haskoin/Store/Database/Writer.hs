@@ -218,7 +218,7 @@ import Haskoin
     headerHash,
     txHash,
   )
-import Haskoin.Node (Logger)
+import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Common (Replaced (..))
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q

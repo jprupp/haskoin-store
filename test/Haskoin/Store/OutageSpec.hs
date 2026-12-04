@@ -3,7 +3,7 @@ module Haskoin.Store.OutageSpec (spec) where
 import Control.Exception (ErrorCall (..), throwIO)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
-import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Outage
 import Test.Hspec
 

@@ -39,7 +39,8 @@ import Haskoin
     ripemd160,
   )
 import Data.Aeson (Value (..))
-import Haskoin.Node (Conduits (..), LogLevel (..), Logger (..), withConnection)
+import Haskoin.Node (Conduits (..), withConnection)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Node.Download (DownloadStats (..))
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model (coinsOfDb, copyFolder)

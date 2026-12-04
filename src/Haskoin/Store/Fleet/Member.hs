@@ -174,7 +174,7 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Common (Limits (..), Replaced (..), StoreRead (..), loopForever)
 import Haskoin.Store.Data
   ( BlockData (..),

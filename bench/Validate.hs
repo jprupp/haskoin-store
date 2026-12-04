@@ -46,7 +46,7 @@ import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeBlockFiles)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)

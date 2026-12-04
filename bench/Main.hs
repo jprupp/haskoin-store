@@ -70,7 +70,8 @@ import Data.Word (Word32)
 import Decide (decideBench)
 import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
-import Haskoin.Node
+import Haskoin.Node hiding (Logger (..), LogLevel (..), withLogger)
+import Haskoin.Store.Log (Logger (..), LogLevel (..), withLogger)
 import Haskoin.Node.Address (peerHostAddress)
 import Haskoin.Store
 import Haskoin.Store.Common (childKey)

@@ -37,7 +37,8 @@ import Data.Text qualified as T
 import Data.Time.Clock (NominalDiffTime)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
-import Haskoin.Node (Conduits (..), LogLevel (..), Logger (..), withConnection)
+import Haskoin.Node (Conduits (..), withConnection)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Image (podmanReady)

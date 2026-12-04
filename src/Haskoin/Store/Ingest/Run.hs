@@ -159,7 +159,8 @@ import Haskoin
     txHash,
     txWitnessHash,
   )
-import Haskoin.Node (LogLevel (..), Logger, Peer, killPeer, logAt, sendMessage)
+import Haskoin.Node (Peer, killPeer, sendMessage)
+import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Exception (catchAny)
 import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferFromNode, memberOfferJudged, memberSettled)
 import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)

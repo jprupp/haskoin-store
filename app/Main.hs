@@ -22,17 +22,8 @@ import Haskoin
     allNets,
     netByName,
   )
-import Haskoin.Node
-  ( Grants (..),
-    LogLevel (..),
-    Permission (..),
-    grants,
-    listenOn,
-    logInfo,
-    withConnection,
-    withLogger,
-    withSource,
-  )
+import Haskoin.Node (Grants (..), Permission (..), grants, listenOn, withConnection)
+import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
 import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Store
   ( Store (..),

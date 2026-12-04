@@ -103,7 +103,7 @@ import Haskoin
     nullOutPoint,
     scriptToAddressBS,
   )
-import Haskoin.Node (Logger)
+import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..), TxRef (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
 import Haskoin.Store.Database.Query qualified as Q

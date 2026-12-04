@@ -21,7 +21,7 @@ module Haskoin.Store.Records
 where
 
 import Haskoin (Network (..))
-import Haskoin.Node (Logger)
+import Haskoin.Store.Log (Logger)
 import Haskoin.Store (StoreConfig (..))
 
 -- | A network with no name, as a client of the store is given one.

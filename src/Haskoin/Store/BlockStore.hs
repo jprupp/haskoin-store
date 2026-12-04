@@ -201,8 +201,6 @@ import Haskoin
   )
 import Haskoin.Node
   ( Chain,
-    LogLevel (..),
-    Logger,
     OnlinePeer (..),
     Owner,
     Peer (..),
@@ -215,12 +213,12 @@ import Haskoin.Node
     getOnlinePeer,
     getPeers,
     killPeer,
-    logAt,
     newOwner,
     releasePeer,
     reservePeer,
     sendMessage,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.BlockStore.Sync
   ( Accept (..),
     Sync,

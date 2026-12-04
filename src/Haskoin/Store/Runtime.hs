@@ -37,7 +37,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Monad (forever, unless)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
-import Haskoin.Node (Logger, logInfo)
+import Haskoin.Store.Log (Logger, logInfo)
 import System.Metrics.StatsD
   ( StatCounter,
     StatGauge,

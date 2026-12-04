@@ -35,7 +35,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word32)
 import Haskoin (BlockHeight, Network, XPubKey, addrToText, deriveXPubKey, makeXPrvKey, xPubExport)
-import Haskoin.Node (Logger)
+import Haskoin.Store.Log (Logger)
 import Haskoin.Store (StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, tokens, varied)

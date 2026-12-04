@@ -23,7 +23,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.List (intercalate, isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store (Store, StoreConfig (..), runWebSocket, settledConfig, withStore)
 import Haskoin.Store.Bootstrap (Settings (indexDir), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)

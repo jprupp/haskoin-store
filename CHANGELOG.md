@@ -145,6 +145,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `haskoin-node-files map` builds the map of a real node's `blocks`
   folder. `Haskoin.Store.Logic` has `blockUndoChanges`, which the revert
   of a block that the store validated uses.
+- The log is the store's own, `Haskoin.Store.Log`, with the same lines
+  as before: the logger of haskoin-node came into the store. The
+  peer-to-peer node of haskoin-node gets it through `nodeLogger`.
 - The size of the keeper's mempool is counted as it changes, where it was
   counted over the whole map at each transaction judged: a load of 100,000
   transactions took 175 seconds on Bitcoin, and takes 22.

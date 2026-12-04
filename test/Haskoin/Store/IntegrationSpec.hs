@@ -128,15 +128,8 @@ import Haskoin
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
-import Haskoin.Node
-  ( Grants (..),
-    LogLevel (..),
-    Logger (..),
-    Permission (..),
-    grants,
-    withConnection,
-    withLogger,
-  )
+import Haskoin.Node (Grants (..), Permission (..), grants, withConnection)
+import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store
   ( defaultValidationConfig,
     defaultClocks,

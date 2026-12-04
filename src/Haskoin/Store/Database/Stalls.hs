@@ -62,7 +62,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Database.RocksDB (DB, Property (..), columnFamilies, getProperty, getPropertyCF)
-import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Data (DatabaseHealth (..), DatabaseWrites (..))
 import System.Metrics.StatsD (Stats, newStatGauge, setGauge)
 import Text.Read (readMaybe)

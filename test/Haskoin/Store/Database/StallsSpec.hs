@@ -4,7 +4,7 @@ module Haskoin.Store.Database.StallsSpec (spec) where
 
 import Data.Maybe (isNothing)
 import Haskoin (btcRegTest)
-import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Data (DatabaseHealth (..), DatabaseWrites (..))
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Stalls

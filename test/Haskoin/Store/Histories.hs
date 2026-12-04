@@ -22,7 +22,7 @@ import Control.Monad (void)
 import Data.ByteString (ByteString)
 import Database.RocksDB (ColumnFamily, Config (..), iterEntry, iterFirst, iterNext, withIterCF)
 import Haskoin (Block (..), BlockHash, Network, Tx, headerHash)
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader

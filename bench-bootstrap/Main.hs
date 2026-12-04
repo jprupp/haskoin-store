@@ -78,7 +78,7 @@ import Haskoin
   )
 import GHC.Clock (getMonotonicTime)
 import Haskoin (BlockNode (..), headerWork)
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
 import Haskoin.Store.Data (BlockData (..))

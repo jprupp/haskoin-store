@@ -27,7 +27,7 @@ import Haskoin
     headerHash,
     headerWork,
   )
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model (chainOf)

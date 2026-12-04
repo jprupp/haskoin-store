@@ -158,9 +158,7 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Node
-  ( LogLevel (..),
-    Logger,
-    PeerConfig (..),
+  ( PeerConfig (..),
     PeerEvent (..),
     WithConnection,
     buildVersion,
@@ -170,6 +168,7 @@ import Haskoin.Node
     peerMessageDone,
     sendMessage,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger, nodeLogger)
 import Haskoin.Node.Address (peerHostAddress, seenAs)
 import Haskoin.Node.Peer.Remote (newRemote)
 import Haskoin.Store.Common (StoreRead (..))
@@ -501,7 +500,7 @@ deliver c sa tx =
               net = c.net,
               label = "courier " <> cs (show sa),
               connect = c.connect sa,
-              logger = c.logger,
+              logger = nodeLogger c.logger,
               lookupBlock = const (return Nothing),
               bestBlock = return (genesisNode c.net),
               remote = newRemote c.net mempty addrNet local opened seed,

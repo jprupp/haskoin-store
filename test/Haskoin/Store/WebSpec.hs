@@ -10,7 +10,7 @@ import Data.Maybe (fromJust)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Haskoin (Tx (..), bch, btc, decodeHex, txHash, txHashToHex)
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
   ( BlockHealth (..),
     CountHealth (..),

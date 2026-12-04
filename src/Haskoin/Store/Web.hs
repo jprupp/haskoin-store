@@ -216,22 +216,8 @@ import Haskoin.Address
 import Haskoin.Block qualified as H
 import Haskoin.Crypto.Keys
 import Haskoin.Network
-import Haskoin.Node
-  ( Chain,
-    LogLevel (..),
-    Logger (..),
-    OnlinePeer (..),
-    PeerMgr,
-    chainGetAncestorEither,
-    chainGetBest,
-    getPeers,
-    logAt,
-    logDebug,
-    logError,
-    logInfo,
-    logWarn,
-    withSource,
-  )
+import Haskoin.Node (Chain, OnlinePeer (..), PeerMgr, chainGetAncestorEither, chainGetBest, getPeers)
+import Haskoin.Store.Log (LogLevel (..), Logger (..), logAt, logDebug, logError, logInfo, logWarn, withSource)
 import Haskoin.Script
 import Haskoin.Store.Common hiding
   ( blockAtOrAfter,

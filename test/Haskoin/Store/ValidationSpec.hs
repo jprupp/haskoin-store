@@ -59,7 +59,8 @@ import Data.Word (Word32)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.RocksDB.Query (insertOp, matchingAsListCF, retrieve, writeBatch)
 import Haskoin
-import Haskoin.Node (LogLevel (..), Logger (..), chainGetBlock, withConnection)
+import Haskoin.Node (chainGetBlock, withConnection)
+import Haskoin.Store.Log (LogLevel (..), Logger (..), nodeLogger)
 import Haskoin.Node qualified as N
 import Haskoin.Store.Integration.Image (podmanReady)
 import NQE (withPublisher)
@@ -783,7 +784,8 @@ follows net = withRig net defaultValidationConfig $ \rig -> do
       insertOp FormerTipsKey [hashAt a 8]
     ]
   withPublisher $ \pub ->
-    N.withChain N.ChainConfig {db = rig.db.db, cf = Nothing, net, pub, timeout = 60, logger = quiet} $ \ch -> do
+    N.withChain (N.ChainConfig {db = rig.db.db, cf = Nothing, net, pub, timeout = 60, logger = nodeLogger quiet}) $
+      \ch -> do
       vc <- newValidChain ch rig.db
       -- they are gone: the node keeps the marks now
       listInvalid rig.db `shouldReturn` []

@@ -74,7 +74,8 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Node (Grants, Logger)
+import Haskoin.Node (Grants)
+import Haskoin.Store.Log (Logger)
 import Haskoin.Store
   ( Store (..),
     StoreClocks (..),

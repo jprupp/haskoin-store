@@ -66,6 +66,8 @@ dependencies:
   # the keys of the compressed scripts of undo data
   # (Haskoin.Store.NodeFiles.Compress)
   - secp256k1-haskell ^>= 3.1.1
+  # the lines of the log of the store (Haskoin.Store.Log)
+  - fast-logger >= 3.2.9 && < 3.4
   - nqe ^>= 0.7.0
   - random ^>= 1.3.1
   - string-conversions ^>= 0.4.0.1

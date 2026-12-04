@@ -142,7 +142,7 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin qualified as H
-import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..), Unspent (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))

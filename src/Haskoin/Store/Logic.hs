@@ -162,7 +162,7 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Node (LogLevel (..), logAt)
+import Haskoin.Store.Log (LogLevel (..), logAt)
 import Data.Maybe (maybeToList)
 import Data.String.Conversions (cs)
 import Haskoin.Store.BlockFiles (BlockFiles, Written (..), appendBlock, appendUndo, syncBlockFiles)

@@ -21,7 +21,7 @@ import Haskoin
     sha256,
     txHash,
   )
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),

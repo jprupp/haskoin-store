@@ -184,7 +184,8 @@ import Haskoin
     putMessage,
     txHashToHex,
   )
-import Haskoin.Node (Conduits (..), LogLevel (..), Logger, WithConnection, logAt)
+import Haskoin.Node (Conduits (..), WithConnection)
+import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.NodeRpc (RpcFailure (..), nodeAnswers)
 import Haskoin.Store.NodeZmq (Heard (..), ZmqAddress, hearNode)
 import Network.Socket (SockAddr (..))

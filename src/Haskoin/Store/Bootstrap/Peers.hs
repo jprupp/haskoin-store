@@ -187,9 +187,7 @@ import Haskoin
 import Haskoin.Network.Protocol qualified as P
 import Haskoin.Node
   ( Application (..),
-    LogLevel (..),
     ApplicationFor (..),
-    Logger (..),
     Node (..),
     NodeConfig (..),
     WithConnection,
@@ -201,6 +199,7 @@ import Haskoin.Node
     nullApplication,
     withNode,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger (..), nodeLogger)
 import Haskoin.Node.Download
   ( BulkParams (..),
     DownloadConfig (..),
@@ -447,7 +446,7 @@ download net source margin magic target build report = do
                 timeout = 120,
                 maxPeerLife = 48 * 3600,
                 connect = source.connect,
-                logger = source.logger,
+                logger = nodeLogger source.logger,
                 permissions = mempty,
                 listen = [],
                 maxInbound = 0,
@@ -486,7 +485,7 @@ download net source margin magic target build report = do
                   workers = 0,
                   downloadParams = (params net) {bulk = withBudget source.budget},
                   startMode = Bulk,
-                  logger = source.logger
+                  logger = nodeLogger source.logger
                 }
         writing <- newWriter magic target work entries
         withAsync (writer writing queue count) $ \w -> do

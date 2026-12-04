@@ -20,7 +20,8 @@ import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, commitmentToHex, hexToBlockHash)
-import Haskoin.Node (LogLevel (..), Logger (..), withConnection)
+import Haskoin.Node (withConnection)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
 import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.Coins (isCoin)

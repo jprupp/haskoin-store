@@ -68,8 +68,6 @@ import Haskoin.Node
     ChainEvent (..),
     Grants (..),
     Judgement (..),
-    LogLevel (..),
-    Logger,
     Node (..),
     NodeConfig (..),
     NodeEvent (..),
@@ -86,10 +84,9 @@ import Haskoin.Node
     nodeNewTip,
     getPeers,
     judgeMessage,
-    logAt,
     withNode,
-    withSource,
   )
+import Haskoin.Store.Log (LogLevel (..), Logger, logAt, nodeLogger, withSource)
 import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Node.Application (noApplication)
 import Haskoin.Store.BlockStore
@@ -895,7 +892,7 @@ nodeCfg cfg db pub serving =
       timeout = cfg.peerTimeout,
       maxPeerLife = cfg.maxPeerLife,
       connect = cfg.connect,
-      logger = cfg.logger,
+      logger = nodeLogger cfg.logger,
       permissions = cfg.peerPermissions,
       listen = if cfg.peering.serve then cfg.peering.listen else [],
       maxInbound = if cfg.peering.serve then cfg.peering.maxInbound else 0,

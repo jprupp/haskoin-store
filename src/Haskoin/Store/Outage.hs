@@ -37,7 +37,7 @@ import Control.Monad (when)
 import Data.Maybe (isJust)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
-import Haskoin.Node (LogLevel (..))
+import Haskoin.Store.Log (LogLevel (..))
 import Haskoin.Store.Exception (tryAny)
 
 -- | Whether the last attempt at something failed.
