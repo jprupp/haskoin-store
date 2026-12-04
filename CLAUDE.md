@@ -31,21 +31,19 @@
   whose node never stops taking transactions (`unceasing` in
   `Haskoin.Store.MempoolSpec`); of the environments, Bitcoin Cash Node
   takes about 64 seconds. Eight processes at once use about 1.2 GB more than one, with the
-  containers. `Haskoin.Store.DownloadSpec` has the downloads of a store from
-  real nodes, a group with a pod of its own for each test.
+  containers.
 - Tests name no address or port of the machine. A node, Valkey or any other
   program runs in a container of podman-test, reached through a Unix socket
   of its pod; nothing uses a Bitcoin Core or a Bitcoin Cash Node, or another
   program such as openssl or curl, of the machine. A web server of the tests
-  listens on a Unix socket (`listening` in `IntegrationSpec`), and a peer in
-  memory is named `unix:NAME`. What an honest node does is tested against a
-  real one, not a mock. SELinux lets the tests connect to a socket that a
+  listens on a Unix socket (`listening` in `IntegrationSpec`). What an honest
+  node does is tested against a real one, not a mock. SELinux lets the tests connect to a socket that a
   container made, not a container connect to one that the tests made: such
   a container runs with `--security-opt label=disable` (`tlsTest`).
-- `Haskoin.Store.MempoolSpec` and `Haskoin.Store.NodeAxiomsSpec` are the
-  tests of the path into the shared mempool against Bitcoin Core and
-  Bitcoin Cash Node: a store that must end with its node's mempool, and
-  what the path assumes of a node. Each test is a group with a pod of its
+- `Haskoin.Store.MempoolSpec`, `Haskoin.Store.MirrorNodeSpec` and
+  `Haskoin.Store.NodeAxiomsSpec` are the tests of the mirror of the node's
+  mempool against Bitcoin Core and Bitcoin Cash Node: a store that must end
+  with its node's mempool, and what the mirror assumes of a node. Each test is a group with a pod of its
   own. They read `/mempool?limit=1000000`: the default page is 100.
 - A store that does not sync with its node in time, which happened a
   few times on Bitcoin Cash Node without being understood yet, prints what

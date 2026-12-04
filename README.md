@@ -5,11 +5,12 @@
 [![Hackage haskoin-store-data](https://img.shields.io/hackage/v/haskoin-store-data.svg?label=haskoin-store-data)](https://hackage.haskell.org/package/haskoin-store-data)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jprupp/haskoin-store/blob/master/LICENSE)
 
-A Bitcoin (BTC) and Bitcoin Cash (BCH) full node and block chain indexer
-with a REST API, written in Haskell. It is a peer of the network: it
-validates every block and transaction with the rules of the reference
-nodes, serves the chain to the nodes that connect to it, and keeps its
-indices in RocksDB, so it does not need a full node next to it.
+A Bitcoin (BTC) and Bitcoin Cash (BCH) block chain indexer with a REST
+API, written in Haskell. It follows a full node that you run, Bitcoin
+Core for Bitcoin or Bitcoin Cash Node for Bitcoin Cash, through the
+node's JSON-RPC and its ZeroMQ messages. The node talks to the network
+and judges every block and transaction; the store indexes what the node
+took, in RocksDB, and serves it.
 
 - [API reference](https://github.com/jprupp/haskoin-store/blob/master/swagger.yaml)
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
@@ -43,12 +44,14 @@ of an address is, which transactions belong to a wallet, or which outputs it
 can spend. Wallets, block explorers, payment processors and accounting tools
 all need exactly those answers, for many users at once, in milliseconds.
 
-The usual way to get them is to run a full node and an indexer next to it, and
-operate both. Haskoin Store is one program instead. It connects to the
-peer-to-peer network itself, downloads blocks and unconfirmed transactions,
-keeps indices by address, transaction and extended public key in RocksDB, and
-serves them over a REST API. It has been used to serve public Bitcoin and
-Bitcoin Cash APIs such as api.haskoin.com.
+The usual way to get them is to run an indexer next to a full node.
+Haskoin Store is that indexer. It takes each block of the node's best
+chain, keeps the shared mempool equal to the node's, keeps indices by
+address, transaction and extended public key in RocksDB, and serves them
+over a REST API. The node does what a node is for: it talks to the
+peer-to-peer network and checks every rule of the chain. The store does
+neither, so it has no rules of its own to get wrong. It has been used to
+serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
 
 ## Design principles
 
@@ -59,9 +62,9 @@ Bitcoin Cash APIs such as api.haskoin.com.
   change of the shared pool one Redis script. A crash leaves the store at the previous block,
   with no repair step on restart.
 - **Unconfirmed transactions matter.** The mempool is one pool in Redis that
-  every store of a fleet shares, indexed by address, ordered before
-  confirmed history, with replace-by-fee on Bitcoin. A wallet sees a
-  payment the moment the network does.
+  every store of a fleet shares, the mirror of the node's mempool, indexed
+  by address and ordered before confirmed history. A wallet sees a payment
+  the moment the node takes it.
 - **Extended public keys are first class.** Wallets are mostly xpubs, so the
   store derives their addresses up to an exact gap, remembers the derivations,
   and keeps wallets ready in a cache in the Redis that the stores of a
@@ -71,68 +74,88 @@ Bitcoin Cash APIs such as api.haskoin.com.
 - **Operable.** A health endpoint that tells a load balancer when an instance is
   behind, StatsD metrics for everything, configuration through flags or
   environment variables, and a Docker image.
-- **Judge for itself.** The store is a full node: it validates every block
-  before the block changes its database, and every transaction before it
-  enters the mempool, with the rules of Bitcoin Core 32.1 and of Bitcoin
-  Cash Node 29.2.0 as [haskoin-core](https://github.com/jprupp/haskoin-core)
-  ports them. A block that fails is refused with the reject string of the
-  node, and its peer is disconnected. The scripts of blocks under more than
-  100 blocks of work are not run, and the rules of a mempool are not there
-  yet: see [Validation](#validation).
-- **Give as well as take.** The store is a peer like Bitcoin Core or
-  Bitcoin Cash Node: it listens on the port of the network, and serves
-  headers, blocks from its block files, compact blocks and transactions
-  to the nodes that connect to it, through the protocol machines of the
-  reference nodes in haskoin-node. See
-  [docs/full-node.md](docs/full-node.md).
+- **The node is the judge.** The store checks no rule of the chain. It
+  takes the node's best chain as the node gives it, keeps in the pool what
+  the node's mempool holds, and gives every posted transaction to the node,
+  whose answer is the answer. With one judge, the store and the node never
+  disagree on what is valid. The cost: the store is as right as its node.
+  See [docs/node.md](docs/node.md).
+- **Events, not clocks.** The node says over ZeroMQ when it takes a block
+  or a transaction, and the store asks its RPC only when such a message
+  says that something changed, or when a request of `/health` asks how the
+  node stands.
 
 ## Features
 
 | Area            | What you get                                                                                |
 | --------------- | ------------------------------------------------------------------------------------------- |
 | Networks        | Bitcoin and Bitcoin Cash: mainnet, testnets and regtest                                     |
+| Node            | Follows Bitcoin Core or Bitcoin Cash Node over its JSON-RPC and ZeroMQ, and reads its block files in place when it runs on the same machine ([The node](#the-node)) |
 | Addresses       | Balances, transactions and unspent outputs (UTXO) of any address, alone or many at once      |
 | Xpubs           | Balances, transactions and UTXO of extended public keys, for legacy, nested SegWit and native SegWit addresses, from the fleet's cache in Redis |
 | Tokens          | CashTokens on Bitcoin Cash: the tokens of every output, token balances of addresses, and the holders, transactions and UTXO of each category |
 | Blocks and txs  | Lookup by hash, height or time; raw serialized forms; transactions of a block               |
-| Mempool         | One pool in Redis shared by the fleet, by arrival time, with replace-by-fee on BTC and expiry |
+| Mempool         | One pool in Redis shared by the fleet, the mirror of the node's mempool, by arrival time; double-spend proofs on BCH as the node shows them |
 | Formats         | JSON                                                                                         |
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
-| Validation      | Every block and every transaction for the mempool is validated with the rules of the reference node of its chain, scripts included; `/health` says from which height |
-| Peer            | Other nodes connect to it and sync the chain from it: headers, blocks, compact blocks, transactions; honest service bits, BIP 324 on Bitcoin ([Serving peers](#serving-peers)) |
+| Bootstrap       | A new store built from the node's block files in about an hour, its coins checked against the node ([The bootstrap build](#the-bootstrap-build)) |
 | Operations      | Health check, StatsD metrics, RocksDB memory limits, Docker image                           |
 
 ### What is not included
 
 - No wallet: it never holds keys or signs anything.
-- No policy of a mempool yet: replacement by fee, limits on chains of
-  unconfirmed transactions, packages and the fee floor of a full mempool
-  are not checked ([Validation](#validation)).
+- No node of its own. The store needs a Bitcoin Core or a Bitcoin Cash
+  Node to follow, which you run. It makes no peer-to-peer connection, and
+  checks no block and no transaction itself: the node does. A store that
+  runs its node itself, in a container, is a later stage.
 - No address or transaction search by anything but its hash; no indices on
   scripts without an address.
 
 ## Quick start
 
-With [Docker](https://www.docker.com/):
+The store needs two things that run beside it:
+
+- **A full node** of the network: Bitcoin Core for `btc` and its test
+  networks, Bitcoin Cash Node for `bch` and its. It must not be pruned,
+  and it must publish its ZeroMQ messages. For Bitcoin Core on this
+  machine, in `bitcoin.conf`:
+
+  ```ini
+  rpcuser=haskoin
+  rpcpassword=CHANGE-ME
+  zmqpubhashtx=tcp://127.0.0.1:28332
+  zmqpubhashblock=tcp://127.0.0.1:28332
+  zmqpubsequence=tcp://127.0.0.1:28332
+  ```
+
+  [The node](#the-node) has what each node needs, the methods of its RPC
+  that the store calls, and the permissions of its files.
+- **A Redis or Valkey server**: without one the store does not start.
+
+With [Docker](https://www.docker.com/), the node running on this machine:
 
 ```sh
 git clone https://github.com/jprupp/haskoin-store.git
 cd haskoin-store
 docker build -t haskoin-store .
-docker network create haskoin
-docker run -d --name valkey --network haskoin valkey/valkey
-docker run -d --name haskoin-store --network haskoin -p 3000:3000 \
-  -e NET=btc -e DISCOVER=true -e REDIS_URL=redis://valkey:6379 \
+docker run -d --name valkey --network host valkey/valkey
+docker run -d --name haskoin-store --network host \
+  -e NET=btc \
+  -e NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ \
+  -e NODE_ZMQ=tcp://127.0.0.1:28332 \
+  -e OWN_BLOCKS=true \
   -v haskoin-store-data:/home/haskoin/.haskoin-store \
   haskoin-store
 curl -s 'http://localhost:3000/block/best' | jq
 ```
 
-The store needs a Redis or Valkey server, here in a container of its own:
-without one it does not start. The first sync downloads and indexes the
-whole chain, which takes a long time and a lot of disk. The API answers while it syncs; `/health` reports
-whether the node is in sync.
+`OWN_BLOCKS=true` because the container cannot read the node's block
+files: the store keeps a copy of its own, taken over the RPC
+([Shared block files](#shared-block-files)). The first sync takes every
+block of the node's chain, in order, which takes a long time and a lot of
+disk; [the bootstrap](#the-bootstrap-build) is the fast way. The API
+answers while it syncs; `/health` says how far it is.
 
 ## Building from source
 
@@ -172,20 +195,24 @@ stack --nix build --copy-bins
 ## Running
 
 ```sh
-haskoin-store --net btc --discover
+NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ \
+  haskoin-store --net btc --node-zmq tcp://127.0.0.1:28332
 ```
 
-Give it either `--discover` or at least one `--peer`; with neither it turns
-discovery on by itself. Or have it follow your node through its RPC and
-its ZeroMQ socket (`--node-rpc` with `--node-zmq`, both or neither): such
-a store takes the chain and the mempool from that node, has no peers, and
-refuses `--peer` and `--discover` ([docs/node.md](docs/node.md)). A node
-on the same machine shares its block files with the store, which keeps
-none of its own ([Shared block files](#shared-block-files)). Data
-goes in a directory named after the network inside `--dir`, so one data
-directory can hold several networks: the database in
-`db`, and the block files of the store, when it keeps its own, in
-`blocks` (`--blocks-dir` puts them elsewhere).
+The store follows one node, and needs both its RPC (`--node-rpc`) and the
+address where it publishes over ZeroMQ (`--node-zmq`): without either it
+refuses to start, and says which is missing. Give the RPC as `NODE_RPC`
+to keep its password out of the list of processes. The store takes the
+node's best chain and the node's mempool, and gives the node every
+transaction that a client posts ([docs/node.md](docs/node.md)).
+
+A node on the same machine, reached at a loopback address or through
+`--node-rpc-socket`, shares its block files with the store, which keeps
+none of its own ([Shared block files](#shared-block-files)). Data goes in
+a directory named after the network inside `--dir`, so one data
+directory can hold several networks: the database in `db`, the settled
+files of a bootstrap in `settled`, and the block files of the store, when
+it keeps its own, in `blocks` (`--blocks-dir` puts them elsewhere).
 
 It needs a Redis or Valkey server, at `redis://localhost:6379` unless
 `--redis-url` names another, and stops at start with a message if there is
@@ -193,6 +220,98 @@ none ([Redis: the fleet](#redis-the-fleet)).
 
 For a big public deployment, also set `MALLOC_ARENA_MAX=2` (the Docker image
 does) to keep glibc from fragmenting RocksDB's memory.
+
+### The node
+
+**Which node.** Bitcoin Core for a store of Bitcoin, Bitcoin Cash Node for
+a store of Bitcoin Cash, on the network of `--net`. At each connection
+the store checks the node's first block, its user agent (`/Satoshi:` or
+`/Bitcoin Cash Node:`) and that it is not pruned, and stops following a
+node that fails, saying why in `/health` (`checkNode` of
+`Haskoin.Store.Node.Link`). The node needs no `-txindex`: the store asks
+it only for transactions of its mempool, and for blocks.
+
+**ZeroMQ.** The store subscribes to four topics at the one address of
+`--node-zmq`, so publish every topic that the node has at that same
+address:
+
+| Topic | Node option | Bitcoin Core | Bitcoin Cash Node |
+| --- | --- | --- | --- |
+| `sequence` | `-zmqpubsequence` | **required**: the mirror of the mempool hears what the node takes and lets go only on it, and the store hears blocks connected and disconnected | the node does not have it |
+| `hashblock` | `-zmqpubhashblock` | publish it: what it says, `sequence` says too | **required**: how the store hears of a new block |
+| `hashtx` | `-zmqpubhashtx` | publish it: what the store reads of it, `sequence` says too | **required**: how the mirror of the mempool hears of a new transaction |
+| `hashds` | `-zmqpubhashds` | the node does not have it | optional: without it, the double-spend proofs are read only after each reading of the mempool, at each block |
+
+The store does not ask the node which topics it publishes
+(`getzmqnotifications`), and does not notice one that is missing: it is
+subscribed, and `zmq` of `/health` is `true`, as soon as it is connected
+to the address. A missing topic shows only as what the store then does
+not hear. Bitcoin Core writes a Unix socket `unix:/run/node/zmq.sock`
+and Bitcoin Cash Node `ipc:///run/node/zmq.sock`; the store takes both
+forms ([docs/node.md](docs/node.md), "Setting it up"). The socket has no
+password: keep it on the machine of the node, or on a network that you
+trust.
+
+**JSON-RPC.** These are all the methods that the store and the bootstrap
+call, by mode (from `Haskoin.Store.Node.Link`, `Mirror.Node`,
+`Manager.Files`, `Bootstrap.Node` and `sendNode` of `Haskoin.Store.Web`):
+
+| Mode | Methods |
+| --- | --- |
+| `haskoin-store`, in every mode | `getblockchaininfo`, `getnetworkinfo`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getrawmempool`, `getrawtransaction`, `sendrawtransaction`; on Bitcoin Cash Node also `getdsprooflist` |
+| `haskoin-store` reading the node's files in place | also `getrpcinfo`, at start, to find and check the node's folder |
+| `haskoin-store` with block files of its own (`--own-blocks`, or a node on another machine) | also `getblock` |
+| `haskoin-store-bootstrap --node-blocks` (the node's folder in place) | `getbestblockhash`, `getrpcinfo`, `gettxoutsetinfo` |
+| `haskoin-store-bootstrap --node-rest`, or from the store's own files | with `--node-rpc`: `getbestblockhash`, `gettxoutsetinfo`; without it, none |
+
+So a user of the RPC that the store alone may use, with every mode, is
+for Bitcoin Core
+
+```ini
+# One line: two lines for one user would keep only the methods that both name.
+rpcwhitelist=haskoin:getblockchaininfo,getnetworkinfo,getbestblockhash,getblockhash,getblockheader,getblock,getrawmempool,getrawtransaction,sendrawtransaction,getrpcinfo,gettxoutsetinfo
+```
+
+and for Bitcoin Cash Node the same list with `getdsprooflist`. Both nodes
+read the whitelists in `InitRPCAuthentication` of `src/httprpc.cpp`, and
+once one is set, any other user, the cookie's too, may call nothing
+unless the node also has `-rpcwhitelistdefault=0`.
+
+The store sends several calls in one batch, and a node refuses a whole
+batch with HTTP 403 and no body when one of its methods is not
+whitelisted (`ExecuteHTTPRPC` in `src/httprpc.cpp` of Bitcoin Core,
+`HTTPRPCRequestProcessor::ProcessHTTPRequest` in that of Bitcoin Cash
+Node). The store then says that the node does not answer its RPC, without
+the name of the method; the node's `debug.log` names it: "RPC User
+haskoin not allowed to call method …".
+
+**REST.** The node's REST interface (`-rest=1`) is needed only by
+`haskoin-store-bootstrap --node-rest`, for a node whose files this
+machine cannot read. The server never uses it.
+
+**Coin statistics.** The bootstrap checks the coins that it built against
+the node's, which needs `-coinstatsindex=1` on the node: without it, the
+bootstrap cannot be checked ([The bootstrap build](#the-bootstrap-build)).
+
+**The permissions of the node's files.** A store on the node's machine
+reads the node's `blocks` folder in place: `blk*.dat`, `rev*.dat`,
+`xor.dat` on Bitcoin Core, and the block index in `blocks/index`.
+
+- **Bitcoin Core** sets the umask 0077 when it starts, whatever it is
+  given (`SetupEnvironment` in `src/common/system.cpp`), and has no
+  option to change it. Its files can be read by its own user only. Run
+  the store as the node's user, or give it `--own-blocks` for a copy of
+  its own.
+- **Bitcoin Cash Node** does the same unless it is started with
+  `-sysperms` (`AppInitBasicSetup` in `src/init.cpp`). With it, the files
+  that it makes take the umask of its process, so a group that the
+  store's user is in can read them: for example the node's group, with
+  `UMask=0027` in the node's systemd unit. What it wrote before keeps its
+  mode: change that once, with `chmod -R g+rX` on the data directory.
+
+A store that cannot read the files does not start, and says what to do
+([Shared block files](#shared-block-files),
+[docs/shared-files.md](docs/shared-files.md)).
 
 ## Tutorial: following a wallet
 
@@ -205,7 +324,7 @@ store that is already running on `localhost:3000`.
 curl -s -o /dev/null -w '%{http_code}\n' localhost:3000/health
 ```
 
-`200` means the index is caught up with the network. While it syncs you get
+`200` means the index is caught up with its node. While it syncs you get
 `503`, and the body says which check fails.
 
 ### 2. Get the balance of a wallet
@@ -267,14 +386,14 @@ it.
 curl -X POST --data-binary @tx.hex localhost:3000/transactions
 ```
 
-The body is the signed transaction in hex. The store checks it, hands it to
-its peers and answers 202 with the transaction id at once. When a node
-announces it, usually within a second, the wallet's history shows it.
+The body is the signed transaction in hex. The store gives it to its node
+(`sendrawtransaction`), and answers 202 with the transaction id once the
+node took it. The node relays it to the network, and says over ZeroMQ
+that it took it: then the wallet's history shows it.
 
-A transaction that cannot be valid, or that a node refuses with a reason, is
-answered 400 with the reason. Posting the same transaction again is safe: it
-is handed over again, which gets a payment that the network forgot back to
-it.
+A transaction that the node refuses is answered 400 with the node's
+reason. Posting the same transaction again is safe: it goes to the node
+again, which gets a payment that the node forgot back into its mempool.
 [Publishing](#publishing) has the rest.
 
 ### 6. Stay up to date without polling
@@ -349,58 +468,20 @@ Every option has an environment variable that sets its default, which is handy
 in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 `on`/`off` and `1`/`0`. `haskoin-store --help` shows the current values.
 
-### Network and peers
+### Network and node
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `-n`, `--net` | `NET` | `bch` | Network: `btc`, `bch`, the testnets `btctest4`, `bchtest4`, `bchtest3` and `btctest` (Bitcoin testnet3, deprecated), or regtest `btcreg`, `bchreg` |
 | `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory |
-| `--blocks-dir` | `BLOCKS_DIR` | `blocks` in the folder of the network | Folder of the block files of the store, in the format of the nodes ([The block files](#the-block-files)); an empty folder for a new database |
-| `--discover` | `DISCOVER` | off | Discover peers through DNS seeds and relayed addresses; on regtest it finds none, so name a `--peer`. On by itself with no `--peer` and no `--node-rpc`; refused with `--node-rpc` |
-| `-p`, `--peer` | `PEER` | none | Connect to `HOST[:PORT]`, or to the Unix socket `unix:PATH`; repeat for more, space-separated in `PEER` |
-| `--peer-permission` | `PEER_PERMISSIONS` | none | A permission that the nodes of `--peer` grant the store with `-whitelist` or `-whitebind`, by its name there: `mempool`, `noban`, `relay`, `forcerelay`, `download` (Bitcoin Core only), `bloomfilter`, `addr`; repeat for more, comma- or space-separated in `PEER_PERMISSIONS`. With `mempool`, the store asks them for their mempools when it starts and when the pool fills again |
-| `--foreign-peers` | `FOREIGN_PEERS` | off | The nodes of `--peer` are not yours. The store validates every transaction itself, whoever names it; what is left of the difference is in [Whose word is taken](#whose-word-is-taken) |
-| `--max-peers` | `MAX_PEERS` | `20` | Most peers to connect to |
-| `--peer-timeout` | `PEER_TIMEOUT` | `30` | Seconds before a peer that is silent, or that owes blocks, is dropped |
-| `--block-stall` | `BLOCK_STALL` | `10` | Longest wait, in seconds, for a block from the syncing peer before another peer is asked too; a quick peer gets four of its recent gaps between blocks, at least 2 s |
-| `--block-ping` | `BLOCK_PING` | `5` | Seconds that a peer has to answer a ping to be asked for blocks, unless none answers in time |
-| `--max-peer-life` | `MAX_PEER_LIFE` | `172800` | Seconds after which a peer is dropped, so connections rotate. Not the peers of `--peer`, which are kept |
-| `--block-window` | `BLOCK_WINDOW` | `64` | Blocks to request from the syncing peer at a time |
+| `--blocks-dir` | `BLOCKS_DIR` | `blocks` in the folder of the network | Folder of the block files of the store, in the format of the nodes, when it keeps its own ([The block files](#the-block-files)); an empty folder for a new database |
+| `--node-rpc` | `NODE_RPC` | none: needed | JSON-RPC URL of the node to follow, such as `http://user:password@127.0.0.1:8332/`. The store takes the node's best chain and its mempool over it, unchecked, and publishes transactions through it ([The node](#the-node), [docs/node.md](docs/node.md)). Needed, with `--node-zmq` |
+| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat. A node reached this way is on this machine |
+| `--node-zmq` | `NODE_ZMQ` | none: needed | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock` (`unix:/run/node/zmq.sock` is the same): the store hears of a transaction and of a block as the node takes them. The topics to publish there are in [The node](#the-node). Needed with `--node-rpc`, and needs it |
+| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, a node on this machine is found by the log path that its `getrpcinfo` gives, and the store refuses to start if it cannot read the node's files; a node on another machine makes the store keep its own files in `--blocks-dir`. Refused with `--own-blocks` |
+| `--own-blocks` | `OWN_BLOCKS=true` | off | Keep block files of the store's own in `--blocks-dir`, taken over the node's RPC, even when the node is on this machine: a second copy of the chain |
 | `--fold-depth` | `FOLD_DEPTH` | `144` | For a store started from a bootstrap: blocks the tip layer keeps above the settled files, the deepest reorganisation it follows; 100 at least ([docs/tip-layer.md](docs/tip-layer.md)) |
 | `--fold-every` | `FOLD_EVERY` | `6` | For a store started from a bootstrap: blocks that each fold moves into the settled files |
-
-### Serving peers
-
-On by default: a store is a full participant of the network. It serves the
-peers it connects to and the peers that connect to it, and listens where the
-reference node of its network listens. `docs/full-node.md` says what a store
-serves and how to run it as a peer.
-
-| Option | Environment | Default | Meaning |
-| --- | --- | --- | --- |
-| `--no-serve` | `SERVE=false` | serves | Serve nothing and accept no connection. By default the store serves headers, blocks (from the block files), compact blocks and the mempool, and takes the blocks and transactions that peers send through its validation. It says `NODE_NETWORK`, and `NODE_WITNESS` on Bitcoin, a store started from a bootstrap too |
-| `--listen` | `LISTEN` | `0.0.0.0` on the port of the network's reference node: 8333 (`btc`, `bch`), 18333 (`btctest`, `bchtest3`), 48333 (`btctest4`), 28333 (`bchtest4`), 18444 (regtest) | Accept connections from other nodes on `HOST:PORT`, or on the Unix socket `unix:PATH`; repeat for more, space-separated in `LISTEN` |
-| `--no-listen` | `NO_LISTEN` | off | Accept no connection; still serve the peers that the store connects to |
-| `--max-inbound` | `MAX_INBOUND` | `114` | The most peers that may be connected to the store at a time, beside those it connects to; past it, one is evicted as the reference node chooses |
-| `--no-v2-transport` | `V2_TRANSPORT=false` | on | On Bitcoin, no encrypted transport (BIP 324). It is on by default, both ways, as in Bitcoin Core, and needs a libsecp256k1 with ElligatorSwift |
-
-### Validation
-
-The store validates every block and every transaction for the mempool
-([Validation](#validation)). There is nothing to turn on.
-
-| Option | Environment | Default | Meaning |
-| --- | --- | --- | --- |
-| `--utxo-commitment` | `UTXO_COMMITMENT` | off | Carry the running hash of the coin set, and check it at the heights where the network pins a commitment. It costs 10 to 18 microseconds for each coin that a block spends or makes, and one read of every coin when it is first turned on |
-| `--script-cache` | `SCRIPT_CACHE` | `200000` | Most transactions of the mempool whose scripts are remembered as run, so that a block does not run them again; about 100 bytes each |
-
-### Mempool
-
-| Option | Environment | Default | Meaning |
-| --- | --- | --- | --- |
-| `--mempool-timeout` | `MEMPOOL_TIMEOUT` | `14` | Days after which unconfirmed transactions are deleted (0 = never) |
-| `--max-mempool` | `MAX_MEMPOOL` | `0` | Megabytes of memory of the mempool, as `-maxmempool` of the node (0 = its default: 300 on Bitcoin, 320 on Bitcoin Cash) |
-| `--mempool-wait` | `MEMPOOL_WAIT` | `20` | Seconds that a peer asked for its mempool is given to name all of it, at least 1. The protocol has no word for the end of the answer, so the store waits this long before it says that its mempool is `synced` (`/health`). The node of `--node-rpc` says when it has named all of it and is not waited for. A regtest whose only node is a peer may set 1 or 2 |
 
 ### Web server and limits
 
@@ -421,11 +502,6 @@ The store validates every block and every transaction for the mempool
 | `--target-delay` | `TARGET_DELAY` | `25` | Milliseconds that a thread ready to run may wait for a core before the limit comes down |
 | `--request-queue` | `REQUEST_QUEUE` | `64` | Long requests that may wait for a slot; more are refused with 429 |
 | `--request-wait` | `REQUEST_WAIT` | `1` | Seconds that a long request may wait for a slot; then it is refused with 429 |
-| `--node-rpc` | `NODE_RPC` | none | JSON-RPC URL of a full node, such as `http://user:password@127.0.0.1:8332/`, for the store to follow: it takes the node's best chain over it, unchecked, the shared mempool mirrors the node's (`docs/mempool-mirror.md`), and every posted transaction goes to the node, whose answer is the answer (`docs/node.md`). Needs `--node-zmq`, and refuses `--peer` and `--discover`: the store then has no peers. `/health` names its RPC and its ZeroMQ socket in `nodes`, and passes the check of the peers while the RPC is connected. Without `--node-rpc`, transactions go to the peers |
-| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat |
-| `--node-zmq` | `NODE_ZMQ` | none | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock`. Start the node with `-zmqpubhashtx` and `-zmqpubhashblock` at that address, Bitcoin Core with `-zmqpubsequence` too, and Bitcoin Cash Node with `-zmqpubhashds`; for a Unix socket, Bitcoin Core wants it written `unix:/run/node/zmq.sock` and does not start with `ipc://`. The store hears of a transaction and of a block as the node takes them, and asks the node nothing on a clock (`docs/node.md`). Needed with `--node-rpc`, and needs it |
-| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node of `--node-rpc`, which the store reads in place: it keeps no block files of its own ([Shared block files](#shared-block-files)). Without it, a node on this machine is found from the log path that its `getrpcinfo` gives, and the store refuses to start, naming both options, when it cannot read the node's files. Needs `--node-rpc`; refused with `--own-blocks` |
-| `--own-blocks` | `OWN_BLOCKS=true` | off | Keep block files of the store's own in `--blocks-dir`, taken over the RPC of `--node-rpc`, even when the node is on this machine: a second copy of the chain. A node on another machine (a host that is not a loopback one) gets this without the option |
 | `--def-item-count` | `DEF_ITEM_COUNT` | `100` | Items in a list when no `limit` is given |
 | `--xpub-gap` | `XPUB_GAP` | `32` | Unused addresses kept after the last used one of each chain of an xpub; payments further away are not seen |
 | `--xpub-gap-init` | `XPUB_GAP_INIT` | `20` | Addresses looked at for an xpub with no transactions; an xpub with none used among them counts as unused |
@@ -455,181 +531,105 @@ fleet of one. Every key starts with `hs3:<network>:`.
 - **The block** is the newest that every live store has. A request is
   answered from it, from the store's view of its database at that block.
 - **The mempool** is one pool in Redis, which every answer reads. One
-  store of the fleet, the keeper, holds the mempool of the node in memory
-  and judges every transaction with it: replacement by fee, the limits of
-  the node, a full pool, double-spend proofs on Bitcoin Cash. The pool in
-  Redis follows it (`docs/mempool.md`, `docs/fleet-mempool.md`).
+  store of the fleet, the **keeper**, the one that holds a lease in
+  Redis, keeps it equal to the mempool of its own node: what the node
+  takes enters the pool, and what the node lets go leaves it. The store
+  judges nothing. When the keeper stops, the next store to find the lease
+  run out takes the keeping ([docs/mempool-mirror.md](docs/mempool-mirror.md),
+  [docs/fleet-mempool.md](docs/fleet-mempool.md)).
+- **Reading the node's mempool.** The keeper reads its node's whole
+  mempool when its subscription starts, when a message of the node was
+  lost, when Redis lost the pool, when a block was taken back, and on
+  Bitcoin Cash Node, whose messages do not say what leaves the mempool, at
+  each block. Never on a clock.
 - **A store that falls behind**, or loses Redis, answers 503 and reports
   unhealthy, and stops counting after ten seconds without a report, so
   that it holds nobody up.
 - **When Redis loses its data**, the stores notice it by an epoch key that
   is gone or changed. Each forgets the fleet tip, reports unhealthy until
-  the fleet has a tip again, and fills the pool again. Xpub entries are
-  built again as requests ask for them.
-- **The mempool survives it.** The keeper writes its mempool through to
-  its own database, as Bitcoin Core keeps `mempool.dat`: each transaction
-  that enters with the time it entered, and each that leaves, in the batch
-  of the step that changed it. Whenever it starts from the pool (when it
-  takes the keeping, when Redis lost its data, when the pool started
-  again) it judges again what Redis and its records hold together, oldest
-  first, so that what a block confirmed meanwhile leaves. So the pool
-  comes back after a restart, a new empty Redis, a `FLUSHALL`, a Redis put
-  back to an older snapshot, a store killed, and in a copy of the
-  database taken while the store runs, without any source of the
-  mempool. A crash of the whole machine can lose the last half a minute
-  of writes, which RocksDB has not made the kernel write to the disk. Only
-  the store that keeps the pool writes; the others keep the records of
-  the last time they kept it, which a load judges again
-  (`docs/mempool.md`).
-- **When the pool starts again**, after a reorganisation deeper than 50
-  blocks, the stores fill it again too, and the keeper judges its records
-  again at the new tip.
-- **Filling the pool again** is reading the whole mempool of a
-  **source**, which a store does when a source connects, when the pool
-  lost what it had, when a block is taken back, and when it gave up a
-  transaction that a node may have: ten minutes after its last reading
-  of a peer at the soonest. A node announces to its peers every
-  transaction that it takes, so a peer is read by no clock; the RPC of a
-  node is read every minute at least. A node that the store follows is a source through its RPC,
-  whatever the node allows its peers. A peer is one when its node takes the request,
-  which a node closes the connection over unless it offers Bloom filters
-  or whitelists the store with `mempool`. The store knows which from a
-  model of each peer's node (`docs/fleet-mempool.md`): tell it what your
-  nodes grant with `--peer-permission`. A store with no source says so in
-  `/health`.
-- **Your node, followed through its RPC and its ZeroMQ socket.** The
-  peer-to-peer protocol is made for strangers: a node names what it
-  takes to a peer at its own pace, Bitcoin Core about fourteen a second
-  after a first batch, so that in a burst a store is behind its node
-  for as long as the node takes to name it all. With `--node-rpc` and
-  `--node-zmq` together, the store follows that node instead of peers:
-  it takes the node's best chain over the RPC, block by block, and hears
-  of a transaction and of a block as the node takes them
-  (`-zmqpubhashtx`, `-zmqpubhashblock`, and `-zmqpubsequence` on
-  Bitcoin Core). It asks the node only when an
-  event says that something changed, never on a clock, and checks
-  nothing of what the node took: the node is the judge. It stops, and
-  fails `/health`, if the node is on another network or pruned, if the
-  node's chain leaves the settled block, or if the node gives bytes that
-  are not the block asked for. A node on the same machine shares its
-  block files: the store reads each block where the node wrote it, and
-  keeps no copy ([Shared block files](#shared-block-files)). `/health` names its RPC and its socket in
-  `nodes` of its peers section and passes the check of the peers while
-  the RPC is connected. The ZeroMQ socket only publishes, has no
-  password, and drops what a slow subscriber does not read: keep it on
-  the machine of the node; the store reads the mempool again whenever
-  something may have been lost. The store speaks the protocol itself,
-  and needs no ZeroMQ library. [docs/node.md](docs/node.md) has the
-  whole of it.
-- <a id="whose-word-is-taken"></a>**Whose word is taken.** Nobody's,
-  for whether a transaction is good: the store validates every
-  transaction itself before it offers it to the pool, the script of
-  every input included, whoever named it
-  ([Validation](#validation)). Before it validated, a store took a
-  transaction because a node of yours took it, and held back what only
-  strangers named when a script locked its coins.
-
-  | A transaction | What the store does |
-  | --- | --- |
-  | It passes the relay rules of the node and its scripts | Takes it |
-  | It does not | Refuses it, with all that spends from it (`ingest.given_up.forged`), and logs the reject string of the node |
-  | It spends an output that neither the chain nor the pool has | Holds it until the transaction that makes the output comes |
-
-  The store still takes the nodes of `--peer` for yours, and the node
-  that it follows, and any other peer for a stranger, as every
-  peer found by `--discover` is. What is left of the difference: a node
-  of yours is never disconnected for a transaction that it sent, and the
-  mempool of your node is what the store tries to end up with
-  (`docs/mempool-ingestion.md`). If the nodes that you give with `--peer`
-  are not yours, say so with `--foreign-peers`.
-
-  The peers that you give are kept. A peer of `--peer` is never dropped
-  for its age, is tried again every ten
-  seconds at most when its connection ends, for as long as it takes,
-  and has a slot kept for it meanwhile: with `--discover` too, a peer
-  found on the network never takes the place of one of yours. The only
-  reason for one of them to have no connection is that it takes none.
-
-  The store says in its log, of each peer that connects, which of the
-  two it takes it for.
+  the fleet has a tip again, and the keeper fills the pool again. Xpub
+  entries are built again as requests ask for them.
+- **The mempool survives it, and a crash of the node.** The keeper records
+  each transaction that it puts into the pool in its own database, with
+  the time it entered, and deletes the record when the transaction leaves
+  (`Haskoin.Store.Fleet.Records`). A reading of the node's mempool is
+  compared with the records and the pool together. So the pool comes back
+  after a new empty Redis, a `FLUSHALL` or a store killed. And a node
+  that crashed, which loses its mempool (both nodes write `mempool.dat`
+  only when they stop cleanly), is given back what the records hold
+  (`sendrawtransaction`). The records are written without `fsync`: a crash
+  of the whole machine can lose the last of them that the kernel had not
+  written to the disk.
+- **When the pool starts again**, after a move of the tip of more than 50
+  blocks, the keeper fills it again from its node.
+- **Double-spend proofs**, on Bitcoin Cash: the keeper reads them from its
+  node (`getdsprooflist`) when the node publishes one (`hashds`) and after
+  each reading of the mempool, and writes them whole, in one transaction
+  of Redis, to the hashes `fleet:dsproofs` (the id of each proof to the
+  proof as the node shows it) and `fleet:dsproof-tx` (the id of a
+  transaction of the pool to the id of its proof)
+  (`Haskoin.Store.Fleet.Proofs`). `/dsproof` and `/dsproof/:id` read them,
+  the second by the id of a proof or of its transaction.
 - **`/events` is the same stream on every store**, written to Redis with
   each change of the pool and each move of the tip.
 - **Xpubs** are cached for the whole fleet (`docs/xpub-indexing.md`).
 
 ### Health check
 
-A store is healthy when it has the blocks of the network: its database
-keeps up with the headers, the best header is recent, it has enough
-peers, and its database takes writes. `/health` answers 503 otherwise.
+A store is healthy when its node passes its checks, its database keeps up
+with the node's best block, that block is recent, and its database takes
+writes. `/health` answers 503 otherwise. It answers 503 too when Redis
+does not answer, with the header `Haskoin-Degraded: redis` if nothing
+else fails.
 
-A store that follows a node has no peers. The peers section of `/health`
-counts the peers of the network alone, and names the RPC and the ZeroMQ
-socket of that node in `nodes`, each with whether it is connected:
+The `node` section says how the store stands with its node
+(`Haskoin.Store.NodeHealth`):
 
 ```json
-"peers": {"count": 0, "min": 0, "min-peers": 1, "ok": true,
-          "nodes": [{"kind": "json-rpc", "connected": true}, {"kind": "zmq", "connected": true}]}
+"node": {"rpc": true, "zmq": true, "synced": true, "following": true,
+         "embedded": false, "shared": true, "ok": true, "text": "The node answers its RPC. …"}
 ```
-
-While the RPC is connected the store has enough peers whatever their
-count: `min` is then 0, and `min-peers` keeps the value of `--min-peers`.
-While it is not, `min` is `--min-peers`, as for a store without the RPC.
-
-Nothing of the mempool decides it. A store that is at the head of the
-chain answers every request rightly from what it has. `/health` still
-says when the last transaction came and how many are asked for and not
-received, each with an `ok` of its own, and the health of the store does
-not depend on them.
-
-What to know of the mempool is in the `mempool` object of `/health`. In a
-store that follows a node, it says how the mirror of the mempool of the
-keeper's node stands, as `docs/mempool-mirror.md` says; the table is
-about a store of peers:
 
 | Field | What it says |
 | --- | --- |
-| `sources` | How many nodes the store can read a whole mempool from |
-| `synced` | Whether the mempool is as full as its sources, or its peers, let it be: `true` or `false`, never unknown. With a source (a peer that gives its whole mempool, or the node of `--node-rpc`), `true` means that the store read every source and took in all that it named, and `false` that it has not yet, since it started, since its last source came after none, since Redis lost its data, or since the chain moved by more than two blocks at once, or that the fleet tip has not reached its best block since. A peer is given `--mempool-wait`, twenty seconds by default, to name its mempool; the node of `--node-rpc` says when it has. With no source, `true` means that the store has a peer, has its blocks, and the fleet tip is at its best block. A synced mempool is complete only as far as the sources allow: with no source it holds what peers announced since they connected, and with `--node-rpc` it is that node's view, which is not the whole network's either |
-| `sourced` | Whether at least one source is connected now: `sources` is above 0 |
-| `primed` | Whether the mempool has been synced at least once since the store started, as a pump is primed once it was first filled. A store that lost its source, or whose Redis lost its data, is primed and not synced |
-| `known`, `held` | How many transactions are on their way to the mempool, and how many of them the store holds |
-| `dirty` | Whether the store gave something up and is about to read its sources again |
+| `rpc` | The node answers its JSON-RPC: its last call answered. A check |
+| `zmq` | The store is subscribed to the node's ZeroMQ messages. A check |
+| `synced` | The node is out of its initial block download, as it last said. A check |
+| `following` | The store follows the node's chain: its follower has not stopped. A check. When it is `false`, `stop` says why, in one sentence |
+| `embedded` | The store runs the node itself: always `false` for now. Decides nothing |
+| `shared` | The store reads the node's block files and keeps none of its own. Decides nothing |
+| `ok` | Every check passes |
+
+Each request of `/health` makes the store ask the node how it stands
+(`getblockchaininfo`), and is answered at once from what the store knew
+before: the answer of a request shows in the next one. The checks that
+the store runs by itself, every `--health-check-interval` seconds, ask
+the node nothing.
+
+Nothing of the mempool decides the health. A store that is at the head of
+the chain answers every request rightly from what it has. `/health` still
+says when the last transaction came and how many of the node's are asked
+for and not taken in yet, each with an `ok` of its own.
+
+The `mempool` object says how the pool stands with the mempool of the
+keeper's node, as the keeper reports it to the whole fleet
+([docs/mempool-mirror.md](docs/mempool-mirror.md)):
+
+| Field | What it says |
+| --- | --- |
+| `synced` | Whether the pool holds what the node's mempool holds: `true` or `false`, never unknown |
+| `primed` | Whether the pool has been synced at least once since the store started, as a pump is primed once it was first filled. A store whose Redis lost its data is primed and not synced |
+| `known`, `held` | How many transactions are on their way to the pool, and how many of them the keeper holds |
+| `dirty` | Whether the keeper may have missed some, and is about to read the node's mempool again |
 
 To give a new store traffic only once its mempool is as full as it can
-be, wait for `synced` to be `true`. Look at `sourced` too: a store with
-no source is synced with what its peers announced since they connected,
-and lacks what they took before.
-
-`/health` has a `consensus` section, which is a check. When the store
-refuses a block that has the work of a miner, because it breaks a rule
-of the chain, the health fails (503, `ok` is `false`) until a later
-block passes every check and is connected. `sound` is `true` while
-there is no such refusal unresolved, and `last-refusal` has the hash,
-height, reason and time of the last one, kept after it was resolved.
-Miners make valid blocks: a mined block that the store refuses means
-that something went badly wrong, possibly in Haskoin. A header that
-fails its proof of work does not count. The state is kept in the
-database: after a restart, a refusal that no block cleared still fails
-the health. `docs/validation.md` has the details.
-
-```json
-"consensus": {"sound": false,
-              "last-refusal": {"hash": "00..", "height": 871234, "reason": "bad-cb-amount",
-                               "time": "2026-12-03T10:00:00Z"}}
-```
-
-`/health` also has `warnings`, when there are any: what you should put
-right in how the store is set up, a sentence each. A warning decides
-nothing, and a store with warnings is as healthy as one without. There
-is none now: the one there was, the RPC of a node without its ZeroMQ
-socket, stops the store at start.
+be, wait for `synced` to be `true`.
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--max-lagging-blocks` | `MAX_LAGGING_BLOCKS` | `3` | Most blocks the index may lag behind the headers |
-| `--max-pending-txs` | `MAX_PENDING_TXS` | `10000` | Most transactions requested from peers and not received yet, for the check `pending-txs`, which does not decide the health of the store |
-| `--min-peers` | `MIN_PEERS` | `1` | Fewest connected peers; the node of `--node-rpc` is no peer, and none is needed while its RPC is connected |
-| `--block-timeout` | `BLOCK_TIMEOUT` | `14400` | Most seconds since the last block |
+| `--max-lagging-blocks` | `MAX_LAGGING_BLOCKS` | `3` | Most blocks the database may lag behind the node's best block |
+| `--max-pending-txs` | `MAX_PENDING_TXS` | `10000` | Most transactions of the node's mempool asked for and not taken in yet, past which `pending-txs` is not ok; it does not decide the health of the store |
+| `--block-timeout` | `BLOCK_TIMEOUT` | `14400` | Most seconds since the node's best block was made |
 | `--tx-timeout` | `TX_TIMEOUT` | `1800` | Most seconds since the last transaction, for the check `last-tx`, which does not decide the health of the store |
 | `--health-check-interval` | `HEALTH_CHECK_INTERVAL` | `1` | Seconds between checks; there is one at each new block too |
 
@@ -844,15 +844,18 @@ looks at the client's address, and WebSocket events work the same.
 | --- | --- |
 | Blocks | `/block/best`, `/block/latest`, `/block/:hash`, `/blocks`, `/block/height/:h`, `/block/heights`, `/block/time/:t`, `/block/mtp/:t`, each with a `/raw` variant where it makes sense |
 | Transactions | `/transaction/:txid`, `/transactions`, `/transactions/block/:hash`, `/transaction/:txid/after/:height`, `POST /transactions`, `/raw` variants |
-| Mempool | `/mempool`; on Bitcoin Cash `/dsproof` and `/dsproof/:id` (double-spend proofs, as `getdsprooflist` and `getdsproof`, `docs/mempool.md`) |
+| Mempool | `/mempool`; on Bitcoin Cash `/dsproof` and `/dsproof/:id` (double-spend proofs, as `getdsprooflist` and `getdsproof` of the node, [Redis: the fleet](#redis-the-fleet)) |
 | Addresses | `/address/:addr/{transactions,transactions/full,balance,unspent}` and the multi-address forms `/address/{transactions,transactions/full,balances,unspent}?addresses=…` |
 | Xpubs | `/xpub/:xpub`, `/xpub/:xpub/{transactions,transactions/full,balances,unspent}`, `DELETE /xpub/:xpub` (drop from cache); `derive=legacy\|compat\|segwit` picks the address type (`normal`, the old name of `legacy`, still works) |
 | Tokens | `/address/:addr/tokens`, `/token/:category/{holders,unspent,transactions}`; outputs, inputs and UTXO have a `token` field on Bitcoin Cash (`docs/cashtokens.md`) |
-| Network | `/peers`, `/health` (503 when unhealthy, Redis included), `/dbstats` |
+| Store | `/health` (503 when unhealthy, Redis included), `/dbstats` |
 | Events | `/events`, as JSON lines over HTTP or as a WebSocket; `after=` resumes, and a WebSocket client can filter by address, xpub or Bloom filter |
 | Blockchain.info | `/blockchain/multiaddr`, `/blockchain/balance`, `/blockchain/rawaddr/:addr`, `/blockchain/unspent`, `/blockchain/rawtx/:txid`, `/blockchain/rawblock/:hash`, `/blockchain/latestblock`, `/blockchain/unconfirmed-transactions`, `/blockchain/export-history`, `/blockchain/q/…` |
 
-Turn off the Blockchain.info endpoints with `--no-blockchain-info`. The xpub
+Turn off the Blockchain.info endpoints with `--no-blockchain-info`. They
+keep the API of Blockchain.info as it is, field for field. `connected`
+in `info` of `/blockchain/multiaddr`, the count of the server's peers, is
+always 0: the store has no peers, it follows its node. The xpub
 endpoints are always on: they answer from the fleet's cache in Redis.
 
 ### Tokens of Bitcoin Cash
@@ -937,46 +940,36 @@ answer.
 ## How it works
 
 ```
-peers ──► haskoin-node ──► block store ──► RocksDB ──► web server ──► clients
-                │               │             ▲
-                └─ headers      └─ events ──► cache ◄──► Redis ◄──► other stores
+            RPC, ZeroMQ
+full node ─────────────► follower ──► RocksDB ──► web server ──► clients
+    │                                                 ▲
+    └──────────────────► mirror ──► Redis: tip, pool, cache ◄──► other stores
 ```
 
-- **haskoin-node** keeps a pool of peers and syncs block headers.
-- The **block store** downloads blocks from one peer at a time, and
-  transactions from all of them, which it hands to the fleet's pool. Each
-  block is one atomic RocksDB batch, so a crash never leaves a half-written block.
+- The **follower** (`Haskoin.Store.Follower`) walks the node's best
+  chain. When the node says that its chain moved, it asks the node's RPC
+  where the chain is, takes back the blocks that the node left, and
+  imports the blocks that it lacks, each read from the node's files in
+  place or with `getblock` ([docs/node.md](docs/node.md)). It checks no
+  rule of the chain: only that the bytes are the block that it asked for.
+  Each block is one atomic RocksDB batch, so a crash never leaves a
+  half-written block.
 - **A block is imported in stages**, so that a full block takes a second
   or two: what it needs is worked out on all cores, everything it will
   read is read from RocksDB ahead of time, many keys at once, and then the
-  rules run in memory. See [Importing a block](#importing-a-block).
-- **The database holds the chain alone.** A transaction from a peer goes
-  to the pool that the fleet shares in Redis, which is the mempool;
-  RocksDB has no mempool of its own.
-- **A peer is asked only for blocks that it has announced:** it sent the
-  header of the block or of a later one, or gave a height at least that of
-  the block when it connected. A peer asked for a block that it does not
-  have yet answers nothing.
-- **A peer is pinged before it is asked.** The peers that have the block
-  are pinged at once, and the first to answer is asked. One that takes
-  longer than `--block-ping` seconds is asked only if none answers in
-  time. This costs each new block one round trip to the quickest peer.
-- **A peer that does not deliver is passed over, not waited for.** If the
-  peer that was asked sends nothing for four of its recent gaps between
-  blocks, at least two seconds and at most `--block-stall` seconds,
-  another is found the same way and asked for the same blocks, and
-  whichever delivers first is taken. A store that imports hundreds of
-  blocks a second so notices a quiet peer in two seconds, while a peer
-  that takes seconds over each large block is not passed over for it. The stall doubles each time, up to
-  `--peer-timeout`, so that a slow link still gets its blocks; a peer that
-  still owes blocks after `--peer-timeout` is disconnected.
-- **Reorganisations** are handled by reverting blocks until the best block
-  is back on the main chain of headers. When the best header moves to
-  another branch, the blocks asked for that the new chain does not have
-  are given up at once, and the new branch is asked for: a node says
-  nothing when asked for a block of a branch that it marked invalid, and
-  the store would otherwise wait `--peer-timeout` for it. The peer is not
-  disconnected for those blocks.
+  rules of the indexes run in memory. See
+  [Importing a block](#importing-a-block).
+- The **mirror** (`Haskoin.Store.Mirror.Run`), in the store that keeps the
+  pool, keeps the pool that the fleet shares in Redis equal to the node's
+  mempool ([docs/mempool-mirror.md](docs/mempool-mirror.md)).
+- **The database holds the chain alone.** The mempool is the pool in
+  Redis; RocksDB has no mempool of its own.
+- **Reorganisations** are the node's: the follower takes back blocks until
+  its tip is on the node's chain, then imports the node's blocks. It
+  stops, and fails `/health`, if the node is on another network or
+  pruned, if the node's chain leaves the settled block (which the store
+  cannot take back), or if the node gives bytes that are not the block
+  asked for ([docs/node.md](docs/node.md), "What stops the store").
 - The **web server** answers from the view of RocksDB at the fleet tip,
   with the fleet's pool in Redis on top, and xpubs from their cache in
   Redis.
@@ -988,20 +981,17 @@ A full block of Bitcoin, 4,000 transactions, took a store of mainnet 13 to
 into some 30,000 reads of RocksDB, made one after another from one thread,
 many of them of a key that had just been read.
 
-Now a block goes through five stages:
+Now a block goes through four stages:
 
 1. **Prepare:** the hash of each transaction, the address of each output
    and the sizes, from the block alone, on all cores.
 2. **Read ahead:** every key of the chain that the rules will read, with
    RocksDB multi-gets, eight at a time for each core, into a cache that
    belongs to the batch. Each key is read once.
-3. **Validate:** the rules of the network, with the coins that were read,
-   the scripts on all cores ([Validation](#validation)). A block that
-   fails stops here, and nothing of it is written.
-4. **Apply:** the rules of the indexes, one transaction after another, as
-   before, with the coins that validation said the block spends. They
-   find everything in memory.
-5. **Write:** one atomic batch, as before, serialised on all cores and
+3. **Apply:** the rules of the indexes, one transaction after another, as
+   before, with the coins that were read ahead. They find everything in
+   memory.
+4. **Write:** one atomic batch, as before, serialised on all cores and
    handed to RocksDB a buffer of 256 KiB at a time.
 
 The balances of the addresses of a block and the spenders of the outputs
@@ -1010,14 +1000,15 @@ are not read. The block writes how they change, as RocksDB merge records,
 and RocksDB works out the values when they are read. On a store of mainnet
 they were more than half of the read ahead.
 
-- **The indexes read nothing to check a block.** Validation does that,
-  from the coins that the block spends, which the import reads anyway. No
-  spender of the chain is read, and no output that the block itself makes,
-  but where the node checks BIP 30 (every block of a regtest of Bitcoin,
-  none of its main network today). Only a coinbase is looked up in the
-  chain in case it is confirmed already, as two of 2010 were.
-- **What keeps the store's own data right stays:** the order in which
-  transactions are applied. Reverts check what they always did.
+- **Nothing is read to check a block.** The node validated it, and the
+  store checks no rule of the chain. No spender of the chain is read, and
+  no output that the block itself makes: the rules find it in the changes
+  of the batch. Only a coinbase is looked up in the chain in case it is
+  confirmed already, as two of 2010 were: that is data, not a check.
+- **What keeps the store's own data right stays:** the unspent outputs
+  that the block spends, which the balances and the indexes are made
+  from, and the order in which transactions are applied. Reverts check
+  what they always did.
 
 Measured with `haskoin-store-bench import`, on four cores of an AMD Ryzen
 9 3900X, with a database of a million unspent outputs on tmpfs and blocks
@@ -1052,91 +1043,33 @@ being made together.
 not done, with the reason for each.
 The stages are timed for StatsD: see [StatsD](#statsd).
 
-### Validation
-
-Before a block changes the database, the store validates it against its
-own coins, and before a transaction is offered to the pool, the store
-validates it too. `docs/validation.md` has all of it; in short:
-
-| What | What is checked |
-| --- | --- |
-| A block within 100 of the tip | Every rule of the reference node, the script of every input included |
-| A block under more than 100 blocks of valid work | Every rule that runs no script: sizes, the coinbase, lock times, amounts and fees, the order of transactions, tokens, and that every input spends a coin that is there |
-| A block below the anchor of its network | Its Merkle root, and that every input spends a coin that is there |
-| A transaction for the mempool | The relay rules of the node and the script of every input |
-
-- **The reference nodes** are Bitcoin Core 32.1 on Bitcoin and Bitcoin
-  Cash Node 29.2.0 on Bitcoin Cash. The rules are those of haskoin-core,
-  under which a block of today is mined. The **anchor** of a network is
-  the first block under those rules: block 709,632 of Bitcoin and 951,145
-  of Bitcoin Cash, and the genesis block of a regtest.
-- **Hybrid validation.** The scripts of a block that is under more than
-  100 blocks of the best valid chain of headers are not run. This is
-  what lets a store sync a chain in hours. What it trades: a block with
-  a bad script is accepted once 101 blocks of work are on top of it,
-  which costs whoever mines them the reward of each.
-- **A block that fails** writes nothing. It is marked invalid in the
-  database, with what builds on it, the peer that sent it is disconnected,
-  and the reject string of the node is in the log, such as
-  `bad-cb-amount`. If the store had left another branch for the one that
-  fails, it goes back to it, from its own block files.
-- **The rules that need a mempool** are those of the mempool of the node
-  that the keeper holds (`docs/mempool.md`). A store that is not the
-  keeper sends every transaction to it through an inbox in Redis, and
-  answers with its verdict.
-- **`/health` says what was validated**, in `validation`: the anchor,
-  from which height this database validated its chain at each level, the
-  tip, and the blocks that it refused. A database that an older store
-  wrote was not validated below the block where this store took over.
-
-`haskoin-store-bench validate` measures what validation adds to the
-import of a full block ([Measurements for importing blocks](#measurements-for-importing-blocks)).
-
 ### Publishing
 
-The store does not check scripts, so a transaction that a client posts
-never goes into its mempool directly: anyone could show a payment that will
-never confirm. It is handed over, and comes in when a node announces it.
+A transaction that a client posts (`POST /transactions`) goes to the node
+that the store follows (`sendrawtransaction`), and the answer is what the
+node said (`Haskoin.Store.Web.Publish`):
 
-- **Judged by the mempool of the fleet first**, when the fleet has a
-  keeper: as `sendrawtransaction` of the node judges it, every script
-  run. What the node would refuse is answered 400 with the node's
-  message, and nothing is sent; what it takes enters the pool and is
-  handed over as below, without the checks of the next point.
-- **Checked otherwise**: that the inputs exist and are not spent, that a
-  coinbase is old enough, the amounts, the lock time, the version, that
-  the input scripts only push data in its shortest form, the tokens of
-  Bitcoin Cash, the size and the dust rule of relay, and the signature of
-  every coin that is locked to one key. A transaction that fails is
-  refused with the reason, and nothing is sent.
-- **Handed to every peer, each on a connection of its own**, and answered
-  202 as soon as they took it. The store does not wait to see what the
-  network makes of it. A node does not announce a transaction to the
-  connection that gave it; on those the store syncs from it hears of it as
-  of any transaction, and imports it the same way.
-- **Over the RPC of a node, when the store has it.** With `--node-rpc`
-  the store gives the transaction to the node that it follows over its
-  RPC instead. The node checks everything and says why it refuses. Such a
-  store has no peers to give it to if the node does not answer.
-- **To a peer, only what the store verified.** A peer that is sent a
-  transaction it finds invalid may close every connection of the store,
-  and Bitcoin Cash Node does. So, when no keeper judged it, a transaction
-  with an input that the store cannot verify, a script that is not a key
-  or a multisig, is refused unless there is an RPC to send it over; and so
-  are the transactions that were measured to cost the store its
-  connections.
-- **Whitelist the store on your nodes** (`-whitelist` in Bitcoin Core and
-  Bitcoin Cash Node), and tell the store what they grant
-  (`--peer-permission`). A node announces to a whitelisted peer without
-  delay, so the transaction shows in the store at once; otherwise Bitcoin
-  Core takes five seconds on average. When a node takes transactions
-  faster than it names them, which for Bitcoin Core is more than
-  fourteen a second for a while, the store has them at its next reading
-  of the node's mempool, every thirty seconds while transactions come. And a node never closes the
-  connections of a whitelisted peer.
+| What happened | Answer |
+| --- | --- |
+| The store has the transaction in a block | 200 with its id; nothing is sent |
+| The node took it, or had it | 202 with its id and "A full node took the transaction." |
+| The node refused it | 400 with "A node refused the transaction: " and the node's reason |
+| The node did not answer | 500 |
 
-`docs/publishing.md` has the design, and what was measured on Bitcoin
-Core and Bitcoin Cash Node.
+- **The node judges.** The store checks nothing of the transaction
+  itself: a check of its own could only disagree with the node, and the
+  node's answer is the one that counts. The node runs every script,
+  holds the transaction to its own rules of relay, and relays what it
+  takes to its peers.
+- **No waiting for the echo.** The answer does not wait for the
+  transaction to come into the pool. The pool has it a moment after the
+  node took it, when the node says so over ZeroMQ and the keeper fetches
+  it. A 202 says that the node took the transaction, not that the
+  network did.
+- **Nowhere else to send it.** The store is no peer of any node, so when
+  its node does not answer, the transaction is not sent at all.
+
+`docs/publishing.md` has the design.
 
 ### The database
 
@@ -1150,8 +1083,9 @@ RocksDB holds the chain alone. The mempool is the fleet's pool in Redis.
   shares, and are applied on top of the chain when a query is answered.
   A reverted block's transactions leave RocksDB; the tip move hands them
   back to the pool.
-- **A transaction that leaves the mempool unconfirmed is forgotten**: it was
-  replaced, double-spent by a block, or too old. The API answers 404 for
+- **A transaction that leaves the mempool unconfirmed is forgotten**: the
+  node replaced it, a block spent its coins, or the node let it go. The
+  store expires nothing by a clock of its own. The API answers 404 for
   it, or 410, with the transaction that won, for one that a block replaced
   in the last 2016 blocks.
 - **Each request reads one snapshot** of the database, at the fleet tip, so
@@ -1170,10 +1104,11 @@ The layout of the keys is described in `Haskoin.Store.Database.Types`.
 ### The block files
 
 A store that follows a node on its machine reads the node's block files
-([Shared block files](#shared-block-files)). Any other store, a store of
-peers, one whose node is on another machine, or one started with
-`--own-blocks`, keeps every block that it imports, and the coins that
-each block spent, in a folder of its own: `blk*.dat` and `rev*.dat`, byte
+([Shared block files](#shared-block-files)). A store whose node is on
+another machine, or one started with `--own-blocks`, takes each block
+over the node's RPC (`getblock`), and keeps every block that it imports,
+and the coins that each block spent, in a folder of its own: `blk*.dat`
+and `rev*.dat`, byte
 for byte as Bitcoin Core and Bitcoin Cash Node write them, with an
 `xor.dat` key of its own on Bitcoin. The database says where each block
 is, and a raw block (`/block/:hash/raw`,
@@ -1209,7 +1144,10 @@ holds the node's best block, and its block index is beside it).
 - **A node on this machine whose files the store cannot read**: the
   store does not start, and says to give the folder with
   `--node-blocks`, to let its user read the node's data directory, or to
-  pass `--own-blocks` for a second copy of the chain.
+  pass `--own-blocks` for a second copy of the chain. Bitcoin Core makes
+  its files readable by its own user only, so the store runs as that
+  user; Bitcoin Cash Node can share them with a group (`-sysperms`):
+  see the permissions in [The node](#the-node).
 - **The bootstrap reads the same files**: `haskoin-store-bootstrap
   --node-blocks` builds the store from the node's folder in place, and the
   store then follows the node from the same files (below).
@@ -1258,48 +1196,60 @@ NODE_RPC=http://user:password@127.0.0.1:8332 \
 It reads the node's block and undo files where they are, and copies
 nothing: the store that follows the node then reads the same files
 ([Shared block files](#shared-block-files)). It reads every block on
-every core, in no order, and writes the *settled files*: flat files with the place of every
-transaction, the spender of every output, the transaction ids and the
-record of every address. Then it reads the blocks a second time for the
-outputs that nothing spends, hashes them into the commitment that both
-nodes compute
-(`gettxoutsetinfo muhash` or `ecmh`, with `-coinstatsindex=1`), compares,
-and only then writes them to the database, with the place of every block.
+every core, in no order, and writes the *settled files*: flat files with
+the place of every transaction, the spender of every output, the
+transaction ids and the record of every address. Then it reads the blocks
+a second time for the outputs that nothing spends, counts them and sums
+their amounts, compares both with what the node says of its own coins at
+that height (`gettxoutsetinfo none HEIGHT`), and only then writes them to
+the database, with the place of every block.
 
-- **What it is for today**: the files and the coins that the next
-  versions of the store start from. `haskoin-store` does not answer from
-  the settled files yet, and a store bootstrapped this way has no
-  transactions or addresses in its database: do not point a server of this
-  version at it.
-- **What it checks**: the merkle root of every block, the work of every
-  header, that every input spends an output that exists and is spent once,
-  and the commitment of the coins against the node. It runs no script: the
-  store follows the rule that no script is run under more than 100 blocks
-  of work.
+- **What it gives**: a store that answers from the settled files for the
+  history, and from its database for the blocks above them (the tip
+  layer). Start `haskoin-store` on the same `--dir`, following the same
+  node ([docs/settled-api.md](docs/settled-api.md) says what the settled
+  files cannot answer yet).
+- **What it checks**: the merkle root of every block, that every input
+  spends an output that exists and is spent once, that each undo record
+  is that of its block and agrees with the outputs, and the count and the
+  amount of the coins against the node. It checks no proof of work and
+  runs no script: the node judged every block.
 - **What it needs**: the node's `blocks` folder, not pruned, written by
   Bitcoin Core 0.15 or later or by Bitcoin Cash Node, readable by the
-  program, and the node's RPC (`--node-rpc`): the program checks that the
-  folder is the node's, and asks the node to flush once it has read the
-  files, so that a node that starts again cannot change what it read. It
-  needs about a tenth of the folder's room for the settled files and three
-  tenths for temporary files (`--build-dir`).
-- **A node on another machine**: `--node-rest URL` takes the blocks from
-  its REST interface into block files of the store's own, in
-  `--blocks-dir`.
+  program (the permissions are those of [The node](#the-node)), and the
+  node's RPC (`--node-rpc`): the program checks that the folder is the
+  node's, and asks the node to flush once it has read the files, so that
+  a node that starts again cannot change what it read. The check of the
+  coins needs `-coinstatsindex=1` on the node.
+- **A node whose files this machine cannot read**: `--node-rest URL`
+  takes the blocks from its REST interface (`-rest=1`) into block files of
+  the store's own, in `--blocks-dir`. The store keeps its own files from
+  then on: start it with `--own-blocks` if its node is on this machine,
+  since the database records where its blocks are.
 
-A store with no node of its own takes the blocks from the peer-to-peer
-network instead: `--peer HOST:PORT` (repeat it) or `--discover`. The
-headers come first, the blocks below the best header less `--margin` then
-come from every peer at once, in any order, and the store makes the undo
-records itself, by a join of every input with the output that it spends.
-Without `--node-rpc`, and with no commitment pinned at that height, the
-program says plainly that the coins are unverified.
+Without `--node-rpc`, the coins are not checked, and the program says
+plainly that they are unverified.
 
-Every option has an environment variable, named as those of the server:
-`NET`, `NODE_BLOCKS`, `NODE_REST`, `PEER`, `DISCOVER`, `DIR`,
-`BLOCKS_DIR`, `BUILD_DIR`, `CORES`, `MEMORY`, `MARGIN`, `NODE_RPC`,
-`NODE_RPC_SOCKET`, `KEEP` and `BENCH`. Give the RPC as `NODE_RPC` to keep
-its password out of the list of processes. The command line wins.
+| Option | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--net` | `NET` | none: needed | Network of the node |
+| `--node-blocks` | `NODE_BLOCKS` | none | The `blocks` folder of a node on this machine, read in place: nothing is copied, and the store then reads the same files. Needs `--node-rpc`. Without it, the block files already in the store's folder |
+| `--node-rest` | `NODE_REST` | none | The REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
+| `--dir` | `DIR` | none: needed | Data directory of the store, as `--dir` of `haskoin-store` |
+| `--blocks-dir` | `BLOCKS_DIR` | `DIR/NET/blocks` | Folder of the store's block files |
+| `--build-dir` | `BUILD_DIR` | `DIR/NET/bootstrap` | Folder of the temporary files, removed at the end |
+| `--cores` | `CORES` | all | Cores to use |
+| `--memory` | `MEMORY` | half of what is available | Memory to use, such as `24G` |
+| `--margin` | `MARGIN` | `100` | Blocks below the best block of the files where the bootstrap ends |
+| `--node-rpc` | `NODE_RPC` | none | RPC of the node, such as `http://user:password@127.0.0.1:8332`, to check the coins against |
+| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket of that RPC |
+| `--keep` | `KEEP` | off | Keep the temporary files at the end |
+| `--bench` | `BENCH` | off | Print the cost of each step at the end |
+
+Give the RPC as `NODE_RPC` to keep its password out of the list of
+processes. The command line wins. An empty variable counts as unset, and
+one that does not parse stops the program with its name, where the
+server takes the default.
 
 `docs/bootstrap.md` has every step, the formats, what is checked and what
 is trusted, what was measured, and what is not written yet.
@@ -1382,24 +1332,18 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 
 | Module | What it does |
 | --- | --- |
-| `Haskoin.Store.BlockStore` | Downloads and imports blocks, and hands transactions from peers to the fleet's pool |
-| `Haskoin.Store.BlockStore.Sync` | The state of the block download, as a pure state machine |
-| `Haskoin.Store.BlockStore.Pending` | Transactions that peers announce, on their way to the pool |
-| `Haskoin.Store.BlockStore.Import` | The importer that both the block store and the follower write blocks with: the import, its metrics, the fold of the settled files |
+| `Haskoin.Store.BlockStore.Import` | The importer that the follower writes blocks with: the import, its metrics, the fold of the settled files |
 | `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
-| `Haskoin.Store.Follower` | The follower of a store that follows a node: the walk on events, its stops, and the chain that the web server reads |
-| `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool in a store that follows a node: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
+| `Haskoin.Store.Follower` | The follower: the walk on events, its stops, and the chain that the web server reads |
+| `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
+| `Haskoin.Store.Mirror.Node` | What the mirror asks the node: its mempool, its transactions, the transactions given back, the double-spend proofs |
 | `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
+| `Haskoin.Store.NodeRpc`, `Haskoin.Store.NodeZmq` | The JSON-RPC client of a node, and a ZeroMQ subscriber written on the store's own sockets, with no library |
 | `Haskoin.Store.Node.Locate` | Whether a store shares the block files of its node, and where they are: the rule, pure, and the check of a folder |
 | `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
 | `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved, what may be folded |
 | `Haskoin.Store.Manager.Files` | Where a store reads its blocks, decided at its start, and the start of the watch |
-| `Haskoin.Store.Logic` | The rules that import and revert blocks, with validation first (`acceptBlock`) |
-| `Haskoin.Store.Validate` | The store as a full node: the coins and the context that the rules of haskoin-core ask for, the class of a refusal, the seam for the policy of the mempool |
-| `Haskoin.Store.Validate.Chain` | The best chain of headers with no block that failed, which the store follows: the node's, which keeps the marks |
-| `Haskoin.Store.Validate.ScriptCache` | The transactions whose scripts were run when they came to the mempool |
-| `Haskoin.Store.Validate.State` | What the database keeps for validation: the state of the rules after each block, the blocks that failed, what was validated |
-| `Haskoin.Store.Validate.Coins`, `Haskoin.Store.Validate.Status` | The hash of the coin set of a database, and what `/health` says of validation |
+| `Haskoin.Store.Logic` | The rules that import and revert blocks, which check nothing of the chain |
 | `Haskoin.Store.Database.Writer` | A batch of writes, with its read cache and its reads ahead |
 | `Haskoin.Store.Database.Table` | The hash tables of a batch, whose keys are hashed quickly |
 | `Haskoin.Store.Database.Merge` | The merge operators of balances and spenders, which are C functions (`cbits/`) |
@@ -1411,9 +1355,9 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
 | `Haskoin.Store.Database.Version` | The version of the database, and the refusal of any other |
 | `Haskoin.Store.Bootstrap` | The bootstrap build: the steps, their markers, the check of the coins and the hand-over |
-| `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, hashed, and loaded into the database |
-| `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, its log path, a flush of its files, and what its coins hash to |
-| `Haskoin.Store.Bootstrap.Peers` | The blocks of the peer-to-peer network into block files, and the undo records made by a join of every input with its output |
+| `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, counted with their amounts, and loaded into the database |
+| `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, its log path, a flush of its files, and the count and amount of its coins |
+| `Haskoin.Store.Bootstrap.Rest` | The blocks of a node's REST interface into block files, and the undo records completed by a join of every input with the transaction that it spends |
 | `Haskoin.Store.Settled.Build.*` | The settled files, step by step: the scan, the join of spends and outputs, the ids, the addresses |
 | `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |
 | `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |
@@ -1430,8 +1374,9 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Fleet.Member`, `Haskoin.Store.Fleet.XPub` | A fleet, and its cache |
 | `Haskoin.Store.Fleet`, `Haskoin.Store.Fleet.Pool` | The rules of the fleet tip and of the pool, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step |
-| `Haskoin.Store.Keeper`, `Haskoin.Store.Fleet.Keeper` | The mempool of the node, held by the one store that keeps the pool, and the pool in Redis made to follow it |
-| `Haskoin.Store.Fleet.Records` | The keeper's mempool written through to its database, so that the pool survives a loss of Redis |
+| `Haskoin.Store.Fleet.Lease` | The lease in Redis that makes one store of the fleet the keeper of the pool |
+| `Haskoin.Store.Fleet.Records` | The keeper's records of the pool in its own database, so that the pool survives a loss of Redis and a crash of the node |
+| `Haskoin.Store.Fleet.Proofs` | The double-spend proofs of the pool in Redis, as Bitcoin Cash Node shows them |
 | `Haskoin.Store.Fleet.Atomic` | A decision made in Haskell from what Redis says, and carried out only if Redis still says the same |
 | `Haskoin.Store.Fleet.Atomic.Cells` | What a write does to one cell, said once, with the proof that a decision sees its own writes as the model of Redis has them |
 | `Haskoin.Store.Fleet.Atomic.Keys` | The questions and writes of a decision, with the kind of each key in its type |
@@ -1449,14 +1394,14 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Exception` | Handlers that let a thread be stopped, and cleanups that cannot be cut short |
 | `Haskoin.Store.Manager` | Wires a store together from its two halves |
 | `Haskoin.Store.Manager.Fleet` | The half that stays: RocksDB, the watch on its stalls, the fleet in Redis |
-| `Haskoin.Store.Manager.Node` | The half of each mode: the follower and the link, or the peer-to-peer node and the validation; the path into the pool in both |
+| `Haskoin.Store.Manager.Node` | The half that follows the node: the link, the follower, the watch of the node's files, the mirror |
 | `Haskoin.Store.Manager.Config` | The configuration of a store, which both halves read |
 | `Haskoin.Store.ChainView` | The chain as the web server reads it, whatever its source |
-| `Haskoin.Store.NodeHealth` | What `/health` and `/peers` read of the peers, the node and the mempool |
+| `Haskoin.Store.NodeHealth` | What `/health` reads of the node, the follower and the mirror, and the body of its answer |
 | `Haskoin.Store.Startup` | Errors that stop the store from starting, said so an operator can act |
 | `Haskoin.Store.Log` | The log of the store: a plain record of a level, a tag and a function that writes a line, to standard error by default |
 | `Haskoin.Store.Outage` | Logs once that Redis or another dependency stopped working, and once that it is back |
-| `Haskoin.Store.Web.Publish` | Checking a transaction and handing it to the peers, or to a full node over RPC |
+| `Haskoin.Store.Web.Publish` | Giving a posted transaction to the node over its RPC, and the answer from what the node said |
 
 The tests hold the cache to the queries of `Query.Pooled` at the fleet tip
 with the pool: every cached entry equals what they give, after random
@@ -1489,39 +1434,25 @@ The check runs every second, and at once when a block arrives, so what
 `/health` answers is at most a second old. Redis is asked every five
 seconds.
 
-The checks are: how far the index is behind the headers, the age of the
-last block and of the last transaction, the transactions waiting to be
-imported, the connected peers, the database, and Redis (`"redis"` in the
-JSON).
+The checks are: the node (`"node"`), how far the database is behind the
+node's best block, the age of that block and of the last transaction,
+the transactions of the node's mempool asked for and not taken in yet,
+the database, and Redis (`"redis"` in the JSON). The age of the last
+transaction and the transactions on their way decide nothing.
 
 **Each check says in words what it found**, in its `"text"`, and the
 `"text"` at the top says what that means for the whole store, such as:
 
-> The store is not healthy. The database is 4 blocks behind the best
-> header, at height 688,798, more than the 2 allowed: the store is
-> syncing, or cannot import blocks fast enough.
+> The store is not healthy. The node is in its initial block download:
+> its chain is behind the network's, and so is the store's.
 
 They are for people looking at a store; a program should read `"ok"` and
 the numbers, as the wording may change.
 
-**What the store validated** is in `"validation"`, and is no check:
-`"validated-from"` has the height from which this database validated the
-chain that it holds, at each level (`"coins"`, `"rules"`, `"scripts"`),
-with the anchor of the network, the tip, the blocks marked invalid and
-what the store refused since it started ([Validation](#validation)).
-
-**The mempool of the nodes** is in `"mempool"`: `"sources"` is how many
-things the store can read a whole mempool from again, `"dirty"` whether it
-may have missed transactions and has not read a source since, and `"known"`
-and `"held"` how many transaction ids are on their way to the shared
-mempool and how many are held. It is no check and has no `"ok"`: a store
-with no source is healthy. But a node announces a transaction to a peer
-once, so such a store shows fewer unconfirmed transactions than its node
-after it missed some, until a block has them, and the `"text"` at the top
-says so. A source is the RPC of a node (`--node-rpc`), or a peer whose node
-gives its mempool when asked: for Bitcoin Core, one that whitelists the
-store with the permission `mempool`, named with `--peer` and declared with
-`--peer-permission mempool` (`docs/mempool-ingestion.md`).
+**The node** is in `"node"`, and **the mempool** in `"mempool"`: both are
+described in [Health check](#health-check). The mempool is no check: a
+store whose pool is not synced yet is healthy, and the `"text"` at the
+top says that the pool is not synced.
 
 **The database** is in `"database"`, as RocksDB reports it every five
 seconds: `"writes"` is `flowing`, `delayed` or `stopped`, with
@@ -1559,8 +1490,8 @@ design.
 - **What is limited:** the long routes, those that answer lists, whole
   blocks and xpubs. Each holds a slot until its last byte is sent.
   Requests for one thing by its key, such as a transaction or a balance,
-  and those that read nothing from the database, such as `/health`,
-  `/peers` and `/events`, are not limited.
+  and those that read nothing from the database, such as `/health` and
+  `/events`, are not limited.
 - **The limit adapts.** A probe on each core notes how late a woken
   thread runs, less the pauses of GHC's collector: a hundred times a
   second while long requests run, four times while none does, so that an
@@ -1613,7 +1544,7 @@ With `--statsd`, the store reports:
 | `web.*` | Timing of every kind of request |
 | `web.reruns` | Requests answered again because a cached xpub that they read changed meanwhile |
 | `db.*` | Database reads |
-| `store.*` | Block and header heights and other gauges |
+| `store.*` | The height of the best block, and the import of each block |
 | `fleet.cache.*` | What a server of a fleet does with the fleet's cache of xpubs |
 | `rts.*` | GHC's garbage collector |
 
@@ -1662,8 +1593,6 @@ The metrics of the block store:
 | Metric | Kind | Meaning |
 | --- | --- | --- |
 | `store.blocks` | gauge | Height of the best block |
-| `store.headers` | gauge | Height of the best header |
-| `store.peers` | gauge | Peers online |
 | `store.block` | timing | Milliseconds to import a block, with publishing its events |
 | `store.block_prepare` | timing | Of those, working out what the import needs of the block |
 | `store.block_prefetch` | timing | Reading ahead what the rules will read |
@@ -1672,16 +1601,12 @@ The metrics of the block store:
 | `store.block_read_balances` | timing | Zero since database version 23: a block no longer reads balances |
 | `store.block_apply` | timing | The rules, in memory |
 | `store.block_write` | timing | Writing the batch to RocksDB |
-| `store.block_validate` | timing | Validating the block, its scripts too |
-| `store.block_scripts` | timing | Of that, the scripts, on all cores |
-| `store.scripts_run`, `store.scripts_cached` | counter | Scripts of inputs of blocks that were run, and inputs whose scripts the script cache spared |
-| `store.blocks_refused` | counter | Blocks that failed validation |
 | `store.last_block_ms`, `store.last_block_prepare_ms`, `store.last_block_prefetch_ms`, `store.last_block_apply_ms`, `store.last_block_write_ms` | gauge | The same times of the latest block, kept until the next one, so that a chart averaging seconds shows them right at any zoom |
 | `db.pending_compaction_bytes` | gauge | Bytes RocksDB has to compact, over every column family, every five seconds |
 | `db.write_delayed` | gauge | Writes to RocksDB: 0 flowing, 1 delayed, 2 stopped |
 
 - **The four stages add up to nearly all of `store.block`.** A slow
-  `store.block_prefetch` is the disk or RocksDB's cache, and the four
+  `store.block_prefetch` is the disk or RocksDB's cache, and the
   `store.block_read_*` timings say which kind of key it waited for. The
   other three stages are mostly CPU: the write too, which serialises the
   batch and has RocksDB add it to its tables in memory.
@@ -1693,12 +1618,6 @@ The metrics of the fleet's cache:
 
 | Metric | Kind | Meaning |
 | --- | --- | --- |
-| `ingest.settled` | counter | Transactions that peers named and that the pool decided on, or already had |
-| `ingest.given_up.REASON` | counter | Transactions given up on their way to the pool, by reason: `node_has_not`, `unanswered`, `no_room`, `peer_gone`, `waited_too_long`, `unjudged`, `forged`, `not_vouched` (`docs/mempool-ingestion.md`). All but the first and the last two make the server read its sources again |
-| `ingest.dropped` | counter | Messages of peers dropped because the path into the pool was behind; the sources are read again |
-| `ingest.ids` | gauge | Transaction ids on their way to the pool: wanted, asked for, or held |
-| `ingest.pending` | gauge | Transactions asked of peers and not received, what `/health` counts |
-| `ingest.held` | gauge | Transactions held: being offered, or waiting for one that they spend from |
 | `fleet.cache.hits` | counter | Requests about an xpub whose balances the cache gave |
 | `fleet.cache.misses` | counter | Requests about an xpub that the cache did not have |
 | `fleet.cache.builds` | counter | Entries that this server built, or added addresses to |
@@ -1818,14 +1737,14 @@ The resident memory of the store is its GHC heap plus RocksDB.
 ### Logs
 
 Logs go to standard error, one line per message, tagged with the component,
-such as `[Info#BlockStore] Best block: ...`.
+such as `[Info#Follower] Best block: ...`.
 
 | Level | What it is for |
 | --- | --- |
 | Error | Something wrong with the store or its database. Alert on these |
-| Warn | Something unusual that the store dealt with: a misbehaving peer, no peers left, Redis or the price service not answering, a block reverted, the shared mempool of a fleet started again |
-| Info | Milestones: start-up, each new best block, the mempool pruned |
-| Debug | Everything else, with `--debug`: each peer, each transaction, each request |
+| Warn | Something unusual that the store dealt with: the link to the node down, Redis or the price service not answering, a block taken back, the shared mempool of a fleet started again |
+| Info | Milestones: start-up, the link to the node up, each new best block |
+| Debug | Everything else, with `--debug`: each transaction, each request |
 
 What the log says about the server itself, without `--debug`:
 
@@ -1847,10 +1766,10 @@ An outage of Redis is one warning when it starts, `Could not … Going on
 without`, and one line when it is over, `Can … again`. The attempts in
 between are logged for debugging.
 
-Nothing that a peer or a client does is an error. A transaction that the
-store refuses (an orphan, a double spend), a request with a bad parameter
-or for something unknown, and a peer that hangs up are all ordinary on a
-public network, and are logged for debugging.
+Nothing that a client does is an error. A transaction that the node
+refuses, a request with a bad parameter or for something unknown, and a
+client that hangs up are all ordinary on a public server: the first is
+logged as information, the others for debugging.
 
 ## Using it from Haskell
 
@@ -1904,8 +1823,9 @@ api.haskoin.com. To reach your own server, put it behind a proxy that maps
 
 Or embed the indexer in your own program with `haskoin-store`:
 
-- `withStore` starts the node, the block store and the cache from a
-  `StoreConfig`. Its `clocks` are the timings that no option of the command
+- `withStore` starts the link to the node, the follower, the mirror of
+  the mempool and the cache from a `StoreConfig`, whose `followRpc` and
+  `followZmq` name the node. Its `clocks` are the timings that no option of the command
   line names: give it `defaultClocks`, those of the program, unless the
   store runs against a node of a test that holds a few transactions.
 - The functions of `Haskoin.Store.Database.Query` query the chain in its
@@ -1937,7 +1857,7 @@ here; `swagger.yaml` stays here and describes the server.
 
 ```sh
 stack build --test --no-run-tests
-stack test                     # includes a 6000-block heap-growth test
+stack test
 haskell-format                 # ormolu, the code style used here (jprupp/tools)
 scripts/bench-web.sh           # load-test the API with wrk, on a made-up chain
 stack bench haskoin-store:bench:haskoin-store-bench \
@@ -1977,25 +1897,36 @@ haskell-dev docs                     # build the documentation and check its com
 ```
 
 `test` builds first, so a separate `build` is not needed. A run of all the
-tests takes about three and a half minutes, and about two minutes and forty
-seconds with `--release`, on a machine of 12 cores: most of the tests drive
-nodes and a Valkey in containers. `haskell-dev.toml` sets the count of test
-processes (`test-jobs`, 20, the count measured fastest on that machine, and
-never more than a machine has processors; `--jobs` overrides it), and names
-the slow spec modules, whose groups are shared out between the processes:
-`Haskoin.Store.Integration` (`test/Haskoin/Store/IntegrationSpec.hs`) for
-one, whose five environments then run at the same time, each with its own
-node, Valkey and store in Podman, and `Haskoin.Store.Download`, the
-downloads of a store from real nodes, one of them frozen with `SIGSTOP` to
-hang as a bad peer does.
+tests takes minutes: most of them drive nodes and a Valkey in containers.
+`haskell-dev.toml` sets the count of test processes (`test-jobs`, 20, the
+count measured fastest on a machine of 12 cores, and never more than a
+machine has processors; `--jobs` overrides it), and names the slow spec
+modules, whose groups are shared out between the processes:
+
+- `Haskoin.Store.Integration` (`test/Haskoin/Store/IntegrationSpec.hs`),
+  whose environments then run at the same time, each with its own node,
+  Valkey and store in Podman;
+- `Haskoin.Store.Mempool`, `Haskoin.Store.MirrorNode` and
+  `Haskoin.Store.NodeAxioms`: the mirror of the mempool against Bitcoin
+  Core and Bitcoin Cash Node, and what it assumes of them, a pod for
+  each test;
+- `Haskoin.Store.PoolKept`: the pool kept across a loss of Redis;
+- `Haskoin.Store.EndToEnd`: a store against each node, end to end;
+- `Haskoin.Store.Node.WatchNode` and `Haskoin.Store.SharedNode`: the
+  watch of a node's files and a store that shares them, a node killed and
+  started again in some;
+- `Haskoin.Store.Fleet.Decide`, `Haskoin.Store.Fleet.XPubDecide`,
+  `Haskoin.Store.Fleet.Redis` and `Haskoin.Store.Fleet.Leaving`: the
+  decisions of the pool and of the cache, in the model of Redis and
+  against a Redis, and the checker of the pool after a move.
 
 The tests name no address or port of the machine. The nodes, Valkey, and
 openssl and curl for the test of HTTPS, run in containers of
 [podman-test](https://github.com/jprupp/podman-test), reached through Unix
 sockets of their pods; the web servers of the store listen on Unix sockets
-of their own, which the tests and the client of haskoin-store-data reach;
-and what stands for a peer in memory is named by a Unix socket. Nothing in
-the tests uses a Bitcoin Core or a Bitcoin Cash Node of the machine.
+of their own, which the tests and the client of haskoin-store-data reach.
+Nothing in the tests uses a Bitcoin Core or a Bitcoin Cash Node of the
+machine.
 
 When a test fails, the output gives the seed: run the
 test again alone with `--seed` and `--match` on its path, which prints the
@@ -2041,10 +1972,10 @@ and that the cache answers exactly like the database on every xpub endpoint.
 
 - The containers run through
   [podman-test](https://github.com/jprupp/podman-test), in a pod for each
-  environment. The store reaches Valkey, the RPC of the node and the node
-  itself through Unix sockets of the pod (`--redis-url unix:PATH`,
-  `--node-rpc-socket` and the peer `unix:PATH`), so the pod has no network,
-  and environments that run at once never meet.
+  environment. The store reaches Valkey, the RPC of the node and its
+  ZeroMQ messages through Unix sockets of the pod (`--redis-url unix:PATH`,
+  `--node-rpc-socket` and `--node-zmq ipc://PATH`), so the pod has no
+  network, and environments that run at once never meet.
 - They are skipped if Podman cannot run containers, or if
   `PODMAN_TEST_SKIP` is set.
 - The first run builds the image `localhost/haskoin-store-test`, which needs
@@ -2186,8 +2117,6 @@ Pull requests are welcome.
 
 - [haskoin-core](https://github.com/jprupp/haskoin-core) has the Bitcoin data
   types and protocol.
-- [haskoin-node](https://github.com/jprupp/haskoin-node) connects to peers and
-  syncs headers.
 - [nqe](https://github.com/jprupp/nqe),
   [rocksdb-haskell-jprupp](https://github.com/jprupp/rocksdb-haskell),
   [rocksdb-query](https://github.com/jprupp/rocksdb-query) and

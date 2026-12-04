@@ -9,12 +9,14 @@ with the words it uses. Read as far as you need.
 
 ## Where to start
 
-Read these three, in this order. Together they are the whole design.
+Read these four, in this order. Together they are the whole design.
 
-1. [one-fleet.md](one-fleet.md): what the store is built around, in five
+1. [node.md](node.md): how a store follows the node that you run, which
+   judges every block and transaction for it.
+2. [one-fleet.md](one-fleet.md): what the store is built around, in five
    rules.
-2. [tip-first.md](tip-first.md): what happens when a block arrives.
-3. [fleet-mempool.md](fleet-mempool.md): the shared mempool, all of it.
+3. [tip-first.md](tip-first.md): what happens when a block arrives.
+4. [fleet-mempool.md](fleet-mempool.md): the shared mempool, all of it.
 
 ## Every page
 
@@ -23,24 +25,19 @@ Read these three, in this order. Together they are the whole design.
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [tip-first.md](tip-first.md) | What happens to the mempool when a block arrives, and how is it checked? (`scripts/check-pool.sh`) |
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
-| [mempool.md](mempool.md) | Which store decides what the mempool holds, by which rules, and how does the pool in Redis follow? |
-| [mempool-ingestion.md](mempool-ingestion.md) | How does a store end up with exactly the mempool of its node, and how do we know? |
-| [mempool-mirror.md](mempool-mirror.md) | How does a store that follows a node keep the pool equal to that node's mempool, and how do we know? (`scripts/check-mirror.sh`) |
-| [node.md](node.md) | How does a store follow my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection, and when does it ask the node? |
-| [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |
+| [mempool-mirror.md](mempool-mirror.md) | How does the keeper keep the pool equal to its node's mempool, with the double-spend proofs and the records that survive a loss of Redis, and how do we know? (`scripts/check-mirror.sh`) |
+| [node.md](node.md) | How does a store follow my own node, through its RPC and its ZeroMQ socket, and when does it ask the node? |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
 | [coverage.md](coverage.md) | What must never happen in each part of the store, and is it held by a type, by a property, or neither? (`scripts/coverage.sh`) |
 | [xpub-indexing.md](xpub-indexing.md) | How are the questions about an extended public key answered fast? |
 | [block-import.md](block-import.md) | How is a block written to the database, and what does it cost? |
 | [block-files.md](block-files.md) | Where does the store keep its blocks, why in the files of a node, and what survives a crash? |
 | [shared-files.md](shared-files.md) | How does a store on the machine of its node read the node's block files instead of keeping its own, when does it refuse to start, and why can a crash of the node not make it read the wrong bytes? |
-| [full-node.md](full-node.md) | What does a store serve to other nodes, what does it take from them, and how do I run it as a peer? |
-| [validation.md](validation.md) | What does the store check of a block and of a transaction before it takes them, what does it not check, and how does it say so? |
 | [bootstrap.md](bootstrap.md) | How does a new store get the whole chain from a node in an hour, and how does it know that it is right? |
 | [tip-layer.md](tip-layer.md) | What does the database hold once the history is in flat files, and how is an answer made from both? |
 | [settled-api.md](settled-api.md) | Where does each answer of the API come from once the history is in flat files, and what can they not answer yet? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
-| [containers.md](containers.md) | How does a store run its own node and Valkey, and stop them when it dies? |
+| [containers.md](containers.md) | How will a store run its own node and Valkey, and stop them when it dies? (a later stage: today the operator runs the node) |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |
 | [cashtokens.md](cashtokens.md) | How does the store read, index and serve the tokens of Bitcoin Cash? |
 | [hsq.md](hsq.md) | How do I ask a store something from the command line? |
@@ -52,11 +49,11 @@ A page lists the words of its own subject. These are the ones they share.
 
 | Word | What it means here |
 | --- | --- |
-| **store** | One running `haskoin-store`: a database, a web server, and connections to nodes. |
-| **node** | A full node of the network that a store connects to: Bitcoin Core or Bitcoin Cash Node. |
-| **peer** | A node, seen from the store, over the peer-to-peer protocol. |
+| **store** | One running `haskoin-store`: a database, a web server, and the link to its node. |
+| **node** | The full node that a store follows, through its RPC and its ZeroMQ messages: Bitcoin Core or Bitcoin Cash Node. It judges every block and transaction; the store judges nothing. |
+| **keeper** | The store of a fleet that holds the lease in Redis, and keeps the pool equal to its node's mempool. |
 | **fleet** | The stores that share one Redis. A store alone is a fleet of one. |
-| **the chain** | The blocks, in a store's own database (RocksDB), with the blocks themselves in its block files. Nothing else is in them. |
+| **the chain** | The blocks of the node's best chain, in a store's own database (RocksDB), with the blocks themselves in the node's block files or in block files of the store's own. Nothing else is in them. |
 | **mempool** | The transactions that no block has confirmed yet. Each node has one. |
 | **the pool** | The mempool of a fleet: one, in Redis, shared by its stores. |
 | **the tip** | The block that requests are answered from. It is kept in Redis, so every store of a fleet answers from the same block. It is also called the fleet tip. |
