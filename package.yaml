@@ -31,6 +31,8 @@ extra-source-files:
   - test/data/regtest/blocks/*.dat
   - src/Haskoin/Store/Fleet/lua/*.lua
   - src/Haskoin/Store/XPub/lua/*.lua
+  # the entry point of the store's containers (Haskoin.Store.Container)
+  - src/Haskoin/Store/Container/*.sh
   - swagger.yaml
 extra-doc-files:
   - README.md
@@ -78,6 +80,8 @@ dependencies:
   - http-types ^>= 0.12.6
   - network ^>= 3.2.12.0
   - unix ^>= 2.8.8.0
+  # the podman program, run by the store's containers (Haskoin.Store.Container)
+  - process ^>= 1.6.26.1
   - rocksdb-haskell-jprupp ^>= 2.8.1
   - rocksdb-query ^>= 0.7.0
   - case-insensitive ^>= 1.2.1.0
