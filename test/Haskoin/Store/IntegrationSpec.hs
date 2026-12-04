@@ -525,6 +525,8 @@ storeConfig net logger dir redisURL peer granted =
       followRpc = Nothing,
       followRpcSocket = Nothing,
       followZmq = Nothing,
+      followBlocks = Nothing,
+      ownBlocks = False,
       peering = noPeering,
       -- the clocks of a store whose node holds a handful of transactions:
       -- sources read every two seconds at least, every six while

@@ -127,6 +127,13 @@ data StoreConfig = StoreConfig
     followRpc :: !(Maybe String),
     followRpcSocket :: !(Maybe FilePath),
     followZmq :: !(Maybe String),
+    -- | the blocks folder of that node, to share its files
+    -- (@--node-blocks@), and whether the store keeps block files of its
+    -- own whatever the node's are (@--own-blocks@): see
+    -- "Haskoin.Store.Manager.Files". A node on this machine whose folder
+    -- is found neither from this nor from its log path is refused
+    followBlocks :: !(Maybe FilePath),
+    ownBlocks :: !Bool,
     -- | StatsD
     stats :: !(Maybe Stats),
     -- | what the store chooses of its validation of blocks and of

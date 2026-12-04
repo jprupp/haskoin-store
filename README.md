@@ -179,10 +179,13 @@ Give it either `--discover` or at least one `--peer`; with neither it turns
 discovery on by itself. Or have it follow your node through its RPC and
 its ZeroMQ socket (`--node-rpc` with `--node-zmq`, both or neither): such
 a store takes the chain and the mempool from that node, has no peers, and
-refuses `--peer` and `--discover` ([docs/node.md](docs/node.md)). Data
+refuses `--peer` and `--discover` ([docs/node.md](docs/node.md)). A node
+on the same machine shares its block files with the store, which keeps
+none of its own ([Shared block files](#shared-block-files)). Data
 goes in a directory named after the network inside `--dir`, so one data
 directory can hold several networks: the database in
-`db`, and the block files in `blocks` (`--blocks-dir` puts them elsewhere).
+`db`, and the block files of the store, when it keeps its own, in
+`blocks` (`--blocks-dir` puts them elsewhere).
 
 It needs a Redis or Valkey server, at `redis://localhost:6379` unless
 `--redis-url` names another, and stops at start with a message if there is
@@ -421,6 +424,8 @@ The store validates every block and every transaction for the mempool
 | `--node-rpc` | `NODE_RPC` | none | JSON-RPC URL of a full node, such as `http://user:password@127.0.0.1:8332/`, for the store to follow: it takes the node's best chain and its mempool over it, unchecked, and publishes transactions through it (`docs/node.md`). Needs `--node-zmq`, and refuses `--peer` and `--discover`: the store then has no peers. `/health` names its RPC and its ZeroMQ socket in `nodes`, and passes the check of the peers while the RPC is connected. Without `--node-rpc`, transactions go to the peers |
 | `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat |
 | `--node-zmq` | `NODE_ZMQ` | none | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock`. Start the node with `-zmqpubhashtx` and `-zmqpubhashblock` at that address, and Bitcoin Core with `-zmqpubsequence` too; for a Unix socket, Bitcoin Core wants it written `unix:/run/node/zmq.sock` and does not start with `ipc://`. The store hears of a transaction and of a block as the node takes them, and asks the node nothing on a clock (`docs/node.md`). Needed with `--node-rpc`, and needs it |
+| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node of `--node-rpc`, which the store reads in place: it keeps no block files of its own ([Shared block files](#shared-block-files)). Without it, a node on this machine is found from the log path that its `getrpcinfo` gives, and the store refuses to start, naming both options, when it cannot read the node's files. Needs `--node-rpc`; refused with `--own-blocks` |
+| `--own-blocks` | `OWN_BLOCKS=true` | off | Keep block files of the store's own in `--blocks-dir`, taken over the RPC of `--node-rpc`, even when the node is on this machine: a second copy of the chain. A node on another machine (a host that is not a loopback one) gets this without the option |
 | `--def-item-count` | `DEF_ITEM_COUNT` | `100` | Items in a list when no `limit` is given |
 | `--xpub-gap` | `XPUB_GAP` | `32` | Unused addresses kept after the last used one of each chain of an xpub; payments further away are not seen |
 | `--xpub-gap-init` | `XPUB_GAP_INIT` | `20` | Addresses looked at for an xpub with no transactions; an xpub with none used among them counts as unused |
@@ -506,7 +511,9 @@ fleet of one. Every key starts with `hs3:<network>:`.
   nothing of what the node took: the node is the judge. It stops, and
   fails `/health`, if the node is on another network or pruned, if the
   node's chain leaves the settled block, or if the node gives bytes that
-  are not the block asked for. `/health` names its RPC and its socket in
+  are not the block asked for. A node on the same machine shares its
+  block files: the store reads each block where the node wrote it, and
+  keeps no copy ([Shared block files](#shared-block-files)). `/health` names its RPC and its socket in
   `nodes` of its peers section and passes the check of the peers while
   the RPC is connected. The ZeroMQ socket only publishes, has no
   password, and drops what a slow subscriber does not read: keep it on
@@ -1179,6 +1186,38 @@ with `-reindex`.
 
 `docs/block-files.md` has the design, what a restart repairs, and what
 later phases will do with the files.
+
+### Shared block files
+
+A store that follows a node on its own machine (`--node-rpc`) keeps no
+block files: it reads the node's `blk*.dat` and `rev*.dat` where they
+are, and never writes, renames, truncates or locks anything in the
+node's folder. The folder is `--node-blocks`, or else the `blocks`
+folder beside the log that the node's `getrpcinfo` names, checked to be
+the node's (its first block is the genesis block of the network, a file
+holds the node's best block, and its block index is beside it).
+
+- **A node on another machine** (a host that is not a loopback one):
+  the store keeps its own files, taken over the RPC, as above.
+- **A node on this machine whose files the store cannot read**: the
+  store does not start, and says to give the folder with
+  `--node-blocks`, to let its user read the node's data directory, or to
+  pass `--own-blocks` for a second copy of the chain.
+- **The choice is kept**: the database records it at the first start,
+  and a start that would read another folder is refused with what to do
+  (start with the same choice, or bootstrap a new database).
+- **What can move**: a node that is killed writes again, after it starts,
+  the blocks that it had not flushed, at other places. The store folds a
+  block into its settled files only once the node has flushed its places
+  (Bitcoin Core and Bitcoin Cash Node flush about once an hour); until
+  then the block is served from the tip layer, and when the node starts
+  again the store checks where its files hold each block of the tip layer,
+  and records the new places. A settled block that moved, or a file
+  shorter than what the node had flushed, stops the store for good: the
+  node's files were replaced, and only a new bootstrap mends that.
+
+`docs/shared-files.md` has the design, what was observed of both nodes
+after a crash, and every case that stops the store.
 
 The records of both nodes are read and written by `Haskoin.Store.NodeFiles`,
 which also builds the map of a node's chain from its files

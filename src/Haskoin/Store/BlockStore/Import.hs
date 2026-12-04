@@ -130,6 +130,15 @@ data ImporterConfig = ImporterConfig
     -- ('Haskoin.Store.Database.Views.retiredGenerations'): their files
     -- are deleted
     retired :: !(Word64 -> Set.Set Word64 -> IO (Set.Set Word64)),
+    -- | whether the blocks of the store's chain above the first height, up
+    -- to the second, may be folded into the settled files now, or why they
+    -- wait. Blocks of the store's own files always may: they were synced
+    -- before the database named them. Blocks in the files of the node
+    -- that the store shares wait until the node has flushed their places
+    -- (@docs\/shared-files.md@)
+    foldable :: !(BlockHeight -> BlockHeight -> IO (Maybe Text)),
+    -- | told of each fold written, with the fold height before and after
+    folded :: !(BlockHeight -> BlockHeight -> IO ()),
     -- | log messages here
     logger :: !Logger
   }
@@ -403,6 +412,7 @@ foldIfDue self =
                 finished now done $ \plan -> do
                   new <- finishFold cfg.net cfg.db cfg.logger folder plan
                   logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
+                  cfg.folded now.height new.height
                   return new
           Just (Joining running) ->
             poll running >>= \case
@@ -427,10 +437,14 @@ foldIfDue self =
                 atomically (writeTVar self.folding (Just (Joining running)))
               _ -> do
                 let due = foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)
-                forM_ due $ \newFold -> do
-                  logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
-                  running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
-                  atomically (writeTVar self.folding (Just (Folding running)))
+                forM_ due $ \newFold ->
+                  cfg.foldable now.height newFold >>= \case
+                    Just why -> logInfo self $ "The fold up to height " <> cs (show newFold) <> " waits: " <> why
+                    Nothing -> do
+                      logInfo self $
+                        "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
+                      running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
+                      atomically (writeTVar self.folding (Just (Folding running)))
             return now
       -- a generation above the current one is that of a fold or a join
       -- whose files are being made: it is not retired, it is not named yet

@@ -139,10 +139,12 @@ library
       Haskoin.Store.Logic
       Haskoin.Store.Manager
       Haskoin.Store.Manager.Config
+      Haskoin.Store.Manager.Files
       Haskoin.Store.Manager.Fleet
       Haskoin.Store.Manager.Node
       Haskoin.Store.Node.Link
       Haskoin.Store.Node.Locate
+      Haskoin.Store.Node.Shared
       Haskoin.Store.Node.Watch
       Haskoin.Store.NodeFiles
       Haskoin.Store.NodeFiles.BlockTable
@@ -664,6 +666,7 @@ test-suite spec
       Haskoin.Store.LogicSpec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.Node.LocateSpec
+      Haskoin.Store.Node.SharedSpec
       Haskoin.Store.Node.WatchNodeSpec
       Haskoin.Store.Node.WatchSpec
       Haskoin.Store.NodeAxiomsSpec

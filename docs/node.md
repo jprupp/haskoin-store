@@ -139,13 +139,24 @@ Each step is decided from fresh answers of the node (`next` of
 2. The tip is the node's best block (`getbestblockhash`): nothing to do.
 3. Otherwise take in the blocks at the next heights, up to a hundred in
    a round: their hashes come in one batch of `getblockhash`, and each
-   block from `getblock HASH 0`.
+   block from the node's block files, read where the node wrote it, for
+   a store that shares them ([shared-files.md](shared-files.md)), or
+   from `getblock HASH 0` for a store with files of its own.
 
 Each block is checked before it is imported: its bytes must hash to the
-block asked for, and it must build on the tip. A block that does not
-build on the tip means that the node moved: the store asks again. The
-blocks go into the store's own block files, as every block does
-([block-files.md](block-files.md)), with no rule of the chain checked.
+block asked for, and it must build on the tip; a block read in the
+node's files must also have the transactions of its Merkle root. A block
+that does not build on the tip means that the node moved: the store asks
+again. A store that shares the node's files records the places of the
+block and of its undo record in the batch of the import, and copies
+nothing; a store with files of its own writes the block there, as every
+block ([block-files.md](block-files.md)). No rule of the chain is
+checked.
+
+A store that shares the node's files also updates its watch of them
+before each walk, and checks the places of its tip layer at its first
+walk, after each new session of the link and after the node started
+again ([shared-files.md](shared-files.md)).
 
 The walk is tested against a model of a node whose best chain moves at
 any moment, the walk included (`Haskoin.Store.FollowSpec`): it ends on
@@ -189,6 +200,8 @@ These stop the following, log an error, and fail `/health` by its
 | --- | --- |
 | The node's best chain leaves the settled block | a walk finds the node back on it; else a new bootstrap |
 | The node gives bytes that do not hash to the block asked for | a walk finds the node right |
+| The node's files do not give a block that the node has: its bytes are not the block, or no undo record whose checksum fits it is there (a store that shares them) | a walk finds the files right |
+| The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's ([shared-files.md](shared-files.md)) | the store is started again; only a new bootstrap mends it |
 | The node is on another network: by its first block (`getblockhash 0`), or by its kind (`/Satoshi:` for Bitcoin, `/Bitcoin Cash Node:` for Bitcoin Cash, in the `subversion` of `getnetworkinfo`) | a session finds it right |
 | The node is pruned (`getblockchaininfo`) | a session finds it right |
 | An import fails, as when the store lacks a coin that a block spends: its coins are not the node's chain | the store is started again; only a new bootstrap mends it |

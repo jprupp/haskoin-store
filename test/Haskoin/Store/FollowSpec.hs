@@ -66,7 +66,7 @@ spec = do
   describe "A store that walks the chain of a node that moves at any moment" $ do
     prop "ends with the node's best chain, every block taken in on its tip" $
       checkCoverage . forAll world $ \w -> ioProperty $ do
-        (outcome, store, best, faults) <- run w Nothing Nothing
+        (outcome, store, best, faults) <- run w Nothing Nothing Nothing
         let moved = length [() | Reorganise _ _ <- w.schedule]
         return $
           cover 30 (reverted outcome > 0) "took blocks back" $
@@ -75,7 +75,7 @@ spec = do
                 null faults .&&. isFollowed outcome .&&. store === best
     prop "never takes back its settled block, and stops if the node leaves it" $
       checkCoverage . forAll world $ \w -> forAll (settledIn w) $ \s -> ioProperty $ do
-        (outcome, store, best, faults) <- run w (Just s) Nothing
+        (outcome, store, best, faults) <- run w (Just s) Nothing Nothing
         let kept = length store > fromIntegral s
             leaves = not (isJust (lookupAt s store) && lookupAt s store == lookupAt s best)
         return . cover 2 (not (isFollowed outcome)) "stopped" . cover 30 (isFollowed outcome) "followed" $
@@ -86,11 +86,19 @@ spec = do
             Refused p -> counterexample (show p) False
     prop "stops at bytes that are not the block asked for, and takes nothing of them" $
       checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n -> ioProperty $ do
-        (outcome, store, _, faults) <- run w Nothing (Just n)
+        (outcome, store, _, faults) <- run w Nothing (Just n) Nothing
         return . cover 30 (not (isFollowed outcome)) "stopped" . counterexample (show (outcome, faults)) $
           null faults .&&. case outcome of
             Refused (WrongBytes asked _ got) -> property (asked /= got && notElem got store)
             -- the store was in sync before it asked for so many blocks
+            Followed _ on -> property (on <= n)
+            Refused p -> counterexample (show p) False
+    prop "stops at a block that the node's files cannot give, and takes nothing of it" $
+      checkCoverage . forAll world $ \w -> forAll (choose (0, 40)) $ \n -> ioProperty $ do
+        (outcome, store, _, faults) <- run w Nothing Nothing (Just n)
+        return . cover 30 (not (isFollowed outcome)) "stopped" . counterexample (show (outcome, faults)) $
+          null faults .&&. case outcome of
+            Refused (FilesWrong asked _ why) -> property (notElem asked store && why == "unreadable")
             Followed _ on -> property (on <= n)
             Refused p -> counterexample (show p) False
   where
@@ -216,8 +224,8 @@ step ref = do
 -- it has one, and the node giving the bytes of another block for the
 -- block asked for after so many if it does: how the walk ended, the
 -- store's chain, the node's best chain, and what the walk did wrong.
-run :: World -> Maybe BlockHeight -> Maybe Int -> IO (Outcome, [BlockHash], [BlockHash], [String])
-run w settledAt forgeAfter = do
+run :: World -> Maybe BlockHeight -> Maybe Int -> Maybe Int -> IO (Outcome, [BlockHash], [BlockHash], [String])
+run w settledAt forgeAfter unreadableAfter = do
   let genesis = headerHash btcRegTest.genesisHeader
   ref <-
     newIORef
@@ -257,10 +265,11 @@ run w settledAt forgeAfter = do
               k <- readIORef asked
               writeIORef asked (k + 1)
               return $ case Map.lookup h n.blocks of
-                Nothing -> Nothing
+                Nothing -> Right Nothing
                 Just (hd, _)
-                  | Just k == forgeAfter -> Just hd {nonce = hd.nonce + 7}
-                  | otherwise -> Just hd,
+                  | Just k == forgeAfter -> Right (Just hd {nonce = hd.nonce + 7})
+                  | Just k == unreadableAfter -> Left "unreadable"
+                  | otherwise -> Right (Just hd),
             headerOf = id,
             revert = \h -> do
               t <- storeTip

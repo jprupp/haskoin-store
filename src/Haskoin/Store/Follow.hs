@@ -173,6 +173,10 @@ data Problem
   | -- | the node gave, for the block asked for at this height, bytes that
     -- hash to another block
     WrongBytes !BlockHash !BlockHeight !BlockHash
+  | -- | the node's files do not give the block asked for at this height,
+    -- which the node has: why (a store that shares them,
+    -- @docs\/shared-files.md@)
+    FilesWrong !BlockHash !BlockHeight !Text
   deriving (Eq, Show)
 
 -- | What an operator reads of a problem, with what to do.
@@ -202,6 +206,7 @@ describeProblem = \case
         blockHashToHex got <> ":",
         "the node is broken or not the node it seems, and the store follows it no more."
       ]
+  FilesWrong _ _ why -> why
 
 -- | The answers that the walk needs, and what it does with them, in any
 -- monad: the RPC client and the database of a store, or a model in the
@@ -219,9 +224,10 @@ data Walk m block = Walk
     -- | the hashes of the best chain at heights, in order, up to the first
     -- height that the node does not have (@getblockhash@)
     hashesAt :: !([BlockHeight] -> m [BlockHash]),
-    -- | a block (@getblock HASH 0@): 'Nothing' if the node does not have
-    -- it
-    block :: !(BlockHash -> m (Maybe block)),
+    -- | a block (@getblock HASH 0@, or the node's files): 'Nothing' if the
+    -- node does not have it, an error if its files do not give a block
+    -- that it has
+    block :: !(BlockHash -> m (Either Text (Maybe block))),
     -- | the header of a block that came
     headerOf :: !(block -> BlockHeader),
     -- | take the tip back
@@ -264,9 +270,10 @@ walk batch w = go 0 0
     along _ [] n = return (Right n)
     along t ((height, h) : rest) n =
       w.block h >>= \case
+        Left why -> return (Left (FilesWrong h height why))
         -- the node no longer has it: ask again
-        Nothing -> return (Right n)
-        Just blk -> case fits t h (w.headerOf blk) of
+        Right Nothing -> return (Right n)
+        Right (Just blk) -> case fits t h (w.headerOf blk) of
           Left (Forged got) -> return (Left (WrongBytes h height got))
           Left Moved -> return (Right n)
           Right () -> do

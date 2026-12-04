@@ -167,6 +167,7 @@ import Haskoin.Store.Ingest.Run
     withIngest,
   )
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
+import Haskoin.Store.Manager.Files (StoreFiles (..), startShared)
 import Haskoin.Store.Manager.Fleet (storeMember)
 import Haskoin.Store.NodeHealth (NodeHealth (..), NodeLink (..))
 import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..), parseZmqAddress)
@@ -185,8 +186,11 @@ import Haskoin.Store.Node.Link
   )
 import Haskoin.Store.Node.Link qualified as Link
 import Haskoin.Store.Follower
-  ( Follower (..),
+  ( BlockSource (..),
+    Follower (..),
     FollowerConfig (..),
+    filesFoldable,
+    filesFolded,
     followerAccept,
     followerChainView,
     followerConsensus,
@@ -194,6 +198,7 @@ import Haskoin.Store.Follower
     followerReverted,
     followerSynced,
     followerBehind,
+    followerRelinkedSTM,
     followerWakeSTM,
     withFollower,
   )
@@ -262,9 +267,14 @@ data Started = Started
 -- * The ZeroMQ socket without the RPC is refused: nothing could be asked.
 -- * Peers with a node to follow are refused: a store that follows a node
 --   has no peer-to-peer node.
+-- * The node's blocks folder without a node is refused: the store of
+--   peers has no node whose files it could share.
 nodeMode :: StoreConfig -> IO (Maybe LinkConfig)
 nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
-  (Nothing, Nothing) -> return Nothing
+  (Nothing, Nothing)
+    | Just _ <- cfg.followBlocks ->
+        refuse "The node's blocks folder (--node-blocks) is given without the node (--node-rpc and --node-zmq)"
+    | otherwise -> return Nothing
   (Just _, Nothing) ->
     refuse
       "The RPC of the node (--node-rpc) is given without its ZeroMQ socket (--node-zmq): \
@@ -308,13 +318,14 @@ discoveryOn discover peers rpc = discover || (not peers && not rpc)
 withStoreNode ::
   StoreConfig ->
   Maybe LinkConfig ->
+  StoreFiles ->
   Maybe Redis.Connection ->
   DatabaseReader ->
   Publisher StoreEvent ->
   (Started -> IO a) ->
   IO a
-withStoreNode cfg = \case
-  Just lc -> withFollowing cfg lc
+withStoreNode cfg mode files = case mode of
+  Just lc -> withFollowing cfg lc files
   Nothing -> withPeers cfg
 
 -- | Follow a node: the member of the fleet, the path into the pool, the
@@ -330,20 +341,25 @@ withStoreNode cfg = \case
 withFollowing ::
   StoreConfig ->
   LinkConfig ->
+  StoreFiles ->
   Maybe Redis.Connection ->
   DatabaseReader ->
   Publisher StoreEvent ->
   (Started -> IO a) ->
   IO a
-withFollowing cfg lc redis db pub action = do
+withFollowing cfg lc files redis db pub action = do
   lk <- newNodeLink lc
+  -- a store that shares the node's files watches them from its start
+  source <- case files of
+    OwnStoreFiles -> return FromRpc
+    SharedStoreFiles shared -> FromFiles <$> startShared cfg.net shared db
   -- nothing is judged: the node is the judge of what it takes
   member <- storeMember cfg redis db Nothing
   -- the follower, once it runs, for the path into the pool, which starts
   -- before it so that the follower can tell it of each block
   ref <- newIORef Nothing
   withIngest (followIngestCfg cfg db member ref) $ \ing ->
-    withFollower (followerCfg lk ing member) $ \follower -> do
+    withFollower (followerCfg lk ing member source) $ \follower -> do
       writeIORef ref (Just follower)
       withAsync (keepLinked lk (session lk ing follower)) $ \linking ->
         withAsync (probing lk (probed follower)) $ \probe -> do
@@ -360,7 +376,7 @@ withFollowing cfg lc redis db pub action = do
                 p2p = Nothing
               }
   where
-    followerCfg lk ing member =
+    followerCfg lk ing member source =
       FollowerConfig
         { importer =
             ImporterConfig
@@ -374,9 +390,18 @@ withFollowing cfg lc redis db pub action = do
                 settled = cfg.settled,
                 fleetHeight = fleetHeightOf db member,
                 retired = retiredOf member,
+                foldable = case source of
+                  -- the store's own files: synced before the database
+                  -- names them
+                  FromRpc -> \_ _ -> return Nothing
+                  FromFiles shared -> filesFoldable db shared,
+                folded = case source of
+                  FromRpc -> \_ _ -> return ()
+                  FromFiles shared -> filesFolded db shared,
                 logger = withSource "Follower" cfg.logger
               },
           link = lk,
+          source,
           batch = 100,
           logger = withSource "Follower" cfg.logger
         }
@@ -416,7 +441,10 @@ withFollowing cfg lc redis db pub action = do
       Missed -> do
         again <- not <$> readIORef first
         writeIORef first False
-        atomically (followerWakeSTM follower >> when again (feedRereadSTM feed))
+        -- a new session: the node may have started again
+        atomically $ do
+          if again then followerWakeSTM follower else followerRelinkedSTM follower
+          when again (feedRereadSTM feed)
     confirmedIn = confirmedIn' db
     blockEvent = \case
       BlockConnected _ -> True

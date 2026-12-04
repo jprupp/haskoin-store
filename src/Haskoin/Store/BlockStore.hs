@@ -478,6 +478,9 @@ importerConfig cfg =
       settled = cfg.settled,
       fleetHeight = cfg.fleetHeight,
       retired = cfg.retired,
+      -- the store's own files: synced before the database names them
+      foldable = \_ _ -> return Nothing,
+      folded = \_ _ -> return (),
       logger = cfg.logger
     }
 

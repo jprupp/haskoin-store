@@ -16,6 +16,24 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   reader holds a `StoreBlocks`, `OwnBlocks` or `NodeBlocks`, and the
   import keeps a block only in `OwnBlocks`: the code that writes, cuts or
   removes files has no value to be called with for a node's folder.
+- **A store that follows a node on its machine reads the node's block
+  files** (`--node-blocks DIR`, or the folder beside the log path of the
+  node's `getrpcinfo`) and keeps none of its own: each block is read
+  where the node wrote it, checked against its hash and its Merkle root,
+  and its places, block and undo record, are written in the batch of its
+  import (`Haskoin.Store.Node.Shared`, `Haskoin.Store.Manager.Files`). A
+  node on another machine, or `--own-blocks`, gives files of the store's
+  own as before; a node on this machine whose files cannot be read stops
+  the store at start, with a message that names both options. A block is
+  folded into the settled files only once the node flushed its places
+  (`foldable` and `folded` of `ImporterConfig`); at the first walk, after
+  each new session of the link and after the node started again, the
+  follower checks the place of every block of its tip layer, and mends
+  one that moved, with a warning. A settled or durable block that moved,
+  a file that shrank, or another first block stops the store for good; a
+  block whose bytes are not the block, or whose undo record's checksum
+  fails, stops the following until a walk finds the node's files right
+  (`FilesWrong` of `Haskoin.Store.Follow`).
 - **Version 26 of the database**: the key `0x1a` (`BlockModeKey`) says
   whether the places of the blocks are in files of the store's own or in
   the node's, with the node's blocks folder and block index. It is

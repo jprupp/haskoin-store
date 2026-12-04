@@ -61,6 +61,32 @@ spec = do
         let none = "a store that follows a node has no peers"
         refused none =<< run [] (rpc <> zmq <> ["--discover"])
         refused none =<< run [] (rpc <> zmq <> ["--peer", "127.0.0.1:18444"])
+  describe "The node's block files, --node-blocks or NODE_BLOCKS, and --own-blocks or OWN_BLOCKS" $ do
+    let rpc = ["--node-rpc", "http://user:password@127.0.0.1:1/", "--node-zmq", "tcp://127.0.0.1:1"]
+        refused why (code, _, err) = do
+          code `shouldBe` ExitFailure 1
+          unwords (words err) `shouldSatisfy` (why `isInfixOf`)
+    it "are in the help, with their variables and what each does" $
+      withProgram $ \run -> do
+        (code, out, _) <- run [] ["--help"]
+        code `shouldBe` ExitSuccess
+        let text = unwords (words out)
+        text `shouldSatisfy` ("--node-blocks DIR" `isInfixOf`)
+        text `shouldSatisfy` ("[env: NODE_BLOCKS]" `isInfixOf`)
+        text `shouldSatisfy` ("reads in place and keeps no block files of its own" `isInfixOf`)
+        text `shouldSatisfy` ("--own-blocks" `isInfixOf`)
+        text `shouldSatisfy` ("[env: OWN_BLOCKS]" `isInfixOf`)
+        text `shouldSatisfy` ("a second copy of the chain" `isInfixOf`)
+    it "refuse the folder of a node without the node, from the option or the variable" $
+      withProgram $ \run -> do
+        let alone = "--node-blocks (or NODE_BLOCKS) needs --node-rpc (or NODE_RPC)"
+        refused alone =<< run [] ["--node-blocks", "/var/lib/bitcoind/blocks"]
+        refused alone =<< run [("NODE_BLOCKS", "/var/lib/bitcoind/blocks")] []
+    it "refuse the folder of a node with files of the store's own, from options or variables" $
+      withProgram $ \run -> do
+        let both = "cannot be given together: the store reads the node's files, or keeps its own"
+        refused both =<< run [] (rpc <> ["--node-blocks", "/var/lib/bitcoind/blocks", "--own-blocks"])
+        refused both =<< run [("NODE_BLOCKS", "/b"), ("OWN_BLOCKS", "true")] rpc
   describe "The wait for a peer's mempool, --mempool-wait or MEMPOOL_WAIT" $ do
     it "is in the help, with its variable and its default of twenty seconds" $
       withProgram $ \run -> do
@@ -104,6 +130,6 @@ withProgram action = do
   if not built
     then pendingWith ("The program is not built at " <> program)
     else do
-      outer <- filter ((/= "MEMPOOL_WAIT") . fst) <$> getEnvironment
+      outer <- filter ((`notElem` ["MEMPOOL_WAIT", "NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
       action $ \vars args ->
         readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""

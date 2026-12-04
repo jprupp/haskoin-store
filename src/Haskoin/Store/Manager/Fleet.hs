@@ -36,10 +36,16 @@ import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Network (..))
 import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
-import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
+import Haskoin.Store.BlockFiles
+  ( StoreBlocks (..),
+    blockFilesConfig,
+    closeBlockReader,
+    closeStoreBlocks,
+    openNodeReader,
+  )
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
+import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles, settleBlockMode)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -60,6 +66,8 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
+import Haskoin.Store.Manager.Files (StoreFiles (..), blockModeOf)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
 import Haskoin.Store.TipLayer.Fold (FoldFailed (..), SettledConfig (..), checkSettledConfig)
 import Haskoin.Store.Validate (Validation)
@@ -161,9 +169,10 @@ withFleetEvents _ _ (Just member) action =
 -- of the block files is touched, and is left as it was.
 connectDB ::
   StoreConfig ->
+  StoreFiles ->
   (DatabaseReader -> IO a) ->
   IO a
-connectDB cfg f = do
+connectDB cfg files f = do
   -- tip layer: a fold depth below the least is refused before anything
   forM_ cfg.settled (either (throwIO . SettledConfigWrong) (\_ -> pure ()) . checkSettledConfig)
   stats <- mapM createDataMetrics cfg.stats
@@ -189,12 +198,26 @@ connectDB cfg f = do
       Nothing -> g db
       Just settled ->
         bracket
-          (newGenerations cfg.net settled.folder cfg.blocks)
+          (newGenerations cfg.net settled.folder blocksFolder)
           closeGenerations
           (\gens -> g (withGenerations gens db))
+    blocksFolder = case files of
+      OwnStoreFiles -> cfg.blocks
+      SharedStoreFiles shared -> shared.blocks
+    -- the mode first: a database whose places are of another folder is
+    -- refused before any folder is opened
     withBlockFiles db g = do
-      let report = logAt LevelWarn (withSource "Database" cfg.logger)
-      bracket
-        (openStoreBlockFiles report (blockFilesConfig cfg.net cfg.blocks) db)
-        (mapM_ closeStoreBlocks . (.blockFiles))
-        g
+      settleBlockMode (logAt LevelInfo (withSource "Database" cfg.logger)) db (blockModeOf files)
+      case files of
+        OwnStoreFiles -> do
+          let report = logAt LevelWarn (withSource "Database" cfg.logger)
+          bracket
+            (openStoreBlockFiles report (blockFilesConfig cfg.net cfg.blocks) db)
+            (mapM_ closeStoreBlocks . (.blockFiles))
+            g
+        -- read where they are: nothing of the store's own is opened
+        SharedStoreFiles shared ->
+          bracket
+            (openNodeReader cfg.net shared.blocks >>= either throwIO return)
+            closeBlockReader
+            (\r -> g db {blockFiles = Just (NodeBlocks r)})

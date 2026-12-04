@@ -53,6 +53,8 @@ import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.Member (Member)
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..), defaultClocks)
+import Haskoin.Store.Log (withSource)
+import Haskoin.Store.Manager.Files (decideFiles)
 import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, withStalls, withStoreFleet)
 import Haskoin.Store.Ingest.Run (Ingester)
 import Haskoin.Store.Manager.Node (NodeParts (..), Started (..), nodeMode, withServing, withStoreNode)
@@ -126,13 +128,15 @@ withStore ::
   IO a
 withStore cfg action = do
   mode <- nodeMode cfg
+  -- where the blocks are, before the database that records it
+  files <- decideFiles cfg.net (withSource "Files" cfg.logger) cfg.followBlocks cfg.ownBlocks mode
   -- Redis first: a store cannot run without it, and finding out after the
   -- database opened and the node started only takes longer
   redis <- mapM connectRedis cfg.redis
-  explainDatabase cfg.db (connectDB cfg) $ \db ->
+  explainDatabase cfg.db (connectDB cfg files) $ \db ->
     withStalls cfg db $ \writes ->
       withPublisher $ \pub ->
-        withStoreNode cfg mode redis db pub $ \started ->
+        withStoreNode cfg mode files redis db pub $ \started ->
           withStoreFleet started.member $
             withFleetEvents cfg pub started.member $ \events ->
               withServing cfg started events $

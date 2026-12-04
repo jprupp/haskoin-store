@@ -1263,6 +1263,9 @@ withMemberWeb change changeWeb bed dir f =
             { followRpc = Just bed.node.url,
               followRpcSocket = Just bed.node.rpcSocket,
               followZmq = Just bed.node.zmq,
+              -- the node's files are in its container: the store keeps
+              -- its own, as with a node on another machine
+              ownBlocks = True,
               initPeers = []
             }
       | otherwise = c

@@ -167,6 +167,8 @@ data Config = Config
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
     nodeZmq :: !String,
+    nodeBlocks :: !String,
+    ownBlocks :: !Bool,
     tlsCert :: !String,
     tlsKey :: !String,
     bloom :: !Bool,
@@ -297,6 +299,10 @@ defConfig = do
     env "NODE_RPC_SOCKET" "" pure
   nodeZmq <-
     env "NODE_ZMQ" "" pure
+  nodeBlocks <-
+    env "NODE_BLOCKS" "" pure
+  ownBlocks <-
+    env "OWN_BLOCKS" False parseBool
   bloom <-
     env "BLOOM" True parseBool
   noWeb <-
@@ -959,6 +965,30 @@ config c = do
               ]
           )
         <> value c.nodeZmq
+  nodeBlocks <-
+    strOption $
+      metavar "DIR"
+        <> long "node-blocks"
+        <> helpEnv
+          "NODE_BLOCKS"
+          ( unwords
+              [ "The blocks folder of the node of --node-rpc, which the store reads in place and keeps no",
+                "block files of its own. Without it, a node on this machine is found by its log path, and",
+                "the store refuses to start if it cannot read the node's files; a node on another machine",
+                "makes the store keep its own files in --blocks-dir"
+              ]
+          )
+        <> value c.nodeBlocks
+  ownBlocks <-
+    flag c.ownBlocks True $
+      long "own-blocks"
+        <> helpEnv
+          "OWN_BLOCKS"
+          ( unwords
+              [ "Keep block files of the store's own in --blocks-dir, taken over the node's RPC, even when",
+                "the node is on this machine: a second copy of the chain"
+              ]
+          )
   tlsCert <-
     strOption $
       metavar "FILE"
@@ -1088,6 +1118,14 @@ main = handle startupError $ do
       ]
   when (not (null c.nodeZmq)) $
     either (misconfigured . T.pack) (const (return ())) (parseZmqAddress c.nodeZmq)
+  -- the folder is that of the node that the store follows
+  when (not (null c.nodeBlocks) && null c.nodeRpc) $
+    misconfigured "--node-blocks (or NODE_BLOCKS) needs --node-rpc (or NODE_RPC): it is the folder of that node"
+  when (not (null c.nodeBlocks) && c.ownBlocks) $
+    misconfigured . T.unwords $
+      [ "--node-blocks (or NODE_BLOCKS) and --own-blocks (or OWN_BLOCKS) cannot be given together:",
+        "the store reads the node's files, or keeps its own"
+      ]
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
@@ -1205,6 +1243,8 @@ run cfg =
             followRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
             followRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
             followZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
+            followBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
+            ownBlocks = cfg.ownBlocks,
             peering = peering,
             clocks = defaultClocks,
             stats = stats,
