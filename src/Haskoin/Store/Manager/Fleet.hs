@@ -12,9 +12,8 @@
 -- fleet in Redis, with the events that the fleet tells the clients.
 --
 -- "Haskoin.Store.Manager" starts these around the other half,
--- "Haskoin.Store.Manager.Node", which starts the peer-to-peer node, the
--- validation and the path into the pool, and which the store is to
--- replace by a bitcoind that it follows. Nothing here knows of peers.
+-- "Haskoin.Store.Manager.Node", which follows the node. Nothing here knows
+-- of the node.
 module Haskoin.Store.Manager.Fleet
   ( cachePrefix,
     connectDB,
@@ -62,7 +61,6 @@ import Haskoin.Store.Fleet.Member
     MemberConfig (..),
     memberCacheLoop,
     memberEvents,
-    memberKeeperLoop,
     memberLoop,
     newMember,
   )
@@ -72,7 +70,6 @@ import Haskoin.Store.Manager.Files (StoreFiles (..), blockModeOf)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
 import Haskoin.Store.TipLayer.Fold (FoldFailed (..), SettledConfig (..), checkSettledConfig)
-import Haskoin.Store.Validate (Validation)
 import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (Publisher, publish, withPublisher)
 import System.Random (randomIO)
@@ -89,11 +86,11 @@ cachePrefix net = "hs3:" <> C.pack net.name <> ":"
 
 -- | The store as a member of its fleet, on the Redis that
 -- 'Haskoin.Store.Startup.connectRedis' connected and checked ('Nothing'
--- only without one, in tests): under a name of its own, with the lease of its clocks (the @clocks@ of its
--- configuration), views of its last six blocks, and the store's limit on
--- the age of unconfirmed transactions.
-storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> Maybe Validation -> IO (Maybe Member)
-storeMember cfg redis db validation = case redis of
+-- only without one, in tests): under a name of its own, with the lease of
+-- its clocks (the @clocks@ of its configuration) and views of its last six
+-- blocks.
+storeMember :: StoreConfig -> Maybe Redis.Connection -> DatabaseReader -> IO (Maybe Member)
+storeMember cfg redis db = case redis of
   Just conn -> do
     name <- C.pack . show <$> (randomIO :: IO Word64)
     Just
@@ -103,13 +100,10 @@ storeMember cfg redis db validation = case redis of
             name,
             lease = cfg.clocks.lease,
             depth = 6,
-            expiry = fromIntegral cfg.mempoolTimeout * 24 * 3600,
-            maxMempool = cfg.maxMempool,
             cacheMax = max 1 cfg.redisMaxXPubs,
             indexer = cfg.xpubs.indexer,
             stats = cfg.stats,
-            note = \level -> logAt level (withSource "Fleet" cfg.logger),
-            validation
+            note = \level -> logAt level (withSource "Fleet" cfg.logger)
           }
         conn
         db
@@ -126,25 +120,20 @@ withStalls cfg db action = do
     note level = logAt level (withSource "Database" cfg.logger)
 
 -- | Take the store's turns as a member of its fleet while an action runs,
--- if it is one: every two seconds, whenever the best block changes, and
--- an offer as soon as a transaction comes ('memberLoop'). Beside them, in
--- a thread of its own, the member builds the entries of the fleet's cache
--- of extended public keys that requests asked for.
---
--- Each time the member finds that the pool lost what it had, the path
--- into the pool reads its sources again: it reads the count of that
--- itself ('Haskoin.Store.Ingest.Run.fleet'), in its order with the moves
--- of the tip.
+-- if it is one: every two seconds, and whenever the best block changes
+-- ('memberLoop'). Beside them, in a thread of its own, the member builds
+-- the entries of the fleet's cache of extended public keys that requests
+-- asked for.
 withStoreFleet :: Maybe Member -> IO a -> IO a
 withStoreFleet Nothing action = action
 withStoreFleet (Just member) action =
   withAsync (memberLoop member) $ \a ->
     withAsync (memberCacheLoop member) $ \b ->
-      withAsync (memberKeeperLoop member) $ \d -> link a >> link b >> link d >> action
+      link a >> link b >> action
 
 -- | Run an action with the events that the store tells its clients: those
 -- of the fleet, which a thread reads from Redis for as long as the action
--- runs. Without a fleet, in tests, those that the block store publishes.
+-- runs. Without a fleet, in tests, those that the follower publishes.
 withFleetEvents ::
   StoreConfig ->
   Publisher StoreEvent ->

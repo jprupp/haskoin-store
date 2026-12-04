@@ -47,7 +47,7 @@ import Haskoin (Tx, TxHash, decodeHex, encodeHex, hexToTxHash, txHash, txHashToH
 import Haskoin.Store.Mirror (Chain (..), Heard (..), Sent (..))
 import Haskoin.Store.Node.Link (NodeLink, rpcCalls)
 import Haskoin.Store.NodeRpc (RpcFailure (..))
-import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof, decodeProof)
+import Haskoin.Store.Fleet.Proofs (ProofEntry, proofEntry)
 
 -- | The ids of the node's mempool, with the mempool's sequence number on
 -- Bitcoin Core, read under the same lock as the ids
@@ -129,25 +129,19 @@ sendBack link chain txs = do
     -- in the chain already: the node has it in a block, not in its mempool
     inChain why = any (`T.isInfixOf` T.toLower why) ["chain", "utxo"]
 
--- | The double-spend proofs of Bitcoin Cash Node's mempool, each with the
--- transaction that it is attached to (@getdsprooflist 1@: the proof as
--- the network sends it, and the id of its transaction, or none for a proof
--- whose transaction the node does not have, which is left out).
-proofList :: NodeLink -> IO [(DoubleSpendProof, TxHash)]
+-- | The double-spend proofs of Bitcoin Cash Node's mempool, each as the
+-- node shows it, with the transaction that it is attached to
+-- (@getdsprooflist 3@, which leaves out the proofs whose transaction the
+-- node does not have). A proof that is not of the node's form is an
+-- unexpected answer, which names what is wrong with it
+-- ('Haskoin.Store.Fleet.Proofs.proofEntry').
+proofList :: NodeLink -> IO [ProofEntry]
 proofList link =
-  rpcCalls link [("getdsprooflist", [A.Number 1])] >>= \case
-    [Right (A.Array entries)] -> concat <$> mapM entry (toList entries)
+  rpcCalls link [("getdsprooflist", [A.Number 3])] >>= \case
+    [Right (A.Array entries)] -> mapM entry (toList entries)
     other -> unexpected "getdsprooflist" other
   where
-    entry = \case
-      A.Object o
-        | Just bytes <- decodeHex =<< text =<< KeyMap.lookup "hex" o,
-          Right proof <- decodeProof bytes ->
-            case KeyMap.lookup "txid" o of
-              Just A.Null -> return []
-              Just v | Just h <- hexToTxHash =<< text v -> return [(proof, h)]
-              v -> unexpected "getdsprooflist" v
-      v -> unexpected "getdsprooflist" v
+    entry v = either (\why -> unexpected "getdsprooflist" (why, v)) return (proofEntry v)
 
 -- | What the machine hears in a message of @sequence@ of Bitcoin Core
 -- ('Haskoin.Store.NodeZmq.MempoolEvent'): a hash of 32 bytes in the order

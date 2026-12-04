@@ -16,7 +16,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Haskoin.Transaction.Common (TxOut (..))
 import Haskoin.Util.Helpers (decodeHex, encodeHex)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles.Compress
 import Test.Hspec
 

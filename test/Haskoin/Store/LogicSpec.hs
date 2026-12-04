@@ -34,8 +34,8 @@ import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Block.Merkle (buildMerkleRoot)
-import Haskoin.Store.Logic (PreparedBlock (..), PreparedTx (..), UndoMismatch (..), blockUndoChanges, prepareBlock)
-import Haskoin.Validation.Common (CoinChanges (..), Utxo (..))
+import Haskoin.Store.Logic (PreparedBlock (..), PreparedTx (..), prepareBlock)
+import Haskoin.Store.NodeFiles.Coin (CoinChanges (..), Utxo (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -124,21 +124,6 @@ spec = describe "the rules of the chain" $ do
         fmap (.main) <$> Q.getBlock db second `shouldReturn` Just False
         tokenFamilies db `shouldReturn` kept
         chainFamilies db `shouldReturn` familiesBefore
-
-  describe "blockUndoChanges" $
-    it "refuses undo data of another shape than the block, and coins without height" $ do
-      let output = TxOut 70000 ("\x76\xa9\x14" <> B.replicate 20 3 <> "\x88\xac")
-          coin = Utxo output 7 True
-          undo = [[coin, Utxo (TxOut 5000 "\x51") 10 True]]
-      blockUndoChanges btcRegTest 10 spender [] `shouldBe` Left (UndoTxCountMismatch 1 0)
-      blockUndoChanges btcRegTest 10 spender [[coin]] `shouldBe` Left (UndoInputCountMismatch 1)
-      blockUndoChanges btcRegTest 10 spender [[Utxo output 0 True, coin]] `shouldBe` Left (HeightUnknown 1 0)
-      blockUndoChanges btcRegTest 10 spender undo
-        `shouldBe` Right
-          CoinChanges
-            { spent = [(earlier, coin)],
-              created = [(OutPoint (txHash spending) 0, Utxo (TxOut 100 "\x52") 10 False)]
-            }
 
   describe "prepareBlock" $
     modifyMaxSuccess (const 50) $

@@ -12,11 +12,8 @@ import Data.Serialize qualified as S
 import Data.Text (Text)
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
-import Data.Word (Word64)
 import Haskoin
-  ( ChainFamily (..),
-    OutPoint (..),
-    Tx (..),
+  ( Tx (..),
     bch,
     bchRegTest,
     btc,
@@ -26,10 +23,9 @@ import Haskoin
 import Haskoin.Util.Arbitrary (arbitraryTx)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Coins
-import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
+import Haskoin.Store.Bootstrap.Node (coinsAnswer)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Types (UnspentVal (..))
-import Haskoin.Validation.UtxoHash (UtxoHashKind (..), rawCoinHashBytes)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
@@ -76,18 +72,6 @@ spec = do
                 value = c.value,
                 script = c.script
               }
-    prop "are those that haskoin-core hashes, for each chain" $
-      forAll (B.pack <$> vectorOf 32 arbitrary) $ \txid ->
-        forAll (B.pack <$> (oneof [choose (0, 300), choose (65530, 65540)] >>= (`vectorOf` arbitrary))) $ \script ->
-          forAll (oneof [arbitrary, arbitraryBoundedIntegral, elements [0xfc, 0xfd, 0xffff, 0x10000]]) $
-            \(value :: Word64) -> property $ \index height coinbase ->
-              let ours chain = coinHashBytes chain txid index value script height coinbase
-                  theirs op kind = rawCoinHashBytes kind op value script height coinbase
-               in case S.decode txid of
-                    Left e -> counterexample e False
-                    Right hash ->
-                      let op = OutPoint hash index
-                       in conjoin [ours Bitcoin === theirs op UtxoMuHash, ours BitcoinCash === theirs op UtxoEcmh]
   describe "rawTx" $ do
     prop "gives the id and the outputs that haskoin-core decodes, with a witness or without" $
       forAll (oneof [arbitraryTx btc, arbitraryTx bch]) $ \tx ->
@@ -116,13 +100,11 @@ spec = do
             { network = "btcreg",
               height = 140,
               hash = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
-              commitment = "11cce3062c917cc3b3c433f1583b129c279c3aa3c9d8e2c8006980288fb0f01b",
               confirmed = ByNode,
               coins = 236,
               amount = 1234567890123456789,
               txCount = 500,
-              outputCount = 5000000000,
-              abla = Just (92287, 16000000, 16000000)
+              outputCount = 5000000000
             }
     it "reads back as it was written" $
       decodeHandOver (encodeHandOver handOver) `shouldBe` Right handOver
@@ -130,21 +112,28 @@ spec = do
       let bytes = encodeHandOver handOver
       decodeHandOver (C.unlines (filter (not . C.isPrefixOf "outputs") (C.lines bytes)))
         `shouldBe` Left "the hand-over has no outputs"
-      decodeHandOver (encodeHandOver handOver {abla = Nothing}) `shouldBe` Right handOver {abla = Nothing}
-      decodeHandOver ("haskoin-store handover 2" <> B.drop 24 bytes) `shouldBe` Left "not a hand-over of this version"
+      decodeHandOver (encodeHandOver handOver {confirmed = Unconfirmed})
+        `shouldBe` Right handOver {confirmed = Unconfirmed}
+      decodeHandOver ("haskoin-store handover 1" <> B.drop 24 bytes) `shouldBe` Left "not a hand-over of this version"
   describe "the answer of a node about its coins" $ do
     let hash = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
         block = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206" :: Text
         answer fields = Right (object fields)
-    it "gives the commitment of the kind asked, in small letters" $
-      commitmentAnswer "muhash" hash (answer ["bestblock" .= block, "muhash" .= ("AB12" :: Text)])
-        `shouldBe` Right "ab12"
-    it "refuses the answer for another block, one without the commitment, and an error" $ do
+    it "gives the count of the coins and their amount in satoshis, exactly" $ do
+      coinsAnswer hash (answer ["bestblock" .= block, "txouts" .= (236 :: Int), "total_amount" .= Number 12.3456789])
+        `shouldBe` Right (236, 1234567890)
+      coinsAnswer hash (answer ["bestblock" .= block, "txouts" .= (0 :: Int), "total_amount" .= Number 0])
+        `shouldBe` Right (0, 0)
+      -- the largest amount there can be, 21 million coins
+      coinsAnswer hash (answer ["bestblock" .= block, "txouts" .= (1 :: Int), "total_amount" .= Number 21000000])
+        `shouldBe` Right (1, 2100000000000000)
+    it "refuses the answer for another block, one without the count, a part of a satoshi, and an error" $ do
       let other = "000000000000000000f64dbed68370486f945097ba90b17e30d7bf5c43df7a60" :: Text
           isLeft = either (const True) (const False)
-      commitmentAnswer "muhash" hash (answer ["bestblock" .= other, "muhash" .= ("ab" :: Text)])
-        `shouldSatisfy` isLeft
-      commitmentAnswer "ecmh" hash (answer ["bestblock" .= block, "muhash" .= ("ab" :: Text)])
-        `shouldSatisfy` isLeft
-      commitmentAnswer "muhash" hash (Left (String "no index")) `shouldSatisfy` isLeft
-      commitmentAnswer "muhash" hash (Right Null) `shouldSatisfy` isLeft
+          counted b n a = answer ["bestblock" .= (b :: Text), "txouts" .= (n :: Int), "total_amount" .= Number a]
+      coinsAnswer hash (counted other 1 1) `shouldSatisfy` isLeft
+      coinsAnswer hash (answer ["bestblock" .= block, "total_amount" .= Number 1]) `shouldSatisfy` isLeft
+      coinsAnswer hash (counted block 1 0.000000001) `shouldSatisfy` isLeft
+      coinsAnswer hash (counted block (-1) 1) `shouldSatisfy` isLeft
+      coinsAnswer hash (Left (String "no index")) `shouldSatisfy` isLeft
+      coinsAnswer hash (Right Null) `shouldSatisfy` isLeft

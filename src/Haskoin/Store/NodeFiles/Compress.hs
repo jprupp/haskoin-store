@@ -95,7 +95,7 @@ import Data.Bytes.Get (runGetS)
 import Data.Bytes.Serial (deserialize)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Transaction.Common (TxOut (..))
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 
 -- | Write a number as the @VARINT@ of the disk formats (@WriteVarInt@ of
 -- @serialize.h@): the digits of base 128, most significant first, the high

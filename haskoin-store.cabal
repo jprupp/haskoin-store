@@ -80,19 +80,16 @@ library
       Haskoin.Store
       Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
-      Haskoin.Store.BlockStore
+      Haskoin.Store.BlockNode
       Haskoin.Store.BlockStore.Import
-      Haskoin.Store.BlockStore.Sync
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
       Haskoin.Store.Bootstrap.Node
-      Haskoin.Store.Bootstrap.Peers
       Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
       Haskoin.Store.Common
-      Haskoin.Store.Consensus
       Haskoin.Store.Container
       Haskoin.Store.Container.Image
       Haskoin.Store.Container.Node
@@ -117,7 +114,6 @@ library
       Haskoin.Store.Fleet.Atomic.Cells
       Haskoin.Store.Fleet.Atomic.Keys
       Haskoin.Store.Fleet.Atomic.Redis
-      Haskoin.Store.Fleet.Keeper
       Haskoin.Store.Fleet.Lease
       Haskoin.Store.Fleet.Member
       Haskoin.Store.Fleet.Pool
@@ -132,10 +128,6 @@ library
       Haskoin.Store.Fleet.XPub.Decide
       Haskoin.Store.Follow
       Haskoin.Store.Follower
-      Haskoin.Store.Ingest
-      Haskoin.Store.Ingest.Ledger
-      Haskoin.Store.Ingest.Run
-      Haskoin.Store.Keeper
       Haskoin.Store.Log
       Haskoin.Store.Logic
       Haskoin.Store.Manager
@@ -154,13 +146,13 @@ library
       Haskoin.Store.NodeFiles
       Haskoin.Store.NodeFiles.BlockTable
       Haskoin.Store.NodeFiles.ChainMap
+      Haskoin.Store.NodeFiles.Coin
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
       Haskoin.Store.NodeRpc
       Haskoin.Store.NodeZmq
       Haskoin.Store.Outage
-      Haskoin.Store.Peer
       Haskoin.Store.Runtime
       Haskoin.Store.Settled.Build.Addresses
       Haskoin.Store.Settled.Build.AddressesFiles
@@ -233,12 +225,6 @@ library
       Haskoin.Store.TipLayer.Fold
       Haskoin.Store.TipLayer.Rules
       Haskoin.Store.TipLayer.Start
-      Haskoin.Store.Validate
-      Haskoin.Store.Validate.Chain
-      Haskoin.Store.Validate.Coins
-      Haskoin.Store.Validate.ScriptCache
-      Haskoin.Store.Validate.State
-      Haskoin.Store.Validate.Status
       Haskoin.Store.Web
       Haskoin.Store.Web.Admission
       Haskoin.Store.Web.Congestion
@@ -302,7 +288,6 @@ library
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
@@ -314,6 +299,7 @@ library
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -340,6 +326,7 @@ library integration
       Haskoin.Store.Integration.Node
       Haskoin.Store.Integration.Temp
       Haskoin.Store.Integration.Valkey
+      Haskoin.Store.Integration.Work
   other-modules:
       Paths_haskoin_store
   autogen-modules:
@@ -372,7 +359,6 @@ library integration
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -386,6 +372,7 @@ library integration
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -443,7 +430,6 @@ executable haskoin-node-files
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -456,6 +442,7 @@ executable haskoin-node-files
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -510,7 +497,6 @@ executable haskoin-store
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -524,6 +510,7 @@ executable haskoin-store
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -581,7 +568,6 @@ executable haskoin-store-bootstrap
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -595,6 +581,7 @@ executable haskoin-store-bootstrap
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -799,7 +786,6 @@ test-suite spec
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -815,6 +801,7 @@ test-suite spec
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -872,7 +859,6 @@ benchmark bootstrap-chain
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -885,6 +871,7 @@ benchmark bootstrap-chain
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -914,8 +901,6 @@ benchmark haskoin-store-bench
       Import
       Merge
       RawBlock
-      Reload
-      Validate
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store
@@ -947,7 +932,6 @@ benchmark haskoin-store-bench
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-node >=2.8.0 && <2.9
     , haskoin-store
     , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
@@ -961,6 +945,7 @@ benchmark haskoin-store-bench
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6

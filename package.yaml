@@ -64,7 +64,9 @@ dependencies:
   - hashtables ^>= 1.4.2
   - haskoin-store-data ^>= 5.0.0
   - haskoin-core ^>= 4.0.0
-  - haskoin-node ^>= 2.8.0
+  # the amounts of gettxoutsetinfo, taken exactly
+  # (Haskoin.Store.Bootstrap.Node)
+  - scientific ^>= 0.3.10.0
   # the keys of the compressed scripts of undo data
   # (Haskoin.Store.NodeFiles.Compress)
   - secp256k1-haskell ^>= 3.1.1
@@ -143,7 +145,8 @@ library:
   cc-options: -Wall -Wextra -O2
 internal-libraries:
   # Regtest nodes and Valkey in Podman containers, for the integration tests,
-  # and temporary directories, for every test and the benchmark.
+  # temporary directories, for every test and the benchmark, and the work of
+  # the blocks that they make up.
   integration:
     source-dirs: integration
     dependencies:

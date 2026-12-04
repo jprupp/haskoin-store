@@ -19,12 +19,6 @@
 --
 -- The lines look like those of monad-logger, @[Info#BlockStore] message@,
 -- so that the logs of a store read as they always have.
---
--- = The peer-to-peer node
---
--- The peer-to-peer node of haskoin-node has a logger of the same shape,
--- which its configuration records take. 'nodeLogger' gives it the store's,
--- for as long as the store runs that node.
 module Haskoin.Store.Log
   ( Logger (..),
     LogLevel (..),
@@ -35,7 +29,6 @@ module Haskoin.Store.Log
     logInfo,
     logWarn,
     logError,
-    nodeLogger,
   )
 where
 
@@ -43,7 +36,6 @@ import Control.Exception (bracket)
 import Control.Monad (when)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Node qualified as Node
 import System.Log.FastLogger
   ( LogStr,
     LogType' (LogStderr),
@@ -106,15 +98,3 @@ logDebug = logAt LevelDebug
 logInfo = logAt LevelInfo
 logWarn = logAt LevelWarn
 logError = logAt LevelError
-
--- | The same logger for the configuration records of haskoin-node: the same
--- level, tag and lines.
-nodeLogger :: Logger -> Node.Logger
-nodeLogger logger =
-  Node.Logger {level = nodeLevel logger.level, source = logger.source, push = logger.push}
-  where
-    nodeLevel l = case l of
-      LevelDebug -> Node.LevelDebug
-      LevelInfo -> Node.LevelInfo
-      LevelWarn -> Node.LevelWarn
-      LevelError -> Node.LevelError

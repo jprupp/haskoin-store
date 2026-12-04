@@ -7,32 +7,29 @@ module Haskoin.Store.TestBlocks
   )
 where
 
+import Haskoin.Store.BlockNode (BlockNode (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.List (find)
-import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Haskoin
   ( Block (..),
     BlockHeader (..),
     BlockHeight,
-    BlockNode (..),
-    Network,
     Tx (..),
     TxIn (..),
     TxOut (..),
     buildMerkleRoot,
     headerHash,
-    isValidPOW,
     nullOutPoint,
     txHash,
   )
+import Haskoin.Store.Integration.Work (mineHeader)
 
 -- | The next block, 600 seconds after its parent, with a coinbase in front
 -- of the given transactions.
-nextBlock :: Network -> BlockHeight -> BlockHeader -> [Tx] -> (Block, BlockNode)
-nextBlock net height parent txs =
-  (Block header all_txs, BlockNode header (height + 1) 0 prev)
+nextBlock :: BlockHeight -> BlockHeader -> [Tx] -> (Block, BlockNode)
+nextBlock height parent txs =
+  (Block header all_txs, BlockNode header (height + 1) 0)
   where
     prev = headerHash parent
     all_txs = coinbaseTx (height + 1) : txs
@@ -41,9 +38,7 @@ nextBlock net height parent txs =
     merkle = either error id (buildMerkleRoot (map txHash all_txs))
     candidate = BlockHeader 0x20000000 prev merkle (parent.timestamp + 600) parent.bits
     -- Regtest accepts about half of all hashes, so the nonce search is short.
-    header =
-      fromMaybe (error "No nonce satisfies regtest proof of work") $
-        find (isValidPOW net) (map candidate [0 ..])
+    header = mineHeader candidate
 
 -- | Coinbase of the block at this height.
 coinbaseTx :: BlockHeight -> Tx

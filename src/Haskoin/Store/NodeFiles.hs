@@ -133,6 +133,8 @@ module Haskoin.Store.NodeFiles
     readUndo,
 
     -- * Undo data
+    Utxo (..),
+    CoinChanges (..),
     undoChecksum,
     checkUndo,
     UndoError (..),
@@ -164,7 +166,7 @@ import Haskoin.Network.Data (ChainFamily (..), Network (..))
 import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Network.Common (VarInt (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), nullOutPoint, txHash)
-import Haskoin.Validation.Common (CoinChanges (..), Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (CoinChanges (..), Utxo (..))
 import Haskoin.Store.NodeFiles.Compress
   ( CoinScript (..),
     putCompressedScript,

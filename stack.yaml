@@ -6,7 +6,6 @@ ghc-options:
   # any loop that still goes through a dictionary from leaking too.
   haskoin-store: -fspecialise-aggressively -fexpose-all-unfoldings
   haskoin-store-data: -fspecialise-aggressively -fexpose-all-unfoldings
-  haskoin-node: -fspecialise-aggressively -fexpose-all-unfoldings
   nqe: -fspecialise-aggressively -fexpose-all-unfoldings
 nix:
   packages:
@@ -38,15 +37,12 @@ extra-deps:
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
-  # haskoin-core 4.0.0, haskoin-node 2.8.0 and haskoin-store-data 5.0.0 are
-  # not on Hackage yet: these commits of their repositories stand in for
-  # them, and each must become its Hackage release (haskoin-core-4.0.0,
-  # haskoin-node-2.8.0, haskoin-store-data-5.0.0) before this package is
-  # released.
+  # haskoin-core 4.0.0 and haskoin-store-data 5.0.0 are not on Hackage
+  # yet: these commits of their repositories stand in for them, and each
+  # must become its Hackage release (haskoin-core-4.0.0,
+  # haskoin-store-data-5.0.0) before this package is released.
   - github: jprupp/haskoin-core
     commit: 2da7e4e83471524b56b25fbc891300c381a1502f
-  - github: jprupp/haskoin-node
-    commit: 60d4cdbb7a548d02a67ad4d2250ea71aa46ff8ee
   - github: jprupp/haskoin-store-data
     commit: 171a077115b13c8754bbf86f9341cd0a8dafdcba
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to

@@ -19,7 +19,6 @@
 module Haskoin.Store.CommandLineSpec (spec, programPath) where
 
 import Data.List (isInfixOf)
-import Haskoin.Store.Manager.Node (discoveryOn)
 import System.Directory (doesFileExist)
 import System.Environment (getEnvironment, getExecutablePath)
 import System.Exit (ExitCode (..))
@@ -29,38 +28,58 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
-  describe "Peer discovery with the node of --node-rpc" $ do
-    -- discoveryOn: whether --discover, any --peer, and --node-rpc were given
-    it "is on for a store given nothing to connect to, as before" $
-      discoveryOn False False False `shouldBe` True
-    it "is off with --node-rpc: no DNS seed, no relayed address" $
-      discoveryOn False False True `shouldBe` False
-    it "is off with --peer alone, as before" $
-      discoveryOn False True False `shouldBe` False
-    it "follows an explicit --discover" $
-      discoveryOn True False False `shouldBe` True
-    it "is said in the help of --discover and of --node-rpc" $
-      withProgram $ \run -> do
-        (code, out, _) <- run [] ["--help"]
-        code `shouldBe` ExitSuccess
-        let text = unwords (words out)
-        text `shouldSatisfy` ("refused with --node-rpc, which follows a node and has no peers" `isInfixOf`)
-        text `shouldSatisfy` ("--peer and --discover are refused with it" `isInfixOf`)
-        text `shouldSatisfy` ("the node of --node-rpc is no peer" `isInfixOf`)
-  describe "A store that follows a node, with --node-rpc" $ do
+  describe "The node that the store follows, --node-rpc and --node-zmq" $ do
     let rpc = ["--node-rpc", "http://user:password@127.0.0.1:1/"]
         zmq = ["--node-zmq", "tcp://127.0.0.1:1"]
         refused why (code, _, err) = do
           code `shouldBe` ExitFailure 1
           unwords (words err) `shouldSatisfy` (why `isInfixOf`)
+    it "is needed: a store given neither refuses to start, and says what to give" $
+      withProgram $ \run -> do
+        let none = "The store follows a node, and needs its RPC (--node-rpc or NODE_RPC) and its ZeroMQ socket"
+        refused none =<< run [] []
+        refused none =<< run [] ["--net", "btcreg"]
     it "is refused without --node-zmq, which says when the node moves" $
       withProgram $ \run ->
         refused "the store follows a node by what it publishes, and asks nothing on a clock" =<< run [] rpc
-    it "is refused with --peer or --discover, since it has no peers" $
+    it "is refused without --node-rpc, over which what the node publishes is fetched" $
+      withProgram $ \run ->
+        refused "what the node publishes is fetched over its RPC" =<< run [] zmq
+  describe "The options of the peer-to-peer mode" $ do
+    let gone =
+          [ ("--discover", []),
+            ("--peer", ["127.0.0.1:18444"]),
+            ("--peer-permission", ["relay"]),
+            ("--foreign-peers", []),
+            ("--no-serve", []),
+            ("--listen", ["127.0.0.1:8333"]),
+            ("--no-listen", []),
+            ("--max-inbound", ["8"]),
+            ("--no-v2-transport", []),
+            ("--utxo-commitment", []),
+            ("--script-cache", ["10"]),
+            ("--min-peers", ["1"]),
+            ("--max-peers", ["8"]),
+            ("--block-window", ["16"]),
+            ("--peer-timeout", ["30"]),
+            ("--block-stall", ["10"]),
+            ("--block-ping", ["5"]),
+            ("--max-peer-life", ["60"]),
+            ("--mempool-wait", ["20"]),
+            ("--max-mempool", ["300"]),
+            ("--mempool-timeout", ["14"])
+          ]
+    it "are gone: each is refused as unknown, and none is in the help" $
       withProgram $ \run -> do
-        let none = "a store that follows a node has no peers"
-        refused none =<< run [] (rpc <> zmq <> ["--discover"])
-        refused none =<< run [] (rpc <> zmq <> ["--peer", "127.0.0.1:18444"])
+        (_, out, _) <- run [] ["--help"]
+        mapM_
+          ( \(name, value) -> do
+              (code, _, err) <- run [] (name : value <> ["--version"])
+              code `shouldBe` ExitFailure 1
+              err `shouldSatisfy` (("Invalid option `" <> name <> "'") `isInfixOf`)
+              out `shouldNotSatisfy` ((name <> " ") `isInfixOf`)
+          )
+          gone
   describe "The node's block files, --node-blocks or NODE_BLOCKS, and --own-blocks or OWN_BLOCKS" $ do
     let rpc = ["--node-rpc", "http://user:password@127.0.0.1:1/", "--node-zmq", "tcp://127.0.0.1:1"]
         refused why (code, _, err) = do
@@ -77,44 +96,11 @@ spec = do
         text `shouldSatisfy` ("--own-blocks" `isInfixOf`)
         text `shouldSatisfy` ("[env: OWN_BLOCKS]" `isInfixOf`)
         text `shouldSatisfy` ("a second copy of the chain" `isInfixOf`)
-    it "refuse the folder of a node without the node, from the option or the variable" $
-      withProgram $ \run -> do
-        let alone = "--node-blocks (or NODE_BLOCKS) needs --node-rpc (or NODE_RPC)"
-        refused alone =<< run [] ["--node-blocks", "/var/lib/bitcoind/blocks"]
-        refused alone =<< run [("NODE_BLOCKS", "/var/lib/bitcoind/blocks")] []
     it "refuse the folder of a node with files of the store's own, from options or variables" $
       withProgram $ \run -> do
         let both = "cannot be given together: the store reads the node's files, or keeps its own"
         refused both =<< run [] (rpc <> ["--node-blocks", "/var/lib/bitcoind/blocks", "--own-blocks"])
         refused both =<< run [("NODE_BLOCKS", "/b"), ("OWN_BLOCKS", "true")] rpc
-  describe "The wait for a peer's mempool, --mempool-wait or MEMPOOL_WAIT" $ do
-    it "is in the help, with its variable and its default of twenty seconds" $
-      withProgram $ \run -> do
-        (code, out, _) <- run [] ["--help"]
-        code `shouldBe` ExitSuccess
-        let text = unwords (words out)
-        text `shouldSatisfy` ("--mempool-wait SECONDS" `isInfixOf`)
-        text `shouldSatisfy` ("[env: MEMPOOL_WAIT] (default: 20)" `isInfixOf`)
-    it "takes its default from the variable" $
-      withProgram $ \run -> do
-        (_, out, _) <- run [("MEMPOOL_WAIT", "3")] ["--help"]
-        unwords (words out) `shouldSatisfy` ("[env: MEMPOOL_WAIT] (default: 3)" `isInfixOf`)
-    it "takes a number of seconds on the command line" $
-      withProgram $ \run -> do
-        (code, _, _) <- run [] ["--mempool-wait", "3", "--version"]
-        code `shouldBe` ExitSuccess
-        (code', _, err) <- run [] ["--mempool-wait", "soon", "--version"]
-        code' `shouldBe` ExitFailure 1
-        err `shouldSatisfy` ("--mempool-wait" `isInfixOf`)
-    it "refuses no time at all, from the command line, which comes first, and from the variable" $
-      withProgram $ \run -> do
-        let refused (code, _, err) = do
-              code `shouldBe` ExitFailure 1
-              err `shouldSatisfy` ("--mempool-wait (or MEMPOOL_WAIT) must be at least 1 second" `isInfixOf`)
-        refused =<< run [] ["--mempool-wait", "0"]
-        refused =<< run [] ["--mempool-wait", "-5"]
-        refused =<< run [("MEMPOOL_WAIT", "3")] ["--mempool-wait", "0"]
-        refused =<< run [("MEMPOOL_WAIT", "0")] []
 
 -- | Run an action with a way to run the program: with variables added to
 -- the environment of the tests, less any of the program's that the
@@ -129,7 +115,7 @@ withProgram action = do
   if not built
     then pendingWith ("The program is not built at " <> program)
     else do
-      outer <- filter ((`notElem` ["MEMPOOL_WAIT", "NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
+      outer <- filter ((`notElem` ["NODE_RPC", "NODE_ZMQ", "NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
       action $ \vars args ->
         readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""
 

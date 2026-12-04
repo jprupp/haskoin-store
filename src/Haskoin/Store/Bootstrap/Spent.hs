@@ -55,7 +55,7 @@ import Haskoin
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount, heightOfTx)
 import Haskoin.Store.Settled.Files.Spenders (noSpender)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), readBlock, readUndo)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
 import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 

@@ -10,7 +10,7 @@
 module Haskoin.Store.TipLayer.StartSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (forM, forM_, unless, void, when)
+import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -18,14 +18,24 @@ import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, hexToBlockHash)
-import Haskoin.Node (withConnection)
+import Haskoin
+  ( BlockHash,
+    BlockHeight,
+    ChainFamily (..),
+    Network (..),
+    OutPoint (..),
+    blockHashToHex,
+    encodeHex,
+    hexToBlockHash,
+    txHashToHex,
+  )
+import Haskoin.Script.CashToken (splitTokenData)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
 import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), describeFailure)
 import Haskoin.Store.Bootstrap.Coins (isCoin)
-import Haskoin.Store.Bootstrap.Model (coinsOfDb, commitmentOf, fromCopy)
+import Haskoin.Store.Bootstrap.Model (coinsOfDb, countOf, fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied, withNode)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
@@ -132,15 +142,35 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             Q.getSettled store.db `shouldReturn` Just folded
             return top2
           -- the coins of the database, with the store closed: those of
-          -- the node, by their commitment
+          -- the node, as many with the same amount, and each of them the
+          -- node's, with its value and its script
           inDb <- coinsOfDb net (out </> "db")
           let coins = Map.fromList [c | c@(_, (_, script, _, _)) <- inDb, isCoin net script]
           height <- blockHeight node final
           theirs <- maybe (fail "no question") (\ask -> ask height final) (asked net node)
-          Right (commitmentOf net coins) `shouldBe` theirs
+          Right (countOf coins) `shouldBe` theirs
+          missing <- filterM (fmap not . nodeHolds net node) (Map.toList coins)
+          map fst missing `shouldBe` []
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
+
+-- | Whether a coin of the database is a coin of the node, with the same
+-- value and script: @gettxout@, outside the mempool. On Bitcoin Cash the
+-- node gives the script without its token prefix.
+nodeHolds :: Network -> Node -> (OutPoint, (Integer, B.ByteString, BlockHeight, Int)) -> IO Bool
+nodeHolds net node (op, (value, script, _, _)) = do
+  answer <- rpc node "gettxout" [String (txHashToHex op.hash), Number (fromIntegral op.index), Bool False]
+  let paid = case field "value" answer of
+        Just (Number n) -> Just (round (n * 100000000) :: Integer)
+        _ -> Nothing
+      hex = case field "scriptPubKey" answer >>= field "hex" of
+        Just (String h) -> Just h
+        _ -> Nothing
+      locking = case net.chain of
+        Bitcoin -> script
+        BitcoinCash -> either (const script) snd (splitTokenData script)
+  return (paid == Just value && hex == Just (encodeHex locking))
 
 blockHeight :: Node -> BlockHash -> IO BlockHeight
 blockHeight node h =
@@ -203,13 +233,7 @@ waitBest store h = go (240 * 4 :: Int)
 configWith :: Logger -> Network -> Node -> FilePath -> StoreConfig
 configWith logger net node out =
   StoreConfig
-    { maxPeers = 0,
-      initPeers = [],
-      peerPermissions = mempty,
-      foreignPeers = False,
-      validation = Nothing,
-      discover = False,
-      db = out </> "db",
+    { db = out </> "db",
       blocks = out </> "blocks",
       settled = Just SettledConfig {folder = out </> "settled", depth, every, joinAt},
       net = net,
@@ -218,22 +242,12 @@ configWith logger net node out =
       initGap = 20,
       redisMaxXPubs = 10000,
       xpubs = defaultXPubConfig,
-      blockWindow = 64,
-      mempoolTimeout = 14,
-      maxMempool = 0,
       mirrorRoom = Mirror.defaultRoom,
-      peerTimeout = 60,
-      blockStall = 10,
-      blockPing = 5,
-      mempoolWait = 20,
-      maxPeerLife = 48 * 3600,
-      connect = withConnection,
       followRpc = Just node.url,
       followRpcSocket = Just node.rpcSocket,
       followZmq = Just node.zmq,
       followBlocks = Nothing,
       ownBlocks = True,
-      peering = noPeering,
       clocks = defaultClocks,
       stats = Nothing,
       bloom = True,

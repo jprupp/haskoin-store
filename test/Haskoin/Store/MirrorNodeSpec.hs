@@ -25,18 +25,21 @@
 module Haskoin.Store.MirrorNodeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (link, race_, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.Async (link, race_, wait, withAsync)
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket, finally, throwIO, try)
 import Haskoin.Store.Exception (tryAny)
 import Control.Monad (forM_, forever, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), toJSON)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.List (sort)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
@@ -138,7 +141,8 @@ spec = do
       describe "The mirror of the mempool of Bitcoin Core, when a reorganisation passes the limits of a chain" $
         it "lets go of the descendants that the node dropped" (mirrored BitcoinCore overLimit)
       describe "The mirror of the mempool of Bitcoin Cash Node, with a double-spend proof" $
-        it "has the node's proof in Redis" (mirrored BitcoinCashNode proven)
+        it "answers the node's proof, by its id and by its transaction, across a take-over and a restart" $
+          mirrored BitcoinCashNode proven
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -492,15 +496,26 @@ overLimit bed = do
 
 -- | A double spend that Bitcoin Cash Node refuses, and makes a proof of:
 -- the keeper hears @hashds@, reads the node's proofs, and writes them to
--- Redis, where every store reads them.
+-- Redis, where every store reads them. A store answers the proof, by its
+-- id and by its transaction, as the node shows it (@getdsproof@ with
+-- verbosity 3, without its descendants: "Haskoin.Store.Fleet.Proofs"),
+-- and the other store of the fleet answers it too; it still does when
+-- the keeper stops and the other takes over the pool, and so does a store
+-- started again on the same Redis.
 proven :: Bed -> IO ()
 proven bed = do
   ([c], _) <- Paying.fund bed 1
   let a = Paying.spending bed.net [(c, Paying.coin)] [Paying.coin - 10000]
       b = Paying.spending bed.net [(c, Paying.coin)] [Paying.coin - 50000]
-  withMember bed $ \store server -> do
+      txid = txHashToHex (txHash a)
+  up <- newEmptyMVar
+  stop <- newEmptyMVar
+  -- the keeper: the first store of the fleet, in a thread of its own, so
+  -- that it can stop while the other runs
+  (i, shown) <- withAsync (withMember bed $ \store server -> putMVar up (store, server) >> takeMVar stop) $ \keeper -> do
+    (store, server) <- takeMVar up
     member <- maybe (fail "no fleet") return store.fleet
-    Paying.sendRaw bed.node a `shouldReturn` Right (txHashToHex (txHash a))
+    Paying.sendRaw bed.node a `shouldReturn` Right txid
     converges bed server 60
     said <- Paying.sendRaw bed.node b
     said `shouldSatisfy` either (const True) (const False)
@@ -508,7 +523,39 @@ proven bed = do
     list <- rpc bed.node "getdsprooflist" [Number 0]
     let nodeIds = sort [t | String t <- arr list]
     sort <$> memberProofIds member `shouldReturn` nodeIds
-    length nodeIds `shouldBe` 1
+    i <- case nodeIds of
+      [one] -> return one
+      _ -> fail ("Not one proof: " <> show nodeIds)
+    shown <- nodeProof i
+    answers server i txid shown
+    -- each store answers once it has the chain of the fleet
+    withMember bed $ \other otherServer -> do
+      converges bed otherServer 60
+      answers otherServer i txid shown
+      putMVar stop ()
+      wait keeper
+      Paying.waitUntil 120 "the other store to keep the pool" $
+        maybe (return False) (atomically . runnerKeeps) other.mirror
+      -- the new keeper read the node's proofs again, and wrote them whole
+      converges bed otherServer 60
+      answers otherServer i txid shown
+    return (i, shown)
+  withMember bed $ \_ again -> do
+    converges bed again 60
+    answers again i txid shown
+  where
+    -- the proof as the node shows it, without the transactions that spend
+    -- the one of the proof, which the store does not keep
+    nodeProof i =
+      rpc bed.node "getdsproof" [String i, Number 3] >>= \case
+        Object o -> return (Object (foldr KeyMap.delete o ["descendants", "path"]))
+        v -> fail ("Not a proof: " <> show v)
+    -- the list of the store is the one proof, which it answers by its id
+    -- and by its transaction alike
+    answers server i txid shown = do
+      getJSON server "/dsproof" `shouldReturn` (200, toJSON [i])
+      getJSON server ("/dsproof/" <> T.unpack i) `shouldReturn` (200, shown)
+      getJSON server ("/dsproof/" <> T.unpack txid) `shouldReturn` (200, shown)
 
 -------------------------------------------------------------------------------
 -- Helpers

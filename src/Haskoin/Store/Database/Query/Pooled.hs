@@ -165,7 +165,7 @@ import Haskoin.Store.Database.Types
     toUnspent,
   )
 import Haskoin.Store.Web.Pieces (pieced)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles (decodeUndo)
 
 -- | What a mempool has, as much as the queries need of it. Each function

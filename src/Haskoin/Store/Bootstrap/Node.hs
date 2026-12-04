@@ -6,17 +6,21 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- What a bootstrap asks the node over its RPC: what its own coins hash to
--- after the block where the bootstrap ends (@docs\/bootstrap.md@).
+-- What a bootstrap asks the node over its RPC: how many coins it has, and
+-- their amount, after the block where the bootstrap ends
+-- (@docs\/bootstrap.md@).
 --
 -- Both nodes answer @gettxoutsetinfo@ for a height of the past when they
--- run with @-coinstatsindex=1@: Bitcoin Core 32.1 with the hash type
--- @muhash@, Bitcoin Cash Node 29.2.0 with @ecmh@. The answer names its
--- block, which must be the one of the bootstrap: a node on another branch
--- at that height would give the commitment of other coins.
+-- run with @-coinstatsindex=1@, with the hash type @none@: the count of
+-- the unspent outputs (@txouts@) and their amount (@total_amount@). The
+-- answer names its block, which must be the one of the bootstrap: a node
+-- on another branch at that height would count other coins.
 --
--- The alternative, a hash of the node's whole set at its tip, would be the
--- hash of another height: the node keeps running during a bootstrap.
+-- The alternative, the coins of the node's whole set at its tip, would be
+-- those of another height: the node keeps running during a bootstrap. A
+-- hash of the coins (@muhash@, @ecmh@) would say more than a count and an
+-- amount, and the store would need the code of both hashes to make its
+-- own; it compares what any node gives without that code.
 --
 -- A bootstrap that reads a node's folder in place asks the node two more
 -- things: the path of its log, to check the folder as the store does
@@ -26,19 +30,19 @@ module Haskoin.Store.Bootstrap.Node
   ( nodeBestBlock,
     nodeLogPath,
     nodeFlush,
-    nodeCommitmentOf,
-    commitmentAnswer,
+    nodeCoinsOf,
+    coinsAnswer,
   )
 where
 
 import Control.Exception (SomeException, displayException, try)
 import Data.Aeson qualified as A
-import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Functor ((<&>))
-import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (BlockHash, BlockHeight, ChainFamily (..), Network (..), blockHashToHex, hexToBlockHash)
+import Data.Int (Int64)
+import Data.Scientific (toBoundedInteger)
+import Haskoin (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
 import Haskoin.Store.NodeRpc (nodeAnswers)
 import Network.Wreq.Session (Session)
 
@@ -93,32 +97,34 @@ nodeFlush session url =
         Right [answer] -> Right answer
         Right _ -> Left "the node gave no single answer to gettxoutsetinfo"
 
--- | Asks the node at this address of its RPC for the commitment to its
--- coins after the block of a height, and gives it as hex, or why there is
--- none: the node does not answer, has no index of coin statistics, or has
--- another block at that height.
-nodeCommitmentOf :: Network -> Session -> String -> BlockHeight -> BlockHash -> IO (Either String Text)
-nodeCommitmentOf net session url height hash =
-  try (nodeAnswers session url [("gettxoutsetinfo", [A.String kind, A.toJSON height])]) >>= \case
+-- | Asks the node at this address of its RPC for the count of its coins
+-- after the block of a height and their amount in satoshis, or why there
+-- are none: the node does not answer, has no index of coin statistics, or
+-- has another block at that height.
+nodeCoinsOf :: Session -> String -> BlockHeight -> BlockHash -> IO (Either String (Int, Integer))
+nodeCoinsOf session url height hash =
+  try (nodeAnswers session url [("gettxoutsetinfo", [A.String "none", A.toJSON height])]) >>= \case
     Left e -> pure (Left (displayException (e :: SomeException)))
-    Right [answer] -> pure (commitmentAnswer kind hash answer)
+    Right [answer] -> pure (coinsAnswer hash answer)
     Right _ -> pure (Left "the node gave no single answer")
-  where
-    kind = case net.chain of
-      Bitcoin -> "muhash"
-      BitcoinCash -> "ecmh"
 
--- | The commitment of an answer of @gettxoutsetinfo@ for a hash type and
--- the block expected, or why the answer gives none. Pure, so that it is
--- tested on answers written by hand.
-commitmentAnswer :: Text -> BlockHash -> Either A.Value A.Value -> Either String Text
-commitmentAnswer kind hash = \case
+-- | The count of the coins and their amount in satoshis of an answer of
+-- @gettxoutsetinfo@ for the block expected, or why the answer gives none.
+-- The amount is a decimal number of coins, taken exactly: an amount with
+-- more than eight places is refused. Pure, so that it is tested on
+-- answers written by hand.
+coinsAnswer :: BlockHash -> Either A.Value A.Value -> Either String (Int, Integer)
+coinsAnswer hash = \case
   Left e -> Left ("the node refused gettxoutsetinfo: " <> show (A.encode e))
-  Right (A.Object o) -> case (KeyMap.lookup "bestblock" o, KeyMap.lookup (keyOf kind) o) of
-    (Just (A.String block), Just (A.String commitment))
-      | block == blockHashToHex hash -> Right (T.toLower commitment)
-      | otherwise -> Left ("the node has block " <> T.unpack block <> " at that height, not " <> show hash)
-    _ -> Left ("the answer of the node has no bestblock or no " <> T.unpack kind)
+  Right (A.Object o) -> case (KeyMap.lookup "bestblock" o, KeyMap.lookup "txouts" o, KeyMap.lookup "total_amount" o) of
+    (Just (A.String block), Just (A.Number count), Just (A.Number amount))
+      | block /= blockHashToHex hash ->
+          Left ("the node has block " <> T.unpack block <> " at that height, not " <> show hash)
+      | Just n <- toBoundedInteger count,
+        n >= 0,
+        Just sats <- toBoundedInteger (amount * 100000000) :: Maybe Int64,
+        sats >= 0 ->
+          Right (n, toInteger sats)
+      | otherwise -> Left "the answer of the node has a count or an amount that is no whole number of satoshis"
+    _ -> Left "the answer of the node has no bestblock, txouts or total_amount"
   Right _ -> Left "the answer of the node is no object"
-  where
-    keyOf = Key.fromText

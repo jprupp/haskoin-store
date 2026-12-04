@@ -11,7 +11,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (Block (..), BlockHeader (..))
 import Haskoin.Store.Settled.Build.Doubt
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace (..))
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 import Test.Hspec
 

@@ -54,7 +54,7 @@
 --   @Resubscribe@, which ends the session of the link
 --   ('awaitResubscribe'), and the link makes another.
 -- * __Add__: an offer to the pool
---   ('Haskoin.Store.Fleet.Member.memberOfferMirrored'), and a record of
+--   ('Haskoin.Store.Fleet.Member.memberOffer'), and a record of
 --   the transaction in the store's database ("Haskoin.Store.Fleet.Records")
 --   if the pool took it. The machine is told whether it did.
 -- * __Remove__: a withdrawal from the pool, with what spends from it, and
@@ -76,9 +76,10 @@
 -- = Double-spend proofs
 --
 -- On Bitcoin Cash Node, the keeper reads the node's proofs
--- (@getdsprooflist@) when the node publishes one (@hashds@) and after
+-- (@getdsprooflist 3@) when the node publishes one (@hashds@) and after
 -- each reading of the mempool, which a block causes, and writes them to
--- Redis whole ("Haskoin.Store.Fleet.Proofs"), where @\/dsproof@ reads them.
+-- Redis whole, as the node shows them ("Haskoin.Store.Fleet.Proofs"),
+-- where @\/dsproof@ reads them.
 module Haskoin.Store.Mirror.Run
   ( RunConfig (..),
     Runner,
@@ -144,12 +145,13 @@ import Haskoin.Store.Fleet.Member
     Member (..),
     MemberConfig (..),
     Way (..),
-    memberOfferMirrored,
+    OfferResult (..),
+    memberOffer,
     memberTip,
     redisPool,
     wayBetween,
   )
-import Haskoin.Store.Fleet.Proofs (writeProofSet)
+import Haskoin.Store.Fleet.Proofs (ProofEntry, writeProofSet)
 import Haskoin.Store.Fleet.Records (Record (..), changeOps, readRecord, readRecords)
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdrawNow)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
@@ -158,7 +160,6 @@ import Haskoin.Store.Mirror qualified as M
 import Haskoin.Store.Mirror.Node (fetchTxs, proofList, readPool, sendBack, sequenceHeard)
 import Haskoin.Store.Node.Link (NodeLink)
 import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..))
-import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof)
 
 -- | What the runner needs.
 data RunConfig = RunConfig
@@ -191,7 +192,7 @@ data Answer
   | AnsFetched !M.Req ![(TxHash, Maybe Tx)]
   | AnsSent !M.Req ![(TxHash, M.Sent)]
   | AnsFailed !M.Req !T.Text
-  | AnsProofs ![(DoubleSpendProof, TxHash)]
+  | AnsProofs ![ProofEntry]
   | AnsProofsFailed !T.Text
 
 -- | The mirror of a store that follows a node.
@@ -778,11 +779,16 @@ carry r st = \case
       carry r st rest
     Add h tx -> do
       now <- seconds
-      took <- memberOfferMirrored m (fromIntegral now) tx
       taken <-
-        if took
-          then M.Taken <$ RocksDB.write m.db.db (changeOps [(tx, now)] [])
-          else return M.NotTaken
+        memberOffer m (fromIntegral now) tx >>= \case
+          -- the pool has it: the store keeps a record of it
+          Pooled -> M.Taken <$ RocksDB.write m.db.db (changeOps [(tx, now)] [])
+          -- a block of the store's view has it: nothing enters the pool,
+          -- and nothing is recorded, but nothing is owed either
+          InBlock -> return M.Taken
+          Orphaned _ -> return M.NotTaken
+          Coinbase -> return M.NotTaken
+          Again -> return M.NotTaken
       let (machine, outs) = M.step (Offered h taken) st.machine
       carry r st {machine} (outs <> rest)
     Remove h why ->

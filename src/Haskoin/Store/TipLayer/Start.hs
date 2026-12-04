@@ -34,39 +34,30 @@
 --   know its own height, made from the table of blocks of the settled
 --   files and from the block itself in the block files;
 -- * the fold height and generation 0 of the settled files
---   (under t'SettledKey');
--- * the state that the rules carry after that block
---   ("Haskoin.Store.Validate.State"): nothing on Bitcoin, and on Bitcoin
---   Cash the state of the adaptive block size limit, worked out from the
---   size of every settled block since the last state that haskoin-core
---   knows;
--- * the running hash of the unspent outputs after that block, if the
---   bootstrap left it ('coinHashPath'), for a store that carries it.
+--   (under t'SettledKey').
 --
--- The next block is then imported as any other
--- ('Haskoin.Store.Logic.acceptBlock'): every output that it spends is
--- among the unspent outputs, and nothing else of an earlier block is
--- read (@docs\/tip-layer.md@).
+-- The next block is then imported as any other, from the node
+-- ("Haskoin.Store.Follower"): every output that it spends is among the
+-- unspent outputs, and nothing else of an earlier block is read
+-- (@docs\/tip-layer.md@). The store keeps no state of the rules of the
+-- chain: the node judges the blocks.
 --
 -- All of it is one batch, so a store that stops during the take-over has
 -- a database with no best block, and takes over again.
 module Haskoin.Store.TipLayer.Start
   ( TakeOverFailed (..),
     takeOver,
-    coinHashPath,
-    settledChainState,
   )
 where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (forM_, unless)
+import Control.Monad (unless)
 import Data.ByteString qualified as B
 import Data.Serialize (decode)
 import Database.RocksDB.Query (insertOp)
 import Haskoin
   ( Block (..),
     BlockHeight,
-    ChainFamily (..),
     Network (..),
     Tx (..),
     TxOut (..),
@@ -75,25 +66,13 @@ import Haskoin
     headerHash,
     txHash,
   )
-import Haskoin.Store.Bootstrap (HandOver (..), coinHashPath, readHandOver)
+import Haskoin.Store.Bootstrap (HandOver (..), readHandOver)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex (getRawBlock)
 import Haskoin.Store.Database.Types (SettledKey (..), SettledVal (..))
 import Haskoin.Store.Database.Writer
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
-import Haskoin.Store.Validate.State (chainStateOp, coinHashOp)
-import Haskoin.Validation
-  ( ChainState,
-    anchorHeight,
-    anchorParentHeight,
-    anchorState,
-    chainStateAbla,
-    chainStateFromAbla,
-    genesisState,
-  )
-import Haskoin.Validation.BitcoinCashNode.Abla (blockAblaState)
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
 import Haskoin.Store.NodeFiles (Place (..))
-import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 -- | Why a store could not take over from the bootstrap of its folder. The
@@ -133,15 +112,11 @@ takeOver wr settled =
         getRawBlock r h.hash
           >>= maybe (failed ("the block files do not hold block " <> show (blockHashToHex h.hash))) return
       block <- either (failed . ("the block of the end height: " <>)) return (decode raw)
-      state <- either failed return (settledChainState net blocks h.height)
       let val = SettledVal {generation = 0, height = h.height, hash = h.hash}
       setBest wr h.hash
       insertBlock wr (blockData net h.height entry block)
       setBlocksAtHeight wr [h.hash] h.height
       writeRaw wr (insertOp SettledKey val)
-      writeRaw wr (chainStateOp h.hash state)
-      there <- doesFileExist (coinHashPath settled)
-      forM_ [() | there] $ \() -> B.readFile (coinHashPath settled) >>= writeRaw wr . coinHashOp h.hash
       return val
 
 -- | The record of the block of the end height, as its import would have
@@ -160,27 +135,3 @@ blockData net height entry block =
       fee = entry.fees,
       outputs = sum [o.value | tx <- drop 1 block.txs, o <- tx.outputs]
     }
-
--- | The state that the rules carry after a settled block, from the table
--- of blocks. On Bitcoin there is none. On Bitcoin Cash it is the state of
--- the adaptive block size limit: the state after the genesis block, or
--- the one that haskoin-core knows at the parent of the anchor of the
--- network, carried up with the size of each block, as the node does when
--- it connects them
--- ('Haskoin.Store.Validate.State.recoverChainState' does the same from
--- the records of the database, which a bootstrap does not write).
-settledChainState :: Network -> Blocks -> BlockHeight -> Either String ChainState
-settledChainState net blocks height
-  | net.chain /= BitcoinCash = Right (chainStateFromAbla Nothing)
-  | anchorHeight net > 0 && height >= anchorParentHeight net = case anchorState net of
-      Just st -> up st (anchorParentHeight net + 1)
-      Nothing -> Left "the state of the size limit at the anchor of this network is not known"
-  | anchorHeight net > 0 = Left "the end height is below the anchor of this network"
-  | otherwise = up (genesisState net) 1
-  where
-    up st first = chainStateFromAbla <$> go (chainStateAbla st) first
-    go abla h
-      | h > height = Right abla
-      | otherwise = case blockAt blocks h of
-          Nothing -> Left ("the table of blocks does not hold height " <> show h)
-          Just entry -> go (blockAblaState net h abla (fromIntegral entry.block.size)) (h + 1)

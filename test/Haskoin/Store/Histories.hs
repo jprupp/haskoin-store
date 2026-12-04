@@ -88,7 +88,7 @@ mine :: DatabaseReader -> [Tx] -> IO BlockHash
 mine db txs = do
   best <- Q.getBestBlock db >>= maybe (fail "no best block") return
   parent <- Q.getBlock db best >>= maybe (fail "no data for the best block") return
-  let (block, node) = nextBlock db.net parent.height parent.header txs
+  let (block, node) = nextBlock parent.height parent.header txs
   run db (\w -> importBlock w block node) >>= either (fail . show) (void . return)
   return (headerHash block.header)
 
@@ -98,7 +98,7 @@ mineAs :: Network -> DatabaseReader -> [Tx] -> IO BlockHash
 mineAs net db txs = do
   best <- Q.getBestBlock db >>= maybe (fail "no best block") return
   parent <- Q.getBlock db best >>= maybe (fail "no data for the best block") return
-  let (block, node) = nextBlock db.net parent.height parent.header txs
+  let (block, node) = nextBlock parent.height parent.header txs
   runAs net db (\w -> importBlock w block node) >>= either (fail . show) (void . return)
   return (headerHash block.header)
 

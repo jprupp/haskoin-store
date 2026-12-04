@@ -256,6 +256,9 @@ module Haskoin.Store.NodeFiles.ChainMap
     chainByFile,
     staleBlocks,
     aheadBlocks,
+
+    -- * Work
+    compactWork,
   )
 where
 

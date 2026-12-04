@@ -21,10 +21,29 @@
 -- = Who writes them
 --
 -- The keeper of the pool ("Haskoin.Store.Fleet.Lease"), whole, each time
--- that its proofs change ('writeProofSet'): a store of peers from the
--- mempool that it judges with ("Haskoin.Store.Fleet.Keeper"), a store that
--- follows a node from what the node lists ("Haskoin.Store.Mirror.Run").
--- Bitcoin has no proofs, and the set stays empty.
+-- that it reads the node's proofs ('writeProofSet'): the mirror of the
+-- node's mempool reads them when the node publishes one (@hashds@) and
+-- after each reading of the mempool ("Haskoin.Store.Mirror.Run"). Bitcoin
+-- has no proofs, and the set stays empty.
+--
+-- = The node's own words
+--
+-- A proof is kept as the node shows it, @getdsprooflist@ with verbosity 3
+-- (@src\/rpc\/dsproof.cpp@ of Bitcoin Cash Node): its id, its transaction,
+-- the coin that both spenders spend, and the two spenders. The store
+-- decodes no proof: it reads only the three fields that it files the
+-- proof under ('ProofEntry'), and serves the node's object as it is. A
+-- decoder of its own could only disagree with the node, and would follow
+-- each change of the format behind it.
+--
+-- The node's list leaves out two things that @getdsproof@ shows: @hex@,
+-- the proof as the network sends it, which only verbosity 1 shows, and
+-- without the other fields; and @descendants@ (with @path@), the
+-- transactions of the mempool that spend the one of the proof. The
+-- descendants change with every transaction that enters or leaves the
+-- mempool, and the proofs are read again only when one comes or a block
+-- does: kept, they would soon be wrong. A client finds them from the
+-- transaction of the proof (@\/transaction\/:txid@ and its outputs).
 --
 -- = Why the whole set
 --
@@ -33,47 +52,93 @@
 -- never half of each.
 module Haskoin.Store.Fleet.Proofs
   ( ProofEntry (..),
+    ProofFailure (..),
+    proofEntry,
     writeProofSet,
     readProofIds,
     readProof,
-    dspIdHex,
     proofValue,
   )
 where
 
+import Control.Exception (Exception, throwIO)
 import Control.Monad (forM_, void)
-import Data.Aeson ((.=))
 import Data.Aeson qualified as A
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
-import Data.Functor ((<&>))
+import Data.ByteString.Lazy qualified as BL
 import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
-import Data.Serialize (decode, encode)
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Word (Word32)
 import Database.Redis qualified as R
-import Haskoin (TxHash (..), encodeHex, opPushData, txHashToHex)
-import Haskoin qualified as H
+import Haskoin (OutPoint (..), TxHash, hexToTxHash, txHashToHex)
 import Haskoin.Store.Fleet.Redis (FleetKeys (..))
-import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof
-  ( DoubleSpendProof (..),
-    DspId (..),
-    Spender (..),
-    decodeProof,
-    encodeProof,
-  )
 
--- | A double-spend proof as the pool in Redis keeps it: the proof, and the
--- transaction of the mempool that it is attached to.
+-- | A double-spend proof as the node showed it, with the three fields
+-- that the pool files it under, read from the node's object.
 data ProofEntry = ProofEntry
-  { proof :: !DoubleSpendProof,
-    txid :: !TxHash
+  { -- | the id of the proof, in hexadecimal as the node writes it
+    dspid :: !Text,
+    -- | the transaction of the mempool that the proof is attached to
+    txid :: !TxHash,
+    -- | the coin that both spenders spend
+    outpoint :: !OutPoint,
+    -- | the node's object, whole: what @\/dsproof\/:id@ answers
+    shown :: !A.Object
   }
   deriving (Eq, Show)
 
--- | The hash of the proofs of the pool in Redis: the id of each proof in
--- hexadecimal to its transaction (32 bytes) and the proof as the network
--- sends it. Only the keeper writes it, whole, when its proofs change.
+-- | What the proofs of the pool could not be read for.
+data ProofFailure
+  = -- | Redis did not answer, with what it said
+    ProofsUnreachable !String
+  | -- | a proof in Redis is not one that a store wrote: its key, and what
+    -- is wrong with it
+    CorruptProof !Text !String
+  deriving (Eq, Show)
+
+instance Exception ProofFailure
+
+-- | A proof from the node's object (verbosity 2 or 3 of @getdsprooflist@
+-- and @getdsproof@), or why it is not one: a field that is missing or not
+-- of its form, named. A proof without a transaction, an orphan, is not
+-- one: the list that the keeper asks for has none.
+proofEntry :: A.Value -> Either String ProofEntry
+proofEntry = \case
+  A.Object o -> do
+    dspid <- field "dspid" o >>= hashText
+    txid <- field "txid" o >>= hashOf
+    outpoint <-
+      field "outpoint" o >>= \case
+        A.Object p -> do
+          hash <- field "txid" p >>= hashOf
+          index <-
+            field "vout" p >>= \case
+              A.Number n | Just i <- toBounded n -> Right i
+              v -> Left ("vout is not an index: " <> brief v)
+          Right OutPoint {hash, index}
+        v -> Left ("outpoint is not an object: " <> brief v)
+    Right ProofEntry {dspid, txid, outpoint, shown = o}
+  v -> Left ("not an object: " <> brief v)
+  where
+    field k o = maybe (Left ("no " <> show k)) Right (KeyMap.lookup k o)
+    -- a hash of 32 bytes in hexadecimal: the id of a proof is written as
+    -- that of a transaction (@uint256::ToString@)
+    hashText = \case
+      A.String t | Just _ <- hexToTxHash t -> Right (T.toLower t)
+      v -> Left ("not a hash: " <> brief v)
+    hashOf = \case
+      A.String t | Just h <- hexToTxHash t -> Right h
+      v -> Left ("not a hash: " <> brief v)
+    toBounded n = case properFraction n of
+      (i, 0) | i >= 0, i <= toInteger (maxBound :: Word32) -> Just (fromInteger i)
+      _ -> Nothing
+    brief v = take 200 (show v)
+
+-- | The hash of the proofs of the pool in Redis: the id of each proof to
+-- the node's object, in JSON. Only the keeper writes it, whole.
 proofsKey :: FleetKeys -> ByteString
 proofsKey keys = keys.prefix <> "fleet:dsproofs"
 
@@ -82,15 +147,9 @@ proofsKey keys = keys.prefix <> "fleet:dsproofs"
 proofTxKey :: FleetKeys -> ByteString
 proofTxKey keys = keys.prefix <> "fleet:dsproof-tx"
 
--- | The id of a proof in hexadecimal, its bytes reversed as Bitcoin Cash
--- Node shows a @uint256@ (@GetHex@), like the id of a transaction.
-dspIdHex :: DspId -> Text
-dspIdHex i = txHashToHex (TxHash i.get)
-
--- | Replace the double-spend proofs of the pool in Redis by these, each
--- with the transaction that it is attached to: the two hashes are
--- replaced in one transaction of Redis. Whether Redis took it.
-writeProofSet :: R.Connection -> FleetKeys -> [(DoubleSpendProof, TxHash)] -> IO Bool
+-- | Replace the double-spend proofs of the pool in Redis by these: the two
+-- hashes are replaced in one transaction of Redis. Whether Redis took it.
+writeProofSet :: R.Connection -> FleetKeys -> [ProofEntry] -> IO Bool
 writeProofSet redis keys ps = do
   r <- R.runRedis redis . R.multiExec $ do
     _ <- R.del (proofsKey keys :| [proofTxKey keys])
@@ -101,58 +160,40 @@ writeProofSet redis keys ps = do
     R.TxSuccess () -> True
     _ -> False
   where
-    entries = [(TE.encodeUtf8 (dspIdHex d.dspId), encode h <> encodeProof d) | (d, h) <- ps]
-    byTx = [(TE.encodeUtf8 (txHashToHex h), TE.encodeUtf8 (dspIdHex d.dspId)) | (d, h) <- ps]
+    entries = [(TE.encodeUtf8 e.dspid, BL.toStrict (A.encode (A.Object e.shown))) | e <- ps]
+    byTx = [(TE.encodeUtf8 (txHashToHex e.txid), TE.encodeUtf8 e.dspid) | e <- ps]
 
--- | A proof as @getdsproof@ of Bitcoin Cash Node shows it: the fields of
--- its verbosity 1 and 3 that the pool of a store has. @hex@ is the proof
--- as the network sends it; @dspid@, @txid@ and @outpoint@ are as in the
--- node; each spender has the fields of the signature hash and its pushes
--- as a script in hexadecimal (@pushdata.hex@). Left out: @descendants@,
--- which the pool does not keep, and @pushdata.asm@.
+-- | A proof as the node showed it: the node's object, whole (see the head
+-- of the module).
 proofValue :: ProofEntry -> A.Value
-proofValue e =
-  A.object
-    [ "hex" .= encodeHex (encodeProof d),
-      "dspid" .= dspIdHex d.dspId,
-      "txid" .= e.txid,
-      "outpoint" .= A.object ["txid" .= d.outPoint.hash, "vout" .= d.outPoint.index],
-      "spenders" .= map spender [d.spender1, d.spender2]
-    ]
-  where
-    d = e.proof
-    hash256 h = txHashToHex (TxHash h)
-    spender (sp :: Spender) =
-      A.object
-        [ "txversion" .= sp.txVersion,
-          "sequence" .= sp.outSequence,
-          "locktime" .= sp.lockTime,
-          "hashprevoutputs" .= hash256 sp.hashPrevOutputs,
-          "hashsequence" .= hash256 sp.hashSequence,
-          "hashoutputs" .= hash256 sp.hashOutputs,
-          "pushdata" .= A.object ["hex" .= encodeHex (encode (H.Script (map opPushData sp.pushData)))]
-        ]
+proofValue e = A.Object e.shown
 
 -- | The ids of the double-spend proofs of the pool in Redis, in
--- hexadecimal (@getdsprooflist@ of Bitcoin Cash Node).
+-- hexadecimal (@getdsprooflist@ of Bitcoin Cash Node). Throws
+-- 'ProofsUnreachable' if Redis does not answer.
 readProofIds :: R.Connection -> FleetKeys -> IO [Text]
 readProofIds conn keys =
-  R.runRedis conn (R.hkeys (proofsKey keys)) <&> \case
-    Right ids -> map TE.decodeUtf8Lenient ids
-    Left _ -> []
+  R.runRedis conn (R.hkeys (proofsKey keys)) >>= \case
+    Right ids -> return (map TE.decodeUtf8Lenient ids)
+    Left e -> throwIO (ProofsUnreachable (show e))
 
 -- | A double-spend proof of the pool in Redis by its id, or by the id of
 -- the transaction that it is attached to (@getdsproof@ of Bitcoin Cash
--- Node), both in hexadecimal.
+-- Node), both in hexadecimal. Throws 'ProofsUnreachable' if Redis does
+-- not answer, and 'CorruptProof' for a proof that is not the node's
+-- object.
 readProof :: R.Connection -> FleetKeys -> Text -> IO (Maybe ProofEntry)
-readProof conn keys i = R.runRedis conn $ do
-  byTx <- R.hget (proofTxKey keys) (TE.encodeUtf8 i)
-  let dsp = case byTx of
-        Right (Just d) -> d
-        _ -> TE.encodeUtf8 i
-  R.hget (proofsKey keys) dsp <&> \case
-    Right (Just bytes) | B.length bytes > 32 -> do
-      h <- either (const Nothing) Just (decode (B.take 32 bytes))
-      d <- either (const Nothing) Just (decodeProof (B.drop 32 bytes))
-      Just ProofEntry {proof = d, txid = h}
-    _ -> Nothing
+readProof conn keys i = do
+  found <- R.runRedis conn $ do
+    byTx <- R.hget (proofTxKey keys) (TE.encodeUtf8 i)
+    case byTx of
+      Right (Just d) -> fmap (d,) <$> R.hget (proofsKey keys) d
+      Right Nothing -> fmap (TE.encodeUtf8 i,) <$> R.hget (proofsKey keys) (TE.encodeUtf8 i)
+      Left e -> return (Left e)
+  case found of
+    Left e -> throwIO (ProofsUnreachable (show e))
+    Right (_, Nothing) -> return Nothing
+    Right (key, Just bytes) ->
+      case A.eitherDecodeStrict bytes >>= proofEntry of
+        Right e -> return (Just e)
+        Left why -> throwIO (CorruptProof (TE.decodeUtf8Lenient key) why)

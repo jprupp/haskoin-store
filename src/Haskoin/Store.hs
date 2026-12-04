@@ -8,9 +8,10 @@
 --
 -- A block chain indexer for Bitcoin (BTC) and Bitcoin Cash (BCH).
 --
--- Haskoin Store connects to the peer-to-peer network with
--- <https://hackage.haskell.org/package/haskoin-node haskoin-node>, downloads
--- blocks and mempool transactions, and indexes the chain in RocksDB. The
+-- Haskoin Store follows a full node, Bitcoin Core or Bitcoin Cash Node,
+-- through its RPC and its ZeroMQ messages: it takes the node's best chain
+-- and mirrors the node's mempool, and indexes them in RocksDB. The node
+-- validates; the store does not. The
 -- mempool is one pool in Redis, shared by every store of a fleet, even a
 -- fleet of one, and so are the entries of extended public keys
 -- (@docs\/one-fleet.md@). The indices answer questions about blocks,
@@ -20,8 +21,9 @@
 -- = Running a store
 --
 -- 'withStore' starts everything from a t'StoreConfig': the connection to
--- Redis, the database, the node, the block store that imports data, and the
--- store's membership of its fleet. The t'Store' it returns has a
+-- Redis, the database, the link to the node, the follower that imports its
+-- blocks, the mirror of its mempool, and the store's membership of its
+-- fleet. The t'Store' it returns has a
 -- t'DatabaseReader'; query it with the functions of
 -- "Haskoin.Store.Database.Query", which take the reader and run in 'IO'.
 --
@@ -48,12 +50,6 @@
 -- * "Haskoin.Store.BlockFiles": the block and undo files of the store, in
 --   the format of the full nodes, and "Haskoin.Store.Database.BlockIndex",
 --   where each block is in them; see @docs\/block-files.md@.
--- * "Haskoin.Store.Validate": the store as a full node, which validates
---   each block before it changes the database and each transaction before
---   it enters the mempool, with the rules of haskoin-core;
---   "Haskoin.Store.Validate.Chain", the chain of the blocks that passed;
---   "Haskoin.Store.Validate.ScriptCache" and
---   "Haskoin.Store.Validate.State"; see @docs\/validation.md@.
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
 --   "Haskoin.Store.Fleet.Redis", which carries them out.
@@ -61,8 +57,9 @@
 --   and "Haskoin.Store.Fleet.Member" is a store as a member of the fleet.
 -- * "Haskoin.Store.Database.Views": the database as it was at each recent
 --   block, for a store that answers from the block its fleet agrees on.
--- * "Haskoin.Store.BlockStore": the process that imports blocks and
---   transactions.
+-- * "Haskoin.Store.Follower": the process that takes the node's best
+--   chain into the database, and "Haskoin.Store.Mirror", the mirror of the
+--   node's mempool in the pool of the fleet.
 -- * "Haskoin.Store.Web": the REST API server.
 -- * "Haskoin.Store.ChainView" and "Haskoin.Store.NodeHealth": what the
 --   web server reads of the chain and of the node, as records of
@@ -80,8 +77,9 @@
 --
 -- = Design
 --
--- * __No full node required.__ The store talks to the peer-to-peer network itself
---   through haskoin-node, so a deployment is one program and a database.
+-- * __The node is the judge.__ The store validates nothing: it follows what
+--   its node took, blocks and transactions, and so agrees with it by
+--   construction (@docs\/node.md@).
 --
 -- * __Every import is atomic.__ A block is applied as one RocksDB write. A
 --   crash leaves the database at the previous block, never half-way through
@@ -103,7 +101,6 @@
 module Haskoin.Store
   ( -- * Store
     Store (..),
-    NodeParts (..),
     ChainView (..),
     ChainHeader (..),
     NodeHealth (..),
@@ -114,23 +111,13 @@ module Haskoin.Store
     settledConfig,
     defaultJoinAt,
     minimumFoldDepth,
-    Peering (..),
-    noPeering,
     StoreEvent (..),
     withStore,
-    module Haskoin.Store.BlockStore,
     module Haskoin.Store.Web,
     module Haskoin.Store.Database.Reader,
     module Haskoin.Store.Database.Types,
     module Haskoin.Store.Data,
     cachePrefix,
-
-    -- * Validation
-    ValidationConfig (..),
-    defaultValidationConfig,
-    ScriptThreads (..),
-    Validation,
-    ValidChain,
 
     -- * Caches of extended public keys
     XPubConfig (..),
@@ -152,7 +139,6 @@ module Haskoin.Store
   )
 where
 
-import Haskoin.Store.BlockStore
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common
 import Haskoin.Store.Data
@@ -161,8 +147,5 @@ import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (NodeHealth (..))
-import Haskoin.Store.Peer (Peering (..), noPeering)
-import Haskoin.Store.Validate (ScriptThreads (..), Validation, ValidationConfig (..), defaultValidationConfig)
-import Haskoin.Store.Validate.Chain (ValidChain)
 import Haskoin.Store.Web
 import Haskoin.Store.XPub.Service (XPubConfig (..), XPubs, defaultXPubConfig)

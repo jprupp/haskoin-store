@@ -14,7 +14,7 @@ import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Haskoin (Block (..), TxOut (..), btcRegTest, headerHash)
 import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
@@ -51,7 +51,7 @@ settingsIn node out margin =
       memory = Nothing,
       margin,
       bestBlock = Nothing,
-      nodeCommitment = Nothing,
+      nodeCoins = Nothing,
       keepTemporary = False
     }
 
@@ -89,11 +89,11 @@ spec = describe "bootstrap from the folder of a node" $ do
             result <- bootstrap settings (\_ -> pure ())
             handOver <- either (fail . describeFailure) pure result
             inDb <- coinsOfDb btcRegTest settings.dbDir
-            pure (handOver.height, handOver.commitment, handOver.coins, sort inDb)
+            pure (handOver.height, handOver.amount, handOver.coins, sort inDb)
       withEight <- run 8
       withTwo <- run 2
       (withEight == withTwo) `shouldBe` True
-  it "leaves the coins of a replay, their commitment, and files that the store opens" $
+  it "leaves the coins of a replay, their count and amount, and files that the store opens" $
     withNodeFolder $ \node -> withFolderOf [] $ \out -> do
       blocks <- chainOf btcRegTest node
       events <- newIORef (0 :: Int)
@@ -103,8 +103,7 @@ spec = describe "bootstrap from the folder of a node" $ do
       let tip = maximum (map fst blocks)
       (handOver.height, handOver.confirmed) `shouldBe` (tip - 100, Unconfirmed)
       model <- either fail pure (replay btcRegTest handOver.height blocks)
-      handOver.commitment `shouldBe` commitmentOf btcRegTest model
-      (handOver.coins, handOver.amount) `shouldBe` (Map.size model, sum [v | (v, _, _, _) <- Map.elems model])
+      (handOver.coins, handOver.amount) `shouldBe` countOf model
       inDb <- coinsOfDb btcRegTest settings.dbDir
       -- small projections first: a failure must not print the coins
       length inDb `shouldBe` Map.size model
@@ -124,7 +123,7 @@ spec = describe "bootstrap from the folder of a node" $ do
       doesDirectoryExist settings.blocksDir `shouldReturn` False
       -- a second start does nothing
       again <- bootstrap settings (\_ -> modifyIORef' events (+ 1000000))
-      fmap (.commitment) again `shouldBe` Right handOver.commitment
+      fmap (\h -> (h.height, h.coins, h.amount)) again `shouldBe` Right (handOver.height, handOver.coins, handOver.amount)
       readIORef events >>= (`shouldSatisfy` (< 1000000))
   it "reads the node's block and undo files in place, and changes nothing in them" $
     withNodeFolder $ \node -> withFolderOf [] $ \out -> do
@@ -137,7 +136,7 @@ spec = describe "bootstrap from the folder of a node" $ do
       let settings = settingsIn node out 100
       handOver <- either (fail . describeFailure) pure =<< fromCopy node settings (\_ -> pure ())
       model <- either fail pure (replay btcRegTest handOver.height blocks)
-      handOver.commitment `shouldBe` commitmentOf btcRegTest model
+      (handOver.coins, handOver.amount) `shouldBe` countOf model
       -- the storage module opens the folder with the key of the node
       opened settings.dbDir $ \reader -> do
         retrieve reader.db BlockModeKey `shouldReturn` Just OwnFilesMode
@@ -184,19 +183,25 @@ spec = describe "bootstrap from the folder of a node" $ do
       blocks <- chainOf btcRegTest node
       handOver <- either (fail . describeFailure) pure =<< bootstrap (settingsIn node out 0) (\_ -> pure ())
       model <- either fail pure (replay btcRegTest handOver.height blocks)
-      (handOver.height, handOver.commitment) `shouldBe` (maximum (map fst blocks), commitmentOf btcRegTest model)
-  it "stops, and keeps its files, when the node says that the coins hash to something else" $
+      (handOver.height, (handOver.coins, handOver.amount)) `shouldBe` (maximum (map fst blocks), countOf model)
+  it "stops, and keeps its files, when the node counts other coins, and completes when it agrees" $
     withNodeFolder $ \node -> withFolderOf [] $ \out -> do
-      let settings = (settingsIn node out 100) {nodeCommitment = Just (\_ _ -> pure (Right "00"))}
+      blocks <- chainOf btcRegTest node
+      let settings = (settingsIn node out 100) {nodeCoins = Just (\_ _ -> pure (Right (1, 1)))}
       result <- bootstrap settings (\_ -> pure ())
-      case result of
-        Left (CommitmentDiffers "node" _ "00" _) -> pure ()
-        other -> expectationFailure ("not the failure expected: " <> show (fmap (.height) other))
+      height <- case result of
+        Left (CoinsDiffer h (1, 1) _) -> pure h
+        other -> fail ("not the failure expected: " <> show (fmap (.height) other))
       doesFileExist (settings.buildDir </> "coins-complete") `shouldReturn` True
       doesDirectoryExist settings.dbDir `shouldReturn` False
-      -- with the right answer, the same folders complete
-      let asked = settings {nodeCommitment = Nothing}
-      fmap (.confirmed) <$> bootstrap asked (\_ -> pure ()) `shouldReturn` Right Unconfirmed
+      -- with the right answer, for the block of the end height, the same
+      -- folders complete, confirmed by the node
+      model <- either fail pure (replay btcRegTest height blocks)
+      let agreeing h hash
+            | h == height, Just b <- lookup h blocks, hash == headerHash b.header = pure (Right (countOf model))
+            | otherwise = pure (Left "asked of another block")
+          asked = settings {nodeCoins = Just agreeing}
+      fmap (.confirmed) <$> bootstrap asked (\_ -> pure ()) `shouldReturn` Right ByNode
   it "names the block when a byte of a block file is wrong" $
     withNodeFolder $ \node -> withFolderOf [] $ \out -> do
       changeByte (node </> "blk00002.dat") 5000
@@ -266,9 +271,8 @@ spec = describe "bootstrap from the folder of a node" $ do
       [ ("the end of the scan", \case StepDone (BuildStep ScanStep) _ -> True; _ -> False),
         ("the end of the join", \case StepDone (BuildStep SpendersStep) _ -> True; _ -> False),
         ("the end of the settled files", \case EndHeight _ _ -> True; _ -> False),
-        ("the end of the headers", \case StepDone HeadersStep _ -> True; _ -> False),
         ("inside the coins", \case Progress CoinsStep _ _ -> True; _ -> False),
-        ("the end of the coins", \case Hashed _ _ -> True; _ -> False),
+        ("the end of the coins", \case Counted _ _ -> True; _ -> False),
         ("the end of the flush", \case StepDone FlushStep _ -> True; _ -> False),
         ("the check", \case Checked _ -> True; _ -> False),
         ("inside the load", \case Progress LoadStep _ _ -> True; _ -> False),

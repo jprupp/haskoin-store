@@ -24,9 +24,9 @@
 -- == What is read
 --
 -- Only the blocks from the first one where an output may hold tokens
--- ('firstTokenHeight' of haskoin-core, one above @upgrade9Height@ of
--- Bitcoin Cash Node): each block is decoded with haskoin-core, with its
--- undo record, which gives the script of every output that it spends. An
+-- ('firstTokenHeight', one above @upgrade9Height@ of Bitcoin Cash Node):
+-- each block is decoded with haskoin-core, with its undo record, which
+-- gives the script of every output that it spends. An
 -- output of a lower block with a valid token prefix is left out: the node
 -- refuses to spend it (@bad-txns-vin-token-created-pre-activation@), and
 -- no block before that one could spend tokens, so no lower block moved
@@ -108,8 +108,7 @@ import Haskoin.Store.Database.Types
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo)
-import Haskoin.Validation.BitcoinCashNode.Transaction (firstTokenHeight)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
 
 -- | What the tokens of some transactions leave in the four indexes.
@@ -235,3 +234,14 @@ tokenOps db tokens =
       | ((a, c), v) <- Map.toList tokens.balances
       ]
 
+-- | The height of the first block where a coin may hold tokens, one above
+-- the height @upgrade9Height@ of Bitcoin Cash Node (@chainparams.cpp@), on
+-- each network of the library. A coin with valid tokens from a lower block
+-- cannot be spent. Networks without tokens give 0.
+firstTokenHeight :: Network -> BlockHeight
+firstTokenHeight net = case net.name of
+  "bch" -> 792773
+  "bchtest3" -> 1552788
+  "bchtest4" -> 148044
+  "bchreg" -> 1
+  _ -> 0

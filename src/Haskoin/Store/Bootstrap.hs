@@ -17,9 +17,8 @@
 --
 -- 1. __The files__: a node's folder on this machine is read in place, and
 --    nothing is copied (@docs\/shared-files.md@); the REST interface of a
---    node ("Haskoin.Store.Bootstrap.Rest") or the peers
---    ("Haskoin.Store.Bootstrap.Peers") fill block files of the store's
---    own.
+--    node ("Haskoin.Store.Bootstrap.Rest") fills block files of the
+--    store's own.
 -- 2. __The settled files__ ("Haskoin.Store.Settled.Build.FirstBuild"): the
 --    map of the chain of the store's files, the scan of every block with
 --    its undo record, the join of every spend with the output that it
@@ -27,11 +26,9 @@
 --    ends at the __end height__: the best block of the files less a margin,
 --    pinned by the first start.
 -- 3. __The coins__ ("Haskoin.Store.Bootstrap.Coins"): the outputs that the
---    join left unspent, read from the block files and hashed. They start
---    beside the last step of the settled files, the address file, when
---    the memory holds both (@coinsBeside@), and the headers of the chain
---    go through the header chain of haskoin-core at the same time, on
---    one core.
+--    join left unspent, read from the block files, counted with their
+--    amounts. They start beside the last step of the settled files, the
+--    address file, when the memory holds both (@coinsBeside@).
 -- 3b. __The flush__, for a node's folder read in place: the node runs
 --    while the steps read its files, and a node that starts again can
 --    write over records that it had not flushed. So the stamp of its block
@@ -40,10 +37,10 @@
 --    to flush: the same instance from the first to the last, and a flush
 --    after the steps read the files, or the bootstrap stops. Every block
 --    that the steps read is then on the drive where the node keeps it.
--- 4. __The check__: the hash of the coins against the commitment that
---    haskoin-core pins at that height, if it pins one, and against what
---    the node answers to @gettxoutsetinfo@, if the caller can ask it. A
---    difference stops the bootstrap, and every file stays for a look.
+-- 4. __The check__: the count of the coins and their amount against what
+--    the node answers to @gettxoutsetinfo@ for that height, if the caller
+--    can ask it ("Haskoin.Store.Bootstrap.Node"). A difference stops the
+--    bootstrap, and every file stays for a look.
 -- 5. __The load__: the coins into the database, the place of every block
 --    into the index of "Haskoin.Store.Database.BlockIndex", and where the
 --    blocks are (a @BlockMode@ of "Haskoin.Store.Database.Types"). For files of
@@ -63,15 +60,15 @@
 -- The tip layer, which follows the chain from the end height, is not part
 -- of this module. It starts from a t'HandOver':
 --
--- * the end height and its block, on a header chain that it checks itself;
+-- * the end height and its block;
 -- * the settled files of the manifest in the folder of the index;
--- * the coins after that block in the database, with the commitment that
---   they hash to and who confirmed it;
+-- * the coins after that block in the database, with their count, their
+--   amount and whether the node confirmed them;
 -- * for files of the store's own, every block of the files, those above
 --   the end height too, in the block index, so that the blocks from there
---   to the tip of the source are read from the files and validated with
---   @processBlockHybrid@ of haskoin-core, scripts and all for the last
---   100; for a node's folder, the blocks up to the end height.
+--   to the tip of the node are read from the files; for a node's folder,
+--   the blocks up to the end height. The node judged every block: the
+--   store checks none.
 module Haskoin.Store.Bootstrap
   ( -- * Running one
     Settings (..),
@@ -90,7 +87,6 @@ module Haskoin.Store.Bootstrap
     HandOver (..),
     Confirmed (..),
     handOverPath,
-    coinHashPath,
     readHandOver,
     encodeHandOver,
     decodeHandOver,
@@ -112,7 +108,7 @@ import Control.Exception
     throwIO,
     try,
   )
-import Control.Monad (foldM, forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits (popCount)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -122,11 +118,8 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Serialize qualified as S
-import Data.Text (Text)
-import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Vector.Unboxed qualified as VU
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.RocksDB.Query (insertOp, insertOpCF, writeBatch)
 import GHC.Conc (getNumCapabilities)
@@ -134,31 +127,20 @@ import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin
   ( BlockHash,
     BlockHeader (..),
-    ChainFamily (..),
-    BlockNode (..),
-    HeaderMemory (..),
     BlockHeight,
     Network (..),
     blockHashToHex,
-    commitmentToHex,
-    connectBlocks,
-    headerHash,
     hexToBlockHash,
-    initialChain,
-    runHeaderMemory,
   )
 import Haskoin.Store.BlockFiles (FileInfo (..))
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, mapFailure, orFail, runAttempt)
 import Haskoin.Store.Attempt qualified as Attempt
-import Haskoin.Validation.BitcoinCashNode.Abla (AblaState (..), blockAblaState)
 import Haskoin.Store.Bootstrap.Coins
-import Haskoin.Store.Bootstrap.Peers (PeerSource, PeersError, Phase, fetchFromPeers, peersMarker)
 import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Database.BlockIndex (settleBlockMode)
 import Haskoin.Store.Database.Version (checkVersion)
-import Haskoin.Store.Consensus (forgetConsensusOp)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
@@ -189,7 +171,7 @@ import Haskoin.Store.Settled.Build.SpendersFiles
     unspentFile,
   )
 import Haskoin.Store.Settled.Build.Step (Step (..))
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), blockAt, blocksTable)
+import Haskoin.Store.Settled.Files.Blocks (blocksTable)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
 import Haskoin.Store.Settled.Kernel.Digest (Sums (..), decodeSums, differing, rangeHeights)
 import Haskoin.Store.Settled.Node.BlocksFolder
@@ -235,12 +217,6 @@ data Source
     -- ("Haskoin.Store.Bootstrap.Rest"): for a node whose files this
     -- machine cannot read
     NodeRest !RestNode !Int
-  | -- | The peer-to-peer network ("Haskoin.Store.Bootstrap.Peers"): the
-    -- blocks of the best header chain less the margin, from every peer at
-    -- once, with undo records that the bootstrap makes itself. The end
-    -- block is that of the margin below the best header; no margin is
-    -- taken off again below the blocks fetched.
-    NodePeers !PeerSource
   | -- | A folder that already holds the block and undo files of the store,
     -- which another program wrote there: nothing is taken.
     OwnFiles
@@ -271,11 +247,12 @@ data Settings = Settings
     -- | the best block of the node, when the caller asked it: without it,
     -- the best chain of the files
     bestBlock :: !(Maybe BlockHash),
-    -- | How to ask the node for the commitment to its coins after the
-    -- block of a height, as hex: @gettxoutsetinfo muhash@ or @ecmh@ of a
-    -- node with @-coinstatsindex=1@. 'Nothing' when the node cannot be
-    -- asked.
-    nodeCommitment :: !(Maybe (BlockHeight -> BlockHash -> IO (Either String Text))),
+    -- | How to ask the node for the count of its coins after the block of
+    -- a height and their amount in satoshis: @gettxoutsetinfo none@ of a
+    -- node with @-coinstatsindex=1@
+    -- ('Haskoin.Store.Bootstrap.Node.nodeCoinsOf'). 'Nothing' when the
+    -- node cannot be asked.
+    nodeCoins :: !(Maybe (BlockHeight -> BlockHash -> IO (Either String (Int, Integer)))),
     -- | keep the temporary files at the end, for a look or a measure,
     -- those of the steps of the settled files too
     keepTemporary :: !Bool
@@ -283,15 +260,13 @@ data Settings = Settings
 
 -- | The steps of a bootstrap, for what it tells.
 data StepName
-  = -- | the blocks of the REST interface of a node, or of the peers, into
-    -- block files of the store
+  = -- | the blocks of the REST interface of a node into block files of the
+    -- store
     TakeStep
   | -- | the flush of a node whose folder is read in place
     FlushStep
   | -- | a step of the settled files
     BuildStep !Step
-  | -- | the headers of the chain, through the header chain of haskoin-core
-    HeadersStep
   | CoinsStep
   | CheckStep
   | LoadStep
@@ -345,34 +320,26 @@ data Counters = Counters
 data Event
   = -- | a step did this many of its parts, of this many
     Progress !StepName !Int !Int
-  | -- | a phase of the take from peers after the download did this many of
-    -- its files (buckets, for the join), of this many: one event for each
-    -- file, so the hours of those phases are not silent
-    PeersProgress !Phase !Int !Int
   | -- | a step is complete, with its cost, or found its marker
     StepDone !StepName !(Maybe Cost)
   | -- | what the settled files tell
     Building !Build.Event
   | -- | the end height and its block
     EndHeight !BlockHeight !BlockHash
-  | -- | the commitment of the coins, and the count of the coins
-    Hashed !Text !Int
-  | -- | who confirmed the commitment
+  | -- | the count of the coins, and their amount in satoshis
+    Counted !Int !Integer
+  | -- | who confirmed the coins
     Checked !Confirmed
   | -- | the bootstrap is complete
     Finished !HandOver
 
--- | Who confirmed the commitment of the coins.
+-- | Who confirmed the count and the amount of the coins.
 data Confirmed
-  = -- | nobody: haskoin-core pins nothing at this height, and the node was
-    -- not asked. The coins are those of the files and no more is known.
+  = -- | nobody: the node was not asked. The coins are those of the files
+    -- and no more is known.
     Unconfirmed
-  | -- | the commitment that haskoin-core pins at this height
-    ByPin
   | -- | the node, asked for its own
     ByNode
-  | -- | both
-    ByPinAndNode
   deriving (Eq, Show, Read)
 
 -- | What a complete bootstrap leaves for the phase that follows the
@@ -383,8 +350,6 @@ data HandOver = HandOver
     -- block
     height :: !BlockHeight,
     hash :: !BlockHash,
-    -- | the commitment of the coins, as the node prints it
-    commitment :: !Text,
     confirmed :: !Confirmed,
     -- | the coins in the database
     coins :: !Int,
@@ -392,13 +357,7 @@ data HandOver = HandOver
     amount :: !Integer,
     -- | the transactions and the outputs of the settled files
     txCount :: !Word32,
-    outputCount :: !Word64,
-    -- | On Bitcoin Cash, the state of the adaptive block size limit after
-    -- the block of the end height, which the rules of the next block
-    -- need: the size of that block, the control block size and the
-    -- elastic buffer size. 'Nothing' on Bitcoin, and below the activation
-    -- of the limit.
-    abla :: !(Maybe (Word64, Word64, Word64))
+    outputCount :: !Word64
   }
   deriving (Eq, Show)
 
@@ -406,17 +365,8 @@ data HandOver = HandOver
 handOverPath :: FilePath -> FilePath
 handOverPath index = index </> "handover"
 
--- | Tip layer: the file, in the folder of the index, of the running hash
--- of the coins after the end height, serialised as the store keeps it
--- ('Haskoin.Store.Validate.State.coinHashOp'). The commitment of the
--- hand-over is what that hash comes to, which cannot be carried on to
--- the next block; this can, by a store that carries the hash
--- ("Haskoin.Store.TipLayer.Start").
-coinHashPath :: FilePath -> FilePath
-coinHashPath index = index </> "coinhash"
-
 handOverMagic :: B.ByteString
-handOverMagic = "haskoin-store handover 1"
+handOverMagic = "haskoin-store handover 2"
 
 -- | The file of a hand-over: lines of text, a name and a value each.
 encodeHandOver :: HandOver -> B.ByteString
@@ -426,13 +376,11 @@ encodeHandOver h =
       "network " <> C.pack h.network,
       "height " <> shown h.height,
       "hash " <> TE.encodeUtf8 (blockHashToHex h.hash),
-      "commitment " <> TE.encodeUtf8 h.commitment,
       "confirmed " <> shown h.confirmed,
       "coins " <> shown h.coins,
       "amount " <> shown h.amount,
       "transactions " <> shown h.txCount,
-      "outputs " <> shown h.outputCount,
-      "abla " <> maybe "none" (\(a, b, c) -> C.unwords (map shown [a, b, c])) h.abla
+      "outputs " <> shown h.outputCount
     ]
   where
     shown :: (Show a) => a -> B.ByteString
@@ -451,18 +399,12 @@ decodeHandOver bytes = case C.lines bytes of
     network <- C.unpack <$> field "network"
     height <- number "height"
     hash <- field "hash" >>= maybe (Left "the hash of the hand-over is no hash") Right . hexToBlockHash . TE.decodeUtf8
-    commitment <- TE.decodeUtf8 <$> field "commitment"
     confirmed <- number "confirmed"
     coins <- number "coins"
     amount <- number "amount"
     txCount <- number "transactions"
     outputCount <- number "outputs"
-    abla <-
-      field "abla" >>= \text -> case (text, mapM (readMaybe . C.unpack) (C.words text)) of
-        ("none", _) -> Right Nothing
-        (_, Just [a, b, c]) -> Right (Just (a, b, c))
-        _ -> Left "the state of the block size limit of the hand-over is not three numbers"
-    pure HandOver {network, height, hash, commitment, confirmed, coins, amount, txCount, outputCount, abla}
+    pure HandOver {network, height, hash, confirmed, coins, amount, txCount, outputCount}
   _ -> Left "not a hand-over of this version"
 
 -- | The hand-over of the folder of an index, if a bootstrap completed
@@ -482,9 +424,6 @@ data Failure
     MapFailed !String
   | -- | a file that a step before left is not what it must be
     StepFilesDiffer !String
-  | -- | the header chain of haskoin-core refuses the headers of the files:
-    -- what it says
-    HeadersRefused !String
   | -- | the coins could not be read
     CoinsFailed !CoinsError
   | -- | Undo records do not describe the outputs that their blocks
@@ -492,19 +431,12 @@ data Failure
     -- differ, and the spends that were found there (those of the first
     -- four ranges).
     SpentDiffers ![BlockHeight] ![Mismatch]
-  | -- | The block that haskoin-core pins at the end height is another
-    -- block than the one of the files: the height, the pinned block, the
-    -- block of the files.
-    PinnedBlockDiffers !BlockHeight !BlockHash !BlockHash
-  | -- | The coins do not hash to the commitment of this source (@pin@ or
-    -- @node@): the height, the commitment expected, the commitment of the
-    -- coins. The files are kept.
-    CommitmentDiffers !String !BlockHeight !Text !Text
+  | -- | The coins are not those of the node: the height, the count and
+    -- the amount that the node gave, and those of the coins. The files
+    -- are kept.
+    CoinsDiffer !BlockHeight !(Int, Integer) !(Int, Integer)
   | -- | the node did not answer the question about its coins
     NodeFailed !String
-  | -- | the blocks of the peers could not be taken, or what they spend
-    -- is not on their chain ("Haskoin.Store.Bootstrap.Peers")
-    PeersFailed !PeersError
   | -- | the database could not be written
     DatabaseFailed !String
   | -- | a node's folder read in place may have changed under the steps: the
@@ -520,7 +452,6 @@ describeFailure = \case
   BuildFailed e -> Build.describeBuildFailure e
   MapFailed e -> e
   StepFilesDiffer e -> "The files of a step that was complete are not what they must be: " <> e
-  HeadersRefused e -> "The headers of the block files do not make a valid chain of this network: " <> e
   CoinsFailed e -> "The coins could not be read from the block files: " <> show e
   SpentDiffers heights [] ->
     unwords
@@ -535,31 +466,22 @@ describeFailure = \case
           : map describeMismatch (take 3 found)
           <> ["The files are damaged, or are not the node's. The temporary files are kept."]
       )
-  PinnedBlockDiffers h pinned ours ->
+  CoinsDiffer h (count, amount) (ours, ourAmount) ->
     unwords
-      [ "The block of height",
+      [ "After block",
         show h,
-        "in the files is",
-        show ours <> ",",
-        "and this version of the store knows the chain with block",
-        show pinned,
-        "there: the files are those of another chain."
-      ]
-  CommitmentDiffers who h expected ours ->
-    unwords
-      [ "The coins after block",
-        show h,
-        "hash to",
-        T.unpack ours <> ",",
-        "and the",
-        who,
-        "says",
-        T.unpack expected <> ":",
-        "the block or undo files are damaged, or are not those of this chain.",
+        "the block files hold",
+        show ours,
+        "coins of",
+        show ourAmount,
+        "satoshis, and the node says",
+        show count,
+        "coins of",
+        show amount <> ":",
+        "the block or undo files are damaged, or are not those of the node's chain.",
         "Nothing was written to the database, and the temporary files are kept."
       ]
-  NodeFailed e -> "The node did not say what its coins hash to: " <> e
-  PeersFailed e -> "The blocks of the peers could not be taken: " <> show e
+  NodeFailed e -> "The node did not say how many coins it has: " <> e
   DatabaseFailed e -> "The database could not be written: " <> e
   NodeFilesChanged e folders ->
     unwords
@@ -669,25 +591,6 @@ steps settings0 tell = do
             fetchToFiles settings0.net node connections settings0.blocksDir settings0.buildDir $
               \n -> tell . Progress TakeStep n
       pure settings0
-    NodePeers source -> do
-      done <- Attempt.io (doesFileExist (peersMarker settings0.buildDir))
-      let fetch =
-            fetchFromPeers
-              settings0.net
-              source
-              settings0.margin
-              cores
-              budget
-              settings0.blocksDir
-              settings0.buildDir
-              (\n -> tell . Progress TakeStep n)
-              (\phase n -> tell . PeersProgress phase n)
-          -- what the peers did wrong, apart from the failures of files
-          caught = guarded FileFailed (try fetch) >>= either (failWith . PeersFailed) pure
-      target <- if done then caught else measured tell TakeStep caught
-      when done (Attempt.io (tell (StepDone TakeStep Nothing)))
-      -- the margin is below the best header already
-      pure settings0 {bestBlock = Just target, margin = 0}
     NodeFolder shared _ -> do
       -- the instance of the node that the steps read, at the first start
       _ <- pinnedStamp settings0 shared
@@ -713,22 +616,15 @@ steps settings0 tell = do
         Attempt.io (tell (EndHeight manifest.height manifest.hash))
         Attempt.io giveBackFreeMemory
         pure manifest
-      -- the headers of the chain, which the settled files took as the
-      -- files gave them: their work, and the anchor of the network. They
-      -- take one core for a minute on Bitcoin, beside the coins, which
-      -- kept 2.8 cores of 4 busy on the owner's server. Neither reads
-      -- what the other writes.
-      headers manifest = measured tell HeadersStep (headersOf settings manifest)
       coins = do
         (height, hash) <- Attempt.io (readMVar ends)
         coinsOf settings atOnce ours height hash tell
-  ((manifest, abla), found) <-
+  (manifest, found) <-
     if beside
-      then besideCoins ends (settled >>= \manifest -> (manifest,) <$> headers manifest) coins
+      then besideCoins ends settled coins
       else do
         manifest <- settled
-        (abla, found) <- both (headers manifest) coins
-        pure ((manifest, abla), found)
+        (manifest,) <$> coins
   -- 3b. the flush of a node's folder read in place
   case settings.source of
     NodeFolder shared flush -> flushed settings shared flush tell
@@ -748,13 +644,11 @@ steps settings0 tell = do
           { network = settings.net.name,
             height = manifest.height,
             hash = manifest.hash,
-            commitment = found.commitment,
             confirmed,
             coins = found.coins,
             amount = found.amount,
             txCount = manifest.txCount,
-            outputCount = manifest.outputCount,
-            abla
+            outputCount = manifest.outputCount
           }
   guarded FileFailed $ do
     writeDurably (handOverPath settings.indexDir) (encodeHandOver handOver)
@@ -827,53 +721,10 @@ pinnedBest settings = do
   where
     path = settings.buildDir </> "best"
 
--- | The headers of the chain of the settled files, through the header
--- chain of haskoin-core ('connectBlocks'): each has the work that the
--- difficulty rules ask of it, and the chain is the one of the anchor of
--- the network. The scan checked that the transactions of each block are
--- those of its header; this is what makes the headers worth that.
---
--- The same pass gives, on Bitcoin Cash, the state of the adaptive block
--- size limit after the last block: it is carried from block to block from
--- the activation of the limit, and needs the size of each block, which
--- the table of blocks has (@MaintainAblaState@ of the node,
--- 'blockAblaState').
-headersOf :: Settings -> Manifest -> Attempt Failure (Maybe (Word64, Word64, Word64))
-headersOf settings manifest = do
-  table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
-  blocks <- mapFailure StepFilesDiffer (orFail (blocksTable (fromIntegral manifest.height + 1) table))
-  now <- Attempt.io (round <$> getPOSIXTime)
-  let headers = [entry.header | height <- [1 .. manifest.height], Just entry <- [blockAt blocks height]]
-      connect memory batch = case runHeaderMemory (connectBlocks settings.net now batch) memory of
-        (Left e, _) -> Left (HeadersRefused e)
-        (Right _, next) -> Right next
-  unless (length headers == fromIntegral manifest.height) (failWith (StepFilesDiffer "the table of blocks is cut"))
-  final <- orFail (foldM connect (initialChain settings.net) (chunksOf 2000 headers))
-  unless (headerHash final.best.header == manifest.hash) $
-    failWith (HeadersRefused "the best chain of the headers does not end with the block of the bootstrap")
-  let sizes = [(h, fromIntegral entry.block.size) | h <- [0 .. manifest.height], Just entry <- [blockAt blocks h]]
-      state = foldl' (\parent (h, size) -> blockAblaState settings.net h parent size) Nothing sizes
-  pure $ case settings.net.chain of
-    BitcoinCash -> (\s -> (s.blockSize, s.controlBlockSize, s.elasticBufferSize)) <$> state
-    Bitcoin -> Nothing
-
--- | Two attempts at once, each in a thread of its own: both results, or
--- the failure of the first one that fails, which stops the other. An
--- exception of either is thrown again, and stops the other too.
-both :: Attempt e a -> Attempt e b -> Attempt e (a, b)
-both first second =
-  attempt $
-    withAsync (runAttempt first) $ \one ->
-      withAsync (runAttempt second) $ \two ->
-        waitEither one two >>= \case
-          Left (Left failure) -> pure (Left failure)
-          Right (Left failure) -> pure (Left failure)
-          Left (Right a) -> fmap (a,) <$> wait two
-          Right (Right b) -> fmap (,b) <$> wait one
-
 -- | The settled files and the coins at once, each in a thread of its
--- own, as 'both' runs them, but for a failure of the settled files once
--- the coins have started: then the coins end, and a difference that
+-- own: both results, or the failure of the first one that fails, which
+-- stops the other, but for a failure of the settled files once the
+-- coins have started: then the coins end, and a difference that
 -- they find in the spent outputs is the failure, as 'settledFiles'
 -- would look for it with the coins after the settled files. The coins
 -- start when the end height and its block are in the variable.
@@ -1017,17 +868,16 @@ settledFiles settings reserved ends ours tell = do
 
 -- | What step 3 left: the coins in their bucket files.
 data Found = Found
-  { commitment :: !Text,
-    coins :: !Int,
+  { coins :: !Int,
     amount :: !Integer,
     buckets :: !Int
   }
 
 coinsMagic :: B.ByteString
-coinsMagic = "haskoin-store coins 1"
+coinsMagic = "haskoin-store coins 2"
 
 -- | The unspent outputs of the chain up to a height, read from the block
--- files into their bucket files and hashed, once what the undo records
+-- files into their bucket files and counted, once what the undo records
 -- said of every spent output is checked against the outputs themselves
 -- ("Haskoin.Store.Settled.Kernel.Digest"): a record that lies stops the
 -- bootstrap here, with the spend that it lies about. It needs the files
@@ -1074,16 +924,13 @@ coinsOf settings cores ours height hash tell = do
       (extracted, buckets) <- checkedCoins settings cores ours height progress
       let found =
             Found
-              { commitment = coinCommitment extracted.hash,
-                coins = extracted.coins,
+              { coins = extracted.coins,
                 amount = extracted.amount,
                 buckets
               }
-      -- tip layer: the running hash, for the store that takes over
-      guarded FileFailed (writeDurably (coinHashPath settings.indexDir) (encodeCoinHash extracted.hash))
       guarded FileFailed (writeDurably marker (encodeMarker found))
       pure found
-  Attempt.io (tell (Hashed found.commitment found.coins))
+  Attempt.io (tell (Counted found.coins found.amount))
   pure found
   where
     marker = settings.buildDir </> "coins-complete"
@@ -1092,7 +939,6 @@ coinsOf settings cores ours height hash tell = do
       C.unlines
         [ coinsMagic,
           TE.encodeUtf8 (blockHashToHex hash),
-          TE.encodeUtf8 found.commitment,
           C.pack (show found.coins),
           C.pack (show found.amount),
           C.pack (show found.buckets)
@@ -1103,37 +949,32 @@ coinsOf settings cores ours height hash tell = do
     decodeMarker = \case
       -- a marker of the coins of another end, as of a chain that a
       -- start of the settled files left since, is no marker
-      [line, ofBlock, commitment, coins, amount, buckets]
+      [line, ofBlock, coins, amount, buckets]
         | line == coinsMagic && ofBlock == TE.encodeUtf8 (blockHashToHex hash) ->
-            Found (TE.decodeUtf8 commitment) <$> number coins <*> number amount <*> number buckets
+            Found <$> number coins <*> number amount <*> number buckets
       _ -> Nothing
     number :: (Read a) => B.ByteString -> Maybe a
     number = readMaybe . C.unpack
 
--- | Step 4: the commitment of the coins against the pin of haskoin-core at
--- the end height, and against the node.
+-- | Step 4: the count of the coins and their amount against the node's
+-- after the block of the end height, when the node can be asked.
+--
+-- A count and an amount say less than a hash of every coin would: two
+-- sets with the same count and amount may differ. But the coins come from
+-- the node's own files, whose every spend was checked against its undo
+-- record on the way ('checkedCoins'), and a lost, doubled or mangled coin
+-- shows in one of the two; a hash would need the code of MuHash3072 and
+-- of the EC multiset hash of Bitcoin Cash in the store, to say what the
+-- node says for itself.
 check :: Settings -> Manifest -> Found -> Attempt Failure Confirmed
-check settings manifest found = do
-  pinned <- case [(hash, c) | (h, hash, c) <- settings.net.utxoCommitments, h == manifest.height] of
-    (hash, expected) : _ -> do
-      unless (hash == manifest.hash) (failWith (PinnedBlockDiffers manifest.height hash manifest.hash))
-      unless (commitmentToHex expected == found.commitment) $
-        failWith (CommitmentDiffers "version of the store" manifest.height (commitmentToHex expected) found.commitment)
-      pure True
-    [] -> pure False
-  asked <- case settings.nodeCommitment of
-    Nothing -> pure False
-    Just ask -> do
-      answer <- guarded NodeFailed (ask manifest.height manifest.hash)
-      expected <- mapFailure NodeFailed (orFail answer)
-      unless (T.toLower expected == found.commitment) $
-        failWith (CommitmentDiffers "node" manifest.height expected found.commitment)
-      pure True
-  pure $ case (pinned, asked) of
-    (True, True) -> ByPinAndNode
-    (True, False) -> ByPin
-    (False, True) -> ByNode
-    (False, False) -> Unconfirmed
+check settings manifest found = case settings.nodeCoins of
+  Nothing -> pure Unconfirmed
+  Just ask -> do
+    answer <- guarded NodeFailed (ask manifest.height manifest.hash)
+    expected <- mapFailure NodeFailed (orFail answer)
+    let ours = (found.coins, found.amount)
+    unless (expected == ours) (failWith (CoinsDiffer manifest.height expected ours))
+    pure ByNode
 
 -- | Step 5: the coins and the index of the blocks into the database.
 load :: Settings -> Int -> Int -> BlocksFolder -> Manifest -> Found -> (Event -> IO ()) -> Attempt Failure ()
@@ -1182,12 +1023,9 @@ load settings cores atOnce ours manifest found tell = do
         -- the sizes of the files, for files of the store's own only: the
         -- store never writes a node's
         let infos = if own then fileInfos chain sizes else []
-        -- a bootstrapped store starts with no refusal of a block, whatever
-        -- an earlier store left in the folder ("Haskoin.Store.Consensus")
         writeBatch reader.db $
           [insertOp (FileInfoKey (fromIntegral n)) info | (n, info) <- infos]
             <> [insertOp LastFileKey (fromIntegral n :: Word32) | own, n <- take 1 (reverse numbers)]
-            <> [forgetConsensusOp]
       cost' <- costSince before' seconds'
       tell (StepDone IndexStep (Just cost'))
       -- The tokens, on Bitcoin Cash: a few million records at most, so

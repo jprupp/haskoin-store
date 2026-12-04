@@ -15,24 +15,16 @@
 -- The web server and the queries ("Haskoin.Store.Web",
 -- "Haskoin.Store.Common") need a little of the chain: how high it is, the
 -- time of its best header, the header at a height, the block of a time.
--- Today that is the header chain of haskoin-node, which the store keeps
--- from its peers. The store is to follow a bitcoind instead, and to learn
--- the chain from its RPC and its ZeroMQ socket. A record of functions
--- lets that change swap the one place that builds the record
--- ('Haskoin.Store.Manager.Node.nodeChainView') and touch none of the
--- readers.
+-- The best header is the node's, as the follower last heard it; the rest
+-- is of the store's own chain, its settled files and its database
+-- ('Haskoin.Store.Follower.followerChainView'). A record of functions
+-- keeps the readers apart from where each answer comes from, and lets a
+-- test or a benchmark build one of its own
+-- ('Haskoin.Store.Follower.storeChainView').
 --
 -- A type class would do the same with an instance where the record has a
 -- value, and would put the choice of the source in the types of every
--- reader. A record is passed like any other value, and a test can build
--- one of its own.
---
--- = What is temporary
---
--- The record is a seam, and its one implementation, from the header chain
--- of haskoin-node, goes with the peer-to-peer node. The searches by time
--- walk the headers of that chain; with a bitcoind they are to search the
--- blocks of the store itself.
+-- reader. A record is passed like any other value.
 module Haskoin.Store.ChainView
   ( ChainView (..),
     ChainHeader (..),
@@ -44,8 +36,7 @@ import Haskoin.Store.Data (UnixTime)
 
 -- | A header of the chain that the store follows, with its height: all
 -- that the readers use of one. The node that the store follows tells
--- both, and nothing else of a header of haskoin-node, such as its work,
--- is read.
+-- both.
 data ChainHeader = ChainHeader
   { header :: !BlockHeader,
     height :: !BlockHeight
@@ -55,9 +46,8 @@ data ChainHeader = ChainHeader
 -- | The chain that the store follows, as its readers see it.
 --
 -- This is the seam between the readers and the source of the chain: the
--- web server reads the chain only through it. Its present implementation,
--- from the header chain of haskoin-node, is temporary
--- ('Haskoin.Store.Manager.Node.nodeChainView').
+-- web server reads the chain only through it
+-- ('Haskoin.Store.Follower.followerChainView').
 data ChainView = ChainView
   { -- | the best header of the chain: what @\/health@ compares the best
     -- block of the database with, and the height of the

@@ -85,38 +85,35 @@ blockModeOf = \case
   OwnStoreFiles -> OwnFilesMode
   SharedStoreFiles shared -> SharedFilesMode shared.blocks shared.index
 
--- | Where the store reads its blocks: see the head of the module. A store
--- of peers (no link) keeps files of its own. Throws a t'StartupError'
--- that names both options when the rule refuses.
-decideFiles :: Network -> Logger -> Maybe FilePath -> Bool -> Maybe LinkConfig -> IO StoreFiles
-decideFiles net logger blocksFolder ownFiles = \case
-  Nothing -> return OwnStoreFiles
-  Just lc -> do
-    reach <- reachOf lc
-    let ask = Ask {network = net, reach, logPath = Nothing, blocksFolder, ownFiles}
-    decision <- case plan ask of
-      -- the rule needs nothing of the node
-      Decided d@(OwnFiles _) -> return d
-      _ -> do
-        (logPath, best) <- askNode lc
-        locateFiles ask {logPath} best
-    logAt LevelInfo logger (T.pack (describeDecision decision))
-    case decision of
-      OwnFiles _ -> return OwnStoreFiles
-      Refuse _ -> throwIO (StartupError (T.pack (describeDecision decision)))
-      Share shared -> do
-        blocks <- canonicalizePath shared.blocks
-        index <- canonicalizePath shared.index
-        return (SharedStoreFiles SharedFolder {blocks, index})
+-- | Where the store reads its blocks: see the head of the module. Throws
+-- a t'StartupError' that names both options when the rule refuses.
+decideFiles :: Network -> Logger -> Maybe FilePath -> Bool -> LinkConfig -> IO StoreFiles
+decideFiles net logger blocksFolder ownFiles lc = do
+  reach <- reachOf
+  let ask = Ask {network = net, reach, logPath = Nothing, blocksFolder, ownFiles}
+  decision <- case plan ask of
+    -- the rule needs nothing of the node
+    Decided d@(OwnFiles _) -> return d
+    _ -> do
+      (logPath, best) <- askNode
+      locateFiles ask {logPath} best
+  logAt LevelInfo logger (T.pack (describeDecision decision))
+  case decision of
+    OwnFiles _ -> return OwnStoreFiles
+    Refuse _ -> throwIO (StartupError (T.pack (describeDecision decision)))
+    Share shared -> do
+      blocks <- canonicalizePath shared.blocks
+      index <- canonicalizePath shared.index
+      return (SharedStoreFiles SharedFolder {blocks, index})
   where
-    reachOf lc = case lc.socket of
+    reachOf = case lc.socket of
       Just path -> return (ReachSocket path)
       Nothing -> case parseRequest lc.url of
         Just req -> return (ReachHost (C.unpack (host req)))
         Nothing -> throwIO (StartupError ("The URL of the node's RPC cannot be read: " <> T.pack lc.url))
     -- the log path, if the node gives one, and the best block, asked again
     -- every rpcWait while the node does not answer
-    askNode lc = do
+    askNode = do
       link <- newNodeLink lc
       said <- newIORef False
       let go =

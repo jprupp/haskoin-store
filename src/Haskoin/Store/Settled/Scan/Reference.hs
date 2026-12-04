@@ -86,7 +86,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Store.Settled.Scan.BuildRecord

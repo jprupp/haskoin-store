@@ -60,7 +60,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (zipWith4)
 import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
-import Haskoin.Block.Headers (headerWork)
+import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Settled.Build.ScanFiles (SettledUndo (..))
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockEntry)
 import Haskoin.Store.NodeFiles (Place (..))

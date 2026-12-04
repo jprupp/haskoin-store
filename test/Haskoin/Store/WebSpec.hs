@@ -1,3 +1,5 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE RecordWildCards #-}
 module Haskoin.Store.WebSpec (spec) where
 
@@ -7,30 +9,28 @@ import Data.ByteString (ByteString)
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Maybe (fromJust)
+import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Haskoin (Tx (..), bch, btc, decodeHex, txHash, txHashToHex)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
   ( BlockHealth (..),
+    ConsensusHealth (..),
     CountHealth (..),
     HealthCheck (..),
     MaxHealth (..),
+    MempoolHealth (..),
     TimeHealth (..),
   )
+import Haskoin.Store.NodeHealth (NodeState (..), healthBody, healthOK)
 import Haskoin.Store.Web
-  ( NodeLink (..),
-    ailments,
+  ( ailments,
     decodeTxBody,
     logIt,
-    peerHealth,
-    withNodeLinks,
   )
-import Data.Aeson (Value (..), object, toJSON, (.=))
+import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
-import Haskoin.Store.Consensus (Consensus (..), Refusal (..), consensusHealth)
-import Haskoin.Store.Data (ConsensusHealth (..), Healthy (..), RefusalHealth (..))
 import Network.HTTP.Types (status200, status404, status500, status503)
 import Network.Wai (Request (..), defaultRequest, responseLBS)
 import Network.Wai.Internal (ResponseReceived (..))
@@ -94,16 +94,32 @@ well =
       lastBlock = TimeHealth {age = 60, max = 14400},
       lastTx = TimeHealth {age = 5, max = 1800},
       pendingTxs = MaxHealth {count = 0, max = 10000},
-      peers = CountHealth {count = 8, min = 1},
+      -- stand-ins that the present HealthCheck forces, as the store fills
+      -- them in; none is in the body of /health
+      peers = CountHealth {count = 0, min = 0},
       network = "btc",
       version = "0",
       time = 0,
       redis = Nothing,
       database = Nothing,
       mempool = Nothing,
-      consensus = Nothing,
+      consensus = Just ConsensusHealth {sound = True, lastRefusal = Nothing},
       warnings = []
     }
+
+-- | A node that passes its checks, and that the store follows.
+up :: NodeState
+up = NodeState {rpc = True, zmq = True, synced = True, embedded = False, shared = True, stop = Nothing}
+
+-- | A node in its initial block download.
+downloading :: NodeState
+downloading = NodeState {rpc = True, zmq = True, synced = False, embedded = False, shared = True, stop = Nothing}
+
+-- | A field of a JSON object.
+field :: T.Text -> Value -> Maybe Value
+field k = \case
+  Object o -> KeyMap.lookup (fromString (T.unpack k)) o
+  _ -> Nothing
 
 spec :: Spec
 spec = do
@@ -145,74 +161,47 @@ spec = do
       let HealthCheck {..} = well
           late = BlockHealth {headers = 105, blocks = 100, max = 3}
           behind = HealthCheck {blocks = late, ..}
-          alone = HealthCheck {blocks = late, peers = CountHealth {count = 0, min = 1}, ..}
+          stopped = HealthCheck {blocks = late, consensus = Just (ConsensusHealth False Nothing), ..}
       ailments behind `shouldBe` "5 blocks behind the headers"
-      ailments alone `shouldBe` "5 blocks behind the headers, 0 peers"
-  describe "the peers of the health check, with the node of --node-rpc" $ do
-    let rpc = NodeLink "json-rpc"
-        zmq = NodeLink "zmq"
-        verdict least links count = isOK (peerHealth least links count)
-    it "counts the peers of the network alone, as given" $ do
-      (peerHealth 1 [rpc True, zmq True] 3).count `shouldBe` 3
-      (peerHealth 1 [] 3).count `shouldBe` 3
-    it "passes while the RPC is connected, whatever the peers" $ do
-      verdict 1 [rpc True, zmq True] 0 `shouldBe` True
-      verdict 8 [rpc True] 0 `shouldBe` True
-      -- a socket that closed is no reason to fail
-      verdict 2 [rpc True, zmq False] 1 `shouldBe` True
-      (peerHealth 8 [rpc True] 0).min `shouldBe` 0
-    it "follows --min-peers while the RPC is not connected, the socket up or not" $ do
-      verdict 1 [rpc False, zmq True] 0 `shouldBe` False
-      verdict 1 [rpc False, zmq True] 1 `shouldBe` True
-      verdict 2 [rpc False] 1 `shouldBe` False
-      -- a socket is no peer, and is no RPC either
-      verdict 1 [zmq True] 0 `shouldBe` False
-      (peerHealth 2 [rpc False] 1).min `shouldBe` 2
-    it "follows --min-peers for a store without the RPC, as before" $ do
-      verdict 1 [] 0 `shouldBe` False
-      verdict 1 [] 1 `shouldBe` True
-      verdict 0 [] 0 `shouldBe` True
-    let section = object ["count" .= (0 :: Int), "min" .= (0 :: Int), "ok" .= True, "text" .= ("x" :: String)]
-        entry k = case section of
-          Object o -> \links -> case withNodeLinks 2 links 0 (Object o) of
-            Object o' -> KeyMap.lookup k o'
-            _ -> Nothing
-          _ -> const Nothing
-    it "names each connection to the node apart, marked, with whether it is connected" $ do
-      entry "nodes" [rpc True, zmq False]
-        `shouldBe` Just
-          ( toJSON
-              [ object ["kind" .= ("json-rpc" :: String), "connected" .= True],
-                object ["kind" .= ("zmq" :: String), "connected" .= False]
-              ]
-          )
-      entry "nodes" [] `shouldBe` Just (toJSON ([] :: [Value]))
-    it "adds fields and renames none, with the fewest of --min-peers" $ do
-      entry "min-peers" [rpc True] `shouldBe` Just (Number 2)
-      mapM (\k -> entry k [rpc True]) ["count", "min", "ok"] `shouldBe` Just [Number 0, Number 0, Bool True]
-      -- the text says why none is needed, only while the RPC is connected
-      entry "text" [rpc False] `shouldBe` Just (String "x")
-      case entry "text" [rpc True] of
-        Just (String t) -> t `shouldSatisfy` T.isInfixOf "none needed while the RPC of the node is connected"
+      ailments stopped `shouldBe` "5 blocks behind the headers, not following its node"
+  describe "the body of /health" $ do
+    it "has a node section, and nothing of peers, consensus or warnings" $ do
+      let body = healthBody well up
+      fmap (const ()) (field "node" body) `shouldBe` Just ()
+      mapM_ (\k -> field k body `shouldBe` Nothing) ["peers", "consensus", "warnings", "validation"]
+      field "ok" body `shouldBe` Just (Bool True)
+    it "says how the store stands with its node, and why it stopped following it" $ do
+      let node = field "node" (healthBody well up)
+      (node >>= field "following") `shouldBe` Just (Bool True)
+      (node >>= field "stop") `shouldBe` Nothing
+      mapM (\k -> node >>= field k) ["rpc", "zmq", "synced", "embedded", "shared"]
+        `shouldBe` Just (map Bool [True, True, True, False, True])
+      let why = "the node's chain no longer holds block 100 of the settled files."
+          off = field "node" (healthBody well up {stop = Just why})
+      (off >>= field "following") `shouldBe` Just (Bool False)
+      (off >>= field "stop") `shouldBe` Just (String why)
+    it "fails the health when the node fails a check, and says why" $ do
+      healthOK well up `shouldBe` True
+      mapM_
+        (\n -> healthOK well n `shouldBe` False)
+        [up {rpc = False}, up {zmq = False}, downloading, up {stop = Just "x"}]
+      -- how the store is set up with its node decides nothing
+      healthOK well up {shared = False, embedded = True} `shouldBe` True
+      let body = healthBody well up {rpc = False}
+      field "ok" body `shouldBe` Just (Bool False)
+      case field "text" body of
+        Just (String t) -> t `shouldSatisfy` T.isInfixOf "does not answer its RPC"
         other -> expectationFailure ("No text: " <> show other)
-  describe "the consensus of /health" $ do
-    let refusal =
-          Refusal
-            { hash = "0000000000000000000000000000000000000000000000000000000000000000",
-              height = 111,
-              reason = "bad-cb-amount",
-              time = posixSecondsToUTCTime 0
-            }
-        unsound = Consensus {refused = Just refusal, cleared = False}
-    it "is sound with no refusal, and has none to show" $ do
-      consensusHealth Consensus {refused = Nothing, cleared = False} `shouldBe` ConsensusHealth True Nothing
-    it "is not sound while a refusal is not resolved, and keeps it once it is" $ do
-      let c = consensusHealth unsound
-      c.sound `shouldBe` False
-      fmap (\r -> (r.height, r.reason)) c.lastRefusal `shouldBe` Just (111, "bad-cb-amount")
-      let d = consensusHealth unsound {cleared = True}
-      d.sound `shouldBe` True
-      fmap (.height) d.lastRefusal `shouldBe` Just 111
+    it "keeps the checks of the mempool, without its sources" $ do
+      let pool synced = MempoolHealth {sources = 1, dirty = False, known = 2, held = 1, synced, sourced = True, primed = True}
+          m = pool True
+          mempool = field "mempool" (healthBody well {mempool = Just m} up)
+      (mempool >>= field "sources") `shouldBe` Nothing
+      (mempool >>= field "sourced") `shouldBe` Nothing
+      mapM (\k -> mempool >>= field k) ["dirty", "known", "held", "synced", "primed"]
+        `shouldBe` Just [Bool False, toJSON (2 :: Int), toJSON (1 :: Int), Bool True, Bool True]
+      -- it decides nothing of the health
+      healthOK well {mempool = Just (pool False)} up `shouldBe` True
   describe "decodeTxBody" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

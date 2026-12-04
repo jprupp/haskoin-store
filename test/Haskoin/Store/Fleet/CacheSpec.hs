@@ -19,9 +19,9 @@ import Data.Functor ((<&>))
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (find, sortOn)
+import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64, Word8)
@@ -30,7 +30,6 @@ import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
-    BlockNode (..),
     NFToken (..),
     Network,
     OutPoint (..),
@@ -47,14 +46,13 @@ import Haskoin
     deriveXPubKey,
     doubleSHA256,
     encodeTokenPrefix,
-    isValidPOW,
     makeXPrvKey,
     maxTokenAmount,
     nullOutPoint,
     scriptToAddressBS,
     txHash,
   )
-import Haskoin qualified as H
+import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.Common (Limits (..), Start (..), StoreRead (..), sortTxs)
 import Haskoin.Store.Data
   ( BlockData (..),
@@ -89,9 +87,9 @@ import Haskoin.Store.Fleet.XPub
     xpubId,
   )
 import Haskoin.Store.Histories (openLayered, revert, run, startChain)
-import Haskoin.Store.Ingest (Verdict (..))
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Logic (importBlock)
 import Haskoin.Store.TestBlocks (script)
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
@@ -128,8 +126,6 @@ spec = do
       it "counts as settled, for every member, what the pool has decided on" (`withBed` seenTest)
       it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
       it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
-      it "looks at what no node of the operator vouches for, and takes anything that one does" $
-        (`withBed` strangerTest)
       it "answers the tokens of the chain with what the pool does to them" (\r -> withBedOn bchRegTest r tokenTest)
       modifyMaxSuccess (const 10) $
         it "keeps every cached entry equal to the chain at the tip and the pool" $ \r ->
@@ -291,7 +287,7 @@ staleTest bed = do
   now <- round <$> getPOSIXTime
   memberOffer bed.a now child `shouldReturn` Again
   settle bed
-  memberOffer bed.a now child `shouldReturn` Settled
+  memberOffer bed.a now child `shouldReturn` Pooled
 
 -- | What the pool has decided on is settled for every store of the fleet,
 -- which then does not fetch it when a peer names it: both ask the same
@@ -330,55 +326,10 @@ resendTest bed = do
   inPool bed first `shouldReturn` True
   inPool bed second `shouldReturn` False
 
--- | A transaction that only strangers named is looked at before it is
--- offered ('memberOfferTimed' with no voucher): one whose signature does
--- not verify is forged, one that spends a coin locked by a script cannot
--- be verified, and neither is in the pool after. One that spends a coin
--- locked to a key, with the signature of that key, is taken.
---
--- The same transactions with a voucher are all taken, the forged one
--- too: a node of the operator took them, and the store takes what its
--- node takes. That is what became of every transaction, from any peer,
--- before the store told its own nodes from strangers.
-strangerTest :: Bed -> IO ()
-strangerTest bed = do
-  coin : _ <- coins bed
-  now <- round <$> getPOSIXTime
-  let key = fromMaybe (error "No key") (H.secKey (B.replicate 31 0 <> "\x07"))
-      toKey = H.PayPKHash (H.addressHash (H.exportPubKey True (H.derivePubKey key)))
-      keyScript = H.encodeSerial toKey
-      -- pay to the hash of a script: only a node runs the script
-      toScript = "\xa9\x14" <> B.replicate 20 7 <> "\x87"
-      fund = spend [coin] [(keyScript, 100000), (keyScript, 100000), (toScript, 100000)]
-      out = OutPoint (txHash fund)
-      pay n = Tx 1 [TxIn (out n) "" maxBound] [TxOut 90000 script] [] 0
-      allOf = if isJust bed.net.sigHashForkId then H.setForkIdFlag H.sigHashAll else H.sigHashAll
-      sign n = either error id (H.signTx bed.net (pay n) [H.SigInput toKey 100000 (out n) allOf Nothing] [key])
-      good = sign 0
-      -- signed, and then made to pay a satoshi less
-      forged =
-        let signed = sign 1
-         in Tx signed.version signed.inputs [TxOut 89999 script] signed.witness signed.locktime
-      scripted = pay 2
-      offerTo vouched tx = fst <$> memberOfferTimed bed.a vouched now tx
-  settle bed
-  memberOffer bed.a now fund `shouldReturn` Settled
-  offerTo False forged `shouldReturn` Forged
-  offerTo False scripted `shouldReturn` Unverified
-  mapM (inPool bed) [forged, scripted] `shouldReturn` [False, False]
-  offerTo False good `shouldReturn` Settled
-  inPool bed good `shouldReturn` True
-  -- vouched for, they are taken as they are
-  offerTo True scripted `shouldReturn` Settled
-  offerTo True forged `shouldReturn` Settled
-  mapM (inPool bed) [forged, scripted] `shouldReturn` [True, True]
-  -- and what the pool has is not doubted, whoever names it again
-  offerTo False scripted `shouldReturn` Settled
-
 -- | A transaction offered before the one that it spends from is an
--- orphan, and the member says which transaction it lacks: what the path
--- into the pool waits for before it offers the orphan again
--- ("Haskoin.Store.Ingest").
+-- orphan, and the member says which transaction it lacks: what the mirror
+-- of the node's mempool waits for before it offers the orphan again
+-- ("Haskoin.Store.Mirror.Run").
 orphanTest :: Bed -> IO ()
 orphanTest bed = do
   coin : _ <- coins bed
@@ -386,9 +337,9 @@ orphanTest bed = do
   let parent = spend [coin] [(script, 100000)]
       child = Tx 1 [TxIn (OutPoint (txHash parent) 0) "" maxBound] [TxOut 1000 script] [] 0
   settle bed
-  memberOffer bed.a now child `shouldReturn` Orphan [txHash parent]
-  memberOffer bed.a now parent `shouldReturn` Settled
-  memberOffer bed.a now child `shouldReturn` Settled
+  memberOffer bed.a now child `shouldReturn` Orphaned [txHash parent]
+  memberOffer bed.a now parent `shouldReturn` Pooled
+  memberOffer bed.a now child `shouldReturn` Pooled
   inPool bed child `shouldReturn` True
 
 -- | Each member counts a refill when the pool starts again, which the count
@@ -679,14 +630,10 @@ withBedOn net (conn, fresh) go = do
           name,
           lease = 60000,
           depth = 10,
-          expiry = 0,
           cacheMax = 100,
-          maxMempool = 0,
           indexer = defaultSettings {workers = 2},
           stats = Nothing,
-          note = \_ _ -> return (),
-          -- the pool alone: these transactions are made up
-          validation = Nothing
+          note = \_ _ -> return ()
         }
 
 -- | A key of the tests.
@@ -826,8 +773,8 @@ mineBlock bed txs = do
       included = coinbase : map snd (sortTxs txs)
       merkle = either error id (buildMerkleRoot (map txHash included))
       candidate = BlockHeader 0x20000000 h merkle (parent.header.timestamp + 600) parent.header.bits
-      header = fromMaybe (error "No nonce") (find (isValidPOW bed.net) (map candidate [0 ..]))
-  run bed.db (\w -> importBlock w (Block header included) (BlockNode header height 0 h))
+      header = mineHeader candidate
+  run bed.db (\w -> importBlock w (Block header included) (BlockNode header height 0))
     >>= either (fail . show) (void . return)
   noted bed
 
@@ -879,9 +826,8 @@ payKey bed x ns inBlock = do
       if inBlock then mineBlock bed [tx] else offer bed tx
       settle bed
 
--- | Offer a transaction to the pool through member a, as the path into
--- the pool does with what a peer sent: the pool has it, unless it is an
--- orphan. A member that has no view of the fleet tip yet takes a turn
+-- | Offer a transaction to the pool through member a, as the mirror does
+-- with what the node took: the pool has it, unless it is an orphan. A member that has no view of the fleet tip yet takes a turn
 -- first.
 offer :: Bed -> Tx -> IO ()
 offer bed tx = go (5 :: Int)

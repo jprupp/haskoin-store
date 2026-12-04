@@ -77,7 +77,7 @@ import Haskoin
     txHash,
   )
 import GHC.Clock (getMonotonicTime)
-import Haskoin (BlockNode (..), headerWork)
+import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
@@ -107,7 +107,7 @@ import Haskoin.Store.Settled.Read.Index (Index (..))
 import Haskoin.Store.TipLayer.Fold (finishJoin, foldStore, prepareJoin)
 import Haskoin.Store.TipLayer.Start (takeOver)
 import Haskoin.Util.Marshal (MarshalJSON (..))
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
 import Haskoin.Store.NodeFiles (Place (..), blockRecordBytes, readBlock, undoRecordBytes)
 import System.Directory (createDirectoryIfMissing)
@@ -190,8 +190,8 @@ foldPrepare store node = do
           raw <- withNodeFile folder BlockFile b.block.place.file $ \file ->
             readBlock folder.key file b.block.place b.block.hash
           block <- either die pure raw
-          let work' = work + headerWork block.header
-              n = BlockNode {header = block.header, height = b.block.height, work = work', skip = block.header.prev}
+          let work' = work + Store.headerWork block.header
+              n = Store.BlockNode block.header b.block.height work'
           _ <- runWriter btcRegTest db quiet (\w -> importBlock w block n)
           pure work'
     foldM_ next top.work [b | b <- chain, b.block.height > taken.height]

@@ -24,12 +24,11 @@ import Data.List (isInfixOf, sort)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Maybe (isJust, listToMaybe)
+import Data.Maybe (listToMaybe)
 import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeight,
-    ChainFamily (..),
     Network (..),
     TxHash,
     blockHashToHex,
@@ -39,10 +38,10 @@ import Haskoin
 import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
-import Haskoin.Store.Bootstrap.Node (commitmentAnswer)
+import Haskoin.Store.Bootstrap.Node (coinsAnswer)
 import Haskoin.Store.Bootstrap.Rest (restNode)
 import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.RegtestData (changeByte)
@@ -68,19 +67,9 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           handOver.confirmed `shouldBe` ByNode
           blocks <- chainOf net (dir </> "node")
           model <- either fail pure (replay net handOver.height blocks)
-          handOver.commitment `shouldBe` commitmentOf net model
+          (handOver.coins, handOver.amount) `shouldBe` countOf model
           inDb <- coinsOfDb net settings.dbDir
           (length inDb, sort inDb == Map.toAscList model) `shouldBe` (Map.size model, True)
-          -- the state of the adaptive block size limit after the end
-          -- block, as the node gives it (none on Bitcoin)
-          header <- rpc node "getblockheader" [String (blockHashToHex handOver.hash)]
-          let number k v = case field k v of
-                Just (Number n) -> Just (round n)
-                _ -> Nothing
-              nodeAbla = do
-                state <- field "ablastate" header
-                (,,) <$> number "blocksize" state <*> number "epsilon" state <*> number "beta" state
-          (handOver.abla, isJust nodeAbla) `shouldBe` (nodeAbla, net.chain == BitcoinCash)
           -- on Bitcoin Cash, the tokens: 1,000 made to one address and
           -- sent on to the same, in two transactions
           forM_ category $ \c -> do
@@ -220,16 +209,13 @@ copyBlocks p kind to = do
 
 -- | The question to the node about its coins, asked again while its index
 -- is behind.
-asked :: Network -> Node -> Maybe (BlockHeight -> BlockHash -> IO (Either String Text))
-asked net node = Just (go (60 :: Int))
+asked :: Network -> Node -> Maybe (BlockHeight -> BlockHash -> IO (Either String (Int, Integer)))
+asked _ node = Just (go (60 :: Int))
   where
-    kind = case net.chain of
-      Bitcoin -> "muhash"
-      BitcoinCash -> "ecmh"
     go n height hash = do
-      answer <- try (rpc node "gettxoutsetinfo" [String kind, toJSON height]) :: IO (Either SomeException Value)
+      answer <- try (rpc node "gettxoutsetinfo" [String "none", toJSON height]) :: IO (Either SomeException Value)
       case answer of
-        Right v -> pure (commitmentAnswer kind hash (Right v))
+        Right v -> pure (coinsAnswer hash (Right v))
         Left e
           | n > 0 -> threadDelay 500000 >> go (n - 1) height hash
           | otherwise -> pure (Left (show e))
@@ -237,9 +223,9 @@ asked net node = Just (go (60 :: Int))
 settingsIn ::
   Network ->
   FilePath ->
-  Maybe (BlockHeight -> BlockHash -> IO (Either String Text)) ->
+  Maybe (BlockHeight -> BlockHash -> IO (Either String (Int, Integer))) ->
   Settings
-settingsIn net out nodeCommitment =
+settingsIn net out nodeCoins =
   Settings
     { net,
       -- a copy of the node's folder, which 'fromCopy' makes
@@ -252,6 +238,6 @@ settingsIn net out nodeCommitment =
       memory = Nothing,
       margin = 3,
       bestBlock = Nothing,
-      nodeCommitment,
+      nodeCoins,
       keepTemporary = False
     }

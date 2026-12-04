@@ -207,7 +207,7 @@ import Haskoin.Store.NodeFiles
     unmask,
     xorKey,
   )
-import Haskoin.Validation.Common (Utxo)
+import Haskoin.Store.NodeFiles.Coin (Utxo)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))
 import System.Posix.Files (fileSize, getFdStatus, setFdSize)

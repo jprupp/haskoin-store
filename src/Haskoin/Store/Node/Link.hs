@@ -173,6 +173,9 @@ data NodeLink = NodeLink
     rpcUp :: !(TVar Bool),
     -- | whether the subscription is made
     zmqUp :: !(TVar Bool),
+    -- | whether the node was out of its initial block download when it
+    -- last answered @getblockchaininfo@: false until it first did
+    synced :: !(TVar Bool),
     -- | whether a request of @\/health@ asked for a probe that has not
     -- been made yet
     asked :: !(TVar Bool),
@@ -188,10 +191,11 @@ newNodeLink config = do
   session <- nodeSession config.socket
   rpcUp <- newTVarIO False
   zmqUp <- newTVarIO False
+  synced <- newTVarIO False
   asked <- newTVarIO False
   probes <- newTVarIO 0
   ups <- newTVarIO 0
-  return NodeLink {config, session, rpcUp, zmqUp, asked, probes, ups}
+  return NodeLink {config, session, rpcUp, zmqUp, synced, asked, probes, ups}
 
 -- | The node did not answer a call within 'rpcServerTimeout'.
 newtype NodeDown = NodeDown Text
@@ -242,10 +246,14 @@ data ChainInfo = ChainInfo
   }
   deriving (Eq, Show)
 
--- | @getblockchaininfo@.
+-- | @getblockchaininfo@, whose answer also says whether the node is out
+-- of its initial block download ('synced').
 chainInfo :: NodeLink -> IO ChainInfo
-chainInfo link =
-  result link "getblockchaininfo" [] >>= \v -> maybe (unexpected "getblockchaininfo" v) return (readInfo v)
+chainInfo link = do
+  v <- result link "getblockchaininfo" []
+  info <- maybe (unexpected "getblockchaininfo" v) return (readInfo v)
+  atomically (writeTVar link.synced (not info.initialBlockDownload))
+  return info
   where
     readInfo = \case
       A.Object o -> do

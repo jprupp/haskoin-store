@@ -17,16 +17,14 @@ import Data.Maybe (isNothing)
 import Data.Map.Strict qualified as Map
 import Haskoin
   ( Block (..),
-    BlockHeader (..),
-    BlockNode (..),
     Network,
     Tx (..),
     TxOut (..),
     btcRegTest,
     genesisBlock,
     headerHash,
-    headerWork,
   )
+import Haskoin.Store.BlockNode (BlockNode (..), headerWork)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
@@ -108,7 +106,7 @@ settingsOn net out margin =
       memory = Nothing,
       margin,
       bestBlock = Nothing,
-      nodeCommitment = Nothing,
+      nodeCoins = Nothing,
       keepTemporary = False
     }
 
@@ -132,7 +130,7 @@ follow db settled blocks = do
   let above = drop 1 (dropWhile ((/= taken.hash) . headerHash . (.header)) (map snd blocks))
       step (height, work) block = do
         let work' = work + headerWork block.header
-            node = BlockNode {header = block.header, height = height + 1, work = work', skip = block.header.prev}
+            node = BlockNode {header = block.header, height = height + 1, work = work'}
         _ <- runWriter db.net db quiet (\w -> importBlock w block node)
         return (height + 1, work')
   foldM_ step (top.height, top.work) above
@@ -221,7 +219,7 @@ spec = describe "the fold of a store" $ do
           _ <- runWriter btcRegTest db quiet initBest
           let step (height, work) block = do
                 let work' = work + headerWork block.header
-                    n = BlockNode {header = block.header, height = height + 1, work = work', skip = block.header.prev}
+                    n = BlockNode {header = block.header, height = height + 1, work = work'}
                 _ <- runWriter btcRegTest db quiet (\w -> importBlock w block n)
                 return (height + 1, work')
           foldM_ step (0, headerWork (genesisBlock btcRegTest).header) [b | (h, b) <- chain, h > 0]

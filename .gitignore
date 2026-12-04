@@ -29,3 +29,4 @@ TAGS
 # The work folder of scripts/coverage.sh
 .stack-work-cov/
 .stack-work-release/
+.stack-work-bench/

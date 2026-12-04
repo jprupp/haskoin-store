@@ -29,7 +29,7 @@ import Haskoin
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Settled.RegtestData (withFolderOf)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles (blockRecordBytes, undoRecordBytes)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -149,7 +149,7 @@ spec = describe "bootstrap of made-up chains" . modifyMaxSuccess (const 12) $
                   memory = Nothing,
                   margin = 0,
                   bestBlock = Nothing,
-                  nodeCommitment = Nothing,
+                  nodeCoins = Nothing,
                   keepTemporary = False
                 }
         handOver <- either (fail . describeFailure) pure =<< fromCopy node settings (\_ -> pure ())
@@ -157,8 +157,8 @@ spec = describe "bootstrap of made-up chains" . modifyMaxSuccess (const 12) $
         model <- either fail pure (replay btcRegTest handOver.height blocks)
         inDb <- coinsOfDb btcRegTest settings.dbDir
         pure
-          ( (fromIntegral (length made), commitmentOf btcRegTest model, Map.size model, True),
-            (handOver.height, handOver.commitment, handOver.coins, sort inDb == Map.toAscList model)
+          ( (fromIntegral (length made), countOf model, True),
+            (handOver.height, (handOver.coins, handOver.amount), sort inDb == Map.toAscList model)
           )
       monitor (counterexample (show (found, expected)))
       assert (found == expected)

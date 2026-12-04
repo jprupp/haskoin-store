@@ -27,7 +27,7 @@ import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf, nodeFlush, nodeLogPath)
+import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCoinsOf, nodeFlush, nodeLogPath)
 import Haskoin.Store.Node.Locate
   ( Ask (..),
     Decision (Share),
@@ -36,8 +36,6 @@ import Haskoin.Store.Node.Locate
     describeDecision,
     locateFiles,
   )
-import Haskoin.Node (withConnection)
-import Haskoin.Store.Bootstrap.Peers (peerSource, phaseName)
 import Haskoin.Store.Bootstrap.Rest (restNode)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
 import Haskoin.Store.Settled.Build.Addresses (AddressesCost (..))
@@ -63,8 +61,6 @@ data Options = Options
   { net :: !Network,
     nodeBlocks :: !(Maybe FilePath),
     nodeRest :: !(Maybe String),
-    peers :: ![String],
-    discover :: !Bool,
     dir :: !FilePath,
     blocksDir :: !(Maybe FilePath),
     buildDir :: !(Maybe FilePath),
@@ -86,9 +82,7 @@ data Options = Options
 -- and a secret such as the password in the URL of the RPC stays out of the
 -- list of processes. The command line wins. A switch is turned on by
 -- @true@, @yes@, @on@ or @1@, and off by @false@, @no@, @off@ or @0@; the
--- command line can only turn it on. @PEER@ is a list separated by commas
--- or spaces, used when no @--peer@ is given. An empty variable counts as
--- unset. A value that does not parse stops the program with its name, and
+-- command line can only turn it on. An empty variable counts as unset. A value that does not parse stops the program with its name, and
 -- is not taken as unset, as the server does: a mistyped size or network
 -- should not silently become the default.
 options :: [(String, String)] -> Either String (Parser Options)
@@ -96,8 +90,6 @@ options environment = do
   net <- var "NET" network
   nodeBlocks <- var "NODE_BLOCKS" Right
   nodeRest <- var "NODE_REST" Right
-  peers <- fromMaybe [] <$> var "PEER" (Right . items)
-  discover <- var "DISCOVER" bool
   dir <- var "DIR" Right
   blocksDir <- var "BLOCKS_DIR" Right
   buildDir <- var "BUILD_DIR" Right
@@ -142,24 +134,6 @@ options environment = do
                   "The REST interface of the node (-rest=1), such as http://127.0.0.1:8332, instead of its files"
             )
         )
-      <*> ( (\given -> if null given then peers else given)
-              <$> many
-                ( strOption
-                    ( long "peer"
-                        <> metavar "HOST:PORT"
-                        <> helpEnv
-                          "PEER"
-                          ( unwords
-                              [ "A peer of the network to take the blocks from, instead of a node",
-                                "(repeat for more; the variable is a list separated by commas or spaces)"
-                              ]
-                          )
-                    )
-                )
-          )
-      <*> switchOr
-        discover
-        (long "discover" <> helpEnv "DISCOVER" "Take the blocks from peers of the network found on its seeds")
       <*> strOption
         ( long "dir"
             <> metavar "DIR"
@@ -225,7 +199,6 @@ options environment = do
         | t `elem` ["true", "yes", "on", "1"] -> Right True
         | t `elem` ["false", "no", "off", "0"] -> Right False
         | otherwise -> Left ("not true or false: " <> text)
-    items = words . map (\c -> if c == ',' then ' ' else c)
     -- the value of a variable, Nothing when it is unset or empty
     var :: String -> (String -> Either String a) -> Either String (Maybe a)
     var name parse = case lookup name environment of
@@ -294,10 +267,7 @@ main = do
             source = case (inPlace, opts.nodeRest) of
               (Just folder, _) -> folder
               (Nothing, Just url) -> NodeRest (restNode manager url) 16
-              (Nothing, Nothing)
-                | opts.discover || not (null opts.peers) ->
-                    NodePeers (peerSource withConnection opts.peers opts.discover)
-                | otherwise -> OwnFiles,
+              (Nothing, Nothing) -> OwnFiles,
             blocksDir = fromMaybe (base </> "blocks") opts.blocksDir,
             indexDir = base </> "settled",
             buildDir = fromMaybe (base </> "bootstrap") opts.buildDir,
@@ -306,7 +276,7 @@ main = do
             memory = opts.memory,
             margin = opts.margin,
             bestBlock = best,
-            nodeCommitment = nodeCommitmentOf opts.net session <$> opts.rpc,
+            nodeCoins = nodeCoinsOf session <$> opts.rpc,
             keepTemporary = opts.keep
           }
       say = hPutStrLn stderr
@@ -314,17 +284,13 @@ main = do
         Progress step done total
           | done == total || done `mod` max 1 (total `div` 20) == 0 ->
               say (printf "%s: %d of %d" (show step) done total)
-        PeersProgress phase done total
-          | done == total || done `mod` max 1 (total `div` 100) == 0 ->
-              let (name, unit) = phaseName phase
-               in say (printf "TakeStep %s: %d of %d %s" name done total unit)
         StepDone step (Just cost) -> do
           modifyIORef' costs ((step, cost) :)
           say (printf "%s: done in %.1f s" (show step) cost.seconds)
         StepDone step Nothing -> say (show step <> ": already done")
         EndHeight height hash -> say ("The bootstrap ends at block " <> show height <> ", " <> show hash)
-        Hashed commitment coins -> say (printf "%d coins, which hash to %s" coins (show commitment))
-        Checked confirmed -> say ("The commitment of the coins: " <> show confirmed)
+        Counted coins amount -> say (printf "%d coins of %d satoshis" coins amount)
+        Checked confirmed -> say ("The count and the amount of the coins: " <> show confirmed)
         Building (Build.Complete _ _ (Build.ScanDone scanned)) -> modifyIORef' scans (<> scanned.cost)
         Building (Build.Complete _ _ (Build.SpendersDone Spent {cost = Just c})) ->
           modifyIORef' threads . (:) $
@@ -363,11 +329,11 @@ main = do
   case result of
     Left failure -> say (describeFailure failure) >> exitFailure
     Right done -> do
-      putStrLn (printf "height %d, %d coins, commitment %s" done.height done.coins (show done.commitment))
+      putStrLn (printf "height %d, %d coins of %d satoshis" done.height done.coins done.amount)
       when (done.confirmed == Unconfirmed) . putStrLn $
         unwords
-          [ "The coins are UNVERIFIED: this version pins no commitment at that height,",
-            "and no node was asked (--node-rpc). They are what the blocks say, and nobody agreed."
+          [ "The coins are UNVERIFIED: no node was asked (--node-rpc).",
+            "They are what the block files say, and nobody agreed."
           ]
   where
     mb :: Integer -> Double

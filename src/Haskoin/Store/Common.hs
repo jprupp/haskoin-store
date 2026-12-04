@@ -107,7 +107,6 @@ import Data.Time.Clock.System
 import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
 import Haskoin
-import Haskoin.Node (Peer)
 import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Data
   ( Balance (..),
@@ -602,16 +601,6 @@ data StoreEvent
   | -- | a transaction left the mempool without being confirmed, for example
     -- because it was replaced or a conflicting transaction was confirmed
     StoreMempoolDelete !TxHash
-  | -- | a peer connected
-    StorePeerConnected !Peer
-  | -- | a peer disconnected
-    StorePeerDisconnected !Peer
-  | -- | a peer answered a ping with this nonce
-    StorePeerPong !Peer !Word64
-  | -- | a peer announced transactions
-    StoreTxAnnounce !Peer ![TxHash]
-  | -- | a peer rejected a transaction, with a code and a reason
-    StoreTxReject !Peer !TxHash !RejectCode !ByteString
 
 -- | Apply the offset and limit of t'Limits' to a list. The start is ignored.
 applyLimits :: Limits -> [a] -> [a]

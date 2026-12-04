@@ -69,11 +69,11 @@ import Haskoin
     BlockHash (..),
     BlockHeader (..),
     BlockHeight,
-    BlockNode (..),
     Network (..),
     blockHashToHex,
     headerHash,
   )
+import Haskoin.Store.BlockNode (BlockNode (..))
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q

@@ -7,12 +7,11 @@ module Main (main) where
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
 import Control.Exception (SomeException, fromException, handle, throwIO)
-import Control.Monad (forM, when)
+import Control.Monad (when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
 import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
-import Data.Set qualified as Set
 import Data.Word (Word32)
 import Data.String.Conversions (cs)
 import Data.Text qualified as T
@@ -22,30 +21,24 @@ import Haskoin
     allNets,
     netByName,
   )
-import Haskoin.Node (Grants (..), Permission (..), grants, listenOn, withConnection)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
-import Haskoin.Node.Address (toSockAddr)
 import Haskoin.Store
   ( Store (..),
     StoreConfig (..),
     defaultClocks,
     SettledConfig (..),
     defaultJoinAt,
-    ValidationConfig (..),
-    defaultValidationConfig,
     WebConfig (..),
     WebLimits (..),
     XPubConfig (..),
     defaultXPubConfig,
-    Peering (..),
     runWeb,
     runWebSocket,
     withStore,
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Store.Manager.Node (discoveryOn)
 import Haskoin.Store.NodeZmq (parseZmqAddress)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
@@ -66,7 +59,6 @@ import Options.Applicative
     hidden,
     info,
     long,
-    many,
     maybeReader,
     metavar,
     option,
@@ -119,22 +111,10 @@ data Config = Config
     socketPath :: !FilePath,
     socketMode :: !FileMode,
     net :: !String,
-    discover :: !Bool,
-    peers :: ![String],
-    peerPermissions :: ![Grants],
-    foreignPeers :: !Bool,
-    serve :: !Bool,
-    listen :: ![String],
-    noListen :: !Bool,
-    maxInbound :: !Int,
-    v2Transport :: !Bool,
-    utxoCommitment :: !Bool,
-    scriptCache :: !Int,
     version :: !Bool,
     debug :: !Bool,
     maxPendingTxs :: !Int,
     maxLaggingBlocks :: !Int,
-    minPeers :: !Int,
     webLimits :: !WebLimits,
     redisURL :: !String,
     redisMaxXPubs :: !Int,
@@ -142,17 +122,8 @@ data Config = Config
     xpubWait :: !Int,
     xpubHorizon :: !Int,
     xpubQueue :: !Int,
-    blockWindow :: !Int,
     foldDepth :: !Word32,
     foldEvery :: !Word32,
-    peerTimeout :: !Int,
-    blockStall :: !Int,
-    blockPing :: !Int,
-    maxPeerLife :: !Int,
-    mempoolWait :: !Int,
-    mempoolTimeout :: !Int,
-    maxMempool :: !Int,
-    maxPeers :: !Int,
     statsd :: !Bool,
     statsdHost :: !String,
     statsdPort :: !Int,
@@ -204,36 +175,12 @@ defConfig = do
     env "SOCKET_MODE" 0o660 parseMode
   net <-
     env "NET" "bch" pure
-  discover <-
-    env "DISCOVER" False parseBool
-  peers <-
-    env "PEER" [] (pure . words)
-  peerPermissions <-
-    env "PEER_PERMISSIONS" [] (mapM parsePermission . words . map (\x -> if x == ',' then ' ' else x))
-  foreignPeers <-
-    env "FOREIGN_PEERS" False parseBool
-  serve <-
-    env "SERVE" True parseBool
-  listen <-
-    env "LISTEN" [] (pure . words)
-  noListen <-
-    env "NO_LISTEN" False parseBool
-  maxInbound <-
-    env "MAX_INBOUND" 114 readMaybe
-  v2Transport <-
-    env "V2_TRANSPORT" True parseBool
-  utxoCommitment <-
-    env "UTXO_COMMITMENT" False parseBool
-  scriptCache <-
-    env "SCRIPT_CACHE" defaultValidationConfig.scriptCache readMaybe
   debug <-
     env "DEBUG" False parseBool
   maxPendingTxs <-
     env "MAX_PENDING_TXS" 10000 readMaybe
   maxLaggingBlocks <-
     env "MAX_LAGGING_BLOCKS" 3 readMaybe
-  minPeers <-
-    env "MIN_PEERS" 1 readMaybe
   webLimits <-
     getWebLimits
   redisURL <-
@@ -248,28 +195,10 @@ defConfig = do
     env "XPUB_HORIZON" 30 readMaybe
   xpubQueue <-
     env "XPUB_QUEUE" 1000 readMaybe
-  blockWindow <-
-    env "BLOCK_WINDOW" 64 readMaybe
   foldDepth <-
     env "FOLD_DEPTH" 144 readMaybe
   foldEvery <-
     env "FOLD_EVERY" 6 readMaybe
-  mempoolTimeout <-
-    env "MEMPOOL_TIMEOUT" 14 readMaybe
-  maxMempool <-
-    env "MAX_MEMPOOL" 0 readMaybe
-  peerTimeout <-
-    env "PEER_TIMEOUT" 30 readMaybe
-  blockStall <-
-    env "BLOCK_STALL" 10 readMaybe
-  blockPing <-
-    env "BLOCK_PING" 5 readMaybe
-  maxPeerLife <-
-    env "MAX_PEER_LIFE" (48 * 3600) readMaybe
-  mempoolWait <-
-    env "MEMPOOL_WAIT" 20 readMaybe
-  maxPeers <-
-    env "MAX_PEERS" 20 readMaybe
   statsd <-
     env "STATSD" False parseBool
   statsdHost <-
@@ -390,21 +319,6 @@ parseBool str = case map toLower str of
   "0" -> Just False
   _ -> Nothing
 
--- | A permission that a node grants with @-whitelist@ or @-whitebind@, by
--- the name that Bitcoin Core and Bitcoin Cash Node give it there. The store
--- does not know yet which node its peers run, so it is granted by both,
--- except @download@, which only Bitcoin Core has.
-parsePermission :: String -> Maybe Grants
-parsePermission str = case map toLower str of
-  "bloomfilter" -> Just (grants (Set.singleton PermBloomFilter))
-  "relay" -> Just (grants (Set.singleton PermRelay))
-  "forcerelay" -> Just (grants (Set.singleton PermForceRelay))
-  "download" -> Just Grants {core = Set.singleton PermDownload, bchn = mempty}
-  "noban" -> Just (grants (Set.singleton PermNoBan))
-  "mempool" -> Just (grants (Set.singleton PermMempool))
-  "addr" -> Just (grants (Set.singleton PermAddr))
-  _ -> Nothing
-
 -- | The help of an option, with the environment variable that sets its
 -- default: every option has one, and someone who runs the store in a
 -- container reads the help to find its name.
@@ -469,117 +383,6 @@ config c = do
         <> helpEnv "NET" "Network to connect to"
         <> showDefault
         <> value c.net
-  discover <-
-    flag c.discover True $
-      long "discover"
-        <> helpEnv
-          "DISCOVER"
-          ( unwords
-              [ "Peer discovery: DNS seeds and the addresses that peers relay. On by default with no --peer",
-                "and no --node-rpc; refused with --node-rpc, which follows a node and has no peers"
-              ]
-          )
-  peers <-
-    fmap (mappend c.peers) $
-      many $
-        strOption $
-          metavar "HOSTNAME[:PORT]"
-            <> long "peer"
-            <> short 'p'
-            <> helpEnv
-              "PEER"
-              ( unwords
-                  [ "Network peer (as many as required); a node that whitelists the store here says so",
-                    "with --peer-permission"
-                  ]
-              )
-  peerPermissions <-
-    fmap (mappend c.peerPermissions) $
-      many $
-        option (maybeReader parsePermission) $
-          metavar "PERMISSION"
-            <> long "peer-permission"
-            <> helpEnv
-              "PEER_PERMISSIONS"
-              ( unwords
-                  [ "A permission that the nodes of --peer grant the store with -whitelist or -whitebind,",
-                    "as they name it (as many as they grant): mempool to ask them for their mempools"
-                  ]
-              )
-  foreignPeers <-
-    flag c.foreignPeers True $
-      long "foreign-peers"
-        <> helpEnv
-          "FOREIGN_PEERS"
-          ( unwords
-              [ "The nodes of --peer are not the operator's own: a transaction that only they name",
-                "and that the store cannot verify is not taken"
-              ]
-          )
-  noServe <-
-    switch $
-      long "no-serve"
-        <> helpEnv
-          "SERVE=false"
-          ( unwords
-              [ "Serve nothing to peers, and accept no connection: the store then takes blocks and",
-                "transactions only from the peers that it connects to. It serves as a full node by default"
-              ]
-          )
-  listen <-
-    fmap (mappend c.listen) $
-      many $
-        strOption $
-          metavar "HOST:PORT"
-            <> long "listen"
-            <> helpEnv
-              "LISTEN"
-              ( unwords
-                  [ "Accept connections from other nodes here (as many as required), or on a Unix socket",
-                    "written unix:PATH; 0.0.0.0 on the port of the reference node of the network by default"
-                  ]
-              )
-  noListen <-
-    flag c.noListen True $
-      long "no-listen"
-        <> helpEnv "NO_LISTEN" "Accept no connection from other nodes; still serve those that the store connects to"
-  maxInbound <-
-    option auto $
-      metavar "COUNT"
-        <> long "max-inbound"
-        <> helpEnv "MAX_INBOUND" "The most peers that may be connected to the store at a time, with --listen"
-        <> showDefault
-        <> value c.maxInbound
-  noV2Transport <-
-    switch $
-      long "no-v2-transport"
-        <> helpEnv
-          "V2_TRANSPORT=false"
-          "On Bitcoin, no encrypted transport (BIP 324), which is on by default, both ways"
-  utxoCommitment <-
-    flag c.utxoCommitment True $
-      long "utxo-commitment"
-        <> helpEnv
-          "UTXO_COMMITMENT"
-          ( unwords
-              [ "Carry the running hash of the coin set and check it at the heights where the network",
-                "pins a commitment: 10 to 18 microseconds more for each coin of a block, and one read",
-                "of every coin when it is first turned on"
-              ]
-          )
-  scriptCache <-
-    option auto $
-      metavar "TXS"
-        <> long "script-cache"
-        <> value c.scriptCache
-        <> showDefault
-        <> helpEnv
-          "SCRIPT_CACHE"
-          ( unwords
-              [ "Most transactions of the mempool whose scripts are remembered as run,",
-                "so that a block does not run them again; about 100 bytes each"
-              ]
-          )
   version <-
     switch $
       long "version"
@@ -595,7 +398,11 @@ config c = do
         <> long "max-pending-txs"
         <> helpEnv
           "MAX_PENDING_TXS"
-          "Most transactions requested from peers and not received yet, or the health check fails"
+          ( unwords
+              [ "Most transactions of the node's mempool asked for and not taken in yet,",
+                "past which pending-txs of the health check is not ok"
+              ]
+          )
         <> showDefault
         <> value c.maxPendingTxs
   maxLaggingBlocks <-
@@ -605,19 +412,6 @@ config c = do
         <> helpEnv "MAX_LAGGING_BLOCKS" "Maximum number of unindexed blocks"
         <> showDefault
         <> value c.maxLaggingBlocks
-  minPeers <-
-    option auto $
-      metavar "COUNT"
-        <> long "min-peers"
-        <> helpEnv
-          "MIN_PEERS"
-          ( unwords
-              [ "Minimum number of connected peers for health check; the node of --node-rpc is no peer,",
-                "and none is needed while its RPC is connected"
-              ]
-          )
-        <> showDefault
-        <> value c.minPeers
   noWeb <-
     flag c.noWeb True $
       long "noweb"
@@ -774,13 +568,6 @@ config c = do
         <> helpEnv "XPUB_QUEUE" "Most xpubs that requests wait for in the queue of the indexer"
         <> showDefault
         <> value c.xpubQueue
-  blockWindow <-
-    option auto $
-      metavar "COUNT"
-        <> long "block-window"
-        <> helpEnv "BLOCK_WINDOW" "Blocks to request from the syncing peer at a time"
-        <> showDefault
-        <> value c.blockWindow
   foldDepth <-
     option auto $
       metavar "BLOCKS"
@@ -795,74 +582,6 @@ config c = do
         <> helpEnv "FOLD_EVERY" "Blocks that each fold moves into the settled files"
         <> showDefault
         <> value c.foldEvery
-  mempoolTimeout <-
-    option auto $
-      metavar "DAYS"
-        <> long "mempool-timeout"
-        <> helpEnv "MEMPOOL_TIMEOUT" "Cull old mempool transactions"
-        <> showDefault
-        <> value c.mempoolTimeout
-  maxMempool <-
-    option auto $
-      metavar "MB"
-        <> long "max-mempool"
-        <> helpEnv "MAX_MEMPOOL" "Memory of the mempool, as -maxmempool of the node (0 = its default)"
-        <> showDefault
-        <> value c.maxMempool
-  peerTimeout <-
-    option auto $
-      metavar "SECONDS"
-        <> long "peer-timeout"
-        <> helpEnv "PEER_TIMEOUT" "Disconnect a peer that is silent, or owes blocks, for this long"
-        <> showDefault
-        <> value c.peerTimeout
-  blockStall <-
-    option auto $
-      metavar "SECONDS"
-        <> long "block-stall"
-        <> helpEnv
-          "BLOCK_STALL"
-          ( unwords
-              [ "Longest wait for a block from the syncing peer before another is asked too;",
-                "shorter for a quick peer"
-              ]
-          )
-        <> showDefault
-        <> value c.blockStall
-  blockPing <-
-    option auto $
-      metavar "SECONDS"
-        <> long "block-ping"
-        <> helpEnv "BLOCK_PING" "Ask a peer for blocks if it answers a ping within this long, or if none does"
-        <> showDefault
-        <> value c.blockPing
-  maxPeerLife <-
-    option auto $
-      metavar "SECONDS"
-        <> long "max-peer-life"
-        <> helpEnv "MAX_PEER_LIFE" "Longest connection to a peer found by discovery; the peers of --peer are kept"
-        <> showDefault
-        <> value c.maxPeerLife
-  mempoolWait <-
-    option auto $
-      metavar "SECONDS"
-        <> long "mempool-wait"
-        <> helpEnv
-          "MEMPOOL_WAIT"
-          ( unwords
-              [ "How long a peer asked for its mempool is given to name all of it, before the store",
-                "says that its mempool is in sync; the node of --node-rpc says when it has, and is not waited for"
-              ]
-          )
-        <> showDefault
-        <> value c.mempoolWait
-  maxPeers <-
-    option auto $
-      metavar "COUNT"
-        <> long "max-peers"
-        <> helpEnv "MAX_PEERS" "Do not connect to more than this many peers"
-        <> showDefault
-        <> value c.maxPeers
   statsd <-
     flag c.statsd True $
       long "statsd"
@@ -940,8 +659,7 @@ config c = do
           "NODE_RPC"
           ( unwords
               [ "Follow this full node over its JSON-RPC: take its best chain and its mempool, unchecked,",
-                "and publish transactions through it. Needs --node-zmq. The store then has no peers:",
-                "--peer and --discover are refused with it"
+                "and publish transactions through it. Needed, with --node-zmq"
               ]
           )
         <> value c.nodeRpc
@@ -1066,8 +784,6 @@ config c = do
   pure
     Config
       { bloom = c.bloom && not noBloom,
-        serve = c.serve && not noServe,
-        v2Transport = c.v2Transport && not noV2Transport,
         ..
       }
 
@@ -1078,11 +794,10 @@ networkReader s =
     Just net -> Right net
     Nothing -> Left ("--net " <> s <> ": unknown network; use one of " <> intercalate ", " (map (.name) allNets))
 
--- | Parse the command line and run the store. If no peers are given and discovery
--- is off, discovery is turned on, unless the store follows a node
--- (@--node-rpc@ with @--node-zmq@): such a store has no peers, and
--- @--peer@ or @--discover@ with it is refused ('discoveryOn',
--- 'Haskoin.Store.Manager.Node.nodeMode').
+-- | Parse the command line and run the store. The store follows a node,
+-- and needs its RPC and its ZeroMQ socket (@--node-rpc@ with @--node-zmq@):
+-- without them it refuses to start
+-- ('Haskoin.Store.Manager.Node.nodeMode').
 --
 -- A mistake of configuration, or something that the store needs and does
 -- not find (Redis, a free port, a database that no other store holds), is
@@ -1097,11 +812,15 @@ main = handle startupError $ do
   -- the cache of xpubs cannot be turned off: its size is all that is set
   when (c.redisMaxXPubs < 1) $
     misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be at least 1"
-  -- a peer that is given no time has named nothing
-  when (c.mempoolWait < 1) $
-    misconfigured "--mempool-wait (or MEMPOOL_WAIT) must be at least 1 second"
+  -- the store follows a node: until it can run one of its own, it needs
+  -- one to follow
+  when (null c.nodeRpc && null c.nodeZmq) $
+    misconfigured . T.unwords $
+      [ "The store follows a node, and needs its RPC (--node-rpc or NODE_RPC)",
+        "and its ZeroMQ socket (--node-zmq or NODE_ZMQ): give both"
+      ]
   -- the ZeroMQ socket announces, and what it announces is fetched over
-  -- the RPC: a store follows a node by both, or not at all
+  -- the RPC: a store follows a node by both
   when (not (null c.nodeZmq) && null c.nodeRpc) $
     misconfigured . T.unwords $
       [ "--node-zmq (or NODE_ZMQ) needs --node-rpc (or NODE_RPC):",
@@ -1112,16 +831,8 @@ main = handle startupError $ do
       [ "--node-rpc (or NODE_RPC) needs --node-zmq (or NODE_ZMQ):",
         "the store follows a node by what it publishes, and asks nothing on a clock"
       ]
-  when (not (null c.nodeRpc) && (not (null c.peers) || c.discover)) $
-    misconfigured . T.unwords $
-      [ "--node-rpc (or NODE_RPC) cannot be given with --peer or --discover:",
-        "a store that follows a node has no peers"
-      ]
   when (not (null c.nodeZmq)) $
     either (misconfigured . T.pack) (const (return ())) (parseZmqAddress c.nodeZmq)
-  -- the folder is that of the node that the store follows
-  when (not (null c.nodeBlocks) && null c.nodeRpc) $
-    misconfigured "--node-blocks (or NODE_BLOCKS) needs --node-rpc (or NODE_RPC): it is the folder of that node"
   when (not (null c.nodeBlocks) && c.ownBlocks) $
     misconfigured . T.unwords $
       [ "--node-blocks (or NODE_BLOCKS) and --own-blocks (or OWN_BLOCKS) cannot be given together:",
@@ -1132,9 +843,7 @@ main = handle startupError $ do
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
     (_, "") -> misconfigured "--tls-cert needs --tls-key: give both, or neither for plain HTTP"
     (certificate, key) -> checkReadable "--tls-cert" certificate >> checkReadable "--tls-key" key
-  -- a store that follows a node has no peers
-  let discovering = discoveryOn c.discover (not (null c.peers)) (not (null c.nodeRpc))
-  run $ let Config {..} = c in Config {discover = discovering, ..}
+  run c
   where
     misconfigured = throwIO . StartupError
     -- also from a thread linked to this one, which wraps what it throws
@@ -1167,46 +876,16 @@ run cfg =
       logInfo (withSource "haskoin-store" logger) $
         "Creating working directory (if not found): " <> cs dir
       makeDataDirectory dir
-      peering <- peeringOf net
-      run_store logger net stats dir peering $ \store ->
+      run_store logger net stats dir $ \store ->
         if cfg.noWeb
           then withSubscription store.pub $ \sub ->
             loopForever (receive sub)
           else run_web logger stats store
   where
-    -- each address of --listen as haskoin-node reads a peer: a host and
-    -- a port, or unix:PATH; one that names nothing stops the store
-    peeringOf net = do
-      let wanted
-            | not cfg.serve || cfg.noListen = []
-            | null cfg.listen = ["0.0.0.0:" <> show net.defaultPort]
-            | otherwise = cfg.listen
-      places <- forM wanted $ \a ->
-        toSockAddr net a >>= \case
-          [] -> throwIO (StartupError ("--listen names no address: " <> T.pack a))
-          sa : _ -> return sa
-      return
-        Peering
-          { serve = cfg.serve,
-            listen = map listenOn places,
-            maxInbound = cfg.maxInbound,
-            v2Transport = cfg.v2Transport
-          }
-    run_store logger net stats dir peering =
+    run_store logger net stats dir =
       withStore
         StoreConfig
-          { maxPeers = cfg.maxPeers,
-            initPeers = cfg.peers,
-            peerPermissions = mconcat cfg.peerPermissions,
-            foreignPeers = cfg.foreignPeers,
-            validation =
-              Just
-                defaultValidationConfig
-                  { commitment = cfg.utxoCommitment,
-                    scriptCache = cfg.scriptCache
-                  },
-            discover = cfg.discover,
-            db = dir </> "db",
+          { db = dir </> "db",
             blocks = if null cfg.blocksDir then dir </> "blocks" else cfg.blocksDir,
             -- where haskoin-store-bootstrap leaves the settled files
             settled =
@@ -1232,22 +911,12 @@ run cfg =
                         room = cfg.xpubQueue
                       }
                 },
-            blockWindow = cfg.blockWindow,
-            mempoolTimeout = cfg.mempoolTimeout,
-            maxMempool = cfg.maxMempool,
             mirrorRoom = Mirror.defaultRoom,
-            peerTimeout = fromIntegral cfg.peerTimeout,
-            blockStall = fromIntegral cfg.blockStall,
-            blockPing = fromIntegral cfg.blockPing,
-            maxPeerLife = fromIntegral cfg.maxPeerLife,
-            mempoolWait = fromIntegral cfg.mempoolWait,
-            connect = withConnection,
             followRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
             followRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
             followZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
             followBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
             ownBlocks = cfg.ownBlocks,
-            peering = peering,
             clocks = defaultClocks,
             stats = stats,
             bloom = cfg.bloom,
@@ -1287,7 +956,6 @@ run cfg =
               limits = cfg.webLimits,
               maxPendingTxs = cfg.maxPendingTxs,
               maxLaggingBlocks = cfg.maxLaggingBlocks,
-              minPeers = cfg.minPeers,
               version = haskoinStoreVersion,
               stats = stats,
               tickerRefresh = cfg.tickerRefresh,

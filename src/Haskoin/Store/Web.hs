@@ -34,9 +34,9 @@
 --   than references.
 --
 -- * __Health is measured, not assumed.__ The store reports itself unhealthy when
---   it lags behind the network, stops receiving blocks or transactions, has too
---   few peers or a backlog of transactions. Load balancers can route around an
---   instance that is still syncing or has lost its peers.
+--   lags behind its node, stops receiving blocks, or has lost its node. Load
+--   balancers can route around an instance that is still syncing or cannot
+--   reach its node.
 --
 -- * __Slow event clients are dropped.__ Each @\/events@ client gets a bounded
 --   queue. A client that falls too far behind is disconnected rather than allowed
@@ -51,12 +51,10 @@
 --
 -- * __The chain and the node are read through two records.__ What the
 --   server reads of the chain that the store follows comes through
---   t'ChainView', and what @\/health@ and @\/peers@ say of the peers, the
---   node of the operator, the consensus, the validation and the sources of
---   the mempool through t'NodeHealth'. Both are built in
---   "Haskoin.Store.Manager.Node", from the peer-to-peer node for now, so
---   that the store can follow a bitcoind instead with no change here. Only
---   the publishing of transactions still reaches the peers themselves.
+--   t'ChainView', and what @\/health@ says of the node that the store
+--   follows and of the mirror of its mempool through t'NodeHealth'. Both
+--   are built in "Haskoin.Store.Manager.Node", so that a test of the server
+--   gives its own.
 --
 -- * __Compatibility endpoints ease migration.__ The @\/blockchain\/@ endpoints
 --   follow the Blockchain.info API so that existing wallets can switch to a
@@ -97,11 +95,6 @@ module Haskoin.Store.Web
     -- * Logging
     logIt,
     ailments,
-
-    -- * Health
-    peerHealth,
-    NodeLink (..),
-    withNodeLinks,
 
     -- * Xpubs
     Unindexed (..),
@@ -192,7 +185,6 @@ import Data.HashSet qualified as HashSet
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (intersperse, nub)
-import Data.List qualified
 import Data.Maybe
   ( catMaybes,
     fromJust,
@@ -224,7 +216,6 @@ import Haskoin.Address
 import Haskoin.Block qualified as H
 import Haskoin.Crypto.Keys
 import Haskoin.Network
-import Haskoin.Node (OnlinePeer (..), getPeers)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), logAt, logDebug, logError, logInfo, logWarn, withSource)
 import Haskoin.Script
 import Haskoin.Store.Common hiding
@@ -255,16 +246,13 @@ import Haskoin.Store.Fleet.Member
     memberPoolBody,
     memberProof,
     memberProofIds,
-    memberSubmit,
     memberTip,
     setHealthy,
   )
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
-import Haskoin.Store.Fleet.Keeper (Unjudged (..), proofValue)
-import Haskoin.Store.Keeper qualified as K
-import Haskoin.Store.Ingest.Run (ingestNamedSTM)
+import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Manager
-import Haskoin.Store.NodeHealth (NodeHealth (..), NodeLink (..))
+import Haskoin.Store.NodeHealth (NodeHealth (..), healthBody, healthOK)
 import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
@@ -463,11 +451,10 @@ data WebConfig = WebConfig
     -- | blocks that the database may lag behind the headers before the store
     -- is reported unhealthy
     maxLaggingBlocks :: !Int,
-    -- | transactions that may be requested from peers and not received yet
-    -- before the store is reported unhealthy
+    -- | transactions of the node's mempool that the mirror asked for and
+    -- has not taken in yet, past which @pending-txs@ of @\/health@ is
+    -- not ok; it decides nothing of the health of the store
     maxPendingTxs :: !Int,
-    -- | fewest peers before the store is reported unhealthy
-    minPeers :: !Int,
     -- | limits of the API
     limits :: !WebLimits,
     -- | version reported by the health check
@@ -487,10 +474,11 @@ data WebConfig = WebConfig
     healthCheckInterval :: !Int,
     -- | log every request, at the level of information ('logIt')
     accessLog :: !Bool,
-    -- | URL of the JSON-RPC interface of a full node, with its user and
-    -- password, to publish transactions through (@sendNode@); 'Nothing'
-    -- to publish through peers only. The store has it too, and follows
-    -- that node ('Haskoin.Store.StoreConfig').
+    -- | URL of the JSON-RPC interface of the node that the store follows,
+    -- with its user and password, to publish transactions through
+    -- (@sendNode@). The store has it too ('Haskoin.Store.StoreConfig');
+    -- 'Nothing' only in a test of the server, which then publishes
+    -- nothing.
     nodeRpc :: !(Maybe String),
     -- | a Unix socket to send the requests of 'nodeRpc' through, in place of
     -- the host and port of its URL, which are not used then
@@ -530,9 +518,6 @@ data WebState = WebState
     cacheUp :: !(TVar Bool),
     -- | the events that the clients of @\/events@ read ('feedEvents')
     eventLog :: !EventLog,
-    -- | the transactions that were handed over and that the store asks
-    -- for until it has them ("Haskoin.Store.Web.Publish")
-    asking :: !Publish.Asking,
     -- | the limit on the long requests answered at once
     admission :: !Admission,
     -- | the reads of the caches of xpubs for this request, each xpub of one
@@ -621,7 +606,6 @@ data WebMetrics = WebMetrics
     refusedCodel :: !StatCounter,
     -- Others
     health :: !StatTiming,
-    peers :: !StatTiming,
     db :: !StatTiming,
     events :: !StatGauge
   }
@@ -705,7 +689,6 @@ createMetrics s = do
 
   -- Others
   health <- d "health"
-  peers <- d "peers"
   db <- d "dbstats"
 
   events <- g "events_connected"
@@ -808,12 +791,11 @@ serveWeb config serve = do
   -- web server has nothing else to say when; with one, a store that had
   -- just started took a turn before its first check, reported the blocks
   -- that it had then, and with nobody else there moved the fleet to them.
-  forM_ config.store.fleet $ \member -> atomically (setHealthy member (isOK first.blocks && isOK first.peers))
+  forM_ config.store.fleet $ \member -> atomically (setHealthy member (isOK first.blocks))
   cacheUp <- cacheCheck >>= newTVarIO
   -- requests in a row that found Redis too slow to say the tip; see 'reach'
   cacheMisses <- newTVarIO (0 :: Int)
   eventLog <- newEventLog
-  asking <- Publish.newAsking
   admission <-
     newAdmission
       Settings
@@ -959,12 +941,11 @@ serveWeb config serve = do
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
             withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
               withAsync (feedEvents st) $ \a3 ->
-                withAsync (supervise "Publish" (askingLoop st)) $ \_a4 ->
-                  link a3 >> do
-                    let logged = logIt config.logger config.accessLog config.limits.slowRequest
-                        outer =
-                          webSocketEvents st . logged . dated date . anyOrigin . preflight . autohead . compressed
-                    serve . outer . cappedBody st $ app
+                link a3 >> do
+                  let logged = logIt config.logger config.accessLog config.limits.slowRequest
+                      outer =
+                        webSocketEvents st . logged . dated date . anyOrigin . preflight . autohead . compressed
+                  serve . outer . cappedBody st $ app
   where
     priceUpdater session =
       unless config.noBlockchainInfo
@@ -1013,7 +994,7 @@ serveWeb config serve = do
           tellHealth saidWell h
           -- a store whose checks fail stops taking its turns as a member
           -- of its fleet, so that it does not hold the others back
-          forM_ config.store.fleet $ \member -> atomically (setHealthy member (isOK h.blocks && isOK h.peers))
+          forM_ config.store.fleet $ \member -> atomically (setHealthy member (isOK h.blocks))
           -- Redis is asked less often, every five seconds: it is the one
           -- part of the check that leaves the program, and waits up to
           -- two seconds for a Redis that is away. Requests find out by
@@ -1432,7 +1413,6 @@ handlePaths st cfg =
     marshalledList ["limit", "offset"] (\r -> GetTokenHolders <$> cap r <*> opt r <*> off r) (handleTokenHolders st),
     marshalledList limits (\r -> GetTokenUnspent <$> cap r <*> lim r) (handleTokenUnspent st),
     plainList limits (\r -> GetTokenTxs <$> cap r <*> lim r) (handleTokenTxs st),
-    lightly (plainList [] (\_ -> return GetPeers) (handlePeers st)),
     lightly (pathHealth st),
     plainList ["limit", "offset"] (\r -> GetMempool <$> opt r <*> off r) (handleMempool st),
     long (get "/dsproof" [] (handleProofs st)),
@@ -2026,81 +2006,33 @@ cbAfterHeight q height txid =
 
 -- POST Transaction --
 
--- | Handler for @POST \/transactions@: check the transaction and hand it
--- over ("Haskoin.Store.Web.Publish"). The answer is 202 with its id and a
--- message once it was handed over, over the RPC of a node or to the peers,
--- and 200 with its id for one that the store has in a block. What the
--- store or a node refuses is 400 with the reason; no peer is 500, and so
--- is a node that does not answer a store that follows it, which gives
--- the node every transaction and checks none itself.
+-- | Handler for @POST \/transactions@: give the transaction to the node
+-- that the store follows ("Haskoin.Store.Web.Publish"). The answer is 202
+-- with its id and a message once the node took it, and 200 with its id
+-- for one that the store has in a block. What the node refuses is 400
+-- with the node's reason; a node that does not answer is 500.
 handlePostTx :: WebState -> PostTx -> IO (Status, Encoding)
 handlePostTx st (PostTx tx) =
   withMetrics st (.txPost) $
     Publish.publish (publishing st) tx >>= \case
       Publish.InBlock -> return (status200, toEncoding (TxId txid))
       Publish.ToNode -> handed "A full node took the transaction."
-      Publish.ToPeers n ->
-        handed . T.unwords $
-          [ "Handed over to",
-            T.pack (show n),
-            if n == 1 then "peer." else "peers.",
-            "The network decides whether to take it."
-          ]
-      Publish.NotPooled why -> raise st (UserError (T.unpack why))
-      Publish.Unjudged why ->
-        return (status503, A.pairs ("error" .= ("no-keeper" :: Text) <> "message" .= why))
-      Publish.Invalid why -> raise st (UserError (show why))
       Publish.Refused why ->
         raise st (UserError ("A node refused the transaction: " <> T.unpack why))
-      Publish.Unverified i ->
-        raise st . UserError $
-          "This server cannot verify the signature of input "
-            <> show i
-            <> ", and sends to its peers only what it has verified"
-      Publish.NoPeers -> raise st ServerError
       Publish.NodeDown -> raise st ServerError
   where
     txid = txHash tx
     handed message = return (status202, A.pairs ("txid" .= txid <> "message" .= (message :: Text)))
 
--- | The chain as the store has it, for the checks of a transaction to
--- publish: the height of the best block, and the median of the times of
--- the last eleven blocks.
-chainRules :: WebState -> IO Publish.Rules
-chainRules st = do
-  best <- st.query.getBestBlock >>= maybe (return Nothing) st.query.getBlock
-  times <- maybe (return []) (back (11 :: Int)) best
-  return
-    Publish.Rules
-      { net = own.net,
-        inputs = \tx -> judgeInputs own.net tx . map Just,
-        height = maybe 0 (.height) best,
-        medianTime = case Data.List.sort times of
-          [] -> 0
-          sorted -> fromIntegral (sorted !! (length sorted `div` 2))
-      }
-  where
-    own = st.config.store
-    back n b
-      | n <= 1 = return [b.header.timestamp]
-      | otherwise =
-          (b.header.timestamp :) <$> (st.query.getBlock b.header.prev >>= maybe (return []) (back (n - 1)))
-
 -- | Give a transaction to a full node over its JSON-RPC interface
 -- (@sendrawtransaction@).
 --
--- The node runs every script and holds the transaction to its own rules
--- and its own mempool, says why it refuses, and does not close the
--- connections of the store over what it refuses, as it may over a
--- transaction that a peer sends it. A transaction that the node takes
--- comes back to the store as any other: the node announces it on the
--- connection that the store syncs from.
---
--- It is an option because the store needs nothing of a node but to be
--- its peer, and this needs an account on one. A node that does not
--- answer, or answers what cannot be read, is 'Publish.Unavailable': the
--- transaction then goes to the peers, if the store verified it. A
--- transaction that the node has already was sent.
+-- The node runs every script, holds the transaction to its own rules and
+-- its own mempool, and says why it refuses. A transaction that the node
+-- takes comes back to the store as any other, in the mirror of the node's
+-- mempool. A node that does not answer, or answers what cannot be read,
+-- is 'Publish.Unavailable'. A transaction that the node has already was
+-- sent.
 sendNode :: WebState -> String -> Tx -> IO Publish.Direct
 sendNode st url tx =
   tryAny (Wreq.Session.postWith nodeOptions st.nodeSession url body) >>= \case
@@ -2130,7 +2062,7 @@ sendNode st url tx =
     unheard why = do
       logWarn
         (withSource "Publish" st.config.logger)
-        ("The node did not take a transaction over RPC, which goes to a peer if it is verified: " <> why)
+        ("The node did not answer for a transaction posted to the store: " <> why)
       return Publish.Unavailable
 
 -- | Run a loop of the web server for as long as the server runs: an
@@ -2163,86 +2095,20 @@ reach misses up quick
       when (n >= 3) (writeTVar up False)
 
 -- | What "Haskoin.Store.Web.Publish" needs, for a request.
---
--- The peers are those of the store that take transactions. A transaction
--- that was handed over is asked for again after the answer
--- ('askingLoop'), until the store has it in the chain or the pool.
 publishing :: WebState -> Publish.Publishing
 publishing st =
   Publish.Publishing
-    { -- a store that follows a node has no peer-to-peer node
-      nodeOnly = isNothing own.node,
-      rules = chainRules st,
-      direct = maybe (\_ -> return Publish.Unavailable) (sendNode st) st.config.nodeRpc,
+    { direct = maybe (\_ -> return Publish.Unavailable) (sendNode st) st.config.nodeRpc,
       holds = fmap heldOf . st.query.getTxData,
-      coin = Publish.coinOf st.query,
-      pool = poolSays,
-      -- a store that follows a node has no peer: it publishes through the
-      -- RPC of its node ('direct'), and its courier is never called
-      peers = case own.node of
-        Just n -> map (.address) . filter (maybe False (.relay) . (.version)) <$> getPeers n.peerMgr
-        Nothing -> return [],
-      courier = case own.node of
-        Just n ->
-          Publish.deliver
-            Publish.Courier
-              { net = own.net,
-                connect = n.connect,
-                patience = 10,
-                logger = withSource "Courier" st.config.logger
-              }
-        Nothing -> \_ _ -> return Publish.Closed,
-      fetch = Publish.askFor st.asking,
       note = \level -> logAt level (withSource "Publish" st.config.logger)
     }
   where
-    own = st.config.store
-    poolSays tx = case own.fleet of
-      Nothing -> return Publish.PoolCannot
-      Just m ->
-        memberSubmit m tx <&> \case
-          Just (Right (K.Entered _)) -> Publish.PoolTook
-          Just (Right K.Present) -> Publish.PoolTook
-          Just (Right K.Confirmed) -> Publish.PoolInBlock
-          Just (Right (K.Refused _ why)) -> Publish.PoolRefused why
-          Just (Right (K.Missing _ why)) -> Publish.PoolRefused why
-          Just (Left NoKeeper) -> Publish.PoolDown "no store of the fleet keeps the mempool now"
-          Just (Left NoAnswer) -> Publish.PoolDown "the store that keeps the mempool did not answer in time"
-          Nothing -> Publish.PoolCannot
     heldOf = \case
       Just td
         | td.deleted -> Publish.Absent
         | confirmed td.block -> Publish.Confirmed
         | otherwise -> Publish.Pending
       Nothing -> Publish.Absent
-
--- | Ask for the transactions that were handed over until the store has
--- them ("Haskoin.Store.Web.Publish".'Publish.Asking'): as if each peer had
--- announced them, so that the block store asks one of them. A failure is
--- logged and the asking goes on.
-askingLoop :: WebState -> IO ()
-askingLoop st = forever $ do
-  tryAny (Publish.askLoop st.asking present ask) >>= \case
-    Left e -> logWarn (withSource "Publish" st.config.logger) ("Asking for transactions: " <> cs (show e))
-    Right () -> return ()
-  threadDelay 1000000
-  where
-    own = st.config.store
-    -- in the chain, or in the pool
-    present h =
-      (chainRead own.db).getTxData h >>= \case
-        Just _ -> return True
-        Nothing -> maybe (return False) (\m -> inPool <$> memberPoolBody m h) own.fleet
-    -- a read that the tip kept moving under is not seen: the
-    -- transaction is asked for, which does no harm if the pool has it
-    inPool = \case
-      Right td -> isJust td
-      Left TipMoved -> False
-    -- a store that follows a node hears of the transaction from its node,
-    -- which publishes it: there is no peer to ask
-    ask h = forM_ own.node $ \n ->
-      forM_ own.ingest $ \ing ->
-        getPeers n.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] ing))
 
 -- GET Mempool / Events --
 
@@ -2262,7 +2128,7 @@ handleMempool st (GetMempool limitM (OffsetParam o)) =
 -- | Handler for @GET \/dsproof@: the ids of the double-spend proofs of the
 -- pool, as @getdsprooflist@ of Bitcoin Cash Node answers with its default
 -- verbosity (0). The keeper of the fleet writes them to Redis
--- ("Haskoin.Store.Fleet.Keeper"); on Bitcoin, and for a store with no
+-- ("Haskoin.Store.Fleet.Proofs"); on Bitcoin, and for a store with no
 -- fleet, the list is empty.
 handleProofs :: WebState -> Req -> IO Response
 handleProofs st _ =
@@ -2272,8 +2138,8 @@ handleProofs st _ =
 
 -- | Handler for @GET \/dsproof\/:id@: a double-spend proof of the pool, by
 -- its id or by the id of the transaction of the pool that it is attached
--- to, as @getdsproof@ of Bitcoin Cash Node shows it
--- ('Haskoin.Store.Fleet.Keeper.proofValue').
+-- to, as the node showed it with verbosity 3, without its descendants
+-- ('Haskoin.Store.Fleet.Proofs.proofValue').
 handleProof :: WebState -> Req -> IO Response
 handleProof st r =
   withMetrics st (.mempool) $ do
@@ -2504,7 +2370,6 @@ feedEvents st = case own.fleet of
       StoreBestBlock b -> Just (Left b)
       StoreMempoolNew t -> Just (Right (t, True))
       StoreMempoolDelete t -> Just (Right (t, False))
-      _ -> Nothing
     fleet = \case
       FleetBlock h -> Left <$> hash h
       FleetEntered h -> Right . (,True) <$> hash h
@@ -3279,7 +3144,6 @@ handleMultiAddr st req =
             .| lengthC
     let net = st.config.store.net
     best <- get_best_block
-    peers <- get_peers
     let baddrs = toBinfoAddrs sabals sxbals xtxns
         abaddrs = toBinfoAddrs abals xbals xtxns
         recv = sum $ map (.received) abaddrs
@@ -3302,7 +3166,9 @@ handleMultiAddr st req =
             }
     let info =
           BinfoInfo
-            { connected = peers,
+            { -- the peers of the server in the format of Blockchain.info:
+              -- the store has none, it follows its node
+              connected = 0,
               conversion = 100 * 1000 * 1000,
               fiat = local',
               crypto = coin,
@@ -3364,7 +3230,6 @@ handleMultiAddr st req =
       let f b = (b.address, b)
           g = HashMap.fromList . map f
        in fmap g . st.query.getBalances . HashSet.toList
-    get_peers = fromIntegral . length <$> st.config.store.nodeHealth.peers
     compute_xabals =
       let f b = (b.balance.address, b.balance)
        in HashMap.fromList . concatMap (map f) . HashMap.elems
@@ -3967,14 +3832,6 @@ handleBinfoHashPubkey st req =
 
 -- GET Network Information --
 
--- | Handler for @GET \/peers@: connected peers.
-handlePeers ::
-  WebState ->
-  GetPeers ->
-  IO [PeerInfo]
-handlePeers st _ =
-  withMetrics st (.peers) st.config.store.nodeHealth.peers
-
 -- | The route of @GET \/health@. Its status says in one number what a load
 -- balancer needs to know:
 --
@@ -3993,13 +3850,13 @@ handlePeers st _ =
 --
 -- = The node that the store follows
 --
--- The RPC and the ZeroMQ socket of the node that the store follows
--- (@--node-rpc@, @--node-zmq@) are no peers: the peers section counts the
--- peers of the network alone, none for such a store, and names each of
--- the two in a list of its own, @nodes@, with whether it is connected
--- ('withNodeLinks'). While the RPC is connected, no peer is needed
--- ('peerHealth'). Those fields are not of t'HealthCheck' either: a client
--- made with haskoin-store-data passes over them.
+-- The @node@ section says how the store stands with the node that it
+-- follows (t'Haskoin.Store.NodeHealth.NodeState'): whether its RPC
+-- answers, whether its ZeroMQ messages arrive, whether it is out of its
+-- initial block download, and whether the store follows its chain, with
+-- why it stopped when it does not. A store whose node fails one of those
+-- fails its health ('Haskoin.Store.NodeHealth.healthOK'). The body is
+-- made in "Haskoin.Store.NodeHealth" ('healthBody').
 --
 -- Each request asks the store to look at its node
 -- ('Haskoin.Store.NodeHealth.asked'), and is answered without waiting for
@@ -4011,59 +3868,26 @@ handlePeers st _ =
 -- health that the web server works out by its clock asks nothing of the
 -- node (docs\/node.md).
 --
--- = What the store validates
+-- = How the mempool stands
 --
--- The body has one field that is not of t'HealthCheck': @validation@, what
--- the store validates and from which height this database validated its
--- chain ('Haskoin.Store.Validate.Status.validationStatus'). The type of the body is in
--- haskoin-store-data, and a client made with it reads the rest and passes
--- over the field.
---
--- = How the mempool stands, in three booleans
---
--- The @mempool@ object says how the mempool stands in three booleans,
--- each named by one word that says what true means, in the
--- t'Haskoin.Store.Data.MempoolHealth' of haskoin-store-data ('handleHealth'):
--- @synced@, whether it is as full as the sources, or the peers, let it be
--- ('Haskoin.Store.Ingest.standing'); @sourced@, whether at least one
--- source of a whole mempool is connected now; and @primed@, whether it has
--- been synced at least once since the store started. They replaced a
--- word, @sync@, which had a third value, @unknown@, and no clear meaning
--- for a yes or no.
---
--- = Consensus
---
--- The body has a @consensus@ section, the @consensus@ field of
--- t'HealthCheck' ("Haskoin.Store.Consensus"), with @sound@, whether the
--- store has no unresolved refusal of a block that has the work of a miner,
--- and the last such refusal. A store that is not sound fails its health,
--- by 'isOK' of the type: 503, @ok@ false, and the text says why
--- ('handleHealth' fills it in). Miners make valid
--- blocks; a block with their work that the store refuses means that
--- something went badly wrong, possibly in Haskoin. The state is kept in
--- the database and read when the store starts, so a refusal that no block
--- cleared fails the health again after a restart
--- ('Haskoin.Store.Consensus.loadConsensus').
+-- The @mempool@ object says how the shared mempool stands with the node's
+-- in booleans, each named by one word that says what true means
+-- (t'Haskoin.Store.Data.MempoolHealth'): @synced@, whether it holds what
+-- the node's holds; @dirty@, whether it may have missed some and is about
+-- to read the node's mempool again; and @primed@, whether it has been
+-- synced at least once since the store started. It decides nothing of
+-- the health of the store.
 pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
     h <- handleHealth st GetHealth
+    node <- st.config.store.nodeHealth.node
     let (status, extra)
-          | not (isOK h) = (status503, [("Retry-After", "5")])
+          | not (healthOK h node) = (status503, [("Retry-After", "5")])
           | h.redis == Just False = (status503, [("Retry-After", "5"), ("Haskoin-Degraded", "redis")])
           | otherwise = (status200, [])
-    -- what the store validates is said with its health, and decides
-    -- nothing of it ("Haskoin.Store.Validate.Status")
-    validation <- st.config.store.nodeHealth.validation
-    links <- st.config.store.nodeHealth.links
-    let body = case A.toJSON h of
-          A.Object o ->
-            let peers = withNodeLinks st.config.minPeers links h.peers.count <$> KeyMap.lookup "peers" o
-                o' = maybe o (\p -> KeyMap.insert "peers" p o) peers
-             in A.Object (KeyMap.insert "validation" validation o')
-          other -> other
     return $
-      responseLBS status ((hContentType, "application/json") : extra) (A.encode body)
+      responseLBS status ((hContentType, "application/json") : extra) (A.encode (healthBody h node))
   where
     proxy = Proxy :: Proxy GetHealth
 
@@ -4085,13 +3909,11 @@ handleHealth st _ =
     -- Redis is mandatory: the answer always says whether it answers. The
     -- database is read every five seconds by a thread of its own
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
-    -- How the store stands with the mempool of its nodes, and the
-    -- consensus, are what the parts that take them from the network say
-    -- now (t'NodeHealth'), and so are the peers and the link to the node,
-    -- which decide the fewest peers needed: a node found frozen fails the
-    -- health at once, not at the next check by the clock.
-    peers <- peerHealthCheck st.config
-    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, network, version, time, warnings} = h
+    -- How the store stands with the mempool of its node, and whether the
+    -- store follows its chain, are what the parts that take them from the
+    -- node say now (t'NodeHealth'): a stop fails the health at once, not
+    -- at the next check by the clock.
+    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, peers, network, version, time, warnings} = h
     return
       HealthCheck
         { redis = Just up,
@@ -4143,7 +3965,8 @@ lastTxHealthCheck WebConfig {store = store', limits} = do
         max = fromIntegral limits.txTimeout
       }
 
--- | Transactions requested from peers and not received yet, and the maximum allowed.
+-- | Transactions of the node's mempool that the mirror asked for and has
+-- not taken in yet, and the most allowed.
 pendingTxsHealthCheck :: WebConfig -> IO MaxHealth
 pendingTxsHealthCheck cfg = do
   n <- atomically cfg.store.nodeHealth.pending
@@ -4153,63 +3976,6 @@ pendingTxsHealthCheck cfg = do
         count = fromIntegral n
       }
 
--- | Online peers and the minimum required. The node of the operator
--- through its RPC is no peer, and is not counted ('peerHealth').
-peerHealthCheck :: WebConfig -> IO CountHealth
-peerHealthCheck cfg = do
-  count <- cfg.store.nodeHealth.peerCount
-  links <- cfg.store.nodeHealth.links
-  return (peerHealth cfg.minPeers links count)
-
--- | The check of the peers, given the fewest that @--min-peers@ asks for,
--- the connections to the node of the operator, and how many peers of the
--- network are connected.
---
--- The RPC of the node and its ZeroMQ socket are not counted: the count is
--- of the peers of the network alone. While the RPC is connected, the
--- store has everything from its node, and needs no peer: the fewest is
--- then none, and the check passes whatever the count, as the owner
--- decided. While it is not, the fewest is that of @--min-peers@, as for
--- a store without the RPC.
---
--- The fewest that the check holds the count to is the one said in @min@,
--- so that a client that reads @count@ and @min@ comes to the same verdict
--- as the store; @nodes@ and @min-peers@ say why ('withNodeLinks').
-peerHealth :: Int -> [NodeLink] -> Int -> CountHealth
-peerHealth least links count =
-  CountHealth
-    { min = if any rpcUp links then 0 else fromIntegral least,
-      count = fromIntegral count
-    }
-  where
-    rpcUp l = l.kind == "json-rpc" && l.connected
-
--- | The peers section of @\/health@, with the connections to the node of
--- the operator added, given the fewest peers that @--min-peers@ asks for.
--- Fields are added, and none is renamed: @nodes@, an entry for each
--- connection, marked by its kind, with whether it is connected, and
--- @min-peers@, the fewest of @--min-peers@, which @min@ is not while the
--- RPC is connected ('peerHealth'). Then the @text@, given the count of
--- peers, says that none is needed. A store without the RPC has an empty
--- list, and its section is as it was otherwise.
-withNodeLinks :: Int -> [NodeLink] -> Int64 -> A.Value -> A.Value
-withNodeLinks least links count = \case
-  A.Object o ->
-    A.Object
-      . KeyMap.insert "nodes" (A.toJSON [A.object ["kind" .= l.kind, "connected" .= l.connected] | l <- links])
-      . KeyMap.insert "min-peers" (A.toJSON least)
-      . (if rpcUp then KeyMap.insert "text" (A.String needless) else id)
-      $ o
-  other -> other
-  where
-    rpcUp = any (\l -> l.kind == "json-rpc" && l.connected) links
-    needless =
-      T.unwords
-        [ T.pack (show count) <> (if count == 1 then " peer" else " peers") <> " of the network connected,",
-          "and none needed while the RPC of the node is connected.",
-          "The RPC and the ZeroMQ socket of the node are not counted as peers."
-        ]
-
 -- | Run every health check.
 healthCheck :: WebConfig -> IO HealthCheck
 healthCheck cfg = do
@@ -4217,7 +3983,7 @@ healthCheck cfg = do
   lastBlock <- lastBlockHealthCheck cfg.store.chainView cfg.limits
   lastTx <- lastTxHealthCheck cfg
   pendingTxs <- pendingTxsHealthCheck cfg
-  peers <- peerHealthCheck cfg
+  consensus <- atomically cfg.store.nodeHealth.consensus
   time <- round <$> getPOSIXTime
   return
     HealthCheck
@@ -4228,10 +3994,14 @@ healthCheck cfg = do
         redis = Nothing,
         database = Nothing,
         mempool = Nothing,
-        consensus = Nothing,
-        -- what the operator should put right, which decides nothing:
-        -- nothing now, since the RPC of a node without its ZeroMQ socket,
-        -- the one configuration that drew a warning, is refused at start
+        -- Stage 6 removes these three, which the present HealthCheck
+        -- forces and the next one lacks: the store has no peer, the stop
+        -- of the follower is @following@ of the @node@ section (kept here
+        -- so that 'isOK' fails while the store does not follow its node),
+        -- and nothing is warned of. None is in the body of /health
+        -- ('healthBody').
+        peers = CountHealth {count = 0, min = 0},
+        consensus = Just consensus,
         warnings = [],
         ..
       }
@@ -4595,7 +4365,7 @@ ailments h =
   T.intercalate ", " . concat $
     [ [shown (h.blocks.headers - h.blocks.blocks) <> " blocks behind the headers" | not (isOK h.blocks)],
       [shown h.lastBlock.age <> " seconds since the last block" | not (isOK h.lastBlock)],
-      [shown h.peers.count <> " peers" | not (isOK h.peers)]
+      ["not following its node" | Just c <- [h.consensus], not c.sound]
     ]
   where
     shown :: (Show a) => a -> Text

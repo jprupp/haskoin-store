@@ -1939,7 +1939,7 @@ here; `swagger.yaml` stays here and describes the server.
 stack build --test --no-run-tests
 stack test                     # includes a 6000-block heap-growth test
 haskell-format                 # ormolu, the code style used here (jprupp/tools)
-scripts/bench-web.sh           # load-test the API with wrk
+scripts/bench-web.sh           # load-test the API with wrk, on a made-up chain
 stack bench haskoin-store:bench:haskoin-store-bench \
   --ba 'import +RTS -N4 -A64m' # time the import of full blocks
 scripts/heap-profile-summary.py FILE.hp  # what grew in a heap profile
@@ -2096,13 +2096,6 @@ imports a full block with the block files and without them, and times
 the raw block of `/block/:hash/raw` from the files and from the database
 (`docs/block-files.md`).
 
-`haskoin-store-bench validate [TXS [CHAIN [DIR]]]` (`bench/Validate.hs`)
-imports the same full block, with signatures that verify, without
-validation and with it, and prints the time of each stage: the rules,
-the scripts on the cores, as sparks and in one thread, with every
-transaction in the script cache, and buried under 101 blocks
-(`docs/validation.md`).
-
 `haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]`
 (`bench/Merge.hs`) times what the merge records of blocks cost the readers
 of the database: the balance of an address, the spender of an output and
@@ -2110,13 +2103,19 @@ the spenders of a transaction, for keys with no merge record, one, three
 and six, each in a table file of its own, and then the same keys once
 compacted.
 
-`haskoin-store-bench reload [TXS [CHAIN [DIR]]]` (`bench/Reload.hs`)
-times what the records of the mempool cost a keeper that loads them
-(`docs/mempool.md`, "When Redis loses its data"): it signs TXS
-transactions of one or two inputs, P2WPKH and P2PKH, some in chains,
-writes their records one batch each as the keeper does, reads them back,
-and judges them again with every script checked, printing a line every
-10,000. CHAIN is `btc` (the default) or `bch`.
+### Measurements of the web server
+
+`scripts/bench-web.sh [BLOCKS] [DURATION] [CONNECTIONS]` runs the load-test
+server of `bench/Main.hs` and measures each of a list of endpoints with
+`wrk`: requests a second, latency and the server's processor time per
+request. The server makes up a regtest chain of BLOCKS blocks (1,000), each
+with ten transactions that pay an extended public key and a "hot" address,
+and imports it into a fresh database itself, with the import that a store
+runs for the blocks of its node (`Haskoin.Store.Logic.importBlock`): no node
+would take a made-up chain. It then serves the chain with the store's own
+web server and readers, with no node behind them, and a Redis for its fleet
+(`REDIS_URL`). The script's header says what it needs and how to read the
+numbers.
 
 ### Measurements for moving the fleet tip
 

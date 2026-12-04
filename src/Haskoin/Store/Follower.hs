@@ -110,6 +110,7 @@ module Haskoin.Store.Follower
     followerBehind,
     followerReverted,
     followerChainView,
+    storeChainView,
   )
 where
 
@@ -132,22 +133,22 @@ import Control.Monad (filterM, forM_, forever, unless, when)
 import Data.Functor ((<&>))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe (isJust, listToMaybe)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime, getCurrentTime)
+import Data.Word (Word32)
 import Haskoin
   ( Block (..),
     BlockHash,
     BlockHeader (..),
     BlockHeight,
-    BlockNode (..),
     blockHashToHex,
     headerHash,
-    headerWork,
-    medianTime,
   )
+import Haskoin.Store.BlockNode (BlockNode (..), headerWork)
 import Haskoin.Store.BlockStore.Import
   ( Importer (..),
     ImporterConfig (..),
@@ -664,15 +665,11 @@ walking self =
             Just bd -> return bd
             Nothing -> throwIO (userError ("The database lacks block " <> cs (blockHashToHex t.hash)))
         let h = headerHash blk.header
-            -- the import reads the header, the height and the work of
-            -- the node; the skip is of the header chain of haskoin-node,
-            -- which the store does not keep, and nothing reads it
             node =
               BlockNode
                 { header = blk.header,
                   height = t.height + 1,
-                  work = parent.work + headerWork blk.header,
-                  skip = t.hash
+                  work = parent.work + headerWork blk.header
                 }
             -- the places in the node's files, in the batch of the import
             keep wr = do
@@ -703,10 +700,24 @@ walking self =
 -- "Haskoin.Block.Headers"): the times of blocks are not in order, so a
 -- search finds a block of the right time, not always the first one.
 followerChainView :: DatabaseReader -> Follower -> ChainView
-followerChainView db self =
+followerChainView db self = storeChainView db (readTVarIO self.nodeBest)
+
+-- | A chain view over a database and whatever tells the node's best
+-- header: the best header is what that action says, or the store's own
+-- best block while it says nothing; a header at a height and the searches
+-- by time are of the database and its settled files, as in
+-- 'followerChainView', which is this with the follower's own variable of
+-- the node's best header.
+--
+-- It is apart so that its other caller, the load test of the web server
+-- (@bench\/Main.hs@), serves a database that it fills itself, with no
+-- node and no follower, through the very readers of the chain that a
+-- store runs in production.
+storeChainView :: DatabaseReader -> IO (Maybe ChainHeader) -> ChainView
+storeChainView db sourceBest =
   ChainView
     { best =
-        readTVarIO self.nodeBest >>= \case
+        sourceBest >>= \case
           Just n -> return n
           Nothing -> headerOf <$> ownBest,
       ancestor = \height tip ->
@@ -740,8 +751,13 @@ followerChainView db self =
     byMtp q bd = do
       parents <- mapM mainAt [bd.height - min bd.height 10 .. bd.height]
       case sequence parents of
-        Just (p : ps) -> return (Right (fromIntegral (medianTime (fmap (.header.timestamp) (p :| ps))) `compare` q))
+        Just (p : ps) -> return (Right (fromIntegral (medianOf (fmap (.header.timestamp) (p :| ps))) `compare` q))
         _ -> return (Left ("the store lacks a block of the eleven up to height " <> show bd.height))
+    -- the median time past as the nodes take it (@GetMedianTimePast@ of
+    -- Bitcoin Core): the middle one of the sorted times, the later of the
+    -- two middle ones for an even count; half the count is below it
+    medianOf :: NonEmpty Word32 -> Word32
+    medianOf ts = NE.sort ts NE.!! (length ts `div` 2)
     search top f = either (\() -> Nothing) id <$> searchEither top f
     searchEither :: Bool -> (BlockData -> IO (Either e Ordering)) -> IO (Either e (Maybe BlockData))
     searchEither top f = do

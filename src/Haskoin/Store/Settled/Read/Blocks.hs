@@ -66,8 +66,8 @@ import Data.Serialize (encode)
 import Data.Vector qualified as V
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32)
+import Haskoin (computeSubsidy)
 import Haskoin.Block.Common (BlockHeader (..), BlockHeight)
-import Haskoin.Block.Headers (computeSubsidy)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
 import Haskoin.Store.Settled.Kernel.Scan (ScanError (..), scanBlock)
 import Haskoin.Store.NodeFiles (Place (..))

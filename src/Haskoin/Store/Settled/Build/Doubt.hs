@@ -75,7 +75,7 @@ import Data.Map.Strict qualified as Map
 import Data.Word (Word64)
 import Haskoin.Block.Common (Block (..), BlockHeight)
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut (..), txHash)
 
 -- | What the records of a doubt give for one block.

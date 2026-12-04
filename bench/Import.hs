@@ -51,11 +51,11 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.HashSet qualified as HashSet
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find)
-import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Word (Word64)
 import Haskoin
+import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
@@ -210,8 +210,8 @@ open plan dir = withLayeredReader net 20 32 dir True Nothing Nothing Nothing Not
 -- | Import a block and say how long each stage took.
 measure ::
   DatabaseReader ->
-  (Writer -> Block -> BlockNode -> IO (BlockData, [a])) ->
-  (Block, BlockNode) ->
+  (Writer -> Block -> Store.BlockNode -> IO (BlockData, [a])) ->
+  (Block, Store.BlockNode) ->
   IO (BlockTimes, BatchReport)
 measure db rules (block, node) = do
   inside <- newIORef 0
@@ -309,18 +309,18 @@ build plan dir = open plan dir $ \db -> do
   where
     add db (block, node) = void (runWriter net db quiet (\w -> importBlock w block node))
 
-tipOf :: (Block, BlockNode) -> (BlockHeader, BlockHeight)
+tipOf :: (Block, Store.BlockNode) -> (BlockHeader, BlockHeight)
 tipOf (block, node) = (block.header, node.height)
 
 -- | A block on a parent, with a coinbase in front of the transactions.
-mine :: BlockHeader -> BlockHeight -> [Tx] -> (Block, BlockNode)
-mine parent height txs = (Block header all', BlockNode header height 0 prev)
+mine :: BlockHeader -> BlockHeight -> [Tx] -> (Block, Store.BlockNode)
+mine parent height txs = (Block header all', Store.BlockNode header height 0)
   where
     prev = headerHash parent
     all' = coinbase height : txs
     merkle = either error id (buildMerkleRoot (map txHash all'))
     candidate = BlockHeader 0x20000000 prev merkle (parent.timestamp + 600) parent.bits
-    header = fromMaybe (error "no nonce") (find (isValidPOW net) (map candidate [0 ..]))
+    header = mineHeader candidate
 
 -------------------------------------------------------------------------------
 -- The blocks to measure
@@ -349,7 +349,7 @@ measured ::
   (BlockHeader, BlockHeight) ->
   Int ->
   Int ->
-  ((BlockHeader, BlockHeight), [(Block, BlockNode)])
+  ((BlockHeader, BlockHeight), [(Block, Store.BlockNode)])
 measured plan shape tip done count = foldl' step (tip, []) [done .. done + count - 1]
   where
     coins = spendable plan

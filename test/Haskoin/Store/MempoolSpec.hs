@@ -212,10 +212,10 @@ fromNothing bed = do
     -- and within the time that a node is given to answer, it says that
     -- its mempool is in sync
     standing server True 120
-    -- with its node as a source, and it has been in sync
+    -- it has been in sync, and follows its node
     (_, synced) <- getJSON server "/health"
-    (field "mempool" synced >>= field "sourced") `shouldBe` Just (Bool True)
     (field "mempool" synced >>= field "primed") `shouldBe` Just (Bool True)
+    (field "node" synced >>= field "following") `shouldBe` Just (Bool True)
     (field "mempool" synced >>= field "sync") `shouldBe` Nothing
 
 -- | Wait, for so many half seconds, until the health of a store says this
@@ -322,10 +322,10 @@ away block bed = withRamDir $ \dir -> do
 -- node publishes; the block that the node finds then, which it publishes
 -- too; and the node's chain and mempool when it takes that block back,
 -- which puts what the block had back in its mempool, and then when it
--- finds two others in its place ('reorganise'). Its health says
--- that it has no peer, and names the RPC and the socket apart, both
--- connected; it is healthy, with no peer needed while the RPC is
--- connected.
+-- finds two others in its place ('reorganise'). Its health says that
+-- the RPC and the socket of its node are both connected, that the node
+-- is out of its initial download and that the store follows it; it is
+-- healthy, and its health says nothing of peers.
 alone :: Bed -> IO ()
 alone bed = withRamDir $ \dir -> do
   roots <- fund bed 40
@@ -334,9 +334,9 @@ alone bed = withRamDir $ \dir -> do
   withMemberIn bed dir $ \_ server -> do
     converges bed server 120
     (_, health) <- getJSON server "/health"
-    (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
+    field "peers" health `shouldBe` Nothing
     nodeLinksOf health `shouldBe` [("json-rpc", True), ("zmq", True)]
-    (field "peers" health >>= field "min") `shouldBe` Just (Number 0)
+    mapM (\k -> field "node" health >>= field k) ["synced", "following", "ok"] `shouldBe` Just (map Bool [True, True, True])
     field "ok" health `shouldBe` Just (Bool True)
     -- with both, there is nothing to put right
     field "warnings" health `shouldBe` Nothing
@@ -525,14 +525,12 @@ noPeerEver bed = withRamDir $ \dir -> do
       Just (Number n) -> n > 2500
       _ -> False
     field "ok" health `shouldBe` Just (Bool True)
-    (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
     lookup "json-rpc" (nodeLinksOf health) `shouldBe` Just True
     standing server True 120
     void (generateTo bed.node 1 bed.miner)
     submit bed (map (chainOf 4) later)
     converges bed server 30
     (_, later') <- getJSON server "/health"
-    (field "peers" later' >>= field "count") `shouldBe` Just (Number 0)
     lookup "json-rpc" (nodeLinksOf later') `shouldBe` Just True
     reorganise bed 3 (converges bed server 60)
     converges bed server 60
@@ -588,9 +586,7 @@ refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
 -- to look at the node, and the call that it makes is given the time that
 -- the node gives a request of its own (@-rpcservertimeout@, three seconds
 -- here, thirty in 'Haskoin.Store.defaultClocks'): its health then says
--- that the RPC is not connected, and that it has no peer, which the
--- fewest peers of its configuration then judge: one here, the default
--- of @--min-peers@, so that the store is unhealthy. When the node goes on
+-- that the RPC is not connected, and the store is unhealthy. When the node goes on
 -- (@SIGCONT@), the link tries it again every 'rpcWait' and the store has
 -- it again, with what the node took meanwhile.
 nodeStops :: Bed -> IO ()
@@ -599,8 +595,7 @@ nodeStops bed = withRamDir $ \dir -> do
   let (earlier, later) = splitAt 10 roots
       bound = 3
       quick c = c {clocks = c.clocks {rpcServerTimeout = bound * 1000000}} :: StoreConfig
-      wanting c = c {minPeers = 1} :: WebConfig
-  withMemberWeb quick wanting bed dir $ \_ server -> do
+  withMemberWeb quick id bed dir $ \_ server -> do
     submit bed (map (chainOf 4) earlier)
     converges bed server 120
     freezeNode bed.pod 0 bed.node.kind
@@ -617,17 +612,13 @@ nodeStops bed = withRamDir $ \dir -> do
     converges bed server 90
   where
     -- until the health of the store says that the RPC is connected or
-    -- not; the peers are none all along, and the fewest needed is none
-    -- while it is, and that of the configuration while it is not
+    -- not, and the store is healthy while it is, and not while it is not
     rpcIs server up seconds = do
       (_, health) <- getJSON server "/health"
-      let least = field "peers" health >>= field "min"
-          configured = field "peers" health >>= field "min-peers"
-      -- healthy while the RPC answers, and not while it does not
       let healthy = field "ok" health == Just (Bool up)
           linked = lookup "json-rpc" (nodeLinksOf health) == Just up
-      if linked && least == (if up then Just (Number 0) else configured) && healthy
-        then (field "peers" health >>= field "count") `shouldBe` Just (Number 0)
+      if linked && healthy
+        then (field "node" health >>= field "ok") `shouldBe` Just (Bool up)
         else
           if seconds <= (0 :: Int)
             then expectationFailure ("The health does not say that the RPC is " <> (if up then "up" else "down"))
@@ -696,11 +687,11 @@ hears bed = withRamDir $ \dir -> do
       -- whatever happened, the store ends with the mempool of its node
       converges bed server 60
       return (later == earlier, inTime == Nothing)
-    -- until the store has the RPC and the socket of its node, and no peer
+    -- until the store has the RPC and the socket of its node
     both server seconds = do
       (_, health) <- getJSON server "/health"
       let whole = nodeLinksOf health == [("json-rpc", True), ("zmq", True)]
-      unless ((field "peers" health >>= field "count") == Just (Number 0) && whole) $
+      unless whole $
         if seconds <= (0 :: Int)
           then expectationFailure "The store does not come to have its node"
           else threadDelay 1000000 >> both server (seconds - 1)
@@ -1222,13 +1213,11 @@ withMemberWeb change changeWeb bed dir f =
       withAsync (runWebSocket (changeWeb (nodeWeb bed.node (webConfig bed.logger store))) sock) $ \running ->
         link running >> f store server
 
--- | The connections to the node of the operator that the peers section
--- of a health check names, each kind with whether it is connected.
+-- | The connections to the node that the @node@ section of a health check
+-- says, each kind with whether it is connected.
 nodeLinksOf :: Value -> [(Text, Bool)]
-nodeLinksOf health = case field "peers" health >>= field "nodes" of
-  Just v@(Array _) ->
-    [(k, up) | o <- arr v, Just (String k) <- [field "kind" o], Just (Bool up) <- [field "connected" o]]
-  _ -> []
+nodeLinksOf health =
+  [(k, up) | (k, name) <- [("json-rpc", "rpc"), ("zmq", "zmq")], Just (Bool up) <- [field "node" health >>= field name]]
 
 -- | 'withMemberIn' a new folder.
 withMember :: Bed -> (Store -> Server -> IO a) -> IO a

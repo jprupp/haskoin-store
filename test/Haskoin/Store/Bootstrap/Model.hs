@@ -9,7 +9,7 @@ module Haskoin.Store.Bootstrap.Model
     copyFolder,
     fromCopy,
     replay,
-    commitmentOf,
+    countOf,
     coinsOfDb,
     tokensOfDb,
   )
@@ -26,7 +26,7 @@ import System.FilePath ((</>))
 import System.IO (IOMode (ReadWriteMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 import Text.Printf (printf)
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
-import Haskoin.Validation.Common (Utxo (..))
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Data.ByteString qualified as B
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -43,7 +43,6 @@ import Haskoin
     Tx (..),
     TxIn (..),
     TxOut (..),
-    commitmentToHex,
     txHash,
   )
 import Haskoin.Store.Bootstrap.Coins (isCoin)
@@ -76,7 +75,6 @@ import Haskoin.Store.Settled.Node.BlocksFolder
   )
 import Haskoin.Store.NodeFiles (Place (..), checkUndo, decodeUndo, readBlock, undoBytes, undoChecksum)
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
-import Haskoin.Validation.UtxoHash (addRawCoin, emptyUtxoHash, utxoCommitment)
 
 -- | A coin of the model: amount, script, height, position in its block.
 type Coin = (Integer, B.ByteString, BlockHeight, Int)
@@ -177,11 +175,10 @@ replay net end blocks = foldM connect Map.empty [b | b@(h, _) <- blocks, h >= 1,
           Map.insert (OutPoint txid index) (toInteger out.value, out.script, height, position) coins
       | otherwise = coins
 
--- | The commitment of the coins of a model, as the node prints it.
-commitmentOf :: Network -> Map OutPoint Coin -> Text
-commitmentOf net coins = commitmentToHex (utxoCommitment (Map.foldlWithKey' add (emptyUtxoHash net) coins))
-  where
-    add h op (value, script, height, position) = addRawCoin op (fromInteger value) script height (position == 0) h
+-- | The count of the coins of a model and their amount in satoshis, as
+-- the node gives them for its own coins (@gettxoutsetinfo@).
+countOf :: Map OutPoint Coin -> (Int, Integer)
+countOf coins = (Map.size coins, sum [value | (value, _, _, _) <- Map.elems coins])
 
 -- | The coins of the database of a store.
 coinsOfDb :: Network -> FilePath -> IO [(OutPoint, Coin)]

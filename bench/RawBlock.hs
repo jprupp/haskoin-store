@@ -29,12 +29,13 @@ import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find, sort)
-import Data.Maybe (fromMaybe)
+import Data.List (sort)
 import Data.Serialize (encode)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import Haskoin
+import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Integration.Work (mineHeader)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Data (BlockData)
@@ -86,7 +87,8 @@ rawBlockBench args = do
 
 -- | Import the two blocks into a new database, with block files or not,
 -- timing the second; then answer its raw block a number of times.
-measure :: Int -> FilePath -> Bool -> (Block, BlockNode) -> (Block, BlockNode) -> IO (Double, (L.ByteString, [Double]))
+measure ::
+  Int -> FilePath -> Bool -> (Block, Store.BlockNode) -> (Block, Store.BlockNode) -> IO (Double, (L.ByteString, [Double]))
 measure reads' dir files funding full =
   withLayeredReader net 20 32 (dir </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \db0 -> do
     checkVersion (\_ -> return ()) db0
@@ -123,7 +125,7 @@ answer db bd = do
 
 -- | A block whose coinbase has an output for each transaction of the next,
 -- and the next.
-blocks :: Int -> ((Block, BlockNode), (Block, BlockNode))
+blocks :: Int -> ((Block, Store.BlockNode), (Block, Store.BlockNode))
 blocks n = (funding, full)
   where
     funding = mine net.genesisHeader 1 (coinbaseOf 1 n) []
@@ -152,11 +154,11 @@ coinbaseOf height outs =
     0
 
 -- | A block on a parent, with a coinbase in front of the transactions.
-mine :: BlockHeader -> BlockHeight -> Tx -> [Tx] -> (Block, BlockNode)
-mine parent height cb txs = (Block header all', BlockNode header height 0 prev)
+mine :: BlockHeader -> BlockHeight -> Tx -> [Tx] -> (Block, Store.BlockNode)
+mine parent height cb txs = (Block header all', Store.BlockNode header height 0)
   where
     prev = headerHash parent
     all' = cb : txs
     merkle = either error id (buildMerkleRoot (map txHash all'))
     candidate = BlockHeader 0x20000000 prev merkle (parent.timestamp + 600) parent.bits
-    header = fromMaybe (error "no nonce") (find (isValidPOW net) (map candidate [0 ..]))
+    header = mineHeader candidate

@@ -130,7 +130,6 @@ import Haskoin
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
-import Haskoin.Node (withConnection)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store
@@ -142,7 +141,6 @@ import Haskoin.Store
     WebConfig (..),
     XPubSpec (..),
     cachePrefix,
-    noPeering,
     decodeTxBody,
     defaultXPubConfig,
     runWebSocket,
@@ -479,13 +477,7 @@ storeConfig net logger dir redisURL node =
 baseConfig :: Network -> Logger -> FilePath -> String -> StoreConfig
 baseConfig net logger dir redisURL =
   StoreConfig
-    { maxPeers = 0,
-      initPeers = [],
-      peerPermissions = mempty,
-      foreignPeers = False,
-      validation = Nothing,
-      discover = False,
-      db = dir,
+    { db = dir,
       blocks = dir </> "blocks",
       settled = Nothing,
       net = net,
@@ -496,22 +488,12 @@ baseConfig net logger dir redisURL =
       -- requests wait three seconds for an xpub, not ten, so that the tests
       -- of the wait run fast
       xpubs = defaultXPubConfig {indexer = defaultXPubConfig.indexer {wait = 3000000}},
-      blockWindow = 64,
-      mempoolTimeout = 14,
-      maxMempool = 0,
       mirrorRoom = Mirror.defaultRoom,
-      peerTimeout = 120,
-      blockStall = 10,
-      blockPing = 5,
-      mempoolWait = 20,
-      maxPeerLife = 48 * 3600,
-      connect = withConnection,
       followRpc = Nothing,
       followRpcSocket = Nothing,
       followZmq = Nothing,
       followBlocks = Nothing,
       ownBlocks = False,
-      peering = noPeering,
       -- the clocks of a store whose node holds a handful of transactions:
       -- a lease of five seconds (the member renews it every two). A store
       -- then does what it does in production, sooner, and a test waits
@@ -529,7 +511,7 @@ baseConfig net logger dir redisURL =
 
 -- | The clocks of the stores of the tests ('storeConfig').
 testClocks :: StoreClocks
-testClocks = defaultClocks {readGap = 2000, readFast = 6000, lease = 5000}
+testClocks = defaultClocks {lease = 5000}
 
 webConfig :: Logger -> Store -> WebConfig
 webConfig logger store =
@@ -541,7 +523,6 @@ webConfig logger store =
       store = store,
       maxLaggingBlocks = 100,
       maxPendingTxs = 10000,
-      minPeers = 0,
       limits = def,
       version = "test",
       stats = Nothing,
@@ -2706,12 +2687,11 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   heardA <- newIORef []
   heardB <- newIORef []
   let said = \case
-        StoreBestBlock h -> Just ("block " <> blockHashToHex h)
-        StoreMempoolNew t -> Just ("new " <> txHashToHex t)
-        StoreMempoolDelete t -> Just ("gone " <> txHashToHex t)
-        _ -> Nothing
+        StoreBestBlock h -> "block " <> blockHashToHex h
+        StoreMempoolNew t -> "new " <> txHashToHex t
+        StoreMempoolDelete t -> "gone " <> txHashToHex t
       listen st heard = withSubscription st.events $ \sub ->
-        forever (receive sub >>= \e -> forM_ (said e) (\line -> modifyIORef' heard (line :)))
+        forever (receive sub >>= \e -> modifyIORef' heard (said e :))
   listenA <- async (listen a heardA)
   listenB <- async (listen b heardB)
   threadDelay 500000
@@ -2762,9 +2742,9 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   ((health ! "redis") ! "ok") `shouldBe` Bool True
   -- what the store and each check found, in words
   (health ! "text") `shouldSatisfy` \case
-    String t -> "The store is healthy: it has every block up to height " `T.isPrefixOf` t
+    String t -> "The store is healthy: it has every block of its node up to height " `T.isPrefixOf` t
     _ -> False
-  forM_ ["blocks", "last-block", "last-tx", "pending-txs", "peers", "redis", "database", "mempool"] $ \check ->
+  forM_ ["blocks", "last-block", "last-tx", "pending-txs", "node", "redis", "database", "mempool"] $ \check ->
     ((health ! check) ! "text") `shouldSatisfy` \case
       String t -> not (T.null t)
       _ -> False

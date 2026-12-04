@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- The coins of a bootstrap: the outputs that no block up to the end height
--- spends, read from the block files, hashed into the commitment of the
--- nodes, and loaded into the database (@docs\/bootstrap.md@).
+-- spends, read from the block files, counted with their amounts, and
+-- loaded into the database (@docs\/bootstrap.md@).
 --
 -- = Where the coins come from
 --
@@ -19,8 +19,8 @@
 -- transactions from @txs.dat@ and gives them, with the bits, to the coins
 -- kernel ("Haskoin.Store.Settled.Kernel.Coins"). A transaction with no
 -- unspent output, nine in ten on a main network, is stepped over there
--- with no decoding and no hash. One with an unspent output is read, its id
--- is hashed with those of its neighbours, and each of those outputs
+-- with no decoding. One with an unspent output is read, its id is hashed
+-- with those of its neighbours, and each of those outputs
 -- becomes a coin: its outpoint, amount, script, the height of its block
 -- and the position of its transaction there (0 is a coinbase).
 --
@@ -37,9 +37,7 @@
 -- memory of the system a file is read in 30 ms and nobody saw it; from a
 -- drive that gave 250 MB a second, each file stopped the whole step for
 -- half a second, the files were read one after the other, and the step
--- took 48 minutes of a bootstrap of Bitcoin. The same holds for a long
--- call of a kernel: the hash of the coins of a block goes to its kernel
--- in pieces of 256 coins (@addCoinBytes@).
+-- took 48 minutes of a bootstrap of Bitcoin.
 --
 -- The alternative was to write every output of the chain to a file during
 -- the scan, 4 billion of them for the 160 million that are left: about
@@ -49,23 +47,15 @@
 --
 -- = Which outputs are coins
 --
--- Those of the set of a node, so that the hash is the node's:
+-- Those of the set of a node, so that their count and their amount are
+-- what the node answers to @gettxoutsetinfo@:
 --
 -- * not an output that can never be spent: a script that starts with
 --   @OP_RETURN@ or is over 10,000 bytes (@CScript::IsUnspendable@; on
 --   Bitcoin Cash, the script after the token prefix);
 -- * nothing of the first block, whose coinbase no node holds;
 -- * not the coinbases of blocks 91722 and 91812 of Bitcoin, which two later
---   coinbases with the same ids replaced
---   ('Haskoin.Validation.UtxoHash.isBip30Unspendable').
---
--- = The hash
---
--- Each task hashes its own coins into a multiset hash of its own
--- ('Haskoin.Validation.UtxoHash.addRawCoin': MuHash3072 on Bitcoin, the EC
--- multiset hash on Bitcoin Cash), and the hashes of the tasks combine in
--- any order ('Haskoin.Validation.UtxoHash.unionUtxoHash'). The result is
--- what @gettxoutsetinfo muhash@ or @ecmh@ of a node prints at that height.
+--   coinbases with the same ids replaced ('isBip30Unspendable').
 --
 -- = The files, and the load
 --
@@ -83,14 +73,11 @@
 -- with no log, no memtable and no compaction. Written through batches
 -- instead, the same coins went through all three, on one thread of the
 -- database. Loading is separate from extracting so that nothing is
--- written to the database before the hash is known to be right.
+-- written to the database before the count and the amount are checked.
 module Haskoin.Store.Bootstrap.Coins
   ( -- * Extracting
     Extracted (..),
-    CoinHash,
-    encodeCoinHash,
-    coinCommitment,
-    coinHashBytes,
+    isBip30Unspendable,
     coinRecordBytes,
     unspentValBytes,
     Words (..),
@@ -128,8 +115,6 @@ import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, byteString, shortByteString, toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short (ShortByteString, toShort)
-import Data.Serialize qualified as S
-import Data.Text (Text)
 import Data.ByteString.Internal qualified as BI
 import Data.ByteString.Unsafe (unsafeIndex, unsafePackCStringLen, unsafeUseAsCStringLen)
 import Data.IORef (atomicModifyIORef', newIORef)
@@ -141,14 +126,14 @@ import Database.RocksDB (DB, ingestFilesCF, sstPut, withSstFile)
 import Haskoin
   ( BlockHash,
     BlockHeight,
-    ChainFamily (..),
     Network (..),
     TxHash (..),
     TxOut (..),
     doubleSHA256,
     headerHash,
+    hexToBlockHash,
   )
-import Haskoin.Script.CashToken (splitTokenData)
+import Haskoin.Store.NodeFiles.Coin (isCoin)
 import Haskoin.Store.Database.Reader (unspentCF)
 import Haskoin.Store.Settled.Build.Drive (Arena, readAt, readStartWith, release, withArena, withFd, withMemory)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blockCount)
@@ -164,9 +149,6 @@ import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
 import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Crypto.EcMultiset qualified as Ecmh
-import Haskoin.Crypto.MuHash qualified as MuHash
-import Haskoin.Validation.UtxoHash (UtxoCommitment (..), commitmentToHex, isBip30Unspendable)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removePathForcibly)
 import System.FilePath ((</>))
 import Foreign.Marshal.Utils (copyBytes)
@@ -290,16 +272,6 @@ extractAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024))
 loadAtOnce :: Int -> Int -> Int
 loadAtOnce cores memory = max 1 (min cores (memory `div` (512 * 1024 * 1024)))
 
--- | Whether an output of this script is a coin of the set of a node: one
--- that can be spent. On Bitcoin Cash the script is looked at after its
--- token prefix, when it has a valid one.
-isCoin :: Network -> ByteString -> Bool
-isCoin net script = not (B.take 1 locking == B.singleton 0x6a || B.length locking > 10000)
-  where
-    locking = case net.chain of
-      Bitcoin -> script
-      BitcoinCash -> either (const script) snd (splitTokenData script)
-
 -- | The folder of the bucket files, under the folder of the temporary
 -- files.
 coinsFolder :: FilePath -> FilePath
@@ -308,94 +280,16 @@ coinsFolder build = build </> "coins"
 bucketPath :: FilePath -> Int -> FilePath
 bucketPath build = (coinsFolder build </>) . printf "%04d"
 
--- | The hash of a set of coins: MuHash3072 on Bitcoin, the EC multiset
--- hash on Bitcoin Cash, as "Haskoin.Validation.UtxoHash" of haskoin-core
--- keeps it, and the same value for the same coins.
---
--- It is kept here, and fed with bytes that 'coinHashBytes' builds, because
--- haskoin-core used to write the bytes of each coin through a builder,
--- whose first buffer of 4 kB the runtime allocates as a large object,
--- under one lock for all cores: the step did not get faster past four
--- cores. haskoin-core now writes them at their exact size too
--- ('Haskoin.Validation.UtxoHash.rawCoinHashBytes'), and the bytes are
--- equal (@CoinsSpec@); this one stays because it starts from the 32 bytes
--- of the transaction id that the step has, with no @OutPoint@ to make,
--- and adds a batch at once ('Haskoin.Crypto.MuHash.insertMany',
--- 'Haskoin.Crypto.EcMultiset.changeItems').
--- Which of the two is faster has not been measured.
-data CoinHash
-  = MuCoins !MuHash.MuHash
-  | EcCoins !Ecmh.EcMultiset
-
--- | The hash of no coin, for the chain of a network.
-emptyCoinHash :: Network -> CoinHash
-emptyCoinHash net = case net.chain of
-  Bitcoin -> MuCoins MuHash.emptyMuHash
-  BitcoinCash -> EcCoins Ecmh.emptyEcMultiset
-
--- | The hash of two sets together. Two hashes of two kinds, which one
--- network never has, give the first.
-joinCoinHash :: CoinHash -> CoinHash -> CoinHash
-joinCoinHash (MuCoins a) (MuCoins b) = MuCoins (a <> b)
-joinCoinHash (EcCoins a) (EcCoins b) = EcCoins (a <> b)
-joinCoinHash a _ = a
-
--- | A hash with these coins more, each as 'coinHashBytes' gives it. On
--- Bitcoin Cash the points of the coins are added in one call of
--- libsecp256k1.
---
--- The coins go to the kernel of each hash in pieces: a call of it cannot
--- be interrupted, a block of a main network has thousands of coins, and
--- the 20 ms of their hash in one call were 20 ms in which no other core
--- could start a collection, so that the cores waited for each other.
-addCoinBytes :: [ByteString] -> CoinHash -> CoinHash
-addCoinBytes [] h = h
-addCoinBytes items (MuCoins m) = MuCoins (foldl' (flip MuHash.insertMany) m (pieces 256 items))
-addCoinBytes items (EcCoins m) = EcCoins (foldl' (\h some -> h <> Ecmh.changeItems some []) m (pieces 64 items))
-
--- | A list in pieces of so many.
-pieces :: Int -> [a] -> [[a]]
-pieces n xs = case splitAt n xs of
-  ([], _) -> []
-  (some, rest) -> some : pieces n rest
-
--- | The bytes of a hash as haskoin-core's 'Haskoin.Validation.UtxoHash.UtxoHash'
--- serializes the same state (a tag, 0 for MuHash3072 and 1 for the EC
--- multiset, then the state), which the store that takes over reads back
--- ("Haskoin.Store.TipLayer.Start"). That type hides its constructors, so
--- the tag is written here.
-encodeCoinHash :: CoinHash -> ByteString
-encodeCoinHash = \case
-  MuCoins m -> S.runPut (S.putWord8 0 >> S.put m)
-  EcCoins m -> S.runPut (S.putWord8 1 >> S.put m)
-
--- | The commitment of a hash, as the node prints it.
-coinCommitment :: CoinHash -> Text
-coinCommitment h = commitmentToHex . UtxoCommitment $ case h of
-  MuCoins m -> MuHash.finalize m
-  EcCoins m -> Ecmh.finalize m
-
--- | The bytes of a coin that its hash is made of, as
--- 'Haskoin.Validation.UtxoHash.rawCoinHashBytes' of haskoin-core writes
--- them, from the 32 bytes of the id of its transaction: for MuHash3072
--- the id, the index in 4 bytes, the height times two plus the coinbase
--- bit in 4 bytes, the amount in 8 bytes, and the script with its length;
--- for the EC multiset hash the id, the index as a compact size, the same
--- 4 bytes, the amount as a compact size, and the script with its length.
--- Every number has its least significant byte first.
-coinHashBytes :: ChainFamily -> ByteString -> Word32 -> Word64 -> ByteString -> BlockHeight -> Bool -> ByteString
-coinHashBytes chain txid index value script height coinbase = case chain of
-  Bitcoin ->
-    filled (B.length txid + 16 + compactWidth size + B.length script) $
-      pokeBytes txid >=> pokeLittle 4 wideIndex >=> pokeLittle 4 code >=> pokeLittle 8 value >=> rest
-  BitcoinCash ->
-    filled (B.length txid + compactWidth wideIndex + 4 + compactWidth value + compactWidth size + B.length script) $
-      pokeBytes txid >=> pokeCompact wideIndex >=> pokeLittle 4 code >=> pokeCompact value >=> rest
+-- | The two blocks of the main chain whose coinbases later coinbases
+-- repeated, and which are therefore not in the set of the node
+-- (@IsBIP30Unspendable@ of @validation.cpp@ of both nodes): 91722 and
+-- 91812. Bitcoin Cash shares them.
+isBip30Unspendable :: BlockHeight -> BlockHash -> Bool
+isBip30Unspendable height hash =
+  (height == 91722 && is "00000000000271a2dc26e7667f8419f2e15416dc6955e5a6c6cdf3f2574dd08e")
+    || (height == 91812 && is "00000000000af0aed4792b1acee3d966af36cf5def14935db8de83d6f9306f2f")
   where
-    size = fromIntegral (B.length script) :: Word64
-    wideIndex = fromIntegral index :: Word64
-    rest = pokeCompact size >=> pokeBytes script
-    code = fromIntegral ((height `shiftL` 1) .|. (if coinbase then 1 else 0)) :: Word64
+    is t = Just hash == hexToBlockHash t
 
 -- | A byte string of this size, filled by a writer that is given where it
 -- starts and gives where it ends.
@@ -432,22 +326,6 @@ pokeBig width n to = go 0
     go i
       | i >= width = pure (to `plusPtr` width)
       | otherwise = pokeByteOff to i (fromIntegral (n `shiftR` (8 * (width - 1 - i))) :: Word8) >> go (i + 1)
-
--- | The bytes of a number as a compact size of Bitcoin.
-compactWidth :: Word64 -> Int
-compactWidth n
-  | n < 0xfd = 1
-  | n <= 0xffff = 3
-  | n <= 0xffffffff = 5
-  | otherwise = 9
-
--- | Writes a number as a compact size of Bitcoin.
-pokeCompact :: Word64 -> Ptr Word8 -> IO (Ptr Word8)
-pokeCompact n to
-  | n < 0xfd = pokeLittle 1 n to
-  | n <= 0xffff = pokeLittle 1 0xfd to >>= pokeLittle 2 n
-  | n <= 0xffffffff = pokeLittle 1 0xfe to >>= pokeLittle 4 n
-  | otherwise = pokeLittle 1 0xff to >>= pokeLittle 8 n
 
 -- | The id of a transaction and the index of an output after it, in 4
 -- bytes: the most significant first in the key of a coin, the least in
@@ -486,9 +364,7 @@ unspentValBytes c =
 
 -- | What an extraction found.
 data Extracted = Extracted
-  { -- | the hash of all the coins
-    hash :: !CoinHash,
-    coins :: !Int,
+  { coins :: !Int,
     -- | the sum of their amounts, in satoshis
     amount :: !Integer,
     -- | the bytes of the bucket files
@@ -564,18 +440,16 @@ extractCoins atOnce node blocks txsPath bits build buckets sums report = do
     count <- atomicModifyIORef' done (\n -> (n + 1, n + 1))
     report count (length byFile)
     pure part
-  let merge a b = do
-        hash <- evaluate (joinCoinHash a.hash b.hash)
+  let merge a b =
         pure
           Extracted
-            { hash,
-              coins = a.coins + b.coins,
+            { coins = a.coins + b.coins,
               amount = a.amount + b.amount,
               written = a.written + b.written,
               readBytes = a.readBytes + b.readBytes,
               unspentSums = IntMap.unionWith addWords a.unspentSums b.unspentSums
             }
-  foldM merge (Extracted (emptyCoinHash node.network) 0 0 0 0 IntMap.empty) parts
+  foldM merge (Extracted 0 0 0 0 IntMap.empty) parts
   where
     entryAt :: Int -> IO (BlockHeight, BlockEntry)
     entryAt h =
@@ -584,10 +458,7 @@ extractCoins atOnce node blocks txsPath bits build buckets sums report = do
 
 -- | What a task keeps while it reads a file.
 data Part = Part
-  { hash :: !CoinHash,
-    -- | the bytes of the coins of the block being read, not hashed yet
-    fresh :: ![ByteString],
-    coins :: !Int,
+  { coins :: !Int,
     amount :: !Integer,
     -- | the records of each bucket, the last first
     pending :: !(IntMap [ShortByteString]),
@@ -657,14 +528,13 @@ fileCoins node txsPath bits build buckets sums locks entries bytes = do
           places <- unsafePackCStringLen (castPtr memory, size)
           let raw = B.take entry.block.size (B.drop entry.block.offset bytes)
           either throwIO evaluate (blockCoins node.network bits buckets sums height entry places raw acc)
-     in foldM block (Part (emptyCoinHash node.network) [] 0 0 IntMap.empty IntMap.empty) entries
+     in foldM block (Part 0 0 IntMap.empty IntMap.empty) entries
   written <- foldM (flush part.pending) 0 (IntMap.toList part.pending)
   -- Evaluated now: a result left for later would read the bytes of the
   -- block file, through their count, after they are freed
   evaluate
     Extracted
-      { hash = part.hash,
-        coins = part.coins,
+      { coins = part.coins,
         amount = part.amount,
         written,
         readBytes = fromIntegral (B.length bytes),
@@ -699,10 +569,8 @@ blockCoins net bits buckets sums height entry places raw start
   | otherwise = case unspentOutputs raw (B.take (8 * count) places) entry.outputCount bits entry.firstOutput of
       Left (i, why) -> Left (TxUndecoded height i (refusal why))
       Right records ->
-        Right $! hashed (foldl' (\part n -> coin part (outputAt records n)) start [0 .. recordCount records - 1])
+        Right $! foldl' (\part n -> coin part (outputAt records n)) start [0 .. recordCount records - 1]
   where
-    -- the coins of the block into the hash, together
-    hashed part = part {hash = addCoinBytes part.fresh part.hash, fresh = []}
     count = fromIntegral entry.txCount :: Int
     replaced = isBip30Unspendable height (blockHashOf entry)
     refusal = \case
@@ -742,11 +610,8 @@ blockCoins net bits buckets sums height entry places raw start
               -- and as bytes that the collector can move, since a small
               -- 'ByteString' that is kept pins 4 kB of the heap.
               !bytes = toShort (coinRecordBytes record)
-              !item = coinHashBytes net.chain out.txid out.index out.value script height (out.tx == 0)
            in Part
-                { hash = before.hash,
-                  fresh = item : before.fresh,
-                  coins = before.coins + 1,
+                { coins = before.coins + 1,
                   amount = before.amount + toInteger out.value,
                   pending = IntMap.insertWith (<>) (bucketOf buckets key) [bytes] before.pending,
                   unspent = before.unspent
