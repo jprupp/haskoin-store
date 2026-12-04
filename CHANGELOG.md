@@ -242,7 +242,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   stop at the end of the download (`Bootstrap.PeersSpec`). The two
   properties of the pool against Redis are groups of their own
   (`Fleet.DecideSpec`), and `EndToEndSpec`, `ValidationSpec` and
-  `KeeperNodeSpec` run a group a process (`haskell-dev.toml`).
+  `KeeperNodeSpec` run a group a process (`haskell-dev.toml`). Each
+  process of the tests asks once whether Podman can run (`podmanReady`),
+  not once in each module: that was 4155 runs of `podman info` in a gate.
+  The properties against Redis read all of a prefix in two round trips,
+  and delete the keys of each case after it. The tests collect garbage
+  on one thread (`-qg`): a gate takes a tenth less processor time.
 
 ### Fixed
 - **A generation of the settled files no longer holds a table of the whole
