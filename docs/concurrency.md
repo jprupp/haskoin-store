@@ -86,6 +86,47 @@ its way.
 | **One step in Redis** | A change to Redis and what it depends on are one step. A Lua script reads again what it depends on (the tip, the agreed block, the token of a move) and answers `raced` if that changed. For the pool and the cache it is a decision ("Decisions in one step", below). |
 | **The order of one queue** | Events that must keep their order go through one mailbox that one thread reads. |
 
+## The parts of a store
+
+A store has two halves, each started by a module of its own, and
+`Haskoin.Store.Manager` puts them together.
+
+| Half | Module | Its future |
+| --- | --- | --- |
+| The fleet | `Manager.Fleet` | stays |
+| The node | `Manager.Node` | replaced by a bitcoind that the store follows |
+
+- **The fleet** is the database and its block files, the watch on its
+  stalls, the member of the fleet in Redis, and the events of the fleet.
+- **The node** is the peer-to-peer node, the validation, the path into
+  the pool, the block store that the node feeds, and the serving of
+  peers.
+
+The rest of the store reads the node's half through two records of
+functions, built in `Manager.Node` and nowhere else. They are the
+**seam**: the place where a new source plugs in, with no change to what
+reads it.
+
+| Record | Who reads it |
+| --- | --- |
+| `ChainView` | the web server, and the queries by time of `Haskoin.Store.Common` |
+| `NodeHealth` | `/health` and `/peers` |
+
+- **`ChainView`** gives the best header, a header at a height, and the
+  block at a time.
+- **`NodeHealth`** gives the peers, the connections to the node of the
+  operator, the consensus, the validation, and how the mempool stands
+  with its sources.
+
+Each field reads state that its owner keeps: the header chain of
+haskoin-node, the peer manager, the block store, the path into the pool.
+A field is a read, in `IO` or in one STM transaction, and changes
+nothing. So the records add no shared state and no rule to this page.
+
+The publishing of transactions still reaches the node's half itself:
+it hands a transaction to the peers, and asks the path into the pool
+for it (`Store.node`).
+
 ## The block store
 
 One thread, the block store's, reads one mailbox. Node events, blocks

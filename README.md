@@ -1488,7 +1488,12 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Web.Congestion` | The delay of GHC's scheduler, and the controller that moves the limit with it |
 | `Haskoin.Store.Runtime` | GHC's garbage collector, as StatsD metrics |
 | `Haskoin.Store.Exception` | Handlers that let a thread be stopped, and cleanups that cannot be cut short |
-| `Haskoin.Store.Manager` | Wires a store together: Redis, RocksDB, the node, the block store and the fleet |
+| `Haskoin.Store.Manager` | Wires a store together from its two halves |
+| `Haskoin.Store.Manager.Fleet` | The half that stays: RocksDB, the watch on its stalls, the fleet in Redis |
+| `Haskoin.Store.Manager.Node` | The half to be replaced: the node, the validation, the path into the pool |
+| `Haskoin.Store.Manager.Config` | The configuration of a store, which both halves read |
+| `Haskoin.Store.ChainView` | The chain as the web server reads it, whatever its source |
+| `Haskoin.Store.NodeHealth` | What `/health` and `/peers` read of the peers, the node and the mempool |
 | `Haskoin.Store.Startup` | Errors that stop the store from starting, said so an operator can act |
 | `Haskoin.Store.Log` | The log of the store: a plain record of a level, a tag and a function that writes a line, to standard error by default |
 | `Haskoin.Store.Outage` | Logs once that Redis or another dependency stopped working, and once that it is back |

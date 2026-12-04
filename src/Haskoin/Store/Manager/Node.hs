@@ -231,7 +231,7 @@ data OperatorNode = OperatorNode
   }
 
 -- | The configuration of a store with the node of the operator as one of
--- its peers, if it has its RPC ('withNodePeer'), and that node. It comes
+-- its peers, if it has its RPC (@withNodePeer@), and that node. It comes
 -- first: an address of ZeroMQ that cannot be read stops the store before
 -- Redis and the database are opened.
 operatorNode :: StoreConfig -> IO (StoreConfig, OperatorNode)

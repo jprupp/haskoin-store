@@ -49,6 +49,15 @@
 --   stops moving. A store with more to do than its cores can do still
 --   answers the simple requests at once.
 --
+-- * __The chain and the node are read through two records.__ What the
+--   server reads of the chain that the store follows comes through
+--   t'ChainView', and what @\/health@ and @\/peers@ say of the peers, the
+--   node of the operator, the consensus, the validation and the sources of
+--   the mempool through t'NodeHealth'. Both are built in
+--   "Haskoin.Store.Manager.Node", from the peer-to-peer node for now, so
+--   that the store can follow a bitcoind instead with no change here. Only
+--   the publishing of transactions still reaches the peers themselves.
+--
 -- * __Compatibility endpoints ease migration.__ The @\/blockchain\/@ endpoints
 --   follow the Blockchain.info API so that existing wallets can switch to a
 --   self-hosted server with few changes.
@@ -3988,7 +3997,7 @@ handlePeers st _ =
 --
 -- The body has one field that is not of t'HealthCheck': @validation@, what
 -- the store validates and from which height this database validated its
--- chain ('validationStatus'). The type of the body is in
+-- chain ('Haskoin.Store.Validate.Status.validationStatus'). The type of the body is in
 -- haskoin-store-data, and a client made with it reads the rest and passes
 -- over the field.
 --
@@ -4055,8 +4064,9 @@ handleHealth st _ =
     -- Redis is mandatory: the answer always says whether it answers. The
     -- database is read every five seconds by a thread of its own
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
-    -- How the store stands with the mempool of its nodes is what the path
-    -- into the pool last said ("Haskoin.Store.Ingest.Run").
+    -- How the store stands with the mempool of its nodes, and the
+    -- consensus, are what the parts that take them from the network say
+    -- now (t'NodeHealth').
     let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, peers, network, version, time, warnings} = h
     return
       HealthCheck

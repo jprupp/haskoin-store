@@ -64,6 +64,10 @@
 -- * "Haskoin.Store.BlockStore": the process that imports blocks and
 --   transactions.
 -- * "Haskoin.Store.Web": the REST API server.
+-- * "Haskoin.Store.ChainView" and "Haskoin.Store.NodeHealth": what the
+--   web server reads of the chain and of the node, as records of
+--   functions that "Haskoin.Store.Manager.Node" builds, so that the source
+--   of the chain can change with no change to the readers.
 --
 -- = Purpose
 --

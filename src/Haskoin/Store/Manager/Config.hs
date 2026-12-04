@@ -68,8 +68,9 @@ data StoreConfig = StoreConfig
     blocks :: !FilePath,
     -- | the settled files: their folder, where a bootstrap leaves its
     -- hand-over ("Haskoin.Store.TipLayer.Start"), and the depth and the
-    -- interval of the folds ('settledConfig' has the defaults); 'Nothing'
-    -- for a store that holds the whole chain in its database
+    -- interval of the folds ('Haskoin.Store.TipLayer.Fold.settledConfig'
+    -- has the defaults); 'Nothing' for a store that holds the whole chain
+    -- in its database
     settled :: !(Maybe SettledConfig),
     -- | network constants
     net :: !Network,

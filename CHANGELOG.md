@@ -148,6 +148,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The log is the store's own, `Haskoin.Store.Log`, with the same lines
   as before: the logger of haskoin-node came into the store. The
   peer-to-peer node of haskoin-node gets it through `nodeLogger`.
+- **A seam between the readers of a store and the source of its chain.**
+  The web server and the queries by time read the chain only through
+  `ChainView` (the best header, a header at a height, the block at a
+  time), and `/health` and `/peers` read the peers, the node of the
+  operator, the consensus, the validation and the sources of the mempool
+  only through `NodeHealth`. Both are records of functions built in one
+  place, `Haskoin.Store.Manager.Node`, from the peer-to-peer node, so that
+  a store that follows a bitcoind replaces them there. The manager is in
+  two halves: `Manager.Fleet` (the database, Redis, the fleet), which
+  stays, and `Manager.Node` (the node, the validation, the path into the
+  pool), with the configuration in `Manager.Config`. `Store` has the new
+  fields `chainView` and `nodeHealth`, and its fields `peerMgr`, `chain`,
+  `ingest`, `connect`, `validation` and `nodeLinks` moved into `node`.
+  `Haskoin.Store.Web` no longer exports `nodeLinks`, and
+  `Haskoin.Store.XPub.inSync`, which nothing called, is gone. No answer
+  of the API changes.
 - The size of the keeper's mempool is counted as it changes, where it was
   counted over the whole map at each transaction judged: a load of 100,000
   transactions took 175 seconds on Bitcoin, and takes 22.
