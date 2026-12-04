@@ -25,10 +25,7 @@
 -- whose health fails, so that it takes no turn) stops renewing, and the
 -- next store to ask after the lease ran out takes the keeping.
 --
--- Which mempool the keeper writes depends on how the store takes its
--- transactions: a store of peers judges them with a mempool of its own
--- ("Haskoin.Store.Fleet.Keeper"), and a store that follows a node writes
--- its node's mempool ("Haskoin.Store.Mirror.Run").
+-- The keeper writes its node's mempool ("Haskoin.Store.Mirror.Run").
 --
 -- = Why a lease in Redis
 --

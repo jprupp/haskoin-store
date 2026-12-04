@@ -285,7 +285,7 @@ size_t haskoin_store_scan_blocks(
  *
  * The format of the undo data is the one of Bitcoin Core 32.1
  * (CBlockUndo, TxInUndoFormatter, ScriptCompression), which
- * Haskoin.Validation.NodeFiles describes. The short forms of a script
+ * Haskoin.Store.NodeFiles describes. The short forms of a script
  * are read as far as the address key needs: forms 0 and 1 give the script
  * of a key hash and of a script hash, and forms 2 to 5 are a script that
  * pays to a bare public key, which has no address. So nothing here

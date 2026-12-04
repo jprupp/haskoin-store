@@ -311,9 +311,9 @@ instance Serialize Replaced where
   get = Replaced <$> get <*> get
 
 -- | Blocks for which a t'Replaced' is kept: 2016, two weeks of blocks of ten
--- minutes, as long as a mempool keeps a transaction by default
--- (@--mempool-timeout@). A wallet that has not looked for two weeks finds
--- the transaction unknown.
+-- minutes, as long as the nodes keep a transaction in their mempool by
+-- default (@-mempoolexpiry@, 336 hours). A wallet that has not looked for
+-- two weeks finds the transaction unknown.
 replacedKept :: BlockHeight
 replacedKept = 2016
 

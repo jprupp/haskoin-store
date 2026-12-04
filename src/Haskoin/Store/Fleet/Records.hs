@@ -7,51 +7,39 @@
 -- Portability : POSIX
 --
 -- The mempool of the keeper, kept in the store's own database: one record
--- for each transaction, with the time it entered, so that the pool of the
--- fleet survives what Redis does not. @docs\/mempool.md@ ("When Redis
--- loses its data") says why, in plain words.
+-- for each transaction that the keeper put into the pool of the fleet,
+-- with the time it entered, so that the pool survives what Redis does not
+-- and what the node forgets. @docs\/mempool-mirror.md@ says how the mirror
+-- uses them.
 --
 -- = The problem
 --
--- The pool of the fleet lives in Redis, and the keeper holds the mempool
--- of the node in memory ("Haskoin.Store.Fleet.Keeper"). When Redis loses
--- its data (a new Valkey for an upgrade, a deleted dump, a crash with a
--- snapshot of some minutes before), the pool could only come back from
--- the sources of the stores. A store that serves has often none: a peer
--- of Bitcoin Core refuses @mempool@ without Bloom filters, and a peer
--- announces a transaction once. So the pool stayed short until its
--- transactions were mined, for hours or days.
+-- The pool of the fleet lives in Redis, and the keeper mirrors the mempool
+-- of its node into it ("Haskoin.Store.Mirror.Run"). When Redis loses its
+-- data (a new Valkey for an upgrade, a deleted dump, a crash with a
+-- snapshot of some minutes before), the mirror reads the node's mempool
+-- again; but when the node lost its own (a node killed, started without
+-- @mempool.dat@), what neither has would be gone until it was sent again.
 --
 -- = What this is
 --
--- Bitcoin Core keeps its mempool in the file @mempool.dat@ and judges it
--- again when it starts. The keeper does the same with these records:
+-- Bitcoin Core keeps its mempool in the file @mempool.dat@. The keeper
+-- does the same with these records:
 --
--- 1. __Written through.__ Each step of the mempool that changes it (a
---    transaction judged, a block, a reorganisation, a load) writes what
---    entered and what left in one batch of RocksDB, right after the
---    mempool decided and before the pool in Redis is told. So the records
---    never lack what the view was told by this store.
--- 2. __Read back__ whenever the keeper starts from the pool: when it takes
---    the keeping, when Redis lost its data, when the pool was started
---    again ('toJudge'). Nothing is taken at its word: every record is
---    judged again, as a transaction of the view is, so that a record that
---    a block confirmed since, or that conflicts with the chain, or that
---    is too old, leaves.
--- 3. __Made equal to the mempool__ after each load ('reconcileOps').
+-- 1. __Written through.__ Each transaction that the pool took, and each
+--    that left it, is written in one batch of RocksDB ('changeOps'), right
+--    after the pool took it or let it go.
+-- 2. __Read back__ by the mirror when it reads what the store keeps
+--    ('readRecords', 'readRecord'): what the node lacks of them goes back
+--    to the node, which judges it again, parents first.
 --
 -- = The invariant
 --
--- While a store keeps the pool, its records are its mempool as of the
--- last step that the mempool took. A step that fails after it wrote (the
--- tip moved under it) leaves the records a step ahead of a mempool that
--- will take the same step again; the next load makes them equal anyway.
--- A store that does not keep the pool has the records of the mempool it
--- held when it last let the keeping go, or none: it writes nothing then,
--- and its records do not drift, they wait. Only the keeper writes,
--- because only the keeper sees every change of the mempool: the other
--- stores read the pool in Redis when they answer and are told of no
--- change.
+-- While a store keeps the pool, its records are what it put into the pool
+-- and has not seen leave. A store that does not keep the pool has the
+-- records of the pool it held when it last let the keeping go, or none: it
+-- writes nothing then, and its records do not drift, they wait. Only the
+-- keeper writes, because only the keeper sees every change of the pool.
 --
 -- = Where they are kept
 --
@@ -100,8 +88,6 @@ module Haskoin.Store.Fleet.Records
 
     -- * Following the mempool
     changeOps,
-    reconcileOps,
-    toJudge,
 
     -- * Pieces
     encodeRecord,
@@ -114,10 +100,7 @@ import Control.Monad (guard, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
-import Data.HashSet (HashSet)
-import Data.HashSet qualified as HashSet
 import Data.Int (Int64)
-import Data.List (sortOn)
 import Data.Serialize
   ( Get,
     Serialize (..),
@@ -224,9 +207,9 @@ decodeRecord k v = do
 -- | Every record of the database, in the order of their keys. Throws
 -- t'CorruptRecord' at the first that cannot be read.
 --
--- They are all in memory at once, for the load that judges them: a
--- mempool of 300,000 transactions takes about 100 MB of records for the
--- length of a load, as its view in Redis does when the keeper reads it.
+-- They are all in memory at once, for the reading of the mirror that
+-- takes them: a mempool of 300,000 transactions takes about 100 MB of
+-- records for the length of a reading.
 readRecords :: DB -> IO [Record]
 readRecords db =
   withIterConfig db Nothing def {upperBound = prefixUpperBound prefix} $ \it -> do
@@ -258,30 +241,3 @@ changeOps :: [(Tx, Int64)] -> [TxHash] -> [BatchOp]
 changeOps entered left =
   [Put (encode (RecordKey (txHash t))) (encodeRecord (Record time t)) | (t, time) <- entered]
     <> [Del (encode (RecordKey h)) | h <- left]
-
--- | The writes that make the records equal to a mempool, given the ids that
--- they hold: the transactions that they lack are written, and those that
--- the mempool does not have are deleted. A transaction that both have is
--- left as it is: a load judges a record at the time that it holds, so the
--- mempool has the same.
-reconcileOps :: HashSet TxHash -> [(Tx, Int64)] -> [BatchOp]
-reconcileOps recorded mempool =
-  changeOps
-    [(t, time) | (t, time) <- mempool, not (HashSet.member (txHash t) recorded)]
-    [h | h <- HashSet.toList recorded, not (HashSet.member h held)]
-  where
-    held = HashSet.fromList (map (txHash . fst) mempool)
-
--- | What a load judges: the transactions of the view, each with the time
--- that it entered, and the records, each once, the oldest first. A
--- transaction that both have is taken from the records, which are the
--- keeper's own; the view may have it from another keeper, at another
--- time. Of two at the same time, the view's come first, in their order.
---
--- A child can still come before its parent, at the same second: the load
--- judges such a child again after the others.
-toJudge :: [(Tx, Int64)] -> [Record] -> [(Int64, Tx)]
-toJudge view records = sortOn fst (fromView <> map (\r -> (r.time, r.tx)) records)
-  where
-    recorded = HashSet.fromList [txHash r.tx | r <- records]
-    fromView = [(time, t) | (t, time) <- view, not (HashSet.member (txHash t) recorded)]

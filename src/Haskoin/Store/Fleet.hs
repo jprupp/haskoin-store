@@ -243,8 +243,8 @@ data Wake = Wake
 -- health was still the old one, and without a turn then it waited out the
 -- two seconds with the fleet behind it.
 --
--- A turn reports and moves the tip. It offers no transaction: the path of
--- a transaction into the pool is a machine of its own,
--- "Haskoin.Store.Ingest", which offers each as it comes.
+-- A turn reports and moves the tip. It offers no transaction: the mirror
+-- of the node's mempool is a machine of its own ("Haskoin.Store.Mirror"),
+-- whose runner offers each as it comes.
 turn :: Wake -> Bool
 turn w = w.well && (w.owed || w.block || w.due)

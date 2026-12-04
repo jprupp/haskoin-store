@@ -569,8 +569,12 @@ followerAccept self =
       say self LevelWarn "The node can be followed: following it"
     _ -> return ()
 
--- | The @consensus@ section of @\/health@ in this mode: not sound while the
--- follower is stopped, with why.
+-- | Whether the follower is stopped, and why, in the @consensus@ field
+-- that the present t'Haskoin.Store.Data.HealthCheck' forces: not sound
+-- while the follower is stopped. @\/health@ no longer shows that field
+-- ('Haskoin.Store.NodeHealth.healthBody'); stage 6, which takes the next
+-- haskoin-store-data, removes it, and @following@ of the @node@ section
+-- says the same.
 followerConsensus :: Follower -> STM ConsensusHealth
 followerConsensus self =
   readTVar self.stopped >>= \case

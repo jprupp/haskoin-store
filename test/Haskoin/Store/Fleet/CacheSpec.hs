@@ -362,10 +362,9 @@ restartTest bed = do
 
 -- | The chain moves by more than 'farthest' blocks, and the member that
 -- moves the tip starts the pool again there. It counts the refill in the
--- same turn, before it notes the new tip: the path into the pool reads
--- the tip and then the count ("Haskoin.Store.Ingest.Run"), and said that
--- the mempool was in sync for the turn in which it saw the tip without
--- the emptying. The other member counts it in its next turn, before it
+-- same turn, before it notes the new tip, so that what reads the tip and
+-- then the count never says that the mempool is in sync for a turn in
+-- which it saw the tip without the emptying. The other member counts it in its next turn, before it
 -- notes the tip too.
 farTest :: Bed -> IO ()
 farTest bed = do

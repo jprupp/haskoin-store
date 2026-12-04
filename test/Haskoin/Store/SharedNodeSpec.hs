@@ -351,8 +351,7 @@ commandLine kind = do
               node.zmq,
               "--redis-url",
               valkeyURL p "redis",
-              "--noweb",
-              "--no-listen"
+              "--noweb"
             ]
           ownFolder folder = dir </> folder </> net.name </> "blocks"
           says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
@@ -384,7 +383,7 @@ commandLine kind = do
 -- how it ended, if it did by itself, and every line that it wrote.
 runUntil :: FilePath -> [String] -> (String -> Bool) -> IO (Maybe ExitCode, [String])
 runUntil program args done = do
-  outer <- filter ((`notElem` ["MEMPOOL_WAIT", "NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
+  outer <- filter ((`notElem` ["NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
   (_, Just out, Just err, process) <-
     createProcess (proc program args) {std_out = CreatePipe, std_err = CreatePipe, env = Just outer}
   seen <- newIORef []

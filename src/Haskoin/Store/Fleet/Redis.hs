@@ -381,7 +381,7 @@ advance tell conn keys tsize clock seen target how (path, token) =
 -- block, moves the tip under the reads that are under way. Each reader
 -- catches it where it reads, and gives it the meaning that it needs: a
 -- request is answered again from the new tip, an offer is told to come
--- again ('Haskoin.Store.Ingest.Again'), the keeper tries at its next turn,
+-- again ('Haskoin.Store.Fleet.Member.Again'), the keeper tries at its next turn,
 -- and a read of one body reads again at the new tip
 -- ('Haskoin.Store.Fleet.Member.memberPoolBody'). A reader that lets it
 -- out of a thread that is linked to the store stops the whole store, as

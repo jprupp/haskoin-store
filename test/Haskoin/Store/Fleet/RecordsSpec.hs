@@ -16,8 +16,6 @@ module Haskoin.Store.Fleet.RecordsSpec (spec) where
 import Control.Exception (Exception (..))
 import Control.Monad (forM_)
 import Data.ByteString qualified as B
-import Data.HashSet qualified as HashSet
-import Data.Int (Int64)
 import Data.List (isInfixOf, sort)
 import Data.Serialize (encode)
 import Database.RocksDB (BatchOp (..))
@@ -60,16 +58,6 @@ spec = describe "the records of the mempool in the database" $ do
       held <- readRecords db.db
       ids [r.tx | r <- held] `shouldBe` ids [b]
 
-  it "are made equal to the mempool, whatever they held" $
-    property . withMaxSuccess 20 . forAll (sublists 30) $ \(recorded, mempool) -> ioProperty . withDb $ \db -> do
-      R.write db.db (changeOps [(t, 5) | t <- recorded] [])
-      R.write db.db (reconcileOps (HashSet.fromList (ids recorded)) [(t, 7) | t <- mempool])
-      held <- readRecords db.db
-      let kept = HashSet.fromList (ids recorded)
-          timeOf t = if HashSet.member (txHash t) kept then 5 else 7 :: Int64
-      return $
-        sort [(txHash r.tx, r.time) | r <- held] === sort [(txHash t, timeOf t) | t <- mempool]
-
   it "fail loudly, naming the key, for a record that cannot be read" $
     withDb $ \db -> do
       [a, b] <- generate (vectorOf 2 (arbitraryTx btc))
@@ -95,43 +83,9 @@ spec = describe "the records of the mempool in the database" $ do
         R.write db.db [Del key]
       readRecords db.db `shouldReturn` []
 
-  describe "what a load judges" $ do
-    it "is every transaction of the view and of the records once, the oldest first" $
-      property . forAll (sublists 30) $ \(inView, inRecords) ->
-        forAll (vectorOf (length inView) (choose (0, 100))) $ \viewTimes ->
-          forAll (vectorOf (length inRecords) (choose (0, 100))) $ \recordTimes ->
-            let view = zip inView viewTimes
-                records = zipWith (flip Record) inRecords recordTimes
-                judged = toJudge view records
-                recordedTime = [(txHash r.tx, r.time) | r <- records]
-                expected =
-                  sort $
-                    recordedTime
-                      <> [(txHash t, time) | (t, time) <- view, txHash t `notElem` map fst recordedTime]
-             in conjoin
-                  [ map fst judged === sort (map fst judged),
-                    sort [(txHash t, time) | (time, t) <- judged] === expected
-                  ]
-
-    it "puts the view first, of two at the same second" $ do
-      [a, b] <- generate (vectorOf 2 (arbitraryTx btc))
-      ids (map snd (toJudge [(a, 3)] [Record 3 b])) `shouldBe` ids [a, b]
   where
     net = btcRegTest
     withDb :: (DatabaseReader -> IO a) -> IO a
     withDb = withSystemTempDirectory "haskoin-store-records-" . flip (openLayered net)
     ids :: [Tx] -> [TxHash]
     ids = map txHash
-    -- two sets of distinct transactions that overlap: those recorded and
-    -- those of the mempool
-    sublists n = do
-      txs <- uniq <$> vectorOf n (arbitraryTx btc)
-      a <- sublistOf txs
-      b <- sublistOf txs
-      return (a, b)
-    uniq = go HashSet.empty
-      where
-        go _ [] = []
-        go seen (t : ts)
-          | HashSet.member (txHash t) seen = go seen ts
-          | otherwise = t : go (HashSet.insert (txHash t) seen) ts

@@ -280,7 +280,7 @@ importBlock :: Writer -> Block -> BlockNode -> IO (BlockData, [TxData])
 importBlock wr b n = do
   checkNewBlock wr b n
   (pb, preparing) <- stopwatch (prepareBlock (writerNet wr) b)
-  (kinds, reading) <- stopwatch (readAheadBlock wr pb [])
+  (kinds, reading) <- stopwatch (readAheadBlock wr pb)
   ((done, spent), applying) <- stopwatch (applyBlock wr b n pb (getUnspent wr))
   forM_ (ownFiles (writerReader wr)) $ \bf -> keepBlock wr bf b n (CoinChanges (mapMaybe coin spent) [])
   noteBlockTimes wr preparing reading kinds applying
@@ -432,13 +432,11 @@ prepareTx net tx =
 -- being read (@addChainTx@). It says how long the read took, as
 -- t'ReadTimes'.
 --
--- The second list is of outputs that validation looks up besides
--- ('Haskoin.Store.Validate.neededCoins'): they are read with the others.
-readAheadBlock :: Writer -> PreparedBlock -> [OutPoint] -> IO ReadTimes
-readAheadBlock wr pb more
+readAheadBlock :: Writer -> PreparedBlock -> IO ReadTimes
+readAheadBlock wr pb
   | not (readsAhead wr) = return noReads
   | otherwise = do
-      (_, unspentReads) <- stopwatch (readAheadUnspents wr (outside <> more))
+      (_, unspentReads) <- stopwatch (readAheadUnspents wr outside)
       return ReadTimes {unspentReads, spenderReads = 0, balanceReads = 0}
   where
     made = H.fromList (map (.txid) pb.txs)

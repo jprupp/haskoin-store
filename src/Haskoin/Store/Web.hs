@@ -968,9 +968,9 @@ serveWeb config serve = do
     -- thousands of small blocks a second, and a check for each would be
     -- work for nothing, so there is a tenth of a second between two.
     --
-    -- It is run at once too when the path into the pool says otherwise of
-    -- the mempool: after a long move of the chain it says @syncing@ as
-    -- soon as the store knows of the move ("Haskoin.Store.Ingest"), and
+    -- It is run at once too when the mirror says otherwise of the
+    -- mempool: after a long move of the chain it says @syncing@ as soon
+    -- as the store knows of the move ("Haskoin.Store.Mirror.Run"), and
     -- the blocks of the check, which the store does not have yet, are to
     -- say the same at the same moment, not up to a second later.
     healthCheckLoop v up misses saidWell saidRedis pinged newBlock =

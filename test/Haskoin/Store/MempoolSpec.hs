@@ -401,11 +401,10 @@ reorganise bed depth between = do
 
 -- | A store that follows its node, started again on a database at the
 -- tip. The RPC says when it has named the whole
--- mempool of the node ("Haskoin.Store.Ingest"): the store says that its
--- mempool is in sync as soon as it has taken in what the node named, and
--- not after the time that a peer is given to name it, twenty seconds by
--- default. A regtest that waited for that before each of its tests took
--- four times as long. It prints the time, which the report of the change
+-- mempool of the node ("Haskoin.Store.Mirror.Run"): the store says that
+-- its mempool is in sync as soon as it has taken in what the node named,
+-- with no time to wait for. A regtest that waited twenty seconds for that
+-- before each of its tests took four times as long. It prints the time, which the report of the change
 -- quotes.
 readyAtOnce :: Bed -> IO ()
 readyAtOnce bed = withRamDir $ \dir -> do
