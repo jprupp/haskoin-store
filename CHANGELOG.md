@@ -276,6 +276,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   model checker; the run is kept as a test, and a new world, one
   transaction with two sources and a pool that fails, finds it in every
   order of events.
+- **A fold no longer reads the whole table of blocks.** It read
+  `blocks.dat` whole and indexed the hash of every block, for the record
+  of the block of each settled output that the folded blocks spend: a
+  table of the whole chain for the minute of each fold (77 MiB on the
+  testnet4 of Bitcoin Cash, 0.22 GB on mainnet). It reads each such
+  record at its place now, 180 bytes, as it reads the place of the
+  transaction in `txs.dat` (`foldFacts` of `Haskoin.Store.TipLayer.Fold`).
 - **A generation of the settled files no longer holds a table of the whole
   chain of its own.** Each generation that a reader opened read its table
   of blocks whole, some 228 bytes a block (77 MiB on the testnet4 of

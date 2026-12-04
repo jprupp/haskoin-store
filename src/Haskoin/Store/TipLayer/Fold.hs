@@ -121,7 +121,7 @@ import Haskoin.Store.Database.Types
 import Haskoin.Store.Database.Writer
 import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Files.Address.Record (Output (..))
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blocksTable)
+import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), decodeEntry, entrySize)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..), decodeManifest, fileNameText)
 import Haskoin.Store.Settled.Files.Txids (encodeTxid, idPrefix)
 import Haskoin.Store.Settled.Files.Txs (decodeTxPlace, txPlaceOffset, txPlaceSize)
@@ -362,12 +362,18 @@ data Numbered = Numbered !Word32 !Word64 !(VU.Vector Word32)
 -- transactions. What it spends comes from the records of its
 -- transactions, and where each spent output was made from
 -- t'Haskoin.Store.Database.Types.SpentKey': the number of a settled
--- output is then arithmetic on the table of blocks and one read of
--- @txs.dat@, with no search of an id.
+-- output is then arithmetic on the record of its block in @blocks.dat@
+-- and one read of @txs.dat@, with no search of an id.
+--
+-- The record is read from the file at its place, as the place in
+-- @txs.dat@ is: a read of 180 bytes for each settled output that the
+-- blocks spend. The fold once read the whole table into memory and
+-- indexed its hashes, which it does not use: a table of the whole chain
+-- for the minute of each fold, 77 MiB on the testnet4 of Bitcoin Cash and
+-- 0.22 GB on mainnet, beside those of the generations open.
 foldFacts :: Writer -> FilePath -> Manifest -> [BlockData] -> IO Facts
-foldFacts wr folder manifest blocks = do
-  table <- B.readFile (folder </> fileNameText manifest.blocks)
-  settled <- either (throwIO . FilesFailed) return (blocksTable (fromIntegral manifest.height + 1) table)
+foldFacts wr folder manifest blocks =
+  withBinaryFile (folder </> fileNameText manifest.blocks) ReadMode $ \settled ->
   withBinaryFile (folder </> fileNameText manifest.txs) ReadMode $ \txs -> do
     (_, _, _, parts) <- foldM (one settled txs) (manifest.txCount, manifest.outputCount, Map.empty, []) blocks
     let ordered = reverse parts
@@ -451,7 +457,7 @@ foldFacts wr folder manifest blocks = do
     -- the output among those of its block, and the number of the first
     -- output of that block
     placeOf ::
-      Blocks ->
+      Handle ->
       Handle ->
       Map.Map BlockHeight Numbered ->
       BlockHeight ->
@@ -461,7 +467,8 @@ foldFacts wr folder manifest blocks = do
     placeOf settled txs numbered at made index = case made of
       BlockRef {height, position}
         | height <= manifest.height -> do
-            entry <- maybe (missing at) return (blockAt settled height)
+            hSeek settled AbsoluteSeek (fromIntegral height * fromIntegral entrySize)
+            entry <- B.hGet settled entrySize >>= either (throwIO . FilesFailed) return . decodeEntry
             let number = entry.firstTx + position
             hSeek txs AbsoluteSeek (fromIntegral (txPlaceOffset number))
             place <- B.hGet txs txPlaceSize >>= either (throwIO . FilesFailed) return . decodeTxPlace
