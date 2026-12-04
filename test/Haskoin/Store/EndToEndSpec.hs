@@ -38,6 +38,7 @@ import Haskoin (BlockHeight, Network, XPubKey, addrToText, deriveXPubKey, makeXP
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store (StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Bootstrap
+import Haskoin.Store.Bootstrap.Model (fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, tokens, varied)
 import Haskoin.Store.Common (childKey, deriveFunction)
 import Haskoin.Store.Data (DeriveType (..))
@@ -110,8 +111,8 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
   void (generateTo node 8 miner)
   withSystemTempDirectory "haskoin-store-end-to-end" $ \dir -> do
     copyBlocks p kind (dir </> "node")
-    let settings = settingsIn net (dir </> "node") (dir </> "boot") (asked net node)
-    handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
+    let settings = settingsIn net (dir </> "boot") (asked net node)
+    handOver <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ())
     withTestLog $ \logger recent -> do
       -- each store is a fleet of its own, with a Valkey of its own: a
       -- store without one answers 503 to every route

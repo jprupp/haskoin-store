@@ -2,6 +2,11 @@ module Haskoin.Store.BootstrapSpec (spec) where
 
 import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM, forM_, when)
+import Data.Maybe (isJust)
+import Database.RocksDB.Query (retrieve)
+import Haskoin.Store.BlockFiles (StoreBlocks (..), closeBlockReader, openNodeReader)
+import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..))
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Data.ByteString qualified as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Bits (xor)
@@ -14,20 +19,30 @@ import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Database.BlockIndex (getRawBlock, openStoreBlockFiles)
-import Haskoin.Store.Database.Reader (withLayeredReader)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Settled.RegtestData (changeByte, regtestFiles, withFolderOf)
 import Haskoin.Store.Settled.Build.Step (Step (..))
-import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory
+  ( createDirectory,
+    doesDirectoryExist,
+    doesFileExist,
+    listDirectory,
+    removePathForcibly,
+    renameFile,
+  )
 import System.FilePath ((</>))
 import Test.Hspec
 
--- | The settings of a bootstrap from a folder of a node into folders
--- under another.
+-- | The settings of a bootstrap that reads a folder of a node in place,
+-- into folders under another. The node is a copy of the regtest folder
+-- with a block index made here ('withNodeFolder'), and its flush makes
+-- the log of that index grow, as the flush of a node does
+-- ("Haskoin.Store.Node.Watch").
 settingsIn :: FilePath -> FilePath -> Int -> Settings
 settingsIn node out margin =
   Settings
     { net = btcRegTest,
-      source = NodeFolder node,
+      source = NodeFolder SharedFolder {blocks = node, index = node </> "index"} (flushOf node),
       blocksDir = out </> "blocks",
       indexDir = out </> "index",
       buildDir = out </> "build",
@@ -40,12 +55,35 @@ settingsIn node out margin =
       keepTemporary = False
     }
 
+-- | What the flush of a node does to its block index: its log grows.
+flushOf :: FilePath -> IO (Either String ())
+flushOf node = Right <$> B.appendFile (node </> "index" </> "000003.log") "+"
+
+-- | What a start of a node does to its block index: a new manifest.
+restart :: FilePath -> IO ()
+restart node = renameFile (node </> "index" </> "MANIFEST-000002") (node </> "index" </> "MANIFEST-000004")
+
+-- | A copy of the regtest folder with a block index, as a node keeps it.
+withNodeFolder :: (FilePath -> IO a) -> IO a
+withNodeFolder action =
+  withFolderOf regtestFiles $ \node -> do
+    createDirectory (node </> "index")
+    B.writeFile (node </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (node </> "index" </> "000003.log") "log"
+    action node
+
+-- | The names and the bytes of the block and undo files of a folder.
+filesOf :: FilePath -> IO [(FilePath, B.ByteString)]
+filesOf dir = do
+  names <- sort . filter (/= "index") <$> listDirectory dir
+  forM names (\name -> (name,) <$> B.readFile (dir </> name))
+
 spec :: Spec
 spec = describe "bootstrap from the folder of a node" $ do
   it "leaves the same coins with the coins beside the address file, at 8 GiB, as after it, at 2 GiB" $
     -- The coins run beside step 4 of the settled files when the budget
     -- is three times what they hold (coinsBeside): 2.5 GiB on 2 cores
-    withFolderOf regtestFiles $ \node -> do
+    withNodeFolder $ \node -> do
       let run gibibytes = withFolderOf [] $ \out -> do
             let settings = (settingsIn node out 100) {memory = Just (gibibytes * 1024 * 1024 * 1024)}
             result <- bootstrap settings (\_ -> pure ())
@@ -56,7 +94,7 @@ spec = describe "bootstrap from the folder of a node" $ do
       withTwo <- run 2
       (withEight == withTwo) `shouldBe` True
   it "leaves the coins of a replay, their commitment, and files that the store opens" $
-    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
       blocks <- chainOf btcRegTest node
       events <- newIORef (0 :: Int)
       let settings = settingsIn node out 100
@@ -73,24 +111,82 @@ spec = describe "bootstrap from the folder of a node" $ do
       (sort inDb == Map.toAscList model) `shouldBe` True
       readIORef events >>= (`shouldSatisfy` (> 10))
       doesDirectoryExist settings.buildDir `shouldReturn` False
-      -- the storage module opens the folder with the key of the node, and
-      -- serves every block of the files, those above the end height too
+      -- the database reads the blocks in the node's folder, up to the end
+      -- height: those above come from the node to the tip layer. No
+      -- folder of the store's own was made
       opened settings.dbDir $ \reader -> do
-        storeFiles <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
-        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock storeFiles (headerHash block.header)
-        length (filter (== Nothing) served) `shouldBe` 0
+        retrieve reader.db BlockModeKey `shouldReturn` Just (SharedFilesMode node (node </> "index"))
+        files <- either (fail . show) pure =<< openNodeReader btcRegTest node
+        let inPlace = reader {blockFiles = Just (NodeBlocks files)}
+        served <- forM blocks $ \(h, block) -> (h,) . isJust <$> getRawBlock inPlace (headerHash block.header)
+        closeBlockReader files
+        [h | (h, False) <- served] `shouldBe` [h | (h, _) <- blocks, h > handOver.height]
+      doesDirectoryExist settings.blocksDir `shouldReturn` False
       -- a second start does nothing
       again <- bootstrap settings (\_ -> modifyIORef' events (+ 1000000))
       fmap (.commitment) again `shouldBe` Right handOver.commitment
       readIORef events >>= (`shouldSatisfy` (< 1000000))
+  it "reads the node's block and undo files in place, and changes nothing in them" $
+    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
+      before' <- filesOf node
+      _ <- either (fail . describeFailure) pure =<< bootstrap (settingsIn node out 10) (\_ -> pure ())
+      filesOf node `shouldReturn` before'
+  it "with files of the store's own, serves every block of the files, those above the end height too" $
+    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
+      blocks <- chainOf btcRegTest node
+      let settings = settingsIn node out 100
+      handOver <- either (fail . describeFailure) pure =<< fromCopy node settings (\_ -> pure ())
+      model <- either fail pure (replay btcRegTest handOver.height blocks)
+      handOver.commitment `shouldBe` commitmentOf btcRegTest model
+      -- the storage module opens the folder with the key of the node
+      opened settings.dbDir $ \reader -> do
+        retrieve reader.db BlockModeKey `shouldReturn` Just OwnFilesMode
+        storeFiles <- openStoreBlockFiles (\_ -> pure ()) (blockFilesConfig btcRegTest settings.blocksDir) reader
+        served <- forM blocks $ \(_, block) -> fmap B.length <$> getRawBlock storeFiles (headerHash block.header)
+        length (filter (== Nothing) served) `shouldBe` 0
+  describe "of a node's folder read in place" $ do
+    it "stops, before the database, when the node started again since its first start" $
+      withNodeFolder $ \node -> withFolderOf [] $ \out -> do
+        let settings = settingsIn node out 100
+            -- the node starts again once the settled files are built
+            restartAt = \case
+              EndHeight _ _ -> restart node
+              _ -> pure ()
+        bootstrap settings restartAt >>= \case
+          Left failure@(NodeFilesChanged _ folders) -> do
+            folders `shouldBe` [settings.buildDir, settings.indexDir]
+            describeFailure failure `shouldSatisfy` isInfixOf settings.indexDir
+          other -> expectationFailure ("not the failure expected: " <> show (fmap (.height) other))
+        doesDirectoryExist settings.dbDir `shouldReturn` False
+        -- the folders of the steps removed, as the failure says, a
+        -- bootstrap of the new instance completes
+        mapM_ removePathForcibly [settings.buildDir, settings.indexDir]
+        fmap (.height) <$> bootstrap settings (\_ -> pure ()) >>= (`shouldSatisfy` either (const False) (const True))
+    it "stops, before the database, when no flush of the node is seen, or the node refuses to flush" $
+      withNodeFolder $ \node -> do
+        let stopsWith flush expected = withFolderOf [] $ \out -> do
+              let folder = SharedFolder node (node </> "index")
+                  settings = (settingsIn node out 100) {source = NodeFolder folder flush}
+              result <- bootstrap settings (\_ -> pure ())
+              either expected (const False) result `shouldBe` True
+              doesDirectoryExist settings.dbDir `shouldReturn` False
+        stopsWith (pure (Right ())) $ \case
+          NodeFilesChanged _ _ -> True
+          _ -> False
+        stopsWith (pure (Left "refused")) $ \case
+          NodeFailed e -> "refused" `isInfixOf` e
+          _ -> False
+        stopsWith (restart node >> pure (Right ())) $ \case
+          NodeFilesChanged _ _ -> True
+          _ -> False
   it "ends at the best block with no margin" $
-    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
       blocks <- chainOf btcRegTest node
       handOver <- either (fail . describeFailure) pure =<< bootstrap (settingsIn node out 0) (\_ -> pure ())
       model <- either fail pure (replay btcRegTest handOver.height blocks)
       (handOver.height, handOver.commitment) `shouldBe` (maximum (map fst blocks), commitmentOf btcRegTest model)
   it "stops, and keeps its files, when the node says that the coins hash to something else" $
-    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
       let settings = (settingsIn node out 100) {nodeCommitment = Just (\_ _ -> pure (Right "00"))}
       result <- bootstrap settings (\_ -> pure ())
       case result of
@@ -102,7 +198,7 @@ spec = describe "bootstrap from the folder of a node" $ do
       let asked = settings {nodeCommitment = Nothing}
       fmap (.confirmed) <$> bootstrap asked (\_ -> pure ()) `shouldReturn` Right Unconfirmed
   it "names the block when a byte of a block file is wrong" $
-    withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+    withNodeFolder $ \node -> withFolderOf [] $ \out -> do
       changeByte (node </> "blk00002.dat") 5000
       result <- bootstrap (settingsIn node out 100) (\_ -> pure ())
       either (const True) (const False) result `shouldBe` True
@@ -112,7 +208,7 @@ spec = describe "bootstrap from the folder of a node" $ do
     -- settled files fail
     forM_ [(lie, gibibytes) | lie <- lies, gibibytes <- [2, 8 :: Int]] $ \((name, lie, digests), gibibytes) ->
       it ("is caught and named when it gives " <> name <> ", at " <> show gibibytes <> " GiB") $
-        withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
+        withNodeFolder $ \node -> withFolderOf [] $ \out -> do
           (height, spender) <- plantUndo btcRegTest node 140 lie
           let settings = (settingsIn node out 100) {memory = Just (gibibytes * 1024 * 1024 * 1024)}
           result <- bootstrap settings (\_ -> pure ())
@@ -126,7 +222,7 @@ spec = describe "bootstrap from the folder of a node" $ do
             Left failure -> (digests, describeFailure failure) `shouldBe` (False, describeFailure failure)
           doesDirectoryExist (out </> "db") `shouldReturn` False
   it "gives the same coins and the same files when it is stopped at any step and started again" $
-    withFolderOf regtestFiles $ \node -> do
+    withNodeFolder $ \node -> do
       blocks <- chainOf btcRegTest node
       whole <- withFolderOf [] $ \out -> do
         handOver <- either (fail . describeFailure) pure =<< bootstrap (settingsIn node out 100) (\_ -> pure ())
@@ -167,13 +263,13 @@ spec = describe "bootstrap from the folder of a node" $ do
       _ -> script
     stops :: [(String, Event -> Bool)]
     stops =
-      [ ("the end of the take", \case StepDone TakeStep _ -> True; _ -> False),
-        ("the end of the scan", \case StepDone (BuildStep ScanStep) _ -> True; _ -> False),
+      [ ("the end of the scan", \case StepDone (BuildStep ScanStep) _ -> True; _ -> False),
         ("the end of the join", \case StepDone (BuildStep SpendersStep) _ -> True; _ -> False),
         ("the end of the settled files", \case EndHeight _ _ -> True; _ -> False),
         ("the end of the headers", \case StepDone HeadersStep _ -> True; _ -> False),
         ("inside the coins", \case Progress CoinsStep _ _ -> True; _ -> False),
         ("the end of the coins", \case Hashed _ _ -> True; _ -> False),
+        ("the end of the flush", \case StepDone FlushStep _ -> True; _ -> False),
         ("the check", \case Checked _ -> True; _ -> False),
         ("inside the load", \case Progress LoadStep _ _ -> True; _ -> False),
         ("the end of the load", \case StepDone LoadStep _ -> True; _ -> False),

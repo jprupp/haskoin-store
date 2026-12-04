@@ -30,7 +30,7 @@ import Haskoin
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Model (chainOf)
+import Haskoin.Store.Bootstrap.Model (chainOf, fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (copyBlocks, varied, withNode)
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
@@ -91,14 +91,15 @@ import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
 
-settingsIn :: FilePath -> FilePath -> Int -> Settings
+settingsIn :: FilePath -> Int -> Settings
 settingsIn = settingsOn btcRegTest
 
-settingsOn :: Network -> FilePath -> FilePath -> Int -> Settings
-settingsOn net node out margin =
+settingsOn :: Network -> FilePath -> Int -> Settings
+settingsOn net out margin =
   Settings
     { net,
-      source = NodeFolder node,
+      -- a copy of the node's folder, which 'fromCopy' makes
+      source = OwnFiles,
       blocksDir = out </> "blocks",
       indexDir = out </> "settled",
       buildDir = out </> "build",
@@ -211,8 +212,8 @@ spec = describe "the fold of a store" $ do
   it "starts from a bootstrap with the unspent outputs, key for key, of a store that imported the whole chain" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn node (out </> "lower") 125
-      _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      let lower = settingsIn (out </> "lower") 125
+      _ <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
       taken <- withStoreOf lower $ \db -> follow db lower.indexDir chain >> dump db (unspentCF db.db)
       let none = Nothing
       whole <- withLayeredReader btcRegTest 20 20 (out </> "whole") True none none none none none none $
@@ -234,10 +235,10 @@ spec = describe "the fold of a store" $ do
   it "leaves settled files that say what a first build to the new fold height says" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn node (out </> "lower") 125
-          higher = settingsIn node (out </> "higher") 20
-      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
-      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      let lower = settingsIn (out </> "lower") 125
+          higher = settingsIn (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
       new <- withStoreOf lower $ \db -> do
         _ <- follow db lower.indexDir chain
         foldStore btcRegTest db quiet lower.indexDir second.height (\_ -> pure ())
@@ -279,10 +280,10 @@ spec = describe "the fold of a store" $ do
     it ("that stops after " <> show stop <> " leaves the files of before, and folds again") $
       withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
         chain <- chainOf btcRegTest node
-        let lower = settingsIn node (out </> "lower") 125
-            higher = settingsIn node (out </> "higher") 20
-        _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
-        second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+        let lower = settingsIn (out </> "lower") 125
+            higher = settingsIn (out </> "higher") 20
+        _ <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
+        second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
         earlier <- manifestAt lower.indexDir 0 >>= said lower.indexDir
         names <- sort <$> listDirectory lower.indexDir
         withStoreOf lower $ \db -> do
@@ -317,8 +318,8 @@ spec = describe "the fold of a store" $ do
   it "opens each generation after a fold on the table of blocks of the one before, with the folded blocks only" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn node (out </> "lower") 125
-      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
+      let lower = settingsIn (out </> "lower") 125
+      first <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
       withStoreOf lower $ \db -> do
         _ <- follow db lower.indexDir chain
         forM_ [1 .. 5 :: Int] $ \k ->
@@ -349,10 +350,10 @@ spec = describe "the fold of a store" $ do
   it "folds five times in a row, then joins the recent files into the base files of a bootstrap" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn node (out </> "lower") 125
-          higher = settingsIn node (out </> "higher") 20
-      first <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
-      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      let lower = settingsIn (out </> "lower") 125
+          higher = settingsIn (out </> "higher") 20
+      first <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
       joined <- withStoreOf lower $ \db -> do
         _ <- follow db lower.indexDir chain
         forM_ [1 .. 5 :: Int] $ \k ->
@@ -388,10 +389,10 @@ spec = describe "the fold of a store" $ do
   it "that stops after its batch, before its journal goes, keeps the new generation at the next start" $
     withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       chain <- chainOf btcRegTest node
-      let lower = settingsIn node (out </> "lower") 125
-          higher = settingsIn node (out </> "higher") 20
-      _ <- either (fail . describeFailure) pure =<< bootstrap lower (\_ -> pure ())
-      second <- either (fail . describeFailure) pure =<< bootstrap higher (\_ -> pure ())
+      let lower = settingsIn (out </> "lower") 125
+          higher = settingsIn (out </> "higher") 20
+      _ <- either (fail . describeFailure) pure =<< fromCopy node lower (\_ -> pure ())
+      second <- either (fail . describeFailure) pure =<< fromCopy node higher (\_ -> pure ())
       withStoreOf lower $ \db -> do
         _ <- follow db lower.indexDir chain
         -- 'foldStore' without its last step
@@ -422,9 +423,10 @@ spec = describe "the fold of a store" $ do
         withFolderOf [] $ \out -> do
           copyBlocks p kind (out </> "node")
           chain <- chainOf net (out </> "node")
-          let at margin = settingsOn net (out </> "node") (out </> show margin) margin
+          let at margin = settingsOn net (out </> show margin) margin
               (a, b, c) = (at 40, at 25, at 8)
-              boot settings = either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
+              boot settings =
+                either (fail . describeFailure) pure =<< fromCopy (out </> "node") settings (\_ -> pure ())
           _ <- boot a
           toB <- boot b
           toC <- boot c

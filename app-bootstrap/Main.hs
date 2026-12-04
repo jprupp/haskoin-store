@@ -27,7 +27,15 @@ import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf)
+import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCommitmentOf, nodeFlush, nodeLogPath)
+import Haskoin.Store.Node.Locate
+  ( Ask (..),
+    Decision (Share),
+    Reach (..),
+    SharedFolder (..),
+    describeDecision,
+    locateFiles,
+  )
 import Haskoin.Node (withConnection)
 import Haskoin.Store.Bootstrap.Peers (peerSource, phaseName)
 import Haskoin.Store.Bootstrap.Rest (restNode)
@@ -38,7 +46,9 @@ import Haskoin.Store.Settled.Build.Scan (ScanCost (..), Scanned (..))
 import Haskoin.Store.Settled.Build.Spenders (Spent (..), SpendersCost (..))
 import Haskoin.Store.Settled.Build.Txids (TxidsCost (..))
 import Haskoin.Store.Settled.Build.Txids qualified as Txids
-import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Data.ByteString.Char8 qualified as C
+import Network.HTTP.Client (defaultManagerSettings, host, newManager, parseRequest)
+import System.Directory (canonicalizePath)
 import Haskoin.Store.NodeRpc (nodeSession)
 import Options.Applicative
 import System.Environment (getEnvironment)
@@ -114,7 +124,12 @@ options environment = do
                 <> metavar "DIR"
                 <> helpEnv
                   "NODE_BLOCKS"
-                  "The blocks folder of the node; without it, the block files already in the store's folder"
+                  ( unwords
+                      [ "The blocks folder of a node on this machine, read in place: nothing is copied, and the",
+                        "store then reads the same files. Needs --node-rpc. Without it, the block files already",
+                        "in the store's folder"
+                      ]
+                  )
             )
         )
       <*> optionOr
@@ -246,19 +261,38 @@ main = do
   -- the lines of --bench on the threads of the steps after the scan
   threads <- newIORef []
   manager <- newManager defaultManagerSettings
-  -- The chain of the node, when it can be asked: before its files are taken
+  -- The chain of the node, when it can be asked: before its files are read
   best <- case opts.rpc of
     Nothing -> pure Nothing
     Just url ->
       nodeBestBlock session url >>= \case
         Right hash -> pure (Just hash)
         Left e -> hPutStrLn stderr ("The node did not name its best block: " <> e) >> exitFailure
+  -- A node's folder, read in place: checked to be the node's, as the store
+  -- checks it, and the node made to flush once the steps have read it
+  inPlace <- case (opts.nodeBlocks, opts.rpc, best) of
+    (Nothing, _, _) -> pure Nothing
+    (Just path, Just url, Just hash) -> do
+      logPath <- nodeLogPath session url >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
+      reach <- either stop pure (reachOf opts.rpcSocket url)
+      let ask = Ask {network = opts.net, reach, logPath, blocksFolder = Just path, ownFiles = False}
+      locateFiles ask hash >>= \case
+        Share shared -> do
+          blocks <- canonicalizePath shared.blocks
+          index <- canonicalizePath shared.index
+          pure (Just (NodeFolder SharedFolder {blocks, index} (nodeFlush session url)))
+        decision -> stop (describeDecision decision)
+    (Just _, _, _) ->
+      stop . unwords $
+        [ "--node-blocks (or NODE_BLOCKS) needs --node-rpc (or NODE_RPC):",
+          "the folder is read in place while the node runs"
+        ]
   let base = opts.dir </> opts.net.name
       settings =
         Settings
           { net = opts.net,
-            source = case (opts.nodeBlocks, opts.nodeRest) of
-              (Just path, _) -> NodeFolder path
+            source = case (inPlace, opts.nodeRest) of
+              (Just folder, _) -> folder
               (Nothing, Just url) -> NodeRest (restNode manager url) 16
               (Nothing, Nothing)
                 | opts.discover || not (null opts.peers) ->
@@ -338,3 +372,10 @@ main = do
   where
     mb :: Integer -> Double
     mb n = fromIntegral n / 1048576
+    stop message = hPutStrLn stderr message >> exitFailure
+    -- how the RPC is reached, for the rule of "Haskoin.Store.Node.Locate"
+    reachOf socket url = case socket of
+      Just path -> Right (ReachSocket path)
+      Nothing -> case parseRequest url of
+        Just req -> Right (ReachHost (C.unpack (host req)))
+        Nothing -> Left ("The URL of the node's RPC cannot be read: " <> url)

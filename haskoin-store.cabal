@@ -89,7 +89,6 @@ library
       Haskoin.Store.Bootstrap.Peers
       Haskoin.Store.Bootstrap.Rest
       Haskoin.Store.Bootstrap.Spent
-      Haskoin.Store.Bootstrap.Take
       Haskoin.Store.Bootstrap.Tokens
       Haskoin.Store.ChainView
       Haskoin.Store.Common

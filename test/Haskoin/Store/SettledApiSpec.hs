@@ -25,7 +25,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store (Store, StoreConfig (..), runWebSocket, settledConfig, withStore)
-import Haskoin.Store.Bootstrap (Settings (indexDir), bootstrap, describeFailure)
+import Haskoin.Store.Bootstrap (Settings (indexDir), describeFailure)
+import Haskoin.Store.Bootstrap.Model (fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
@@ -66,8 +67,8 @@ compareStores kind = do
       withSystemTempDirectory "haskoin-store-settled-api" $ \dir -> do
         copyBlocks p kind (dir </> "node")
         let out = dir </> "store"
-            settings = (settingsIn net (dir </> "node") out (asked net node)) {indexDir = out </> "settled"}
-        void (either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ()))
+            settings = (settingsIn net out (asked net node)) {indexDir = out </> "settled"}
+        void (either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ()))
         withRamDir $ \synced -> do
           let quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
               granted = grantedBy True kind

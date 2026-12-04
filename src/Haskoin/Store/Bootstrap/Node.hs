@@ -17,8 +17,15 @@
 --
 -- The alternative, a hash of the node's whole set at its tip, would be the
 -- hash of another height: the node keeps running during a bootstrap.
+--
+-- A bootstrap that reads a node's folder in place asks the node two more
+-- things: the path of its log, to check the folder as the store does
+-- ('nodeLogPath', "Haskoin.Store.Node.Locate"), and a flush of its files
+-- to the drive once the steps have read them ('nodeFlush').
 module Haskoin.Store.Bootstrap.Node
   ( nodeBestBlock,
+    nodeLogPath,
+    nodeFlush,
     nodeCommitmentOf,
     commitmentAnswer,
   )
@@ -28,6 +35,7 @@ import Control.Exception (SomeException, displayException, try)
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Functor ((<&>))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (BlockHash, BlockHeight, ChainFamily (..), Network (..), blockHashToHex, hexToBlockHash)
@@ -44,6 +52,46 @@ nodeBestBlock session url =
     Left e -> pure (Left (displayException (e :: SomeException)))
     Right [Right (A.String hex)] -> pure (maybe (Left "the node gave no block hash") Right (hexToBlockHash hex))
     Right _ -> pure (Left "the node gave no block hash")
+
+-- | The path of the node's log, which @getrpcinfo@ gives as @logpath@: the
+-- data directory of the network, where its blocks folder usually is.
+-- 'Nothing' if the node gives none.
+nodeLogPath :: Session -> String -> IO (Either String (Maybe FilePath))
+nodeLogPath session url =
+  try (nodeAnswers session url [("getrpcinfo", [])]) >>= \case
+    Left e -> pure (Left (displayException (e :: SomeException)))
+    Right [Right (A.Object o)] -> pure . Right $ case KeyMap.lookup "logpath" o of
+      Just (A.String path) -> Just (T.unpack path)
+      _ -> Nothing
+    Right _ -> pure (Left "the node did not answer getrpcinfo")
+
+-- | Makes the node write its block and undo files, its coins and its block
+-- index to the drive: @gettxoutsetinfo none@, which both nodes begin with a
+-- flush (@ForceFlushStateToDisk@ in @gettxoutsetinfo@ of
+-- @src\/rpc\/blockchain.cpp@ of Bitcoin Core, before anything else;
+-- @FlushStateToDisk@ there in Bitcoin Cash Node, before the statistics,
+-- whether its index of coin statistics answers or not). The hash type
+-- @none@ asks for no hash. Bitcoin Cash Node refuses the call before its
+-- flush while that index is behind the tip, so a refusal is followed by
+-- the same call without the index (@use_index@ false), which flushes too
+-- and counts the coins itself. Nothing of the answer is read: the flush is
+-- what is asked, whatever the bootstrap compares of the coins.
+nodeFlush :: Session -> String -> IO (Either String ())
+nodeFlush session url =
+  call [A.String "none"] >>= \case
+    Right (Right _) -> pure (Right ())
+    Right (Left _) ->
+      call [A.String "none", A.Null, A.Bool False] <&> \case
+        Right (Right _) -> Right ()
+        Right (Left e) -> Left ("the node refused gettxoutsetinfo: " <> show (A.encode e))
+        Left e -> Left e
+    Left e -> pure (Left e)
+  where
+    call params =
+      try (nodeAnswers session url [("gettxoutsetinfo", params)]) <&> \case
+        Left e -> Left (displayException (e :: SomeException))
+        Right [answer] -> Right answer
+        Right _ -> Left "the node gave no single answer to gettxoutsetinfo"
 
 -- | Asks the node at this address of its RPC for the commitment to its
 -- coins after the block of a height, and gives it as hex, or why there is

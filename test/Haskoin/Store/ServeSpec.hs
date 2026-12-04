@@ -57,7 +57,8 @@ import Haskoin.Store
     settledConfig,
     withStore,
   )
-import Haskoin.Store.Bootstrap (Settings (..), bootstrap, describeFailure)
+import Haskoin.Store.Bootstrap (Settings (..), describeFailure)
+import Haskoin.Store.Bootstrap.Model (fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
@@ -111,8 +112,8 @@ serveTest kind booted =
         if booted
           then do
             copyBlocks p kind (dir </> "node")
-            let settings = settingsIn net (dir </> "node") (dir </> "boot") (asked net source)
-            void (either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ()))
+            let settings = settingsIn net (dir </> "boot") (asked net source)
+            void (either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ()))
             return
               plain
                 { db = settings.dbDir,

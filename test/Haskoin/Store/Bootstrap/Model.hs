@@ -7,6 +7,7 @@ module Haskoin.Store.Bootstrap.Model
     undoPlacesOf,
     plantUndo,
     copyFolder,
+    fromCopy,
     replay,
     commitmentOf,
     coinsOfDb,
@@ -14,7 +15,9 @@ module Haskoin.Store.Bootstrap.Model
   )
 where
 
-import Control.Monad (filterM, foldM, forM)
+import Control.Monad (filterM, foldM, forM, unless)
+import Data.List (isPrefixOf)
+import Haskoin.Store.Bootstrap (Event, Failure, HandOver, Settings (..), Source (..), bootstrap)
 import Data.Bifunctor (first)
 import Data.Maybe (mapMaybe)
 import Data.Serialize qualified as S
@@ -102,6 +105,24 @@ copyFolder from to = do
   createDirectoryIfMissing True to
   names <- filterM (doesFileExist . (from </>)) =<< listDirectory from
   mapM_ (\name -> copyFile (from </> name) (to </> name)) names
+
+-- | A bootstrap from a copy of the files of a node's folder, made in the
+-- folder of the store's block files when it is not there yet, as files of
+-- the store's own ('OwnFiles'). A bootstrap reads only the folder of a
+-- running node in place, and asks it to flush; a static copy of a folder,
+-- which has no node, is given to the store as files of its own, as the
+-- take of the files of a node did before the bootstrap read them in
+-- place.
+fromCopy :: FilePath -> Settings -> (Event -> IO ()) -> IO (Either Failure HandOver)
+fromCopy node settings tell = do
+  there <- doesFileExist (settings.blocksDir </> "blk00000.dat")
+  unless there $ do
+    names <- filter taken <$> listDirectory node
+    createDirectoryIfMissing True settings.blocksDir
+    mapM_ (\name -> copyFile (node </> name) (settings.blocksDir </> name)) names
+  bootstrap settings {source = OwnFiles} tell
+  where
+    taken name = name == "xor.dat" || any (`isPrefixOf` name) ["blk", "rev"]
 
 -- | Plants a false undo record in a folder: the record of the highest
 -- block, at this height at most, whose first spent output can be changed

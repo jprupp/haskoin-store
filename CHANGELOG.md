@@ -198,6 +198,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   shorter, and wait less for the same behaviour.
 
 ### Changed
+- **The bootstrap reads a node's folder in place** (`--node-blocks`, which
+  now needs `--node-rpc`): nothing is copied, and the store that follows
+  the node reads the same files. `NodeFolder` of `Source` carries the
+  node's `SharedFolder`, checked by `locateFiles` as the store checks it,
+  and how to make the node flush (`nodeFlush`: `gettxoutsetinfo none`,
+  which both nodes begin with a flush). The stamp of the node's block
+  index is kept at the first start (`node-stamp`), and after the coins
+  the node must be the same instance and flush (`FlushStep`); otherwise
+  the bootstrap stops before the database with `NodeFilesChanged`, which
+  names the folders to remove. The load names the blocks of a node's
+  folder up to the end height only, writes no sizes of files, and records
+  the mode of the database (`BlockModeKey`).
 - The readers and writers of the block and undo files of a node, the map
   of its chain from its files, and the compact forms of a coin are the
   store's own: `Haskoin.Store.NodeFiles` with `BlockTable`, `ChainMap`,
@@ -347,6 +359,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   179 to 198 with 16.
 
 ### Removed
+- The take of a node's folder by the bootstrap (`Haskoin.Store.Bootstrap.Take`,
+  `takeNodeFolder`, `readTaken`): the bootstrap reads the folder in place
+  (above). The stop at the end of the take went from `BootstrapSpec`; the
+  stop at the end of the flush took its place, and the tests that
+  bootstrapped static copies of a folder give them as files of the
+  store's own (`fromCopy`).
 - The node as a peer through its RPC (`Haskoin.Store.NodePeer`,
   `docs/node-peer.md`): a store with `--node-rpc` follows the node instead
   (above). With it went the reading of a node without a ZeroMQ socket

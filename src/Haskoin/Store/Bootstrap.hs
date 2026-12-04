@@ -6,16 +6,20 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The bootstrap build of a store: from the blocks of a node to the block
--- files of the store, its settled files, and its set of coins in the
--- database at one height, checked, with every core at work and nothing
--- that depends on the order of the blocks. @docs\/bootstrap.md@ is the
--- description for a reader; this is the summary for one of the code.
+-- The bootstrap build of a store: from the blocks of a node, read where
+-- the node keeps them or taken into block files of the store, to its
+-- settled files and its set of coins in the database at one height,
+-- checked, with every core at work and nothing that depends on the order
+-- of the blocks. @docs\/bootstrap.md@ is the description for a reader;
+-- this is the summary for one of the code.
 --
 -- = The steps
 --
--- 1. __Take__ ("Haskoin.Store.Bootstrap.Take"): the block and undo files
---    of the source become those of the store.
+-- 1. __The files__: a node's folder on this machine is read in place, and
+--    nothing is copied (@docs\/shared-files.md@); the REST interface of a
+--    node ("Haskoin.Store.Bootstrap.Rest") or the peers
+--    ("Haskoin.Store.Bootstrap.Peers") fill block files of the store's
+--    own.
 -- 2. __The settled files__ ("Haskoin.Store.Settled.Build.FirstBuild"): the
 --    map of the chain of the store's files, the scan of every block with
 --    its undo record, the join of every spend with the output that it
@@ -28,13 +32,25 @@
 --    the memory holds both (@coinsBeside@), and the headers of the chain
 --    go through the header chain of haskoin-core at the same time, on
 --    one core.
+-- 3b. __The flush__, for a node's folder read in place: the node runs
+--    while the steps read its files, and a node that starts again can
+--    write over records that it had not flushed. So the stamp of its block
+--    index ("Haskoin.Store.Node.Watch") is kept at the first start, read
+--    again after the settled files, and once more after the node was made
+--    to flush: the same instance from the first to the last, and a flush
+--    after the steps read the files, or the bootstrap stops. Every block
+--    that the steps read is then on the drive where the node keeps it.
 -- 4. __The check__: the hash of the coins against the commitment that
 --    haskoin-core pins at that height, if it pins one, and against what
 --    the node answers to @gettxoutsetinfo@, if the caller can ask it. A
 --    difference stops the bootstrap, and every file stays for a look.
--- 5. __The load__: the coins into the database, and the place of every
---    block of the files into the index of
---    "Haskoin.Store.Database.BlockIndex", with the sizes of the files.
+-- 5. __The load__: the coins into the database, the place of every block
+--    into the index of "Haskoin.Store.Database.BlockIndex", and where the
+--    blocks are (t'Haskoin.Store.Database.Types.BlockMode'). For files of
+--    the store's own: every block of the files, with the sizes of the
+--    files. For a node's folder: the blocks of the chain up to the end
+--    height only; those above come to the tip layer from the node, and
+--    are folded once the node flushed their places.
 -- 6. __The hand-over__: one small file, written last, that says what the
 --    next phase starts from, a t'HandOver'. With it, a start does nothing.
 --
@@ -51,11 +67,11 @@
 -- * the settled files of the manifest in the folder of the index;
 -- * the coins after that block in the database, with the commitment that
 --   they hash to and who confirmed it;
--- * every block of the files, those above the end height too, in the block
---   index, so that the blocks from there to the tip of the source are read
---   from the files and validated with
+-- * for files of the store's own, every block of the files, those above
+--   the end height too, in the block index, so that the blocks from there
+--   to the tip of the source are read from the files and validated with
 --   @processBlockHybrid@ of haskoin-core, scripts and all for the last
---   100.
+--   100; for a node's folder, the blocks up to the end height.
 module Haskoin.Store.Bootstrap
   ( -- * Running one
     Settings (..),
@@ -140,15 +156,24 @@ import Haskoin.Store.Bootstrap.Peers (PeerSource, PeersError, Phase, fetchFromPe
 import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
-import Haskoin.Store.Bootstrap.Take
+import Haskoin.Store.Database.BlockIndex (settleBlockMode)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Consensus (forgetConsensusOp)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
 import Haskoin.Store.Database.Types
   ( BlockFileKey (..),
     BlockFileVal (..),
+    BlockMode (..),
     FileInfoKey (..),
     LastFileKey (..),
+  )
+import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Node.Watch
+  ( IndexStamp (..),
+    StampChange (..),
+    compareStamps,
+    describeWatchFailure,
+    readIndexStamp,
   )
 import Haskoin.Store.Settled.Build.Drive (removeIfThere, timed, writeDurably)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
@@ -201,9 +226,11 @@ import Text.Read (readMaybe)
 
 -- | Where the blocks come from.
 data Source
-  = -- | the @blocks@ folder of a node on this machine, which can be
-    -- running: its files are taken as they are
-    NodeFolder !FilePath
+  = -- | the @blocks@ folder of a node on this machine and its block index,
+    -- which can be running, read in place and never written, and how to
+    -- make the node flush its files to the drive: see the head of the
+    -- module. The store that follows the node then reads the same files
+    NodeFolder !SharedFolder !(IO (Either String ()))
   | -- | the REST interface of a node, on so many connections at once
     -- ("Haskoin.Store.Bootstrap.Rest"): for a node whose files this
     -- machine cannot read
@@ -222,7 +249,8 @@ data Source
 data Settings = Settings
   { net :: !Network,
     source :: !Source,
-    -- | the folder of the block files of the store
+    -- | the folder of the block files of the store: not made, nor read,
+    -- for a node's folder
     blocksDir :: !FilePath,
     -- | the folder of the settled files
     indexDir :: !FilePath,
@@ -255,7 +283,11 @@ data Settings = Settings
 
 -- | The steps of a bootstrap, for what it tells.
 data StepName
-  = TakeStep
+  = -- | the blocks of the REST interface of a node, or of the peers, into
+    -- block files of the store
+    TakeStep
+  | -- | the flush of a node whose folder is read in place
+    FlushStep
   | -- | a step of the settled files
     BuildStep !Step
   | -- | the headers of the chain, through the header chain of haskoin-core
@@ -475,6 +507,10 @@ data Failure
     PeersFailed !PeersError
   | -- | the database could not be written
     DatabaseFailed !String
+  | -- | a node's folder read in place may have changed under the steps: the
+    -- node started again, or no flush of its was seen after them. Why, and
+    -- the folders of the steps, which a new start must not find
+    NodeFilesChanged !String ![FilePath]
   deriving (Eq, Show)
 
 -- | A failure as a message for the one who runs the bootstrap.
@@ -525,6 +561,15 @@ describeFailure = \case
   NodeFailed e -> "The node did not say what its coins hash to: " <> e
   PeersFailed e -> "The blocks of the peers could not be taken: " <> show e
   DatabaseFailed e -> "The database could not be written: " <> e
+  NodeFilesChanged e folders ->
+    unwords
+      [ "The node's files may have changed while the bootstrap read them:",
+        e <> ".",
+        "Nothing was written to the database. What the steps built from those files must be built again:",
+        "remove",
+        unwords folders,
+        "and run the bootstrap again."
+      ]
 
 -- | The counters of the process at the start of a step: the bytes read
 -- and written and the time of processor so far. The peak of the memory is
@@ -607,7 +652,12 @@ steps settings0 tell = do
   -- the memory of the steps of this module: the budget of the settings, or
   -- what the settled files would take, half of what the system has free
   budget <- Attempt.io ((.memory) <$> readMachine settings0.processors settings0.memory 0)
-  Attempt.io (mapM_ (createDirectoryIfMissing True) [settings0.blocksDir, settings0.indexDir, settings0.buildDir])
+  -- a node's folder is read in place: no folder of block files of the
+  -- store's own is made
+  let ownFolder = case settings0.source of
+        NodeFolder _ _ -> []
+        _ -> [settings0.blocksDir]
+  Attempt.io (mapM_ (createDirectoryIfMissing True) (ownFolder <> [settings0.indexDir, settings0.buildDir]))
   -- 1. the files
   settings <- case settings0.source of
     OwnFiles -> pure settings0
@@ -638,15 +688,10 @@ steps settings0 tell = do
       when done (Attempt.io (tell (StepDone TakeStep Nothing)))
       -- the margin is below the best header already
       pure settings0 {bestBlock = Just target, margin = 0}
-    NodeFolder path -> do
-      Attempt.io (readTaken settings0.buildDir) >>= \case
-        Just _ -> Attempt.io (tell (StepDone TakeStep Nothing))
-        Nothing -> measured tell TakeStep . guarded FileFailed $ do
-          node <- openBlocksFolder settings0.net path
-          -- a copy waits for the drive: more copies than cores
-          let progress n = tell . Progress TakeStep n
-          () <$ takeNodeFolder (2 * cores) node settings0.blocksDir settings0.buildDir progress
-      pure settings0
+    NodeFolder shared _ -> do
+      -- the instance of the node that the steps read, at the first start
+      _ <- pinnedStamp settings0 shared
+      pure settings0 {blocksDir = shared.blocks}
   ours <- guarded FileFailed (openBlocksFolder settings.net settings.blocksDir)
   -- 2. the settled files
   best <- guarded FileFailed (pinnedBest settings)
@@ -684,6 +729,10 @@ steps settings0 tell = do
         manifest <- settled
         (abla, found) <- both (headers manifest) coins
         pure ((manifest, abla), found)
+  -- 3b. the flush of a node's folder read in place
+  case settings.source of
+    NodeFolder shared flush -> flushed settings shared flush tell
+    _ -> pure ()
   -- 4. the check
   confirmed <- check settings manifest found
   Attempt.io (tell (Checked confirmed))
@@ -692,7 +741,7 @@ steps settings0 tell = do
   loaded <- Attempt.io (doesFileExist loadedMarker)
   if loaded
     then Attempt.io (tell (StepDone LoadStep Nothing))
-    else load settings cores (loadAtOnce cores budget) ours manifest.height found tell
+    else load settings cores (loadAtOnce cores budget) ours manifest found tell
   -- 6. the hand-over
   let handOver =
         HandOver
@@ -714,6 +763,55 @@ steps settings0 tell = do
   pure handOver
   where
     loadedMarker = settings0.buildDir </> "loaded"
+
+-- | The manifests of the block index of a node whose folder is read in
+-- place, as the first start read them, kept in the folder of the
+-- temporary files: they name the instance of the node that the steps
+-- read.
+pinnedStamp :: Settings -> SharedFolder -> Attempt Failure [FilePath]
+pinnedStamp settings shared = do
+  there <- Attempt.io (doesFileExist path)
+  if there
+    then Attempt.io (lines . C.unpack <$> B.readFile path)
+    else do
+      stamp <- stampOf settings shared
+      guarded FileFailed (writeDurably path (C.pack (unlines stamp.manifests)))
+      pure stamp.manifests
+  where
+    path = settings.buildDir </> "node-stamp"
+
+-- | The stamp of the block index of a node, or why it cannot be read.
+stampOf :: Settings -> SharedFolder -> Attempt Failure IndexStamp
+stampOf settings shared =
+  Attempt.io (readIndexStamp shared.index)
+    >>= either (failWith . changed settings . describeWatchFailure) pure
+
+-- | The failure of a node's folder that may have changed under the steps.
+changed :: Settings -> String -> Failure
+changed settings why = NodeFilesChanged why [settings.buildDir, settings.indexDir]
+
+-- | Step 3b: the node that the first start read is still the one that
+-- runs, and a flush of its follows the steps that read its files. Once
+-- seen, it is not asked again.
+flushed :: Settings -> SharedFolder -> IO (Either String ()) -> (Event -> IO ()) -> Attempt Failure ()
+flushed settings shared flush tell = do
+  done <- Attempt.io (doesFileExist marker)
+  if done
+    then Attempt.io (tell (StepDone FlushStep Nothing))
+    else measured tell FlushStep $ do
+      pinned <- pinnedStamp settings shared
+      after <- stampOf settings shared
+      unless (after.manifests == pinned) $
+        failWith (changed settings "the node started again since the bootstrap first read its files")
+      guarded NodeFailed flush >>= either (failWith . NodeFailed . ("the node did not flush its files: " <>)) pure
+      later <- stampOf settings shared
+      case compareStamps after later of
+        Flushed -> pure ()
+        Unchanged -> failWith (changed settings "the node was asked to flush, and its block index did not change")
+        Reopened -> failWith (changed settings "the node started again while it was asked to flush its files")
+      guarded FileFailed (writeDurably marker "haskoin-store flushed 1\n")
+  where
+    marker = settings.buildDir </> "node-flushed"
 
 -- | The best block of the node as the first start was given it, kept in
 -- the folder of the temporary files: a later start is given the best
@@ -1038,20 +1136,33 @@ check settings manifest found = do
     (False, False) -> Unconfirmed
 
 -- | Step 5: the coins and the index of the blocks into the database.
-load :: Settings -> Int -> Int -> BlocksFolder -> BlockHeight -> Found -> (Event -> IO ()) -> Attempt Failure ()
-load settings cores atOnce ours height found tell = do
+load :: Settings -> Int -> Int -> BlocksFolder -> Manifest -> Found -> (Event -> IO ()) -> Attempt Failure ()
+load settings cores atOnce ours manifest found tell = do
+  let height = manifest.height
   table <- guarded FileFailed (B.readFile (blocksFile (foldersOf settings)))
   blocks <- orFail (either (Left . StepFilesDiffer) Right (blocksTable (fromIntegral height + 1) table))
   -- The map of the files again, for the blocks above the end height too
   survey <-
     mapFailure MapFailed . attempt $
       either (Left . describeSurveyError) Right <$> surveyFolder (2 * cores) ours
-  let chain = chainBlocks (bestChain survey.tree survey.pairing)
-  numbers <- guarded FileFailed (fileNumbers ours BlockFile)
+  let chain0 = chainBlocks (bestChain survey.tree survey.pairing)
+      -- a node's folder: the blocks up to the end height, which the flush
+      -- made durable; those above come from the node to the tip layer
+      (chain, mode) = case settings.source of
+        NodeFolder shared _ -> (take (fromIntegral height + 1) chain0, SharedFilesMode shared.blocks shared.index)
+        _ -> (chain0, OwnFilesMode)
+      own = mode == OwnFilesMode
+  case drop (fromIntegral height) chain of
+    b : _ | b.block.hash == manifest.hash -> pure ()
+    _ -> failWith (StepFilesDiffer "the best chain of the block files does not hold the block of the end height")
+  numbers <- if own then guarded FileFailed (fileNumbers ours BlockFile) else pure []
   sizes <- guarded FileFailed (pooled (2 * cores) numbers (fileSizes ours))
   guarded DatabaseFailed $
     opened $ \reader -> do
       upgradeDatabase (const (pure ())) reader
+      -- where the blocks are: a store that opens the database reads them
+      -- there, and nowhere else
+      settleBlockMode (const (pure ())) reader mode
       before <- readCounters
       (written, seconds) <-
         timed (loadCoins atOnce reader.db settings.buildDir found.buckets (\n -> tell . Progress LoadStep n))
@@ -1068,12 +1179,14 @@ load settings cores atOnce ours height found tell = do
                 (BlockFileKey b.block.hash)
                 BlockFileVal {block = b.block.place, undo = b.undo}
         mapM_ (writeBatch reader.db . map op) (chunksOf 20000 entries)
-        let infos = fileInfos chain sizes
+        -- the sizes of the files, for files of the store's own only: the
+        -- store never writes a node's
+        let infos = if own then fileInfos chain sizes else []
         -- a bootstrapped store starts with no refusal of a block, whatever
         -- an earlier store left in the folder ("Haskoin.Store.Consensus")
         writeBatch reader.db $
           [insertOp (FileInfoKey (fromIntegral n)) info | (n, info) <- infos]
-            <> [insertOp LastFileKey (fromIntegral n :: Word32) | n <- take 1 (reverse numbers)]
+            <> [insertOp LastFileKey (fromIntegral n :: Word32) | own, n <- take 1 (reverse numbers)]
             <> [forgetConsensusOp]
       cost' <- costSince before' seconds'
       tell (StepDone IndexStep (Just cost'))

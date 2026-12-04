@@ -23,9 +23,9 @@ import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, commitment
 import Haskoin.Node (withConnection)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store
-import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), bootstrap, describeFailure)
+import Haskoin.Store.Bootstrap (HandOver (height, hash), Settings (indexDir), describeFailure)
 import Haskoin.Store.Bootstrap.Coins (isCoin)
-import Haskoin.Store.Bootstrap.Model (coinsOfDb, commitmentOf)
+import Haskoin.Store.Bootstrap.Model (coinsOfDb, commitmentOf, fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied, withNode)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
@@ -47,8 +47,8 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
         withSystemTempDirectory "haskoin-store-takeover" $ \dir -> do
           copyBlocks p kind (dir </> "node")
           let out = dir </> "store"
-              settings = (settingsIn net (dir </> "node") out (asked net node)) {indexDir = out </> "settled"}
-          handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
+              settings = (settingsIn net out (asked net node)) {indexDir = out </> "settled"}
+          handOver <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ())
           -- the node goes on while the store is not there: a payment
           -- from coins that are settled
           miner <- getNewAddress node

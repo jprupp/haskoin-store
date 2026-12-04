@@ -8,16 +8,29 @@ This page describes the code; it is not part of the package.
 ## In short
 
 A store keeps every block that it imports, and the coins that each block
-spent, in files of its own. They are in the format of the full nodes,
-byte for byte: `blk*.dat` for the blocks and `rev*.dat` for the coins
-spent, with the `xor.dat` key of Bitcoin Core on Bitcoin. The database
-says where each block is. A raw block is now one read of a file. The
-store needs no node's files to run: it writes its own. The format is that
-of the nodes so that a node's files can be copied in to start a store,
-in a later phase, and so that Bitcoin Core can `-reindex` from the
-store's. A block is written and synced to the disk before the database
-names it, so a crash leaves nothing that the database points at half
-written.
+spent, in block files in the format of the full nodes, byte for byte:
+`blk*.dat` for the blocks and `rev*.dat` for the coins spent, with the
+`xor.dat` key of Bitcoin Core on Bitcoin. The database says where each
+block is. A raw block is one read of a file.
+
+The files are the node's own when the store follows a node on its machine
+([shared-files.md](shared-files.md)): the store reads them where they
+are, and keeps none. This page is about the other case, files of the
+store's own: a store of peers, a store whose node is on another machine,
+or one started with `--own-blocks`. Because the format is that of the
+nodes, one reader serves both cases (`BlockReader`), and Bitcoin Core can
+`-reindex` from the store's files. A block is written and synced to the
+disk before the database names it, so a crash leaves nothing that the
+database points at half written.
+
+**Two types, so that a node's folder is never written.** `BlockFiles` is
+a folder of the store's own: the code that appends, rolls, cuts, repairs
+and removes files takes one. `BlockReader` reads records at their places,
+and has no function that writes; `openNodeReader` opens a node's folder
+as a reader only, and never writes, renames, truncates or locks anything
+there. The database holds `StoreBlocks`: `OwnBlocks` with the files, or
+`NodeBlocks` with a reader, and the import keeps a block only in
+`OwnBlocks`.
 
 ## Words used here
 
@@ -75,8 +88,9 @@ The format of the nodes was chosen over one of our own:
 
 - It is what the tools read. Bitcoin Core rebuilds its chain from such a
   folder with `-reindex`, and the store's folder is tested that way.
-- A node's folder can start a store, later, by copying or reflinking its
-  files: no translation of hundreds of gigabytes.
+- A store on the machine of a node reads the node's files, and a
+  bootstrap reads them in place: no translation, and no second copy, of
+  hundreds of gigabytes.
 - The undo data of the nodes has all that undoing a block needs, and
   nothing more.
 - Its readers and writers are the store's own (`Haskoin.Store.NodeFiles`),
@@ -220,7 +234,4 @@ transactions pays the syncs alone, a few milliseconds.
   undo record, without reading the transactions that it spent. Today the
   record is read to check what the revert gives back, coin for coin
   ([validation.md](validation.md)).
-- **Starting from a node's files.** A store copies or reflinks the folder
-  of a node, checks it with the readers of `Haskoin.Store.NodeFiles`, and imports the
-  blocks with their undo records, on every core, with no lookup of a coin.
 - **Serving blocks to peers**, from the same files and the same readers.

@@ -63,8 +63,8 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
         category <- varied kind node
         withSystemTempDirectory "haskoin-store-bootstrap" $ \dir -> do
           copyBlocks p kind (dir </> "node")
-          let settings = settingsIn net (dir </> "node") (dir </> "store") (asked net node)
-          handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
+          let settings = settingsIn net (dir </> "store") (asked net node)
+          handOver <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ())
           handOver.confirmed `shouldBe` ByNode
           blocks <- chainOf net (dir </> "node")
           model <- either fail pure (replay net handOver.height blocks)
@@ -91,7 +91,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           -- same hand-over, and the same settled files byte for byte, but
           -- for the table of blocks, which says where each block is in
           -- files that are laid out differently
-          let rest = (settingsIn net (dir </> "node") (dir </> "rest") (asked net node))
+          let rest = (settingsIn net (dir </> "rest") (asked net node))
                 {source = NodeRest (restNode node.manager "http://test:test@localhost") 4}
           viaRest <- either (fail . describeFailure) pure =<< bootstrap rest (\_ -> pure ())
           viaRest `shouldBe` handOver
@@ -107,7 +107,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           copyFolder (dir </> "node") (dir </> "lying")
           let other (Utxo out h c) = Utxo out h (not c)
           (lied, spender) <- plantUndo net (dir </> "lying") handOver.height other
-          bootstrap (settingsIn net (dir </> "lying") (dir </> "lied") Nothing) (\_ -> pure ()) >>= \case
+          fromCopy (dir </> "lying") (settingsIn net (dir </> "lied") Nothing) (\_ -> pure ()) >>= \case
             Left (SpentDiffers _ found) ->
               map (\m -> (m.height, m.tx, m.input)) found `shouldBe` [(lied, spender, 0)]
             unnamed ->
@@ -123,12 +123,12 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
           -- it, the chain of the files ends below the damaged block, and
           -- the bootstrap ends lower: right, and not what was asked.
           let best = headerHash . (.header) . snd <$> listToMaybe (reverse blocks)
-              again = (settingsIn net (dir </> "node") (dir </> "damaged") (asked net node)) {bestBlock = best}
-          bootstrap again (\_ -> pure ()) >>= \case
+              again = (settingsIn net (dir </> "damaged") (asked net node)) {bestBlock = best}
+          fromCopy (dir </> "node") again (\_ -> pure ()) >>= \case
             Right _ -> expectationFailure "a damaged undo record was taken"
             Left failure ->
               describeFailure failure `shouldSatisfy` \said -> any (`isInfixOf` said) (hashAt height blocks)
-          lower <- bootstrap (settingsIn net (dir </> "node") (dir </> "lower") (asked net node)) (\_ -> pure ())
+          lower <- fromCopy (dir </> "node") (settingsIn net (dir </> "lower") (asked net node)) (\_ -> pure ())
           fmap (\h -> h.height < height) lower `shouldBe` Right True
   where
     hashAt height blocks = [T.unpack (blockHashToHex (headerHash b.header)) | (h, b) <- blocks, h == height]
@@ -237,13 +237,13 @@ asked net node = Just (go (60 :: Int))
 settingsIn ::
   Network ->
   FilePath ->
-  FilePath ->
   Maybe (BlockHeight -> BlockHash -> IO (Either String Text)) ->
   Settings
-settingsIn net node out nodeCommitment =
+settingsIn net out nodeCommitment =
   Settings
     { net,
-      source = NodeFolder node,
+      -- a copy of the node's folder, which 'fromCopy' makes
+      source = OwnFiles,
       blocksDir = out </> "blocks",
       indexDir = out </> "index",
       buildDir = out </> "build",

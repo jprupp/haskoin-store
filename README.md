@@ -1168,16 +1168,19 @@ The layout of the keys is described in `Haskoin.Store.Database.Types`.
 
 ### The block files
 
-The store keeps every block that it imports, and the coins that each
-block spent, in a folder of its own: `blk*.dat` and `rev*.dat`, byte for
-byte as Bitcoin Core and Bitcoin Cash Node write them, with an `xor.dat`
-key of its own on Bitcoin. The database says where each block is, and a
-raw block (`/block/:hash/raw`, `/blockchain/rawblock/:hash?format=hex` and
-the other raw blocks) is one read of a file. The store needs no node's
-files: it writes its own, and syncs them to the disk before the database
-names them, so a crash leaves nothing half written that the database
-points at. Bitcoin Core can rebuild its chain from a copy of the folder
-with `-reindex`.
+A store that follows a node on its machine reads the node's block files
+([Shared block files](#shared-block-files)). Any other store, a store of
+peers, one whose node is on another machine, or one started with
+`--own-blocks`, keeps every block that it imports, and the coins that
+each block spent, in a folder of its own: `blk*.dat` and `rev*.dat`, byte
+for byte as Bitcoin Core and Bitcoin Cash Node write them, with an
+`xor.dat` key of its own on Bitcoin. The database says where each block
+is, and a raw block (`/block/:hash/raw`,
+`/blockchain/rawblock/:hash?format=hex` and the other raw blocks) is one
+read of a file. The store syncs its own files to the disk before the
+database names them, so a crash leaves nothing half written that the
+database points at. Bitcoin Core can rebuild its chain from a copy of the
+folder with `-reindex`.
 
 - **Room on the disk**: as much as a node's `blocks` folder, not pruned.
 - **One folder, one store**: a new database refuses a folder that has
@@ -1245,9 +1248,10 @@ NODE_RPC=http://user:password@127.0.0.1:8332 \
   --node-blocks /srv/bitcoin/blocks
 ```
 
-It takes the node's block and undo files as the store's own (at no cost on
-btrfs or XFS), reads every block on every core, in no order, and
-writes the *settled files*: flat files with the place of every
+It reads the node's block and undo files where they are, and copies
+nothing: the store that follows the node then reads the same files
+([Shared block files](#shared-block-files)). It reads every block on
+every core, in no order, and writes the *settled files*: flat files with the place of every
 transaction, the spender of every output, the transaction ids and the
 record of every address. Then it reads the blocks a second time for the
 outputs that nothing spends, hashes them into the commitment that both
@@ -1266,9 +1270,15 @@ and only then writes them to the database, with the place of every block.
   store follows the rule that no script is run under more than 100 blocks
   of work.
 - **What it needs**: the node's `blocks` folder, not pruned, written by
-  Bitcoin Core 0.15 or later or by Bitcoin Cash Node; as much room as that
-  folder where the files cannot be shared, about a tenth of it for the
-  settled files and three tenths for temporary files (`--build-dir`).
+  Bitcoin Core 0.15 or later or by Bitcoin Cash Node, readable by the
+  program, and the node's RPC (`--node-rpc`): the program checks that the
+  folder is the node's, and asks the node to flush once it has read the
+  files, so that a node that starts again cannot change what it read. It
+  needs about a tenth of the folder's room for the settled files and three
+  tenths for temporary files (`--build-dir`).
+- **A node on another machine**: `--node-rest URL` takes the blocks from
+  its REST interface into block files of the store's own, in
+  `--blocks-dir`.
 
 A store with no node of its own takes the blocks from the peer-to-peer
 network instead: `--peer HOST:PORT` (repeat it) or `--discover`. The
@@ -1480,6 +1490,10 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
 | `Haskoin.Store.Follower` | The follower of a store that follows a node: the walk on events, its stops, and the chain that the web server reads |
 | `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
+| `Haskoin.Store.Node.Locate` | Whether a store shares the block files of its node, and where they are: the rule, pure, and the check of a folder |
+| `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
+| `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved, what may be folded |
+| `Haskoin.Store.Manager.Files` | Where a store reads its blocks, decided at its start, and the start of the watch |
 | `Haskoin.Store.Logic` | The rules that import and revert blocks, with validation first (`acceptBlock`) |
 | `Haskoin.Store.Validate` | The store as a full node: the coins and the context that the rules of haskoin-core ask for, the class of a refusal, the seam for the policy of the mempool |
 | `Haskoin.Store.Validate.Chain` | The best chain of headers with no block that failed, which the store follows: the node's, which keeps the marks |
@@ -1497,9 +1511,8 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
 | `Haskoin.Store.Database.Migrate` | The version of the database, and the refusal of an older one |
 | `Haskoin.Store.Bootstrap` | The bootstrap build: the steps, their markers, the check of the coins and the hand-over |
-| `Haskoin.Store.Bootstrap.Take` | The files of a node taken as the store's, sharing their blocks where the file system can |
 | `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, hashed, and loaded into the database |
-| `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, and what its coins hash to |
+| `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, its log path, a flush of its files, and what its coins hash to |
 | `Haskoin.Store.Bootstrap.Peers` | The blocks of the peer-to-peer network into block files, and the undo records made by a join of every input with its output |
 | `Haskoin.Store.Settled.Build.*` | The settled files, step by step: the scan, the join of spends and outputs, the ids, the addresses |
 | `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |

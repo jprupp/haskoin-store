@@ -43,7 +43,7 @@ import Haskoin.Node (Conduits (..), withConnection)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Node.Download (DownloadStats (..))
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Model (coinsOfDb, copyFolder)
+import Haskoin.Store.Bootstrap.Model (coinsOfDb, copyFolder, fromCopy)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
 import Haskoin.Store.Bootstrap.Peers
 import Haskoin.Store.Integration.Node
@@ -148,8 +148,8 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
     chainOfThree kind n0 nodes
     withSystemTempDirectory "haskoin-store-peers" $ \dir -> do
       copyBlocks p kind (dir </> "node")
-      let files = (settingsIn net (dir </> "node") (dir </> "files") (asked net n0)) {margin = testMargin}
-      fromFiles <- either (fail . describeFailure) pure =<< bootstrap files (\_ -> pure ())
+      let files = (settingsIn net (dir </> "files") (asked net n0)) {margin = testMargin}
+      fromFiles <- either (fail . describeFailure) pure =<< fromCopy (dir </> "node") files (\_ -> pure ())
       fromFiles.confirmed `shouldBe` ByNode
       seen <- newIORef Nothing
       let source slow =
@@ -158,7 +158,7 @@ peersTest kind = withThree kind $ \p nodes -> case nodes of
                 watch = writeIORef seen . Just
               }
           viaPeers slow out =
-            (settingsIn net (dir </> "node") (dir </> out) (asked net n0))
+            (settingsIn net (dir </> out) (asked net n0))
               { source = NodePeers (source slow),
                 margin = testMargin
               }
@@ -244,7 +244,7 @@ timedRun kind net dir nodes out k keep = do
             logger = Logger {level = LevelInfo, source = "", push = keepLog}
           }
       settings =
-        (settingsIn net (dir </> "node") (dir </> out) Nothing)
+        (settingsIn net (dir </> out) Nothing)
           { source = NodePeers timedSource,
             margin = testMargin,
             keepTemporary = keep

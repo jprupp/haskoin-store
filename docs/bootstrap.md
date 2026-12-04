@@ -12,8 +12,9 @@ takes days.
 The bootstrap build takes the blocks from a node that already has them, on
 the same machine, and never works block by block:
 
-- the block files of the node become the block files of the store, at no
-  cost where the file system can share them;
+- the block files of the node are read where they are, and never copied:
+  the store that follows the node then reads the same files
+  ([shared-files.md](shared-files.md));
 - every block is read twice, on every core, in no order: once for what it
   says, which goes to flat files that are sorted afterwards, and once more
   for the coins that it leaves (one pass for both would write far more
@@ -34,7 +35,7 @@ written: each such place says so, under "Not written yet".
 
 | Word | What it means here |
 | --- | --- |
-| **source** | Where the blocks come from: the `blocks` folder of a node, its REST interface, or the peers of the network. Each ends as block and undo files of the store. |
+| **source** | Where the blocks come from: the `blocks` folder of a node, read in place, or its REST interface, or the peers of the network, which both end as block and undo files of the store's own. |
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
 | **spent outputs** | The same, from any source. The REST interface gives the amount and the script, not the height nor the coinbase flag. Peers give nothing of them. |
 | **end height** | The height where the bootstrap ends. The best block of the source when the bootstrap first starts, less a margin (100 blocks). It never moves afterwards. |
@@ -70,7 +71,7 @@ at a random place, in a file or in a database.
 
 | Step | What it does | What it reads | What it writes |
 | --- | --- | --- | --- |
-| 1. Take | The block and undo files of the source become those of the store. | the node's `blocks` folder | the store's `blocks` folder |
+| 1. Files | A node's folder is read in place, and the stamp of its block index kept; the REST interface or the peers fill block files of the store's own. | the node's block index; the REST interface or the peers | the stamp; the store's `blocks` folder for the other sources |
 | 2. Map | Finds every block of the files, links them into chains, gives each block its undo record, and fixes the end height. | the first 97 bytes of each block, 17 of each undo record | nothing: the map is held in memory |
 | 3. Scan | Reads every block with its undo record. | all the files | `txs.dat`, and temporary files: the start of each transaction id, a record for each input, for each output with an address, for each spend from an address |
 | 4. Join | Matches each input with the output that it spends. | the records of the inputs, the starts of the ids | `blocks.dat`, `spenders.dat`, one bit for each output: unspent or not |
@@ -78,6 +79,7 @@ at a random place, in a file or in a database.
 | 6. Addresses | One record for each address: its balance, its unspent outputs, its history. | the records of the addresses, the bits | `addresses` |
 | 7. Headers | Passes every header through the header chain of haskoin-core. | `blocks.dat` | nothing |
 | 8. Coins | Reads the unspent outputs from the block files and hashes them. | the bits, `txs.dat`, the block files | temporary bucket files of coins |
+| 8b. Flush | For a node's folder: the node is still the instance of the first start, and flushes its files. | the node's block index | a marker |
 | 9. Check | Compares the commitment of the coins with the node's and with the one that haskoin-core pins. | | |
 | 10. Load | Writes the coins and the place of each block to the database. | the bucket files | the database |
 | 11. Hand-over | Writes one small file that says where the store stands. | | `handover` |
@@ -88,26 +90,47 @@ the store: see "What comes from haskoin-indexer". The steps run in this
 order, but for two that run beside others: the coins beside the
 addresses, when the memory holds both, and the headers beside the coins.
 
-### 1. Take
+### 1. The files
 
-The store keeps its own blocks, in the format of the nodes
-([block-files.md](block-files.md)). So the files of a node are the files
-of a store as they are.
+**A node's folder** (`--node-blocks`, with `--node-rpc`) is read where it
+is. The program checks it as the store does
+([shared-files.md](shared-files.md)): its first block file starts with
+the genesis block of the network, a file holds the node's best block,
+and a block index is beside it. Nothing is copied, and nothing is ever
+written, renamed, truncated or locked in the node's folder; no folder of
+block files of the store's own is made. The store that follows the node
+reads the same files afterwards.
 
-1. The numbers of the node's block files are listed once.
-2. The undo files of those numbers are copied, then the block files.
-3. `xor.dat` is copied. On Bitcoin, this key masks every byte of the
-   files. The store adopts the key of the node for this folder: a key of
-   its own would mean writing all 900 GB again. A node without the file
-   masks nothing, and the store gets a key of zeros.
+The node keeps running, and a node that is killed writes again, after
+it starts, the records that it had not flushed. So the steps must read
+records that the node never writes over:
 
-A copy shares its blocks with the file of the node where the file system
-can (btrfs, XFS): it takes milliseconds and no room. The two files are
-independent from then on. Elsewhere the bytes are copied.
+1. At the first start, the program keeps the names of the manifests of
+   the node's block index (`node-stamp`). They change at each start of
+   the node, and at no other time.
+2. After the coins (step 8b), it reads them again: the same names, or
+   the node started again while the steps read its files.
+3. It asks the node to flush (`gettxoutsetinfo none`, which both nodes
+   begin with a flush: `ForceFlushStateToDisk` in `gettxoutsetinfo` of
+   `src/rpc/blockchain.cpp` of Bitcoin Core, `FlushStateToDisk` there in
+   Bitcoin Cash Node, before its index of coin statistics is asked; a node
+   that refuses it while that index is behind is asked again without the
+   index). The flush is its own call: nothing of the answer is read, and
+   it does not depend on what the check compares.
+4. The log of the block index must have grown, in the same manifest: the
+   node wrote its block index after its files, and every record that the
+   steps read is on the drive where the node keeps it.
 
-Undo files go first because the node writes a block before it connects it,
-and writes the undo record when it connects it. So every undo record of
-the copy has its block in the copy.
+Anything else stops the bootstrap before the database is written, and
+says to remove the folder of the temporary files and the settled folder
+and to run it again: what the steps built from the files must be built
+again. The marker of the flush (`node-flushed`) makes a later start skip
+this step.
+
+The load then names, for the store, the places of the blocks of the
+chain up to the end height, in the node's files. The blocks above it,
+those of the margin, are not named: the store takes them from the node
+into its tip layer, and folds them once the node flushed their places.
 
 **From the REST interface instead** (`--node-rest`), for a node whose
 files this machine cannot read. The node gives each block
@@ -179,7 +202,7 @@ names, and tells the downloader that it has those blocks: they are never
 asked for again. Steps 3 to 5 read only the files, and run again from
 nothing after a stop. The headers are in a database of the temporary
 folder. A start after the last block was written, with no marker of the
-take, asks the peers for nothing: it runs steps 3 to 5 on the blocks on
+peers, asks the peers for nothing: it runs steps 3 to 5 on the blocks on
 the drive. Run it with the same `--blocks-dir` and `--build-dir`.
 
 **What it does not check.** The scripts below the target: the hybrid rule,
@@ -189,8 +212,8 @@ commitment pinned by haskoin-core at the target, nobody confirms the
 coins: the hand-over says `Unconfirmed`, and the program prints that the
 coins are unverified.
 
-After this step, nothing reads the files of the node again. The node can
-write, reorganise or be stopped: the bootstrap works on its own copy.
+With the REST interface or the peers, nothing reads the node again after
+this step: the bootstrap works on block files of its own.
 
 ### 2. Map, and the end height
 
@@ -426,12 +449,13 @@ The tip layer is the next phase. It receives:
    height.
 3. **The coins after that block**, in the database, with their commitment
    and who confirmed it.
-4. **Every block of the files in the block index**, also the blocks
-   between the end height and the tip that the node had when its files
-   were taken. So the tip layer reads those from the files, not from the
-   network.
+4. **The blocks in the block index.** For block files of the store's own,
+   every block of the files, also the blocks between the end height and
+   the tip that the source had: the tip layer reads those from the files,
+   not from the network. For a node's folder, the blocks up to the end
+   height: the store takes the others from the node.
 
-It then connects the blocks above the end height with
+A store of peers then connects the blocks above the end height with
 `processBlockHybrid`. That function runs the scripts of a block only when
 100 blocks or fewer are on top of it. With the default margin of 100, the
 blocks that the files hold above the end height are the last 100: all of
@@ -528,11 +552,12 @@ user. A start looks at the folders and goes on.
 | What it finds | What it does |
 | --- | --- |
 | `handover` | nothing |
-| no marker of the take | removes the block files that a take left, and takes again |
-| the marker of the take | maps the store's files, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
+| a node's folder, and no stamp | keeps the stamp of the node's block index |
+| the REST interface or the peers, and no marker of the source | goes on with the source, as its section says |
+| the files | maps them, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
 | the manifest, and no marker of the coins | reads the coins again |
 | no manifest, and a marker of the coins of the same end block | goes on with the settled files, and takes the coins of the marker: the coins ran beside the addresses and were complete |
-| the marker of the coins | checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
+| the marker of the coins | for a node's folder, the flush if it has no marker; then checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
 
 The chain is the chain of the first start. A build that starts again never
 takes the best chain of the moment.
@@ -562,14 +587,14 @@ haskoin-store-bootstrap \
 | Option | Variable | Meaning |
 | --- | --- | --- |
 | `--net` | `NET` | the network of the node |
-| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of the node. Without it and without `--node-rest`, the block files that are already in the store's folder. |
+| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of a node on this machine, read in place: nothing is copied, and the store that follows the node reads the same files. Needs `--node-rpc`. Without it and without `--node-rest`, the block files that are already in the store's folder. |
 | `--node-rest URL` | `NODE_REST` | the REST interface of the node (`-rest=1`), such as `http://127.0.0.1:8332`, instead of its files |
 | `--peer HOST:PORT` | `PEER` | a peer of the network to take the blocks from, instead of a node; repeat it for more. The variable is a list separated by commas or spaces, used when no `--peer` is given |
 | `--discover` | `DISCOVER` | take the blocks from peers found on the seeds of the network |
 | `--node-rpc URL` | `NODE_RPC` | the RPC of the node: its best block, asked first, and its commitment, asked at the check |
 | `--node-rpc-socket PATH` | `NODE_RPC_SOCKET` | a Unix socket of that RPC |
 | `--dir DIR` | `DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
-| `--blocks-dir DIR` | `BLOCKS_DIR` | the folder of the store's block files (`DIR/NET/blocks`) |
+| `--blocks-dir DIR` | `BLOCKS_DIR` | the folder of the store's block files (`DIR/NET/blocks`), for the REST interface and the peers; not made for a node's folder |
 | `--build-dir DIR` | `BUILD_DIR` | the folder of the temporary files (`DIR/NET/bootstrap`), removed at the end |
 | `--cores N` | `CORES` | the cores to use (all) |
 | `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
@@ -633,7 +658,6 @@ below (`11cce306...f01b`): the coins did not change, only their cost.
 
 | Step | 24 threads, 6 GB allowed | 4 cores (`taskset -c 0-3`), 5 GB allowed | Read | Written |
 | --- | --- | --- | --- | --- |
-| Take (shared blocks) | under 0.1 s | under 0.1 s | | |
 | Scan, with the digests | 6.4 s | 12.4 s | 7.47 GB | 2.77 GB |
 | Join | 0.6 s | 0.7 s | 0.90 GB | 0.20 GB |
 | Ids | 0.5 s | 0.5 s | 0.26 GB | 0.19 GB |
@@ -739,7 +763,6 @@ bootstrap ran at a low weight. It took 1.74 cores on average.
 
 | Step | Seconds | Read | Written |
 | --- | --- | --- | --- |
-| Take (11,792 files shared) | 4 | | |
 | Scan | 5,728 | 856 GB | 246 GB |
 | Join | 269 | 91 GB | 16 GB |
 | Ids | 86 | 34 GB | 17 GB |
