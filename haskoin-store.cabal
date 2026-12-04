@@ -89,6 +89,7 @@ library
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Take
       Haskoin.Store.Bootstrap.Tokens
+      Haskoin.Store.ChainView
       Haskoin.Store.Common
       Haskoin.Store.Consensus
       Haskoin.Store.Database.BlockIndex
@@ -129,11 +130,15 @@ library
       Haskoin.Store.Log
       Haskoin.Store.Logic
       Haskoin.Store.Manager
+      Haskoin.Store.Manager.Config
+      Haskoin.Store.Manager.Fleet
+      Haskoin.Store.Manager.Node
       Haskoin.Store.NodeFiles
       Haskoin.Store.NodeFiles.BlockTable
       Haskoin.Store.NodeFiles.ChainMap
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
+      Haskoin.Store.NodeHealth
       Haskoin.Store.NodePeer
       Haskoin.Store.NodeRpc
       Haskoin.Store.NodeZmq

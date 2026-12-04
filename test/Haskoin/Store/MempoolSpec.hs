@@ -77,7 +77,8 @@ import Haskoin
 import Haskoin.Node (Grants)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store
-  ( Store (..),
+  ( NodeParts (..),
+    Store (..),
     StoreClocks (..),
     StoreConfig (..),
     WebConfig (..),
@@ -526,7 +527,7 @@ noPeerEver bed = withRamDir $ \dir -> do
     -- store had begun. And the height in its health is read once a second.
     catchingUp :: Store -> Int -> [Tx] -> [Int] -> IO [Int]
     catchingUp store top txs seen = do
-      path <- atomically (ingestState store.ingest)
+      path <- atomically (ingestState store.node.ingest)
       height <-
         Q.getBestBlock store.db >>= \case
           Nothing -> return 0

@@ -92,7 +92,6 @@ module Haskoin.Store.Web
     -- * Health
     peerHealth,
     NodeLink (..),
-    nodeLinks,
     withNodeLinks,
 
     -- * Xpubs
@@ -216,7 +215,7 @@ import Haskoin.Address
 import Haskoin.Block qualified as H
 import Haskoin.Crypto.Keys
 import Haskoin.Network
-import Haskoin.Node (Chain, OnlinePeer (..), PeerMgr, chainGetAncestorEither, chainGetBest, getPeers)
+import Haskoin.Node (OnlinePeer (..), getPeers)
 import Haskoin.Store.Log (LogLevel (..), Logger (..), logAt, logDebug, logError, logInfo, logWarn, withSource)
 import Haskoin.Script
 import Haskoin.Store.Common hiding
@@ -230,6 +229,7 @@ import Haskoin.Store.Common hiding
     getTransaction,
     getTransactions,
   )
+import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common qualified as C
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
@@ -253,16 +253,13 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Fleet.Keeper (Unjudged (..), proofValue)
 import Haskoin.Store.Keeper qualified as K
-import Haskoin.Store.Ingest (Standing (..))
-import Haskoin.Store.Ingest.Run (IngestState (..), ingestNamedSTM, ingestState)
+import Haskoin.Store.Ingest.Run (ingestNamedSTM)
 import Haskoin.Store.Manager
-import Haskoin.Store.NodePeer (NodeLinks (..), lacksZmq, nodePeerAddress)
+import Haskoin.Store.NodeHealth (NodeHealth (..), NodeLink (..))
+import Haskoin.Store.NodePeer (lacksZmq)
 import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
 import Haskoin.Store.NodeRpc qualified as NodeRpc
 import Haskoin.Store.Startup (explainListen, redisProblem)
-import Haskoin.Store.BlockStore (blockStoreConsensus)
-import Haskoin.Store.Consensus (consensusHealth)
-import Haskoin.Store.Validate.Status (validationStatus)
 import Haskoin.Store.Web.Admission
   ( Admission,
     Aside (..),
@@ -995,7 +992,7 @@ serveWeb config serve = do
     -- say the same at the same moment, not up to a second later.
     healthCheckLoop v up misses saidWell saidRedis pinged newBlock =
       bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ -> do
-        said <- (.standing) <$> atomically (ingestState config.store.ingest)
+        said <- (.synced) <$> atomically config.store.nodeHealth.mempool
         lastSaid <- newIORef said
         loopForever $ do
           threadDelay 100000
@@ -1004,7 +1001,7 @@ serveWeb config serve = do
           saidNow <- atomically $ do
             block <- readTVar newBlock
             time <- readTVar due
-            path <- (.standing) <$> ingestState config.store.ingest
+            path <- (.synced) <$> config.store.nodeHealth.mempool
             check (block || time || path /= before)
             writeTVar newBlock False
             return path
@@ -1874,8 +1871,7 @@ handleBlockTime ::
   IO BlockData
 handleBlockTime st (GetBlockTime (TimeParam t) (NoTx notx)) =
   withMetrics st (.block) $ do
-    let ch = st.config.store.chain
-    C.blockAtOrBefore st.query ch t >>= \case
+    C.blockAtOrBefore st.query st.config.store.chainView t >>= \case
       Nothing -> raise st ThingNotFound
       Just b -> return $ pruneTx notx b
 
@@ -1886,15 +1882,14 @@ handleBlockMTP ::
   IO BlockData
 handleBlockMTP st (GetBlockMTP (TimeParam t) (NoTx notx)) =
   withMetrics st (.block) $ do
-    let ch = st.config.store.chain
-    C.blockAtOrAfterMTP st.query ch t >>= \case
+    C.blockAtOrAfterMTP st.query st.config.store.chainView t >>= \case
       Nothing -> raise st ThingNotFound
       Just b -> return $ pruneTx notx b
 
 -- | Handler for @GET \/block\/time\/:time\/raw@: the last block with a timestamp at or before a time, serialized.
 handleBlockTimeRaw :: WebState -> GetBlockTimeRaw -> IO [Piece]
 handleBlockTimeRaw st (GetBlockTimeRaw (TimeParam t)) =
-  C.blockAtOrBefore st.query st.config.store.chain t >>= \case
+  C.blockAtOrBefore st.query st.config.store.chainView t >>= \case
     Nothing -> raise st ThingNotFound
     Just b -> rawResult <$> rawBlock st.query b
 
@@ -1902,7 +1897,7 @@ handleBlockTimeRaw st (GetBlockTimeRaw (TimeParam t)) =
 -- past at or after a time, serialized.
 handleBlockMTPRaw :: WebState -> GetBlockMTPRaw -> IO [Piece]
 handleBlockMTPRaw st (GetBlockMTPRaw (TimeParam t)) =
-  C.blockAtOrAfterMTP st.query st.config.store.chain t >>= \case
+  C.blockAtOrAfterMTP st.query st.config.store.chainView t >>= \case
     Nothing -> raise st ThingNotFound
     Just b -> rawResult <$> rawBlock st.query b
 
@@ -2175,12 +2170,12 @@ publishing st =
       holds = fmap heldOf . st.query.getTxData,
       coin = Publish.coinOf st.query,
       pool = poolSays,
-      peers = map (.address) . filter (maybe False (.relay) . (.version)) <$> getPeers own.peerMgr,
+      peers = map (.address) . filter (maybe False (.relay) . (.version)) <$> getPeers own.node.peerMgr,
       courier =
         Publish.deliver
           Publish.Courier
             { net = own.net,
-              connect = own.connect,
+              connect = own.node.connect,
               patience = 10,
               logger = withSource "Courier" st.config.logger
             },
@@ -2230,7 +2225,7 @@ askingLoop st = forever $ do
     inPool = \case
       Right td -> isJust td
       Left TipMoved -> False
-    ask h = getPeers own.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] own.ingest))
+    ask h = getPeers own.node.peerMgr >>= mapM_ (\op -> atomically (ingestNamedSTM op.mailbox [h] own.node.ingest))
 
 -- GET Mempool / Events --
 
@@ -2870,8 +2865,7 @@ getNumTxId req = not <$> paramOr req readBool "txidindex" False
 
 -- | Height of the best header.
 getChainHeight :: WebState -> IO H.BlockHeight
-getChainHeight st =
-  fmap (.height) $ chainGetBest =<< pure st.config.store.chain
+getChainHeight st = (.height) <$> st.config.store.chainView.best
 
 -- | Handler for @GET\/POST \/blockchain\/unspent@: unspent outputs of addresses and xpubs, as Blockchain.info.
 handleBinfoUnspent :: WebState -> Req -> IO Response
@@ -3142,7 +3136,7 @@ handleBinfoHistory st req =
       BinfoDate start <- requireParam st req parseBinfoDate "start"
       BinfoDate end' <- requireParam st req parseBinfoDate "end"
       let end = end' + 24 * 60 * 60
-      let ch = st.config.store.chain
+      let ch = st.config.store.chainView
       startM <- C.blockAtOrAfter st.query ch start
       endM <- C.blockAtOrBefore st.query ch end
       return (startM, endM)
@@ -3183,8 +3177,7 @@ handleBinfoBlocksDay :: WebState -> Req -> IO Response
 handleBinfoBlocksDay st req =
   withMetrics st (.binfoBlock) $ do
     t <- min h . (`div` 1000) <$> captureWith req readNum "milliseconds"
-    let ch = st.config.store.chain
-    m <- C.blockAtOrBefore st.query ch t
+    m <- C.blockAtOrBefore st.query st.config.store.chainView t
     bs <- go (d t) m
     streamEncoding $ toEncoding $ map toBinfoBlockInfo bs
   where
@@ -3354,9 +3347,7 @@ handleMultiAddr st req =
       let f b = (b.address, b)
           g = HashMap.fromList . map f
        in fmap g . st.query.getBalances . HashSet.toList
-    get_peers = do
-      ps <- getPeersInformation st.config.store.peerMgr
-      return (fromIntegral (length ps))
+    get_peers = fromIntegral . length <$> st.config.store.nodeHealth.peers
     compute_xabals =
       let f b = (b.balance.address, b.balance)
        in HashMap.fromList . concatMap (map f) . HashMap.elems
@@ -3528,8 +3519,8 @@ handleFirstSeen :: WebState -> Req -> IO Response
 handleFirstSeen st req =
   withMetrics st (.binfoQaddressfirstseen) $ do
     a <- getAddress st =<< capture req "addr"
-    let ch = st.config.store.chain
-    bb <- chainGetBest ch
+    let ch = st.config.store.chainView
+    bb <- ch.best
     let top = bb.height
         bot = 0
     i <- go ch bb a bot top
@@ -3548,7 +3539,7 @@ handleFirstSeen st req =
         | z -> go ch bb a mid top
         | otherwise -> return 0
     getblocktime ch bb h =
-      chainGetAncestorEither ch h bb >>= \case
+      ch.ancestor h bb >>= \case
         Right (Just b) -> return b.header.timestamp
         found -> do
           let logger = st.config.logger
@@ -3834,25 +3825,22 @@ handleBinfoMempool st req =
 handleBinfoGetBlockCount :: WebState -> Req -> IO Response
 handleBinfoGetBlockCount st _ =
   withMetrics st (.binfoQgetblockcount) $ do
-    let ch = st.config.store.chain
-    bn <- chainGetBest ch
+    bn <- st.config.store.chainView.best
     textResponse $ TL.pack $ show bn.height
 
 -- | Handler for @GET \/blockchain\/q\/latesthash@: hash of the best header.
 handleBinfoLatestHash :: WebState -> Req -> IO Response
 handleBinfoLatestHash st _ =
   withMetrics st (.binfoQlatesthash) $ do
-    let ch = st.config.store.chain
-    bn <- chainGetBest ch
+    bn <- st.config.store.chainView.best
     textResponse $ TL.fromStrict $ H.blockHashToHex $ H.headerHash bn.header
 
 -- | Handler for @GET \/blockchain\/q\/bcperblock@: block subsidy at the next height.
 handleBinfoSubsidy :: WebState -> Req -> IO Response
 handleBinfoSubsidy st _ =
   withMetrics st (.binfoQbcperblock) $ do
-    let ch = st.config.store.chain
     let net = st.config.store.net
-    bn <- chainGetBest ch
+    bn <- st.config.store.chainView.best
     textResponse $
       cs $
         show $
@@ -3968,28 +3956,7 @@ handlePeers ::
   GetPeers ->
   IO [PeerInfo]
 handlePeers st _ =
-  withMetrics st (.peers) $ do
-    getPeersInformation =<< pure st.config.store.peerMgr
-
--- | Obtain information about connected peers from peer manager process.
--- The node of the operator through its RPC is no peer, and is left out
--- (@\/health@ names it apart).
-getPeersInformation ::
-  PeerMgr -> IO [PeerInfo]
-getPeersInformation mgr =
-  mapMaybe toInfo . filter ((/= nodePeerAddress) . (.address)) <$> getPeers mgr
-  where
-    toInfo op = do
-      ver <- op.version
-      return
-        PeerInfo
-          { userAgent = ver.userAgent.get,
-            address = show op.address,
-            -- Signed, as the peer sent it. See 'PeerInfo'.
-            version = ver.version,
-            services = ver.services,
-            relay = ver.relay
-          }
+  withMetrics st (.peers) st.config.store.nodeHealth.peers
 
 -- | The route of @GET \/health@. Its status says in one number what a load
 -- balancer needs to know:
@@ -4060,8 +4027,8 @@ pathHealth st =
           | otherwise = (status200, [])
     -- what the store validates is said with its health, and decides
     -- nothing of it ("Haskoin.Store.Validate.Status")
-    validation <- validationStatus st.config.store.net st.config.store.db st.config.store.validation
-    links <- nodeLinks st.config.store.nodeLinks
+    validation <- st.config.store.nodeHealth.validation
+    links <- st.config.store.nodeHealth.links
     let body = case A.toJSON h of
           A.Object o ->
             let peers = withNodeLinks st.config.minPeers links h.peers.count <$> KeyMap.lookup "peers" o
@@ -4083,40 +4050,28 @@ handleHealth st _ =
     h <- readTVarIO st.health
     up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
-    path <- atomically (ingestState st.config.store.ingest)
-    consensus <- atomically (blockStoreConsensus st.config.store.block)
+    mempool <- atomically st.config.store.nodeHealth.mempool
+    consensus <- atomically st.config.store.nodeHealth.consensus
     -- Redis is mandatory: the answer always says whether it answers. The
     -- database is read every five seconds by a thread of its own
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
     -- How the store stands with the mempool of its nodes is what the path
     -- into the pool last said ("Haskoin.Store.Ingest.Run").
     let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, peers, network, version, time, warnings} = h
-        mempool =
-          MempoolHealth
-            { sources = fromIntegral path.sources,
-              dirty = path.dirty,
-              known = fromIntegral path.known,
-              held = fromIntegral path.held,
-              synced = path.standing == PoolSynced,
-              sourced = path.sources > 0,
-              -- the same state as @synced@: a pool that is synced is primed
-              primed = path.everSynced
-            }
     return
       HealthCheck
         { redis = Just up,
           database = Just database,
           mempool = Just mempool,
-          consensus = Just (consensusHealth consensus),
+          consensus = Just consensus,
           ..
         }
 
 -- | Heights of the best header and best block, and the maximum lag allowed.
 blockHealthCheck :: WebConfig -> IO BlockHealth
 blockHealthCheck cfg = do
-  let ch = cfg.store.chain
-      db = cfg.store.db
-  headers <- (.height) <$> chainGetBest ch
+  let db = cfg.store.db
+  headers <- (.height) <$> cfg.store.chainView.best
   blocks <-
     Q.getBestBlock db >>= \case
       Nothing -> return 0
@@ -4129,10 +4084,10 @@ blockHealthCheck cfg = do
       }
 
 -- | Age of the best header and the maximum allowed.
-lastBlockHealthCheck :: Chain -> WebLimits -> IO TimeHealth
+lastBlockHealthCheck :: ChainView -> WebLimits -> IO TimeHealth
 lastBlockHealthCheck ch WebLimits {blockTimeout} = do
   n <- round <$> getPOSIXTime
-  t <- fromIntegral . (.header.timestamp) <$> (chainGetBest ch)
+  t <- fromIntegral . (.header.timestamp) <$> ch.best
   return
     TimeHealth
       { age = n - t,
@@ -4143,7 +4098,7 @@ lastBlockHealthCheck ch WebLimits {blockTimeout} = do
 lastTxHealthCheck :: WebConfig -> IO TimeHealth
 lastTxHealthCheck WebConfig {store = store', limits} = do
   n <- round <$> getPOSIXTime
-  b <- fromIntegral . (.header.timestamp) <$> (chainGetBest ch)
+  b <- fromIntegral . (.header.timestamp) <$> store'.chainView.best
   t <-
     maybe (return Nothing) memberNewest store'.fleet >>= \case
       Just x -> return (max (fromIntegral x) b)
@@ -4153,13 +4108,11 @@ lastTxHealthCheck WebConfig {store = store', limits} = do
       { age = n - t,
         max = fromIntegral limits.txTimeout
       }
-  where
-    ch = store'.chain
 
 -- | Transactions requested from peers and not received yet, and the maximum allowed.
 pendingTxsHealthCheck :: WebConfig -> IO MaxHealth
 pendingTxsHealthCheck cfg = do
-  n <- (.pending) <$> atomically (ingestState cfg.store.ingest)
+  n <- atomically cfg.store.nodeHealth.pending
   return
     MaxHealth
       { max = fromIntegral cfg.maxPendingTxs,
@@ -4170,8 +4123,8 @@ pendingTxsHealthCheck cfg = do
 -- through its RPC is no peer, and is not counted ('peerHealth').
 peerHealthCheck :: WebConfig -> IO CountHealth
 peerHealthCheck cfg = do
-  count <- length . filter ((/= nodePeerAddress) . (.address)) <$> getPeers cfg.store.peerMgr
-  links <- nodeLinks cfg.store.nodeLinks
+  count <- cfg.store.nodeHealth.peerCount
+  links <- cfg.store.nodeHealth.links
   return (peerHealth cfg.minPeers links count)
 
 -- | The check of the peers, given the fewest that @--min-peers@ asks for,
@@ -4196,26 +4149,6 @@ peerHealth least links count =
     }
   where
     rpcUp l = l.kind == "json-rpc" && l.connected
-
--- | One connection to the node of the operator, as the peers section of
--- @\/health@ names it.
-data NodeLink = NodeLink
-  { -- | @json-rpc@ or @zmq@
-    kind :: !Text,
-    connected :: !Bool
-  }
-  deriving (Eq, Show)
-
--- | The connections to the node of the operator, now: its RPC, and its
--- ZeroMQ socket if the store was given one. None for a store without
--- @--node-rpc@.
-nodeLinks :: Maybe NodeLinks -> IO [NodeLink]
-nodeLinks = \case
-  Nothing -> return []
-  Just ls -> do
-    rpc <- readTVarIO ls.rpc
-    zmq <- mapM readTVarIO ls.zmq
-    return (NodeLink "json-rpc" rpc : [NodeLink "zmq" up | Just up <- [zmq]])
 
 -- | The peers section of @\/health@, with the connections to the node of
 -- the operator added, given the fewest peers that @--min-peers@ asks for.
@@ -4247,7 +4180,7 @@ withNodeLinks least links count = \case
 healthCheck :: WebConfig -> IO HealthCheck
 healthCheck cfg = do
   blocks <- blockHealthCheck cfg
-  lastBlock <- lastBlockHealthCheck cfg.store.chain cfg.limits
+  lastBlock <- lastBlockHealthCheck cfg.store.chainView cfg.limits
   lastTx <- lastTxHealthCheck cfg
   pendingTxs <- pendingTxsHealthCheck cfg
   peers <- peerHealthCheck cfg
@@ -4378,7 +4311,7 @@ parseStart st (Just s) = case s of
       Nothing -> fmap (AtBlock . (.height)) <$> st.query.getBlock (H.BlockHash h)
   StartParamHeight {height = h} -> return (Just (AtBlock (fromIntegral h)))
   StartParamTime {time = q} ->
-    fmap (AtBlock . (.height)) <$> C.blockAtOrBefore st.query st.config.store.chain q
+    fmap (AtBlock . (.height)) <$> C.blockAtOrBefore st.query st.config.store.chainView q
 
 -- | Limit, offset and start in the parameters of a request.
 parseLimits :: WebState -> Req -> IO LimitsParam

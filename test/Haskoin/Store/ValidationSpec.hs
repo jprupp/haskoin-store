@@ -65,7 +65,8 @@ import Haskoin.Node qualified as N
 import Haskoin.Store.Integration.Image (podmanReady)
 import NQE (withPublisher)
 import Haskoin.Store
-  ( Store (..),
+  ( NodeParts (..),
+    Store (..),
     StoreConfig (..),
     defaultClocks,
     defaultXPubConfig,
@@ -883,7 +884,7 @@ waitBest store b =
 
 -- | The validation of a store that has one.
 validationOf :: Store -> IO (Validation, ValidChain)
-validationOf store = maybe (fail "the store does not validate") return store.validation
+validationOf store = maybe (fail "the store does not validate") return store.node.validation
 
 -- | Wait until a store has refused a block, and give the reject string.
 waitRefused :: String -> Store -> Block -> IO Text
@@ -920,7 +921,7 @@ consensusTest net = do
     -- a header without the work: the node turns it away
     announce s (base <> [weak])
     threadDelay 3000000
-    chainGetBlock store.chain (headerHash weak.header) `shouldReturn` Nothing
+    chainGetBlock store.node.chain (headerHash weak.header) `shouldReturn` Nothing
     c1 <- state store
     (Consensus.sound c1, isJust c1.refused) `shouldBe` (True, False)
     -- a block with the work that breaks a rule
@@ -1021,7 +1022,7 @@ reorgTest net = do
     let further = grow net 1 new
     announce s further
     threadDelay 3000000
-    chainGetBlock store.chain (headerHash (last further).header) `shouldReturn` Nothing
+    chainGetBlock store.node.chain (headerHash (last further).header) `shouldReturn` Nothing
     askedFor s (headerHash (last further).header) `shouldReturn` False
     bestOf store.db `shouldReturn` Just (headerHash (last old).header)
     invalidBlocks vc `shouldReturn` 1
@@ -1131,7 +1132,7 @@ oracleTest kind = withOracle kind $ \n -> do
       unless mutated $ do
         announce s (base <> [bad, child])
         threadDelay 3000000
-        chainGetBlock store.chain (headerHash child.header) `shouldReturn` Nothing
+        chainGetBlock store.node.chain (headerHash child.header) `shouldReturn` Nothing
         askedFor s (headerHash child.header) `shouldReturn` False
         bestOf store.db `shouldReturn` Just (headerHash (last base).header)
     -- the rule of hybrid validation, against the node. A bad script
@@ -1159,7 +1160,7 @@ oracleTest kind = withOracle kind $ \n -> do
   where
     -- wait until the header chain of the store has the header of a block
     heard store b =
-      waitUntil 60 "the store to hear of a block" (isJust <$> chainGetBlock store.chain (headerHash b.header))
+      waitUntil 60 "the store to hear of a block" (isJust <$> chainGetBlock store.node.chain (headerHash b.header))
 
 syncTest :: NodeKind -> IO ()
 syncTest kind = withOracle kind $ \n -> do

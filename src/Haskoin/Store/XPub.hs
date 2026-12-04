@@ -43,7 +43,6 @@ module Haskoin.Store.XPub
     indexCost,
 
     -- * Keeping up with the store
-    inSync,
     txAddresses,
 
     -- * Eviction in Redis
@@ -60,15 +59,12 @@ import Data.List (nub)
 import Data.Word (Word32)
 import Haskoin
   ( Address,
-    BlockNode (..),
     Network,
     Tx (..),
     TxHash,
     TxOut (..),
-    headerHash,
     scriptToAddressBS,
   )
-import Haskoin.Node (Chain, chainGetBest)
 import Haskoin.Store.Common (Limits (..))
 import Haskoin.Store.Data
   ( Prev (..),
@@ -78,8 +74,6 @@ import Haskoin.Store.Data
     XPubSpec,
     XPubUnspent,
   )
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
 
 -- | What the web server reads from the cache of xpubs. Each
 -- read is 'Nothing' when the cache does not have the xpub, and marks it as
@@ -170,18 +164,6 @@ indexCost ::
   Int
 indexCost addrs txs utxos bods =
   addressPrice * addrs + entryPrice * (txs + utxos) + bodyPrice * bods
-
--- | Whether the database has the best header of the node. A store that is
--- not in sync takes no job of the indexer: it would write what knows less
--- than the database of a store that is, and its upkeep would chase every
--- block that it imports while it catches up.
-inSync :: DatabaseReader -> Chain -> IO Bool
-inSync db chain =
-  Q.getBestBlock db >>= \case
-    Nothing -> return False
-    Just bb -> do
-      cb <- chainGetBest chain
-      return (cb.height > 0 && headerHash cb.header == bb)
 
 -- | Addresses that a transaction spends from or pays to: those whose cached
 -- xpubs it changes.

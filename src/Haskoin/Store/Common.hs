@@ -107,7 +107,8 @@ import Data.Time.Clock.System
 import Data.Word (Word32, Word64)
 import GHC.Generics (Generic)
 import Haskoin
-import Haskoin.Node (Chain, Peer, chainRunHeaders)
+import Haskoin.Node (Peer)
+import Haskoin.Store.ChainView (ChainView (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -566,50 +567,31 @@ getNumTransaction :: StoreRead -> Word64 -> IO [Transaction]
 getNumTransaction r i = map (toTransaction r.net) <$> r.getNumTxData i
 
 -- | First block in the main chain whose timestamp is at or after the given time,
--- or 'Nothing' if there is none.
-blockAtOrAfter :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
-blockAtOrAfter r ch q =
-  chainRunHeaders ch (firstGreaterOrEqual r.net f) >>= \case
-    Nothing -> return Nothing
-    Just x -> r.getBlock (headerHash x.header)
-  where
-    f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x =
-      let t = fromIntegral x.header.timestamp
-       in return $ t `compare` q
+-- or 'Nothing' if there is none: the block that the chain names
+-- ('firstAtOrAfter'), read from the store.
+blockAtOrAfter :: StoreRead -> ChainView -> UnixTime -> IO (Maybe BlockData)
+blockAtOrAfter r ch q = ch.firstAtOrAfter q >>= maybe (return Nothing) r.getBlock
 
 -- | Last block in the main chain whose timestamp is at or before the given time,
--- or 'Nothing' if there is none.
-blockAtOrBefore :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
-blockAtOrBefore r ch q =
-  chainRunHeaders ch (lastSmallerOrEqual r.net f) >>= \case
-    Nothing -> return Nothing
-    Just x -> r.getBlock (headerHash x.header)
-  where
-    f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x =
-      let t = fromIntegral x.header.timestamp
-       in return $ t `compare` q
+-- or 'Nothing' if there is none: the block that the chain names
+-- ('lastAtOrBefore'), read from the store.
+blockAtOrBefore :: StoreRead -> ChainView -> UnixTime -> IO (Maybe BlockData)
+blockAtOrBefore r ch q = ch.lastAtOrBefore q >>= maybe (return Nothing) r.getBlock
 
 -- | First block in the main chain whose median time past is at or after the given
 -- time, or 'Nothing' if there is none.
 --
 -- The median time past of a block is read from the eleven blocks up to it,
--- and the search reads the blocks it halves on: haskoin-node, the only
--- writer of the database of headers, stores a header only with its parent,
--- so a block missing there means a corrupt database. The search then
--- raises an error that names the missing block, as 'firstGreaterOrEqual'
--- does, rather than count the block as before or after the time: an answer
--- from such a database could be any block.
-blockAtOrAfterMTP :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
+-- and the search reads the blocks it halves on ('firstMtpAtOrAfter'). A
+-- block missing there means a corrupt chain, and this raises an error that
+-- names the missing block, rather than count the block as before or after
+-- the time: an answer from such a chain could be any block.
+blockAtOrAfterMTP :: StoreRead -> ChainView -> UnixTime -> IO (Maybe BlockData)
 blockAtOrAfterMTP r ch q =
-  chainRunHeaders ch (firstGreaterOrEqualEither r.net f) >>= \case
+  ch.firstMtpAtOrAfter q >>= \case
     Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
     Right Nothing -> return Nothing
-    Right (Just x) -> r.getBlock (headerHash x.header)
-  where
-    f :: (BlockHeaders n) => BlockNode -> n (Either String Ordering)
-    f x = fmap (\t -> fromIntegral t `compare` q) <$> mtp x
+    Right (Just h) -> r.getBlock h
 
 -- | Events that the store can generate.
 data StoreEvent
