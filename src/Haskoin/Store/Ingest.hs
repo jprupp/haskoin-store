@@ -941,9 +941,16 @@ unsettled' p acc@(s, said) h
 -- reading of the sources brought it back: ten minutes later, for a peer
 -- of the network ('recoverGap'), after a moment in which Redis did not
 -- answer. The peer that named it is known, and it is asked instead.
+--
+-- An id that got a place meanwhile, for another peer that named it, is
+-- named by this one too ('also'), as when the pool answers ('unsettled''):
+-- it is wanted of both. Left out, the peer was forgotten. When the other
+-- said that it no longer had the id, the id was given up as one that no
+-- node has, which makes the store read no source again, and the peer
+-- that still had it was never asked: the pool lacked it until a block.
 unchecked :: (Ord p, Ord h) => p -> Acc p h b -> h -> Acc p h b
 unchecked p acc@(s, said) h
-  | Map.member h (places s) = acc
+  | Map.member h (places s) = if Map.member p s.links then (vouchBy p h (also p h s), said) else acc
   | Map.member p s.links,
     Just ledger <- L.put h (Wanted (Map.singleton p s.now)) s.ledger =
       (vouchBy p h (inherit h (queued p h s {ledger})), said)

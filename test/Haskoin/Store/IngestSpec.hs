@@ -54,6 +54,15 @@ spec = do
           case wander large choices of
             Right () -> property True
             Left (what, path) -> counterexample (unlines (what : map ("  " <>) path)) False
+  describe "A source whose check the pool does not answer, after it answered another's" $
+    it "has the id wanted of both, and asks the one that still has it" $
+      -- drawn once from the larger world, in 230 steps, and cut down:
+      -- sources 1 and 2 name transaction 1, the pool answers the check of
+      -- what peer 1 named and not that of peer 2, and peer 1's node drops
+      -- it. Peer 2 was forgotten, and 1 given up as one that no node has.
+      case replay large lostNamer of
+        Right () -> return ()
+        Left (what, path) -> expectationFailure (unlines (what : map ("  " <>) path))
   describe "A whole mempool that comes at once, most of it spending from the rest" $
     it "is offered to the pool once each, and no transaction twice" $ do
       -- as many as a full mempool of Bitcoin, in chains of 24
@@ -431,6 +440,25 @@ spec = do
     -- the way, as the runner keeps it ('everSynced')
     lived :: [Input Int Int [Int]] -> (Ingest Int Int [Int], Bool) -> (Ingest Int Int [Int], Bool)
     lived inputs start' = foldl' (\(s, ever) i -> let s' = fst (step id i s) in (s', everSynced ever s')) start' inputs
+
+-- | A run of 'large' that ended at rest without a transaction of a source:
+-- the pool did not answer the check of what a source named, while the id
+-- had a place for another source, which then no longer had it.
+lostNamer :: [String]
+lostNamer =
+  [ "the store is in sync",
+    "peer 1 connects",
+    "peer 2 connects",
+    "the node of peer 1 reads MSweep",
+    "the node of peer 2 reads MSweep",
+    "the node of peer 1 takes 1",
+    "the node of peer 2 takes 1",
+    "the store reads MInv [1] of peer 1",
+    "the store reads MInv [1] of peer 2",
+    "the pool answers the check of [1]",
+    "the node of peer 1 drops 1",
+    "the pool does not answer the check of [1]"
+  ]
 
 -- | A store with an empty pool and one source whose mempool has so many
 -- transactions, in chains of 24: what a store goes through when its Redis

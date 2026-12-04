@@ -60,6 +60,7 @@ module Haskoin.Store.Ingest.Model
     Result (..),
     explore,
     wander,
+    replay,
     scenarios,
     withoutOrder,
     large,
@@ -859,19 +860,64 @@ explore sc = search (Map.singleton w0 Nothing) [w0] [] 0
 wander :: Scenario -> [Int] -> Either (String, [String]) ()
 wander sc = go (initial sc) []
   where
-    go w path [] = settleDown w path (10000 :: Int)
+    go w path [] = case wander' sc w of
+      Right () -> Right ()
+      Left (what, rest) -> Left (what, reverse path <> ("--- from here, only things that go well:" : rest))
     go w path (n : ns) =
       let next = calm sc w <> disturbed sc w <> comes sc w
        in case next !! (abs n `mod` length next) of
             (label, Left why) -> Left (why, reverse (label : path))
             (label, Right w') -> go w' (label : path) ns
+
+-- | One run through a world, given by the names of its steps, as 'wander'
+-- and 'explore' print them: the rules of every step are checked along it,
+-- and at its end the store must come to rest with the mempool of every
+-- source, as in 'wander'. A run that a draw found, kept as it is: unlike
+-- the numbers that 'wander' takes, the names stay right when a world
+-- gains a step. A name that is not a step of the world fails the run.
+replay :: Scenario -> [String] -> Either (String, [String]) ()
+replay sc = go (initial sc) []
+  where
+    go w path [] = settle w path
+    go w path (label : labels) = case lookup label (calm sc w <> disturbed sc w <> comes sc w) of
+      Nothing -> Left ("no step of the world is named " <> show label, reverse path)
+      Just (Left why) -> Left (why, reverse (label : path))
+      Just (Right w') -> go w' (label : path) labels
+    settle w path = case wander' sc w of
+      Right () -> Right ()
+      Left (what, rest) -> Left (what, reverse path <> ("--- from here, only things that go well:" : rest))
+
+-- | From a world, with only things going well: the store must come to rest
+-- with the mempool of every source. Gives what went wrong, with the steps
+-- from that world and, at rest, the state of the store, the pool and each
+-- node.
+wander' :: Scenario -> World -> Either (String, [String]) ()
+wander' sc w0 = settleDown w0 [] (10000 :: Int)
+  where
     settleDown w path fuel = case [(label, x) | (label, x) <- calm sc w, x /= Right w] of
       [] | converged sc w -> Right ()
-      [] -> Left ("the store is at rest and the pool lacks transactions of the mempool of a source", reverse path)
+      [] ->
+        Left
+          ( "the store is at rest and the pool lacks transactions of the mempool of a source",
+            reverse path <> ("--- at rest:" : atRest w)
+          )
       (label, Left why) : _ -> Left (why, reverse (label : path))
       (label, Right w') : _
         | fuel <= 0 -> Left ("with only things going well, the store does not come to rest", reverse path)
         | otherwise -> settleDown w' (label : path) (fuel - 1)
+
+-- | What a world at rest holds, to read a counterexample: the pool, what
+-- blocks confirmed, each node, and the machine.
+atRest :: World -> [String]
+atRest w =
+  [ "pool: " <> show (Set.toList w.pool),
+    "confirmed: " <> show (Set.toList w.confirmed),
+    "in sync: " <> show w.inSync <> ", at the tip: " <> show w.atTip
+  ]
+    <> [ "node " <> show p <> ": " <> show n
+       | (p, n) <- Map.toList w.nodes
+       ]
+    <> ["machine: " <> show w.machine]
 
 -- | A world too large to go through whole, for 'wander': two chains of
 -- three, two sources and a peer that is none, and every disturbance.
@@ -977,6 +1023,11 @@ scenarios =
     world "a chain of two, blocks and a store out of sync" chain [(1, True)] [Mempools, Blocks, Desyncs] small,
     world "one transaction, a source and a peer that is none" one mixed [Mempools, PeerDrops, Timeouts] small,
     world "one transaction, two sources" one [(1, True), (2, True)] [Mempools, PeerDrops] small,
+    -- the pool fails to answer the check of what one source named, after
+    -- it answered that of the other: the id is wanted of both, and the
+    -- one that has it is asked when the other no longer has it. A window
+    -- of one and a short life for an orphan keep it to seconds.
+    world "one transaction, two sources, a pool that fails" one both [Mempools, PoolFails] narrow,
     -- a node that whitelists nobody, and a store that has its RPC: a
     -- source that does not announce, and a peer that announces and is no
     -- source, with one mempool between them
@@ -1124,6 +1175,7 @@ scenarios =
     pair = Map.fromList [(1, []), (2, [])]
     tight = small {room = 1, heldRoom = 1}
     two = small {heldRoom = 2, maxWindow = 3}
+    narrow = small {maxWindow = 1, orphanLife = 1}
     one = Map.fromList [(1, [])]
     chain = Map.fromList [(1, []), (2, [1])]
     -- the child has the smaller id, so it is asked for first
