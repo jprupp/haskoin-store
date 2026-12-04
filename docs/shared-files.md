@@ -139,13 +139,34 @@ find /srv/nodes-blocks/btc/blocks -maxdepth 1 -type f \( -name 'blk*.dat' -o -na
 - **The third** gives read on the files that exist already: `blk*.dat`,
   `rev*.dat` and, on Bitcoin Core, `xor.dat`.
 
-None gives write access. The store also reads the block index,
-`blocks/index` (`probeFolder` of `Haskoin.Store.Node.Locate`), a folder
-that exists already, so the default entries of `blocks/` do not reach
-it, nor the files that LevelDB writes in it later: it needs the same
-entries as `blocks/`, and read on its files. For Bitcoin Cash Node the commands are the same
-with `d:g::r-x` in place of `d:g::---` in the second, which keeps the
-group's read access that the node's files have with `-sysperms`.
+None gives write access. For Bitcoin Cash Node the commands are the
+same with `d:g::r-x` in place of `d:g::---` in the second, which keeps
+the group's read access that the node's files have with `-sysperms`.
+
+The block index, `blocks/index`, is a folder that exists already, so the
+default entries of `blocks/` do not reach it. The store needs to list it
+and nothing more:
+
+```sh
+setfacl -m u:haskoin:r-x /srv/nodes-blocks/btc/blocks/index
+```
+
+That is all the store does there, while it runs and in a bootstrap
+alike: it lists the folder, and reads the sizes of its `*.log` files
+from the folder's entries (`readIndexStamp` of
+`Haskoin.Store.Node.Watch`, which `probeFolder` of
+`Haskoin.Store.Node.Locate` calls to find the folder, the watch at each
+update, and the bootstrap around its flush). The names of the manifests
+and the sizes of the logs tell a flush and a start of the node, and
+nothing else is needed. It never opens a file of the folder: not the
+LevelDB database, which only the node opens, nor its `LOCK`, nor a log
+or a manifest, so its files need no entry, and no default entry is
+needed for the files that LevelDB writes there later. What the bootstrap
+and the store read are the block and undo files of `blocks/`, which the
+three commands above cover. If the block index is elsewhere
+(`-blocksdir` moves the block files and leaves the index in the data
+directory), the same command goes on that folder, and the first command
+on each of its parents.
 
 This was seen to work on Ubuntu 26.04 with both nodes, also on files
 that the node created afterwards: Bitcoin Core 32.1 rolled to a new
@@ -263,12 +284,28 @@ leftover lies after what the present instance wrote. The node's own copy
 of a block that it has is the first copy in the files.
 
 **Cursors.** In each file, the end of the last record that the store
-took in this instance of the node is a cursor. Below it, only this
-instance wrote, or the records are durable, and the node writes nothing
-there until it starts again. A place below the cursors is vouched for: a
-check of its frame and header is enough to take it again, with no walk,
-as when the store takes back a block and then takes it again. Above the
-cursors, records may be leftovers.
+took in this instance of the node, of a block that the node has, is a
+cursor. Below it, only this instance wrote, or the records are durable,
+and the node writes nothing there until it starts again. A place below
+the cursors is vouched for: a check of its frame and header is enough to
+take it again, with no walk, as when the store takes back a block and
+then takes it again. Above the cursors, records may be leftovers.
+
+**Only a block that the node has moves a cursor.** The store asks the
+node whether it has a block on its best chain before it looks for it in
+the files, and only after an update of the watch: if no update has seen
+a start of the node since, the first copy is the node's own and the
+cursors move past it (`HeldByNode` of `locate`). A block that the node
+forgot has only leftovers, and is not looked for at all; one that the
+node said it had before a start that an update saw since may have been
+forgotten (`MaybeForgotten`), and its look moves no cursor. A cursor
+moved past a leftover would hide from every later walk the blocks that
+the node writes below it, since walks start at the cursors, and the next
+flush would make durable bytes that the node writes over. Until
+2026-12-04 the check of the tip layer and a reader's request for a
+forgotten block both looked for forgotten blocks, and a store that did
+so before the node wrote its first new block after a `SIGKILL` never
+found that block: Bitcoin Cash Node showed it once under load.
 
 **Each record read once.** Each update walks each file from where the
 last walk stopped. Before the store takes a place above the cursors, the
@@ -338,6 +375,7 @@ repaired in silence: it needs a new bootstrap.
 | A folder caught at any moment of its writing gives no wrong place | sampled (`WatchSpec`, properties) |
 | Nothing is durable before an update after it was given and a flush of the same instance | tested (`WatchSpec`) |
 | A leftover that a walk read and the node wrote its own copy over is walked again before a place is given | tested (`WatchSpec`) |
+| After a start of the node and a look for a forgotten block whose leftover is still there, a new block is found where the node writes it: at the start of the leftovers, over one in their middle, across two, with undo records of another size, from the start of a later file | tested with the test writer (`WatchSpec`); each case fails when the look moves the cursors |
 | Within an instance a node only appends, and truncates only unused room | read in the sources of both nodes |
 | Following blocks that no flush covers costs time linear in their count | tested (`WatchCostSpec`) |
 | After `SIGKILL`, both nodes start at their flush and write over what followed | tested (`WatchNodeSpec`) |
@@ -383,19 +421,21 @@ the files, not a wait.
 **Checking the tip layer.** At the first walk of the store, after each
 new session of the link, and after the node started again (another
 manifest), the follower looks at every block of its tip layer, from the
-settled block up. A place that the node vouches for is checked where it
-is, from its frame and header and the checksum of its undo record, with
-no walk; a durable place that fails that check stops the store
-(`DurableMoved`), once a check has passed since the node started. Any
-other block is located:
+settled block up. It asks the node first, in one batch of `getblockhash`,
+which blocks are on its best chain at those heights: a block that the
+node no longer has is not looked at, and the walk takes it back, which
+reads nothing of the files. For a block that the node has, a place that
+the node vouches for is checked where it is, from its frame and header
+and the checksum of its undo record, with no walk; a durable place that
+fails that check stops the store (`DurableMoved`), once a check has
+passed since the node started. Any other block is located:
 
 | The node's files hold the block | What the store does |
 | --- | --- |
 | at its recorded places | nothing |
 | and the database recorded no places for it: the genesis block of a new database, which the store writes itself | reads it there, checks it, writes its places, and logs them |
 | at other places | reads it there, checks it, writes its new places, and logs a warning that names the block, its old places and its new ones |
-| nowhere, and the node has it on its best chain | stops following, until a walk finds the files right |
-| nowhere, and the node no longer has it | nothing: the walk takes it back, which reads nothing of the files |
+| nowhere | stops following, until a walk finds the files right |
 
 A block's transactions in the database are of the block, not of a file,
 so a block that moved needs only its places written again. Until a check
@@ -416,10 +456,12 @@ checksum over the hash of the parent holds. If the bytes are not the
 block, the reader asks the follower where the block is now
 (`followerRelocate`): this wakes the follower to check its tip layer at
 once, an event and not a clock. If the block is still on the store's
-chain, the follower locates it in the node's files, checks it, and the
-reader reads it there. A block off the chain is not looked for: the node
-has it nowhere, or has it on its chain again, where the store takes it
-in anew. When the files do not hold the block, a raw block is not found
+chain and the node says it has it on its best chain, the follower
+locates it in the node's files, checks it, and the reader reads it
+there. A block off the store's chain, or one that the node forgot and
+the store has not taken back yet, is not looked for: the node has it
+nowhere, or has it on its chain again, where the store takes it in
+anew. When the files do not hold the block, a raw block is not found
 (the error for a block that the files do not hold), and transactions
 come from the database. A request is
 never answered with other bytes.

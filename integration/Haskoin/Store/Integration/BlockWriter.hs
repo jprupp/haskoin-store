@@ -30,7 +30,9 @@
 --
 -- It is simple where the store's own writer was careful, since nothing
 -- here must survive a crash: it appends, never reserves space ahead, and
--- syncs nothing. The undo data comes from the coins of the chain that it
+-- syncs nothing. A test of a node started again after an unclean stop
+-- sends it back to an earlier place ('rewindWriter'), from which it
+-- writes over what it wrote after, as the node does. The undo data comes from the coins of the chain that it
 -- wrote, which it keeps in memory: a block may spend only what an earlier
 -- block that it wrote made.
 module Haskoin.Store.Integration.BlockWriter
@@ -39,6 +41,9 @@ module Haskoin.Store.Integration.BlockWriter
     maxBlockFileSize,
     writeChainBlock,
     writeRecords,
+    WriterPlace,
+    writerPlace,
+    rewindWriter,
   )
 where
 
@@ -182,6 +187,24 @@ writeRecords w block undo = do
       withBinaryFile path (if at == 0 then WriteMode else ReadWriteMode) $ \h -> do
         when (at > 0) (hSeek h AbsoluteSeek (fromIntegral at))
         B.hPut h (unmask w.key at bytes)
+
+-- | Where the next records go: the block file, and the offsets in it and
+-- in its undo file.
+data WriterPlace = WriterPlace !Int !Int !Int
+  deriving (Eq, Show)
+
+-- | Where the next records go now.
+writerPlace :: ChainWriter -> IO WriterPlace
+writerPlace w = (\s -> WriterPlace s.current s.blockSize s.undoSize) <$> readIORef w.state
+
+-- | Write the next records at a place where the writer was before, over
+-- what it wrote after, and leave the bytes after them as they are: what a
+-- node started again after an unclean stop does, from where its last
+-- flush left its files (@FindBlockPos@ of both nodes). The coins of the
+-- blocks written stay known.
+rewindWriter :: ChainWriter -> WriterPlace -> IO ()
+rewindWriter w (WriterPlace current blockSize undoSize) =
+  modifyIORef' w.state (\s -> s {current, blockSize, undoSize})
 
 -- | @CTransaction::IsCoinBase@ of both nodes.
 isCoinBase :: Tx -> Bool

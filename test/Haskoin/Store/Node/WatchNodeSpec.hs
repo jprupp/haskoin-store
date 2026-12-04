@@ -182,7 +182,7 @@ locateAll folder watch hashes = go watch hashes []
           found -> pure found
         found -> pure found
       go w' hs (answer : done)
-    look w h = orFailWith =<< locate folder w h
+    look w h = orFailWith =<< locate folder w HeldByNode h
 
 -- | The watch after an update.
 updated :: WatchFolder -> Watch -> IO Update

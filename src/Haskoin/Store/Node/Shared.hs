@@ -85,7 +85,8 @@ import Haskoin (Block (..), BlockHash, BlockHeader (..), blockHashToHex, buildMe
 import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Node.Watch
-  ( Located (..),
+  ( Asked (..),
+    Located (..),
     NotYet (..),
     Settled (..),
     StampChange (..),
@@ -186,8 +187,16 @@ markChecked self since = atomicModifyIORef' self.checked $ \(n, ok) -> ((n, ok |
 -- record before it makes the block part of its chain, so a block of its
 -- chain that three looks do not find is a fault, not a wait. Throws
 -- t'SharedFailed'.
-placeOf :: Shared -> BlockHash -> IO (Either NotYet Located)
-placeOf self hash =
+--
+-- The count given is what 'startsSeen' said before the caller asked the
+-- node whether it has the block on its best chain, and the node said
+-- yes: the block is the node's ('HeldByNode') if no update has seen a
+-- start of the node since, and else may be one that the node forgot
+-- ('MaybeForgotten'), whose look moves no cursor of the watch. Ask the
+-- node first: a block that the node does not have is never looked for
+-- here.
+placeOf :: Shared -> Int -> BlockHash -> IO (Either NotYet Located)
+placeOf self since hash =
   look >>= \case
     Right located -> pure (Right located)
     Left _ ->
@@ -195,8 +204,10 @@ placeOf self hash =
         Right located -> pure (Right located)
         Left _ -> refreshWith deepen self >> look
   where
-    look = modifyMVar self.watch $ \w ->
-      locate self.folder w hash >>= \case
+    look = modifyMVar self.watch $ \w -> do
+      starts <- startsSeen self
+      let asked = if starts == since then HeldByNode else MaybeForgotten
+      locate self.folder w asked hash >>= \case
         Left failure -> throwIO (SharedFailed failure)
         Right (w', found) -> pure (w', found)
 
@@ -217,13 +228,14 @@ data Fetched
 -- block holds (it validated it), but not to have kept the bytes that the
 -- store reads in place: a disk, or a node started again over places that
 -- it had not flushed, can change them, and the header alone would not
--- see a changed transaction. Throws t'SharedFailed'.
-fetchBlock :: Shared -> Maybe BlockFileVal -> BlockHash -> IO Fetched
-fetchBlock self recorded hash =
+-- see a changed transaction. The count is that of 'placeOf'. Throws
+-- t'SharedFailed'.
+fetchBlock :: Shared -> Int -> Maybe BlockFileVal -> BlockHash -> IO Fetched
+fetchBlock self since recorded hash =
   atRecorded >>= \case
     Just fetched -> pure fetched
     Nothing ->
-      placeOf self hash >>= \case
+      placeOf self since hash >>= \case
         Left notYet -> pure (NotInFiles notYet)
         Right located ->
           readBlockBytes self.reader located.block <&> \bytes -> case checkBytes hash bytes of
@@ -339,9 +351,10 @@ isDurable self val = do
 -- ('DurableMoved'), once the places were checked since the node started
 -- ('isChecked'): before that, it can be a place recorded in a past
 -- instance, which the node wrote over before a later flush. Any other is
--- looked for ('placeOf'). Throws t'SharedFailed'.
-checkRecorded :: Shared -> BlockHash -> Maybe BlockFileVal -> IO Recorded
-checkRecorded self hash recorded = case recorded of
+-- looked for ('placeOf', with its count): ask the node first, and check
+-- only the blocks that it has on its best chain. Throws t'SharedFailed'.
+checkRecorded :: Shared -> Int -> BlockHash -> Maybe BlockFileVal -> IO Recorded
+checkRecorded self since hash recorded = case recorded of
   Nothing -> look
   Just val -> do
     w <- readMVar self.watch
@@ -355,7 +368,7 @@ checkRecorded self hash recorded = case recorded of
             | ok && durable w val.block val.undo -> throwIO (SharedFailed (DurableMoved hash problem))
             | otherwise -> look
   where
-    look = compareRecorded recorded <$> placeOf self hash
+    look = compareRecorded recorded <$> placeOf self since hash
 
 -- | Forget the blocks that the watch saw and that a test picks: those that
 -- the settled files now hold, after a fold.

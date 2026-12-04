@@ -60,7 +60,9 @@ spec =
         let follow w block = do
               _ <- writeRecords writer block (Just [])
               u <- either (fail . describeWatchFailure) pure =<< updateWatch folder w
-              found <- either (fail . describeWatchFailure) pure =<< locate folder u.watch (headerHash block.header)
+              found <-
+                either (fail . describeWatchFailure) pure
+                  =<< locate folder u.watch HeldByNode (headerHash block.header)
               case found of
                 (w', Right _) -> pure w'
                 (_, Left notYet) -> fail (describeNotYet (headerHash block.header) notYet)

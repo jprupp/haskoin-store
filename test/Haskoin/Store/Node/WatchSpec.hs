@@ -5,10 +5,36 @@
 -- here: a manifest and a log, whose size a test changes to stand for a
 -- flush, and whose manifest it renames to stand for a start of the node.
 -- What the real nodes do is in "Haskoin.Store.Node.WatchNodeSpec".
+--
+-- The layouts of a node started again after an unclean stop, written
+-- over the leftovers of its past instance, are made with the test writer
+-- ("Haskoin.Store.Integration.BlockWriter"), which can write again from
+-- an earlier place: a new record at the start of the leftovers, in their
+-- middle, across two of them, with undo records of another size, and from
+-- the start of a later file, each after a reader asked for a block that
+-- the node forgot ('restartSpec').
 module Haskoin.Store.Node.WatchSpec (spec) where
 
-import Control.Monad (forM_, void)
+import Control.Monad (foldM, forM_, void)
 import Data.ByteString qualified as B
+import Data.Serialize (encode)
+import Data.Word (Word32)
+import Haskoin
+  ( Block (..),
+    BlockHeader (..),
+    Hash256,
+    Network (..),
+    OutPoint (OutPoint),
+    Tx (..),
+    TxHash (..),
+    TxIn (..),
+    TxOut (..),
+    buildMerkleRoot,
+    headerHash,
+    nullOutPoint,
+    sha256,
+    txHash,
+  )
 import Data.Either (isLeft, isRight)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -17,8 +43,12 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.Integration.BlockWriter (ChainWriter, newChainWriter, rewindWriter, writeRecords, writerPlace)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (Place (..), unmask, xorKey)
+import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.RegtestData
 import System.Directory (createDirectory, removeFile, renameFile)
 import System.FilePath ((</>))
@@ -35,6 +65,7 @@ spec = do
   placeSpec
   durableSpec
   staleSpec
+  restartSpec
   replacedSpec
 
 -------------------------------------------------------------------------------
@@ -87,7 +118,7 @@ locateAll folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
     go w (h : hs) done = do
-      (w', answer) <- orFailWith =<< locate folder w h
+      (w', answer) <- orFailWith =<< locate folder w HeldByNode h
       go w' hs (answer : done)
 
 -- | A block hash of the regtest data.
@@ -435,6 +466,135 @@ staleSpec = describe "leftovers" $ do
       (_, answers) <- locateAll folder w1 [hashOf b3.hash]
       map (fmap (.block)) answers `shouldBe` [Right (Place 4 (start b1 + 8) b3.size)]
       void (pure b2)
+
+-- | A layout of a node's files around a start after an unclean stop, for
+-- 'restartSpec': the blocks that the past instance wrote after the last
+-- flush, which the present one forgot, and the blocks that the present
+-- one writes over them, each with its shape; the forgotten block that a
+-- reader asks for, and how many new blocks the node wrote before.
+data Layout = Layout
+  { forgotten :: ![Shape],
+    new :: ![Shape],
+    written :: !Int,
+    asked :: !Int,
+    fileSize :: !Int
+  }
+
+-- | The bytes a made-up block adds to its coinbase, and the coins that
+-- its undo record holds for its one other transaction: the size of its
+-- record in the block file and in the undo file.
+data Shape = Shape !Int !Int
+
+-- | A block of a shape on a parent, told from the others by a tag, with
+-- its undo data.
+madeBlock :: BlockHeader -> Word32 -> Shape -> (Block, [[Utxo]])
+madeBlock parent tag (Shape pad coins) =
+  (Block header [coinbase, spend], [replicate coins coin])
+  where
+    coinbase = Tx 1 [TxIn nullOutPoint (encode tag) maxBound] [TxOut 5000000000 (B.replicate (pad + 1) 0x51)] [] 0
+    spend = Tx 1 [TxIn (OutPoint (TxHash (sha256 (encode tag) :: Hash256)) 0) "" maxBound] [TxOut 1 "\x51"] [] 0
+    coin = Utxo {output = TxOut 1000 "\x51", height = 1, coinbase = False}
+    merkle = either (error "no merkle root") id (buildMerkleRoot [txHash coinbase, txHash spend])
+    header = BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits tag
+
+-- | The layout made with the test writer, as the node and the store go
+-- through it: blocks flushed and settled; blocks of the past instance
+-- that the watch followed; a start of the node after an unclean stop,
+-- which writes again from the end of the flushed blocks; 'written' new
+-- blocks; a reader that asks for a forgotten block; the rest of the new
+-- blocks. Then each new block, which the node has, asked for. The
+-- answers, with the places where the writer put each new block.
+restartAnswers ::
+  (WatchFolder -> Watch -> BlockHash -> IO (Watch, Either NotYet Located)) ->
+  Layout ->
+  IO [(Either NotYet Located, BlockFileVal)]
+restartAnswers askForgotten layout =
+  withSystemTempDirectory "haskoin-store-watch-restart-" $ \dir -> do
+    writer <- newChainWriter btcRegTest dir layout.fileSize
+    let genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
+    _ <- writeRecords writer genesis Nothing
+    (tip, settled) <- writeShapes writer genesis.header 1000 (replicate 3 (Shape 0 1))
+    createDirectory (dir </> "index")
+    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (dir </> "index" </> "000003.log") "log"
+    folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
+    let (lastHash, lastVal) = last settled
+    watch0 <- started folder [Settled {hash = lastHash, block = lastVal.block, undo = lastVal.undo}]
+    flushedEnd <- writerPlace writer
+    -- the past instance: the watch follows its blocks as the store does
+    (_, old) <- writeShapes writer tip 2000 layout.forgotten
+    (w1, followed) <- follow folder watch0 (map fst old)
+    map (fmap (.block)) followed `shouldBe` map (Right . (.block) . snd) old
+    -- killed, and started again at its flush
+    reopen dir
+    rewindWriter writer flushedEnd
+    u2 <- updated folder w1
+    u2.change `shouldBe` Reopened
+    let (first, rest) = splitAt layout.written layout.new
+    (top, early) <- writeShapes writer tip 3000 first
+    u3 <- updated folder u2.watch
+    -- a reader asks for a block that the node forgot, whose leftover is
+    -- still there
+    (w4, _) <- askForgotten folder u3.watch (fst (old !! layout.asked))
+    (_, late) <- writeShapes writer top 4000 rest
+    let made = early <> late
+    u5 <- updated folder w4
+    (_, answers) <- lookAll folder u5.watch (map fst made)
+    pure (zip answers (map snd made))
+
+-- | Each block looked for as the store looks for a block that the node
+-- has ("Haskoin.Store.Node.Shared", @placeOf@): 'locate', again after an
+-- update, and again after an update that walks again from the cursors
+-- ('deepen').
+lookAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+lookAll folder watch hashes = go watch hashes []
+  where
+    go w [] done = pure (w, reverse done)
+    go w (h : hs) done = do
+      (w', answer) <- look w h >>= again id h >>= again deepen h
+      go w' hs (answer : done)
+    look w h = orFailWith =<< locate folder w HeldByNode h
+    again change h = \case
+      (w, Left _) -> updated folder (change w) >>= \u -> look u.watch h
+      answered -> pure answered
+
+-- | Blocks of these shapes written one on the other from a parent, with
+-- tags from a number: the last header, and each hash with its places.
+writeShapes :: ChainWriter -> BlockHeader -> Word32 -> [Shape] -> IO (BlockHeader, [(BlockHash, BlockFileVal)])
+writeShapes writer parent from shapes = do
+  (top, done) <- foldM step (parent, []) (zip [from ..] shapes)
+  pure (top, reverse done)
+  where
+    step (p, done) (tag, shape) = do
+      let (block, undo) = madeBlock p tag shape
+      val <- writeRecords writer block (Just undo)
+      pure (block.header, (headerHash block.header, val) : done)
+
+-- | Each new block found where the writer put it, block and undo record.
+foundWhereWritten :: [(Either NotYet Located, BlockFileVal)] -> Expectation
+foundWhereWritten answers =
+  [fmap (\l -> (l.block, l.undo)) a | (a, _) <- answers] `shouldBe` [Right (v.block, v.undo) | (_, v) <- answers]
+
+restartSpec :: Spec
+restartSpec = describe "a node started again over its leftovers" $ do
+  let small = Shape 0 1
+      layout =
+        Layout {forgotten = replicate 6 small, new = replicate 4 small, written = 0, asked = 2, fileSize = 1000000}
+      ask folder w h = orFailWith =<< locate folder w MaybeForgotten h
+  it "finds a new block written at the start of the leftovers, after a reader asked for a forgotten block" $
+    foundWhereWritten =<< restartAnswers ask layout
+  it "finds a new block written over a forgotten one in the middle of the leftovers" $
+    foundWhereWritten =<< restartAnswers ask layout {written = 1, asked = 3}
+  it "finds a new block that straddles two forgotten ones" $
+    foundWhereWritten =<< restartAnswers ask layout {new = replicate 4 (Shape 60 1), asked = 4}
+  it "finds the undo record of a new block written over forgotten undo records of another size" $
+    foundWhereWritten
+      =<< restartAnswers ask layout {forgotten = replicate 6 (Shape 0 8), new = replicate 4 (Shape 0 1), asked = 1}
+  it "finds a new block written from the start of a later file, after a reader asked for a forgotten block there" $
+    foundWhereWritten
+      =<< restartAnswers
+        ask
+        layout {forgotten = replicate 12 small, new = replicate 10 small, asked = 10, fileSize = 2400}
 
 replacedSpec :: Spec
 replacedSpec = describe "a folder reindexed or replaced" $ do

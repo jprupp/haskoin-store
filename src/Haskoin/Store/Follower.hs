@@ -303,6 +303,13 @@ followerRelinkedSTM self = writeTVar self.recheck True >> followerWakeSTM self
 -- which writes the new places, so that the next read finds them; the
 -- reader does not wait for that.
 --
+-- The node is asked first whether it has the block on its best chain:
+-- one that it forgot when it started again, which the store has not taken
+-- back yet, is not looked for. Its leftover may still be in the files,
+-- after what the node has written again, and a look that found it would
+-- tell the watch nothing true of where the node writes next
+-- ('Haskoin.Store.Node.Watch.locate').
+--
 -- A block off the store's chain, which it took back, is not looked for:
 -- the node wrote other blocks over it after a crash, and has it nowhere,
 -- or has it again on its chain, where the store takes it in anew. So a
@@ -315,9 +322,14 @@ followerRelocate self shared h =
       atomically (followerRelinkedSTM self)
       say self LevelInfo $
         "The bytes at the places of block " <> blockHashToHex h <> " are not the block: looking for it"
-      tryAny (fetchBlock shared Nothing h) <&> \case
-        Right (Fetched _ located) -> Just BlockFileVal {block = located.block, undo = located.undo}
-        _ -> Nothing
+      since <- startsSeen shared
+      tryAny (seenOf self.config.link h) >>= \case
+        Right (Just seen)
+          | seen.onBest ->
+              tryAny (fetchBlock shared since Nothing h) <&> \case
+                Right (Fetched _ located) -> Just BlockFileVal {block = located.block, undo = located.undo}
+                _ -> Nothing
+        _ -> return Nothing
     _ -> return Nothing
 
 -- | Wait for what there is to do, and do it: a walk when the follower was
@@ -340,7 +352,7 @@ follow self =
   readTVarIO self.stopped >>= \case
     Just s | s.kind /= Walked -> return ()
     _ ->
-      tryAny (prepareFiles self >> walk self.config.batch (walking self)) >>= \case
+      tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self) >>= \case
         Right (Followed back on) -> do
           atomically (writeTVar self.reverts 0)
           clear
@@ -430,9 +442,15 @@ prepareFiles self = do
 --   again, it writes again the blocks that it had not flushed, at other
 --   places. The block's transactions do not change: what the database
 --   holds of them is within the block, not of a file.
--- * Nowhere, and the node has it on its best chain: its files are not
---   right, and the walk stops (@FilesBroken@). The node no longer has it:
---   the walk takes it back, which reads nothing of the files.
+-- * Nowhere: its files are not right, and the walk stops (@FilesBroken@).
+--
+-- Only the blocks that the node has on its best chain are looked for, as
+-- the node says in one batch (@hashesAt@) asked after the update. The
+-- others the walk takes back, which reads nothing of the files: a block
+-- that the node forgot when it started again may still have a leftover
+-- in the files, after what the node has written again, and a look that
+-- found it would tell the watch nothing true of where the node writes
+-- next ('Haskoin.Store.Node.Watch.locate').
 --
 -- A settled block is not looked at: the watch checks those, and fails
 -- for good if one moved.
@@ -441,12 +459,14 @@ checkTipLayer self shared = do
   since <- startsSeen shared
   tip <- storeTip self
   from <- maybe 0 ((+ 1) . (.height)) <$> Q.getSettled db
-  forM_ [from .. tip.height] $ \height ->
+  held <- hashesAt self.config.link [from .. tip.height]
+  forM_ (zip [from .. tip.height] (map Just held <> repeat Nothing)) $ \(height, nodes) ->
     mainAt height >>= \case
       Nothing -> throwIO (FilesBroken tip.hash tip.height (lacks height))
+      Just h | nodes /= Just h -> return ()
       Just h -> do
         recorded <- getBlockFileVal db h
-        checkRecorded shared h recorded >>= \case
+        checkRecorded shared since h recorded >>= \case
           Holds -> return ()
           Unrecorded located -> mend h height located $ \placed ->
             say self LevelInfo . cs . unwords $
@@ -469,10 +489,7 @@ checkTipLayer self shared = do
                 placed <> ".",
                 "Its places are mended."
               ]
-          Lost notYet -> do
-            seen <- seenOf self.config.link h
-            when (maybe False (.onBest) seen) $
-              throwIO (FilesBroken h height (describeFetched h (NotInFiles notYet)))
+          Lost notYet -> throwIO (FilesBroken h height (describeFetched h (NotInFiles notYet)))
   markChecked shared since
   where
     db = self.importer.config.db
@@ -622,9 +639,12 @@ storeTip self = do
         Nothing -> throwIO (userError ("The database of the store lacks its best block " <> cs (blockHashToHex h)))
         Just bd -> return Tip {hash = h, height = bd.height}
 
--- | The walk, on the node through the link and on the database.
-walking :: Follower -> Walk IO (Block, BlockFileVal)
-walking self =
+-- | The walk, on the node through the link and on the database, from an
+-- update of the watch that had seen this count of the node's starts: the
+-- blocks that the walk reads are those that the node said after it were
+-- on its best chain ('Haskoin.Store.Node.Shared.placeOf').
+walking :: Follower -> Int -> Walk IO (Block, BlockFileVal)
+walking self since =
   Walk
     { tip = storeTip self,
       settled = fmap (\s -> Tip {hash = s.hash, height = s.height}) <$> Q.getSettled db,
@@ -638,7 +658,7 @@ walking self =
       seen = seenOf lk,
       hashesAt = hashesAt lk,
       block = \h ->
-        getBlockFileVal db h >>= \recorded -> fetchBlock self.config.shared recorded h >>= \case
+        getBlockFileVal db h >>= \recorded -> fetchBlock self.config.shared since recorded h >>= \case
           Fetched blk located ->
             return (Right (Just (blk, BlockFileVal {block = located.block, undo = located.undo})))
           other -> return (Left (describeFetched h other)),

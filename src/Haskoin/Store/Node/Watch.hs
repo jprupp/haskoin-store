@@ -99,11 +99,13 @@
 -- a crash. Since leftovers lie after what the present instance wrote, the
 -- node's own copy of a block is __the first copy in the order of the
 -- files__. 'locate' gives that one, and the first undo record whose
--- checksum fits the block. This holds for a block that the node has, which
--- is why 'locate' is meant for blocks that the node announced.
+-- checksum fits the block. This holds for a block that the node has, and
+-- only for one: the caller says which it asks for ('Asked'). A block that
+-- the node forgot has only leftovers, and its look changes no cursor.
 --
 -- __Cursors.__ In each file, the end of the last record that 'locate'
--- gave in this instance is a __cursor__: everything below it was written
+-- gave in this instance for a block that the node has ('HeldByNode') is
+-- a __cursor__: everything below it was written
 -- by this instance, or is durable, and the node writes nothing there until
 -- it starts again. A place below the cursors is 'vouched' for: a check of
 -- its frame and header ('checkBlockAt', 'checkUndoAt') is enough to take
@@ -167,7 +169,9 @@
 --    and any others to check. A folder that was reindexed or replaced
 --    fails here ('GenesisDiffers', 'SettledMoved', 'FileShrank').
 -- 2. At each event of the node (a block announced, a reconnection):
---    'updateWatch', then 'locate' for each block wanted. A block that is
+--    'updateWatch', then 'locate' for each block wanted, 'HeldByNode' for
+--    a block that the node said it has on its best chain after that
+--    update. A block that is
 --    not there yet is 'NotYet', and the next event tries again. Nothing
 --    here waits on a clock.
 -- 3. Fold into the settled files only blocks whose places are 'durable',
@@ -175,7 +179,8 @@
 -- 4. At every start of the store and of the node, and at a reconnection,
 --    check each place that the store recorded above the settled files:
 --    where the node vouches for it, at its place ('checkBlockAt',
---    'checkUndoAt'); elsewhere, with 'locate'.
+--    'checkUndoAt'); elsewhere, with 'locate', for the blocks that the
+--    node has: the others are the store's to take back.
 --
 -- = What it does not do
 --
@@ -206,6 +211,7 @@ module Haskoin.Store.Node.Watch
     deepen,
 
     -- * Finding a block
+    Asked (..),
     Located (..),
     NotYet (..),
     describeNotYet,
@@ -376,7 +382,8 @@ data Watch = Watch
     -- | every block file below it is left for good
     low :: !Int,
     -- | the block file from which updates walk: the last one where
-    -- 'locate' gave a block in this instance of the node, or 'low'. The
+    -- 'locate' gave a block that the node has in this instance of the
+    -- node, or 'low'. The
     -- node writes blocks only in its last file until it starts again, and
     -- undo records in older files only for blocks of those files, which
     -- 'locate' asks for ('wanted').
@@ -388,8 +395,8 @@ data Watch = Watch
     undoFloors :: !(IntMap Int),
     -- | in each block file, the end of the records that this instance of
     -- the node wrote or that are durable: the floor, or the end of the last
-    -- block that 'locate' gave there, if further. The node writes nothing
-    -- below it until it starts again.
+    -- block that the node has which 'locate' gave there, if further. The
+    -- node writes nothing below it until it starts again.
     cursors :: !(IntMap Int),
     -- | the same in each undo file
     undoCursors :: !(IntMap Int),
@@ -709,17 +716,39 @@ describeNotYet hash = \case
   where
     hex = T.unpack (blockHashToHex hash)
 
--- | The places of a block that the node has, and the watch that forgot
--- the block and vouches for its places from then on. A block that the
--- node has not announced may be a leftover of a past instance: the first
--- copy is the node's only for a block that the node has.
+-- | What the caller of 'locate' knows of the block that it asks for.
+data Asked
+  = -- | the node has it on its best chain, in the instance of the node
+    -- that the watch follows: the caller asked the node after an update
+    -- that had seen the node's last start
+    HeldByNode
+  | -- | it may be a block that the node forgot: one that a past instance
+    -- accepted after the last flush, which a reader still asks for, or one
+    -- that the node said it had before a start of the node that the watch
+    -- has seen since
+    MaybeForgotten
+  deriving (Eq, Show)
+
+-- | The places of a block, and the watch after the look.
+--
+-- For a block that the node has ('HeldByNode'), the first copy is the
+-- node's own: the watch forgets the block, its cursors move past its
+-- places, and it vouches for them from then on. A block that the node
+-- forgot ('MaybeForgotten') can have only a leftover of a past instance,
+-- which the node is about to write over: its first copy is given, and the
+-- watch changes nothing but what the walks read. A cursor moved past a
+-- leftover would hide from every later walk the blocks that the node
+-- writes below it, since walks start at the cursors, and would make
+-- durable at the next flush bytes that the node writes over: a reader's
+-- request for a forgotten block, or the check of the tip layer after a
+-- start of the node, did that before 2026-12-04.
 --
 -- A place above the cursors is walked again first, from the cursors: the
 -- node may have written its own copy of the block over a leftover that a
 -- walk had read, at a place before the leftover's. That walk covers each
 -- byte once, since the cursors then move past it.
-locate :: WatchFolder -> Watch -> BlockHash -> IO (Either WatchFailure (Watch, Either NotYet Located))
-locate folder watch hash = runAttempt $ do
+locate :: WatchFolder -> Watch -> Asked -> BlockHash -> IO (Either WatchFailure (Watch, Either NotYet Located))
+locate folder watch asked hash = runAttempt $ do
   first <- answerFor folder watch hash
   case first of
     Right located | not (vouched watch located.block located.undo) -> do
@@ -729,7 +758,9 @@ locate folder watch hash = runAttempt $ do
     _ -> pure (settle watch first)
   where
     settle w = \case
-      Right located -> (gave located w, Right located)
+      Right located
+        | asked == HeldByNode -> (gave located w, Right located)
+        | otherwise -> (w, Right located)
       Left (NoUndoYet place)
         | place.file < w.current -> (w {wanted = IntSet.insert place.file w.wanted}, Left (NoUndoYet place))
       Left notYet -> (w, Left notYet)
