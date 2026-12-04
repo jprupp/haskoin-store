@@ -33,6 +33,7 @@ module Haskoin.Store.NodeRpc
     RpcFailure (..),
     nodeAnswers,
     nodeFeed,
+    nodeFeedWith,
   )
 where
 
@@ -152,17 +153,23 @@ nodeAnswers session url calls = do
 -- for as many as the window that it keeps for this source, which follows
 -- what the node delivers in time.
 nodeFeed :: Session -> String -> Feed
-nodeFeed session url = Feed {label = "the mempool of the node over its RPC", names, bodies}
+nodeFeed session url = nodeFeedWith (nodeAnswers session url)
+
+-- | 'nodeFeed' with the calls given: the link of a store that follows
+-- its node bounds each call, and says whether the node answers
+-- ("Haskoin.Store.Node.Link").
+nodeFeedWith :: ([(Text, [A.Value])] -> IO [Either A.Value A.Value]) -> Feed
+nodeFeedWith calls = Feed {label = "the mempool of the node over its RPC", names, bodies}
   where
     names =
-      nodeAnswers session url [("getrawmempool", [])] >>= \case
+      calls [("getrawmempool", [])] >>= \case
         [Right (A.Array a)] | Just hs <- mapM hash (toList a) -> return hs
         other -> throwIO (RpcFailure ("Unexpected answer to getrawmempool: " <> brief other))
     hash = \case
       A.String t -> hexToTxHash t
       _ -> Nothing
     bodies hs = do
-      answers <- nodeAnswers session url [("getrawtransaction", [A.String (txHashToHex h)]) | h <- hs]
+      answers <- calls [("getrawtransaction", [A.String (txHashToHex h)]) | h <- hs]
       forM answers $ \case
         Right (A.String hex)
           | Just bytes <- decodeHex hex, Right tx <- decode bytes -> return (Just tx)

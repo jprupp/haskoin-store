@@ -89,6 +89,10 @@ module Haskoin.Store.Ingest.Run
 
     -- * A source that is no peer
     Feed (..),
+    FeedLink,
+    withFeed,
+    feedNamedSTM,
+    feedRereadSTM,
 
     -- * What happens
     ingestPeerUpSTM,
@@ -108,7 +112,7 @@ module Haskoin.Store.Ingest.Run
   )
 where
 
-import Control.Concurrent.Async (link, withAsync)
+import Control.Concurrent.Async (link, race, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TQueue,
@@ -116,6 +120,7 @@ import Control.Concurrent.STM
     atomically,
     check,
     modifyTVar',
+    newTQueue,
     newTQueueIO,
     newTVarIO,
     orElse,
@@ -127,7 +132,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (evaluate)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM_, forever, unless, when)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
@@ -161,7 +166,8 @@ import Haskoin
   )
 import Haskoin.Node (Peer, killPeer, sendMessage)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Exception (catchAny)
+import Data.Void (Void, absurd)
+import Haskoin.Store.Exception (catchAny, finally)
 import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferFromNode, memberOfferJudged, memberSettled)
 import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)
 import Haskoin.Store.Ingest
@@ -248,8 +254,9 @@ data Feed = Feed
 
 -- | What the runner asks of a feed.
 data Job
-  = -- | every id of the mempool
-    ReadAll
+  = -- | every id of the mempool: 'True' when the machine asked for it, and
+    -- is told when it is all there ('Answered')
+    ReadAll !Bool
   | Fetch ![TxHash]
 
 -- | What the machine knows as a peer: a connection to a node, or a feed
@@ -273,6 +280,8 @@ data Event
   | Lacks !Link ![TxHash]
   | -- | a peer answered a ping, with its nonce
     Ponged !Link !Word64
+  | -- | a feed named all of its mempool that the machine asked for
+    Read !Link
   | -- | the store may be in sync now, or no longer
     Look
   | PoolLost
@@ -400,6 +409,82 @@ bulk e ing = do
   if n >= room
     then modifyTVar' ing.dropped (+ 1)
     else writeTQueue ing.events e >> writeTVar ing.waiting (n + 1)
+
+-- | An event that waits until there is room for it: for the thread of a
+-- feed, which may wait, where the reader of the node's events may not.
+patient :: Event -> Ingester -> STM ()
+patient e ing = do
+  n <- readTVar ing.waiting
+  check (n < room)
+  writeTQueue ing.events e
+  writeTVar ing.waiting (n + 1)
+
+-- | A feed while it is served ('withFeed'): what is needed to tell the
+-- runner what the node names of itself.
+data FeedLink = FeedLink
+  { link :: !Link,
+    jobs :: !(TQueue Job),
+    ingester :: !Ingester
+  }
+
+-- | Serve a feed while an action runs, and give the action the feed.
+--
+-- The feed is told to the machine as a source that says when it has
+-- answered ('SourceUp'). What the machine asks of it is asked of the
+-- feed, one thing at a time, and what the feed answers goes to the machine
+-- as what a peer names and sends. The machine asks within the window that
+-- it keeps for every peer, which follows what the feed delivers.
+--
+-- It ends when the action returns, or with the exception of the feed when
+-- a call fails; either way the machine is told that the peer went, which
+-- makes it give up what it had asked of it, with a reason, and remember
+-- that it has something to read again. The next feed is a new peer, with
+-- a new number (U1): the store that follows a node serves one for each
+-- session of its link ("Haskoin.Store.Node.Link"). Nothing here is on a
+-- clock: a feed is served again when the link comes up again.
+--
+-- Its events wait for room in the queue of the runner and are never
+-- dropped: its thread reads nothing else, so making it wait holds up
+-- nothing.
+withFeed :: Ingester -> Feed -> (FeedLink -> IO a) -> IO a
+withFeed ing feed act = do
+  fl <- atomically $ do
+    n <- readTVar ing.feeds
+    writeTVar ing.feeds (n + 1)
+    jobs <- newTQueue
+    let me = Fed n feed.label jobs
+    always (PeerCame me) ing
+    return FeedLink {link = me, jobs, ingester = ing}
+  let gone = atomically (always (PeerLeft fl.link) ing)
+  (either absurd id <$> race (serve fl) (act fl)) `finally` gone
+  where
+    serve :: FeedLink -> IO Void
+    serve fl = forever (atomically (readTQueue fl.jobs) >>= carry fl.link)
+    carry me = \case
+      ReadAll asked -> do
+        hs <- feed.names
+        forM_ (pieces hs) $ \some -> atomically (patient (Names me some) ing)
+        when asked (atomically (always (Read me) ing))
+      Fetch hs -> do
+        found <- feed.bodies hs
+        forM_ found . mapM_ $ \tx -> atomically (patient (Came me tx) ing)
+        let lacking = [h | (h, Nothing) <- zip hs found]
+        unless (null lacking) (atomically (patient (Lacks me lacking) ing))
+    -- as many ids to an event as a node names in a message
+    pieces hs
+      | null hs = []
+      | otherwise = take 50000 hs : pieces (drop 50000 hs)
+
+-- | The node of a feed published the ids of transactions that it took
+-- (@hashtx@): the machine is told, as of a peer that names them.
+feedNamedSTM :: FeedLink -> [TxHash] -> STM ()
+feedNamedSTM fl hs = bulk (Names fl.link hs) fl.ingester
+
+-- | Something that the node of a feed published may have been lost (a
+-- counter of ZeroMQ skipped): the feed names the whole mempool of its
+-- node, as a peer that names what it has.
+feedRereadSTM :: FeedLink -> STM ()
+feedRereadSTM fl = writeTQueue fl.jobs (ReadAll False)
 
 -- | A peer finished its handshake.
 ingestPeerUpSTM :: Peer -> Ingester -> STM ()
@@ -816,6 +901,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
                 sentBy who h
                 return (run, [Body (keyOf run from) h tx])
           Lacks p hs -> return (run, [Missing k hs | Just k <- [keyOf run p]])
+          Read p -> return (run, [Answered k | Just k <- [keyOf run p]])
           Look -> return (run, [])
           PoolLost -> return (run, [Emptied])
     coinbase tx = any ((== nullOutPoint) . (.outpoint)) tx.inputs
@@ -865,7 +951,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
               MPing (Ping n) `sendMessage` p
           Fed _ label jobs -> do
             say LevelInfo ("Reading " <> label)
-            atomically (writeTQueue jobs ReadAll)
+            atomically (writeTQueue jobs (ReadAll True))
         return []
       Check k hs -> case cfg.member of
         Nothing -> return [Unchecked k hs]

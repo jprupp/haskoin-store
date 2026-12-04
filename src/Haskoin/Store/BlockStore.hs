@@ -109,40 +109,34 @@ module Haskoin.Store.BlockStore
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (Async, async, cancel, link, poll, withAsync)
+import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TVar,
     atomically,
     swapTVar,
-    writeTVar,
     modifyTVar',
     newTVarIO,
     readTVar,
     readTVarIO,
     stateTVar,
   )
-import Control.Exception (Exception, SomeException, finally, throwIO, try)
+import Control.Exception (Exception, finally, throwIO, try)
 import Data.Serialize (decode)
 import Control.Monad
   ( filterM,
-    forM,
     forM_,
     unless,
     void,
     when,
-    (>=>),
   )
-import Data.ByteString qualified as B
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Maybe
   ( catMaybes,
-    fromMaybe,
     isJust,
     isNothing,
   )
-import Data.Serialize (encode)
 import Haskoin.Store.Consensus (Consensus (..))
 import Haskoin.Store.Consensus qualified as Consensus
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getRawBlock)
@@ -172,14 +166,6 @@ import Data.Time.Clock
   ( NominalDiffTime,
     UTCTime,
     getCurrentTime,
-  )
-import Data.Time.Clock.POSIX
-  ( getPOSIXTime,
-    posixSecondsToUTCTime,
-  )
-import Data.Time.Format
-  ( defaultTimeLocale,
-    formatTime,
   )
 import Data.Set qualified as Set
 import Data.Word (Word64)
@@ -218,6 +204,17 @@ import Haskoin.Node
     reservePeer,
     sendMessage,
   )
+import Haskoin.Store.BlockStore.Import
+  ( Importer (..),
+    ImporterConfig (..),
+    Pending (..),
+    StoreMetrics (..),
+    blockText,
+    newImporter,
+    startImporter,
+    stopImporter,
+  )
+import Haskoin.Store.BlockStore.Import qualified as Import
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.BlockStore.Sync
   ( Accept (..),
@@ -230,36 +227,13 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types (SettledVal (..))
-import Haskoin.Store.Database.Writer
-  ( BatchReport (..),
-    BlockTimes (..),
-    Writer,
-    runWriterReport,
-  )
-import Haskoin.Store.Database.Writer qualified as W
-import Haskoin.Store.Settled.Fold (generationsOnDrive, manifestOf, removeGeneration, settleStart)
-import Haskoin.Store.TipLayer.Fold
-  ( FoldFailed (..),
-    FoldPlan (..),
-    finishFold,
-    finishJoin,
-    joinDue,
-    prepareJoin,
-    SettledConfig (..),
-    foldDue,
-    prepareFold,
-  )
-import Haskoin.Store.Settled.Build.Drive (readDecoded)
-import Haskoin.Store.Settled.Files.Manifest (decodeManifest)
-import Haskoin.Store.Settled.Generations (forgetGeneration, generationAt)
-import Haskoin.Store.Settled.Read (Generation (..))
-import Haskoin.Store.TipLayer.Start (takeOver)
+import Haskoin.Store.Database.Writer (Writer)
+import Haskoin.Store.TipLayer.Fold (SettledConfig (..))
 import Haskoin.Store.Logic
   ( ImportException (..),
     acceptBlock,
     disconnectBlock,
     importBlock,
-    initBest,
     revertBlock,
   )
 import NQE
@@ -342,7 +316,10 @@ data BlockStore = BlockStore
     config :: !BlockStoreConfig,
     -- | state of the block download ("Haskoin.Store.BlockStore.Sync")
     sync :: !(TVar (Sync Peer)),
-    -- | StatsD metrics, if enabled
+    -- | the writer of blocks, which this block store shares with no one
+    -- ("Haskoin.Store.BlockStore.Import")
+    importer :: !Importer,
+    -- | StatsD metrics, if enabled: those of the importer
     metrics :: !(Maybe StoreMetrics),
     -- | what each peer said that it has, by its label: a peer is asked
     -- only for blocks that it announced
@@ -354,7 +331,7 @@ data BlockStore = BlockStore
     -- ('awaitsHeaders'), so that it is told once
     belowFold :: !(TVar Bool),
     -- | tip layer: the part of a fold or of a join that runs beside the
-    -- block store, if one runs ('foldIfDue')
+    -- block store, if one runs ('foldIfDue'): the importer's
     folding :: !(TVar (Maybe Pending)),
     -- | whether the store refused a block for breaking a rule of the
     -- chain, and connected no block since that got every check: the
@@ -362,19 +339,6 @@ data BlockStore = BlockStore
     -- the database keeps it, which is written first on each change
     consensus :: !(TVar Consensus)
   }
-
--- | Tip layer: what runs beside the block store and makes the next
--- generation of the settled files: the files and the plan of a fold, or
--- the new base of a join. One at a time: both make the next generation.
-data Pending
-  = Folding !(Async FoldPlan)
-  | Joining !(Async (SettledVal, SettledVal))
-
--- | The thread of what runs beside the block store.
-pendingThread :: Pending -> Async ()
-pendingThread = \case
-  Folding a -> void a
-  Joining a -> void a
 
 -- | The blocks that a peer said it has. A peer is asked for a block only
 -- if it has announced it, or a block that comes after it: one that is
@@ -390,104 +354,6 @@ data Known = Known
     tip :: !(Maybe BlockNode)
   }
 
--- | StatsD metrics of the block store.
-data StoreMetrics = StoreMetrics
-  { -- | height of the best block (@store.blocks@)
-    blocks :: !StatGauge,
-    -- | height of the best header (@store.headers@)
-    headers :: !StatGauge,
-    -- | online peers (@store.peers@)
-    peers :: !StatGauge,
-    -- | milliseconds to import a block (@store.block@)
-    block :: !StatTiming,
-    -- | milliseconds of each stage of the import of a block
-    -- ('Haskoin.Store.Logic.importBlock'): working out what it
-    -- needs of the block (@store.block_prepare@)
-    blockPrepare :: !StatTiming,
-    -- | reading ahead what the rules will read (@store.block_prefetch@)
-    blockPrefetch :: !StatTiming,
-    -- | of the read ahead, each kind of key
-    -- ('Haskoin.Store.Database.Writer.ReadTimes'): the unspent outputs
-    -- that the block spends (@store.block_read_unspents@)
-    blockReadUnspents :: !StatTiming,
-    -- | the groups of spenders of those outputs
-    -- (@store.block_read_spenders@): zero, as a block reads none
-    blockReadSpenders :: !StatTiming,
-    -- | the balances of the addresses of the block
-    -- (@store.block_read_balances@): zero, as a block reads none
-    blockReadBalances :: !StatTiming,
-    -- | the rules, in memory (@store.block_apply@)
-    blockApply :: !StatTiming,
-    -- | writing the batch to RocksDB (@store.block_write@)
-    blockWrite :: !StatTiming,
-    -- | validating the block, its scripts too (@store.block_validate@),
-    -- and of that the scripts alone (@store.block_scripts@)
-    blockValidate :: !StatTiming,
-    blockScripts :: !StatTiming,
-    -- | scripts of inputs run for blocks (@store.scripts_run@), and inputs
-    -- whose scripts the script cache spared (@store.scripts_cached@)
-    scriptsRun :: !StatCounter,
-    scriptsCached :: !StatCounter,
-    -- | blocks refused by validation (@store.blocks_refused@)
-    blocksRefused :: !StatCounter,
-    -- | the same times of the latest block, as gauges that keep their value
-    -- until the next block (@store.last_block_ms@, @store.last_block_prepare_ms@,
-    -- @store.last_block_prefetch_ms@, @store.last_block_apply_ms@ and
-    -- @store.last_block_write_ms@): a timing has a value only in the second of
-    -- its block, so a chart that averages seconds shows it smaller the more it
-    -- is zoomed out; a gauge shows the time of the latest block at any zoom
-    lastBlock :: !StatGauge,
-    lastPrepare :: !StatGauge,
-    lastPrefetch :: !StatGauge,
-    lastApply :: !StatGauge,
-    lastWrite :: !StatGauge
-  }
-
--- | Register the block store metrics, if StatsD is configured, with their current values.
-newStoreMetrics :: BlockStoreConfig -> IO (Maybe StoreMetrics)
-newStoreMetrics cfg =
-  forM cfg.stats $ \s -> do
-    b <-
-      Q.getBestBlock cfg.db >>= \case
-        Nothing -> return 0
-        Just h -> maybe 0 (.height) <$> Q.getBlock cfg.db h
-    h <- chainGetBest cfg.chain
-    p <- getPeers cfg.peerMgr
-    blocks <- g s "blocks" (fromIntegral b)
-    headers <- g s "headers" (fromIntegral h.height)
-    peers <- g s "peers" (length p)
-    block <- t s "block"
-    blockPrepare <- t s "block_prepare"
-    blockPrefetch <- t s "block_prefetch"
-    blockReadUnspents <- t s "block_read_unspents"
-    blockReadSpenders <- t s "block_read_spenders"
-    blockReadBalances <- t s "block_read_balances"
-    blockApply <- t s "block_apply"
-    blockWrite <- t s "block_write"
-    blockValidate <- t s "block_validate"
-    blockScripts <- t s "block_scripts"
-    scriptsRun <- newStatCounter s "store.scripts_run" 1
-    scriptsCached <- newStatCounter s "store.scripts_cached" 1
-    blocksRefused <- newStatCounter s "store.blocks_refused" 1
-    lastBlock <- g s "last_block_ms" 0
-    lastPrepare <- g s "last_block_prepare_ms" 0
-    lastPrefetch <- g s "last_block_prefetch_ms" 0
-    lastApply <- g s "last_block_apply_ms" 0
-    lastWrite <- g s "last_block_write_ms" 0
-    return StoreMetrics {..}
-  where
-    g s x = newStatGauge s ("store." <> x)
-    -- every sample is sent: there is one a block. The timing of a block
-    -- was made with a rate of 0 until version 1.15.1, which sends none,
-    -- so it never reached the StatsD server
-    t s x = newStatTiming s ("store." <> x) 1
-
--- | Update the gauge of the best block height.
-setStoreHeight :: BlockStore -> IO ()
-setStoreHeight self =
-  forM_ self.metrics $ \m ->
-    getBestBlock self >>= mapM_ (getBlock self >=> mapM_ (setGauge m.blocks . fromIntegral . (.height)))
-
 -- | Update the gauge of the best header height.
 setHeadersHeight :: BlockStore -> IO ()
 setHeadersHeight self =
@@ -501,21 +367,6 @@ setPeersConnected self =
   forM_ self.metrics $ \m -> do
     p <- getPeers self.config.peerMgr
     setGauge m.peers (length p)
-
--- | Record how long a successful block import took.
-withBlockTiming :: BlockStore -> IO (Either l r) -> IO (Either l r)
-withBlockTiming self go = do
-  case self.metrics of
-    Just m -> do
-      start <- round . (* 1000) <$> getPOSIXTime
-      go >>= \case
-        Right x -> do
-          end <- round . (* 1000) <$> getPOSIXTime
-          addTiming m.block (end - start)
-          setGauge m.lastBlock (end - start)
-          return (Right x)
-        Left y -> return (Left y)
-    Nothing -> go
 
 -- | Configuration for a block store.
 data BlockStoreConfig = BlockStoreConfig
@@ -582,50 +433,27 @@ logInfo self = logAt LevelInfo self.config.logger
 logWarn self = logAt LevelWarn self.config.logger
 logError self = logAt LevelError self.config.logger
 
--- | Run an import against the database, returning the import error if it fails.
+-- | Run an import against the database ('Import.runImport').
 runImport :: BlockStore -> Network -> (Writer -> IO a) -> IO (Either ImportException a)
-runImport self net f = do
-  r <- try $ runWriterReport net self.config.db self.config.logger f
-  forM_ r $ \(_, report) ->
-    forM_
-      self.metrics
-      ( \m ->
-          -- only a batch that imported a block has these
-          forM_ report.block $ \t -> do
-            addTiming m.blockPrepare (milliseconds t.prepare)
-            addTiming m.blockPrefetch (milliseconds t.prefetch)
-            addTiming m.blockReadUnspents (milliseconds t.reads.unspentReads)
-            addTiming m.blockReadSpenders (milliseconds t.reads.spenderReads)
-            addTiming m.blockReadBalances (milliseconds t.reads.balanceReads)
-            addTiming m.blockApply (milliseconds t.apply)
-            addTiming m.blockWrite (milliseconds t.write)
-            setGauge m.lastPrepare (milliseconds t.prepare)
-            setGauge m.lastPrefetch (milliseconds t.prefetch)
-            setGauge m.lastApply (milliseconds t.apply)
-            setGauge m.lastWrite (milliseconds t.write)
-      )
-  return (fst <$> r)
-  where
-    milliseconds :: Double -> Int
-    milliseconds = round . (* 1000)
+runImport self = Import.runImport self.importer
 
--- | Run an import, then publish the new best block if there is one.
-runImportNotify ::
-  BlockStore -> Maybe BlockHash -> (Writer -> IO a) -> IO (Either ImportException a)
-runImportNotify self block f = do
-  net <- getNetwork self
-  runImport self net f >>= \case
-    Left e -> return (Left e)
-    Right x -> do
-      let l = self.config.pub
-      forM_ block $ \h -> do
-        -- before the event, so that whoever hears of the block finds what
-        -- was done for it
-        self.config.onBest h
-        publish (StoreBestBlock h) l
-      return (Right x)
+-- | Run an import, then publish the new best block if there is one
+-- ('Import.runImportNotify').
+runImportNotify :: BlockStore -> Maybe BlockHash -> (Writer -> IO a) -> IO (Either ImportException a)
+runImportNotify self = Import.runImportNotify self.importer
 
--- | Run a database query from the block store.
+-- | Record how long a successful block import took.
+withBlockTiming :: BlockStore -> IO (Either l r) -> IO (Either l r)
+withBlockTiming self = Import.withBlockTiming self.importer
+
+-- | Tip layer: fold when a fold is due ('Import.foldIfDue').
+foldIfDue :: BlockStore -> IO ()
+foldIfDue self = Import.foldIfDue self.importer
+
+-- | Update the gauge of the best block height.
+setStoreHeight :: BlockStore -> IO ()
+setStoreHeight self = Import.setStoreHeight self.importer
+
 -- | Best block in the database.
 getBestBlock :: BlockStore -> IO (Maybe BlockHash)
 getBestBlock self = Q.getBestBlock self.config.db
@@ -638,6 +466,21 @@ getBlock self = Q.getBlock self.config.db
 getNetwork :: BlockStore -> IO Network
 getNetwork self = return self.config.net
 
+-- | The configuration of the importer of a block store.
+importerConfig :: BlockStoreConfig -> ImporterConfig
+importerConfig cfg =
+  ImporterConfig
+    { pub = cfg.pub,
+      db = cfg.db,
+      net = cfg.net,
+      onBest = cfg.onBest,
+      stats = cfg.stats,
+      settled = cfg.settled,
+      fleetHeight = cfg.fleetHeight,
+      retired = cfg.retired,
+      logger = cfg.logger
+    }
+
 -- | Run block store process.
 withBlockStore ::
   BlockStoreConfig ->
@@ -646,11 +489,12 @@ withBlockStore ::
 withBlockStore cfg action = do
   pb <- newTVarIO . Sync.idle =<< getCurrentTime
   inbox <- newInbox
-  metrics <- newStoreMetrics cfg
+  top <- chainGetBest cfg.chain
+  online <- getPeers cfg.peerMgr
+  importer <- newImporter (importerConfig cfg) top.height (length online)
   owner <- (newOwner "block store")
   knows <- newTVarIO HashMap.empty
   belowFold <- newTVarIO False
-  folding <- newTVarIO Nothing
   -- a refusal that was not cleared fails the health from the start, as
   -- it did before the store stopped ("Haskoin.Store.Consensus")
   consensus <- newTVarIO =<< Consensus.loadConsensus cfg.db.db
@@ -659,35 +503,24 @@ withBlockStore cfg action = do
           { mailbox = inboxToMailbox inbox,
             config = cfg,
             sync = pb,
-            metrics = metrics,
+            importer,
+            metrics = importer.metrics,
             knows = knows,
             owner = owner,
             belowFold = belowFold,
-            folding = folding,
+            folding = importer.folding,
             consensus
           }
   withAsync ((go r inbox)) $ \a -> do
     link a
     -- a fold that runs beside the block store stops with it: the next
     -- start undoes what its files got
-    action r `finally` (readTVarIO folding >>= mapM_ (cancel . pendingThread))
+    action r `finally` stopImporter importer
   where
     go self inbox = do
-      ini
+      startImporter self.importer
       run
       where
-        ini = do
-          net <- getNetwork self
-          -- tip layer: a database that a bootstrap filled is taken over at
-          -- its end height, in place of the import of the genesis block
-          runImport self net (\wr -> forM_ cfg.settled (takeOver wr . (.folder)) >> initBest wr) >>= \case
-            Left e -> do
-              logError self $
-                "Could not initialize: " <> cs (show e)
-              throwIO e
-            Right () -> do
-              settleFiles self
-              getBestBlock self >>= mapM_ cfg.onBest
         run =
           withAsync (pingMe (inboxToMailbox inbox)) $ \a ->
             link a >> runBlockStoreLoop self inbox
@@ -748,96 +581,6 @@ connect self source block node = do
     Right (Right ()) -> noteValidation self >> foldIfDue self
     _ -> return ()
   return ret
-
--- | Tip layer: the settled files of a start, for a store that has them:
--- a fold that stopped before the database named its generation is
--- undone, and the files of every other generation are deleted
--- ('settleStart'). No view is taken yet.
-settleFiles :: BlockStore -> IO ()
-settleFiles self =
-  forM_ ((.folder) <$> self.config.settled) $ \folder ->
-    Q.getSettled self.config.db >>= mapM_ (\now ->
-      settleStart folder now.generation >>= \case
-        Right _ -> return ()
-        Left why -> do
-          logError self $ "The settled files cannot be used: " <> cs why
-          throwIO (FilesFailed why))
-
--- | Tip layer: fold the oldest blocks of the tip layer into the settled
--- files when a fold is due ('foldDue'), checked after each block that the
--- block store connects. Then delete the files of the generations that no
--- view names any more.
---
--- A fold takes minutes on a main network, so the block store does not
--- wait for it. The files of the next generation and the plan of the
--- batch are made in a thread of their own ('prepareFold'): they read only
--- blocks a fold depth below the tip, which no import or revert changes.
--- The block store goes on importing and answering. After a later block,
--- when that thread is done, the block store writes the batch, which reads
--- the balances as they are then ('finishFold'): it is the one that writes
--- to the database. A fold that fails is logged, and tried again after the
--- next block: the database is on the generation of before.
-foldIfDue :: BlockStore -> IO ()
-foldIfDue self =
-  forM_ self.config.settled $ \settled -> do
-    let folder = settled.folder
-        cfg = self.config
-    Q.getSettled cfg.db >>= mapM_ (\now -> do
-      current <-
-        readTVarIO self.folding >>= \case
-          Just (Folding running) ->
-            poll running >>= \case
-              Nothing -> return now
-              Just done -> do
-                atomically (writeTVar self.folding Nothing)
-                finished now done $ \plan -> do
-                  new <- finishFold cfg.net cfg.db cfg.logger folder plan
-                  logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
-                  return new
-          Just (Joining running) ->
-            poll running >>= \case
-              Nothing -> return now
-              Just done -> do
-                atomically (writeTVar self.folding Nothing)
-                finished now done $ \names -> do
-                  new <- finishJoin cfg.net cfg.db cfg.logger names
-                  logInfo self $
-                    "Joined the recent settled files into a new base, generation " <> cs (show new.generation)
-                  return new
-          Nothing -> do
-            manifest <- readDecoded decodeManifest (manifestOf folder now.generation)
-            own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
-            fleet <- cfg.fleetHeight
-            let ownHeight = maybe 0 (.height) own
-            case (manifest, cfg.db.settled) of
-              -- the join first: it makes the next fold small
-              (Just m, Just gens) | joinDue settled m -> do
-                logInfo self "Joining the recent settled files into a new base"
-                running <- async (generationAt gens now.generation >>= prepareJoin folder now . (.index))
-                atomically (writeTVar self.folding (Just (Joining running)))
-              _ -> do
-                let due = foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)
-                forM_ due $ \newFold -> do
-                  logInfo self $ "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
-                  running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
-                  atomically (writeTVar self.folding (Just (Folding running)))
-            return now
-      -- a generation above the current one is that of a fold or a join
-      -- whose files are being made: it is not retired, it is not named yet
-      onDrive <- Set.fromList . filter (<= current.generation) <$> generationsOnDrive folder
-      gone <- cfg.retired current.generation onDrive
-      -- the generations that requests opened are closed first: no view
-      -- names them, so no request reads them
-      forM_ (Set.toList gone) $ \g -> do
-        forM_ cfg.db.settled (`forgetGeneration` g)
-        removeGeneration folder g)
-  where
-    -- the end of what ran beside the block store, in its batch
-    finished :: SettledVal -> Either SomeException x -> (x -> IO SettledVal) -> IO SettledVal
-    finished now done finish = case done of
-      Left e -> failed e >> return now
-      Right x -> try (finish x) >>= either (\e -> failed e >> return now) return
-    failed (e :: SomeException) = logError self $ "The fold or the join failed: " <> cs (show e)
 
 -- | The metrics of the validation of the block that was just connected.
 noteValidation :: BlockStore -> IO ()
@@ -1700,18 +1443,3 @@ blockStoreNotFoundSTM ::
   Peer -> [BlockHash] -> BlockStore -> STM ()
 blockStoreNotFoundSTM peer blocks store =
   BlockNotFound peer blocks `sendSTM` store.mailbox
-
--- | Describe a block for logs: height, time, hash and, if the block is given, size.
-blockText :: BlockNode -> Maybe Block -> Text
-blockText bn mblock = case mblock of
-  Nothing ->
-    height <> sep <> t <> sep <> hash
-  Just block ->
-    height <> sep <> t <> sep <> hash <> sep <> size block
-  where
-    height = cs $ show bn.height
-    b = posixSecondsToUTCTime $ fromIntegral bn.header.timestamp
-    t = cs $ formatTime defaultTimeLocale "%FT%T" b
-    hash = blockHashToHex (headerHash bn.header)
-    sep = " | "
-    size = (<> " bytes") . cs . show . B.length . encode

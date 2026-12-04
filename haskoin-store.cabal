@@ -80,6 +80,7 @@ library
       Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
       Haskoin.Store.BlockStore
+      Haskoin.Store.BlockStore.Import
       Haskoin.Store.BlockStore.Sync
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
@@ -123,6 +124,7 @@ library
       Haskoin.Store.Fleet.Script
       Haskoin.Store.Fleet.XPub
       Haskoin.Store.Fleet.XPub.Decide
+      Haskoin.Store.Follow
       Haskoin.Store.Ingest
       Haskoin.Store.Ingest.Ledger
       Haskoin.Store.Ingest.Run
@@ -133,6 +135,7 @@ library
       Haskoin.Store.Manager.Config
       Haskoin.Store.Manager.Fleet
       Haskoin.Store.Manager.Node
+      Haskoin.Store.Node.Link
       Haskoin.Store.NodeFiles
       Haskoin.Store.NodeFiles.BlockTable
       Haskoin.Store.NodeFiles.ChainMap
