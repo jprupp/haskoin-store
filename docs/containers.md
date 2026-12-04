@@ -273,6 +273,11 @@ container prints goes to the caller's log as it comes.
 3. If the RPC fails, the store closes the owner connection instead, which
    sends the same `SIGTERM`; the failure goes to the log.
 
+Bitcoin Cash Node waits 30 seconds at its stop for each open connection
+of its RPC to close (tested: a client that kept an idle connection made
+its stop take 30 seconds, and 1 without it). A client of the published
+RPC, or of `rpc.sock`, should not keep idle connections open.
+
 Nothing in the store kills a node. A service manager that stops the store
 must give it time: set `TimeoutStopSec=` of its unit to minutes, not the
 default 90 seconds, on a large node.
