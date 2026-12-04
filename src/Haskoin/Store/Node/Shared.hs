@@ -230,8 +230,11 @@ describeFetched hash = \case
 data Recorded
   = -- | the watch finds the block there
     Holds
-  | -- | the watch finds it at other places
-    Moved !Located
+  | -- | the watch finds it, and the database recorded no places for it:
+    -- the genesis block of a new database, which the store writes itself
+    Unrecorded !Located
+  | -- | the watch finds it at other places than those recorded
+    Moved !BlockFileVal !Located
   | -- | the watch does not find it
     Lost !NotYet
   deriving (Eq, Show)
@@ -242,8 +245,9 @@ compareRecorded :: Maybe BlockFileVal -> Either NotYet Located -> Recorded
 compareRecorded recorded = \case
   Left notYet -> Lost notYet
   Right located
-    | Just val <- recorded, val.block == located.block && val.undo == located.undo -> Holds
-    | otherwise -> Moved located
+    | Just val <- recorded ->
+        if val.block == located.block && val.undo == located.undo then Holds else Moved val located
+    | otherwise -> Unrecorded located
 
 -- | The places of a block, for a log line.
 describePlaces :: Place -> Maybe Place -> String

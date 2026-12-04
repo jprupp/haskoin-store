@@ -16,7 +16,7 @@
 -- of Cabal (@build\/haskoin-store\/haskoin-store@ next to
 -- @build\/spec\/spec@). A suite run without it says that the tests are
 -- pending.
-module Haskoin.Store.CommandLineSpec (spec) where
+module Haskoin.Store.CommandLineSpec (spec, programPath) where
 
 import Data.List (isInfixOf)
 import Haskoin.Store.Manager.Node (discoveryOn)
@@ -124,8 +124,7 @@ withProgram ::
   (([(String, String)] -> [String] -> IO (ExitCode, String, String)) -> Expectation) ->
   Expectation
 withProgram action = do
-  here <- getExecutablePath
-  let program = takeDirectory (takeDirectory here) </> "haskoin-store" </> "haskoin-store"
+  program <- programPath
   built <- doesFileExist program
   if not built
     then pendingWith ("The program is not built at " <> program)
@@ -133,3 +132,9 @@ withProgram action = do
       outer <- filter ((`notElem` ["MEMPOOL_WAIT", "NODE_BLOCKS", "OWN_BLOCKS"]) . fst) <$> getEnvironment
       action $ \vars args ->
         readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""
+
+-- | Where the program is, beside the test suite: it may not be built.
+programPath :: IO FilePath
+programPath = do
+  here <- getExecutablePath
+  return (takeDirectory (takeDirectory here) </> "haskoin-store" </> "haskoin-store")

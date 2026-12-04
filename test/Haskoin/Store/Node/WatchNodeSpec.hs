@@ -16,7 +16,7 @@
 --
 -- The same pod checks "Haskoin.Store.Node.Locate" on a real node: the log
 -- path that it gives, and its folder found from it.
-module Haskoin.Store.Node.WatchNodeSpec (spec) where
+module Haskoin.Store.Node.WatchNodeSpec (spec, sharedNode) where
 
 import Control.Monad (forM, forM_, unless, void)
 import Data.Aeson (Value (..))

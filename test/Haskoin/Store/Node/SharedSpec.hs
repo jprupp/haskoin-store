@@ -108,11 +108,11 @@ spec = describe "The node's files shared by a store" $ do
     it "says that a block is where the database recorded it" $
       compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Right located) `shouldBe` Holds
     it "says where a block moved, its block or its undo record, and where one with no places is" $ do
-      compareRecorded (Just BlockFileVal {block = there, undo = Just undo}) (Right located)
-        `shouldBe` Moved located
-      compareRecorded (Just BlockFileVal {block = here, undo = Nothing}) (Right located)
-        `shouldBe` Moved located
-      compareRecorded Nothing (Right located) `shouldBe` Moved located
+      let moved = BlockFileVal {block = there, undo = Just undo}
+          noUndo = BlockFileVal {block = here, undo = Nothing}
+      compareRecorded (Just moved) (Right located) `shouldBe` Moved moved located
+      compareRecorded (Just noUndo) (Right located) `shouldBe` Moved noUndo located
+      compareRecorded Nothing (Right located) `shouldBe` Unrecorded located
     it "says that a block is lost, and why" $
       compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Left NotWritten)
         `shouldBe` Lost NotWritten

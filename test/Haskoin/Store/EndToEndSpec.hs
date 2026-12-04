@@ -19,7 +19,7 @@
 --    addresses, the extended key, the pool and tokens (made below and
 --    above the end height of the bootstrap). They must answer alike, and
 --    they must have sent the same events.
-module Haskoin.Store.EndToEndSpec (spec) where
+module Haskoin.Store.EndToEndSpec (spec, valkey, valkeyURL) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)

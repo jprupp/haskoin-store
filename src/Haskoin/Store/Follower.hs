@@ -429,7 +429,27 @@ checkTipLayer self shared = do
         now <- placeOf shared h
         case compareRecorded recorded now of
           Holds -> return ()
-          Moved located -> mend h height recorded located
+          Unrecorded located -> mend h height located $ \placed ->
+            say self LevelInfo . cs . unwords $
+              [ "Block",
+                cs (blockHashToHex h),
+                "at height",
+                show height,
+                "is at",
+                placed <> ": its places are recorded."
+              ]
+          Moved was located -> mend h height located $ \placed ->
+            say self LevelWarn . cs . unwords $
+              [ "Block",
+                cs (blockHashToHex h),
+                "at height",
+                show height,
+                "moved in the node's files: it was recorded at",
+                describePlaces was.block was.undo <> ",",
+                "and is at",
+                placed <> ".",
+                "Its places are mended."
+              ]
           Lost notYet -> do
             seen <- seenOf self.config.link h
             when (maybe False (.onBest) seen) $
@@ -442,7 +462,8 @@ checkTipLayer self shared = do
       hs <- Q.getBlocksAtHeight db height
       bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
       return (listToMaybe [h | Just (h, bd) <- bds, bd.main])
-    mend h height recorded located = do
+    -- the bytes checked, the places written, and the log told where
+    mend h height located tell = do
       bytes <- readBlockBytes shared.reader located.block
       case checkBytes h bytes of
         Right _ -> return ()
@@ -450,18 +471,7 @@ checkTipLayer self shared = do
       let val = BlockFileVal {block = located.block, undo = located.undo}
       runImport self.importer net (\wr -> mapM_ (writeRaw wr) (blockFileOps db.db h val [])) >>= \case
         Left e -> throwIO (ImportFailed e)
-        Right () ->
-          say self LevelWarn . cs . unwords $
-            [ "Block",
-              cs (blockHashToHex h),
-              "at height",
-              show height,
-              "moved in the node's files: it was recorded at",
-              maybe "no place" (\v -> describePlaces v.block v.undo) recorded <> ",",
-              "and is at",
-              describePlaces located.block located.undo <> ".",
-              "Its places are mended."
-            ]
+        Right () -> tell (describePlaces located.block located.undo)
 
 -- | Whether the blocks of the store's chain above a fold height, up to
 -- another, may be folded, for a store that shares its node's files: only

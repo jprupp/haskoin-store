@@ -82,7 +82,8 @@ The decision is made at the first start and recorded in the database
 (`BlockModeKey`, version 26): own files, or the node's blocks folder and
 block index, as absolute paths. A start that would read another folder
 is refused, and nothing is changed: every place in the database and in
-the settled files is of the first folder. To go on, start the store with
+the settled files is of the first folder. The program says so, with what
+to do, and ends with the code 1. To go on, start the store with
 the same choice; to change it, bootstrap a new database. Nothing cheaper
 is safe: a folder that moved, or a node that was made again, would need
 every settled place checked one by one, and a store of its own files has
@@ -187,7 +188,10 @@ repaired in silence: it needs a new bootstrap.
 | Every rule of sharing or not | tested (`LocateSpec`) |
 | A block is read at its place and checked against its hash and Merkle root; a changed byte, or an undo record whose checksum fails, is refused | tested on the regtest data (`SharedSpec`) |
 | A block becomes foldable only after a confirmed answer and a flush, and never from an instance that stopped | tested (`SharedSpec`) |
-| A change of the mode of an existing database is refused, untouched | tested (`MigrateSpec`) |
+| A change of the mode of an existing database is refused, untouched | tested (`MigrateSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
+| A store bootstrapped in place from a running node follows blocks and a reorganisation, folds only after the node's flush, and serves the spent outputs of settled transactions from the node's undo records, with no block files of its own | tested on both nodes (`SharedNodeSpec`) |
+| After `SIGKILL`, and other blocks over those that the node forgot, a store that shares the files answers as a store that never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
+| The program shares the folder given, refuses without one and names both options, and keeps its own with `--own-blocks` | tested on both nodes (`SharedNodeSpec`) |
 
 ## In the store
 
@@ -222,6 +226,7 @@ up:
 | The node's files hold the block | What the store does |
 | --- | --- |
 | at its recorded places | nothing |
+| and the database recorded no places for it: the genesis block of a new database, which the store writes itself | reads it there, checks it, writes its places, and logs them |
 | at other places | reads it there, checks it, writes its new places, and logs a warning that names the block, its old places and its new ones |
 | nowhere, and the node has it on its best chain | stops following, until a walk finds the files right |
 | nowhere, and the node no longer has it | nothing: the walk takes it back, which reads nothing of the files |

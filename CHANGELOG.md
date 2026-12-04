@@ -198,6 +198,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   shorter, and wait less for the same behaviour.
 
 ### Changed
+- `Haskoin.Store.Node.Shared.Recorded` tells a block of the tip layer
+  whose places the database never recorded (`Unrecorded`: the genesis
+  block of a new database) from one that moved (`Moved`, with the places
+  recorded): the first has its places written and logged, without the
+  warning of a move. A change of the mode of the block files on an existing
+  database (`ModeChanged`) stops the program as a fault of its start: the
+  message, and the code 1.
 - **The bootstrap reads a node's folder in place** (`--node-blocks`, which
   now needs `--node-rpc`): nothing is copied, and the store that follows
   the node reads the same files. `NodeFolder` of `Source` carries the

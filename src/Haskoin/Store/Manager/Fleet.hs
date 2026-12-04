@@ -27,11 +27,12 @@ where
 
 import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM (TVar, newTVarIO)
-import Control.Exception (throwIO)
+import Control.Exception (Exception (..), handle, throwIO)
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.Serialize (Serialize, decode)
+import Data.Text qualified as T
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin (Network (..))
@@ -45,7 +46,7 @@ import Haskoin.Store.BlockFiles
   )
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
-import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles, settleBlockMode)
+import Haskoin.Store.Database.BlockIndex (ModeChanged, openStoreBlockFiles, settleBlockMode)
 import Haskoin.Store.Database.Migrate (upgradeDatabase)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -55,6 +56,7 @@ import Haskoin.Store.Database.Reader
   )
 import Haskoin.Store.Database.Stalls (noStall, watchStalls)
 import Haskoin.Store.Exception (bracket)
+import Haskoin.Store.Startup (StartupError (..))
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     MemberConfig (..),
@@ -205,9 +207,11 @@ connectDB cfg files f = do
       OwnStoreFiles -> cfg.blocks
       SharedStoreFiles shared -> shared.blocks
     -- the mode first: a database whose places are of another folder is
-    -- refused before any folder is opened
+    -- refused before any folder is opened, as a fault of the start that
+    -- the program reports in words
     withBlockFiles db g = do
-      settleBlockMode (logAt LevelInfo (withSource "Database" cfg.logger)) db (blockModeOf files)
+      handle (\(m :: ModeChanged) -> throwIO (StartupError (T.pack (displayException m)))) $
+        settleBlockMode (logAt LevelInfo (withSource "Database" cfg.logger)) db (blockModeOf files)
       case files of
         OwnStoreFiles -> do
           let report = logAt LevelWarn (withSource "Database" cfg.logger)

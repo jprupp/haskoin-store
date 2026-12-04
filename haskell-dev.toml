@@ -44,4 +44,8 @@ slow-specs = [
   "Haskoin.Store.EndToEnd",
   "Haskoin.Store.Validation",
   "Haskoin.Store.KeeperNode",
+  # the watch of a node's files on each chain, and each test of a store
+  # that shares them: a pod each, a node killed and started again in some
+  "Haskoin.Store.Node.WatchNode",
+  "Haskoin.Store.SharedNode",
 ]
