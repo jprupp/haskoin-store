@@ -29,7 +29,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Database.RocksDB.Query (writeBatch)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Follower (StopKind (..), filesStopKind)
+import Haskoin.Store.Follower (StopKind (..), Witness (..), filesStopKind, walkDue)
 import Haskoin.Store.Node.Shared
 import Haskoin.Store.Node.Watch
   ( Located (..),
@@ -43,7 +43,8 @@ import Haskoin.Store.Node.Watch
   )
 import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.RegtestData
-import System.Directory (createDirectory, listDirectory, renameFile)
+import Data.Time (addUTCTime)
+import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
 import System.FilePath ((</>))
 import Test.Hspec
 import Text.Printf (printf)
@@ -219,6 +220,35 @@ spec = describe "The node's files shared by a store" $ do
         flush dir
         _ <- refresh shared
         durables shared again `shouldReturn` length chain
+  describe "filesWitness" $
+    it "changes with a record written, a flush, a start of the node and a file written over, and only then" $
+      withShared $ \dir shared -> do
+        let now = maybe (fail "the files cannot be read") return =<< filesWitness shared
+            last' = dir </> "blk00004.dat"
+        w0 <- now
+        now `shouldReturn` w0
+        flush dir
+        w1 <- now
+        w1 `shouldNotBe` w0
+        B.appendFile last' "\0"
+        w2 <- now
+        w2 `shouldNotBe` w1
+        reopen dir
+        w3 <- now
+        w3 `shouldNotBe` w2
+        -- the same size, a later time: written over in place
+        setModificationTime last' . addUTCTime 1 =<< getModificationTime last'
+        w4 <- now
+        w4 `shouldNotBe` w3
+        now `shouldReturn` w4
+  describe "walkDue" $
+    it "walks after a stop only once the node or its files changed, or at a new session of the link" $ do
+      let seen = Witness {best = Just (chain !! 1), files = Nothing}
+          moved = seen {best = Just (chain !! 2)}
+      walkDue False Nothing seen `shouldBe` True
+      walkDue False (Just seen) seen `shouldBe` False
+      walkDue True (Just seen) seen `shouldBe` True
+      walkDue False (Just seen) moved `shouldBe` True
   describe "a failure of the watch" $ do
     it "stops the follower for good when the folder was replaced or cut, and until a walk when unread" $ do
       let h = chain !! 0

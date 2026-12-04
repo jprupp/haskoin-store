@@ -48,6 +48,8 @@ module Haskoin.Store.Node.Shared
 
     -- * Updates
     refresh,
+    FilesWitness,
+    filesWitness,
     isChecked,
     startsSeen,
     markChecked,
@@ -72,7 +74,7 @@ module Haskoin.Store.Node.Shared
 where
 
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Exception (Exception (..), throwIO)
+import Control.Exception (Exception (..), IOException, throwIO, try)
 import Control.Monad (filterM, when)
 import Data.ByteString (ByteString)
 import Data.Functor ((<&>))
@@ -86,6 +88,7 @@ import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Node.Watch
   ( Asked (..),
+    IndexStamp,
     Located (..),
     NotYet (..),
     Settled (..),
@@ -93,19 +96,24 @@ import Haskoin.Store.Node.Watch
     Update (..),
     Watch (..),
     WatchFailure (..),
-    WatchFolder,
+    WatchFolder (..),
     checkPlaces,
     deepen,
     describeNotYet,
     describeWatchFailure,
     durable,
     locate,
+    readIndexStamp,
     settleWatch,
     startWatch,
     updateWatch,
     vouched,
   )
 import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, fileNumbers)
+import Data.Time (UTCTime)
+import System.Directory (getFileSize, getModificationTime)
+import System.FilePath ((</>))
 import Text.Printf (printf)
 
 -- | The node's files as a store that shares them holds them.
@@ -162,6 +170,38 @@ refreshWith change self = modifyMVar self.watch $ \w ->
     Right update -> do
       when (update.change == Reopened) $ atomicModifyIORef' self.checked (\(n, _) -> ((n + 1, False), ()))
       pure (update.watch, update.change)
+
+-- | What the node's files are at a moment, as far as a walk could find
+-- them otherwise: the stamp of the block index, and the size and the time
+-- of the last change of each block and undo file from the first that is
+-- not left for good. The node writes a record by growing a file, flushes
+-- by writing its index, and starts again with a new manifest, and each
+-- changes this, as does a file written over in place: the follower that
+-- stopped on files that do not give a block walks again when it changes
+-- ("Haskoin.Store.Follower").
+data FilesWitness = FilesWitness !IndexStamp ![(Int, Maybe (Integer, UTCTime), Maybe (Integer, UTCTime))]
+  deriving (Eq, Show)
+
+-- | The node's files now, or 'Nothing' if they cannot be read.
+filesWitness :: Shared -> IO (Maybe FilesWitness)
+filesWitness self = do
+  low <- (.low) <$> readMVar self.watch
+  readIndexStamp self.folder.index >>= \case
+    Left _ -> pure Nothing
+    Right stamp -> do
+      seen <- try $ do
+        numbers <- filter (>= low) <$> fileNumbers self.folder.blocks BlockFile
+        mapM (\n -> (n,,) <$> stat BlockFile n <*> stat UndoFile n) numbers
+      pure $ case seen of
+        Left (_ :: IOException) -> Nothing
+        Right files -> Just (FilesWitness stamp files)
+  where
+    -- 'Nothing' for a file that is not there: an undo file not begun yet
+    stat kind n = do
+      let path = self.folder.blocks.path </> fileName kind n
+      try ((,) <$> getFileSize path <*> getModificationTime path) <&> \case
+        Left (_ :: IOException) -> Nothing
+        Right found -> Just found
 
 -- | Whether the places that the database recorded for the tip layer were
 -- checked since the store started and the node last started
@@ -291,7 +331,7 @@ describeFetched hash = \case
       [ T.pack (describeNotYet hash notYet),
         "The node has it on its chain, and writes a block and its undo record before that:",
         "its files are damaged, or are not those of the node that the store follows.",
-        "The store follows it again at the next event of the node."
+        "The store looks again once the node's files or its best block change, or at a new session of the link."
       ]
   OtherBytes place what ->
     T.unwords
@@ -301,7 +341,8 @@ describeFetched hash = \case
         T.pack (describePlace place),
         "of the node's block files",
         what <> ":",
-        "the node's files changed under the store, which follows the node again at the next event."
+        "the node's files changed under the store, which looks again once they or the node's best block change,",
+        "or at a new session of the link."
       ]
 
 -- | What a place that the database recorded for a block is to the watch.

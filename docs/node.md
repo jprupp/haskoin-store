@@ -213,25 +213,39 @@ server works out by its own clock asks nothing of the node.
 
 The follower (`Haskoin.Store.Follower`) stops following for the causes
 below. Each logs an error once for each new reason, makes `/health` say
-that the store is not following (`following` false, with `stop`), and
-leaves the store answering from its own chain all the while. The
-follower records how each can end (`StopKind`):
+that the store is not following (`following` false, with `stop`, which
+the present data types carry in the stand-in of stage 6), and leaves the
+store answering from its own chain all the while. The follower records
+how each can end (`StopKind`).
 
-| Cause | Kind | How it ends |
+A stop is either for good, until the store is started again, or ended
+by an event. A stop that an event can end is not tried again at every
+event: a walk that would find the same node and the same files would do
+the same work again (the take-backs and the looks in the files that led
+to the stop) and stop again. So the walk that stops keeps what it saw
+when it began (`Witness`): the node's best block, and the node's files
+(`filesWitness` of `Haskoin.Store.Node.Shared`: the names of the
+manifests and the sizes of the logs of the block index, and the size and
+the time of the last change of each block and undo file that is not left
+for good). At each event, the follower looks at them again, which costs
+one call of the node and the listing of a folder, and walks only once
+one changed, or when a new session of the link began (`walkDue`). The
+stop lasts meanwhile, and `/health` says why.
+
+| Cause | Kind | What ends it |
 | --- | --- | --- |
-| The node's best chain leaves the settled block (`LeavesSettled`) | `Walked` | By itself, at the first walk that finds the node's best chain holding the settled block again: any event that wakes the follower makes that walk. Otherwise only a new bootstrap follows the new chain |
-| The node gives bytes that do not hash to the block asked for (`WrongBytes`) | `Walked` | By itself, at the first walk that is given the right bytes |
-| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record whose checksum fits it is there, or a block of the tip layer that the node has is not in them | `Walked` | By itself, at the first walk that finds the files right (the check of the tip layer is made again at each walk until it passes) |
-| The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | By itself, at the first walk that can read them |
-| The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's (`SettledMoved`, `DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Not by itself: it lasts until the store is started again, and only a new bootstrap mends what the store recorded of the files |
-| The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, found by a session of the link, `followerRefuse`) | `Unfollowable` | By itself, at the next session that finds the node right (`followerAccept`). The follower walks not at all until then. A request of `/health` makes the link look at the node again, which ends the session and starts another one second later; no clock does it |
-| An import or a revert fails (`ImportFailed`), as when the store lacks a coin that a block spends: its coins are not the node's chain | `Lasting` | Not by itself: it lasts until the store is started again, and only a new bootstrap mends the coins |
+| The node's best chain leaves the settled block (`LeavesSettled`) | `Walked` | The node's next best block, or a new session of the link: a walk then finds whether the node's best chain holds the settled block again. Otherwise only a new bootstrap follows the new chain |
+| The node gives bytes that do not hash to the block asked for (`WrongBytes`) | `Walked` | A change of the node's files or of its best block, or a new session of the link |
+| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record whose checksum fits it is there, or a block of the tip layer that the node has is not in them | `Walked` | A change of the node's files: a record written, a flush, a start of the node, a file written over in place; or the node's next best block, or a new session of the link. The walk then looks again, and the check of the tip layer is made again until it passes |
+| The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | The node's next best block, or a new session of the link: nothing that the store can see marks a change of the rights on a folder, and a look then costs one read |
+| The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's (`SettledMoved`, `DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Nothing: it lasts until the store is started again, and only a new bootstrap mends what the store recorded of the files |
+| The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, found by a session of the link, `followerRefuse`) | `Unfollowable` | The next session of the link that finds the node right (`followerAccept`). The follower walks not at all until then. A request of `/health` makes the link look at the node again, which ends the session and starts another one second later; no clock does it |
+| An import or a revert fails (`ImportFailed`), as when the store lacks a coin that a block spends: its coins are not the node's chain | `Lasting` | Nothing: it lasts until the store is started again, and only a new bootstrap mends the coins |
 
 A stop of kind `Walked` is cleared by the walk that follows the node
-again (the log says so); the follower goes on walking at each event while
-it lasts. The first row is the only one that a reorganisation of the node
-brings about: the others are faults of the node, of its files, or of the
-store's own coins.
+again (the log says so). The first row is the only one that a
+reorganisation of the node brings about: the others are faults of the
+node, of its files, or of the store's own coins.
 
 A walk that fails for another reason (a call that the node did not
 answer, a node that is going down) is no stop: the follower logs a

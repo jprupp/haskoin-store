@@ -84,13 +84,17 @@
 --
 -- A node that cannot be followed is not walked at all until the next
 -- session of the link finds it right ('followerAccept'). A problem of the
--- walk is looked at again at the next event, and clears when the node is
--- right again.
+-- walk is looked at again at the first event after the node or its files
+-- changed, or a new session of the link ('Witness', 'walkDue'), and
+-- clears when the node is right again: a walk that would see the same
+-- would only do the same work again.
 module Haskoin.Store.Follower
   ( FollowerConfig (..),
     Follower (..),
     Stopped (..),
     StopKind (..),
+    Witness (..),
+    walkDue,
     withFollower,
     followerWakeSTM,
     followerRelinkedSTM,
@@ -184,6 +188,8 @@ import Haskoin.Store.Node.Shared
     describeFetched,
     describePlaces,
     fetchBlock,
+    FilesWitness,
+    filesWitness,
     isDurable,
     refresh,
     settleWhere,
@@ -214,12 +220,31 @@ data Stopped = Stopped
     reason :: !Text,
     time :: !UTCTime,
     -- | what it takes to go on
-    kind :: !StopKind
+    kind :: !StopKind,
+    -- | for a stop of kind 'Walked': the node and its files as they were
+    -- when the walk that stopped began. The follower walks again only
+    -- once they changed, or at a new session of the link ('Witness')
+    waits :: !(Maybe Witness)
   }
+
+-- | What can change the outcome of a walk that stopped: the node's best
+-- block, and its files (t'FilesWitness'), each 'Nothing' if it could not
+-- be read. The node's next block changes the first; a record written in
+-- a file, a flush, a start of the node and a file written over in place
+-- change the second. A walk that stopped and would see the same again
+-- would only do the same work again, as the take-backs and the looks in
+-- the files that lead to the stop, and stop again.
+data Witness = Witness
+  { best :: !(Maybe BlockHash),
+    files :: !(Maybe FilesWitness)
+  }
+  deriving (Eq, Show)
 
 -- | What it takes for the follower to go on after it stopped.
 data StopKind
-  = -- | a walk that finds the node right again
+  = -- | a walk that finds the node right again, made at the first event
+    -- after the node or its files changed ('waits'), or at a new session
+    -- of the link
     Walked
   | -- | a session of the link that finds the node one that can be
     -- followed ('followerAccept'): until then the follower does not walk
@@ -243,6 +268,9 @@ data Follower = Follower
     -- node's files first: at the start, and after each new session of the
     -- link (@checkTipLayer@)
     recheck :: !(TVar Bool),
+    -- | whether a new session of the link began since the last walk: a
+    -- stop of kind 'Walked' is walked again then, whatever changed
+    relinked :: !(TVar Bool),
     -- | how many blocks it took back since it was last in sync
     reverts :: !(TVar Int),
     -- | the best block of the database when 'followerReverted' was last
@@ -273,9 +301,10 @@ withFollower config action = do
   nodeBest <- newTVarIO Nothing
   stopped <- newTVarIO Nothing
   recheck <- newTVarIO True
+  relinked <- newTVarIO False
   reverts <- newTVarIO 0
   lastBest <- newIORef Nothing
-  let self = Follower {config, importer, wake, nodeBest, stopped, recheck, reverts, lastBest}
+  let self = Follower {config, importer, wake, nodeBest, stopped, recheck, relinked, reverts, lastBest}
   startImporter importer
   withAsync (forever (awaitWork self)) $ \a ->
     link a >> action self `finallyIO` stopImporter importer
@@ -293,7 +322,7 @@ followerWakeSTM self = writeTVar self.wake True
 -- started again, and a store that shares its files checks the places of
 -- its tip layer at the walk (@checkTipLayer@).
 followerRelinkedSTM :: Follower -> STM ()
-followerRelinkedSTM self = writeTVar self.recheck True >> followerWakeSTM self
+followerRelinkedSTM self = writeTVar self.recheck True >> writeTVar self.relinked True >> followerWakeSTM self
 
 -- | Where a block is now in the node's files, asked by a reader that found
 -- other bytes at the places that the database recorded for it
@@ -346,12 +375,20 @@ awaitWork self = do
 say :: Follower -> LogLevel -> Text -> IO ()
 say self level = logAt level self.config.logger
 
--- | One walk, and what came of it.
+-- | One walk, and what came of it. After a stop of kind 'Walked', only
+-- once the node or its files changed since the walk that stopped began,
+-- or a new session of the link began ('Witness').
 follow :: Follower -> IO ()
-follow self =
-  readTVarIO self.stopped >>= \case
+follow self = do
+  stop <- readTVarIO self.stopped
+  case stop of
     Just s | s.kind /= Walked -> return ()
-    _ ->
+    _ -> do
+      relinked <- atomically (stateTVar self.relinked (,False))
+      now <- witness self
+      when (walkDue relinked (stop >>= (.waits)) now) (walkFrom now)
+  where
+    walkFrom now =
       tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self) >>= \case
         Right (Followed back on) -> do
           atomically (writeTVar self.reverts 0)
@@ -359,41 +396,53 @@ follow self =
           when (back > 0 || on > 1) . say self LevelInfo . cs . unwords $
             ["Following the node: took", show back, "blocks back and", show on, "in"]
           setStoreHeight self.importer
-        Right (Refused p) -> refuse p
+        Right (Refused p) -> refuse now p
         Left e
           | Just (ImportFailed why) <- fromException e -> lasting why
-          | Just (SharedFailed failure) <- fromException e -> filesFailed failure
-          | Just (FilesBroken h height why) <- fromException e -> stopWith self Walked h height why
+          | Just (SharedFailed failure) <- fromException e -> filesFailed now failure
+          | Just (FilesBroken h height why) <- fromException e -> stopWith self Walked (Just now) h height why
           | otherwise ->
               say self LevelWarn $
                 "Could not follow the node, and will at the next event: " <> cs (show (e :: SomeException))
-  where
     clear =
       readTVarIO self.stopped >>= \case
         Just s | s.kind == Walked -> do
           atomically (writeTVar self.stopped Nothing)
           say self LevelWarn "The node can be followed again: following it"
         _ -> return ()
-    refuse p = do
+    refuse now p = do
       let (h, height) = problemBlock p
-      stopWith self Walked h height (describeProblem p)
-    filesFailed failure = do
+      stopWith self Walked (Just now) h height (describeProblem p)
+    filesFailed now failure = do
       tip <- storeTip self
       let reason = cs (displayException (SharedFailed failure))
       if filesStopKind failure == Lasting
         then
-          stopWith self Lasting tip.hash tip.height . cs . unwords $
+          stopWith self Lasting Nothing tip.hash tip.height . cs . unwords $
             [cs reason, "The store follows the node no more, and goes on answering from its own chain."]
-        else stopWith self Walked tip.hash tip.height reason
+        else stopWith self Walked (Just now) tip.hash tip.height reason
 
     lasting why = do
       tip <- storeTip self
-      stopWith self Lasting tip.hash tip.height . cs . unwords $
+      stopWith self Lasting Nothing tip.hash tip.height . cs . unwords $
         [ "An import failed:",
           show why <> ".",
           "The coins of the store are not those of the node's chain, and only a new bootstrap mends them.",
           "The store follows the node no more, and goes on answering from its own chain."
         ]
+
+-- | Whether a walk is due: always, but after a stop of kind 'Walked',
+-- which waits on what its walk saw, only once the node or its files
+-- changed since, or at a new session of the link.
+walkDue :: Bool -> Maybe Witness -> Witness -> Bool
+walkDue relinked waits now = relinked || maybe True (/= now) waits
+
+-- | What the node and its files are now ('Witness').
+witness :: Follower -> IO Witness
+witness self = do
+  best <- either (const Nothing) (Just . (.hash)) <$> tryAny (bestSeen self.config.link)
+  files <- either (const Nothing) id <$> tryAny (filesWitness self.config.shared)
+  return Witness {best, files}
 
 -- | The block that a problem is about, for @\/health@.
 problemBlock :: Problem -> (BlockHash, BlockHeight)
@@ -551,19 +600,20 @@ filesFolded :: DatabaseReader -> Shared -> BlockHeight -> BlockHeight -> IO ()
 filesFolded db shared _ to =
   settleWhere shared (fmap (maybe False ((<= to) . (.height))) . Q.getBlock db)
 
--- | Stop following, and say why, once for each new reason.
-stopWith :: Follower -> StopKind -> BlockHash -> BlockHeight -> Text -> IO ()
-stopWith self kind h height reason = do
+-- | Stop following, and say why, once for each new reason; for a stop of
+-- kind 'Walked', with what the walk that stopped saw when it began.
+stopWith :: Follower -> StopKind -> Maybe Witness -> BlockHash -> BlockHeight -> Text -> IO ()
+stopWith self kind waits h height reason = do
   now <- getCurrentTime
   was <- readTVarIO self.stopped
-  atomically (writeTVar self.stopped (Just Stopped {hash = h, height, reason, time = now, kind}))
+  atomically (writeTVar self.stopped (Just Stopped {hash = h, height, reason, time = now, kind, waits}))
   unless (fmap (.reason) was == Just reason) $ say self LevelError reason
 
 -- | The session of the link found that the node cannot be followed (on
 -- another network, or pruned): the follower stops, with the node's best
 -- block and its height, and walks no more until 'followerAccept'.
 followerRefuse :: Follower -> BlockHash -> BlockHeight -> Text -> IO ()
-followerRefuse self = stopWith self Unfollowable
+followerRefuse self = stopWith self Unfollowable Nothing
 
 -- | The session of the link found that the node can be followed: a stop
 -- of 'followerRefuse' clears. A stop for good does not, and one of the

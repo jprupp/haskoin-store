@@ -220,8 +220,10 @@ When the node announces a new best block:
    A copy past what the node is known to have written in this instance is
    walked again from there first (see below).
 3. If the block or its undo record is not there yet, the store is told
-   why. It tries again at the next event of the node. Nothing waits on a
-   clock.
+   why. A block that the node has on its chain is written before the node
+   says so, so the follower stops, and looks again once the node's files
+   or its best block change ([node.md](node.md), "What stops the
+   store"). Nothing waits on a clock.
 
 A block is the bytes whose header has its hash and whose transactions
 hash to the header's merkle root. An undo record is the bytes whose
@@ -513,10 +515,10 @@ these stops the following, logs an error, and fails `/health` by its
 | A durable place no longer holds its block (`DurableMoved`) | the check of the tip layer | a new bootstrap |
 | A file is shorter than its durable records (`FileShrank`) | an update | a new bootstrap |
 | The node started again (`Reopened`) | an update | nothing stops: the tip layer is checked, as above |
-| The bytes at a block's place are not the block: another hash, or transactions that do not hash to its Merkle root | reading a block to take in, or one that moved | a walk finds the files right |
-| No undo record whose checksum fits the block is in its file | locating a block to take in | a walk finds the files right |
-| A block of the tip layer that the node has is not in its files | the check of the tip layer | a walk finds the files right |
-| The node's files or its block index cannot be read | an update | a walk can read them |
+| The bytes at a block's place are not the block: another hash, or transactions that do not hash to its Merkle root | reading a block to take in, or one that moved | a walk finds the files right, made once the files or the node's best block changed |
+| No undo record whose checksum fits the block is in its file | locating a block to take in | the same |
+| A block of the tip layer that the node has is not in its files | the check of the tip layer | the same |
+| The node's files or its block index cannot be read | an update | a walk can read them, made at the node's next best block or a new session of the link |
 
 The first four are for good (`filesStopKind`): the node was reindexed,
 or its folder was replaced or cut, and the places that the store
