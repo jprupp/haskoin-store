@@ -84,9 +84,11 @@ size c = Map.size c.byKey
 isFull :: Capped k v -> Bool
 isFull c = size c >= c.cap
 
+-- | Whether it holds a key.
 member :: (Ord k) => k -> Capped k v -> Bool
 member k c = Map.member k c.byKey
 
+-- | The value of a key, if it holds it.
 lookup :: (Ord k) => k -> Capped k v -> Maybe v
 lookup k c = snd <$> Map.lookup k c.byKey
 

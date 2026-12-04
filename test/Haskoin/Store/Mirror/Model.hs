@@ -857,11 +857,12 @@ longer c =
     {limit = 20000000}
 
 -- | Larger worlds gone through whole by @scripts\/check-mirror.sh longer@,
--- in minutes, apart from the test suite.
+-- in minutes, apart from the test suite: scripts of six or seven acts
+-- among five transactions, on each node.
 apart :: [Scenario]
 apart =
   concat
-    [ [ (world ("blocks and a reorganisation among five, " <> show c) c five traffic [(Lose, 1), (Cut, 1)])
+    [ [ (world ("blocks and a reorganisation among five, " <> show c) c five (traffic c) (lossy c))
           {limit = 6000000}
       | c <- [minBound .. maxBound]
       ],
@@ -871,5 +872,13 @@ apart =
       ]
     ]
   where
-    traffic = [Accept 1, Accept 2, Accept 4, Mine [1], Evict 4, Reorg (Just [3]), Accept 5]
+    traffic = \case
+      M.BitcoinCore -> [Accept 1, Accept 2, Accept 4, Mine [1], Evict 4, Reorg (Just [3]), Accept 5]
+      M.BitcoinCashNode -> [Accept 1, Accept 2, Accept 4, Mine [1], Evict 4, Reorg (Just [3])]
     crash = [Accept 1, Accept 2, Accept 5, Crash, Start, Accept 4, Mine [5]]
+    -- Bitcoin Cash Node announces every transaction of a block, and its
+    -- worlds are larger: a cut on top of the loss, or one more act, takes
+    -- it past six million states
+    lossy = \case
+      M.BitcoinCore -> [(Lose, 1), (Cut, 1)]
+      M.BitcoinCashNode -> [(Lose, 1)]

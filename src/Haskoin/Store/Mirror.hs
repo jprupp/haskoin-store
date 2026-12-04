@@ -226,12 +226,15 @@ config c r b
 defaultConfig :: Chain -> Config
 defaultConfig c = Config {chain = c, room = 100000, batch = 1000}
 
+-- | The node of a configuration.
 chainOf :: Config -> Chain
 chainOf c = c.chain
 
+-- | The room of a configuration.
 roomOf :: Config -> Int
 roomOf c = c.room
 
+-- | The most ids in one fetch of a configuration.
 batchOf :: Config -> Int
 batchOf c = c.batch
 
@@ -456,10 +459,11 @@ data Fetching i = Fetching
 
 -- | The machine. Abstract: made by 'start' and changed by 'step'.
 data Mirror i = Mirror
-  { config :: !Config,
+  { settings :: !Config,
     -- | whether the subscription is made
     linked :: !Bool,
-    reading :: !(Maybe (Reading i)),
+    -- | the reading out
+    out :: !(Maybe (Reading i)),
     -- | the ids to fetch, in the order in which they came
     want :: !(Capped i ()),
     -- | the ids that the pool refused since the last reading, in order:
@@ -485,9 +489,9 @@ data Mirror i = Mirror
 start :: Config -> Mirror i
 start c =
   Mirror
-    { config = c,
+    { settings = c,
       linked = False,
-      reading = Nothing,
+      out = Nothing,
       want = Capped.empty c.room,
       refused = Capped.empty c.room,
       asked = Nothing,
@@ -529,9 +533,9 @@ forget :: Bool -> Mirror i -> Mirror i
 forget up m =
   m
     { linked = up,
-      reading = Nothing,
-      want = Capped.empty m.config.room,
-      refused = Capped.empty m.config.room,
+      out = Nothing,
+      want = Capped.empty m.settings.room,
+      refused = Capped.empty m.settings.room,
       asked = Nothing,
       sending = Nothing,
       owed = restore,
@@ -553,10 +557,10 @@ react input m = case input of
         Heard c h -> hear c h m
         StoreMoved Back -> (retry m {owed = need Mirroring m.owed}, [])
         StoreMoved Forward
-          | m.config.chain == BitcoinCashNode || m.owed.atMove -> (retry m {owed = need Mirroring m.owed}, [])
+          | m.settings.chain == BitcoinCashNode || m.owed.atMove -> (retry m {owed = need Mirroring m.owed}, [])
           | otherwise -> (retry m, [])
         PoolLost -> (m {owed = need Mirroring m.owed}, [])
-        Listed r l -> case m.reading of
+        Listed r l -> case m.out of
           Just rd | rd.request == r -> listed rd l m
           _ -> (m, [])
         Fetched r got -> case m.asked of
@@ -583,12 +587,12 @@ hear c h m0 =
         Unbroken -> m0
         Broken -> m0 {owed = need Mirroring m0.owed}
    in case h of
-        Added i s -> case m.reading of
+        Added i s -> case m.out of
           Just rd -> (record i (SawAdded s) rd m, [])
           Nothing
             | stale s m -> (m, [])
             | otherwise -> (wantId i m, [])
-        Removed i s -> case m.reading of
+        Removed i s -> case m.out of
           Just rd -> (record i (SawRemoved s) rd m, [])
           Nothing
             | stale s m -> (m, [])
@@ -608,8 +612,8 @@ record :: (Ord i) => i -> Seen -> Reading i -> Mirror i -> Mirror i
 record i seen rd m
   | rd.spoiled = m
   | otherwise = case Capped.insert i seen rd.heard of
-      Just h -> m {reading = Just rd {heard = h}}
-      Nothing -> m {reading = Just rd {heard = Capped.empty m.config.room, spoiled = True}}
+      Just h -> m {out = Just rd {heard = h}}
+      Nothing -> m {out = Just rd {heard = Capped.empty m.settings.room, spoiled = True}}
 
 -- | Want an id fetched, unless it is wanted already; with no room, owe a
 -- reading once what is wanted is fetched. An id that a fetch out asks for
@@ -642,7 +646,7 @@ retry m
       let (w, full) = wantAll (Capped.keys m.refused) m.want
        in m
             { want = w,
-              refused = Capped.empty m.config.room,
+              refused = Capped.empty m.settings.room,
               owed = if full then m.owed {drained = True} else m.owed
             }
 
@@ -672,7 +676,7 @@ fetched f got m =
 --   node has it.
 listed :: (Ord i) => Reading i -> Listing i -> Mirror i -> (Mirror i, [Output i t])
 listed rd l m
-  | rd.spoiled = (m {reading = Nothing, owed = need rd.why m.owed}, [])
+  | rd.spoiled = (m {out = Nothing, owed = need rd.why m.owed}, [])
   | otherwise =
       let inNode = Set.fromList l.node
           after s = case l.sequence of
@@ -715,9 +719,9 @@ listed rd l m
           (want2, full) = wantAll toWant want1
           base =
             m
-              { reading = Nothing,
+              { out = Nothing,
                 want = want2,
-                refused = Capped.empty m.config.room,
+                refused = Capped.empty m.settings.room,
                 asked = asked1,
                 listedAt = l.sequence,
                 owed = if full then m.owed {drained = True} else m.owed
@@ -806,23 +810,23 @@ settle m0
 
 readIfOwed :: Mirror i -> (Mirror i, [Output i t])
 readIfOwed m
-  | isJust m.reading || isJust m.sending = (m, [])
+  | isJust m.out || isJust m.sending = (m, [])
   | Just w <- m.owed.now = issue w
   | m.owed.drained && Capped.size m.want == 0 && isNothing m.asked = issue Mirroring
   | otherwise = (m, [])
   where
     issue w =
       let r = Req m.next
-          rd = Reading {request = r, why = w, heard = Capped.empty m.config.room, spoiled = False}
-       in (m {reading = Just rd, owed = clear, next = m.next + 1}, [Ask (ReadPool r)])
+          rd = Reading {request = r, why = w, heard = Capped.empty m.settings.room, spoiled = False}
+       in (m {out = Just rd, owed = clear, next = m.next + 1}, [Ask (ReadPool r)])
 
 fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 fetchIfWanted m
   | isJust m.asked || Capped.size m.want == 0 = (m, [])
   | otherwise =
-      let (taken, rest) = Capped.takeFirst m.config.batch m.want
+      let (taken, rest) = Capped.takeFirst m.settings.batch m.want
           r = Req m.next
-          f = Fetching {fetchReq = r, ids = Capped.fromList m.config.batch taken}
+          f = Fetching {fetchReq = r, ids = Capped.fromList m.settings.batch taken}
        in (m {want = rest, asked = Just f, next = m.next + 1}, [Ask (Fetch r (map fst taken))])
 
 -------------------------------------------------------------------------------
@@ -839,7 +843,7 @@ isLinked m = m.linked
 
 -- | The reading out, and why.
 reading :: Mirror i -> Maybe (Req, Why)
-reading m = (\rd -> (rd.request, rd.why)) <$> m.reading
+reading m = (\rd -> (rd.request, rd.why)) <$> m.out
 
 -- | The fetch out, with the ids of it that are still wanted.
 fetching :: Mirror i -> Maybe (Req, [i])
@@ -860,7 +864,7 @@ wanted m = Capped.keys m.want
 isDirty :: Mirror i -> Bool
 isDirty m =
   not m.linked
-    || isJust m.reading
+    || isJust m.out
     || isJust m.owed.now
     || m.owed.drained
     || m.owed.atMove
@@ -883,14 +887,14 @@ held m = Capped.size m.want + Capped.size m.refused + inFetch + inReading
     inFetch = case m.asked of
       Just f -> Capped.size f.ids
       Nothing -> 0
-    inReading = case m.reading of
+    inReading = case m.out of
       Just rd -> Capped.size rd.heard
       Nothing -> 0
 
 -- | The requests that the machine waits for.
 outstanding :: Mirror i -> [Req]
 outstanding m =
-  [rd.request | Just rd <- [m.reading]]
+  [rd.request | Just rd <- [m.out]]
     <> [f.fetchReq | Just f <- [m.asked]]
     <> [r | Just r <- [m.sending]]
 
@@ -901,7 +905,7 @@ outstanding m =
 renumber :: (Req -> Req) -> Req -> Mirror i -> Mirror i
 renumber f (Req n) m =
   m
-    { reading = fmap (\rd -> rd {request = f rd.request}) m.reading,
+    { out = fmap (\rd -> rd {request = f rd.request}) m.out,
       asked = fmap (\a -> a {fetchReq = f a.fetchReq}) m.asked,
       sending = fmap f m.sending,
       next = n

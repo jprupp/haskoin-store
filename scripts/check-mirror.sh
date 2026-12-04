@@ -8,6 +8,7 @@
 #   scripts/check-mirror.sh           every small world
 #   scripts/check-mirror.sh 3 4       the worlds of those numbers
 #   scripts/check-mirror.sh longer    the larger worlds, in minutes
+#   scripts/check-mirror.sh longer 1  the larger world of that number
 #
 # The program is built in .stack-work/mirror-model, with a heap of 4 GB at
 # most.

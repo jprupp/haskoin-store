@@ -19,7 +19,8 @@ main = do
       extra = zip (map (("longer " <>) . show) [0 :: Int ..]) apart
       chosen = case args of
         [] -> numbered
-        ["longer"] -> extra
+        "longer" : [] -> extra
+        "longer" : ns -> [(i, sc) | (i, sc) <- extra, drop 7 i `elem` ns]
         ns -> [(i, sc) | (i, sc) <- numbered, i `elem` ns]
   failed <- forM chosen $ \(i, sc) -> do
     let result = explore sc
