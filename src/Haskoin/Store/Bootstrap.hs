@@ -46,7 +46,7 @@
 --    difference stops the bootstrap, and every file stays for a look.
 -- 5. __The load__: the coins into the database, the place of every block
 --    into the index of "Haskoin.Store.Database.BlockIndex", and where the
---    blocks are (t'Haskoin.Store.Database.Types.BlockMode'). For files of
+--    blocks are (a @BlockMode@ of "Haskoin.Store.Database.Types"). For files of
 --    the store's own: every block of the files, with the sizes of the
 --    files. For a node's folder: the blocks of the chain up to the end
 --    height only; those above come to the tip layer from the node, and

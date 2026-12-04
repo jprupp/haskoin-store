@@ -54,7 +54,7 @@
 -- it updates its watch of the node's files, and at the first walk, after
 -- each new session of the link, after the node started again, and when
 -- the update found an answer that no longer holds, it checks the place
--- recorded of every block of its tip layer ('checkTipLayer'): a block
+-- recorded of every block of its tip layer (@checkTipLayer@): a block
 -- that moved is read at its new place and its places are mended, logged
 -- as a warning; a block that the node no longer has is taken back by the
 -- walk; a block that the node has and its files do not stops the store.
@@ -247,7 +247,7 @@ data Follower = Follower
     stopped :: !(TVar (Maybe Stopped)),
     -- | whether the next walk checks the places of the tip layer in the
     -- node's files first: at the start, and after each new session of the
-    -- link ('checkTipLayer')
+    -- link (@checkTipLayer@)
     recheck :: !(TVar Bool),
     -- | how many blocks it took back since it was last in sync
     reverts :: !(TVar Int),
@@ -297,7 +297,7 @@ followerWakeSTM self = writeTVar self.wake True
 
 -- | Wake the follower for a new session of the link: the node may have
 -- started again, and a store that shares its files checks the places of
--- its tip layer at the walk ('checkTipLayer').
+-- its tip layer at the walk (@checkTipLayer@).
 followerRelinkedSTM :: Follower -> STM ()
 followerRelinkedSTM self = writeTVar self.recheck True >> followerWakeSTM self
 
@@ -412,7 +412,7 @@ prepareFiles self = case self.config.source of
 --   places. The block's transactions do not change: what the database
 --   holds of them is within the block, not of a file.
 -- * Nowhere, and the node has it on its best chain: its files are not
---   right, and the walk stops ('FilesBroken'). The node no longer has it:
+--   right, and the walk stops (@FilesBroken@). The node no longer has it:
 --   the walk takes it back, which reads nothing of the files.
 --
 -- A settled block is not looked at: the watch checks those, and fails
