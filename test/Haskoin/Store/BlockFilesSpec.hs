@@ -333,7 +333,8 @@ spec = describe "the block files" $ do
         (bf, _) <- open cfg Nothing
         mapM_ (\(h, bu) -> store bf h bu) (zip [1 ..] blocks)
         closeBlockFiles bf
-        (const () <$$> openNodeReader net (dir </> "elsewhere")) `shouldReturn` Left (FolderMissing (dir </> "elsewhere"))
+        (const () <$$> openNodeReader net (dir </> "elsewhere"))
+          `shouldReturn` Left (FolderMissing (dir </> "elsewhere"))
         case net.chain of
           Bitcoin -> do
             removeFile (cfg.folder </> "xor.dat")
