@@ -280,6 +280,8 @@ data ContainerError
   | -- | an argument for the node that would break what the store relies on,
     -- and why
     RefusedNodeArgument !String !Text
+  | -- | a peer for the node that the store refuses: as given, and why
+    MalformedPeer !Text !Text
   | -- | a network that no node of the store runs
     UnknownNetwork !String
   | -- | the node said that it was ready and then answered JSON-RPC with
@@ -288,7 +290,55 @@ data ContainerError
   deriving (Eq)
 
 instance Show ContainerError where
-  show = \case
+  show e
+    | podmanSetup e = describeError e <> ". " <> withoutPodman
+    | otherwise = describeError e
+
+-- | Whether an error is one of Podman's setup, which the user can avoid by
+-- not needing Podman at all ('withoutPodman'). Every constructor is named,
+-- so that a new one is decided.
+podmanSetup :: ContainerError -> Bool
+podmanSetup = \case
+    PodmanNotFound -> True
+    PodmanTooOld _ -> True
+    NoSubordinateIds _ -> True
+    PodmanAsRoot -> True
+    NoUserNamespace _ _ -> True
+    NoNetworkProgram _ -> True
+    RuntimeDirUnusable _ _ -> True
+    NoRuntimeDir _ _ -> True
+    HomeUnusable _ -> True
+    PodmanDirUnusable _ _ _ _ -> True
+    PodmanFailed {} -> False
+    ReleaseHashMismatch {} -> False
+    UnsupportedArchitecture {} -> False
+    ImageBuildFailed {} -> False
+    DirectoryInUse {} -> False
+    SocketPathTooLong {} -> False
+    ContainerExited {} -> False
+    ProtectionsUnreadable {} -> False
+    NodeDirectoryNewer {} -> False
+    NodeDirectoryOtherKind {} -> False
+    NodeDirectoryUnversioned {} -> False
+    VersionFileUnreadable {} -> False
+    RefusedNodeArgument {} -> False
+    MalformedPeer {} -> False
+    UnknownNetwork {} -> False
+    NodeNotAnswering {} -> False
+
+-- | What a user can do instead of setting up Podman: the store needs it
+-- only to run its own node and its own Valkey.
+withoutPodman :: String
+withoutPodman =
+  unwords
+    [ "The store needs Podman only to run a node and a Valkey of its own:",
+      "instead, run a bitcoind of the user's own on this machine with ZeroMQ",
+      "enabled, and a Redis on the default port 6379 or one set by its address"
+    ]
+
+-- | The message of an error, without what 'withoutPodman' adds.
+describeError :: ContainerError -> String
+describeError = \case
     PodmanNotFound ->
       "podman is not on the PATH: install Podman 4.0 or newer, or name it with --podman"
     PodmanFailed args code err ->
@@ -402,6 +452,13 @@ instance Show ContainerError where
       "the version file " <> path <> " cannot be read: " <> show t
     RefusedNodeArgument arg why ->
       "the node argument " <> arg <> " is refused: " <> T.unpack why
+    MalformedPeer peer why ->
+      unwords
+        [ "the peer " <> show peer <> " is refused: " <> T.unpack why <> ".",
+          "A peer is HOST, HOST:PORT, [IPV6] or [IPV6]:PORT, where HOST is a name or an",
+          "address; the host of the machine, seen from the node's container, is",
+          "host.containers.internal"
+        ]
     UnknownNetwork net ->
       "no node of the store runs the network " <> net
     NodeNotAnswering why ->

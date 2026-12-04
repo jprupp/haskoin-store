@@ -1,15 +1,16 @@
 # The store's own node and Valkey
 
 How a store runs its own full node and its own Valkey, each in a
-container that only lives while the store does. The code is
-`Haskoin.Store.Container` and its three modules; the tests are
-`Haskoin.Store.ContainerSpec`.
+container that only lives while the store does, and when it does so at
+all. The code is `Haskoin.Store.Container` and its modules; the tests are
+`Haskoin.Store.ContainerSpec` and `Haskoin.Store.Container.RedisChoiceSpec`.
 
 ## In short
 
 A store needs a full node to follow, and a Redis to keep its pool in.
-Most users want neither to be their problem. So by default the store
-starts both itself, with rootless Podman:
+Most users want neither to be their problem. So when the user gives
+neither, the store starts each itself, with rootless Podman
+([When Podman is needed](#when-podman-is-needed)):
 
 1. It builds the image of the node from a recipe that it carries. The
    node is the official release of Bitcoin Core or Bitcoin Cash Node, and
@@ -19,7 +20,9 @@ starts both itself, with rootless Podman:
    block files are the store's: there is no second copy.
 3. It talks to the node through two Unix sockets: JSON-RPC and ZeroMQ.
 4. The node is a normal node of the network: it takes peers on its
-   peer-to-peer port, and connects to others.
+   peer-to-peer port, and connects to others. Given the user's peers, it
+   connects to them only, and takes none
+   ([Peers](#peers-the-users-own-nodes-only)).
 5. It starts Valkey the same way, on a third Unix socket.
 6. No program runs as root of its container, and none can become root
    there: the node runs as the store's own user, Valkey as a user of its
@@ -27,8 +30,83 @@ starts both itself, with rootless Podman:
 7. When the store stops, or dies, both containers stop cleanly by
    themselves.
 
-The store needs rootless Podman and a range of subordinate ids for its
-user: see [Installation](#installation).
+Only then does the store need rootless Podman, and a range of subordinate
+ids for its user: see [Installation](#installation).
+
+## When Podman is needed
+
+Only when the store starts a container, and it starts one only for what
+the user did not give:
+
+- **Its own node**, when the user gives no bitcoind of the machine and the
+  store finds none (the wiring of the store decides this; this library
+  only runs the node it is asked for).
+- **Its own Valkey**, when the user sets no Redis and none runs on the
+  default port ([Which Redis](#which-redis-the-users-the-machines-or-its-own)).
+
+Nothing in this library touches Podman before that: not loading a
+module, not reading options, not the choice of a Redis. Starting a node
+or a Valkey checks Podman first (`checkPodman`, the first step of
+`startNode` and `startValkey`), and every refusal of that check ends by
+saying what the user can do instead of setting up Podman: run a bitcoind
+of the user's own with ZeroMQ, and a Redis on the default port or one set
+by its address.
+
+## Which Redis: the user's, the machine's, or its own
+
+`chooseRedis` (`Haskoin.Store.Container.RedisChoice`) decides, and does
+nothing else: no Podman, no write, only a probe of the default port. In
+order:
+
+1. **A Redis that the user set** is used as set, and not probed: the store
+   connects to it as it does today, and makes no container.
+2. **A Redis on the default port**: something accepts a connection on
+   `127.0.0.1:6379`, or, when that is refused, on `[::1]:6379`. It is
+   asked `PING`, and used if it answers `+PONG` (tested on both
+   addresses, with Valkey).
+3. **Nothing there**: both connections refused (or the machine has no
+   `::1`). The store runs its own Valkey (tested).
+
+Anything else on the default port is an error that says what to do,
+never a quiet fall-back to the store's own Valkey:
+
+| What the default port does | Error | Tested with |
+| --- | --- | --- |
+| answers, and not as Redis | `DefaultNotRedis`, with its first line | a server that sends an SSH banner |
+| demands a password | `DefaultNeedsCredentials`: set the address with them | Valkey with `requirepass` |
+| answers `PING` with another error | `DefaultRefusedPing` | not tested |
+| accepts and says nothing for 5 s | `DefaultSilent` | a server that never answers |
+| fails otherwise than refused | `DefaultUnreachable` | not tested |
+
+The wait of 5 seconds is Redis's and Valkey's own `busy-reply-threshold`
+(formerly `lua-time-limit`): after it, even a server that runs a long
+script answers its other clients, with `BUSY`.
+
+Unix sockets are not looked at. A distribution's Redis or Valkey may
+listen on one (`/run/redis/redis-server.sock`, `/run/valkey/valkey.sock`)
+and on no port: set it as the store's Redis to use it.
+
+### Sharing a Redis with other programs
+
+Finding a Redis on the default port means that the store may share it.
+What the store's code does there (read, not tested against a shared
+server):
+
+- Every key and its one pub/sub channel are under the prefix
+  `hs3:NETWORK:` (`cachePrefix`), and nothing writes outside it.
+- Nothing calls `FLUSHDB`, `FLUSHALL`, `SCAN`, `CONFIG` or the commands of
+  persistence. It uses database 0 unless the address names another.
+- One Lua script (`atomic.lua`, the `!WIPE` step of the pool) runs
+  `KEYS hs3:NETWORK:pool:*` and the same for `fx:`, and deletes what it
+  finds. The keys are the store's, but `KEYS` walks the whole database
+  and blocks the server while it does: on a large shared database that
+  is a pause for every client.
+- The store does not set the eviction policy, and does not detect keys
+  that an `allkeys-lru` server drops one by one; it detects the loss of
+  all of them.
+
+Its own Valkey has none of these concerns: it never evicts and serves the
+store alone.
 
 ## Words used here
 
@@ -220,12 +298,60 @@ inspect` or the node's log shows is that HMAC, never the password. The
 node still writes its own cookie file in its data directory, readable by
 the store's user only.
 
+### Peers: the user's own nodes only
+
+Given peers (`P2pOnly`), the node connects to them and to no other,
+finds no address, accepts no connection, and Podman publishes no
+peer-to-peer port. Each peer is given as `-connect`, and every option
+that would discover or accept is set off explicitly, from each node's
+source (`onlyPeers` cites the lines):
+
+| Option | Bitcoin Core 32.1 | Bitcoin Cash Node 29.2.0 |
+| --- | --- | --- |
+| `-connect=PEER`, each | yes | yes |
+| `-listen=0`, `-dnsseed=0` | yes (what `-connect` soft-sets) | yes (the same) |
+| `-discover=0`, `-natpmp=0`, `-listenonion=0` | yes (what `-listen=0` soft-sets) | yes (the same) |
+| `-i2pacceptincoming=0` | yes | no I2P |
+| `-upnp=0` | read as `-natpmp` since 29.0 | yes |
+| `-fixedseeds=0` | yes | no such option |
+
+The caller cannot give any of these, nor `-addnode`, `-seednode` or
+`-whitebind` (`checkNodeArguments`). Tested on regtest for both nodes,
+with the shared node of each as the only peer: `getpeerinfo` shows one
+outbound connection, to that peer; every connection the node tried, in
+its log with `-debug=net`, is to it; the node printed `DNS seeding
+disabled`; `getnetworkinfo` shows no local address; in the container
+nothing listens on TCP but the RPC; `podman port` shows nothing. Regtest
+has no DNS seeds and no fixed seeds, so their absence there proves less
+than the options and the source do.
+
+A peer is `HOST`, `HOST:PORT`, `[IPV6]` or `[IPV6]:PORT`, as both nodes
+split it (`SplitHostPort`); with no port, the node uses the chain's.
+Neither node refuses a malformed one: a bad port stays in the host's
+name, whose lookup fails, and the node tries it forever. So `parsePeer`
+refuses it first (`MalformedPeer`), and also refuses:
+
+- **`127.0.0.1`, `::1` and `localhost`.** In the container the loopback
+  is the node itself. The machine is `host.containers.internal`, which
+  Podman puts in the container's `/etc/hosts`; under `pasta` it is
+  `169.254.1.2`, which reaches the host's own address on its default
+  route, not its loopback (checked with Podman 6.2.1: a server bound to
+  `0.0.0.0` or to that address is reached, one bound to `127.0.0.1` is
+  not). A bitcoind of the machine listens on all addresses by default, so
+  `host.containers.internal:8333` reaches it; one bound to `127.0.0.1`
+  only cannot be a peer of the store's node.
+- **Onion and I2P addresses**: the node has no proxy to reach them.
+
+Addresses that the peers send are kept in the node's `peers.dat`, and
+never dialled.
+
 ### Ports of the host
 
 - **Peer-to-peer:** published by default on the address and port that the
   caller gives (for the store, `0.0.0.0` and the network's port), so that
   the node takes peers as any node does. It can be left unpublished; the
-  node still connects out (tested: `podman port` lists nothing).
+  node still connects out (tested: `podman port` lists nothing). With
+  peers given, the node does not listen and nothing is published.
 - **JSON-RPC:** published on `127.0.0.1` only, and only when the caller
   gives credentials for it (the store reads `NODE_RPC_USER` and
   `NODE_RPC_PASSWORD`). The node is then given a second `-rpcauth` for
@@ -439,8 +565,11 @@ its new version there. The old store then refuses that directory.
 
 ## Installation
 
-The store runs its containers with rootless Podman, as the user that runs
-the store, and that user needs a range of subordinate ids. The store never
+This section applies only to a store that runs a node or a Valkey of its
+own ([When Podman is needed](#when-podman-is-needed)). A store given a
+bitcoind with ZeroMQ and a Redis needs none of it. The store runs its
+containers with rootless Podman, as the user that runs the store, and
+that user needs a range of subordinate ids. The store never
 runs as root of the machine, and never changes the system: it checks what
 it needs at its start (`checkPodman`) and stops, saying what to do, when
 something is missing.

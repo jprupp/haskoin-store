@@ -59,6 +59,7 @@ import Haskoin.Store.Container
     Running (..),
     absoluteDirectory,
     awaitExit,
+    checkPodman,
     checkSocketPath,
     containerName,
     label,
@@ -103,11 +104,22 @@ data Valkey = Valkey
     url :: !String
   }
 
--- | Start Valkey: take the lock of the run directory, build the image if
+-- | Start Valkey: check Podman ('checkPodman') before anything else, so
+-- that a store with a Redis of its own never needs Podman
+-- ("Haskoin.Store.Container.RedisChoice"), then take the lock of the run
+-- directory, build the image if
 -- Podman does not have it, remove a stale container of the directory,
 -- start the container and wait until Valkey is ready.
 startValkey :: ValkeyConfig -> IO (Either ContainerError Valkey)
-startValkey cfg = do
+startValkey cfg =
+  -- Podman is checked first, and only on the way to a container
+  checkPodman cfg.podman >>= \case
+    Left e -> return (Left e)
+    Right _ -> startValkeyChecked cfg
+
+-- | 'startValkey' once Podman is checked.
+startValkeyChecked :: ValkeyConfig -> IO (Either ContainerError Valkey)
+startValkeyChecked cfg = do
   dataDir <- absoluteDirectory cfg.dataDir
   runDir <- absoluteDirectory cfg.runDir
   let sockets = runDir </> "valkey"

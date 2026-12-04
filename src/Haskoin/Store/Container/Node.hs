@@ -34,9 +34,12 @@
 --   given only its salted HMAC (@-rpcauth@), which is what @podman inspect@
 --   and the node's log can show.
 -- * __No wallet__ (@-disablewallet=1@): its RPC methods do not exist.
--- * __A normal node on the network.__ Its peer-to-peer port is published
---   on the host by default ('P2pPublished'), and it connects to the
---   Internet as any node does. Its RPC is published on 127.0.0.1 only when
+-- * __A normal node on the network, or one of the user's peers only.__
+--   Its peer-to-peer port is published on the host by default
+--   ('P2pPublished'), and it connects to the Internet as any node does.
+--   Given peers ('P2pOnly'), it connects to them and to no other,
+--   discovers nothing, accepts no connection, and Podman publishes no port
+--   ('onlyPeers'). Its RPC is published on 127.0.0.1 only when
 --   the caller gives credentials for it ('rpcPublished'), so that a user's
 --   tools reach it as they would a node run on the machine.
 -- * __The configuration is the store's.__ The node reads no
@@ -73,6 +76,10 @@ module Haskoin.Store.Container.Node
     -- * Configuration
     NodeConfig (..),
     P2p (..),
+    Peer (..),
+    parsePeer,
+    peerArgument,
+    onlyPeers,
     RpcCredentials (..),
     RpcPublished (..),
     checkNodeArguments,
@@ -104,7 +111,9 @@ import Data.Aeson (Result (..), Value (..), eitherDecode, encode, fromJSON, obje
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as B
 import Data.ByteString.Short (fromShort)
+import Data.Char (isAlphaNum, isAscii, isControl, isDigit, isHexDigit, isSpace)
 import Data.List (isPrefixOf)
+import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -119,6 +128,7 @@ import Haskoin.Store.Container
     Running (..),
     absoluteDirectory,
     awaitExit,
+    checkPodman,
     checkSocketPath,
     containerName,
     label,
@@ -209,7 +219,180 @@ data P2p
     P2pPublished !String !Int
   | -- | not published: the node still connects out to its peers
     P2pUnpublished
+  | -- | connected to these peers only, with no discovery and no inbound
+    -- connection, and no port published ('onlyPeers'): a node that serves
+    -- the store from the user's own nodes, and from no stranger
+    P2pOnly !(NonEmpty Peer)
   deriving (Eq, Show)
+
+-- | A peer that the node connects to, and to no other ('P2pOnly').
+data Peer = Peer
+  { -- | a name, an IPv4 address, or an IPv6 address without its brackets
+    host :: !Text,
+    -- | the port, or the chain's default port, as the node takes it
+    port :: !(Maybe Int)
+  }
+  deriving (Eq, Show)
+
+-- | Read a peer as the user gives it: @HOST@, @HOST:PORT@, @[IPV6]@,
+-- @[IPV6]:PORT@, or an IPv6 address alone. These are the forms that both
+-- nodes take apart in the same way (@SplitHostPort@ of
+-- @util\/strencodings.cpp@, Bitcoin Core 32.1 and Bitcoin Cash Node
+-- 29.2.0): a colon that follows @]@, or the only colon, starts the port,
+-- and an address with several colons and no brackets is an IPv6 address
+-- with no port.
+--
+-- Neither node refuses a malformed @-connect@: a port that is not a number
+-- from 1 to 65535 stays in the host's name, whose lookup then fails, and
+-- the node tries it again forever, alone, with no peer. So this refuses,
+-- before the node starts, what the nodes would take wrong:
+--
+-- * a port that is not a number from 1 to 65535, or nothing after a colon;
+-- * an IPv6 address that is not one, in brackets or alone, and an IPv4
+--   address that is not four numbers from 0 to 255;
+-- * a name with a character that no host name has;
+-- * an address of the loopback (@localhost@, @127.0.0.0\/8@, @::1@) or no
+--   address at all (@0.0.0.0@, @::@): in the node's container the
+--   loopback is the node itself. The host of the machine is
+--   @host.containers.internal@ there;
+-- * a Tor or I2P address (@.onion@, @.i2p@): the node has no proxy to
+--   reach it.
+parsePeer :: Text -> Either ContainerError Peer
+parsePeer given
+  | T.null given = refuse "it is empty"
+  | T.any (\c -> isSpace c || isControl c) given = refuse "it holds a space or a control character"
+  | Just rest <- T.stripPrefix "[" given = case T.breakOn "]" rest of
+      (inner, after)
+        | T.null after -> refuse "its [ has no ]"
+        | not (ipv6 inner) -> refuse "what is in brackets is not an IPv6 address"
+        | otherwise -> case T.drop 1 after of
+            "" -> peer inner Nothing
+            more
+              | Just p <- T.stripPrefix ":" more -> port' p >>= peer inner . Just
+              | otherwise -> refuse "only :PORT may follow ]"
+  | otherwise = case T.splitOn ":" given of
+      [h] -> named h >> peer h Nothing
+      [h, p] -> named h >> port' p >>= peer h . Just
+      _
+        | ipv6 given -> peer given Nothing
+        | otherwise ->
+            refuse "it has several colons and is not an IPv6 address; an IPv6 address with a port is [IPV6]:PORT"
+  where
+    refuse :: Text -> Either ContainerError a
+    refuse why = Left (MalformedPeer given why)
+    peer h p
+      | loopback h = refuse "in the node's container this is the node itself: the host is host.containers.internal"
+      | h `elem` ["0.0.0.0", "::"] = refuse "it is no address"
+      | any (`T.isSuffixOf` T.toLower h) [".onion", ".i2p"] = refuse "the node has no Tor or I2P proxy to reach it"
+      | otherwise = Right Peer {host = h, port = p}
+    port' p
+      | T.null p = refuse "nothing follows its colon"
+      | T.all isDigit p, T.length p <= 5, n <- read (T.unpack p) :: Int, n >= 1, n <= 65535 = Right n
+      | otherwise = refuse "its port is not a number from 1 to 65535"
+    named h
+      | T.null h = refuse "it has no host"
+      | T.all (\c -> isDigit c || c == '.') h = if ipv4 h then Right () else refuse "it is not an IPv4 address"
+      | T.length h > 253 = refuse "its name is longer than 253 characters"
+      | all dnsLabel (T.splitOn "." h) = Right ()
+      | otherwise = refuse "it is not a host name: letters, digits and hyphens between dots"
+    dnsLabel l =
+      not (T.null l)
+        && T.length l <= 63
+        && T.all (\c -> isAscii c && (isAlphaNum c || c == '-')) l
+        && T.head l /= '-'
+        && T.last l /= '-'
+    loopback h =
+      T.toLower h == "localhost"
+        || ".localhost" `T.isSuffixOf` T.toLower h
+        || (ipv4 h && T.isPrefixOf "127." h)
+        || T.toLower h `elem` ["::1", "0:0:0:0:0:0:0:1"]
+
+-- | Whether a text is an IPv4 address: four numbers from 0 to 255.
+ipv4 :: Text -> Bool
+ipv4 t = case T.splitOn "." t of
+  parts@[_, _, _, _] -> all byte parts
+  _ -> False
+  where
+    byte p = not (T.null p) && T.length p <= 3 && T.all isDigit p && (read (T.unpack p) :: Int) <= 255
+
+-- | Whether a text is an IPv6 address in its text form: eight groups of
+-- one to four hexadecimal digits, or fewer around one @::@, the last two
+-- groups possibly an IPv4 address. No zone (@%eth0@).
+ipv6 :: Text -> Bool
+ipv6 t = case T.splitOn "::" t of
+  [whole] -> fits (groups whole) (== 8)
+  [left, right] -> fits (groups left <> groups right) (<= 7)
+  _ -> False
+  where
+    groups g = if T.null g then [] else T.splitOn ":" g
+    fits gs size = case reverse gs of
+      [] -> size 0
+      lastOne : others
+        | ipv4 lastOne -> all hex others && size (length others + 2)
+        | otherwise -> all hex gs && size (length gs)
+    hex g = not (T.null g) && T.length g <= 4 && T.all isHexDigit g
+
+-- | The value of @-connect@ for a peer: an IPv6 address in brackets, and
+-- the port after a colon when there is one.
+peerArgument :: Peer -> String
+peerArgument p = T.unpack (bracketed <> maybe "" ((":" <>) . T.pack . show) p.port)
+  where
+    bracketed = if T.any (== ':') p.host then "[" <> p.host <> "]" else p.host
+
+-- | The arguments of a node that connects to its peers and to no other,
+-- discovers no address and accepts no connection: each peer as
+-- @-connect@, and every option that would discover or accept set off,
+-- not left to the node's defaults. Each is what @-connect@ already
+-- implies in the node, set explicitly so that it cannot depend on the
+-- order of what the node derives; 'checkNodeArguments' refuses each of
+-- them from the caller.
+--
+-- Bitcoin Core 32.1:
+--
+-- * @-connect@ makes the node connect to those addresses only:
+--   @m_use_addrman_outgoing = false@ (@init.cpp@, @AppInitMain@, at
+--   @const auto connect = args.GetArgs("-connect")@), so
+--   @ThreadOpenConnections@ (@net.cpp@) runs its loop over them and never
+--   reaches the address manager, its feelers or the fixed seeds;
+-- * @-dnsseed=0@ and @-listen=0@: what @-connect@ soft-sets
+--   (@init.cpp@, @InitParameterInteraction@, "when only connecting to
+--   trusted nodes, do not seed via DNS, or listen by default"); with
+--   @-dnsseed=0@ the node starts no DNS seed thread and prints
+--   @DNS seeding disabled@ (@net.cpp@, @CConnman::Start@);
+-- * @-natpmp=0@, @-discover=0@, @-listenonion=0@ and
+--   @-i2pacceptincoming=0@: what @-listen=0@ soft-sets there in turn (no
+--   port mapping, no discovery of its own addresses, no Tor onion service,
+--   no inbound I2P);
+-- * @-fixedseeds=0@: the fixed seeds are read only in the address
+--   manager's loop, which @-connect@ already skips.
+--
+-- Bitcoin Cash Node 29.2.0: the same @-connect@, @-dnsseed=0@ and
+-- @-listen=0@ (@init.cpp@, @InitParameterInteraction@, "when only
+-- connecting to trusted nodes"; @AppInitMain@,
+-- @connOptions.m_use_addrman_outgoing = !gArgs.IsArgSet("-connect")@),
+-- and what @-listen=0@ soft-sets: @-upnp=0@, @-natpmp=0@, @-discover=0@,
+-- @-listenonion=0@. It has no @-fixedseeds@ and no I2P; both of its
+-- port mappers are accepted as options even when it is built without
+-- them.
+--
+-- Addresses that the peers send are still kept in @peers.dat@, and never
+-- dialled. With @-listen=0@ the node binds no peer-to-peer port, so
+-- Podman publishes none ('P2pOnly').
+onlyPeers :: NodeKind -> NonEmpty Peer -> [String]
+onlyPeers kind ps = ["-connect=" <> peerArgument p | p <- toList ps] <> off kind
+  where
+    off BitcoinCore =
+      [ "-listen=0",
+        "-dnsseed=0",
+        "-fixedseeds=0",
+        "-discover=0",
+        "-natpmp=0",
+        "-listenonion=0",
+        "-i2pacceptincoming=0"
+      ]
+    off BitcoinCashNode =
+      ["-listen=0", "-dnsseed=0", "-discover=0", "-upnp=0", "-natpmp=0", "-listenonion=0"]
+
 
 -- | A user and a password of the node's RPC. 'Show' hides the password.
 data RpcCredentials = RpcCredentials
@@ -290,9 +473,9 @@ zmqTopics BitcoinCashNode = ["hashblock", "hashtx", "hashds"]
 -- | Refuse the extra arguments that would break the contract of the module
 -- header: pruning, any wallet, and what the store sets itself (the chain,
 -- the directories, the configuration file, the RPC and its credentials,
--- ZeroMQ, the ports). An argument is named as the node reads it: with one
--- dash or two, with @no@ before its name to negate it, and with a value
--- after @=@ or none.
+-- ZeroMQ, the ports, the peers and what finds or accepts them). An
+-- argument is named as the node reads it: with one dash or two, with @no@
+-- before its name to negate it, and with a value after @=@ or none.
 checkNodeArguments :: [String] -> Either ContainerError ()
 checkNodeArguments = mapM_ check
   where
@@ -328,7 +511,20 @@ checkNodeArguments = mapM_ check
         "port",
         "bind",
         "reindex",
-        "reindex-chainstate"
+        "reindex-chainstate",
+        -- the peers, and what would find or accept others ('onlyPeers')
+        "connect",
+        "addnode",
+        "seednode",
+        "listen",
+        "dnsseed",
+        "fixedseeds",
+        "discover",
+        "natpmp",
+        "upnp",
+        "listenonion",
+        "i2pacceptincoming",
+        "whitebind"
       ]
 
 -- | The @-rpcauth@ value of a user and a password with a salt, as
@@ -381,13 +577,23 @@ checkVersionFile dir r = do
 dataInside :: FilePath
 dataInside = "/data"
 
--- | Start the node: check the arguments, take the lock of the run
+-- | Start the node: check Podman ('checkPodman') before anything else, so
+-- that a store that runs no node of its own never needs Podman, then check
+-- the arguments, take the lock of the run
 -- directory, check the version file, build the image if Podman does not
 -- have it, remove a stale container of the directory, start the container
 -- and wait until the node is ready. Every failure is a 'ContainerError',
 -- and leaves no container or lock behind.
 startNode :: NodeConfig -> IO (Either ContainerError Node)
-startNode cfg = do
+startNode cfg =
+  -- Podman is checked first, and only on the way to a container
+  checkPodman cfg.podman >>= \case
+    Left e -> return (Left e)
+    Right _ -> startNodeChecked cfg
+
+-- | 'startNode' once Podman is checked.
+startNodeChecked :: NodeConfig -> IO (Either ContainerError Node)
+startNodeChecked cfg = do
   dataDir <- absoluteDirectory cfg.dataDir
   runDir <- absoluteDirectory cfg.runDir
   -- only the store's user enters the run directory
@@ -433,13 +639,14 @@ startNode cfg = do
                     "-printtoconsole=1",
                     "-disablewallet=1",
                     "-prune=0",
-                    "-listen=1",
-                    "-port=" <> show cfg.chain.p2pPort,
                     "-rpcport=" <> show cfg.chain.rpcPort,
                     "-rpcbind=" <> rpcBind,
                     "-rpcallowip=" <> rpcAllow
                   ]
                     <> cfg.chain.flags
+                    <> case cfg.p2p of
+                      P2pOnly ps -> onlyPeers cfg.chain.kind ps
+                      _ -> ["-listen=1", "-port=" <> show cfg.chain.p2pPort]
                     <> ["-rpcauth=" <> a | a <- rpcAuths]
                     <> ["-zmqpub" <> t <> "=" <> zmqArg | t <- zmqTopics cfg.chain.kind]
                     <> cfg.extraArgs
@@ -449,6 +656,7 @@ startNode cfg = do
                       P2pPublished host port ->
                         ["--publish", host <> ":" <> show port <> ":" <> show cfg.chain.p2pPort]
                       P2pUnpublished -> []
+                      P2pOnly _ -> []
                     <> case published of
                       Just p -> ["--publish", "127.0.0.1:" <> show p.port <> ":" <> show cfg.chain.rpcPort]
                       Nothing -> []

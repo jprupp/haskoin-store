@@ -27,6 +27,8 @@ import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar)
 import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad (forM_, forever, void, when)
 import Data.Aeson (Value (..))
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (xor)
@@ -106,6 +108,7 @@ import System.Process
     waitForProcess,
   )
 import Test.Hspec
+import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
 spec :: Spec
@@ -172,9 +175,82 @@ arguments = do
         "-zmqpubrawtx=tcp://0.0.0.0:1",
         "-port=1",
         "-reindex",
-        "dbcache=4"
+        "dbcache=4",
+        "-connect=1.2.3.4",
+        "-addnode=1.2.3.4",
+        "-seednode=1.2.3.4",
+        "-listen=1",
+        "-dnsseed=1",
+        "-fixedseeds=1",
+        "-discover=1",
+        "-natpmp=1",
+        "-upnp=1",
+        "-listenonion=1",
+        "-i2pacceptincoming=1",
+        "-whitebind=0.0.0.0:1"
       ]
       $ \a -> checkNodeArguments [a] `shouldSatisfy` isLeft
+  it "reads peers as both nodes split them, and refuses what they would take wrong" $ do
+    let peer t = (\x -> (x.host, x.port)) <$> parsePeer t
+        refused t = either (const True) (const False) (parsePeer t)
+    peer "node.example" `shouldBe` Right ("node.example", Nothing)
+    peer "node.example:8333" `shouldBe` Right ("node.example", Just 8333)
+    peer "192.0.2.7:18444" `shouldBe` Right ("192.0.2.7", Just 18444)
+    peer "[2001:db8::7]:8333" `shouldBe` Right ("2001:db8::7", Just 8333)
+    peer "[2001:db8::7]" `shouldBe` Right ("2001:db8::7", Nothing)
+    -- several colons and no brackets: an IPv6 address with no port
+    peer "2001:db8::7" `shouldBe` Right ("2001:db8::7", Nothing)
+    peer "::ffff:192.0.2.7" `shouldBe` Right ("::ffff:192.0.2.7", Nothing)
+    peer "host.containers.internal:18444" `shouldBe` Right ("host.containers.internal", Just 18444)
+    forM_
+      [ "",
+        "node.example:",
+        "node.example:0",
+        "node.example:65536",
+        "node.example:+1",
+        "node.example:8333x",
+        "node .example",
+        "node_example",
+        "-node.example",
+        "192.0.2.256",
+        "192.0.2",
+        "[2001:db8::7",
+        "[2001:db8::7]8333",
+        "[node.example]:8333",
+        "2001:db8::7:8333:1:2:3:4:5",
+        "2001:db8::7::1",
+        "fe80::1%eth0",
+        "127.0.0.1:8333",
+        "localhost",
+        "[::1]:8333",
+        "0.0.0.0",
+        "abcdefghijklmnop.onion:8333"
+      ]
+      $ \t -> (t, refused t) `shouldBe` (t, True)
+  it "writes -connect as the nodes read it, and turns off what would find or accept others" $ do
+    let p h port = Peer {host = h, port}
+    peerArgument (p "2001:db8::7" (Just 8333)) `shouldBe` "[2001:db8::7]:8333"
+    peerArgument (p "node.example" Nothing) `shouldBe` "node.example"
+    onlyPeers BitcoinCore (p "a.example" (Just 1) :| [p "b.example" Nothing])
+      `shouldBe` [ "-connect=a.example:1",
+                   "-connect=b.example",
+                   "-listen=0",
+                   "-dnsseed=0",
+                   "-fixedseeds=0",
+                   "-discover=0",
+                   "-natpmp=0",
+                   "-listenonion=0",
+                   "-i2pacceptincoming=0"
+                 ]
+    onlyPeers BitcoinCashNode (p "a.example" Nothing :| [])
+      `shouldBe` [ "-connect=a.example",
+                   "-listen=0",
+                   "-dnsseed=0",
+                   "-discover=0",
+                   "-upnp=0",
+                   "-natpmp=0",
+                   "-listenonion=0"
+                 ]
   it "makes -rpcauth as rpcauth.py does" $
     -- the HMAC of Python's hmac module, keyed with the salt's text
     rpcAuth "u" "0123456789abcdef0123456789abcdef" "correct horse"
@@ -515,7 +591,7 @@ nodeSpec kind = describe (show kind) $ do
       either statusOf (const 0) bad `shouldBe` 401
       ports <- podmanRun w.podman ["port", w.node.running.name] >>= orFail
       lines ports
-        `shouldMatchList` [ show w.chain.p2pPort <> "/tcp -> 127.0.0.1:" <> show w.p2pPort,
+        `shouldMatchList` [ show w.chain.p2pPort <> "/tcp -> 0.0.0.0:" <> show w.p2pPort,
                             show w.chain.rpcPort <> "/tcp -> 127.0.0.1:" <> show w.rpcPort
                           ]
     it "runs as the store's user, with no capability, no gain of privilege, seccomp and a read-only root" $ \w -> do
@@ -530,6 +606,8 @@ nodeSpec kind = describe (show kind) $ do
     it "keeps its run directory to the store's user" $ \w -> do
       mode <- fileMode <$> getFileStatus (w.dir </> "run")
       intersectFileModes mode 0o777 `shouldBe` 0o700
+    it "connects to its peers only, listens on nothing and publishes no port, given peers" $ \w ->
+      onlyPeersExample kind w
     it "refuses a second owner of its directory" $ \w -> do
       log' <- logger
       r <- startNode (nodeConfig w.podman kind w.dir log')
@@ -677,12 +755,77 @@ withWorld kind act p = withDir $ \dir -> do
   let credentials = RpcCredentials {user = "tester", password = "the password of the tests"}
       cfg =
         (nodeConfig p kind dir log')
-          { p2p = P2pPublished "127.0.0.1" p2pPort,
+          { -- on every address of the host: a container reaches the host
+            -- as host.containers.internal, its address on its default
+            -- route, and not its loopback
+            p2p = P2pPublished "0.0.0.0" p2pPort,
             rpcPublished = Just RpcPublished {port = rpcPort, credentials}
           }
   r <- withNode cfg $ \node ->
     act World {podman = p, node, chain = node.chain, dir, p2pPort, rpcPort, credentials}
   either (expectationFailure . show) return r
+
+-- | A node given one peer, the node of the world, as the user's own: the
+-- connection that it makes is its only one, it tries no other address, it
+-- binds no port but its RPC's in its container, it knows no address of its
+-- own, and Podman publishes no port of it.
+onlyPeersExample :: NodeKind -> World -> Expectation
+onlyPeersExample kind w = withDir $ \dir -> do
+  seen <- newIORef []
+  connected <- newEmptyMVar
+  shown <- logger
+  let given = "host.containers.internal:" <> T.pack (show w.p2pPort)
+      -- the line of each node for an outbound connection, made
+      collect l = do
+        shown l
+        atomicModifyIORef' seen (\ls -> (l : ls, ()))
+        when (any (`T.isInfixOf` l) ["New manual peer connected", "New outbound peer connected"]) $
+          void (tryPutMVar connected ())
+  peer <- orFail (parsePeer given)
+  let cfg =
+        (nodeConfig w.podman kind dir collect)
+          { p2p = P2pOnly (peer :| []),
+            extraArgs = ["-dbcache=16", "-maxmempool=16", "-debug=net"]
+          }
+  r <- withNode cfg $ \b -> do
+    -- a bound for the test only: the connection is an event of the log
+    timeout 120000000 (readMVar connected) >>= maybe (expectationFailure "no connection to the peer") return
+    peers <- nodeRpc b "getpeerinfo" [] >>= orFail
+    case peers of
+      Array ps -> do
+        length ps `shouldBe` 1
+        forM_ ps $ \p -> do
+          field "inbound" p `shouldBe` Just (Bool False)
+          field "addr" p `shouldBe` Just (String given)
+      other -> expectationFailure ("getpeerinfo gave " <> show other)
+    net <- nodeRpc b "getnetworkinfo" [] >>= orFail
+    field "localaddresses" net `shouldBe` Just (Array mempty)
+    forM_ (field "connections_in" net) (`shouldBe` Number 0)
+    ports <- listening w.podman b.running.name
+    filter (/= cfg.chain.rpcPort) ports `shouldBe` []
+    podmanRun w.podman ["port", b.running.name] `shouldReturn` Right ""
+  either (expectationFailure . show) return r
+  ls <- readIORef seen
+  let tries = [l | l <- ls, "trying " `T.isInfixOf` l, "connection" `T.isInfixOf` l]
+  tries `shouldSatisfy` (not . null)
+  filter (not . T.isInfixOf given) tries `shouldBe` []
+  filter ("DNS seeding disabled" `T.isInfixOf`) ls `shouldSatisfy` (not . null)
+
+-- | The TCP ports that the first process of a container listens on, from
+-- its network namespace, which @\/proc@ of the host shows.
+listening :: Podman -> String -> IO [Int]
+listening p name = do
+  pid <- podmanRun p ["inspect", "--format", "{{.State.Pid}}", name] >>= orFail
+  tables <- mapM (\f -> C8.readFile ("/proc" </> pid </> "net" </> f)) ["tcp", "tcp6"]
+  return
+    [ port
+    | table <- tables,
+      _ : local : _ : state : _ <- map C8.words (drop 1 (C8.lines table)),
+      -- 0A is LISTEN
+      state == "0A",
+      -- ADDRESS:PORT, the port in hexadecimal
+      Just port <- [readMaybe ("0x" <> C8.unpack (snd (C8.breakEnd (== ':') local)))]
+    ]
 
 -- | Valkey: up on its socket, never evicting, keeping its data; as an id
 -- that is not the store's, with no network and no privilege; and its files

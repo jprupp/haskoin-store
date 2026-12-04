@@ -222,6 +222,22 @@ releases.
   write, as under a home that belongs to root (`PodmanDirUnusable`).
   `docs/containers.md` has the installation on Debian, Ubuntu and Fedora,
   and what Ubuntu's AppArmor profiles allow Podman.
+- The store's own node can be given the user's peers (`P2pOnly`,
+  `parsePeer`): it connects to them only, with `-connect` and every option
+  of discovery and listening set off as each node's source names them
+  (`onlyPeers`), and Podman publishes no peer-to-peer port. A malformed
+  peer, a loopback address (the node itself in its container) or an onion
+  address is refused (`MalformedPeer`); the host is
+  `host.containers.internal`.
+- `Haskoin.Store.Container.RedisChoice.chooseRedis` decides which Redis
+  the store uses, with no side effect but a probe: the one the user set,
+  else one that answers `PING` on `127.0.0.1:6379` or `[::1]:6379`, else
+  the store's own Valkey; anything else on the default port is an error
+  that says what to do (`RedisProblem`).
+- Podman is checked first on the way to a container, and only then:
+  `startNode` and `startValkey` call `checkPodman`, and each refusal of
+  Podman's setup says what to give the store instead (a local bitcoind
+  with ZeroMQ, a Redis).
 - `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`), the
   clocks that no option names: the lease of the keeper (`lease`), and the
   two waits of the link to the node, which are the nodes' own (`rpcWait`,
