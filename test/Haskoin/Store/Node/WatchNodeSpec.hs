@@ -13,6 +13,9 @@
 -- 64 KiB, about 255 regtest blocks: the node then leaves a file before the
 -- crash and writes it again after it. Bitcoin Cash Node has no such option
 -- and starts a new file at 128 MiB, which these tests do not reach.
+--
+-- The same pod checks "Haskoin.Store.Node.Locate" on a real node: the log
+-- path that it gives, and its folder found from it.
 module Haskoin.Store.Node.WatchNodeSpec (spec) where
 
 import Control.Monad (forM, forM_, unless, void)
@@ -25,6 +28,7 @@ import Haskoin.Block.Common (BlockHash, hexToBlockHash)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.Node.Locate (Ask (..), Decision (..), Reach (..), SharedFolder (..), locateFiles)
 import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (Place (..))
 import System.Directory (listDirectory)
@@ -82,6 +86,13 @@ crashTest kind = withRamDir $ \dir ->
     -- blocks that come while the watch follows: an update and a locate
     -- after each batch, as after each announcement
     (watch1, first) <- mine node folder watch0 addressA early
+    -- the node says where its log is, and the store finds its blocks
+    -- beside it: inside the container the data directory is /chain
+    info <- rpc node "getrpcinfo" []
+    textField "logpath" info `shouldBe` Just "/chain/regtest/debug.log"
+    best <- maybe (fail "no best block") pure . hexToBlockHash =<< bestBlockHash node
+    let ask = Ask net (ReachSocket node.rpcSocket) (Just (dir </> "regtest" </> "debug.log")) Nothing False
+    locateFiles ask best `shouldReturn` Share SharedFolder {blocks, index = blocks </> "index"}
     -- a branch that the node leaves for a longer one
     tipBefore <- bestBlockHash node
     _ <- rpc node "invalidateblock" [String tipBefore]
