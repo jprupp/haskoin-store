@@ -25,7 +25,7 @@ Read these three, in this order. Together they are the whole design.
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
 | [mempool.md](mempool.md) | Which store decides what the mempool holds, by which rules, and how does the pool in Redis follow? |
 | [mempool-ingestion.md](mempool-ingestion.md) | How does a store end up with exactly the mempool of its node, and how do we know? |
-| [node-peer.md](node-peer.md) | How can a store take everything from my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection? |
+| [node.md](node.md) | How does a store follow my own node, through its RPC and its ZeroMQ socket, with no peer-to-peer connection, and when does it ask the node? |
 | [the-19-worlds.md](the-19-worlds.md) | How is that path checked for every order in which things can happen? (`scripts/check-ingest.sh`) |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
 | [coverage.md](coverage.md) | What must never happen in each part of the store, and is it held by a type, by a property, or neither? (`scripts/coverage.sh`) |

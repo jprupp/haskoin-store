@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **A store follows a node** (`--node-rpc` with `--node-zmq`,
+  `docs/node.md`): it takes the node's best chain over the RPC, each block
+  by `getblock HASH 0` into its own block files, with no validation, and
+  takes back what the node left. It asks the node only on an event: the
+  link coming up, `hashblock`, a gap of a ZeroMQ counter, a block
+  connected or disconnected on `sequence` (Bitcoin Core, which is to be
+  started with `-zmqpubsequence` too), a transaction that it has in a
+  block published as one that the node takes (a forced disconnect on
+  Bitcoin Cash Node, its coinbase included), a request
+  of `/health` that finds another best block, and the end of its own
+  walk. It stops, and fails `/health` by its consensus, if the node is on
+  another network or pruned, if the node's chain leaves the settled
+  block, if the node gives bytes that are not the block asked for, or if
+  an import fails. The plan of each step is pure (`Haskoin.Store.Follow`,
+  checked against a model of a node that reorganises at any moment in
+  `Haskoin.Store.FollowSpec`); the follower (`Haskoin.Store.Follower`)
+  and the link (`Haskoin.Store.Node.Link`) carry it out; the importer is
+  shared with the block store of peers (`Haskoin.Store.BlockStore.Import`).
+  A call of the RPC is given thirty seconds, the node's own
+  `-rpcservertimeout`, and marks the RPC down when it runs out; the link
+  is tried again every second while it is down, as `bitcoin-cli
+  -rpcwait`; `/health` never waits for the node. `ChainView` and
+  `NodeHealth` have a second implementation in this mode, chosen in
+  `Haskoin.Store.Manager.Node`. Tested against both nodes in Podman, with
+  reorganisations, a node frozen and one stopped and started again
+  (`Haskoin.Store.MempoolSpec`).
 - **The mempool survives a loss of Redis.** The keeper writes its mempool
   through to its own database, as Bitcoin Core keeps `mempool.dat`: each
   transaction that enters, with the time it entered, and each that
@@ -130,9 +156,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`): the clocks
   that no option of the command line names, which were constants: how often
   a source's mempool is read (`readGap`, `readFast`, `readEvery`), the
-  lease of the keeper of the fleet's pool (`lease`), and how often a node
-  without a ZeroMQ socket is asked (`nodePoll`). `defaultClocks` holds the
-  values of before, and the command line uses them; the tests set them
+  lease of the keeper of the fleet's pool (`lease`), and the two waits of
+  the link to a node that the store follows, which are the nodes' own
+  (`rpcWait`, one second, as `bitcoin-cli -rpcwait`; `rpcServerTimeout`,
+  thirty seconds, the default of `-rpcservertimeout`). `defaultClocks`
+  holds the values, and the command line uses them; the tests set them
   shorter, and wait less for the same behaviour.
 
 ### Changed
@@ -159,8 +187,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   two halves: `Manager.Fleet` (the database, Redis, the fleet), which
   stays, and `Manager.Node` (the node, the validation, the path into the
   pool), with the configuration in `Manager.Config`. `Store` has the new
-  fields `chainView` and `nodeHealth`, and its fields `peerMgr`, `chain`,
-  `ingest`, `connect`, `validation` and `nodeLinks` moved into `node`.
+  fields `chainView`, `nodeHealth` and `ingest`; its fields `peerMgr`,
+  `chain`, `connect` and `validation` moved into `node`, which is
+  `Nothing` for a store that follows a node, as `block` is; `nodeLinks`
+  is gone. The fields of `StoreConfig` for the node are `followRpc`,
+  `followRpcSocket` and `followZmq`.
   `Haskoin.Store.Web` no longer exports `nodeLinks`, and
   `Haskoin.Store.XPub.inSync`, which nothing called, is gone. No answer
   of the API changes.
@@ -280,6 +311,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `haskell-dev` of jprupp/tools that knows the setting): a whole run on
   the build that is released took 159 to 169 seconds with 20 on 12 cores,
   179 to 198 with 16.
+
+### Removed
+- The node as a peer through its RPC (`Haskoin.Store.NodePeer`,
+  `docs/node-peer.md`): a store with `--node-rpc` follows the node instead
+  (above). With it went the reading of a node without a ZeroMQ socket
+  every five seconds (`nodePoll` of `StoreClocks`, `pollEvery`, `fresh`),
+  the warning of `/health` about the missing socket (`lacksZmq`), and the
+  RPC of a node beside peers: `--node-rpc` without `--node-zmq`, and with
+  `--peer` or `--discover`, stops the store at start with a message that
+  says why. `WebConfig` has no `nodeZmq`.
 
 ### Fixed
 - **A peer whose check the pool did not answer is no longer forgotten.**

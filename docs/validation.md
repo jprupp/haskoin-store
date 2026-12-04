@@ -24,10 +24,10 @@ Two things are traded for speed, both by a rule of the owner called
 **hybrid validation**: the scripts of a block are not run when the block
 is below the anchor of its network, or under more than 100 blocks of
 valid proof of work. A third is traded by another rule of the owner:
-**the node of the operator is trusted**. A block that comes from it
-through its RPC (`--node-rpc`) is stored with only what storing it
-needs, wherever it is, and a transaction enters the pool with only what
-the pool needs ([below](#what-the-node-of-the-operator-sends)).
+**the node of the operator is trusted**. A store that follows a node
+through its RPC (`--node-rpc`) takes its blocks with no validation at
+all, and a transaction enters the pool with only what the pool needs
+([below](#what-the-node-of-the-operator-sends)).
 
 ## Words used here
 
@@ -57,7 +57,7 @@ The shared words (store, node, peer, the chain, the pool, the tip) are in
 | A block within 100 of the followed tip | Every rule of the node, the script of every input included. | Before anything is written. |
 | A block buried under more than 100 | Every rule that runs no script: sizes, the coinbase and what it claims, lock times, amounts and fees, the order of transactions and the tokens on Bitcoin Cash, and that every input spends a coin that is there. | Before anything is written. |
 | A block below the anchor | The Merkle root, and that every input spends a coin that is there. | Before anything is written. |
-| A block from the node of `--node-rpc`, at any height | The same as below the anchor: the Merkle root, and that every input spends a coin that is there. | Before anything is written. |
+| A block of the node that the store follows (`--node-rpc`), at any height | Only that its bytes hash to the block asked for, that it builds on the best block, and that every input spends a coin that is there ([node.md](node.md)). | Before anything is written. |
 | A transaction for the mempool | The relay rules of the node and the script of every input. | Before it is offered to the pool. |
 | A transaction whose body the node of `--node-rpc` gave | Only what keeps the pool whole: its coins, its conflicts, its lock times, its fee and size, the limits of the pool. | When the keeper judges it. |
 | A block taken out in a reorganisation | That the coins it gives back are those that validation said it spent. | While it is taken out. |
@@ -102,8 +102,16 @@ JSON-RPC and ZMQ. Trust them." The node validated the block before it
 offered it; a store that has the RPC of a node is the operator's own
 window on that node.
 
-Such a block (`FromOwnNode`, `trustBlock` of `Haskoin.Store.Validate`)
-gets what a block below the anchor gets, at any height:
+A store that follows a node ([node.md](node.md)) has no validation:
+`Haskoin.Store.Follower` imports each block of the node with what
+importing it needs and nothing more, that its bytes are the block asked
+for, that it builds on the best block, and that every coin that it
+spends is there. A block that lacks a coin stops the store for good.
+
+A store of peers can still mark a block as the node's. Such a block
+(`FromOwnNode`, `trustBlock` of `Haskoin.Store.Validate`), which no peer
+sends since the node became no peer, gets what a block below the anchor
+gets, at any height:
 
 - its transactions must be those of its header: the Merkle root, which
   haskoin-node checks of every block anyway, and on Bitcoin Cash that the

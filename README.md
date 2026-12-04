@@ -176,11 +176,12 @@ haskoin-store --net btc --discover
 ```
 
 Give it either `--discover` or at least one `--peer`; with neither it turns
-discovery on by itself, unless it has your node through its RPC
-(`--node-rpc`, which is meant to come with `--node-zmq`): such a store
-takes everything from that node, and connects to no peer unless it is
-given `--peer` or `--discover`. Data goes in a directory named after the network inside
-`--dir`, so one data directory can hold several networks: the database in
+discovery on by itself. Or have it follow your node through its RPC and
+its ZeroMQ socket (`--node-rpc` with `--node-zmq`, both or neither): such
+a store takes the chain and the mempool from that node, has no peers, and
+refuses `--peer` and `--discover` ([docs/node.md](docs/node.md)). Data
+goes in a directory named after the network inside `--dir`, so one data
+directory can hold several networks: the database in
 `db`, and the block files in `blocks` (`--blocks-dir` puts them elsewhere).
 
 It needs a Redis or Valkey server, at `redis://localhost:6379` unless
@@ -352,11 +353,11 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | `-n`, `--net` | `NET` | `bch` | Network: `btc`, `bch`, the testnets `btctest4`, `bchtest4`, `bchtest3` and `btctest` (Bitcoin testnet3, deprecated), or regtest `btcreg`, `bchreg` |
 | `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory |
 | `--blocks-dir` | `BLOCKS_DIR` | `blocks` in the folder of the network | Folder of the block files of the store, in the format of the nodes ([The block files](#the-block-files)); an empty folder for a new database |
-| `--discover` | `DISCOVER` | off | Discover peers through DNS seeds and relayed addresses; on regtest it finds none, so name a `--peer`. On by itself with no `--peer` and no `--node-rpc`; with `--node-rpc`, only when given |
+| `--discover` | `DISCOVER` | off | Discover peers through DNS seeds and relayed addresses; on regtest it finds none, so name a `--peer`. On by itself with no `--peer` and no `--node-rpc`; refused with `--node-rpc` |
 | `-p`, `--peer` | `PEER` | none | Connect to `HOST[:PORT]`, or to the Unix socket `unix:PATH`; repeat for more, space-separated in `PEER` |
 | `--peer-permission` | `PEER_PERMISSIONS` | none | A permission that the nodes of `--peer` grant the store with `-whitelist` or `-whitebind`, by its name there: `mempool`, `noban`, `relay`, `forcerelay`, `download` (Bitcoin Core only), `bloomfilter`, `addr`; repeat for more, comma- or space-separated in `PEER_PERMISSIONS`. With `mempool`, the store asks them for their mempools when it starts and when the pool fills again |
 | `--foreign-peers` | `FOREIGN_PEERS` | off | The nodes of `--peer` are not yours. The store validates every transaction itself, whoever names it; what is left of the difference is in [Whose word is taken](#whose-word-is-taken) |
-| `--max-peers` | `MAX_PEERS` | `20` | Most peers to connect to; the node of `--node-rpc` is not counted |
+| `--max-peers` | `MAX_PEERS` | `20` | Most peers to connect to |
 | `--peer-timeout` | `PEER_TIMEOUT` | `30` | Seconds before a peer that is silent, or that owes blocks, is dropped |
 | `--block-stall` | `BLOCK_STALL` | `10` | Longest wait, in seconds, for a block from the syncing peer before another peer is asked too; a quick peer gets four of its recent gaps between blocks, at least 2 s |
 | `--block-ping` | `BLOCK_PING` | `5` | Seconds that a peer has to answer a ping to be asked for blocks, unless none answers in time |
@@ -417,9 +418,9 @@ The store validates every block and every transaction for the mempool
 | `--target-delay` | `TARGET_DELAY` | `25` | Milliseconds that a thread ready to run may wait for a core before the limit comes down |
 | `--request-queue` | `REQUEST_QUEUE` | `64` | Long requests that may wait for a slot; more are refused with 429 |
 | `--request-wait` | `REQUEST_WAIT` | `1` | Seconds that a long request may wait for a slot; then it is refused with 429 |
-| `--node-rpc` | `NODE_RPC` | none | JSON-RPC URL of a full node, such as `http://user:password@127.0.0.1:8332/`, to publish transactions through, and to take everything from: headers, blocks, transactions and the mempool come over it, and the store makes no peer-to-peer connection unless `--peer` or `--discover` is given (`docs/node-peer.md`). Its blocks and transactions are trusted, with no script run, and it is no peer for `--min-peers`, `--max-peers` or `/health`, which names its RPC and its ZeroMQ socket apart and passes while the RPC is connected. Give `--node-zmq` with it: without it the store asks the node every five seconds, and warns of it in its log and in `/health`. Without `--node-rpc`, or when it does not answer, transactions go to the peers |
+| `--node-rpc` | `NODE_RPC` | none | JSON-RPC URL of a full node, such as `http://user:password@127.0.0.1:8332/`, for the store to follow: it takes the node's best chain and its mempool over it, unchecked, and publishes transactions through it (`docs/node.md`). Needs `--node-zmq`, and refuses `--peer` and `--discover`: the store then has no peers. `/health` names its RPC and its ZeroMQ socket in `nodes`, and passes the check of the peers while the RPC is connected. Without `--node-rpc`, transactions go to the peers |
 | `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat |
-| `--node-zmq` | `NODE_ZMQ` | none | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock`. Start the node with `-zmqpubhashtx` and `-zmqpubhashblock` at that address; for a Unix socket, Bitcoin Core wants it written `unix:/run/node/zmq.sock` and does not start with `ipc://` (`docs/node-peer.md`). The store then hears of a transaction and of a block as the node takes them, and does not have to ask (`docs/node-peer.md`). It needs `--node-rpc`, and is expected with it |
+| `--node-zmq` | `NODE_ZMQ` | none | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock`. Start the node with `-zmqpubhashtx` and `-zmqpubhashblock` at that address, and Bitcoin Core with `-zmqpubsequence` too; for a Unix socket, Bitcoin Core wants it written `unix:/run/node/zmq.sock` and does not start with `ipc://`. The store hears of a transaction and of a block as the node takes them, and asks the node nothing on a clock (`docs/node.md`). Needed with `--node-rpc`, and needs it |
 | `--def-item-count` | `DEF_ITEM_COUNT` | `100` | Items in a list when no `limit` is given |
 | `--xpub-gap` | `XPUB_GAP` | `32` | Unused addresses kept after the last used one of each chain of an xpub; payments further away are not seen |
 | `--xpub-gap-init` | `XPUB_GAP_INIT` | `20` | Addresses looked at for an xpub with no transactions; an xpub with none used among them counts as unused |
@@ -484,38 +485,35 @@ fleet of one. Every key starts with `hs3:<network>:`.
   transaction that a node may have: ten minutes after its last reading
   of a peer at the soonest. A node announces to its peers every
   transaction that it takes, so a peer is read by no clock; the RPC of a
-  node is read every minute at least. With `--node-rpc` the node is a source through its RPC,
+  node is read every minute at least. A node that the store follows is a source through its RPC,
   whatever the node allows its peers. A peer is one when its node takes the request,
   which a node closes the connection over unless it offers Bloom filters
   or whitelists the store with `mempool`. The store knows which from a
   model of each peer's node (`docs/fleet-mempool.md`): tell it what your
   nodes grant with `--peer-permission`. A store with no source says so in
   `/health`.
-- **Your node as a peer, through its RPC and its ZeroMQ socket.** The
+- **Your node, followed through its RPC and its ZeroMQ socket.** The
   peer-to-peer protocol is made for strangers: a node names what it
   takes to a peer at its own pace, Bitcoin Core about fourteen a second
   after a first batch, so that in a burst a store is behind its node
-  for as long as the node takes to name it all. With
-  `--node-rpc` and `--node-zmq` together, the store has that node as
-  one more peer, with no peer-to-peer connection to it: it asks it what
-  it asks any peer, and the answers come from the RPC and from what the
-  node publishes (`-zmqpubhashtx`, `-zmqpubhashblock`). It hears of a
-  transaction and of a block as the node takes them. With `--node-rpc`
-  alone the node is a peer too, and the store asks it every five
-  seconds for its best block and, while no other node of yours is a
-  peer, for its mempool. That works, costs the node a reading of its
-  whole mempool each time, and makes the store warn in its log and in
-  the `warnings` of `/health`: the two are meant to be given together. That
-  node is no peer in `/health`, which names its RPC and its socket in
-  `nodes` of its peers section and passes while the RPC is connected. It
-  is a node of yours, its blocks are stored on its word with no script
-  run, and a store runs on it alone unless it is given `--peer` or
-  `--discover`. The ZeroMQ socket only
-  publishes, has no password, and drops what a slow subscriber does not
-  read: keep it on the machine of the node, and the store reads the
-  mempool again whenever something may have been lost. The store speaks
-  the protocol itself, and needs no ZeroMQ library.
-  [docs/node-peer.md](docs/node-peer.md) has the whole of it.
+  for as long as the node takes to name it all. With `--node-rpc` and
+  `--node-zmq` together, the store follows that node instead of peers:
+  it takes the node's best chain over the RPC, block by block, and hears
+  of a transaction and of a block as the node takes them
+  (`-zmqpubhashtx`, `-zmqpubhashblock`, and `-zmqpubsequence` on
+  Bitcoin Core). It asks the node only when an
+  event says that something changed, never on a clock, and checks
+  nothing of what the node took: the node is the judge. It stops, and
+  fails `/health`, if the node is on another network or pruned, if the
+  node's chain leaves the settled block, or if the node gives bytes that
+  are not the block asked for. `/health` names its RPC and its socket in
+  `nodes` of its peers section and passes the check of the peers while
+  the RPC is connected. The ZeroMQ socket only publishes, has no
+  password, and drops what a slow subscriber does not read: keep it on
+  the machine of the node; the store reads the mempool again whenever
+  something may have been lost. The store speaks the protocol itself,
+  and needs no ZeroMQ library. [docs/node.md](docs/node.md) has the
+  whole of it.
 - <a id="whose-word-is-taken"></a>**Whose word is taken.** Nobody's,
   for whether a transaction is good: the store validates every
   transaction itself before it offers it to the pool, the script of
@@ -530,16 +528,16 @@ fleet of one. Every key starts with `hs3:<network>:`.
   | It does not | Refuses it, with all that spends from it (`ingest.given_up.forged`), and logs the reject string of the node |
   | It spends an output that neither the chain nor the pool has | Holds it until the transaction that makes the output comes |
 
-  The store still takes the nodes of `--peer`, and the node of
-  `--node-rpc`, for yours, and any other peer for a stranger, as every
+  The store still takes the nodes of `--peer` for yours, and the node
+  that it follows, and any other peer for a stranger, as every
   peer found by `--discover` is. What is left of the difference: a node
   of yours is never disconnected for a transaction that it sent, and the
   mempool of your node is what the store tries to end up with
   (`docs/mempool-ingestion.md`). If the nodes that you give with `--peer`
   are not yours, say so with `--foreign-peers`.
 
-  The peers that you give are kept. A peer of `--peer`, and the node of
-  `--node-rpc`, is never dropped for its age, is tried again every ten
+  The peers that you give are kept. A peer of `--peer` is never dropped
+  for its age, is tried again every ten
   seconds at most when its connection ends, for as long as it takes,
   and has a slot kept for it meanwhile: with `--discover` too, a peer
   found on the network never takes the place of one of yours. The only
@@ -557,7 +555,7 @@ A store is healthy when it has the blocks of the network: its database
 keeps up with the headers, the best header is recent, it has enough
 peers, and its database takes writes. `/health` answers 503 otherwise.
 
-The node of `--node-rpc` is no peer. The peers section of `/health`
+A store that follows a node has no peers. The peers section of `/health`
 counts the peers of the network alone, and names the RPC and the ZeroMQ
 socket of that node in `nodes`, each with whether it is connected:
 
@@ -613,8 +611,8 @@ the health. `docs/validation.md` has the details.
 `/health` also has `warnings`, when there are any: what you should put
 right in how the store is set up, a sentence each. A warning decides
 nothing, and a store with warnings is as healthy as one without. There
-is one so far: the store has the RPC of its node (`--node-rpc`) and not
-its ZeroMQ socket (`--node-zmq`). The store logs the same as a warning.
+is none now: the one there was, the RPC of a node without its ZeroMQ
+socket, stops the store at start.
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1109,9 +1107,9 @@ never confirm. It is handed over, and comes in when a node announces it.
   connection that gave it; on those the store syncs from it hears of it as
   of any transaction, and imports it the same way.
 - **Over the RPC of a node, when the store has it.** With `--node-rpc`
-  the store gives the transaction to a full node over its RPC instead. The
-  node checks everything and says why it refuses. If the node does not
-  answer, the transaction goes to the peers.
+  the store gives the transaction to the node that it follows over its
+  RPC instead. The node checks everything and says why it refuses. Such a
+  store has no peers to give it to if the node does not answer.
 - **To a peer, only what the store verified.** A peer that is sent a
   transaction it finds invalid may close every connection of the store,
   and Bitcoin Cash Node does. So, when no keeper judged it, a transaction
@@ -1434,6 +1432,10 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.BlockStore` | Downloads and imports blocks, and hands transactions from peers to the fleet's pool |
 | `Haskoin.Store.BlockStore.Sync` | The state of the block download, as a pure state machine |
 | `Haskoin.Store.BlockStore.Pending` | Transactions that peers announce, on their way to the pool |
+| `Haskoin.Store.BlockStore.Import` | The importer that both the block store and the follower write blocks with: the import, its metrics, the fold of the settled files |
+| `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
+| `Haskoin.Store.Follower` | The follower of a store that follows a node: the walk on events, its stops, and the chain that the web server reads |
+| `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
 | `Haskoin.Store.Logic` | The rules that import and revert blocks, with validation first (`acceptBlock`) |
 | `Haskoin.Store.Validate` | The store as a full node: the coins and the context that the rules of haskoin-core ask for, the class of a refusal, the seam for the policy of the mempool |
 | `Haskoin.Store.Validate.Chain` | The best chain of headers with no block that failed, which the store follows: the node's, which keeps the marks |
@@ -1490,7 +1492,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Exception` | Handlers that let a thread be stopped, and cleanups that cannot be cut short |
 | `Haskoin.Store.Manager` | Wires a store together from its two halves |
 | `Haskoin.Store.Manager.Fleet` | The half that stays: RocksDB, the watch on its stalls, the fleet in Redis |
-| `Haskoin.Store.Manager.Node` | The half to be replaced: the node, the validation, the path into the pool |
+| `Haskoin.Store.Manager.Node` | The half of each mode: the follower and the link, or the peer-to-peer node and the validation; the path into the pool in both |
 | `Haskoin.Store.Manager.Config` | The configuration of a store, which both halves read |
 | `Haskoin.Store.ChainView` | The chain as the web server reads it, whatever its source |
 | `Haskoin.Store.NodeHealth` | What `/health` and `/peers` read of the peers, the node and the mempool |

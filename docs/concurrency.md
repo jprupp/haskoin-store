@@ -94,13 +94,16 @@ A store has two halves, each started by a module of its own, and
 | Half | Module | Its future |
 | --- | --- | --- |
 | The fleet | `Manager.Fleet` | stays |
-| The node | `Manager.Node` | replaced by a bitcoind that the store follows |
+| The node | `Manager.Node` | in one of two modes; the peer-to-peer mode goes when every store follows a node |
 
 - **The fleet** is the database and its block files, the watch on its
   stalls, the member of the fleet in Redis, and the events of the fleet.
-- **The node** is the peer-to-peer node, the validation, the path into
-  the pool, the block store that the node feeds, and the serving of
-  peers.
+- **The node**, for a store that follows a node (`--node-rpc` with
+  `--node-zmq`), is the link to the node, the follower that takes the
+  node's chain in, and the path into the pool
+  ([node.md](node.md)). For a store of peers, it is the peer-to-peer
+  node, the validation, the path into the pool, the block store that the
+  node feeds, and the serving of peers.
 
 The rest of the store reads the node's half through two records of
 functions, built in `Manager.Node` and nowhere else. They are the
@@ -114,18 +117,37 @@ reads it.
 
 - **`ChainView`** gives the best header, a header at a height, and the
   block at a time.
-- **`NodeHealth`** gives the peers, the connections to the node of the
-  operator, the consensus, the validation, and how the mempool stands
-  with its sources.
+- **`NodeHealth`** gives the peers, the connections to the node that
+  the store follows, the consensus, the validation, and how the mempool
+  stands with its sources.
 
 Each field reads state that its owner keeps: the header chain of
-haskoin-node, the peer manager, the block store, the path into the pool.
-A field is a read, in `IO` or in one STM transaction, and changes
-nothing. So the records add no shared state and no rule to this page.
+haskoin-node, the peer manager, the block store, the follower, the link,
+the path into the pool. A field is a read, in `IO` or in one STM
+transaction, and changes nothing, with one exception: `asked`, which a
+request of `/health` calls, and which only asks the link to look at the
+node, without waiting. So the records add no shared state and no rule to
+this page beyond the link's below.
 
-The publishing of transactions still reaches the node's half itself:
-it hands a transaction to the peers, and asks the path into the pool
+The publishing of transactions still reaches the peer-to-peer node
+itself, in that mode: it hands a transaction to the peers, and asks them
 for it (`Store.node`).
+
+## The follower
+
+A store that follows a node has no block store of peers. One thread,
+the follower's, walks the node's chain each time that it is woken
+([node.md](node.md#what-makes-the-store-ask-the-node)); the database is
+written by it alone, through the importer that the block store of peers
+uses too (`Haskoin.Store.BlockStore.Import`).
+
+| State | Owner | Rule |
+| --- | --- | --- |
+| whether an event came that the follower has not walked for (`wake`) | written by the session of the link and by a probe of `/health`, cleared by the follower | one `TVar`: wakes that come while it walks are one, and the walk that follows asks the node anew |
+| the node's best block as last heard (`nodeBest`) | the follower | single writer; the chain that the web server reads and the path into the pool read it |
+| why the follower stopped (`stopped`) | the follower, and the session of the link (a node that cannot be followed) | one `TVar`, written whole; `/health` reads it as its consensus |
+| whether the RPC and the subscription are up (`rpcUp`, `zmqUp`) | the link: every call of the RPC, and the subscription | one `TVar` each, written alone: a call that answers sets the RPC up, one that fails or runs out of time sets it down, which ends the session. A reader may see one of the two a moment late; nothing decides on both at once |
+| whether `/health` asked for a look at the node (`asked`) | written by a request of `/health`, cleared by the thread of the probes | one `TVar`: requests that come while a probe runs are one |
 
 ## The block store
 
@@ -221,14 +243,13 @@ everything that happens, in the order of one queue:
 
 The machine decides. The runner carries out.
 
-The runner can also be given a feed (`ingestFeed`): something that is
+The runner can also be given a feed (`withFeed`): something that is
 no peer and that a whole mempool can be read from, with a thread of its
-own. The store starts none since it has the node of its RPC as a peer
-(`Haskoin.Store.NodePeer`). To the machine a feed is a peer. It comes
-when it is started, goes when a call fails, and comes again, as a new
-peer, when it is tried again. The feed decides nothing either: it makes the
-calls that the machine asked for, and puts the answers in the queue of
-events.
+own. A store that follows a node has its node as a feed, for each
+session of the link ([node.md](node.md#the-mempool)). To the machine a
+feed is a peer. It comes when its session starts, and goes when the
+session ends. The feed decides nothing either: it makes the calls that
+the machine asked for, and puts the answers in the queue of events.
 
 [mempool-ingestion.md](mempool-ingestion.md) says what the machine
 guarantees, and whether each guarantee is proved, checked or tested.
@@ -238,9 +259,8 @@ guarantees, and whether each guarantee is proved, checked or tested.
 | the machine: where each id is, and the window of each peer (the most requests out to it) | the runner | single owner; every change is `step` |
 | the queue of events | written by the thread that reads the node's events, read by the runner | events of peers are dropped past 20,000, and the machine is told that something was lost |
 | `state`, what `/health` reads | written by the runner after each step | one STM transaction per write |
-| what is asked of the RPC of the node | written by the runner, read by the feed | a queue for each time the RPC is reached, named in the event that tells the machine of it; what the feed answers goes into the queue of events, and waits for room there |
+| what is asked of the RPC of the node | written by the runner and by the session of the link (what the node published), read by the feed | a queue for each session, named in the event that tells the machine of it; what the feed answers goes into the queue of events, and waits for room there |
 | the number of the next feed | the feed | read and added to in the STM transaction that tells the machine of the feed, so no number is used twice (U1) |
-| whether the RPC and the ZeroMQ socket of the node are connected (`NodeLinks`), what `/health` reads | the threads of the connection of the node (`Haskoin.Store.NodePeer`) | one `TVar` each, written alone: true at the handshake or the subscription, false when the pipe or the socket closes, the pipe last. A reader may see one of the two a moment late; nothing decides on both at once |
 
 ## The fleet
 

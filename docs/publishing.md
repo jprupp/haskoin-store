@@ -73,7 +73,8 @@ script of any other kind is satisfied. So:
    step 4 is skipped. The node runs every script. It says at once whether
    it took the transaction, and why not: over the RPC, Bitcoin Core says
    so too. If the node does not answer, the log has a warning, and the
-   transaction goes on to step 4.
+   transaction goes on to step 4, where a store that follows its node has
+   no peer to give it to.
 4. **Hand it to every peer, only if it was verified.** If the store
    cannot judge an input, the answer is 400 and nothing is sent.
    Otherwise the store makes a courier to each peer that takes

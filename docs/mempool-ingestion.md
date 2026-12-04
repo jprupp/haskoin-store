@@ -100,6 +100,7 @@ release of a node that changes one of them is noticed.
 | A11 | A node announces to a peer that asked for transactions **every** transaction that it takes from when the peer connected on, but those below the fee filter of the peer. It announces none that a block taken back puts in its mempool again. |
 | F1 | The RPC of a node is a source as a peer is one. `getrawmempool` gives the id of **every** transaction in the mempool, each after those that it spends from, all at once: the reading is whole when the call returns. `getrawtransaction` gives a transaction, or the error -5 for one that the node does not have. Any other answer, or none, says nothing of what the node has. |
 | F2 | A node publishes over ZeroMQ the id of each transaction that it takes, as it takes it, and again when a block that has it becomes the tip; and the hash of that block. Each topic has a counter that goes up by one with each message. The socket only publishes: a subscriber that is late or slow misses messages, and can tell from the counter that it did, not which. |
+| F3 | A node told to forget its tip (`invalidateblock`) publishes no `hashblock`, since no block becomes its tip, but the id of each transaction of the block that it disconnects on `hashtx`, the coinbase too; Bitcoin Core also says the block disconnected on `sequence` (`D`), which Bitcoin Cash Node does not have. A store that follows its node hears a forced disconnect by these ([node.md](node.md)). |
 | R1 | A Redis script runs alone, start to end. |
 | R2 | Redis may lose all its data, and the store finds out (the epoch). It may be away for any time. |
 | U1 | The runner gives every connection a name of its own, never used again. In haskoin-node a connection is a peer of its own. |
@@ -436,25 +437,19 @@ and gave them up for seven minutes after it had its blocks.
 **A window for each peer.** It grows while the peer answers and shrinks
 when it does not, in place of a fixed number.
 
-**A node that publishes is a peer.** The RPC of a node names nothing by
-itself, and a node names to a peer at its own pace (A8). With the RPC
-and the address of the node's ZeroMQ socket (`--node-rpc`,
-`--node-zmq`) the store has the node as one more peer, which announces
-what the node publishes as the node takes it (F2) and answers from the
-RPC ([node-peer.md](node-peer.md)). Nothing of the machine changes: to
-it this is a peer that is a source and a node of the operator, as a
-peer that the node whitelists already is.
+**A node that publishes is a feed.** The RPC of a node names nothing by
+itself, and a node names to a peer at its own pace (A8). A store that
+follows a node (`--node-rpc` with `--node-zmq`, [node.md](node.md)) has
+the node as a feed for each session of its link: it reads the node's
+whole mempool when the session starts, and each id that the node
+publishes as it takes the transaction (F2) is named to the machine at
+once. To the machine this is a source and a node of the operator, as a
+peer that the node whitelists already is; no rule of the machine
+changed. The RPC without the ZeroMQ socket is refused.
 
-With the RPC alone the node is that peer too. Nothing publishes then,
-so the peer asks the node for its mempool every five seconds, while no
-other node of the operator is a peer of the store, and names what is
-new. To the machine this is a peer that names transactions at a pace
-of its own, which every peer does (A8): no rule of the machine speaks
-of it, and none changed.
-
-What may not have been heard, when the subscription is made or a
-counter skips, is named again with the whole mempool of the node. So
-ZeroMQ makes the store faster and never the only way that it hears.
+What may not have been heard, when a counter skips, is named again with
+the whole mempool of the node. So ZeroMQ makes the store fast and is
+never the only way that it hears.
 
 The ids come in runs, a thousand at most, since a block that becomes
 the tip publishes every transaction that it has at once. The pool has
@@ -628,15 +623,12 @@ not make it say `syncing` again, as before: only the pool emptied, a
 long move, and a source that comes after none do.
 
 The RPC of a node has an end to its answer: `getrawmempool` returns all
-of it (F1). The store reaches the RPC as a peer
-(`Haskoin.Store.NodePeer`), a thread that answers one message after the
-other, by construction. So the store sends it a ping after `mempool`, and
-the pong comes after the whole answer: the machine is told that this
-source has answered (`SourceUp`, `Answered`). Bitcoin Core answers a ping
-before a `mempool` that came first, so this is done for the RPC only. A
-store with the RPC of its node says `synced` as soon as the pool has
-what the node named: about a second after a start on a regtest, where it
-was twenty. An answer counts only for a reading asked since the store
+of it (F1). So when the feed has read the whole mempool, the machine is
+told that this source has answered (`SourceUp`, `Answered`); a peer of
+the network gets no such word, and is given the time of
+`--mempool-wait`. A store that follows a node says `synced` as soon as
+the pool has what the node named: about a second after a start on a
+regtest, where it was twenty. An answer counts only for a reading asked since the store
 last may have missed something of the node: the readings are answered in
 the order asked, and those asked before a miss are counted out
 (`stale`).
@@ -1113,12 +1105,10 @@ never does (U1).
 - The runner (`Haskoin.Store.Ingest.Run`). It decides nothing: it turns
   messages into inputs and carries out outputs. It drops events of peers
   past a bound, and tells the machine so.
-- The calls of the RPC of a node as a feed (`ingestFeed`, `nodeFeed`,
-  tested against both nodes). The store itself no longer starts one:
-  with the RPC it has the node as a peer.
-- The node as a peer through its RPC and its ZeroMQ socket
-  (`Haskoin.Store.NodePeer`, `Haskoin.Store.NodeZmq`), tested against
-  both nodes ([node-peer.md](node-peer.md) has the tests).
+- The calls of the RPC of a node as a feed (`withFeed`, `nodeFeed`,
+  `linkFeed`), and the subscription to its ZeroMQ socket
+  (`Haskoin.Store.NodeZmq`), tested against both nodes
+  ([node.md](node.md) has the tests).
 - The two functions of the member that ask the pool and offer to it
   (`memberSettled`, `memberOffer`). What an offer finds of a
   transaction that is not vouched for is tested against a real pool,

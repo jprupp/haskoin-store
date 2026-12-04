@@ -1,38 +1,32 @@
-# A node as a peer, through its RPC and its ZeroMQ socket
+# Following a node
 
-How a store can take everything from a full node of its operator without
-the peer-to-peer protocol (`--node-rpc`, with `--node-zmq`). The code is
-`Haskoin.Store.NodePeer` and `Haskoin.Store.NodeZmq`.
+How a store follows a full node of its operator, through the node's RPC
+and its ZeroMQ socket (`--node-rpc` with `--node-zmq`), with no
+peer-to-peer connection. The code is `Haskoin.Store.Node.Link` (the
+link), `Haskoin.Store.Follow` (the plan, pure), `Haskoin.Store.Follower`
+(the follower) and `Haskoin.Store.NodeZmq` (the subscriber).
 
 ## In short
 
-A store takes blocks and transactions from peers, over the peer-to-peer
-protocol. That protocol is made for strangers. A node tells a peer what
-it chooses to, at the pace that it chooses.
+The store takes the node's best chain and its mempool, and believes
+them: the node is the judge of what it takes, and the store checks
+nothing of the rules of the chain. It asks the node through its RPC, and
+hears what changes through its ZeroMQ socket. It reads nothing on a
+clock while all is well.
 
-Somebody who runs the node has two better ways to it:
+Both are needed. The store refuses to start with one and not the other,
+and says why:
 
-- its **RPC** answers anything, at once;
-- its **ZeroMQ socket** says what the node takes, as it takes it.
+| Given | What the store does |
+| --- | --- |
+| `--node-rpc` and `--node-zmq` | It follows the node, and has no peers |
+| `--node-rpc` alone | It does not start: nothing would say when the node moves, and it asks nothing on a clock |
+| `--node-zmq` alone | It does not start: it could ask nothing |
+| `--node-rpc` with `--peer` or `--discover` | It does not start: a store that follows a node has no peers |
+| neither | It takes blocks and transactions from peers, until every store follows a node |
 
-Together they give all that a peer gives. So a store that is given the
-RPC treats that node as one more peer inside: the store asks it what it
-asks any peer, and a small thread answers from the RPC and from what the
-node publishes. To the operator it is no peer: it is not counted among
-the peers, and what it sends is trusted (below).
-
-Such a store needs no peer-to-peer connection at all, from its first
-start with no chain to a store that follows the tip: headers, blocks,
-transactions and the mempool come over the RPC, and what is new is
-heard over ZeroMQ, or asked for every five seconds without it. It makes
-none unless it is told to: with `--node-rpc`, there is no discovery
-unless `--discover` is given, so no DNS seed and no address that a peer
-relays. It has peers only if it is given `--peer` or `--discover`.
-
-The two are meant to be given together. A store that has the RPC and
-not the ZeroMQ socket still has the node as a peer. It then asks the
-node every five seconds for what the socket would have said at once,
-and it warns of it, in its log and in `/health`.
+A store that follows a node serves no peer and asks none. It publishes
+transactions through the node's RPC ([publishing.md](publishing.md)).
 
 ## Words used here
 
@@ -43,13 +37,12 @@ The shared words (store, node, peer, the pool) are in
 | --- | --- |
 | **RPC** | The interface of a node that answers questions over HTTP, with a password (`--node-rpc`). |
 | **ZeroMQ** | A way for a program to publish messages that others subscribe to. Both Bitcoin Core and Bitcoin Cash Node can publish this way. |
-| **publish** | To send a message to whoever subscribed, without knowing who did. Nothing can be asked back. |
 | **topic** | The kind of a published message: `hashtx` for a transaction, `hashblock` for a block. |
 | **counter** | A number in each published message, one more than in the last of its topic. A gap says that messages were lost. |
-| **the node peer** | The peer of the store that is a node through its RPC and its ZeroMQ socket. |
-| **a node of the operator** | A node that whoever runs the store also runs: the node peer, and the nodes of `--peer` unless `--foreign-peers` says otherwise. Its word is taken. |
-| **a stranger** | Any other peer. What only strangers name is verified first, or waits. |
-| **pipe** | The connection of the node peer: two queues in memory, with the store at one end and the thread that answers at the other. |
+| **the tip** | The best block of the store's database. |
+| **the link** | The RPC and the subscription together. It is up while the last call of the RPC answered and the subscription is made. |
+| **a session** | The time from the link coming up to its going down. |
+| **the settled block** | The last block of the settled files, which the store cannot take back ([tip-layer.md](tip-layer.md)). |
 
 ## What a node publishes
 
@@ -63,22 +56,24 @@ Each message has a topic, a body and a counter.
 | `sequence` | every change of the mempool and the tip | yes | no |
 | `hashds`, `rawds` | a double-spend proof | no | yes |
 
-A transaction is published when the node takes it, and again when a
-block that has it becomes the tip. A block is published when it becomes
-the tip.
+A transaction is published when the node takes it into its mempool,
+again when a block that has it becomes the tip, and a third time when
+that block stops being part of the node's chain. The coinbase of such a
+block is published too, though no mempool has it: the store never takes
+a coinbase into the pool (`staleCoinbase` in
+`Haskoin.Store.MempoolSpec`, both nodes).
 
-A transaction is published a third time when its block stops being
-part of the chain of the node, as when another miner's block wins. The
-coinbase of that block is published too. It is in no mempool: only its
-block had it. But the node still gives it when asked, since it keeps
-the block. So the store takes no coinbase in when one arrives, whoever
-sent it, and never offers one to the pool. Before that rule, a store showed such a
-coinbase as an unconfirmed transaction that could never confirm
-(`staleCoinbase` in `Haskoin.Store.MempoolSpec`, both nodes).
+A block is published when it becomes the tip, once for a whole
+reorganisation, and not while the node is in its initial download. The
+block and its undo data are written before the message goes out, and
+the RPC may show the new tip before the message does.
 
-The store subscribes to `hashtx` and `hashblock` only: the two that
-both nodes have. It takes ids and not whole transactions, since a block
-would otherwise send every one of its transactions again in full.
+The store subscribes to `hashtx` and `hashblock`, the two that both
+nodes have, and to `sequence`, which Bitcoin Cash Node does not publish.
+Of `sequence` the store reads the blocks connected (`C`) and disconnected
+(`D`): one message for each block, so a block that the node is told to
+forget is said too. The changes of the mempool that it also carries (`A`,
+`R`) are handed on as they came, for the mirror of the node's mempool.
 
 ## What ZeroMQ does not give
 
@@ -90,114 +85,147 @@ would otherwise send every one of its transactions again in full.
   Whoever reaches the socket hears it. Keep it on the machine of the
   node, or on a network that you trust.
 
-So ZeroMQ is never the only way that the store hears. When the counter
-skips, or the subscription is made again, the node peer names the whole
-mempool of the node, as an answer to a request for it does.
+So the store takes a gap of a counter, and a subscription made again,
+as a loss: it asks the node again for its chain and for its whole
+mempool.
 
-## How the node peer answers
+## What makes the store ask the node
 
-| The store asks, as it asks any peer | The thread answers from |
+Nothing on a clock. The follower asks the node where its best chain is
+when one of these happens:
+
+1. **The link comes up**: the subscription is made, and the node may have
+   moved while nobody listened. This is the first walk of a store too.
+2. **`hashblock`**: the node has a new tip.
+3. **A gap of a counter**: a `hashblock` may be lost. A node that was
+   stopped and started again counts from nothing, which is such a gap.
+4. **A block disconnected or connected, on `sequence`** (Bitcoin Core):
+   the node moved its chain. A node told to forget blocks
+   (`invalidateblock`, `parkblock`) moves it and publishes no
+   `hashblock`, since no block becomes its tip.
+5. **A transaction that the store has in a block, published as one that
+   the node takes into its mempool**: the node took that block back. This
+   is how a forced disconnect is heard on Bitcoin Cash Node, which has no
+   `sequence`: a node publishes every transaction of a block that it
+   disconnects, the coinbase too, so even a block of a coinbase alone is
+   heard.
+6. **A request of `/health` that finds another best block than the one
+   that the follower knows**: how a store follows a node in its initial
+   download, which publishes no block.
+7. **The end of its own walk**: the follower asks again after each round
+   that took a block in or back, so that a block that the node found
+   meanwhile is not left behind.
+
+Events that come while it walks are one: the walk that follows asks the
+node anew, and sees all that they would.
+
+Every move of the node's chain is covered, a forced one included, on
+both nodes: `forgotten` in `Haskoin.Store.MempoolSpec` tells each node to
+forget a block of a coinbase alone, and the store takes it back within
+the same moment, with no request of `/health`. On Bitcoin Core the store
+hears it twice, by `sequence` and by the coinbase; with the second taken
+away, Bitcoin Core is still followed at once and Bitcoin Cash Node is
+not, which is how each of the two was seen to work.
+
+## How the store walks the node's chain
+
+Each step is decided from fresh answers of the node (`next` of
+`Haskoin.Store.Follow`):
+
+1. The node does not have the tip on its best chain (`getblockheader`
+   says `confirmations` -1, or does not know the block): take the tip
+   back, unless it is the settled block or below it, which stops the
+   store (below).
+2. The tip is the node's best block (`getbestblockhash`): nothing to do.
+3. Otherwise take in the blocks at the next heights, up to a hundred in
+   a round: their hashes come in one batch of `getblockhash`, and each
+   block from `getblock HASH 0`.
+
+Each block is checked before it is imported: its bytes must hash to the
+block asked for, and it must build on the tip. A block that does not
+build on the tip means that the node moved: the store asks again. The
+blocks go into the store's own block files, as every block does
+([block-files.md](block-files.md)), with no rule of the chain checked.
+
+The walk is tested against a model of a node whose best chain moves at
+any moment, the walk included (`Haskoin.Store.FollowSpec`): it ends on
+the node's best chain, takes every block in on its tip, never takes back
+its settled block, and takes nothing of bytes that are not the block
+asked for.
+
+## The two waits, and where they come from
+
+Two waits are left, both those of the nodes themselves:
+
+| Wait | Value | Source | What it does |
+| --- | --- | --- | --- |
+| a call of the RPC | 30 seconds | `DEFAULT_HTTP_SERVER_TIMEOUT` in `src/httpserver.h` of Bitcoin Core and of Bitcoin Cash Node: the default of `-rpcservertimeout` | A call that takes longer marks the RPC down, and ends the session. After it the node itself has given up on the request |
+| trying the link again | 1 second | `bitcoin-cli -rpcwait`: `UninterruptibleSleep(1s)` in `ConnectAndCallRPC` of `src/bitcoin-cli.cpp` of Bitcoin Core, `MilliSleep(1000)` in `CommandLineRPC` of `src/bitcoin-cli.cpp` of Bitcoin Cash Node | Only while the link is down; it stops the moment that the link is up. No event says that a node on another machine is back |
+
+Both are fields of `StoreClocks` (`rpcServerTimeout`, `rpcWait`), so
+that the tests can shorten them.
+
+## What `/health` says
+
+The peers section counts no peer, and names the two connections in
+`nodes`: `{"kind": "json-rpc", "connected": …}` and
+`{"kind": "zmq", "connected": …}`. While the RPC is connected no peer is
+needed: `min` is 0, and `min-peers` says what `--min-peers` is. While it
+is not, `min` is `--min-peers`, and the check of the peers fails.
+
+Each request of `/health` asks the link to look at the node (a call of
+`getblockchaininfo`), and is answered without waiting for it, from what
+the store knows. So `/health` never waits for the node. A node that
+hangs is said to be disconnected by the requests that come once the call
+of the first has run out of its 30 seconds. The health that the web
+server works out by its own clock asks nothing of the node.
+
+## What stops the store
+
+These stop the following, log an error, and fail `/health` by its
+`consensus` section, with why:
+
+| What | Until |
 | --- | --- |
-| the handshake | `getblockcount` |
-| headers after a block | `getblockheader`, `getblockhash` |
-| a block | `getblock` |
-| a transaction | `getrawtransaction` |
-| the whole mempool | `getrawmempool` |
-| a ping | any call that the node answers |
-| (a new transaction, a new block) | ZeroMQ: `hashtx`, `hashblock` |
+| The node's best chain leaves the settled block | a walk finds the node back on it; else a new bootstrap |
+| The node gives bytes that do not hash to the block asked for | a walk finds the node right |
+| The node is on another network: by its first block (`getblockhash 0`), or by its kind (`/Satoshi:` for Bitcoin, `/Bitcoin Cash Node:` for Bitcoin Cash, in the `subversion` of `getnetworkinfo`) | a session finds it right |
+| The node is pruned (`getblockchaininfo`) | a session finds it right |
+| An import fails, as when the store lacks a coin that a block spends: its coins are not the node's chain | the store is started again; only a new bootstrap mends it |
 
-Because it is a peer inside, the path of blocks and of transactions does
-not change:
+A node that cannot be followed is looked at again when a request of
+`/health` asks next. The store goes on answering from its own chain all
+the while.
 
-- it is a node of the operator, whose word is taken
-  ([mempool-ingestion.md](mempool-ingestion.md), T8);
-- it is a source: the store reads its whole mempool when it needs to.
-  While it is connected, `mempool.sourced` of `/health` is true, and a
-  synced mempool is what this node has, which is not the whole
-  network's either ([mempool-ingestion.md](mempool-ingestion.md), T9).
+## The mempool
 
-Three things set it apart from a peer, by a decision of the owner:
+The node's mempool is a source of the path into the pool
+([mempool-ingestion.md](mempool-ingestion.md)), as a feed: in each
+session the store reads the whole mempool once, takes each `hashtx` as a
+transaction that the node took, and reads the whole mempool again after
+a loss. What the node gives through its RPC is trusted
+([validation.md](validation.md#what-the-node-of-the-operator-sends)).
 
-- **It is not counted as a peer**, for `--min-peers`, for `--max-peers`
-  (the peer manager gives it a slot of its own), for `/peers` or for
-  the peers of `/health`.
-- **`/health` names its two connections apart**, in `nodes` of the
-  peers section: `{"kind": "json-rpc", "connected": …}` and, if the
-  store was given the socket, `{"kind": "zmq", "connected": …}`. The RPC
-  is connected from the handshake until the pipe closes; the socket from
-  its subscription until it closes. While the RPC is connected the store
-  needs no peer: `min` is then 0 and the check passes whatever the count,
-  and `min-peers` says what `--min-peers` is. While it is not, `min` is
-  `--min-peers`, as for any store.
-- **Its blocks are trusted**: stored with only what storing them needs,
-  the Merkle root and that every coin they spend is there, with no other
-  rule and no script, however near the tip
-  ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
-  Its transactions are trusted too: the mempool of the keeper takes
-  them with no script, no standard rule and no fee rule, and checks
-  only what keeps the pool whole ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
-
-The store could have learned a second way to take blocks, beside peers.
-That would be a second path to get right and to keep right. A peer
-costs the translation of some ten messages, and everything that the
-store does with a peer applies as it is.
-
-## When the node peer is there
-
-Both connections together are the peer.
-
-1. If the RPC fails, or the ZeroMQ socket closes, the peer is gone. The
-   store sees a peer that disconnected, and connects again as to any
-   peer.
-2. If the node hangs, the pipe does not break: it is in memory. So the
-   thread answers a ping only once the node answered a call. The store
-   then finds its peer silent, and lets it go.
-3. A ZeroMQ socket can go quiet without closing. So every thirty
-   seconds the thread asks the node for its best block, and announces
-   it if nothing did.
-
-A store whose node is down says in `/health` that its RPC is not
-connected, and is then held to `--min-peers` like any store. Its
-mempool follows the rule of a store with no source, unless a peer is
-one: `mempool.synced` is true while it has a peer and its blocks, and
-false with no peer. When the node is back, it is false until the store
-has read the node again.
-
-## Without the ZeroMQ socket
-
-The RPC announces nothing. So without the socket the thread asks, every
-five seconds:
-
-1. **For the best block of the node.** It announces it if it is new.
-2. **For the ids of the node's mempool.** It names those that were not
-   there the last time, as a node names what it just took.
-
-It asks for the mempool only while **no other node of the operator is a
-peer of the store**. Such a peer announces what the node takes already.
-While every other peer is a stranger, or there is none, this reading is
-the only word of a node of the operator that the store gets, and a
-transaction that only strangers named waits for it. So the store is
-kept at most five seconds behind a node that it trusts.
-
-The store warns of the missing socket in two places:
-
-| Where | What |
-| --- | --- |
-| The log | A warning when the store starts, and each time that the node peer connects |
-| `/health` | A sentence in `warnings`, and in `text`. The store is as healthy as without it: `ok` and the status do not change |
-
-What it costs: the node is asked for the ids of its whole mempool every
-five seconds. For sixty thousand transactions that is some four
-megabytes of JSON each time. This cost was **not measured** on a
-mempool of that size. The socket costs nothing of the kind: give it.
+The path adds what the node has, and takes nothing out because the node
+dropped it: a transaction that the node lets go without a word stays in
+the pool until the pool lets it go. Bitcoin Core does so when a block
+that it takes back is the parent of more unconfirmed transactions than
+its limits allow. A mirror of the node's mempool is to replace this
+path.
 
 ## Setting it up
 
-Start the node with the two topics, at one address:
+Start the node with the topics at one address: on Bitcoin Core,
 
 ```
 -zmqpubhashtx=tcp://127.0.0.1:28332 -zmqpubhashblock=tcp://127.0.0.1:28332
+-zmqpubsequence=tcp://127.0.0.1:28332
 ```
+
+and on Bitcoin Cash Node the first two only. A Bitcoin Core without
+`sequence` is followed all the same: the coinbase of a block that it
+forgets wakes the store, as on Bitcoin Cash Node; but the mirror of the
+node's mempool needs it.
 
 A Unix socket works too, and the two sides write it differently:
 
@@ -208,72 +236,45 @@ A Unix socket works too, and the two sides write it differently:
 | Bitcoin Cash Node 29 (`-zmqpub…`) | `ipc:///run/node/zmq.sock` |
 
 This is **tested**: in the tests each node publishes on a Unix socket
-that it makes itself, written as above, and Bitcoin Core was started
-with `ipc://` to see it refuse. Neither node listens on a Unix socket
-for its RPC or for its peers (both were tried), so for those the tests
-join a TCP port inside the container to a socket.
+that it makes itself, written as above. Neither node listens on a Unix
+socket for its RPC, so the tests join a TCP port inside the container to
+a socket (`--node-rpc-socket`).
 
-Bitcoin Core has
-ZeroMQ only if it was built with it (`-DWITH_ZMQ=ON`); Bitcoin Cash
-Node has it unless it was built without.
-
-Then give the store both. The RPC alone works, with the warning and the
-cost said above:
+Bitcoin Core has ZeroMQ only if it was built with it (`-DWITH_ZMQ=ON`);
+Bitcoin Cash Node has it unless it was built without. The node must not
+be pruned.
 
 ```
 haskoin-store --net btc --node-rpc http://user:password@127.0.0.1:8332/ \
   --node-zmq tcp://127.0.0.1:28332
 ```
 
-With no `--peer` and no `--discover`, the store connects to no peer at
-all, and has everything from that node. The
-store speaks the protocol of ZeroMQ itself and needs no library for it.
-
-## What it costs
-
-- Blocks come one call each, as hexadecimal in JSON. That is slower than
-  the peer-to-peer protocol for the first sync of a chain. For a store
-  that follows the tip it does not matter.
-- Each ping costs the node a call.
-
-A first sync was measured once, on a server, on the fourth test network
-of Bitcoin (163,000 blocks), with a store that had no peer and an empty
-database:
-
-| What the store had | Time to every block | The node meanwhile |
-| --- | --- | --- |
-| The RPC and the ZeroMQ socket | 34.6 minutes | 6 to 14% of one core |
-| The RPC alone | 31.0 minutes | about 9% of one core, 25% at most |
-
-The store used about 1.8 cores of its own. At the tip, the store with
-the RPC alone asked the node for its best block and for its mempool
-once every four to five seconds. These are two runs, not a benchmark,
-and the main network has six times the blocks, most of them far
-larger: it was not tried.
+The store speaks the protocol of ZeroMQ itself and needs no library for
+it. Blocks come one call each, as hexadecimal in JSON: slower than the
+peer-to-peer protocol for the first sync of a chain, which is what the
+bootstrap is for ([bootstrap.md](bootstrap.md)).
 
 ## How it is known
 
 All of it is **tested** against Bitcoin Core and Bitcoin Cash Node in
-Podman. Nothing here is proved or checked by a model: the machine of the
-path into the pool did not change, and the node peer is to it a peer
-like any other.
+Podman, but the walk, which is checked against a model.
 
 | Test | What it shows |
 | --- | --- |
-| `publishes` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | The store's own subscriber hears what a node publishes: the id of each transaction, the hash of each block, the counters, and each transaction again when a block has it |
-| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store with no peer has the node's 150 blocks, its mempool, what the node takes next and its next block; it says that it has no peer, names the RPC and the socket as connected, and is healthy |
-| `nodeStops`, both nodes | When the node hangs the store says that its RPC is not connected, and is held to `--min-peers` again; it has its node again when the node goes on |
-| `hears`, Bitcoin Core | With the node as a peer both ways, the store has 800 transactions that the node took in seconds within five seconds of the last, with no reading of the mempool; with the peer-to-peer protocol alone it is late |
-| `polls`, both nodes | A store with the RPC alone and no peer names the RPC, and no socket, is healthy, and warns of the missing socket. Three batches of transactions thirteen seconds apart, and then a block, are each in the store within twelve seconds. With the thread asking every sixty seconds the test fails |
-| `strangers True`, Bitcoin Core | A store told that its peer is a stranger, with the RPC of its own node, takes on the word of its node what it cannot verify of the stranger |
-| `noPeerEver`, both nodes, with the ZeroMQ socket and without | A store that never has a peer, started with no chain at all, has a chain of more than 2,500 blocks, which is more than a node gives of headers in one answer; then the mempool, the next block and the next transactions. It says all along that it has no peer, and that its RPC is connected |
-| `fresh`, a pure function | What is named is what the mempool has that it had not the last time, in the order of the node |
-| `discoveryOn` in `Haskoin.Store.CommandLineSpec`, a pure function | With `--node-rpc` there is no discovery unless `--discover` is given; `--help` says so |
-| The peers of the health check in `Haskoin.Store.WebSpec`, pure functions | The count leaves the node out; the check passes while the RPC is connected and follows `--min-peers` otherwise; `nodes` and `min-peers` are added and nothing is renamed |
-| `trusted` in `Haskoin.Store.ValidationSpec`, both chains | A block of the node with a bad script and a greedy coinbase is stored, where the same block from a peer is refused; one that spends a coin that is not there, or with a bad Merkle root, writes nothing |
+| `Haskoin.Store.FollowSpec`, pure | Each step, and the walk against a node that reorganises at any moment, the walk included |
+| `publishes` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | The store's own subscriber hears what a node publishes: the id of each transaction, the hash of each block, the counters |
+| `alone` in `Haskoin.Store.MempoolSpec`, both nodes | A store with no peer has the node's blocks, its mempool, what the node takes next, its next block, what a block taken back puts back in the mempool, and the new chain; it names the RPC and the socket as connected, and is healthy |
+| `noPeerEver`, both nodes | The same from no chain at all, on a chain of more than 2,500 blocks, with three blocks taken back |
+| `nodeStops`, both nodes | A node frozen (`SIGSTOP`) is said to be disconnected within the time of a call (three seconds in the test), and the check of the peers fails; it is followed again once it goes on (`SIGCONT`) |
+| `nodeRestarts`, both nodes | A node stopped and started again, with no request of `/health` meanwhile, is followed again, with what it took and found once back |
+| `readyAtOnce`, both nodes | The mempool is said to be in sync within seconds of a start, and after twenty blocks at once |
+| `forgets` in `Haskoin.Store.NodeAxiomsSpec` (F3), both nodes | A node told to forget a block of a coinbase alone publishes no new tip, but the id of the coinbase, and Bitcoin Core the block disconnected on `sequence`, which the store's reader of it reads |
+| `forgotten`, both nodes | A node told to forget a block of a coinbase alone is followed at once, with no request of `/health` |
+| `staleCoinbase`, both nodes | The coinbase of a block that the node took back is not shown as unconfirmed |
+| `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
+| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | The RPC without the ZeroMQ socket stops the store at once, with why; so do `--peer` and `--discover` with the RPC |
+| The peers of the health check in `Haskoin.Store.WebSpec`, pure | The check passes while the RPC is connected and follows `--min-peers` otherwise; `nodes` and `min-peers` are added and nothing is renamed |
 
-Not tested in this repository: a first sync of a real chain this way,
-which was measured once on a server (above); a node that is down
-and not only hanging, a ZeroMQ socket that goes quiet, the cost of
-asking a large mempool every five seconds, and that the mempool is
-**not** asked for while another node of the operator is a peer.
+Not tested against a real node: a node on another network or pruned, and
+bytes that are not the block asked for (the model has those); a first
+sync of a real chain this way.
