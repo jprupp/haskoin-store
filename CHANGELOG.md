@@ -254,6 +254,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   179 to 198 with 16.
 
 ### Fixed
+- **A peer whose check the pool did not answer is no longer forgotten.**
+  When two peers named a transaction, and Redis answered the check of
+  what one named but not that of the other, the transaction was wanted of
+  the first peer only (`unchecked` of `Haskoin.Store.Ingest`). If that
+  peer then said that it no longer had it, the store gave it up as one
+  that no node has, read no source again, and lacked it until a block,
+  while the other peer still had it; if that peer went, or did not
+  answer, the store took it back only at the next reading, ten minutes
+  later from a peer of the network. It is now wanted of both, as when
+  Redis answers. Found by the sampled runs of the larger world of the
+  model checker; the run is kept as a test, and a new world, one
+  transaction with two sources and a pool that fails, finds it in every
+  order of events.
 - **A generation of the settled files no longer holds a table of the whole
   chain of its own.** Each generation that a reader opened read its table
   of blocks whole, some 228 bytes a block (77 MiB on the testnet4 of

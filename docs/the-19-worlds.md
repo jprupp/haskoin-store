@@ -39,7 +39,7 @@ data, a request times out. It tries each of those, and from each result asks
 the same question again, until it has visited every situation that can be
 reached.
 
-A world has between 990 and 860,000 such situations. All 36 together have
+A world has between 990 and 860,000 such situations. All 37 together have
 about five million, and going through them takes about six minutes.
 There were 19 until the store told its own nodes from strangers, which
 is where the name of this page comes from.
@@ -59,7 +59,7 @@ is where the name of this page comes from.
    transaction, the pool lost its data, or the chain moved far or took a
    block back. The node tells the peer of everything else as it takes it.
 
-## Why 36
+## Why 37
 
 Each world pairs a small set of transactions with one or two kinds of
 trouble, so that every kind of trouble meets every other somewhere.
@@ -70,7 +70,7 @@ trouble, so that every kind of trouble meets every other somewhere.
 | 9 | a chain of two transactions, each with one kind of trouble: blocks, a peer that drops, requests with no answer, a pool that fails, a pool that is wiped, a store out of sync, clients, another store |
 | 3 | very little memory, and chains that arrive child first |
 | 3 | two kinds of trouble together |
-| 2 | two peers, or two sources |
+| 3 | two peers, or two sources, one of them with a pool that fails to answer |
 | 2 | one node reached both by its RPC and as a peer |
 | 4 | a stranger and a node of the operator, with a transaction that the store cannot verify: alone, with blocks, with one that spends from it, and with nobody to vouch for it |
 | 1 | a stranger and a node of the operator, with a pool that loses what it had: for what the store says of its mempool |
@@ -113,7 +113,7 @@ it in seven steps, every time.
 | --- | --- |
 | By construction | a transaction id is in exactly one place: the places are the values of one map |
 | Proved, for every state and input | nothing leaves in silence; the two bounds on memory; every step ends |
-| Checked, every order of events in small worlds | the 36 worlds: the rules above, and that the store always converges |
+| Checked, every order of events in small worlds | the 37 worlds: the rules above, and that the store always converges |
 | Sampled | thousands of random runs of a larger world, which is weaker |
 | Tested against real nodes | a store that must end with exactly its node's mempool, in a dozen situations |
 

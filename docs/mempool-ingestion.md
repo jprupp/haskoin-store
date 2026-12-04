@@ -292,7 +292,8 @@ The model checker has a world that shows this, and that world must fail.
   asks every peer for what a held transaction spends from (`seek`):
   those need no reading. When the pool cannot say whether it has an
   id, the peer that named it is asked for it all the same, and the
-  offer asks the pool again.
+  offer asks the pool again. If the id has a place already, for another
+  peer that named it, it is wanted of this one too.
 - **A transaction that a block taken back put in its node's mempool**
   is in the pool after the next reading, which the store makes as
   soon as it has the blocks (A11).
@@ -805,7 +806,7 @@ property of the machine in a world and not of a function.
 A model checker in the test suite (`Haskoin.Store.Ingest.Model`) runs
 `step` itself in worlds of one to three transactions and one or two
 peers, with nodes that follow A1 to A7 and A9, through every order of
-events: 36 worlds, about 5,160,000 states.
+events: 37 worlds, about 5,330,000 states.
 [the-19-worlds.md](the-19-worlds.md) says in plain terms what a world
 is and how it is gone through.
 
@@ -936,6 +937,20 @@ is and how it is gone through.
 
 2,000 runs of a larger world (two chains of three, three peers, every
 disturbance) keep the same rules and converge.
+
+They found what no world had then. Two sources named a transaction,
+the pool answered the check of what one named and not that of the
+other, and the first source's node dropped the transaction. The store
+had forgotten the second source, which still had it, and gave the
+transaction up as one that no node has: it came to rest without it,
+once in some thousands of runs. No world had two sources and a pool
+that fails. One now has (one transaction, two sources, a pool that
+fails), and finds that machine in every order of events; the run is
+kept as an example of the spec (`lostNamer`). After the fix, 20 seeds
+of 40,000 runs each found nothing more. That is weak evidence: the same
+search, 4 seeds of 40,000 runs, found nothing in the machine before the
+fix either. A draw finds such an order of events seldom, and a world
+that has the right ingredients finds it always.
 
 ### Tested at the size of a full mempool
 
