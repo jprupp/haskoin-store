@@ -65,7 +65,7 @@ data Capped k v = Capped
     -- | each place with its key: the order of the keys
     byPlace :: !(Map Word64 k)
   }
-  deriving (Eq, Show)
+  deriving (Eq, Ord, Show)
 
 -- | An empty map that holds at most so many keys; none if the number is
 -- not positive.

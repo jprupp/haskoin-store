@@ -1,0 +1,816 @@
+{-# OPTIONS_GHC -O1 #-}
+
+-- |
+-- Module      : Haskoin.Store.Mirror.Model
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- A model checker for "Haskoin.Store.Mirror": the machine itself, put in a
+-- small world with a node of either kind, a ZeroMQ connection, an RPC
+-- that answers in order, and a store with a durable pool, and taken
+-- through __every__ order in which things can happen there.
+-- @docs\/mempool-mirror.md@ says what is checked.
+--
+-- The module is compiled with optimisation whatever the build: the
+-- worlds have tens of thousands of states, which take a few times longer
+-- without it.
+--
+-- = The world
+--
+-- * __The node__ follows a script: it takes, replaces, evicts and expires
+--   transactions, mines blocks, takes a block back, crashes, stops cleanly
+--   and starts. It publishes what the node of its kind publishes, in that
+--   node's order: Bitcoin Core @A@ and @R@ with sequence numbers, blocks
+--   without them, nothing for what a block confirms; Bitcoin Cash Node an
+--   announcement for each transaction that it takes and for each of a
+--   block connected or disconnected, and nothing for what it lets go. A
+--   crash loses the mempool; a clean stop keeps it in @mempool.dat@.
+--
+-- * __The connection__ carries messages in order, and only while it is
+--   up. A message can be lost; the next one then says so.
+--
+-- * __The RPC__ answers the machine's requests in order. A request is
+--   carried out at the node at one moment, and its answer reaches the
+--   machine at a later one: anything can happen in between. The store's
+--   side of a reading is read when the answer reaches the machine, as the
+--   runner reads it then.
+--
+-- * __The store__ follows the node's chain, a block at a time, and its
+--   pool does what the fleet's pool does: a block takes out what it
+--   confirms and, with what spends from them, what it conflicts with; a
+--   block taken back offers its transactions again; an offer is taken
+--   only if what it spends is in the pool or confirmed and nothing of the
+--   pool spends it too. The pool and its records are durable; a loss of
+--   Redis empties the pool and leaves the records.
+--
+-- = What is checked
+--
+-- In every state: the machine holds no more than its 'M.limit'.
+--
+-- In every state where nothing but a disturbance can happen (the script
+-- is done, every message delivered, every request answered, the store at
+-- the node's tip): on Bitcoin Core, the store's pool __is__ the node's
+-- mempool, and nothing is left in the records alone; on Bitcoin Cash
+-- Node, the pool holds the whole mempool, and what more it holds was let
+-- go silently by the node since the last reading was asked for.
+--
+-- And the state graph has no cycle: no order of events makes the machine
+-- go round for ever. A machine that asked on its own, or asked again
+-- after every answer, would show as a cycle.
+module Haskoin.Store.Mirror.Model
+  ( Scenario (..),
+    Act (..),
+    Disturbance (..),
+    H,
+    Coin,
+    Result (..),
+    explore,
+    wander,
+    describeResult,
+    scenarios,
+    longer,
+  )
+where
+
+import Data.Foldable (toList)
+import Data.List (intercalate, sortOn)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Sequence (Seq, ViewL (..), viewl, (|>))
+import Data.Sequence qualified as Seq
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Word (Word64)
+import Haskoin.Store.Mirror qualified as M
+
+-- | A transaction, by its number. 0 stands for the coinbase of every
+-- block, which Bitcoin Cash Node announces with the rest of a block, and
+-- which is never in a mempool.
+type H = Int
+
+-- | What a transaction spends: an output of a transaction, or of 0, which
+-- stands for coins that every chain of the world has from the start.
+type Coin = (H, Int)
+
+-- | What the node does next.
+data Act
+  = -- | take a transaction: on Bitcoin Core in place of those that it
+    -- conflicts with, and those that spend from them; on Bitcoin Cash Node
+    -- only if it conflicts with none
+    Accept !H
+  | -- | let a transaction go for room, with what spends from it
+    Evict !H
+  | -- | let it go for age, with what spends from it
+    Expire !H
+  | -- | mine a block of these transactions, those of them that it can hold
+    Mine ![H]
+  | -- | take the last block back, and mine these in its place if given
+    Reorg !(Maybe [H])
+  | -- | stop with no time to write the mempool
+    Crash
+  | -- | stop cleanly, writing @mempool.dat@
+    Stop
+  | -- | start, reading @mempool.dat@
+    Start
+  deriving (Eq, Ord, Show)
+
+-- | What can go wrong, each so many times in a world.
+data Disturbance
+  = -- | a message of the node is lost
+    Lose
+  | -- | the connection breaks, and is made again
+    Cut
+  | -- | a request of the machine fails
+    RpcFails
+  | -- | the store crashes and starts again: the machine starts over
+    StoreRestarts
+  | -- | Redis is emptied
+    RedisLost
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | A world to go through.
+data Scenario = Scenario
+  { name :: String,
+    chain :: M.Chain,
+    config :: M.Config,
+    -- | the transactions that there can be, each with what it spends
+    txs :: Map H [Coin],
+    script :: [Act],
+    disturbances :: Map Disturbance Int,
+    -- | the most states to go through before giving up
+    limit :: Int
+  }
+
+data Node = Node
+  { up :: !Bool,
+    -- | the blocks above the start, oldest first
+    blocks :: ![[H]],
+    -- | the mempool, in the order of entry
+    pool :: ![H],
+    sequenceNo :: !Word64,
+    -- | what the last clean stop wrote
+    saved :: ![H]
+  }
+  deriving (Eq, Ord, Show)
+
+-- | What the store keeps of a transaction: when it came, and whether it
+-- is in the pool or in the records only.
+data Entry = Entry {time :: !Int, pooled :: !Bool}
+  deriving (Eq, Ord, Show)
+
+data Store = Store
+  { -- | the blocks that it took above the start, oldest first
+    taken :: ![[H]],
+    kept :: !(Map H Entry),
+    clock :: !Int,
+    mirror :: !(M.Mirror H)
+  }
+  deriving (Eq, Ord, Show)
+
+-- | A message of the node, as published.
+data Msg = Msg !(M.Heard H)
+  deriving (Eq, Ord, Show)
+
+-- | An answer of the RPC, computed at the node.
+data Answer
+  = AListed !M.Req ![H] !(Maybe Word64)
+  | AFetched !M.Req ![(H, Maybe H)]
+  | ASent !M.Req ![(H, M.Sent)]
+  | AFailed !M.Req
+  deriving (Eq, Ord, Show)
+
+data World = World
+  { node :: !Node,
+    store :: !Store,
+    linked :: !Bool,
+    msgs :: !(Seq Msg),
+    -- | whether a message was lost since the last delivered
+    lost :: !Bool,
+    -- | the requests not carried out yet, each reading with what the node
+    -- let go silently since it was asked
+    requests :: !(Seq (M.Request H, Set H)),
+    answers :: !(Seq (Answer, Set H)),
+    -- | what the node let go silently since the last reading that the
+    -- machine took was asked for
+    unseen :: !(Set H),
+    -- | what is left of the node's script
+    todo :: ![Act],
+    budget :: !(Map Disturbance Int)
+  }
+  deriving (Eq, Ord, Show)
+
+data Result = Result
+  { states :: !Int,
+    -- | the states where only disturbances could happen, in which the
+    -- pools were compared
+    restful :: !Int,
+    failure :: !(Maybe (String, [String]))
+  }
+
+describeResult :: Result -> String
+describeResult r = case r.failure of
+  Nothing -> show r.states <> " states, " <> show r.restful <> " at rest"
+  Just (what, path) -> what <> "\nafter:\n" <> intercalate "\n" (map ("  " <>) path)
+
+-------------------------------------------------------------------------------
+-- Transactions
+-------------------------------------------------------------------------------
+
+coinsOf :: Scenario -> H -> [Coin]
+coinsOf sc h = Map.findWithDefault [] h sc.txs
+
+parentsOf :: Scenario -> H -> [H]
+parentsOf sc h = [p | (p, _) <- coinsOf sc h, p /= 0]
+
+spentBy :: Scenario -> [H] -> Set Coin
+spentBy sc hs = Set.fromList (concatMap (coinsOf sc) hs)
+
+-- | Whether a transaction can join a set, given what is confirmed, what
+-- confirmed transactions spend, and the set itself.
+canJoin :: Scenario -> Set H -> Set Coin -> Set H -> H -> Bool
+canJoin sc confirmed spent others h =
+  Set.notMember h confirmed
+    && Set.notMember h others
+    && all (\c@(p, _) -> (p == 0 || Set.member p confirmed || Set.member p others) && Set.notMember c spent) (coinsOf sc h)
+
+-- | The transactions of a list that spend from these, at any depth, in
+-- the order of the list.
+descendants :: Scenario -> [H] -> [H] -> [H]
+descendants sc roots hs = go (Set.fromList roots) hs
+  where
+    go _ [] = []
+    go out (x : xs)
+      | Set.member x out = x : go out xs
+      | any (`Set.member` out) (parentsOf sc x) = x : go (Set.insert x out) xs
+      | otherwise = go out xs
+
+-------------------------------------------------------------------------------
+-- The node
+-------------------------------------------------------------------------------
+
+confirmedN :: Node -> Set H
+confirmedN n = Set.fromList (concat n.blocks)
+
+publish :: M.Heard H -> World -> World
+publish h w = if w.linked then w {msgs = w.msgs |> Msg h} else w
+
+-- | Let transactions go silently on Bitcoin Cash Node, and count them as
+-- unseen if a store could only see them at the next reading.
+silently :: Bool -> [H] -> World -> World
+silently counted hs w
+  | null hs || not counted = w
+  | otherwise =
+      w
+        { unseen = Set.union w.unseen (Set.fromList hs),
+          requests = fmap (\(r, s) -> (r, Set.union s (Set.fromList hs))) w.requests,
+          answers = fmap (\(a, s) -> (a, Set.union s (Set.fromList hs))) w.answers
+        }
+
+-- | Take transactions out of the mempool, with what spends from them: on
+-- Bitcoin Core with an @R@ each, on Bitcoin Cash Node silently.
+removeN :: Scenario -> Bool -> [H] -> World -> World
+removeN sc counted roots w =
+  let n = w.node
+      out = descendants sc roots n.pool
+      n' = n {pool = filter (`notElem` out) n.pool}
+   in case sc.chain of
+        M.BitcoinCore ->
+          foldl
+            ( \acc h ->
+                let s = acc.node.sequenceNo
+                 in publish (M.Removed h s) acc {node = acc.node {sequenceNo = s + 1}}
+            )
+            w {node = n'}
+            out
+        M.BitcoinCashNode -> silently counted out w {node = n'}
+
+-- | Take a transaction into the mempool. On Bitcoin Core a conflict is
+-- replaced if the node may replace; on Bitcoin Cash Node, or when sent
+-- back, a conflict is refused. Whether it is in the mempool after.
+acceptN :: Scenario -> Bool -> H -> World -> (World, Bool)
+acceptN sc mayReplace h w0
+  | h `elem` w0.node.pool = (w0, True)
+  | otherwise =
+      let n0 = w0.node
+          conf = confirmedN n0
+          spent = spentBy sc (concat n0.blocks)
+          rivals = [x | x <- n0.pool, any (`elem` coinsOf sc h) (coinsOf sc x)]
+          replacing = mayReplace && sc.chain == M.BitcoinCore
+          w1 = if replacing && not (null rivals) then removeN sc False rivals w0 else w0
+          others = Set.fromList w1.node.pool
+          ok = (null rivals || replacing) && canJoin sc conf spent others h
+       in if not ok
+            then (w0, False)
+            else
+              let n1 = w1.node
+                  w2 = w1 {node = n1 {pool = n1.pool <> [h]}}
+               in case sc.chain of
+                    M.BitcoinCore ->
+                      let s = n1.sequenceNo
+                       in (publish (M.Added h s) w2 {node = w2.node {sequenceNo = s + 1}}, True)
+                    M.BitcoinCashNode -> (publish (M.Announced h) w2, True)
+
+-- | Connect a block of these transactions, those that it can hold.
+connectN :: Scenario -> [H] -> World -> World
+connectN sc hs w0 =
+  let n0 = w0.node
+      conf0 = confirmedN n0
+      spent0 = spentBy sc (concat n0.blocks)
+      pick (inBlock, acc) h =
+        if canJoin sc (Set.union conf0 (Set.fromList acc)) (Set.union spent0 (spentBy sc acc)) Set.empty h
+          && Set.notMember h inBlock
+          then (Set.insert h inBlock, acc <> [h])
+          else (inBlock, acc)
+      block = snd (foldl pick (Set.empty, []) hs)
+      blockCoins = spentBy sc block
+      rivals = [x | x <- n0.pool, x `notElem` block, any (`Set.member` blockCoins) (coinsOf sc x)]
+      -- conflicts leave first, with an R each on Bitcoin Core
+      w1 = removeN sc False rivals w0
+      n1 = w1.node
+      confirmed = filter (`elem` block) n1.pool
+      n2 =
+        n1
+          { blocks = n1.blocks <> [block],
+            pool = filter (`notElem` block) n1.pool,
+            sequenceNo = n1.sequenceNo + fromIntegral (length confirmed)
+          }
+      w2 = w1 {node = n2}
+   in case sc.chain of
+        M.BitcoinCore -> publish M.Other w2
+        M.BitcoinCashNode -> foldl (flip (publish . M.Announced)) w2 (0 : block)
+
+-- | Take the last block back, mine another in its place if given, and
+-- take its transactions back into the mempool, as both nodes do after
+-- the new chain is connected; then let go what spends from a
+-- transaction that came back to neither.
+reorgN :: Scenario -> Maybe [H] -> World -> World
+reorgN sc next w0 = case reverse w0.node.blocks of
+  [] -> w0
+  old : rest ->
+    let n0 = w0.node
+        w1 = w0 {node = n0 {blocks = reverse rest}}
+        w2 = case sc.chain of
+          M.BitcoinCore -> publish M.Other w1
+          M.BitcoinCashNode -> foldl (flip (publish . M.Announced)) w1 (0 : old)
+        w3 = maybe w2 (\hs -> connectN sc hs w2) next
+        w4 = foldl (\acc h -> fst (acceptN sc False h acc)) w3 old
+        n4 = w4.node
+        conf = confirmedN n4
+        orphans = [x | x <- n4.pool, any (\p -> Set.notMember p conf && p `notElem` n4.pool) (parentsOf sc x)]
+     in removeN sc False orphans w4
+
+actN :: Scenario -> Act -> World -> World
+actN sc act w = case act of
+  Accept h -> fst (acceptN sc True h w)
+  Evict h -> dropN h
+  Expire h -> dropN h
+  Mine hs -> connectN sc hs w
+  Reorg next -> reorgN sc next w
+  Crash -> down w {node = w.node {up = False, pool = []}}
+  Stop -> down w {node = w.node {up = False, saved = w.node.pool, pool = []}}
+  Start ->
+    let w1 = w {node = w.node {up = True, pool = [], sequenceNo = 1}}
+     in foldl (\acc h -> fst (acceptN sc False h acc)) w1 w.node.saved
+  where
+    dropN h = if h `elem` w.node.pool then removeN sc True [h] w else w
+    -- the node's sockets close: the store hears it at once
+    down x = if x.linked then feed sc M.Unlinked x {linked = False, msgs = Seq.empty, lost = False} else x
+
+-- | Carry out a request at the node.
+carryOut :: Scenario -> M.Request H -> World -> (World, Answer)
+carryOut sc req w
+  | not w.node.up = (w, AFailed (reqOf req))
+  | otherwise = case req of
+      M.ReadPool r ->
+        let s = case sc.chain of
+              M.BitcoinCore -> Just w.node.sequenceNo
+              M.BitcoinCashNode -> Nothing
+         in (w, AListed r (topological sc w.node.pool) s)
+      M.Fetch r ids -> (w, AFetched r [(i, if i `elem` w.node.pool then Just i else Nothing) | i <- ids])
+      M.SendBack r ids ->
+        let send (acc, out) i
+              | Map.member i acc.store.kept =
+                  let (acc', ok) = acceptN sc False i acc
+                   in (acc', out <> [(i, if ok then M.Accepted else M.Refused)])
+              | otherwise = (acc, out <> [(i, M.Refused)])
+            (w', results) = foldl send (w, []) ids
+         in (w', ASent r results)
+
+-- | A mempool in the order in which both nodes list it: each transaction
+-- after those that it spends from, and otherwise in the order of entry. A
+-- transaction that a block taken back returns enters after those that
+-- spend from it, and is listed before them.
+topological :: Scenario -> [H] -> [H]
+topological sc hs = go Set.empty hs
+  where
+    inPool = Set.fromList hs
+    go _ [] = []
+    go done xs = case break (\x -> all (\p -> Set.member p done || Set.notMember p inPool) (parentsOf sc x)) xs of
+      (before, x : after) -> x : go (Set.insert x done) (before <> after)
+      (_, []) -> xs
+
+reqOf :: M.Request H -> M.Req
+reqOf = \case
+  M.ReadPool r -> r
+  M.Fetch r _ -> r
+  M.SendBack r _ -> r
+
+-------------------------------------------------------------------------------
+-- The store
+-------------------------------------------------------------------------------
+
+confirmedS :: Store -> Set H
+confirmedS s = Set.fromList (concat s.taken)
+
+-- | An offer to the pool, as the fleet's pool judges it.
+offerS :: Scenario -> H -> Store -> (Store, M.Verdict)
+offerS sc h s
+  | Set.member h conf = (s, M.NotTaken)
+  | maybe False (.pooled) (Map.lookup h s.kept) = (s, M.Taken)
+  | otherwise =
+      let inPool = Map.keysSet (Map.filter (.pooled) s.kept)
+          poolCoins = spentBy sc (Set.toList inPool)
+          ok =
+            canJoin sc conf (spentBy sc (concat s.taken)) inPool h
+              && not (any (`Set.member` poolCoins) (coinsOf sc h))
+       in if ok
+            then
+              let t = maybe s.clock (.time) (Map.lookup h s.kept)
+               in (s {kept = Map.insert h (Entry t True) s.kept, clock = s.clock + 1}, M.Taken)
+            else (s, M.NotTaken)
+  where
+    conf = confirmedS s
+
+-- | Take a transaction out of the pool and the records, with what spends
+-- from it.
+removeS :: Scenario -> [H] -> Store -> Store
+removeS sc roots s =
+  let order = map fst (sortOn (\(h, e) -> (e.time, h)) (Map.toList s.kept))
+      out = descendants sc roots order
+   in s {kept = foldr Map.delete s.kept out}
+
+-- | The store takes the node's next block, or takes its own last block
+-- back, as the fleet's pool does it.
+moveS :: Scenario -> World -> Maybe (World, M.Move)
+moveS sc w
+  | not w.node.up || s.taken == nb = Nothing
+  | s.taken == take (length s.taken) nb = case drop (length s.taken) nb of
+      b : _ ->
+        let s1 = s {taken = s.taken <> [b], kept = foldr Map.delete s.kept b}
+            coins = spentBy sc b
+            rivals = [h | (h, _) <- Map.toList s1.kept, any (`Set.member` coins) (coinsOf sc h)]
+         in Just (w {store = removeS sc rivals s1}, M.Forward)
+      [] -> Nothing
+  | otherwise = case reverse s.taken of
+      b : rest ->
+        let s1 = s {taken = reverse rest}
+            s2 = foldl (\acc h -> fst (offerS sc h acc)) s1 b
+         in Just (w {store = s2}, M.Back)
+      [] -> Nothing
+  where
+    s = w.store
+    nb = w.node.blocks
+
+-- | What the store keeps, as a reading lists it.
+keptList :: Scenario -> Store -> [M.Kept H]
+keptList sc s =
+  [ M.Kept
+      { M.txid = h,
+        M.time = fromIntegral e.time,
+        M.parents = filter (`Map.member` s.kept) (parentsOf sc h),
+        M.pooled = e.pooled
+      }
+  | (h, e) <- Map.toList s.kept
+  ]
+
+-------------------------------------------------------------------------------
+-- The machine in the world
+-------------------------------------------------------------------------------
+
+-- | Give the machine an input and carry out what it says: changes to the
+-- pool at once, with the pool's verdict given back at once, and requests
+-- to the RPC's line.
+feed :: Scenario -> M.Input H H -> World -> World
+feed sc input w =
+  let (m', outs) = M.step input w.store.mirror
+   in foldl (carry sc) w {store = w.store {mirror = m'}} outs
+
+carry :: Scenario -> World -> M.Output H H -> World
+carry sc w = \case
+  M.Ask r -> w {requests = w.requests |> (r, Set.empty)}
+  M.Add h _ ->
+    let (s, v) = offerS sc h w.store
+     in feed sc (M.Offered h v) w {store = s}
+  M.Remove h _ -> w {store = removeS sc [h] w.store}
+  M.Resubscribe -> w {linked = False, msgs = Seq.empty, lost = False}
+
+-- | Give the requests of the world numbers from 0, in their order, and
+-- the store's times too: two states that differ only in those are one.
+normal :: World -> World
+normal w =
+  let reqs =
+        Set.toList . Set.fromList $
+          M.outstanding w.store.mirror
+            <> map (reqOf . fst) (toList w.requests)
+            <> map (answerReq . fst) (toList w.answers)
+      table = Map.fromList (zip reqs (map M.Req [0 ..]))
+      re r = Map.findWithDefault r r table
+      times = Map.fromList (zip (Set.toList (Set.fromList [e.time | e <- Map.elems w.store.kept])) [0 ..])
+      retime e = e {time = Map.findWithDefault e.time e.time times}
+      s = w.store
+   in w
+        { store =
+            s
+              { mirror = M.renumber re (M.Req (fromIntegral (length reqs))) s.mirror,
+                kept = fmap retime s.kept,
+                clock = Map.size times
+              },
+          requests = fmap (\(r, u) -> (reRequest re r, u)) w.requests,
+          answers = fmap (\(a, u) -> (reAnswer re a, u)) w.answers
+        }
+
+answerReq :: Answer -> M.Req
+answerReq = \case
+  AListed r _ _ -> r
+  AFetched r _ -> r
+  ASent r _ -> r
+  AFailed r -> r
+
+reRequest :: (M.Req -> M.Req) -> M.Request H -> M.Request H
+reRequest f = \case
+  M.ReadPool r -> M.ReadPool (f r)
+  M.Fetch r ids -> M.Fetch (f r) ids
+  M.SendBack r ids -> M.SendBack (f r) ids
+
+reAnswer :: (M.Req -> M.Req) -> Answer -> Answer
+reAnswer f = \case
+  AListed r ids s -> AListed (f r) ids s
+  AFetched r got -> AFetched (f r) got
+  ASent r got -> ASent (f r) got
+  AFailed r -> AFailed (f r)
+
+initial :: Scenario -> World
+initial sc =
+  World
+    { node = Node {up = True, blocks = [], pool = [], sequenceNo = 1, saved = []},
+      store = Store {taken = [], kept = Map.empty, clock = 0, mirror = M.start sc.config},
+      linked = False,
+      msgs = Seq.empty,
+      lost = False,
+      requests = Seq.empty,
+      answers = Seq.empty,
+      unseen = Set.empty,
+      todo = sc.script,
+      budget = sc.disturbances
+    }
+
+-- | The steps that go well: the node's script, a delivery, an answer, the
+-- connection made, the store taking a block, and, once the script is
+-- done, the next block after a loss that no message showed yet.
+calm :: Scenario -> World -> [(String, World)]
+calm sc w =
+  concat
+    [ case w.todo of
+        a : rest | w.node.up || a == Start -> [("node: " <> show a, actN sc a w {todo = rest})]
+        _ -> [],
+      case viewl w.msgs of
+        Msg h :< rest | w.linked ->
+          let c = if w.lost then M.Broken else M.Unbroken
+           in [("hear " <> show c <> " " <> show h, feed sc (M.Heard c h) w {msgs = rest, lost = False})]
+        _ -> [],
+      case viewl w.requests of
+        (r, u) :< rest ->
+          let (w', a) = carryOut sc r w {requests = rest}
+           in [("node answers " <> show r, w' {answers = w'.answers |> (a, u)})]
+        EmptyL -> [],
+      case viewl w.answers of
+        (a, u) :< rest -> [("store hears " <> show a, deliver sc a u w {answers = rest})]
+        EmptyL -> [],
+      [("subscribe", feed sc M.Linked w {linked = True}) | not w.linked, w.node.up],
+      case moveS sc w of
+        Just (w', mv) -> [("store moves " <> show mv, feed sc (M.StoreMoved mv) w')]
+        Nothing -> [],
+      [ ("node: Mine [] after an unshown loss", actN sc (Mine []) w)
+      | null w.todo,
+        w.lost,
+        Seq.null w.msgs,
+        w.node.up,
+        w.linked
+      ]
+    ]
+
+-- | An answer reaches the machine. The store's side of a reading is read
+-- now; a reading that the machine takes resets what is unseen.
+deliver :: Scenario -> Answer -> Set H -> World -> World
+deliver sc a u w = case a of
+  AListed r ids s ->
+    let taken = fmap fst (M.reading w.store.mirror) == Just r
+        w' = if taken then w {unseen = u} else w
+     in feed sc (M.Listed r (M.Listing ids s (keptList sc w.store))) w'
+  AFetched r got -> feed sc (M.Fetched r got) w
+  ASent r got -> feed sc (M.SentBack r got) w
+  AFailed r -> feed sc (M.Failed r) w
+
+disturbed :: Scenario -> World -> [(String, World)]
+disturbed sc w = concatMap one [minBound .. maxBound]
+  where
+    left d = Map.findWithDefault 0 d w.budget
+    spend d x = x {budget = Map.adjust (subtract 1) d x.budget}
+    one d
+      | left d <= 0 = []
+      | otherwise = case d of
+          Lose -> case viewl w.msgs of
+            m :< rest -> [("lose " <> show m, spend d w {msgs = rest, lost = True})]
+            EmptyL -> []
+          Cut ->
+            [ ("connection cut", feed sc M.Unlinked (spend d w {linked = False, msgs = Seq.empty, lost = False}))
+            | w.linked
+            ]
+          RpcFails -> case viewl w.requests of
+            (r, u) :< rest -> [("request fails", spend d w {requests = rest, answers = w.answers |> (AFailed (reqOf r), u)})]
+            EmptyL -> []
+          StoreRestarts ->
+            [ ( "store restarts",
+                spend
+                  d
+                  w
+                    { store = w.store {mirror = M.start sc.config},
+                      linked = False,
+                      msgs = Seq.empty,
+                      lost = False,
+                      requests = Seq.empty,
+                      answers = Seq.empty
+                    }
+              )
+            ]
+          RedisLost ->
+            [ ( "Redis emptied",
+                feed sc M.PoolLost (spend d w {store = w.store {kept = fmap (\e -> e {pooled = False}) w.store.kept}})
+              )
+            | not (Map.null w.store.kept)
+            ]
+
+-------------------------------------------------------------------------------
+-- The checks
+-------------------------------------------------------------------------------
+
+-- | What must hold in every state.
+safe :: Scenario -> World -> Maybe String
+safe sc w
+  | M.held w.store.mirror > M.limit sc.config =
+      Just ("the machine holds " <> show (M.held w.store.mirror) <> " ids, over its limit")
+  | otherwise = Nothing
+
+-- | What must hold at rest.
+atRest :: Scenario -> World -> Maybe String
+atRest sc w
+  | not w.node.up = Just "the world ends with the node down: a world must end with it up"
+  | w.store.taken /= w.node.blocks = Just "at rest with the store away from the node's tip"
+  | not (Set.isSubsetOf inNode inPool) =
+      Just ("the store lacks " <> show (Set.toList (Set.difference inNode inPool)) <> " of the node's mempool")
+  | otherwise = case sc.chain of
+      M.BitcoinCore
+        | not (Set.null extra) -> Just ("the store holds " <> show (Set.toList extra) <> ", which the node lacks")
+        | otherwise -> Nothing
+      M.BitcoinCashNode
+        | not (Set.isSubsetOf extra w.unseen) ->
+            Just
+              ( "the store holds "
+                  <> show (Set.toList (Set.difference extra w.unseen))
+                  <> ", which the node lacks and did not let go silently since the last reading"
+              )
+        | otherwise -> Nothing
+  where
+    inNode = Set.fromList w.node.pool
+    inPool = Map.keysSet (Map.filter (.pooled) w.store.kept)
+    extra = Set.difference (Map.keysSet w.store.kept) inNode
+
+moves :: Scenario -> World -> ([(String, World)], Bool)
+moves sc w =
+  let c = calm sc w
+   in (map (fmap normal) (c <> disturbed sc w), null c)
+
+-- | Go through every state of a world, depth first, and say what went
+-- wrong and after which steps, if anything did.
+explore :: Scenario -> Result
+explore sc = case visit [] (Map.empty, 0) (normal (initial sc)) of
+  Left (why, path, n) -> Result n 0 (Just (why, reverse path))
+  Right (seen, rest) -> Result (Map.size seen) rest Nothing
+  where
+    visit path (seen, rest) w = case Map.lookup w seen of
+      Just True -> Right (seen, rest)
+      Just False -> Left ("goes round for ever: a state comes back", path, Map.size seen)
+      Nothing
+        | Map.size seen >= sc.limit -> Left ("more states than the limit: a smaller world is needed", path, Map.size seen)
+        | Just why <- safe sc w -> Left (why, path, Map.size seen)
+        | otherwise ->
+            let (next, quiet) = moves sc w
+                checked = if quiet then atRest sc w else Nothing
+             in case checked of
+                  Just why -> Left (why, path, Map.size seen)
+                  Nothing -> do
+                    (seen', rest') <-
+                      foldlE
+                        (\acc (label, w') -> visit (label : path) acc w')
+                        (Map.insert w False seen, if quiet then rest + 1 else rest)
+                        next
+                    Right (Map.insert w True seen', rest')
+
+foldlE :: (b -> a -> Either e b) -> b -> [a] -> Either e b
+foldlE _ b [] = Right b
+foldlE f b (x : xs) = f b x >>= \b' -> foldlE f b' xs
+
+-- | One run of a world, the steps chosen by the numbers given, each among
+-- every step that can happen; when they run out, the first step that goes
+-- well each time, until none can. Checked as 'explore' checks.
+wander :: Scenario -> [Int] -> Either (String, [String]) ()
+wander sc = go [] (0 :: Int) (normal (initial sc))
+  where
+    go path n w choices
+      | n > 5000 = Left ("goes round for ever: more than 5000 steps", reverse path)
+      | Just why <- safe sc w = Left (why, reverse path)
+      | otherwise =
+          let (next, quiet) = moves sc w
+           in case choices of
+                k : ks | not (null next) ->
+                  let (label, w') = next !! (k `mod` length next)
+                   in go (label : path) (n + 1) w' ks
+                _ -> case calm sc w of
+                  (label, w') : _ -> go (label : path) (n + 1) (normal w') []
+                  []
+                    | quiet, Just why <- atRest sc w -> Left (why, reverse path)
+                    | otherwise -> Right ()
+
+-------------------------------------------------------------------------------
+-- The worlds
+-------------------------------------------------------------------------------
+
+world :: String -> M.Chain -> Map H [Coin] -> [Act] -> [(Disturbance, Int)] -> Scenario
+world name c txs script ds =
+  Scenario
+    { name,
+      chain = c,
+      config = cfg c 8 4,
+      txs,
+      script,
+      disturbances = Map.fromList ds,
+      limit = 400000
+    }
+
+cfg :: M.Chain -> Int -> Int -> M.Config
+cfg c r b = either (const (M.defaultConfig c)) id (M.config c r b)
+
+-- | 1 and 3 spend the same coin; 2 spends from 1.
+pair :: Map H [Coin]
+pair = Map.fromList [(1, [(0, 0)]), (2, [(1, 0)]), (3, [(0, 0)])]
+
+-- | 1, then 2 from 1, then 3 from 2.
+line3 :: Map H [Coin]
+line3 = Map.fromList [(1, [(0, 0)]), (2, [(1, 0)]), (3, [(2, 0)])]
+
+-- | The small worlds, each on both chains where it means something on
+-- both.
+scenarios :: [Scenario]
+scenarios =
+  concat
+    [ both "a transaction that comes and is evicted" pair [Accept 1, Evict 1] [(Lose, 1), (Cut, 1)],
+      both "a chain of two and a block" pair [Accept 1, Accept 2, Mine [1]] [(Lose, 1), (RpcFails, 1)],
+      both "a chain of two, a block, and the store restarting" pair [Accept 1, Accept 2, Mine [1]] [(StoreRestarts, 1)],
+      both "a block taken back" pair [Accept 1, Mine [1], Accept 2, Reorg Nothing] [(Cut, 1)],
+      both "a block replaced by one that conflicts" pair [Accept 1, Accept 2, Mine [1], Reorg (Just [3])] [],
+      both "a node that crashes" pair [Accept 1, Accept 2, Crash, Start] [(RpcFails, 1)],
+      both "a node that crashes, and a store that restarts" pair [Accept 1, Accept 2, Crash, Start] [(StoreRestarts, 1)],
+      both "a clean stop, then a crash" pair [Accept 1, Stop, Start, Accept 2, Crash, Start] [],
+      both "Redis emptied" pair [Accept 1, Accept 2, Expire 1] [(RedisLost, 1), (StoreRestarts, 1)],
+      both "a block of what the node never had" pair [Mine [1], Accept 2] [(Lose, 1)],
+      [ (world "room for one id, Bitcoin Core" M.BitcoinCore line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
+          {config = cfg M.BitcoinCore 1 1},
+        (world "room for one id, Bitcoin Cash Node" M.BitcoinCashNode line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
+          {config = cfg M.BitcoinCashNode 1 1},
+        world "a replacement, Bitcoin Core" M.BitcoinCore pair [Accept 1, Accept 2, Accept 3] [(Lose, 1), (Cut, 1)],
+        world "a replacement and a crash, Bitcoin Core" M.BitcoinCore pair [Accept 1, Accept 2, Accept 3, Crash, Start] [],
+        world "an eviction seen at the next block, Bitcoin Cash Node" M.BitcoinCashNode line3 [Accept 1, Accept 2, Evict 2, Mine []] [(Lose, 1)]
+      ]
+    ]
+  where
+    both n txs s ds = [world (n <> ", " <> label c) c txs s ds | c <- [M.BitcoinCore, M.BitcoinCashNode]]
+    label = \case
+      M.BitcoinCore -> "Bitcoin Core"
+      M.BitcoinCashNode -> "Bitcoin Cash Node"
+
+-- | A larger world, for runs drawn at random ('wander') and for the
+-- longer check of @scripts\/check-mirror.sh@: four transactions, two
+-- replacements, blocks, a reorganisation, a crash, and every disturbance.
+longer :: M.Chain -> Scenario
+longer c =
+  ( world
+      ("a longer world, " <> show c)
+      c
+      (Map.fromList [(1, [(0, 0)]), (2, [(1, 0)]), (3, [(0, 0)]), (4, [(2, 0), (0, 1)]), (5, [(0, 1)])])
+      [Accept 1, Accept 2, Accept 4, Mine [1], Accept 3, Evict 4, Accept 5, Reorg (Just [3]), Crash, Start, Mine [5]]
+      [(d, 1) | d <- [minBound .. maxBound]]
+  )
+    {limit = 20000000}
