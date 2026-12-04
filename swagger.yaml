@@ -178,8 +178,12 @@ info:
      "replaced-by": "<txid>", "height": 977130}
     ```
 
-    After that, and for one replaced in the mempool by a higher fee, the
-    answer is 404, as for a transaction the server never saw. If the block is
+    One that the node let go of because another transaction spent the same
+    outputs (replaced in the mempool by a higher fee, or a double spend) is
+    404 while the transaction that replaced it is unconfirmed, as in the
+    releases before, and 410 as above once a block confirms it, for 2016
+    blocks after it left the mempool. After those 2016 blocks the answer is
+    404, as for a transaction the server never saw. If the block is
     undone by a reorganisation, so is the 410. The servers of a fleet
     answer alike, from what the fleet keeps. Earlier versions answered with
     the transaction and `"deleted": true`, which clients that did not look at
