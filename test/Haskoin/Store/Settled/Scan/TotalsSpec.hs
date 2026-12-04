@@ -8,7 +8,7 @@
 module Haskoin.Store.Settled.Scan.TotalsSpec (spec) where
 
 import Haskoin.Store.Settled.Kernel.Scan (Refusal (..), ScanError (..))
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Scan.Totals
 import Test.Hspec
 

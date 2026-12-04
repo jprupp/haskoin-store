@@ -17,7 +17,7 @@ import Data.ByteString (ByteString)
 import Data.Maybe (fromJust)
 import Data.Text (Text)
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
-import Haskoin.Validation.NodeFiles (XorKey, xorKey)
+import Haskoin.Store.NodeFiles (XorKey, xorKey)
 import Haskoin.Transaction.Common (TxHash, hexToTxHash)
 import Haskoin.Util (decodeHex)
 

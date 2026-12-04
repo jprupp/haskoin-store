@@ -42,7 +42,7 @@
 --   them out, every number with its most significant byte first. The
 --   sort kernel sorts a bucket by the first bytes of its records.
 -- * @settled.dat@ is there only when the chain has a block of a doubt
---   ('Haskoin.Validation.NodeFiles.ChainMap.Doubt'): it names the undo record
+--   ('Haskoin.Store.NodeFiles.ChainMap.Doubt'): it names the undo record
 --   that the scan chose for each such block, a t'SettledUndo'.
 --
 -- The file of a bucket of keys with rank N of C holds the records whose
@@ -168,7 +168,7 @@ markerFile :: ScanFolders -> FilePath
 markerFile folders = scanFolder folders </> "complete"
 
 -- | The undo record that step 2 chose for a block of a doubt
--- ('Haskoin.Validation.NodeFiles.ChainMap.Doubt'), which is not always the one
+-- ('Haskoin.Store.NodeFiles.ChainMap.Doubt'), which is not always the one
 -- that the map of the chain gives the block.
 --
 -- The map cannot tell which of the records of a doubt is the one of a

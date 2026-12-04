@@ -22,7 +22,7 @@
 -- format of the nodes is a good one for that, and the only one with
 -- tools: a node's own files can be copied in to start a store, and
 -- Bitcoin Core can @-reindex@ from the store's. The bytes of a record
--- come from "Haskoin.Validation.NodeFiles" of haskoin-core
+-- come from "Haskoin.Store.NodeFiles"
 -- ('blockRecordBytes', 'undoRecordBytes'); this module only says where
 -- they go, and keeps them safe.
 --
@@ -155,7 +155,7 @@ import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import GHC.Generics (Generic)
 import Haskoin (Block, BlockHash, BlockHeight, ChainFamily (..), Network (..))
-import Haskoin.Validation.NodeFiles
+import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
     File (..),
     FileError (..),

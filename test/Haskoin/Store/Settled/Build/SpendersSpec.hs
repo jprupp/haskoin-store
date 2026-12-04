@@ -35,7 +35,7 @@ import Haskoin.Store.Settled.Build.SpendersFiles
 import Haskoin.Store.Settled.Build.Step (Settings (..))
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), decodeEntry)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Node.BlocksFolder (Survey (..))
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (loadPlacedBlocks, loadPlacedUndo)

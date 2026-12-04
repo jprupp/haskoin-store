@@ -85,7 +85,7 @@ import Haskoin.Store.Settled.Build.Step (Settings (..), Step)
 import Haskoin.Store.Settled.Build.Txids qualified as Txids
 import Haskoin.Store.Settled.Files.Manifest (Manifest)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder, Survey (..), openBlocksFolder)
-import Haskoin.Validation.NodeFiles.ChainMap (Pairing (..), bestChain)
+import Haskoin.Store.NodeFiles.ChainMap (Pairing (..), bestChain)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
 import Haskoin.Network.Constants (btcRegTest)

@@ -85,8 +85,20 @@ import Data.ByteString.Lazy qualified as BL
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Store.Settled.Build.ScanFiles (Marker (..))
 import Haskoin.Store.Settled.Kernel.Sha256 (sha256Pieces)
-import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), MapError, Pairing, bestChain, chainBlock, chainBlocks, chainLength, chainTo)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap
+  ( BlockTree,
+    ChainBlock (..),
+    ChainMap,
+    LinkedBlock (..),
+    MapError,
+    Pairing,
+    bestChain,
+    chainBlock,
+    chainBlocks,
+    chainLength,
+    chainTo,
+  )
 
 -- | Why the map of the node's files of now does not hold the chain of a
 -- marker of step 2.

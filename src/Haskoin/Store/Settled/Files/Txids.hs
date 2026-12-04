@@ -75,7 +75,7 @@ import Data.Serialize.Get (getWord32be, runGet)
 import Data.Serialize.Put (putWord32be, runPut)
 import Data.Word (Word32)
 import Haskoin.Store.Settled.Files.Sorted (FirstKeys, Span (..), blockOf, fixedKeys)
-import Haskoin.Validation.NodeFiles (File (..))
+import Haskoin.Store.NodeFiles (File (..))
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix (..), idPrefixSize)
 import Haskoin.Transaction.Common (TxHash)
 

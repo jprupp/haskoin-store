@@ -37,7 +37,7 @@ import Haskoin.Store.Settled.Files.Address.Lookup
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), Output (..), Start (..))
 import Haskoin.Store.Settled.Files.Sorted (FirstKeys, loadKeys)
 import Haskoin.Store.Settled.Hex (hex, txHash)
-import Haskoin.Validation.NodeFiles (File, bytesFile)
+import Haskoin.Store.NodeFiles (File, bytesFile)
 import Haskoin.Store.Settled.Node.BlocksFolder (openBlocksFolder)
 import Haskoin.Store.Settled.RegtestAddresses
 import Haskoin.Store.Settled.RegtestData

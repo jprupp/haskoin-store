@@ -108,7 +108,7 @@ import Haskoin
 import Haskoin.Store.Settled.Build.Drive (removeIfThere, syncFolder, writeDurably)
 import Haskoin.Store.Settled.Node.BlocksFolder (Kind (..), fileName, pooled)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (diskMagic, undoRecordBytes)
+import Haskoin.Store.NodeFiles (diskMagic, undoRecordBytes)
 import Network.HTTP.Client
   ( Manager,
     httpLbs,

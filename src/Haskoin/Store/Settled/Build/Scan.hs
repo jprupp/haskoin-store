@@ -80,7 +80,7 @@
 -- Bitcoin Core wrote before version 0.15 is such a refusal, with a
 -- message of its own ('describeFailure').
 --
--- A block of a 'Haskoin.Validation.NodeFiles.ChainMap.Doubt' is scanned alone
+-- A block of a 'Haskoin.Store.NodeFiles.ChainMap.Doubt' is scanned alone
 -- first, with each record of the doubt, and gets the one that fits it
 -- ("Haskoin.Store.Settled.Build.Doubt"). The step leaves the record of each
 -- such block in a file of its own, for the table of blocks of step 3:
@@ -154,11 +154,18 @@ import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, Selector (..), d
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withDigestScans)
 import Haskoin.Store.Settled.Kernel.Digest (Digests, encodeSums, readSums, withDigests)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, readBlock)
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, Doubt (..), LinkedBlock (..), chainBlock, chainLength)
+import Haskoin.Store.NodeFiles.ChainMap
+  ( ChainBlock (..),
+    ChainMap,
+    Doubt (..),
+    LinkedBlock (..),
+    chainBlock,
+    chainLength,
+  )
 import Haskoin.Store.Settled.Node.BlocksFolder (checksumSize)
-import Haskoin.Validation.NodeFiles (decodeUndo)
+import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 import Haskoin.Store.Settled.Scan.Plan (chainEnd, FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
 import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
@@ -293,12 +300,12 @@ planOf settings chain = planScan settings.machine (chainSize firstTxs (filesOfCh
     firstTxs = firstTxNumbers chain
 
 -- | Step 2 of the first build, for the chain of a map and the doubts of
--- its pairing ('Haskoin.Validation.NodeFiles.ChainMap.doubts'), with the plan of
+-- its pairing ('Haskoin.Store.NodeFiles.ChainMap.doubts'), with the plan of
 -- 'planOf'. See the head of the module.
 --
 -- The chain must be the one that the index is built for: a caller that
 -- indexes the settled blocks only gives the map that ends at the last of
--- them ('Haskoin.Validation.NodeFiles.ChainMap.chainTo').
+-- them ('Haskoin.Store.NodeFiles.ChainMap.chainTo').
 --
 -- The action is called with the number of each block file when its scan
 -- is done, by one thread at a time: for a caller that shows progress.

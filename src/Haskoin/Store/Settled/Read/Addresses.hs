@@ -99,7 +99,7 @@ import Haskoin.Store.Settled.Files.Address.Lookup
     unspentOutputs
   )
 import Haskoin.Store.Settled.Files.Address.Record (Kind (..), Output (..), Start (..))
-import Haskoin.Validation.NodeFiles (File)
+import Haskoin.Store.NodeFiles (File)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..))
 import Haskoin.Store.Settled.Read.Index

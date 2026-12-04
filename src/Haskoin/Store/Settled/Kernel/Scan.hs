@@ -103,8 +103,8 @@ import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (Storable (..))
 import Haskoin.Crypto.Hash (Hash256)
-import Haskoin.Validation.NodeFiles (XorKey)
-import Haskoin.Validation.NodeFiles qualified as BlockFiles
+import Haskoin.Store.NodeFiles (XorKey)
+import Haskoin.Store.NodeFiles qualified as BlockFiles
 import Haskoin.Store.Settled.Scan.Record
 import System.IO.Unsafe (unsafePerformIO)
 
@@ -409,7 +409,7 @@ instance Storable KernelBlock where
 -- N of the file is combined by exclusive or with byte N modulo 8 of the
 -- key. The offset is the place in the file of the first byte.
 --
--- The same answer as 'Haskoin.Validation.NodeFiles.unmask', which
+-- The same answer as 'Haskoin.Store.NodeFiles.unmask', which
 -- builds a mask as large as the bytes: this one makes the one copy that a
 -- pure function needs, and the kernel works on 8 bytes at a time.
 unmask :: XorKey -> Int -> ByteString -> ByteString

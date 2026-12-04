@@ -89,7 +89,7 @@
 -- asked for: a million values on the heap would cost more than the bytes
 -- and would be copied by the garbage collector. Beside the bytes, the
 -- table holds the hash of each block and an index of the hashes
--- ("Haskoin.Validation.NodeFiles.HashIndex").
+-- ("Haskoin.Store.NodeFiles.HashIndex").
 --
 -- The transaction numbers rise with the height, so the block of a
 -- transaction is found by a search by halves on the bytes: 20 steps for a
@@ -164,9 +164,9 @@ import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight)
 import Haskoin.Store.Settled.Kernel.Sha256 (doubleSha256)
-import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.BlockTable (headerSize)
-import Haskoin.Validation.NodeFiles.HashIndex (HashIndex, firstRow, hashAt, indexHashes)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.BlockTable (headerSize)
+import Haskoin.Store.NodeFiles.HashIndex (HashIndex, firstRow, hashAt, indexHashes)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 
 -- | A settled block of the main chain: what the table of blocks keeps of

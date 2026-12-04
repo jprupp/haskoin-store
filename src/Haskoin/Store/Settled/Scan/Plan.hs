@@ -70,8 +70,16 @@ import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHas
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), recordCount)
 import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), Capacity, UndoPlace (..), capacityBytes, roomFor)
-import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock, chainBlocks, chainByFile, chainTip)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap
+  ( ChainBlock (..),
+    ChainMap,
+    LinkedBlock (..),
+    chainBlock,
+    chainBlocks,
+    chainByFile,
+    chainTip,
+  )
 import Haskoin.Store.Settled.Node.BlocksFolder (checksumSize)
 import Haskoin.Store.Settled.Scan.Record (TxRecord)
 

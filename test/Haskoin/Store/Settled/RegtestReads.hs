@@ -38,10 +38,10 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Haskoin.Block.Common (BlockHash)
 import Haskoin.Store.Settled.Hex (blockHash)
-import Haskoin.Validation.NodeFiles (BlockRecord, FileError, Place (..), Walk (..), XorKey, blockRecords, bytesFile, xorKey)
+import Haskoin.Store.NodeFiles (BlockRecord, FileError, Place (..), Walk (..), XorKey, blockRecords, bytesFile, xorKey)
 import Haskoin.Store.Settled.Node.BlocksFolder (Survey (..), openBlocksFolder, surveyFolder)
-import Haskoin.Validation.NodeFiles.ChainMap (ChainMap, bestChain)
-import Haskoin.Validation.NodeFiles (UndoRecord, undoRecords)
+import Haskoin.Store.NodeFiles.ChainMap (ChainMap, bestChain)
+import Haskoin.Store.NodeFiles (UndoRecord, undoRecords)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks, filesOfChain)
 import Haskoin.Network.Constants (btcRegTest)

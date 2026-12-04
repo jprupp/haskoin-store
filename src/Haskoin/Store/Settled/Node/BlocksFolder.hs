@@ -15,8 +15,8 @@
 --
 -- This is the input and output of the readers of the node's files, and
 -- nothing else. What the bytes mean is in the pure modules
--- "Haskoin.Validation.NodeFiles", "Haskoin.Validation.NodeFiles" and
--- "Haskoin.Validation.NodeFiles.ChainMap", which read through the two actions of a
+-- "Haskoin.Store.NodeFiles", "Haskoin.Store.NodeFiles" and
+-- "Haskoin.Store.NodeFiles.ChainMap", which read through the two actions of a
 -- t'File'. Here these actions are a seek and a read of a file that is open
 -- for reading only.
 --
@@ -48,7 +48,7 @@
 --
 -- A mainnet node has a million blocks, so the survey keeps no value for
 -- each: a walk packs its records in arrays as it goes, and the tree and
--- the pairing hold arrays too ("Haskoin.Validation.NodeFiles.ChainMap"). The
+-- the pairing hold arrays too ("Haskoin.Store.NodeFiles.ChainMap"). The
 -- survey of a mainnet node of 913,000 blocks took 3.3 GB when it kept
 -- lists and maps.
 --
@@ -105,9 +105,9 @@ import Data.Word (Word32)
 import Foreign.Ptr (plusPtr)
 import Haskoin.Store.Attempt (Attempt, attempt, io, mapFailure, orFail, runAttempt)
 import Haskoin.Store.Settled.Kernel.Scan (unmask)
-import Haskoin.Validation.NodeFiles hiding (readBlock, readUndo, unmask)
-import Haskoin.Validation.NodeFiles.BlockTable (blockTable)
-import Haskoin.Validation.NodeFiles.ChainMap
+import Haskoin.Store.NodeFiles hiding (readBlock, readUndo, unmask)
+import Haskoin.Store.NodeFiles.BlockTable (blockTable)
+import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Network.Data (Network (..))
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath (stripExtension, (</>))
@@ -130,7 +130,7 @@ data BlocksFolder = BlocksFolder
     key :: !XorKey,
     -- | the four bytes that start each record of the files: those of the
     -- messages of the network on Bitcoin, and others on Bitcoin Cash
-    -- ('Haskoin.Validation.NodeFiles.diskMagic')
+    -- ('Haskoin.Store.NodeFiles.diskMagic')
     magic :: !Word32
   }
 
@@ -225,7 +225,7 @@ readBlock folder = readPlace folder BlockFile 0
 
 -- | The undo record at this place, unmasked: the undo data, then its
 -- checksum of 32 bytes. Give it to
--- 'Haskoin.Validation.NodeFiles.checkUndo'.
+-- 'Haskoin.Store.NodeFiles.checkUndo'.
 readUndo :: BlocksFolder -> Place -> IO ByteString
 readUndo folder = readPlace folder UndoFile checksumSize
 
@@ -253,8 +253,8 @@ data Survey = Survey
   { -- | the blocks of the block files, linked
     tree :: !BlockTree,
     -- | The undo records of the blocks. Give both to
-    -- 'Haskoin.Validation.NodeFiles.ChainMap.bestChain' or to
-    -- 'Haskoin.Validation.NodeFiles.ChainMap.chainTo' for the main chain.
+    -- 'Haskoin.Store.NodeFiles.ChainMap.bestChain' or to
+    -- 'Haskoin.Store.NodeFiles.ChainMap.chainTo' for the main chain.
     pairing :: !Pairing,
     -- | the count of undo records in all the undo files
     undoCount :: !Int,
@@ -283,7 +283,7 @@ describeSurveyError = \case
 
 -- | Walks every undo file, then every block file, links the blocks and
 -- pairs them with their undo records. See the head of the module for the
--- order of the walks, and "Haskoin.Validation.NodeFiles.ChainMap" for the pairing.
+-- order of the walks, and "Haskoin.Store.NodeFiles.ChainMap" for the pairing.
 surveyFolder ::
   -- | How many files are read at once. A walk waits for the disk, so more
   -- than the count of cores is useful on a fast drive.
@@ -379,7 +379,7 @@ pairWhole folder blocks number records = do
   evaluate (force pairing)
 
 -- | Pairs one file again by the checksums, when
--- 'Haskoin.Validation.NodeFiles.checkUndo' has refused an undo record
+-- 'Haskoin.Store.NodeFiles.checkUndo' has refused an undo record
 -- of that file: the pairing by order was wrong for it. The undo file is
 -- read whole, as it is now.
 pairAgain ::

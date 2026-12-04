@@ -215,7 +215,7 @@ import Haskoin.Node.Download
 import Haskoin.Store.Settled.Build.Drive (removeIfThere, syncFile, syncFolder, writeDurably)
 import Haskoin.Store.Settled.Node.BlocksFolder (Kind (..), fileName, pooled)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (diskMagic, undoRecordBytes)
+import Haskoin.Store.NodeFiles (diskMagic, undoRecordBytes)
 import NQE (withPublisher)
 import Network.Socket (SockAddr)
 import System.Directory

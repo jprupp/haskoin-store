@@ -179,7 +179,7 @@ import Haskoin.Store.Settled.Node.BlocksFolder
     surveyFolder,
     withNodeFile,
   )
-import Haskoin.Validation.NodeFiles
+import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
     End (..),
     Place (..),
@@ -188,7 +188,7 @@ import Haskoin.Validation.NodeFiles
     blockRecords,
     undoRecords,
   )
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
 import System.Directory
   ( createDirectoryIfMissing,
     doesFileExist,

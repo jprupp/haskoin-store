@@ -13,7 +13,7 @@ import Haskoin.Block.Common (blockHashToHex)
 import Haskoin.Store.Settled.Hex (blockHash)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), Capacity (..), UndoPlace (..))
-import Haskoin.Validation.NodeFiles.ChainMap
+import Haskoin.Store.NodeFiles.ChainMap
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads
 import Haskoin.Store.Settled.Scan.Plan

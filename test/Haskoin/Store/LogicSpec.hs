@@ -7,6 +7,7 @@ import Data.Serialize (encode)
 import Database.RocksDB (columnFamilies)
 import Haskoin
   ( Block (..),
+    BlockHeader (..),
     NFToken (..),
     Network (..),
     OutPoint (..),
@@ -19,6 +20,7 @@ import Haskoin
     bchRegTest,
     btcRegTest,
     eitherToMaybe,
+    nullOutPoint,
     encodeTokenPrefix,
     scriptToAddressBS,
     sha256,
@@ -31,7 +33,9 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), catOutCF, catTxCF, ho
 import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Logic (PreparedBlock (..), PreparedTx (..), prepareBlock)
+import Haskoin.Block.Merkle (buildMerkleRoot)
+import Haskoin.Store.Logic (PreparedBlock (..), PreparedTx (..), UndoMismatch (..), blockUndoChanges, prepareBlock)
+import Haskoin.Validation.Common (CoinChanges (..), Utxo (..))
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -121,6 +125,21 @@ spec = describe "the rules of the chain" $ do
         tokenFamilies db `shouldReturn` kept
         chainFamilies db `shouldReturn` familiesBefore
 
+  describe "blockUndoChanges" $
+    it "refuses undo data of another shape than the block, and coins without height" $ do
+      let output = TxOut 70000 ("\x76\xa9\x14" <> B.replicate 20 3 <> "\x88\xac")
+          coin = Utxo output 7 True
+          undo = [[coin, Utxo (TxOut 5000 "\x51") 10 True]]
+      blockUndoChanges btcRegTest 10 spender [] `shouldBe` Left (UndoTxCountMismatch 1 0)
+      blockUndoChanges btcRegTest 10 spender [[coin]] `shouldBe` Left (UndoInputCountMismatch 1)
+      blockUndoChanges btcRegTest 10 spender [[Utxo output 0 True, coin]] `shouldBe` Left (HeightUnknown 1 0)
+      blockUndoChanges btcRegTest 10 spender undo
+        `shouldBe` Right
+          CoinChanges
+            { spent = [(earlier, coin)],
+              created = [(OutPoint (txHash spending) 0, Utxo (TxOut 100 "\x52") 10 False)]
+            }
+
   describe "prepareBlock" $
     modifyMaxSuccess (const 50) $
       it "gives the hash of each transaction, the order of sortTxs, and the size and weight of the block" $
@@ -161,3 +180,26 @@ payments = do
       chained _ [] = []
       chained prev (x : xs) = let t = tx prev x in t : chained (Just t) xs
   return (reverse (chained Nothing (zip [0 :: Int ..] seeds)))
+
+-- | A block of a coinbase and one transaction that spends two coins, the
+-- second of which the coinbase made.
+spender :: Block
+spender = Block header [spenderCoinbase, spending]
+  where
+    root =
+      either (const (sha256 ("no root" :: B.ByteString))) id $
+        buildMerkleRoot (map txHash [spenderCoinbase, spending])
+    header = BlockHeader 1 "0000000000000000000000000000000000000000000000000000000000000001" root 0 0 0
+
+-- | The coinbase of 'spender'.
+spenderCoinbase :: Tx
+spenderCoinbase = Tx 1 [TxIn nullOutPoint "\x01\x05" 0xffffffff] [TxOut 5000 "\x51"] [] 0
+
+-- | The transaction of 'spender' that spends a coin of an earlier block
+-- and one of the coinbase.
+spending :: Tx
+spending = Tx 2 [TxIn earlier "" 0, TxIn (OutPoint (txHash spenderCoinbase) 0) "" 0] [TxOut 100 "\x52"] [] 0
+
+-- | The coin of an earlier block that 'spending' spends.
+earlier :: OutPoint
+earlier = OutPoint (TxHash (sha256 ("earlier" :: B.ByteString))) 3

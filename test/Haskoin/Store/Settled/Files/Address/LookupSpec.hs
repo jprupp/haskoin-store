@@ -23,7 +23,7 @@ import Haskoin.Store.Settled.Files.Address.Lookup
 import Haskoin.Store.Settled.Files.Address.Record
 import Haskoin.Store.Settled.Files.Sorted (FirstKeys, collect)
 import Haskoin.Store.Settled.Hex (hex)
-import Haskoin.Validation.NodeFiles (File, bytesFile)
+import Haskoin.Store.NodeFiles (File, bytesFile)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)

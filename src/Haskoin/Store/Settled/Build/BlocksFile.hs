@@ -38,7 +38,7 @@
 -- == The undo record of a block of a doubt
 --
 -- The map gives a block of a doubt
--- ('Haskoin.Validation.NodeFiles.ChainMap.Doubt') an undo record that can be
+-- ('Haskoin.Store.NodeFiles.ChainMap.Doubt') an undo record that can be
 -- the one of its rival. Step 2 found the right one when it scanned the
 -- block, and left it in a file, as a
 -- t'Haskoin.Store.Settled.Build.ScanFiles.SettledUndo': the table takes the
@@ -63,8 +63,8 @@ import Data.Vector.Unboxed qualified as VU
 import Haskoin.Block.Headers (headerWork)
 import Haskoin.Store.Settled.Build.ScanFiles (SettledUndo (..))
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockEntry)
-import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlocks, chainLength)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlocks, chainLength)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 
 -- | The sums of a count over the blocks below each height: the count of

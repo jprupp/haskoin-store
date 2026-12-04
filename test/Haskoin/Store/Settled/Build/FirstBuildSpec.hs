@@ -25,7 +25,7 @@ import Haskoin.Store.Settled.Build.Step (Step (..))
 import Haskoin.Store.Settled.Files.Manifest (manifestPath)
 import Haskoin.Store.Settled.Hex (blockHash)
 import Haskoin.Store.Settled.Node.BlocksFolder (SurveyError (..))
-import Haskoin.Validation.NodeFiles.ChainMap (MapError (..))
+import Haskoin.Store.NodeFiles.ChainMap (MapError (..))
 import Haskoin.Store.Settled.RegtestData
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath ((</>))

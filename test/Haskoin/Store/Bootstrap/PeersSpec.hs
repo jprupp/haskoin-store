@@ -26,7 +26,7 @@ import Data.Word (Word32, Word64, Word8)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin qualified as H
 import Haskoin.Store.Integration.Image (podmanReady)
-import Haskoin.Validation.NodeFiles (diskMagic)
+import Haskoin.Store.NodeFiles (diskMagic)
 import System.Mem (performMajorGC)
 import GHC.Clock (getMonotonicTime)
 import Haskoin

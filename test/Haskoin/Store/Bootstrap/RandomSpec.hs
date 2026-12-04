@@ -30,7 +30,7 @@ import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Settled.RegtestData (withFolderOf)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (blockRecordBytes, undoRecordBytes)
+import Haskoin.Store.NodeFiles (blockRecordBytes, undoRecordBytes)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)

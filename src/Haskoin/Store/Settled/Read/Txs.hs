@@ -119,7 +119,7 @@ import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
 import Haskoin.Store.Settled.Files.Txids (idPrefix)
 import Haskoin.Store.Settled.Kernel.Sha256 (doubleSha256)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (Place (..), checkUndo, decodeUndo)
+import Haskoin.Store.NodeFiles (Place (..), checkUndo, decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..))
 import Haskoin.Store.Settled.Read.Index

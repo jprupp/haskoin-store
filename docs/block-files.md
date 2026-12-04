@@ -52,7 +52,7 @@ The shared words (store, node, the chain, the tip) are in
 A block record is four bytes of magic, the length of the block, and the
 block. An undo record is the magic, the length, the undo data, and a
 checksum of 32 bytes over the hash of the parent block and the undo data.
-The bytes come from `Haskoin.Validation.NodeFiles` of haskoin-core, which
+The bytes come from `Haskoin.Store.NodeFiles`, which
 reads and writes the records of both nodes. Where the nodes differ:
 
 | | Bitcoin Core 32.1 | Bitcoin Cash Node 29.2.0 |

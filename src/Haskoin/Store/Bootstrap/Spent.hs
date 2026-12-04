@@ -56,7 +56,7 @@ import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt, blo
 import Haskoin.Store.Settled.Files.Spenders (noSpender)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), readBlock, readUndo)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (checkUndo, decodeUndo)
+import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
 import System.IO (IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 
 -- | How what an undo record says of an output differs from the output.

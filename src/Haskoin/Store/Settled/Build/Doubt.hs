@@ -10,7 +10,7 @@
 -- Portability : POSIX
 --
 -- The undo record of a block whose record the files of the node do not
--- settle: a block of a 'Haskoin.Validation.NodeFiles.ChainMap.Doubt'.
+-- settle: a block of a 'Haskoin.Store.NodeFiles.ChainMap.Doubt'.
 --
 -- == The problem
 --

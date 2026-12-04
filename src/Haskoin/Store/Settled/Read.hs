@@ -182,7 +182,7 @@ import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxOut (..))
 import Haskoin.Util (eitherToMaybe)
-import Haskoin.Validation.NodeFiles.BlockTable (headerSize)
+import Haskoin.Store.NodeFiles.BlockTable (headerSize)
 
 -- | One generation of settled files, open: see the head of the module.
 data Generation = Generation

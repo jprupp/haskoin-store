@@ -110,7 +110,7 @@ import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..), Blocks, blockAt)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), pooled, readBlock, readUndo)
 import Haskoin.Validation.BitcoinCashNode.Transaction (firstTokenHeight)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (checkUndo, decodeUndo)
+import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
 
 -- | What the tokens of some transactions leave in the four indexes.
 data Tokens = Tokens

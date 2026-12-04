@@ -15,7 +15,7 @@ import Data.List (sort)
 import Data.Vector.Storable qualified as VS
 import Haskoin.Store.Settled.Kernel.Scan (Refusal (..), ScanError (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords (Batch (..))
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Node.BlocksFolder
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads

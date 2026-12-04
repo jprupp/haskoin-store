@@ -71,8 +71,8 @@ import Haskoin.Store.Settled.Node.BlocksFolder
     surveyFolder,
     withNodeFile,
   )
-import Haskoin.Validation.NodeFiles (Place (..), checkUndo, decodeUndo, readBlock, undoBytes, undoChecksum)
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
+import Haskoin.Store.NodeFiles (Place (..), checkUndo, decodeUndo, readBlock, undoBytes, undoChecksum)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
 import Haskoin.Validation.UtxoHash (addRawCoin, emptyUtxoHash, utxoCommitment)
 
 -- | A coin of the model: amount, script, height, position in its block.

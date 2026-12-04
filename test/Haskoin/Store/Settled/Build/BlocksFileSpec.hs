@@ -12,8 +12,8 @@ import Haskoin.Store.Settled.Build.BlocksFile
 import Haskoin.Store.Settled.Build.Runs
 import Haskoin.Store.Settled.Build.ScanFiles (SettledUndo (..), totalsFile)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
-import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.ChainMap (ChainMap)
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
 import Haskoin.Store.Settled.RegtestData (blocksFolder)
 import Haskoin.Store.Settled.RegtestReads (chainOf)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))

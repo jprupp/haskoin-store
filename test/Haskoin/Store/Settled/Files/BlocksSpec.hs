@@ -18,7 +18,7 @@ import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Store.Settled.Files.Blocks
 import Haskoin.Store.Settled.Hex (blockHash, hex)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHeader)
 import Test.Hspec

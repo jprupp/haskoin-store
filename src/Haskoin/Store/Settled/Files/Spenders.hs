@@ -69,7 +69,7 @@ import Data.ByteString qualified as BS
 import Data.Serialize.Get (getWord32le, runGet)
 import Data.Serialize.Put (putWord32le, runPut)
 import Data.Word (Word32, Word64)
-import Haskoin.Validation.NodeFiles (File (..))
+import Haskoin.Store.NodeFiles (File (..))
 
 -- | Bytes of a record.
 spenderSize :: Int

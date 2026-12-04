@@ -32,7 +32,7 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlock)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTxOut)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles
+import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
     End (..),
     Place (..),

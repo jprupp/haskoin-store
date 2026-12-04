@@ -25,8 +25,8 @@ import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords
-import Haskoin.Validation.NodeFiles.ChainMap (ChainMap)
-import Haskoin.Validation.NodeFiles (undoChecksum)
+import Haskoin.Store.NodeFiles.ChainMap (ChainMap)
+import Haskoin.Store.NodeFiles (undoChecksum)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (chainOf, filesOf)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey)

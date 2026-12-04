@@ -85,7 +85,7 @@ import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin.Store.Settled.Files.Address.Record
 import Haskoin.Store.Settled.Files.Sorted (FirstKeys, Span (..), blockOf, blockSize)
-import Haskoin.Validation.NodeFiles (File (..))
+import Haskoin.Store.NodeFiles (File (..))
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..))
 
 -- | The record of an address, as a lookup found it in a file.

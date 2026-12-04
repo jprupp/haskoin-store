@@ -46,7 +46,7 @@ import Haskoin.Validation.Common (Utxo (..))
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.RegtestData (changeByte)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Data.ByteString qualified as B
 import System.Directory (listDirectory)
 import System.FilePath ((</>))

@@ -66,7 +66,7 @@ import Haskoin.Store.Database.Types
     FileInfoKey (..),
     LastFileKey (..),
   )
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 
 -- | What the database holds of the block files: 'Nothing' for a database
 -- that has none yet.

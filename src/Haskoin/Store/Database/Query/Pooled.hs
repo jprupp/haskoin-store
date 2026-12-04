@@ -165,7 +165,7 @@ import Haskoin.Store.Database.Types
   )
 import Haskoin.Store.Web.Pieces (pieced)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (decodeUndo)
+import Haskoin.Store.NodeFiles (decodeUndo)
 
 -- | What a mempool has, as much as the queries need of it. Each function
 -- answers about the pool as it is when asked: one that goes with a block

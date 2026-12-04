@@ -196,7 +196,7 @@ write, reorganise or be stopped: the bootstrap works on its own copy.
 
 The files hold the blocks in the order in which they arrived, with stale
 blocks among them. The map
-(`Haskoin.Validation.NodeFiles.ChainMap` of haskoin-core) links the blocks
+(`Haskoin.Store.NodeFiles.ChainMap`) links the blocks
 by the hash of the block before, and pairs each with its undo record.
 
 The chain of the bootstrap is the chain of the node's best block, when the

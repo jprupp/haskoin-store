@@ -119,8 +119,8 @@ import Data.Vector.Storable qualified as VS
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32)
 import Haskoin.Block.Common (BlockHeight)
-import Haskoin.Validation.NodeFiles (Place (..))
-import Haskoin.Validation.NodeFiles.ChainMap (LinkedBlock (..))
+import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles.ChainMap (LinkedBlock (..))
 import Haskoin.Store.Settled.Scan.Plan (FileBlocks, fileBlocks, recordsEnd, recordsPeak, undoEnd)
 
 -- | What the first build may take from the machine.

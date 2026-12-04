@@ -163,7 +163,7 @@ import Haskoin.Store.Settled.Kernel.Coins
 import Haskoin.Store.Settled.Kernel.Scan (unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortRecords)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder (..), Kind (..), fileName, pooled)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Crypto.EcMultiset qualified as Ecmh
 import Haskoin.Crypto.MuHash qualified as MuHash
 import Haskoin.Validation.UtxoHash (UtxoCommitment (..), commitmentToHex, isBip30Unspendable)

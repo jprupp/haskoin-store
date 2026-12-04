@@ -43,7 +43,7 @@
 -- 'scanRecords' is the reference of
 -- "Haskoin.Store.Settled.Kernel.ScanRecords": the records of step 2 of the
 -- first build, from a block and its undo record. It decodes the undo
--- data with "Haskoin.Validation.NodeFiles", asks haskoin-core whether a
+-- data with "Haskoin.Store.NodeFiles", asks haskoin-core whether a
 -- script has an address ("Haskoin.Store.Settled.Scan.AddressKey"), and sums the
 -- amounts in whole numbers of any size. Besides what makes bytes a
 -- block, it demands what the kernel demands of the undo record:
@@ -87,7 +87,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Validation.Common (Utxo (..))
-import Haskoin.Validation.NodeFiles (checkUndo, decodeUndo)
+import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.Record

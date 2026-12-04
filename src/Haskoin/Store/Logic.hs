@@ -105,6 +105,8 @@ module Haskoin.Store.Logic
     -- * With validation
     acceptBlock,
     disconnectBlock,
+    UndoMismatch (..),
+    blockUndoChanges,
 
     -- * What a block needs worked out once
     PreparedBlock (..),
@@ -135,6 +137,7 @@ import Haskoin
   ( Address,
     Block (..),
     BlockHash,
+    ChainFamily (..),
     BlockHeader (..),
     BlockHeight,
     BlockNode (..),
@@ -178,11 +181,15 @@ import Haskoin.Validation
     lockTimeHeights,
     withUtxoHash,
   )
-import Haskoin.Validation.NodeFiles (blockUndoChanges, decodeUndo)
+import Haskoin.Store.NodeFiles (decodeUndo)
+import Haskoin.Validation.BitcoinCashNode.Block (BlockChanges (..), applyBlockBelowAnchor)
+import Haskoin.Validation.BitcoinCore.Block (BlockCoins (..))
+import Haskoin.Validation.BitcoinCore.Block qualified as CoreBlock
+import Haskoin.Validation.BitcoinCore.Transaction (isCoinBase)
 import Haskoin.Validation.UtxoHash (disconnectCoins)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Validation.Common (CoinChanges (..), Utxo (..))
-import Haskoin.Validation.NodeFiles (Place (..), undoFromChanges)
+import Haskoin.Validation.Common (CoinChanges (..), Utxo (..), UtxoView)
+import Haskoin.Store.NodeFiles (Place (..), undoFromChanges)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Types (BalVal (..), BlockFileVal (..), TokBalVal (..), addTokBalVal)
 import Haskoin.Store.Database.Writer
@@ -349,7 +356,7 @@ importBlock wr b n = do
 --
 -- 5. __Keep__ the block and its undo data in the block files. The undo
 --    data is made from the changes of validation
---    ('Haskoin.Validation.NodeFiles.undoFromChanges').
+--    ('Haskoin.Store.NodeFiles.undoFromChanges').
 --
 -- 6. With the batch of the block go the state of the rules after it, the
 --    hash of the coin set for a store that carries it, and from which
@@ -1086,3 +1093,68 @@ txDataAddresses wr t =
 -- | Outputs spent by a transaction, without the null outpoint of a coinbase.
 prevOuts :: Tx -> [OutPoint]
 prevOuts tx = filter (/= nullOutPoint) (map (.outpoint) tx.inputs)
+
+-- | Why a block and an undo record cannot give the changes of the block
+-- ('blockUndoChanges').
+data UndoMismatch
+  = -- | its count of entries is not the count of transactions of the block
+    -- but the coinbase: the record is not this block's
+    UndoTxCountMismatch !Int !Int
+  | -- | the entry of the transaction at this index of the block holds
+    -- another count of coins than its inputs: the record is not this
+    -- block's
+    UndoInputCountMismatch !Int
+  | -- | a coin of the undo data has no height (undo data of before Bitcoin
+    -- Core 0.15): the transaction index in the block and the input
+    HeightUnknown !Int !Int
+  | -- | the block does not connect with these coins, as its chain applies
+    -- it: the reason of the validation of haskoin-core
+    UndoBlockRefused !String
+  deriving (Eq, Show)
+
+-- | The t'CoinChanges' of a block from its undo data, at its height, for
+-- 'disconnectBlock': the same as the block functions of the chain give
+-- with a set of coins ('Haskoin.Validation.BitcoinCore.Block.applyBlock',
+-- 'Haskoin.Validation.BitcoinCashNode.Block.applyBlockBelowAnchor', which
+-- this calls with the coins of the undo data and which check the Merkle
+-- root), with no set of coins. Refused: undo data of another shape than
+-- the block, and a coin without a height. It goes with the validation of
+-- the store.
+blockUndoChanges :: Network -> BlockHeight -> Block -> [[Utxo]] -> Either UndoMismatch CoinChanges
+blockUndoChanges net height block undo = do
+  let txs = filter (not . isCoinBase) block.txs
+  unless (length txs == length undo) (Left (UndoTxCountMismatch (length txs) (length undo)))
+  sequence_
+    [ do
+        unless (length t.inputs == length coins) (Left (UndoInputCountMismatch k))
+        case [j | (j, c) <- zip [0 ..] coins, c.height == 0] of
+          j : _ -> Left (HeightUnknown k j)
+          [] -> Right ()
+    | (k, t, coins) <- zip3 [1 ..] txs undo
+    ]
+  case net.chain of
+    Bitcoin ->
+      either
+        (Left . UndoBlockRefused . show)
+        (\c -> Right (CoinChanges c.spent c.created))
+        (CoreBlock.applyBlock view height block)
+    BitcoinCash ->
+      either
+        (Left . UndoBlockRefused . show)
+        (\c -> Right (CoinChanges c.spent c.created))
+        (applyBlockBelowAnchor height view block)
+  where
+    view = undoView block undo
+
+-- | The coins that the inputs of a block spend, from its undo data, as a
+-- view for the block functions of a chain. Inputs beyond the undo data
+-- have no coin.
+undoView :: Block -> [[Utxo]] -> UtxoView
+undoView block undo = \op -> HashMap.lookup op table
+  where
+    table =
+      HashMap.fromList
+        [ (i.outpoint, c)
+        | (t, coins) <- zip (filter (not . isCoinBase) block.txs) undo,
+          (i, c) <- zip t.inputs coins
+        ]

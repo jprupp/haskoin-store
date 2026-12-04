@@ -195,7 +195,7 @@ import Haskoin
   )
 import Haskoin.Store.BlockFiles (FileInfo)
 import Haskoin.Store.Common (Replaced)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData,

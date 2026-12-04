@@ -66,7 +66,7 @@ import Data.Maybe (listToMaybe)
 import Data.Serialize.Get (getWord32le, runGet)
 import Data.Serialize.Put (putWord32le, runPut)
 import Data.Word (Word32)
-import Haskoin.Validation.NodeFiles (File (..))
+import Haskoin.Store.NodeFiles (File (..))
 import Haskoin.Store.Settled.Scan.BuildRecord (TxPlace (..))
 
 -- | Bytes of a record.

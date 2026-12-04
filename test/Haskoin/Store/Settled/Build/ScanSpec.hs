@@ -29,9 +29,9 @@ import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (Refusal (..), ScanError (..))
 import Haskoin.Store.Settled.Kernel.ScanRecords (UndoPlace (..))
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Settled.Node.BlocksFolder (Survey (..), openBlocksFolder)
-import Haskoin.Validation.NodeFiles.ChainMap (ChainBlock (..), Doubt (..), Pairing (..), bestChain, chainBlock)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), Doubt (..), Pairing (..), bestChain, chainBlock)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey)
 import Haskoin.Store.Settled.Scan.BuildRecord

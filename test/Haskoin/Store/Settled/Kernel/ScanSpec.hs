@@ -23,8 +23,8 @@ import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Haskoin.Block.Common (Block (..))
 import Haskoin.Store.Settled.Hex (hex, key)
 import Haskoin.Store.Settled.Kernel.Scan
-import Haskoin.Validation.NodeFiles (noXorKey, xorKey)
-import Haskoin.Validation.NodeFiles qualified as BlockFiles
+import Haskoin.Store.NodeFiles (noXorKey, xorKey)
+import Haskoin.Store.NodeFiles qualified as BlockFiles
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.RegtestReads (loadKey)
 import Haskoin.Store.Settled.Scan.ByHand

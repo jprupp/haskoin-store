@@ -131,7 +131,7 @@ import Haskoin.Store.Settled.Read.Index (Index)
 import Haskoin.Store.Settled.Scan.AddressKey (addressKey)
 import Haskoin.Store.Settled.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Store.TipLayer.Rules (Delta, isNoDelta, negateDelta)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import System.FilePath ((</>))
 import System.IO (Handle, IOMode (ReadMode), SeekMode (AbsoluteSeek), hSeek, withBinaryFile)
 

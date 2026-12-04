@@ -185,7 +185,7 @@ import Haskoin.Store.BlockFiles (Kind (..), fileName)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.Image (bchnBin, coreBin, podmanReady, testImage)
-import Haskoin.Validation.NodeFiles
+import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
     Place (..),
     UndoRecord (..),

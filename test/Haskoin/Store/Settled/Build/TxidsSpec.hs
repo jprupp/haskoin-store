@@ -31,7 +31,7 @@ import Haskoin.Store.Settled.Build.TxidsPlan (Plan (..))
 import Haskoin.Store.Settled.Files.Sorted (FirstKeys, loadKeys)
 import Haskoin.Store.Settled.Files.Txids (candidates, idPrefix, txidKeySize)
 import Haskoin.Store.Settled.Hex (blockHash, hex, txHash)
-import Haskoin.Validation.NodeFiles (File, bytesFile)
+import Haskoin.Store.NodeFiles (File, bytesFile)
 import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Build.Runs (foldersIn, scanRegtest, stepSettings, writtenFiles)
 import Haskoin.Store.Settled.Build.Scan (releaseParts)

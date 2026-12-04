@@ -10,7 +10,7 @@ where
 
 import Data.ByteString (ByteString)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Haskoin.Validation.NodeFiles (File (..), bytesFile)
+import Haskoin.Store.NodeFiles (File (..), bytesFile)
 
 -- | A file with these bytes, and the action that gives its reads so far,
 -- in their order: the offset and the count of bytes that each asked for.

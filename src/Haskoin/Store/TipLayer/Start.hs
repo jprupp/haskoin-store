@@ -92,7 +92,7 @@ import Haskoin.Validation
     genesisState,
   )
 import Haskoin.Validation.BitcoinCashNode.Abla (blockAblaState)
-import Haskoin.Validation.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (Place (..))
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
