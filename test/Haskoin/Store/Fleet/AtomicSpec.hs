@@ -12,11 +12,11 @@ import Database.Redis qualified as Redis
 import Haskoin.Store.Explicit
 import Haskoin.Store.Fleet.Atomic
 import Haskoin.Store.Fleet.Atomic.Redis
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (withContainer)
 import Test.QuickCheck
 

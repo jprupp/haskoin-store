@@ -35,11 +35,11 @@ import Haskoin.Store.Fleet (Time, empty, live, mayReport, move, report)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Pool qualified as P
 import Haskoin.Store.Fleet.Redis
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (withContainer)
 import Test.QuickCheck
 

@@ -184,7 +184,7 @@ import Haskoin.Store.Fleet.XPub (cacheHave, xpubId)
 import Haskoin.Store.BlockFiles (Kind (..), fileName)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
+import Haskoin.Store.Integration.Image (bchnBin, coreBin, podmanReady, testImage)
 import Haskoin.Validation.NodeFiles
   ( BlockRecord (..),
     Place (..),
@@ -220,7 +220,6 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),

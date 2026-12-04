@@ -61,6 +61,7 @@ import Database.RocksDB.Query (insertOp, matchingAsListCF, retrieve, writeBatch)
 import Haskoin
 import Haskoin.Node (LogLevel (..), Logger (..), chainGetBlock, withConnection)
 import Haskoin.Node qualified as N
+import Haskoin.Store.Integration.Image (podmanReady)
 import NQE (withPublisher)
 import Haskoin.Store
   ( Store (..),
@@ -109,7 +110,6 @@ import Haskoin.Validation.BitcoinCore.Block qualified as Core
 import Haskoin.Validation.BitcoinCore.Transaction qualified as CoreTx
 import System.FilePath ((</>))
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (PodSpec (..), pod, withPod)
 
 spec :: Spec

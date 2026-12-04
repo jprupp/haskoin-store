@@ -44,12 +44,12 @@ import Haskoin
 import Haskoin.Store hiding (Refused)
 import Haskoin.Store.Fleet.Keeper (ProofEntry (..), isKeeper, keeperProofs, proofValue)
 import Haskoin.Store.Fleet.Member (Member (..), memberProof, memberProofIds, memberSettled, memberSubmit)
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Keeper (Verdict (..))
 import Haskoin.Store.MempoolSpec (Bed (..), withBed, withBedOf, withMember, withMemberOf)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (ContainerSpec (..))
 import Haskoin.Store.Scripted (payScript, testKey)
 import Haskoin.Validation.BitcoinCashNode.Mempool.DoubleSpendProof (DoubleSpendProof (..), DspId (..))

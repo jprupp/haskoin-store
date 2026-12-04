@@ -25,6 +25,7 @@ import Data.Text (Text)
 import Data.Word (Word32, Word64, Word8)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import Haskoin qualified as H
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Validation.NodeFiles (diskMagic)
 import System.Mem (performMajorGC)
 import GHC.Clock (getMonotonicTime)
@@ -53,7 +54,6 @@ import Network.Socket (SockAddr)
 import System.Log.FastLogger (fromLogStr)
 import System.IO (Handle, IOMode (..), hClose, hFlush, openBinaryFile, stdout)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
 
 spec :: Spec

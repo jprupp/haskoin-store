@@ -88,6 +88,7 @@ import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
 import Haskoin.Store.Ingest.Run (IngestState (..), ingestState)
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Valkey (redisContainer)
@@ -109,7 +110,6 @@ import Network.HTTP.Client (HttpException)
 import System.IO (hPutStrLn, stderr)
 import System.Timeout (timeout)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), containerName, pod, podman, withPod)
 
 spec :: Spec

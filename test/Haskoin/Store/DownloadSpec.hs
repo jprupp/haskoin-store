@@ -40,6 +40,7 @@ import Haskoin
 import Haskoin.Node (Conduits (..), LogLevel (..), Logger (..), withConnection)
 import Haskoin.Store
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node hiding (nodeNetwork)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
@@ -48,7 +49,6 @@ import System.Mem (performMajorGC)
 import System.FilePath ((</>))
 import System.Timeout (timeout)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), pod, withPod)
 
 spec :: Spec

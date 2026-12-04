@@ -90,6 +90,7 @@ import Haskoin.Store.Fleet.XPub
   )
 import Haskoin.Store.Histories (openLayered, revert, run, startChain)
 import Haskoin.Store.Ingest (Verdict (..))
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Logic (importBlock)
 import Haskoin.Store.TestBlocks (script)
@@ -97,7 +98,6 @@ import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer (Answer (..), Settings (..), defaultSettings, retryAfter)
 import Haskoin.Store.XPub.Lock (Lock (..), LockConfig (..), Taken (..), defaultLockConfig, redisLock)
 import Haskoin.Store.XPub.Service (Session (..), xpubAsk)
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck

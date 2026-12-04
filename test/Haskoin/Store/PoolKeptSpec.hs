@@ -45,6 +45,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Database.Redis qualified as Redis
 import Haskoin (ChainFamily (..), Network (..), Tx, txHash, txHashToHex)
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, arr, getJSON)
@@ -53,7 +54,6 @@ import Haskoin.Store.Startup (redisConnectInfo)
 import System.Directory (copyFileWithMetadata, createDirectory, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (ContainerSpec (..))
 
 spec :: Spec

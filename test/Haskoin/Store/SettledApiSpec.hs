@@ -27,6 +27,7 @@ import Haskoin.Node (LogLevel (..), Logger (..))
 import Haskoin.Store (Store, StoreConfig (..), runWebSocket, settledConfig, withStore)
 import Haskoin.Store.Bootstrap (Settings (indexDir), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied)
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer)
@@ -35,7 +36,6 @@ import Haskoin.Store.IntegrationSpec (Server, arr, difference, getJSON, grantedB
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
 
 spec :: Spec

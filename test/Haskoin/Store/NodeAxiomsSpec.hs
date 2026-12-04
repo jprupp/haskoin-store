@@ -58,6 +58,7 @@ import Haskoin
     txHashToHex,
   )
 import Haskoin.Store.Ingest.Run (Feed (..))
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, submit, withBed, withBedOf)
 import Haskoin.Store.NodeRpc (RpcFailure (..), nodeFeed, nodeSession)
@@ -66,7 +67,6 @@ import Network.Socket (Socket, close)
 import Network.Socket.ByteString (recv, sendAll)
 import System.Timeout (timeout)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman (address, connectTo)
 
 spec :: Spec

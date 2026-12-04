@@ -41,6 +41,7 @@ import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, tokens, varied)
 import Haskoin.Store.Common (childKey, deriveFunction)
 import Haskoin.Store.Data (DeriveType (..))
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer)
@@ -59,7 +60,6 @@ import Network.HTTP.Client (brRead, parseRequest, responseBody, withResponse)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Hspec
-import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Podman
 
 spec :: Spec
