@@ -55,7 +55,7 @@ import Haskoin.Store.Container.Node
 import Haskoin.Store.Container.Valkey
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Network.HTTP.Client (ManagerSettings (..), defaultManagerSettings, newManager)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -248,7 +248,9 @@ nodeSpec kind = describe (show kind) $ do
           Right (MVersion _) -> return ()
           other -> expectationFailure ("the node answered " <> take 200 (show (fmap (const ()) other)))
     it "publishes its RPC on 127.0.0.1 only, for the caller's credentials" $ \w -> do
-      manager <- newManager defaultManagerSettings
+      -- no idle connection kept: Bitcoin Cash Node waits 30 seconds at its
+      -- stop for an open connection of its RPC to close
+      manager <- newManager defaultManagerSettings {managerIdleConnectionCount = 0}
       let url = "http://127.0.0.1:" <> show w.rpcPort <> "/"
       count <- rpcCall manager url w.credentials "getblockcount" [] >>= orFail
       count `shouldSatisfy` (\case Number _ -> True; _ -> False)
