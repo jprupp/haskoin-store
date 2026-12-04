@@ -21,8 +21,14 @@ starts both itself, with rootless Podman:
 4. The node is a normal node of the network: it takes peers on its
    peer-to-peer port, and connects to others.
 5. It starts Valkey the same way, on a third Unix socket.
-6. When the store stops, or dies, both containers stop cleanly by
+6. No program runs as root of its container, and none can become root
+   there: the node runs as the store's own user, Valkey as a user of its
+   own, both with no privilege at all.
+7. When the store stops, or dies, both containers stop cleanly by
    themselves.
+
+The store needs rootless Podman and a range of subordinate ids for its
+user: see [Installation](#installation).
 
 ## Words used here
 
@@ -30,7 +36,8 @@ starts both itself, with rootless Podman:
 | --- | --- |
 | **container** | A program run by Podman in a filesystem of its own, from an image. |
 | **image** | The filesystem that a container starts from, built from a **recipe** (a Containerfile). |
-| **rootless** | Podman run by an ordinary user, not by root. Root inside the container is that user outside it. |
+| **rootless** | Podman run by an ordinary user, not by root. |
+| **subordinate ids** | Ids that the system gives a user for its containers (`/etc/subuid`, `/etc/subgid`). |
 | **owner** | The store that started a container. A container never runs without its owner. |
 | **owner socket** | A Unix socket on which the owner listens, and to which the container stays connected. |
 | **run directory** | The directory of the sockets and lock files: `run/` below. |
@@ -125,17 +132,19 @@ a build that still fails can be run again, from the step that failed.
 ### Files: the store reads the node's blocks directly
 
 The node's data directory is a directory of the host, mounted in the
-container at `/data`. In rootless Podman, root in the container is the
-store's user on the host. So every file that the node writes belongs to
-the store's user, and the store reads `blocks/` with no copy and no
-change of owner (tested: the owner of `blk00000.dat` is the user who ran
-the test).
+container at `/data`. Both nodes write their block files `0600` in a
+folder `0700`, so only the owner reads them. So the node runs, inside its
+container, as the store's own user and group (`--userns=keep-id`): every
+file that it writes belongs to the store's user on the host, and the
+store reads `blocks/` with no copy and no change of owner (tested: the
+owner of `blk00000.dat` is the user who ran the test, who reads it).
 
 The options that this takes:
 
-- **No `--userns` option.** The default maps the container's root to the
-  user. `--userns=keep-id` would run the node as the user's own id
-  inside, which gains nothing here.
+- **`--userns=keep-id`.** The store's user id is the same inside the
+  container and outside, and the container's root is the first id of the
+  user's subordinate range. No process of the container runs as that root
+  (see [Users and protections](#users-and-protections)).
 - **`--security-opt label=disable`.** With SELinux enforcing, a container
   may only read files labelled for containers. Relabelling (`:Z`) would
   rewrite the label of every file of a data directory of hundreds of
@@ -150,15 +159,22 @@ Bitcoin Cash Node does not. The store reads both.
 
 ### Sockets: no port of the machine for the store
 
-Everything meets in the run directory, mounted at `/run/haskoin`:
+Everything meets in the run directory, which only the store's user can
+enter (`0700`). The node's container mounts it at `/run/haskoin`.
+Valkey's container mounts only its folder `valkey/`, open to all
+(`0777`), at the same place:
 
 | Socket | Who makes it | What it is |
 | --- | --- | --- |
 | `zmq.sock` | the node | ZeroMQ, published by the node itself |
 | `rpc.sock` | `socat` in the container | JSON-RPC, joined to the RPC port on the container's 127.0.0.1 |
 | `node-owner.sock` | the store | the owner socket of the node |
-| `valkey.sock` | Valkey | Valkey's only way in: it listens on no port |
-| `valkey-owner.sock` | the store | the owner socket of Valkey |
+| `valkey/valkey.sock` | Valkey | Valkey's only way in, `0666`: it listens on no port |
+| `valkey/valkey-owner.sock` | the store | the owner socket of Valkey |
+
+An owner socket is `0666`, so that Valkey, which runs as another id than
+the store's, can connect to it. The folders above keep every other user
+of the machine away from the sockets.
 
 The node is given the address of `zmq.sock` as each node reads it.
 Bitcoin Core takes `unix:PATH`, and refuses to start on `ipc://PATH`,
@@ -227,6 +243,98 @@ store does not poll. One call of `getblockchaininfo` then checks it. An
 answer -28 (the warm-up) there would contradict the order of the sources:
 it is reported as `NodeNotAnswering`, and the start fails, rather than
 being tried again on a timer.
+
+## Users and protections
+
+A container is a boundary, not a wall: its programs share the kernel of
+the machine. So each layer below takes something away from a program
+that an attacker took over, through the node's peer-to-peer port for one.
+
+Each layer, what it takes away, and how that is known:
+
+- **Subordinate ids.** Every id of a container but the store's own is an
+  id that no one on the machine uses. Root of a container is such an id,
+  not the store's user. `checkPodman` refuses a user without them
+  (tested).
+- **An unprivileged user inside.** The node runs as the store's user and
+  group, Valkey as the user `valkey` of its package. Neither runs as root
+  of its container, and neither can become root there (tested: the first
+  process is not uid 0, and `setpriv --reuid=0` is refused).
+- **`--cap-drop all`.** No capability, now or later: the effective and
+  the bounding sets are empty (tested).
+- **`no-new-privileges`.** A set-user-id file gives nothing (tested:
+  `NoNewPrivs` is 1).
+- **`--read-only`.** The programs write only to the folders mounted for
+  them (tested: a write to `/` is refused).
+- **Seccomp.** Podman's default filter of system calls stays on (tested:
+  `Seccomp` is 2).
+- **A limit on processes.** 2048, where the cgroups allow a limit (tested
+  where they do; see below).
+- **No network for Valkey.** Valkey has only the loopback of its own
+  namespace, and listens on no port (tested: its only interface is `lo`).
+
+SELinux is the layer not used: `label=disable` turns its separation off
+for these two containers, for the reasons in
+[Files](#files-the-store-reads-the-nodes-blocks-directly).
+
+### Who each program is on the host
+
+- **The node** is the store's own user. It has to be: it writes the
+  block files that the store reads, and both nodes write them `0600` in a
+  folder `0700`. A node that escaped its container would be the store's
+  user, with the store's files. Inside, it is no more than that user.
+- **Valkey** is an id of the store's subordinate range (on the test
+  machine, 524387), with no group of the store's user. Its folders are
+  open folders inside folders that only the store's user can enter. So a
+  Valkey that escaped its container would have neither the store's user
+  nor any of its groups, and could not even reach its own files on the
+  host. Its socket is `0666`, so that the store connects to it; the
+  folder above keeps every other user away. The store owns the folders,
+  so it removes Valkey's files as its own (tested), with no
+  `podman unshare`.
+
+An alternative for Valkey was the store's group as a supplementary group
+of Valkey, with folders `2770`. It works, and was rejected: an escaped
+Valkey could then read what the store's user leaves to its group.
+
+### What the store says it has
+
+At each start the store reads, from `/proc` of the host, what the kernel
+enforces on the first process of each container (`Protections`): its
+user and group on the host, its capabilities, `NoNewPrivs`, seccomp,
+whether its root is read-only, its network interfaces and the limit on
+its processes. The caller logs it. It is what is in force, not what was
+asked for.
+
+The limit on processes needs a cgroup of the container's own. Rootless,
+with no systemd of the user (Podman then falls back to the `cgroupfs`
+manager), the runtime makes no cgroup where the user's cgroup is not
+delegated, and then refuses every limit: crun says "cannot set limits
+without cgroups". Podman itself sets no default limit there. So the store
+first starts a container of the image's `/bin/true` with the limit; if
+Podman refuses it, it starts the real one without, and `Protections` says
+why (`PidsLimitRefused`, with what Podman said).
+
+### The helpers that set up the user namespace
+
+`newuidmap` and `newgidmap` are set-user-id programs of the system. Podman
+runs them when it makes its user namespace, once until the next boot, to
+map the user's subordinate range into it (checked on this machine:
+`newuidmap PID 0 1000 1 1 524288 65536`, and the same for groups). The
+containers do not run them.
+
+### What stays exposed
+
+Whatever the setup:
+
+- The node's peer-to-peer port is open to the Internet, exactly as for a
+  `bitcoind` run directly on the machine. A flaw of the node that a peer
+  can reach runs as the store's user, inside the layers above.
+- The node's RPC, when it is published on 127.0.0.1 for the user's tools,
+  is reached by every local user who has its password.
+- The kernel is shared, as with every container: a flaw of the kernel
+  passes every layer.
+- Podman, its monitor `conmon` and `pasta` run as the store's user.
 
 ## Owned: the containers run only while the store does
 
@@ -329,30 +437,108 @@ the version that last ran on it.
 A store with the new pin takes a directory of the old node, and writes
 its new version there. The old store then refuses that directory.
 
-## What a user needs
+## Installation
 
-- **Podman 4.0 or newer**, rootless. The store checks the version
-  (`PodmanTooOld`). It was tested with Podman 6.2.1, with the `pasta`
-  network.
-- **Subordinate ids** for the user that runs the store: a range of 65536
-  in `/etc/subuid` and in `/etc/subgid`. The images have files that
-  belong to ids other than root, and rootless Podman cannot unpack them
-  without such a range. The store checks it with `podman info`, and
-  without it stops with `NoSubordinateIds`, which says what to run:
+The store runs its containers with rootless Podman, as the user that runs
+the store, and that user needs a range of subordinate ids. The store never
+runs as root of the machine, and never changes the system: it checks what
+it needs at its start (`checkPodman`) and stops, saying what to do, when
+something is missing.
 
-  ```
-  usermod --add-subuids 100000-165535 --add-subgids 100000-165535 haskoin
-  podman system migrate
-  ```
+### What it needs
 
-  Pick a range that no other user of the machine has. A system user made
-  with `useradd --system` gets no range by default: the `haskoin` user of
-  a server needs this before its first start.
-- **The network**, for the first build of each image (above).
-- **Ports above 1023** for the peer-to-peer port, as rootless Podman
-  cannot publish lower ones without a change of
+Each need, why, and what the store says without it:
+
+- **Podman 4.0 or newer.** Every option that the store passes is in the
+  manual of Podman 4.0 (checked). Tested with 6.2.1. Ubuntu 22.04 has
+  3.4, too old. `PodmanTooOld`.
+- **A range of subordinate ids** for the user, in `/etc/subuid` and
+  `/etc/subgid`. The images hold files of other ids than root, and the
+  containers' root and Valkey's user are ids of the range.
+  `NoSubordinateIds`.
+- **`newuidmap` and `newgidmap`**, which Podman runs to map the range:
+  package `uidmap` on Debian and Ubuntu, `shadow-utils` on Fedora.
+  Without them Podman cannot make its user namespace, and the store
+  reports what Podman said (`PodmanFailed`).
+- **User namespaces.** Every rootless container is one.
+  `NoUserNamespace`, with the kernel's settings that limit them.
+- **`pasta`** (package `passt`), or `slirp4netns` for Podman 4: the
+  network of a rootless container and its published ports.
+  `NoNetworkProgram`.
+- **A runtime directory.** Podman keeps the state of its containers in
+  `XDG_RUNTIME_DIR` or, unset, in `/run/user/UID`, which systemd makes
+  for a session or for a lingering user. A service account has no
+  session (checked: without either, Podman cannot start a container).
+  `NoRuntimeDir`, `RuntimeDirUnusable`.
+- **An ordinary user.** Run as root of the machine, the containers would
+  run as root of the machine. Root of a user namespace (a container,
+  `unshare --user`) is an ordinary user, and is taken (tested).
+  `PodmanAsRoot`.
+- **The network**, for the first build of each image (see
+  [The images](#the-images)). `ImageBuildFailed`.
+- **Ports above 1023** for the peer-to-peer port: rootless Podman cannot
+  publish lower ones without a change of
   `net.ipv4.ip_unprivileged_port_start`. The default ports of the nodes
   are all above.
+
+An ordinary user made with `useradd` gets a range of 65536 subordinate
+ids on these systems, but a system user (`useradd --system`) gets none:
+the account of a server needs one before its first start.
+
+### Commands
+
+Debian 12 or newer, Ubuntu 24.04 or newer:
+
+```
+sudo apt-get install podman uidmap passt slirp4netns
+```
+
+Fedora:
+
+```
+sudo dnf install podman shadow-utils passt
+```
+
+Then, on all three, for a service account `haskoin` with its home in
+`/srv/haskoin` (skip the first command for an existing user). Pick a range
+that no line of `/etc/subuid` or `/etc/subgid` overlaps:
+
+```
+sudo useradd --system --create-home --home-dir /srv/haskoin --shell /usr/sbin/nologin haskoin
+cat /etc/subuid /etc/subgid
+sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 haskoin
+grep haskoin /etc/subuid /etc/subgid
+sudo loginctl enable-linger haskoin
+```
+
+The `grep` must print one line from each file, as
+`/etc/subuid:haskoin:200000:65536`. `loginctl enable-linger` has systemd
+make `/run/user/UID` for the user at boot, with no session (an ordinary
+user who logs in has it already). If that user ran Podman before its
+range was added, its Podman needs `podman system migrate` once, as that
+user.
+
+### Checking the setup
+
+As the store's user, with the account above:
+
+```
+sudo -u haskoin sh -c 'cd && podman info --format "{{.Host.Security.Rootless}} {{.Host.IDMappings.UIDMap}}"'
+```
+
+It must print `true` and two mappings, the second the range of
+`/etc/subuid`, as `true [{0 1001 1} {1 200000 65536}]`. One mapping only
+means no range: the store refuses it. Then:
+
+```
+sudo -u haskoin sh -c 'cd && podman run --rm docker.io/library/ubuntu:26.04 true'
+```
+
+starts a container, which proves the namespace, the storage and the
+runtime directory. The store makes these checks itself at its start, and
+names what is missing.
+
+
 
 ## Disk layout
 
@@ -365,15 +551,44 @@ DIR/NET/node/                    the node's data directory (mounted at /data)
 DIR/NET/node/haskoin-store-node.version
 DIR/NET/node/blocks/             or DIR/NET/node/regtest/blocks/, and so on:
                                  the block and undo files the store reads
-DIR/NET/valkey/                  Valkey's snapshot, dump.rdb
-DIR/NET/run/                     sockets and locks (mounted at /run/haskoin)
-DIR/NET/run/zmq.sock  rpc.sock  valkey.sock
+DIR/NET/valkey/                  0700, the store's user only
+DIR/NET/valkey/data/             0777, Valkey's snapshot dump.rdb (mounted at /data)
+DIR/NET/run/                     0700, sockets and locks (mounted at /run/haskoin in the node)
+DIR/NET/run/zmq.sock  rpc.sock
+DIR/NET/run/valkey/              0777, Valkey's sockets (mounted at /run/haskoin in Valkey)
+DIR/NET/run/valkey/valkey.sock
 DIR/NET/run/node.lock  valkey.lock
 ```
 
 On the main chain the node's files are at the top of its data directory;
 on the others, in a folder of the chain (`testnet3`, `testnet4`,
 `regtest`), as each node does.
+
+The images and the layers of their builds are in the user's own Podman
+storage, `~/.local/share/containers/storage`. The three images share
+their base and take at most 700 MB, with the layers of the downloads of
+the nodes on top. The state of running containers is in the
+runtime directory, `/run/user/UID/containers` and `/run/user/UID/libpod`.
+
+### Inspecting, as the store's user
+
+```
+podman ps --filter label=io.haskoin.store.directory        # the store's containers, by directory
+podman logs haskoin-store-bitcoin-core-0123456789ab          # a name from podman ps
+podman inspect --format '{{.State.Pid}}' NAME                # its first process
+grep -E '^(Uid|Gid|CapEff|CapBnd|NoNewPrivs|Seccomp)' /proc/PID/status
+podman images 'localhost/haskoin-store-*'                    # the images, by recipe
+podman unshare ls -ln DIR/NET/valkey/data                     # Valkey's files, as ids inside
+```
+
+A recipe that changes, with a new release of the store, gives a new tag,
+and the images of older tags stay. Once no store of the machine uses
+them, remove them, and then the layers that no image uses:
+
+```
+podman rmi localhost/haskoin-store-bitcoin-core:OLDTAG
+podman image prune
+```
 
 ## What is not done here
 
@@ -384,3 +599,7 @@ on the others, in a folder of the chain (`testnet3`, `testnet4`,
   it is the caller's choice.
 - A rootless container's inbound peer-to-peer connections on a server
   were not measured.
+- The limit on the processes was seen in force on a machine whose user's
+  cgroup is delegated (a desktop session). Where it is not, the store
+  expects Podman to refuse it and says so (`PidsLimitRefused`); that path
+  was not seen on a real account.

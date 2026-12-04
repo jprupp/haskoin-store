@@ -4,7 +4,7 @@
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
 -- Stability   : experimental
--- Portability : POSIX
+-- Portability : Linux
 --
 -- The containers that a store owns: its node and its Valkey, each run by
 -- rootless Podman, each alive only while the store is. This module holds
@@ -14,6 +14,37 @@
 -- images, "Haskoin.Store.Container.Node" and
 -- "Haskoin.Store.Container.Valkey" run them. @docs\/containers.md@ is the
 -- design as a whole.
+--
+-- = Rootless, with subordinate ids
+--
+-- The store runs its containers with the user's own rootless Podman, and
+-- needs a range of subordinate user and group ids for the user
+-- (@\/etc\/subuid@ and @\/etc\/subgid@): the images hold files of other
+-- ids than root, and the programs run as ids of their own inside.
+-- 'checkPodman' refuses a user without them, and each other thing that
+-- commonly stops rootless Podman for a service account, with what to do.
+-- It works around none of them.
+--
+-- = Protections
+--
+-- No program of a container runs as its root, and none can become root:
+--
+-- * The node runs as the store's own user and group inside its container
+--   (@--userns=keep-id@): its block files, written @0600@ under @0700@,
+--   belong to the store's user on the host, which reads them directly. The
+--   container's root is an id of the subordinate range, which no process
+--   of the container has.
+-- * Valkey runs as the user @valkey@ of its Ubuntu package, an id of the
+--   subordinate range on the host, with no group of the store's. Its
+--   folders are open folders inside folders that only the store's user can
+--   enter ("Haskoin.Store.Container.Valkey").
+-- * Every container has every capability dropped, no gain of privileges,
+--   a read-only root filesystem, Podman's seccomp filter, and a limit on
+--   its processes where the cgroups allow one ('securityOptions',
+--   'pidsLimit').
+--
+-- What is in force is read from the kernel once the container runs, not
+-- assumed from the options: the caller logs it, as a t'Protections'.
 --
 -- = Owned: the container runs only while the store does
 --
@@ -64,11 +95,20 @@ module Haskoin.Store.Container
     findPodman,
     PodmanInfo (..),
     checkPodman,
+    judgeInfo,
+    hostRoot,
+    checkRuntimeDir,
     podmanRun,
     podmanStatus,
 
     -- * Errors
     ContainerError (..),
+
+    -- * Protections
+    Protections (..),
+    NoPidsLimit (..),
+    pidsLimit,
+    securityOptions,
 
     -- * Owned containers
     Launch (..),
@@ -95,14 +135,15 @@ import Control.Concurrent.Async (Async, async, race, wait, waitCatch)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar)
 import Control.Exception (IOException, try)
 import Control.Monad (void, when)
-import Data.Aeson (Value (..), eitherDecodeStrict')
+import Data.Aeson (Result (..), Value (..), eitherDecodeStrict', fromJSON)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as C8
 import Data.Char (isDigit, isSpace)
 import Data.Foldable (toList)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.List (dropWhileEnd)
+import Data.List (dropWhileEnd, isInfixOf)
+import Data.Maybe (catMaybes)
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
 import Data.Text (Text)
@@ -111,7 +152,7 @@ import Data.Text.Encoding qualified as T
 import Data.Text.Encoding.Error qualified as T
 import GHC.IO.Handle.Lock (LockMode (..), hTryLock, hUnlock)
 import Haskoin.Crypto.Hash (sha256)
-import Haskoin.Store.Exception (onException)
+import Haskoin.Store.Exception (bracket, onException)
 import Haskoin.Util (encodeHex)
 import Network.Socket
   ( Family (..),
@@ -129,13 +170,21 @@ import Network.Socket
   )
 import System.Directory
   ( createDirectoryIfMissing,
+    doesDirectoryExist,
+    doesFileExist,
     findExecutable,
+    getPermissions,
     makeAbsolute,
     removePathForcibly,
+    searchable,
+    writable,
   )
+import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.Posix.User (getEffectiveUserName)
 import System.FilePath ((</>))
+import System.Posix.Files (setFileMode)
+import System.Posix.Types (UserID)
+import System.Posix.User (getEffectiveUserID, getEffectiveUserName)
 import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hSetBuffering, openFile)
 import System.IO.Error (isAlreadyInUseError)
 import System.Process
@@ -151,7 +200,7 @@ import Data.ByteString.Short (fromShort)
 
 -- | The @podman@ program to run, by its path.
 newtype Podman = Podman FilePath
-  deriving (Eq, Show)
+  deriving (Eq, Show, Read)
 
 -- | Everything that can stop a container from being built, started or
 -- stopped as the store needs it. Each says what to do about it in its
@@ -166,8 +215,28 @@ data ContainerError
     PodmanTooOld !Text
   | -- | rootless Podman without a range of subordinate user and group ids
     -- for the user: it cannot unpack the images, whose files belong to
-    -- other ids than root. The user's name
+    -- other ids than root, nor run a program as an id of its own. The
+    -- user's name
     NoSubordinateIds !Text
+  | -- | the store runs as root of the machine: its containers would run as
+    -- root of the machine too
+    PodmanAsRoot
+  | -- | Podman could not make a user namespace: what it said, and the
+    -- settings of the kernel that limit user namespaces, each with its value
+    NoUserNamespace !Text ![(FilePath, Text)]
+  | -- | the program that rootless Podman uses for the network of a
+    -- container, @pasta@ or @slirp4netns@, is not installed
+    NoNetworkProgram !Text
+  | -- | @XDG_RUNTIME_DIR@ names a directory that Podman cannot use: the
+    -- path, and why
+    RuntimeDirUnusable !FilePath !Text
+  | -- | @XDG_RUNTIME_DIR@ is not set, and the user has no runtime directory
+    -- of its own (@\/run\/user\/UID@), which the user's systemd makes for
+    -- a session or a lingering user: the path looked for, and the user's
+    -- name
+    NoRuntimeDir !FilePath !Text
+  | -- | @HOME@ names a directory that does not exist: the path
+    HomeUnusable !FilePath
   | -- | the release archive of a node was not the one pinned: its URL, the
     -- SHA-256 pinned, and the SHA-256 of what was downloaded
     ReleaseHashMismatch !Text !Text !Text
@@ -184,6 +253,9 @@ data ContainerError
   | -- | the container exited before it was ready: its name, its exit code
     -- and the last lines that it printed
     ContainerExited !String !ExitCode ![Text]
+  | -- | what the kernel enforces on a container that runs could not be
+    -- read: its name, and why
+    ProtectionsUnreadable !String !Text
   | -- | the node's data directory was written by a newer node than the one
     -- that this store pins: the directory, the version found, the version
     -- pinned
@@ -223,6 +295,42 @@ instance Show ContainerError where
           "(usermod --add-subuids 100000-165535 --add-subgids 100000-165535",
           T.unpack user <> "), then run podman system migrate"
         ]
+    PodmanAsRoot ->
+      unwords
+        [ "the store runs as root of the machine, so its node and its Valkey",
+          "would run as root of the machine too: run the store as an",
+          "ordinary user, with a range of subordinate ids"
+        ]
+    NoUserNamespace err limits ->
+      unwords
+        [ "rootless Podman could not make a user namespace (" <> T.unpack (T.strip err) <> ").",
+          "The kernel's settings:",
+          if null limits then "none found;" else unwords [f <> " = " <> T.unpack v <> ";" | (f, v) <- limits],
+          "user.max_user_namespaces must be above 0, kernel.unprivileged_userns_clone",
+          "(Debian) must be 1, and where kernel.apparmor_restrict_unprivileged_userns",
+          "is 1 (Ubuntu) Podman needs the AppArmor profile that allows it user namespaces"
+        ]
+    NoNetworkProgram cmd ->
+      unwords
+        [ "rootless Podman uses",
+          T.unpack cmd,
+          "for the network of a container, and it is not installed:",
+          "install the package passt (for pasta) or slirp4netns"
+        ]
+    RuntimeDirUnusable dir why ->
+      unwords
+        [ "XDG_RUNTIME_DIR is " <> dir <> ", which Podman cannot use (" <> T.unpack why <> "):",
+          "unset it, or make it a directory of the user's own"
+        ]
+    NoRuntimeDir dir user ->
+      unwords
+        [ "XDG_RUNTIME_DIR is not set and there is no " <> dir <> ", where rootless",
+          "Podman keeps the state of its containers: let the user's systemd",
+          "make it at boot, as root: loginctl enable-linger",
+          T.unpack user
+        ]
+    HomeUnusable dir ->
+      "HOME is " <> dir <> ", which does not exist, and Podman stops on it: create it, or unset HOME"
     ReleaseHashMismatch url expected actual ->
       unwords
         [ "the release archive",
@@ -247,6 +355,8 @@ instance Show ContainerError where
       unlines $
         ("the container " <> name <> " exited with " <> show code <> " before it was ready; its last lines:")
           : map T.unpack ls
+    ProtectionsUnreadable name why ->
+      "what the kernel enforces on the container " <> name <> " could not be read: " <> T.unpack why
     NodeDirectoryNewer dir found pinned ->
       unwords
         [ "the node's data directory",
@@ -306,50 +416,232 @@ podmanRun p args =
 data PodmanInfo = PodmanInfo
   { -- | the version of Podman, as @6.2.1@
     version :: !Text,
-    -- | whether it runs rootless
+    -- | whether it runs rootless; it does not only as root of a user
+    -- namespace that is not the machine's ('hostRoot')
     rootless :: !Bool,
     -- | the architecture of the machine, as Podman names it: @amd64@,
     -- @arm64@
-    arch :: !Text
+    arch :: !Text,
+    -- | how many user ids its user namespace maps: the user's own and its
+    -- subordinate range
+    ids :: !Int,
+    -- | the program of the network of rootless containers, as @pasta@
+    network :: !(Maybe Text),
+    -- | whether Podman applies its seccomp filter to containers
+    seccomp :: !Bool
   }
   deriving (Eq, Show)
 
--- | The oldest Podman that the store takes.
+-- | The oldest Podman that the store takes: every option that the store
+-- passes is in the manual of Podman 4.0.
 minimumPodman :: [Int]
 minimumPodman = [4, 0]
 
--- | Check that Podman can run the store's containers: version 4.0 or
--- newer, and, rootless, a range of subordinate ids for the user, without
--- which no image unpacks ('NoSubordinateIds'). It asks @podman info@ once.
+-- | Check that Podman can run the store's containers, and say what it
+-- found. It works around nothing; in order, it refuses:
+--
+-- 1. an @XDG_RUNTIME_DIR@ that is not a directory that the user can write
+--    ('RuntimeDirUnusable'), or, with none, no @\/run\/user\/UID@ of the
+--    user's ('NoRuntimeDir'), and a @HOME@ that does not exist
+--    ('HomeUnusable'): Podman stops on each before it does anything;
+-- 2. a store that runs as root of the machine ('PodmanAsRoot', 'hostRoot');
+-- 3. a Podman that cannot make a user namespace ('NoUserNamespace');
+-- 4. what @podman info@ says that the store cannot use ('judgeInfo'),
+--    among it a user without subordinate ids ('NoSubordinateIds').
 checkPodman :: Podman -> IO (Either ContainerError PodmanInfo)
 checkPodman p = do
   user <- T.pack <$> getEffectiveUserName
-  podmanRun p ["info", "--format", "json"] >>= \case
+  euid <- getEffectiveUserID
+  uidMap <- T.decodeUtf8With T.lenientDecode <$> readSmall "/proc/self/uid_map"
+  xdg <- lookupEnv "XDG_RUNTIME_DIR"
+  home <- lookupEnv "HOME"
+  runtime <- checkRuntimeDir user xdg ("/run/user" </> show euid)
+  homeCheck <- case home of
+    Just dir | not (null dir) -> do
+      exists <- doesDirectoryExist dir
+      return (if exists then Right () else Left (HomeUnusable dir))
+    _ -> return (Right ())
+  case runtime >> homeCheck of
     Left e -> return (Left e)
-    Right out -> return $ case eitherDecodeStrict' (C8.pack out) of
-      Left e -> Left (PodmanFailed ["info", "--format", "json"] 0 (T.pack ("unreadable answer: " <> e)))
-      Right v -> judge user v
+    Right ()
+      | hostRoot euid uidMap -> return (Left PodmanAsRoot)
+      | otherwise ->
+          podmanStatus p infoArgs >>= \case
+            (ExitSuccess, out, _) -> return $ case eitherDecodeStrict' (C8.pack out) of
+              Left e -> Left (PodmanFailed infoArgs 0 (T.pack ("unreadable answer: " <> e)))
+              Right v -> judgeInfo user v
+            (ExitFailure code, _, err)
+              -- what Podman prints when the clone of its namespace fails
+              | "cannot clone" `isInfixOf` err -> Left . NoUserNamespace (T.pack err) <$> namespaceLimits
+              | otherwise -> return (Left (PodmanFailed infoArgs code (T.pack err)))
   where
-    judge user v = do
-      version <- text ["version", "Version"] v
-      arch <- text ["host", "arch"] v
-      let rootless = case path ["host", "security", "rootless"] v of
-            Just (Bool b) -> b
-            _ -> False
-      when (numbers version < minimumPodman) (Left (PodmanTooOld version))
-      when (rootless && not (subordinate v)) (Left (NoSubordinateIds user))
-      return PodmanInfo {version, rootless, arch}
-    -- rootless with sub-ids maps more than the one id of the user
-    subordinate v = case path ["host", "idMappings", "uidmap"] v of
-      Just (Array ms) -> length ms > 1
-      _ -> False
-    path ks v = foldl (\acc k -> acc >>= field k) (Just v) ks
+    infoArgs = ["info", "--format", "json"]
+    namespaceLimits = catMaybes <$> mapM limit limitFiles
+    limit f =
+      try (readSmall f) >>= \case
+        Left (_ :: IOException) -> return Nothing
+        Right b -> return (Just (f, T.strip (T.decodeUtf8With T.lenientDecode b)))
+    limitFiles =
+      [ "/proc/sys/user/max_user_namespaces",
+        "/proc/sys/kernel/unprivileged_userns_clone",
+        "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+      ]
+
+-- | A small file whole, as those of @\/proc@, which give no size.
+readSmall :: FilePath -> IO C8.ByteString
+readSmall f = bracket (openFile f ReadMode) hClose C8.hGetContents
+
+-- | Whether a process of this effective user id and this @uid_map@ is root
+-- of the machine: root of the first user namespace, whose map is the whole
+-- range of ids onto itself. Root of another user namespace, as in a
+-- container or under @unshare --user@, is an ordinary user of the machine:
+-- it is not refused, and Podman runs there as it can.
+hostRoot :: UserID -> Text -> Bool
+hostRoot euid uidMap = euid == 0 && map T.words (T.lines uidMap) == [["0", "0", "4294967295"]]
+
+-- | The runtime directory that rootless Podman needs, for a user, from the
+-- value of @XDG_RUNTIME_DIR@ and the directory that the user's systemd
+-- makes (@\/run\/user\/UID@). Set, it must be a directory that the user
+-- can write. Not set, Podman takes the systemd one if it exists, and
+-- without it fails to start any container: a service account with no
+-- session has it only if it lingers (@loginctl enable-linger@).
+checkRuntimeDir :: Text -> Maybe FilePath -> FilePath -> IO (Either ContainerError ())
+checkRuntimeDir user xdg systemdDir = case xdg of
+  Just dir | not (null dir) -> usable dir (RuntimeDirUnusable dir "it is not a directory") (RuntimeDirUnusable dir)
+  _ -> usable systemdDir (NoRuntimeDir systemdDir user) (const (NoRuntimeDir systemdDir user))
+  where
+    usable :: FilePath -> ContainerError -> (Text -> ContainerError) -> IO (Either ContainerError ())
+    usable dir missing unwritable = do
+      exists <- doesDirectoryExist dir
+      if not exists
+        then return (Left missing)
+        else do
+          perms <- getPermissions dir
+          return $
+            if writable perms && searchable perms
+              then Right ()
+              else Left (unwritable "the user cannot write in it")
+
+-- | Judge the answer of @podman info --format json@ for a user. It
+-- refuses a Podman older than 4.0 ('PodmanTooOld') and, rootless, a user
+-- namespace that maps one id only ('NoSubordinateIds') and a network
+-- program that is not installed ('NoNetworkProgram'): the program that
+-- @host.rootlessNetworkCmd@ names, or @slirp4netns@ before Podman 5, which
+-- names none.
+judgeInfo :: Text -> Value -> Either ContainerError PodmanInfo
+judgeInfo user v = do
+  version <- text ["version", "Version"]
+  arch <- text ["host", "arch"]
+  let rootless = flag ["host", "security", "rootless"]
+      ids = case path ["host", "idMappings", "uidmap"] v of
+        Just (Array ms) ->
+          sum [n | Object m <- toList ms, Just s <- [KeyMap.lookup "size" m], Success n <- [fromJSON s]]
+        _ -> 0
+      network = case path ["host", "rootlessNetworkCmd"] v of
+        Just (String cmd) | not (T.null cmd) -> cmd
+        _ -> "slirp4netns"
+      installed = case path ["host", network, "executable"] v of
+        Just (String exe) -> not (T.null exe)
+        _ -> False
+  when (numbers version < minimumPodman) (Left (PodmanTooOld version))
+  when (rootless && ids < 2) (Left (NoSubordinateIds user))
+  when (rootless && not installed) (Left (NoNetworkProgram network))
+  return
+    PodmanInfo
+      { version,
+        rootless,
+        arch,
+        ids,
+        network = if rootless then Just network else Nothing,
+        seccomp = flag ["host", "security", "seccompEnabled"]
+      }
+  where
+    path ks x = foldl (\acc k -> acc >>= field k) (Just x) ks
     field k (Object o) = KeyMap.lookup (Key.fromText k) o
     field _ _ = Nothing
-    text ks v = case path ks v of
+    flag ks = path ks v == Just (Bool True)
+    text ks = case path ks v of
       Just (String t) -> Right t
       _ -> Left (PodmanFailed ["info", "--format", "json"] 0 ("no " <> T.intercalate "." ks <> " in the answer"))
     numbers = map (read . T.unpack) . takeWhile (not . T.null) . map (T.takeWhile isDigit) . T.splitOn "."
+
+-- | The limit on the processes of a container, where its cgroups allow
+-- one: Podman's own default for the containers that it limits
+-- (@DefaultPidsLimit@ of @containers.conf@). A node runs some tens of
+-- threads, and @socat@ a process for each connection to its RPC.
+pidsLimit :: Int
+pidsLimit = 2048
+
+-- | The options of security of every container of the store:
+--
+-- * @--cap-drop all@: no capability. No program needs one: the tests run
+--   each with none.
+-- * @--security-opt no-new-privileges@: no program can gain a privilege,
+--   by a set-user-id file or otherwise.
+-- * @--read-only@ and @--read-only-tmpfs=false@: the root filesystem is
+--   read-only, and Podman adds no writable @\/tmp@, @\/var\/tmp@ or @\/run@
+--   to it. The programs write only to the directories mounted for them.
+-- * @--security-opt label=disable@: no SELinux separation. With SELinux
+--   enforcing, a container may read only files labelled for containers,
+--   and relabelling a node's data directory of hundreds of gigabytes would
+--   take it from the store's other readers. It also lets the container
+--   connect to the owner socket that the store made.
+--
+-- Podman's default seccomp filter stays on: no option turns it off. The
+-- user that each program runs as is the caller's ('identity').
+securityOptions :: [String]
+securityOptions =
+  [ "--cap-drop",
+    "all",
+    "--security-opt",
+    "no-new-privileges",
+    "--read-only",
+    "--read-only-tmpfs=false",
+    "--security-opt",
+    "label=disable"
+  ]
+
+-- | What the kernel enforces on a container that runs, read from the
+-- first process of the container (the entry point, whose restrictions
+-- every program of the container inherits) through @\/proc@ of the host.
+-- The caller logs it at the start: it is what is in force, not what was
+-- asked.
+data Protections = Protections
+  { -- | the user id of the process on the host
+    hostUid :: !Int,
+    -- | its group id on the host
+    hostGid :: !Int,
+    -- | its effective capabilities, in hexadecimal as the kernel writes
+    -- them: all zero with every capability dropped
+    capabilities :: !Text,
+    -- | its bounding set of capabilities: all zero when none can ever be
+    -- gained
+    bounding :: !Text,
+    -- | whether it can gain no privilege (@NoNewPrivs@)
+    noNewPrivileges :: !Bool,
+    -- | whether a seccomp filter is on it
+    seccompFilter :: !Bool,
+    -- | whether its root filesystem is read-only
+    readOnlyRoot :: !Bool,
+    -- | the network interfaces that it has: only @lo@ with no network
+    interfaces :: ![Text],
+    -- | the limit on its processes that its cgroup has, or why it has none
+    processes :: !(Either NoPidsLimit Int)
+  }
+  deriving (Eq, Show)
+
+-- | Why a container has no limit on its processes.
+data NoPidsLimit
+  = -- | Podman did not start a container with the limit, and started one
+    -- without: what it said. Rootless with the cgroupfs manager, as for a
+    -- user with no systemd session, the runtime makes no cgroup where the
+    -- user's is not delegated, and then refuses every limit (crun: "cannot
+    -- set limits without cgroups")
+    PidsLimitRefused !Text
+  | -- | the limit was asked for and its cgroup does not show it: what the
+    -- cgroup says
+    PidsLimitNotShown !Text
+  deriving (Eq, Show)
 
 -- | How to run an owned container.
 data Launch = Launch
@@ -362,7 +654,10 @@ data Launch = Launch
     runDir :: !FilePath,
     -- | the file name of the owner socket in the run directory
     owner :: !FilePath,
-    -- | more options of @podman run@: volumes, published ports
+    -- | the options of @podman run@ that say who the programs run as:
+    -- @--userns@, @--user@
+    identity :: ![String],
+    -- | more options of @podman run@: volumes, published ports, network
     options :: ![String],
     -- | the image
     image :: !String,
@@ -388,7 +683,9 @@ data Running = Running
     -- | the last lines that it printed
     tail :: !(IORef (Seq Text)),
     -- | the reader of its output, which ends at its exit
-    reader :: !(Async ())
+    reader :: !(Async ()),
+    -- | what the kernel enforces on it
+    protections :: !Protections
   }
 
 -- | Where the run directory is in a container.
@@ -407,29 +704,62 @@ containerName :: String -> FilePath -> String
 containerName kind dir =
   "haskoin-store-" <> kind <> "-" <> take 12 (T.unpack (encodeHex (fromShort (sha256 (C8.pack dir)).get)))
 
--- | Start an owned container and wait until it is ready: the owner socket
--- first, then @podman run@, then the connection of the entry point, then
--- the line that says that it is ready. A container that exits before is
+-- | Whether Podman starts a container of this image, with this identity,
+-- with the limit on its processes: a container of the image's
+-- @\/bin\/true@ with no network, once with the limit and, if that fails,
+-- once without. The first that starts says whether the limit is in force;
+-- if neither does, Podman cannot run the container at all, and the
+-- second's failure is the error.
+probePidsLimit :: Launch -> IO (Either ContainerError (Either NoPidsLimit Int))
+probePidsLimit l = do
+  let base = ["run", "--rm", "--network", "none", "--entrypoint", "/bin/true"] <> securityOptions <> l.identity
+      limited = base <> ["--pids-limit", show pidsLimit, l.image]
+  podmanStatus l.podman limited >>= \case
+    (ExitSuccess, _, _) -> return (Right (Right pidsLimit))
+    (ExitFailure _, _, limitErr) ->
+      podmanStatus l.podman (base <> [l.image]) >>= \case
+        (ExitSuccess, _, _) -> return (Right (Left (PidsLimitRefused (T.strip (T.pack limitErr)))))
+        (ExitFailure code, _, err) -> return (Left (PodmanFailed (base <> [l.image]) code (T.pack err)))
+
+-- | Start an owned container and wait until it is ready: whether its
+-- cgroups take a limit on its processes first, then
+-- the owner socket, then @podman run@, then the connection of the entry
+-- point, then the line that says that it is ready, then what the kernel
+-- enforces on it, in t'Protections'. A container that exits before is
 -- 'ContainerExited', with what it printed. The caller holds the lock of
 -- the run directory ('lockDirectory'), so that the owner socket that is
 -- there is a stale one.
+--
+-- The owner socket can be read and written by every user (@0666@), so
+-- that a program that runs as another id than the store's can connect to
+-- it; the caller keeps other users of the machine away from it with the
+-- modes of the folders above it.
 launch :: Launch -> IO (Either ContainerError Running)
 launch l = do
   let ownerPath = l.runDir </> l.owner
   checkSocketPath ownerPath >>= \case
     Left e -> return (Left e)
-    Right () -> do
+    Right () ->
+      probePidsLimit l >>= \case
+        Left e -> return (Left e)
+        Right limit -> start ownerPath limit
+  where
+    start ownerPath limit = do
       removePathForcibly ownerPath
       listener <- socket AF_UNIX Stream defaultProtocol
       withFdSocket listener setCloseOnExecIfNeeded
       bind listener (SockAddrUnix ownerPath) `onException` close listener
+      setFileMode ownerPath 0o666 `onException` close listener
       listen listener 1 `onException` close listener
       (readEnd, writeEnd) <- createPipe
       let Podman path = l.podman
           (k, v) = l.labelled
           args =
             ["run", "--rm", "--name", l.name, "--label", k <> "=" <> v]
-              <> ["--security-opt", "label=disable", "--volume", l.runDir <> ":" <> runInside]
+              <> securityOptions
+              <> l.identity
+              <> either (const []) (\n -> ["--pids-limit", show n]) limit
+              <> ["--volume", l.runDir <> ":" <> runInside]
               <> l.options
               <> [l.image, runInside </> l.owner]
               <> l.command
@@ -451,21 +781,97 @@ launch l = do
       race (accept listener) (wait exited) >>= \case
         Right code -> do
           close listener
-          failed l.name code reader tailRef
+          failed code reader tailRef
         Left (held, _) -> do
           withFdSocket held setCloseOnExecIfNeeded
           close listener
           removePathForcibly ownerPath
-          let running = Running {name = l.name, exited, held, tail = tailRef, reader}
           race (readMVar ready) (wait exited) >>= \case
-            Left () -> return (Right running)
             Right code -> do
               close held
-              failed l.name code reader tailRef
-  where
-    failed name code reader tailRef = do
+              failed code reader tailRef
+            Left () ->
+              readProtections l.podman l.name limit >>= \case
+                Right protections ->
+                  return (Right Running {name = l.name, exited, held, tail = tailRef, reader, protections})
+                Left e -> do
+                  -- the entry point stops the program when the owner
+                  -- connection closes
+                  close held
+                  _ <- wait exited
+                  void (waitCatch reader)
+                  return (Left e)
+    failed code reader tailRef = do
       void (waitCatch reader)
-      Left . ContainerExited name code . toList <$> readIORef tailRef
+      Left . ContainerExited l.name code . toList <$> readIORef tailRef
+
+-- | Read what the kernel enforces on the first process of a container
+-- that runs, through @\/proc@ of the host.
+readProtections :: Podman -> String -> Either NoPidsLimit Int -> IO (Either ContainerError Protections)
+readProtections p name limit =
+  podmanRun p ["inspect", "--format", "{{.State.Pid}}", name] >>= \case
+    Left e -> return (Left e)
+    Right pidText
+      | null pidText || not (all isDigit pidText) ->
+          return (Left (ProtectionsUnreadable name ("podman gave the pid " <> T.pack (show pidText))))
+      | otherwise ->
+          try (readAll ("/proc" </> pidText)) >>= \case
+            Left (e :: IOException) -> return (Left (ProtectionsUnreadable name (T.pack (show e))))
+            Right r -> return r
+  where
+    readAll dir = do
+      status <- textOf (dir </> "status")
+      mounts <- textOf (dir </> "mountinfo")
+      net <- textOf (dir </> "net" </> "dev")
+      cgroup <- textOf (dir </> "cgroup")
+      processes <- case limit of
+        Left why -> return (Left why)
+        Right _ -> pidsOf cgroup
+      let entry k = case [T.words rest | ln <- T.lines status, Just rest <- [T.stripPrefix (k <> ":") ln]] of
+            ws : _ -> ws
+            [] -> []
+          firstNumber k = case entry k of
+            w : _ | not (T.null w) && T.all isDigit w -> Just (read (T.unpack w))
+            _ -> Nothing
+          -- the fifth field of a line of mountinfo is the mount point, the
+          -- sixth its options
+          readOnly =
+            or
+              [ T.isPrefixOf "ro" opts
+              | _ : _ : _ : _ : point : opts : _ <- map T.words (T.lines mounts),
+                point == "/"
+              ]
+          interfaces = [T.strip (T.takeWhile (/= ':') ln) | ln <- drop 2 (T.lines net), T.any (== ':') ln]
+      return $ case (firstNumber "Uid", firstNumber "Gid") of
+        (Just hostUid, Just hostGid) ->
+          Right
+            Protections
+              { hostUid,
+                hostGid,
+                capabilities = T.unwords (entry "CapEff"),
+                bounding = T.unwords (entry "CapBnd"),
+                noNewPrivileges = entry "NoNewPrivs" == ["1"],
+                seccompFilter = entry "Seccomp" == ["2"],
+                readOnlyRoot = readOnly,
+                interfaces,
+                processes
+              }
+        _ -> Left (ProtectionsUnreadable name "no Uid or Gid in its status")
+    textOf f = T.decodeUtf8With T.lenientDecode <$> readSmall f
+    -- the cgroup of cgroup v2 is the line "0::PATH"
+    pidsOf cgroup = case [rest | ln <- T.lines cgroup, Just rest <- [T.stripPrefix "0::" ln]] of
+      rest : _ -> do
+        let file = "/sys/fs/cgroup" <> T.unpack (T.strip rest) </> "pids.max"
+        there <- doesFileExist file
+        if not there
+          then return (Left (PidsLimitNotShown ("no " <> T.pack file)))
+          else do
+            t <- T.strip <$> textOf file
+            return $
+              if not (T.null t) && T.all isDigit t
+                then Right (read (T.unpack t))
+                else Left (PidsLimitNotShown (T.pack file <> " says " <> t))
+      [] -> return (Left (PidsLimitNotShown ("no cgroup v2 in " <> T.strip cgroup)))
 
 -- | Read the lines that a container prints until its end: each to the log,
 -- the last forty kept, and the first that says that it is ready signalled.

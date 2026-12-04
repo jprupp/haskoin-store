@@ -204,6 +204,21 @@ releases.
   `.Image`, `.Node` and `.Valkey`, `docs/containers.md`): a node and a
   Valkey run by rootless Podman, each alive only while the store is. A
   library with its spec, which the program does not use yet.
+- The store's own containers (`Haskoin.Store.Container`,
+  `docs/containers.md`, not yet used by the store) run no program as root:
+  the node as the store's own user (`--userns=keep-id`), Valkey as the user
+  of its package, an id of the subordinate range with no group of the
+  store's, behind folders that only the store's user enters. Every
+  container has every capability dropped, `no-new-privileges`, a read-only
+  root and seccomp, Valkey no network, and a limit of 2048 processes where
+  the cgroups allow one; what the kernel enforces is read back at the start
+  (`Protections`), and a limit that the cgroups refuse is said
+  (`PidsLimitRefused`). `checkPodman` requires subordinate ids, and also
+  refuses, each with what to do: root of the machine (`PodmanAsRoot`, told
+  from root of a user namespace, which is taken), no user namespace, no
+  network program, no runtime directory (`loginctl enable-linger`), an
+  unusable `XDG_RUNTIME_DIR` or `HOME`. `docs/containers.md` has the
+  installation on Debian, Ubuntu and Fedora.
 - `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`), the
   clocks that no option names: the lease of the keeper (`lease`), and the
   two waits of the link to the node, which are the nodes' own (`rpcWait`,

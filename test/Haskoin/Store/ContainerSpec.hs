@@ -2,21 +2,29 @@
 -- modules) against real Podman: the images of both nodes and of Valkey,
 -- built once on a machine and found by their tags afterwards; each node
 -- on regtest, with the sockets, ports and files that the store relies on;
--- the stops, clean or by the death of the owner; and Valkey.
+-- the users that the programs run as and the protections that the kernel
+-- enforces on them; the stops, clean or by the death of the owner;
+-- Valkey; and what 'checkPodman' refuses.
 --
 -- One node of each kind is shared by the examples that only look at it.
 -- An example that stops a node, or needs a directory of its own, starts
 -- its own. Every container is started under a bracket, and the owner's
 -- death stops the one of the @SIGKILL@ example, so a failure leaves none.
 --
--- The @SIGKILL@ example needs a process to kill: it runs this test
--- program again, with @HASKOIN_CONTAINER_OWNER@ set, as the owner of a
--- node (@owner-role@ below), and kills it once the node is ready.
+-- Some examples run this test program again: as the owner of a node that
+-- is killed with @SIGKILL@ (@owner-role@), and as a store whose
+-- environment the example chooses, to see what 'checkPodman' says there
+-- (@check-role@). The refusals that need another kind of account run the
+-- real Podman through a small script of the example: with a user name that
+-- @\/etc\/subuid@ does not list, and a home and a runtime directory of its
+-- own, it is a new account without subordinate ids, whose Podman never
+-- sees the storage of the user of the tests; under @unshare@ with a limit
+-- of one user namespace, such an account who cannot make one.
 module Haskoin.Store.ContainerSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar)
-import Control.Exception (bracket, finally)
+import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad (forM_, forever, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson.Key qualified as Key
@@ -70,46 +78,72 @@ import Network.Socket
     tupleToHostAddress,
   )
 import Network.Socket.ByteString (recv, sendAll)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory
+  ( createDirectoryIfMissing,
+    doesDirectoryExist,
+    doesFileExist,
+    findExecutable,
+    getPermissions,
+    removePathForcibly,
+    setOwnerExecutable,
+    setPermissions,
+  )
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hGetLine, hSetBuffering, stderr, stdout)
-import System.Posix.Files (fileOwner, getFileStatus)
-import System.Posix.Signals (sigKILL, signalProcess)
-import System.Posix.User (getRealUserID)
+import System.Posix.Files (fileMode, fileOwner, getFileStatus, intersectFileModes)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
+import System.Posix.User (getEffectiveUserID, getRealUserID)
 import System.Process
   ( CreateProcess (..),
     StdStream (..),
     createProcess,
     getPid,
     proc,
+    readCreateProcessWithExitCode,
     waitForProcess,
   )
 import Test.Hspec
+import Text.Read (readMaybe)
 
 spec :: Spec
 spec = do
-  role <- runIO (lookupEnv ownerVariable)
-  case role of
-    Just what -> describe "owner-role" (it "owns a node until it is killed" (ownerRole what))
-    Nothing -> everything
+  owner <- runIO (lookupEnv ownerVariable)
+  checker <- runIO (lookupEnv checkVariable)
+  case (owner, checker) of
+    (Just what, _) -> describe "owner-role" (it "owns a node until it is killed" (ownerRole what))
+    (_, Just _) -> describe "check-role" (it "says what checkPodman finds" checkRole)
+    _ -> everything
 
 -- | The variable that makes this program the owner of the @SIGKILL@
 -- example: @KIND|DIRECTORY@.
 ownerVariable :: String
 ownerVariable = "HASKOIN_CONTAINER_OWNER"
 
+-- | The variable that makes this program print what 'checkPodman' says.
+checkVariable :: String
+checkVariable = "HASKOIN_CONTAINER_CHECK"
+
 everything :: Spec
 everything = do
   describe "arguments" arguments
   describe "version file" versionFiles
+  describe "judging Podman" judging
   usable <- runIO podmanReady
   case usable of
     Left why -> it "runs containers" (pendingWith why)
     Right () -> do
-      forM_ [BitcoinCore, BitcoinCashNode] nodeSpec
-      describe "Valkey" valkeySpec
+      describe "refusals of checkPodman" refusals
+      aroundAll (\act -> podmanOf >>= act) $ do
+        forM_ [BitcoinCore, BitcoinCashNode] nodeSpec
+        describe "Valkey" valkeySpec
+        it "starts no container on a newer directory" $ \p -> withDir $ \dir -> do
+          createDirectoryIfMissing True (dir </> "node")
+          B.writeFile (versionFile (dir </> "node")) "bitcoin-core 33.0\n"
+          log' <- logger
+          r <- startNode (nodeConfig p BitcoinCore dir log')
+          either show (const "a node") r `shouldBe` show (NodeDirectoryNewer (dir </> "node") "33.0" "32.1")
 
 -- | The pure parts: what a node may be given, and its credentials.
 arguments :: Spec
@@ -178,26 +212,203 @@ versionFiles = do
   it "refuses a version file it cannot read" $ withDir $ \dir -> do
     B.writeFile (versionFile dir) "bitcoin-core\n"
     checkVersionFile dir coreRelease `shouldReturn` Left (VersionFileUnreadable (versionFile dir) "bitcoin-core")
-  it "starts no container on a newer directory" $ withDir $ \dir -> do
-    p <- podmanOf
-    createDirectoryIfMissing True (dir </> "node")
-    B.writeFile (versionFile (dir </> "node")) "bitcoin-core 33.0\n"
-    log' <- logger
-    r <- startNode (nodeConfig p BitcoinCore dir log')
-    either show (const "a node") r `shouldBe` show (NodeDirectoryNewer (dir </> "node") "33.0" "32.1")
+
+-- | What 'judgeInfo', 'hostRoot' and 'checkRuntimeDir' decide, from
+-- answers and directories that no Podman of this machine gives.
+judging :: Spec
+judging = do
+  let info :: Text -> Bool -> [Int] -> [(Key.Key, Value)] -> Value
+      info version rootless sizes host =
+        Object . KeyMap.fromList $
+          [ ("version", Object (KeyMap.fromList [("Version", String version)])),
+            ( "host",
+              Object . KeyMap.fromList $
+                [ ("arch", String "amd64"),
+                  ("security", Object (KeyMap.fromList [("rootless", Bool rootless), ("seccompEnabled", Bool True)])),
+                  ("idMappings", Object (KeyMap.fromList [("uidmap", Array (foldMap (pure . size) sizes))]))
+                ]
+                  <> host
+            )
+          ]
+      size n = Object (KeyMap.fromList [("size", Number (fromIntegral n))])
+      program exe = Object (KeyMap.fromList [("executable", String exe)])
+      pasta = [("rootlessNetworkCmd", String "pasta"), ("pasta", program "/usr/bin/pasta")]
+      judged = either show (const "taken")
+  it "takes Podman 4.0 and newer, rootless with sub-ids and its network program" $
+    fmap (\i -> (i.ids, i.network, i.seccomp)) (judgeInfo "u" (info "6.2.1" True [1, 65536] pasta))
+      `shouldBe` Right (65537, Just "pasta", True)
+  it "refuses a rootless user without subordinate ids" $
+    judged (judgeInfo "u" (info "6.2.1" True [1] pasta)) `shouldBe` show (NoSubordinateIds "u")
+  it "refuses a Podman older than 4.0" $
+    judged (judgeInfo "u" (info "3.4.4" True [1, 65536] [("slirp4netns", program "/usr/bin/slirp4netns")]))
+      `shouldBe` show (PodmanTooOld "3.4.4")
+  it "refuses a rootless Podman whose network program is missing" $ do
+    let pastaGone = info "6.2.1" True [1, 65536] [("rootlessNetworkCmd", String "pasta"), ("pasta", program "")]
+        -- Podman 4 names no network program, and uses slirp4netns
+        slirpGone = info "4.9.3" True [1, 65536] [("slirp4netns", Null)]
+    judged (judgeInfo "u" pastaGone) `shouldBe` show (NoNetworkProgram "pasta")
+    judged (judgeInfo "u" slirpGone) `shouldBe` show (NoNetworkProgram "slirp4netns")
+  it "asks no sub-ids nor network program of Podman as root of a user namespace" $
+    fmap (.network) (judgeInfo "u" (info "6.2.1" False [1] [])) `shouldBe` Right Nothing
+  it "tells root of the machine from root of a user namespace" $ do
+    hostRoot 0 "         0          0 4294967295\n" `shouldBe` True
+    hostRoot 0 "         0       1000          1\n" `shouldBe` False
+    hostRoot 0 "         0       1000          1\n         1     524288      65536\n" `shouldBe` False
+    hostRoot 1000 "         0          0 4294967295\n" `shouldBe` False
+  it "needs a runtime directory: XDG_RUNTIME_DIR, or the one of a session or of lingering" $ withDir $ \dir -> do
+    let gone = dir </> "gone"
+    checkRuntimeDir "u" Nothing dir `shouldReturn` Right ()
+    checkRuntimeDir "u" (Just dir) gone `shouldReturn` Right ()
+    judgedIO (checkRuntimeDir "u" Nothing gone) `shouldReturn` show (NoRuntimeDir gone "u")
+    judgedIO (checkRuntimeDir "u" (Just gone) dir)
+      `shouldReturn` show (RuntimeDirUnusable gone "it is not a directory")
+  where
+    judgedIO act = either show (const "taken") <$> act
+
+-- | The refusals of 'checkPodman' that an ordinary user can provoke, each
+-- with the real Podman of the machine.
+refusals :: Spec
+refusals = do
+  it "refuses a user without subordinate ids" $ withDir $ \dir -> withAccount $ \account -> do
+    real <- realPodman
+    p <- script dir "no-subids" ["exec env " <> noSubIds account <> " " <> real <> " \"$@\""]
+    r <- checkPodman p
+    case r of
+      Left (NoSubordinateIds _) -> return ()
+      other -> expectationFailure ("found " <> either show show other)
+  it "refuses a Podman that cannot make a user namespace" $ withDir $ \dir -> withAccount $ \account -> do
+    unshare <- findExecutable "unshare" >>= maybe (fail "no unshare on the PATH") return
+    real <- realPodman
+    uid <- getRealUserID
+    -- a user namespace that may have one more below it, and in it the
+    -- user again, whose Podman then cannot make its own
+    p <-
+      script
+        dir
+        "limited"
+        [ "exec " <> unshare <> " --user --map-root-user sh -c '",
+          "  echo 1 > /proc/sys/user/max_user_namespaces",
+          "  exec " <> unshare <> " --user --map-user=" <> show uid <> " --map-group=" <> show uid <> " \\",
+          "    env " <> noSubIds account <> " " <> real <> " \"$@\"' podman \"$@\""
+        ]
+    r <- checkPodman p
+    case r of
+      Left (NoUserNamespace err _) -> T.unpack err `shouldSatisfy` ("cannot clone" `isInfixOf`)
+      other -> expectationFailure ("found " <> either show show other)
+  it "refuses a rootless Podman without its network program" $ withDir $ \dir -> do
+    real <- realPodman
+    -- Podman 6 has no slirp4netns: told to use it, it says it is missing
+    B.writeFile (dir </> "net.conf") "[network]\ndefault_rootless_network_cmd = \"slirp4netns\"\n"
+    p <- script dir "no-network" ["exec env CONTAINERS_CONF_OVERRIDE=" <> dir </> "net.conf " <> real <> " \"$@\""]
+    either show (const "taken") <$> checkPodman p `shouldReturn` show (NoNetworkProgram "slirp4netns")
+  it "refuses an XDG_RUNTIME_DIR or a HOME that does not exist, before Podman" $ withDir $ \dir -> do
+    let gone = dir </> "gone"
+    checkIn [("XDG_RUNTIME_DIR", gone)]
+      `shouldReturn` ["RESULT " <> show (RuntimeDirUnusable gone "it is not a directory")]
+    checkIn [("HOME", gone)] `shouldReturn` ["RESULT " <> show (HomeUnusable gone)]
+  it "takes root of a user namespace for the ordinary user that it is" $ do
+    unshare <- findExecutable "unshare" >>= maybe (fail "no unshare on the PATH") return
+    exe <- getExecutablePath
+    environment <- getEnvironment
+    let child =
+          (proc unshare ["--user", "--map-root-user", exe, "--match", "check-role"])
+            { env = Just ((checkVariable, "1") : ("HASKOIN_CHECK_EUID", "1") : environment),
+              close_fds = True
+            }
+    (_, out, err) <- readCreateProcessWithExitCode child ""
+    let results = [l | l <- lines out, "RESULT " `isPrefixOf` l]
+    when (null results) (expectationFailure ("the child said nothing: " <> err))
+    results `shouldSatisfy` all (\l -> "RESULT euid 0: " `isPrefixOf` l && not ("PodmanAsRoot" `isInfixOf` l))
+  where
+    realPodman = findExecutable "podman" >>= maybe (fail "no podman on the PATH") return
+    -- a new account: a name that /etc/subuid does not list, and a home and
+    -- a runtime directory of its own, so that its Podman neither reads
+    -- nor changes the storage and the state of the user of the tests
+    noSubIds account =
+      unwords
+        [ "-u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME",
+          "-u CONTAINERS_CONF -u CONTAINERS_STORAGE_CONF -u CONTAINERS_REGISTRIES_CONF",
+          "USER=haskoin-store-no-subids LOGNAME=haskoin-store-no-subids",
+          "HOME=" <> account </> "home",
+          "XDG_RUNTIME_DIR=" <> account </> "run"
+        ]
+
+-- | What 'checkPodman' says in this test program run again with more
+-- variables in its environment: the lines of its result.
+checkIn :: [(String, String)] -> IO [String]
+checkIn more = do
+  exe <- getExecutablePath
+  environment <- getEnvironment
+  let child =
+        (proc exe ["--match", "check-role"])
+          { env = Just ((checkVariable, "1") : more <> [(k, v) | (k, v) <- environment, k `notElem` map fst more]),
+            close_fds = True
+          }
+  (_, out, _) <- readCreateProcessWithExitCode child ""
+  return [l | l <- lines out, "RESULT " `isPrefixOf` l]
+
+-- | The child of 'checkIn' and of the example of root in a user namespace:
+-- say what 'checkPodman' found, on a line of its own, with the effective
+-- user id first if @HASKOIN_CHECK_EUID@ is set.
+checkRole :: IO ()
+checkRole = do
+  euid <- getEffectiveUserID
+  withEuid <- lookupEnv "HASKOIN_CHECK_EUID"
+  p <- podmanOf
+  r <- checkPodman p
+  let found = case r of
+        Left e -> takeWhile (/= '\n') (show e)
+        Right i -> "taken, rootless " <> show i.rootless
+  hSetBuffering stdout LineBuffering
+  putStrLn ("RESULT " <> maybe "" (const ("euid " <> show euid <> ": ")) withEuid <> found)
+
+-- | A script of an example that runs the real Podman in another way: its
+-- lines after @#!\/bin\/sh@, as the 'Podman' of the example.
+script :: FilePath -> String -> [String] -> IO Podman
+script dir name ls = do
+  let path = dir </> name
+  B.writeFile path (C8.pack (unlines ("#!/bin/sh" : ls)))
+  perms <- getPermissions path
+  setPermissions path (setOwnerExecutable True perms)
+  return (Podman path)
+
+-- | The home and the runtime directory of a new account without
+-- subordinate ids, in the system's temporary directory: small (its Podman
+-- only answers @info@), and on a file system that SELinux lets @pasta@
+-- use. The process that holds that account's user namespace is killed at
+-- the end, and its files, which are all the user's own, are removed.
+withAccount :: (FilePath -> IO a) -> IO a
+withAccount act = withSystemTempDirectory "hsx" $ \account -> do
+  forM_ ["home", "run"] (createDirectoryIfMissing True . (account </>))
+  act account `finally` (killPause (account </> "run") >> makeRemovable account)
+
+-- | Give the user the right to write every folder below a directory, so
+-- that it can be removed: Podman makes some of its folders read-only.
+makeRemovable :: FilePath -> IO ()
+makeRemovable dir = do
+  chmod <- findExecutable "chmod"
+  forM_ chmod $ \c -> void (readCreateProcessWithExitCode (proc c ["-R", "u+rwx", dir]) "")
+
+-- | Kill the process that holds the user namespace of a runtime directory,
+-- if there is one.
+killPause :: FilePath -> IO ()
+killPause xdg = do
+  let file = xdg </> "libpod" </> "tmp" </> "pause.pid"
+  there <- doesFileExist file
+  when there $ do
+    pid <- readMaybe . C8.unpack . C8.strip <$> B.readFile file
+    forM_ pid $ \n -> void (try (signalProcess sigTERM n) :: IO (Either IOException ()))
 
 -- | Everything about one node.
-nodeSpec :: NodeKind -> Spec
+nodeSpec :: NodeKind -> SpecWith Podman
 nodeSpec kind = describe (show kind) $ do
-  it "builds its image from the pinned release" $ do
-    p <- podmanOf
+  it "builds its image from the pinned release" $ \p -> do
     log' <- logger
     image <- ensureImage p workDir log' (nodeRecipe (releaseOf kind)) >>= orFail
     imageExists p (nodeRecipe (releaseOf kind)) `shouldReturn` Right True
     out <- podmanRun p ["run", "--rm", "--entrypoint", nodeDaemon, image, "-version"] >>= orFail
     out `shouldSatisfy` (("v" <> T.unpack (showVersion (releaseOf kind).version)) `isInfixOf`)
-  it "refuses a release whose hash is not the one pinned" $ do
-    p <- podmanOf
+  it "refuses a release whose hash is not the one pinned" $ \p -> do
     log' <- logger
     info <- checkPodman p >>= orFail
     let real = releaseOf kind
@@ -209,7 +420,7 @@ nodeSpec kind = describe (show kind) $ do
     _ <- ensureImage p workDir log' (nodeRecipe real) >>= orFail
     buildImage p workDir log' (nodeRecipe wrong) `shouldReturn` Left (ReleaseHashMismatch real.url fake pinned)
     imageExists p (nodeRecipe wrong) `shouldReturn` Right False
-  aroundAll (withWorld kind) $ do
+  aroundAllWith (withWorld kind) $ do
     it "answers JSON-RPC on its socket, on its chain" $ \w -> do
       info <- nodeRpc w.node "getblockchaininfo" [] >>= orFail
       field "chain" info `shouldBe` Just (String "regtest")
@@ -261,12 +472,23 @@ nodeSpec kind = describe (show kind) $ do
         `shouldMatchList` [ show w.chain.p2pPort <> "/tcp -> 127.0.0.1:" <> show w.p2pPort,
                             show w.chain.rpcPort <> "/tcp -> 127.0.0.1:" <> show w.rpcPort
                           ]
+    it "runs as the store's user, with no capability, no gain of privilege, seccomp and a read-only root" $ \w -> do
+      let pr = w.node.running.protections
+      enforced pr
+      me <- getRealUserID
+      pr.hostUid `shouldBe` fromIntegral me
+    it "is not root in its container, and cannot become root" $ \w ->
+      unprivileged w.podman w.node.running.name
+    it "refuses a write to its root filesystem, and takes one to its data directory" $ \w ->
+      writes w.podman w.node.running.name
+    it "keeps its run directory to the store's user" $ \w -> do
+      mode <- fileMode <$> getFileStatus (w.dir </> "run")
+      intersectFileModes mode 0o777 `shouldBe` 0o700
     it "refuses a second owner of its directory" $ \w -> do
       log' <- logger
       r <- startNode (nodeConfig w.podman kind w.dir log')
       either show (const "a node") r `shouldBe` show (DirectoryInUse (w.dir </> "run"))
-  it "publishes no port unless asked, and stops cleanly with its mempool written" $ withDir $ \dir -> do
-    p <- podmanOf
+  it "publishes no port unless asked, and stops cleanly with its mempool written" $ \p -> withDir $ \dir -> do
     log' <- logger
     loaded <- newEmptyMVar
     n <- startNode (nodeConfig p kind dir (mempoolRead loaded log')) >>= orFail
@@ -278,8 +500,7 @@ nodeSpec kind = describe (show kind) $ do
     doesFileExist (dir </> "node" </> "regtest" </> "mempool.dat") `shouldReturn` True
     B.readFile (versionFile (dir </> "node"))
       `shouldReturn` (C8.pack (T.unpack (nodeKindName kind <> " " <> showVersion (releaseOf kind).version)) <> "\n")
-  it "removes a stale container of its directory" $ withDir $ \dir -> do
-    p <- podmanOf
+  it "removes a stale container of its directory" $ \p -> withDir $ \dir -> do
     log' <- logger
     image <- ensureImage p workDir log' (nodeRecipe (releaseOf kind)) >>= orFail
     let (k, v) = label (dir </> "node")
@@ -289,8 +510,7 @@ nodeSpec kind = describe (show kind) $ do
       r <- withNode (nodeConfig p kind dir log') $ \_ ->
         podmanStatus p ["container", "exists", stale]
       fmap (\(c, _, _) -> c) r `shouldBe` Right (ExitFailure 1)
-  it "stops by itself, cleanly, when its owner is killed" $ withDir $ \dir -> do
-    p <- podmanOf
+  it "stops by itself, cleanly, when its owner is killed" $ \p -> withDir $ \dir -> do
     exe <- getExecutablePath
     environment <- getEnvironment
     let child =
@@ -331,6 +551,40 @@ nodeSpec kind = describe (show kind) $ do
         Right _ -> return ()
       return r
 
+-- | The protections that every container of the store has, whatever the
+-- account: what the kernel says of its first process. The limit on its
+-- processes is in force where the cgroups allow it; where they do not,
+-- Podman refused it, and the store says so.
+enforced :: Protections -> Expectation
+enforced pr = do
+  (pr.capabilities, pr.bounding) `shouldBe` ("0000000000000000", "0000000000000000")
+  (pr.noNewPrivileges, pr.seccompFilter, pr.readOnlyRoot) `shouldBe` (True, True, True)
+  case pr.processes of
+    Right n -> n `shouldBe` pidsLimit
+    Left (PidsLimitRefused _) -> return ()
+    Left other -> expectationFailure ("a limit asked for is not in force: " <> show other)
+
+-- | The first process of a container that runs is not root inside it, and
+-- cannot become root: @setpriv@ of the image fails to take the id 0.
+unprivileged :: Podman -> String -> Expectation
+unprivileged p name = do
+  status <- podmanRun p ["exec", name, "sh", "-c", "grep '^Uid:' /proc/1/status"] >>= orFail
+  case words status of
+    _ : real : _ -> real `shouldNotBe` "0"
+    _ -> expectationFailure ("no Uid in " <> status)
+  (code, _, err) <- podmanStatus p ["exec", name, "setpriv", "--reuid=0", "--regid=0", "--clear-groups", "true"]
+  code `shouldNotBe` ExitSuccess
+  err `shouldSatisfy` ("Operation not permitted" `isInfixOf`)
+
+-- | A write to the root filesystem of a container that runs is refused,
+-- and one to its @\/data@ is taken.
+writes :: Podman -> String -> Expectation
+writes p name = do
+  (code, _, err) <- podmanStatus p ["exec", name, "sh", "-c", "echo x > /written"]
+  code `shouldNotBe` ExitSuccess
+  err `shouldSatisfy` ("Read-only file system" `isInfixOf`)
+  podmanRun p ["exec", name, "sh", "-c", "echo x > /data/written && rm /data/written"] `shouldReturn` Right ""
+
 -- | The owner of the @SIGKILL@ example: start a node, say that it is
 -- ready, and wait to be killed.
 ownerRole :: String -> IO ()
@@ -369,9 +623,8 @@ data World = World
     credentials :: !RpcCredentials
   }
 
-withWorld :: NodeKind -> (World -> IO ()) -> IO ()
-withWorld kind act = withDir $ \dir -> do
-  p <- podmanOf
+withWorld :: NodeKind -> (World -> IO ()) -> Podman -> IO ()
+withWorld kind act p = withDir $ \dir -> do
   log' <- logger
   p2pPort <- freePort
   rpcPort <- freePort
@@ -385,31 +638,64 @@ withWorld kind act = withDir $ \dir -> do
     act World {podman = p, node, chain = node.chain, dir, p2pPort, rpcPort, credentials}
   either (expectationFailure . show) return r
 
--- | Valkey: up on its socket, never evicting, and keeping its data.
-valkeySpec :: Spec
-valkeySpec =
-  it "answers on its socket, never evicts, and keeps its data between runs" $ withDir $ \dir -> do
-    p <- podmanOf
-    log' <- logger
-    let cfg =
-          ValkeyConfig
-            { podman = p,
-              dataDir = dir </> "valkey",
-              runDir = dir </> "run",
-              workDir,
-              maxMemory = Just "64mb",
-              log = log'
-            }
+-- | Valkey: up on its socket, never evicting, keeping its data; as an id
+-- that is not the store's, with no network and no privilege; and its files
+-- removable by the store.
+valkeySpec :: SpecWith Podman
+valkeySpec = do
+  it "answers on its socket, never evicts, and keeps its data between runs" $ \p -> withDir $ \dir -> do
+    cfg <- valkeyConfig p dir
     first <- withValkey cfg $ \v -> do
       resp v.socket ["PING"] `shouldReturn` "+PONG\r\n"
       resp v.socket ["CONFIG", "GET", "maxmemory-policy"]
         `shouldReturn` "*2\r\n$16\r\nmaxmemory-policy\r\n$10\r\nnoeviction\r\n"
       resp v.socket ["SET", "kept", "yes"] `shouldReturn` "+OK\r\n"
-      v.url `shouldBe` "unix:" <> (dir </> "run" </> "valkey.sock")
+      v.url `shouldBe` "unix:" <> (dir </> "run" </> "valkey" </> "valkey.sock")
     first `shouldBe` Right ()
-    doesFileExist (dir </> "valkey" </> "dump.rdb") `shouldReturn` True
+    doesFileExist (dir </> "valkey" </> "data" </> "dump.rdb") `shouldReturn` True
     second <- withValkey cfg $ \v -> resp v.socket ["GET", "kept"]
     second `shouldBe` Right "$3\r\nyes\r\n"
+  it "runs as an id that is not the store's, with no network, no privilege and a read-only root" $ \p ->
+    withDir $ \dir -> do
+      cfg <- valkeyConfig p dir
+      r <- withValkey cfg $ \v -> do
+        let pr = v.running.protections
+        enforced pr
+        pr.interfaces `shouldBe` ["lo"]
+        me <- getRealUserID
+        pr.hostUid `shouldNotBe` fromIntegral me
+        unprivileged p v.running.name
+        writes p v.running.name
+      r `shouldBe` Right ()
+  it "leaves files that the store's user reads and removes, behind folders that only it enters" $ \p ->
+    withDir $ \dir -> do
+      cfg <- valkeyConfig p dir
+      _ <- withValkey cfg $ \v -> resp v.socket ["SET", "kept", "yes"]
+      forM_ [dir </> "run", dir </> "valkey"] $ \d -> do
+        mode <- fileMode <$> getFileStatus d
+        intersectFileModes mode 0o777 `shouldBe` 0o700
+      snapshot <- B.readFile (dir </> "valkey" </> "data" </> "dump.rdb")
+      -- a snapshot of Valkey starts with its name, of Redis with Redis's
+      any (`B.isPrefixOf` snapshot) ["VALKEY", "REDIS"] `shouldBe` True
+      removePathForcibly (dir </> "valkey")
+      removePathForcibly (dir </> "run")
+      doesDirectoryExist (dir </> "valkey") `shouldReturn` False
+      doesDirectoryExist (dir </> "run") `shouldReturn` False
+
+-- | The configuration of a Valkey of the tests, in the folders @valkey@ and
+-- @run@ of a directory.
+valkeyConfig :: Podman -> FilePath -> IO ValkeyConfig
+valkeyConfig p dir = do
+  log' <- logger
+  return
+    ValkeyConfig
+      { podman = p,
+        dataDir = dir </> "valkey",
+        runDir = dir </> "run",
+        workDir,
+        maxMemory = Just "64mb",
+        log = log'
+      }
 
 -- | One command to Valkey over a raw connection, and its whole answer.
 resp :: FilePath -> [ByteString] -> IO ByteString

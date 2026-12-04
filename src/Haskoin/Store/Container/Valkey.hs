@@ -11,8 +11,25 @@
 -- ("Haskoin.Store.Container"), from the image of
 -- "Haskoin.Store.Container.Image".
 --
--- * It listens on @valkey.sock@ in the run directory and on no port, and
---   the store reaches it as @unix:PATH@ ('url').
+-- * It runs as the user @valkey@ of its Ubuntu package, never as root of
+--   its container, with every capability dropped, a read-only root
+--   filesystem and no network at all (@--network none@): only the loopback
+--   of its own namespace, on which it does not listen. On the host that
+--   user is an id of the store's subordinate range, with no group of the
+--   store's user.
+-- * It listens on @valkey\/valkey.sock@ in the run directory and on no
+--   port, and the store reaches it as @unix:PATH@ ('url').
+-- * Its folders are open to every user (@0777@): @valkey\/@ in the run
+--   directory, for its socket and its owner socket, and @data\/@ in its
+--   data directory, for its snapshot. Each is inside a folder that only the
+--   store's user can enter (@0700@): the run directory, and the data
+--   directory. So no other user of the machine reaches them, and in the
+--   container only the folder mounted is seen. Its socket is @0666@, so
+--   that the store connects to it. The store owns the folders, so it can
+--   remove the files that Valkey made in them, and Valkey makes no folder
+--   of its own. A Valkey that escaped its container would have neither the
+--   store's user nor any of its groups, and could not reach its own files
+--   on the host.
 -- * It never evicts a key (@maxmemory-policy noeviction@): the shared
 --   mempool and the cache of extended public keys are not caches that may
 --   lose a key in silence. Valkey refuses a write when it is full, and the
@@ -54,14 +71,18 @@ import Haskoin.Store.Container
 import Haskoin.Store.Container.Image (ensureImage, valkeyRecipe)
 import Haskoin.Store.Exception (bracket, onException)
 import System.Exit (ExitCode)
+import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
+import System.Posix.Files (setFileMode)
 
 -- | How to run Valkey.
 data ValkeyConfig = ValkeyConfig
   { podman :: !Podman,
-    -- | where Valkey keeps its data on the host, made if missing
+    -- | where Valkey keeps its data on the host, made if missing: its
+    -- snapshot is in its folder @data@
     dataDir :: !FilePath,
-    -- | the run directory, shared with the node
+    -- | the run directory, shared with the node: Valkey's sockets are in
+    -- its folder @valkey@
     runDir :: !FilePath,
     -- | where the store may build an image
     workDir :: !FilePath,
@@ -89,19 +110,25 @@ startValkey :: ValkeyConfig -> IO (Either ContainerError Valkey)
 startValkey cfg = do
   dataDir <- absoluteDirectory cfg.dataDir
   runDir <- absoluteDirectory cfg.runDir
-  let sock = runDir </> "valkey.sock"
-  checks <- mapM checkSocketPath [sock, runDir </> "valkey-owner.sock"]
+  let sockets = runDir </> "valkey"
+      snapshots = dataDir </> "data"
+      sock = sockets </> "valkey.sock"
+  -- open folders, inside folders that only the store's user enters
+  setFileMode runDir 0o700
+  setFileMode dataDir 0o700
+  mapM_ (\d -> createDirectoryIfMissing True d >> setFileMode d 0o777) [sockets, snapshots]
+  checks <- mapM checkSocketPath [sock, sockets </> "valkey-owner.sock"]
   case sequence_ checks of
     Left e -> return (Left e)
     Right () ->
       lockDirectory runDir "valkey" >>= \case
         Left e -> return (Left e)
         Right lock -> do
-          result <- start dataDir runDir sock lock `onException` unlockDirectory lock
+          result <- start dataDir sockets snapshots sock lock `onException` unlockDirectory lock
           either (const (unlockDirectory lock)) (const (return ())) result
           return result
   where
-    start dataDir runDir sock lock =
+    start dataDir sockets snapshots sock lock =
       ensureImage cfg.podman cfg.workDir cfg.log valkeyRecipe >>= \case
         Left e -> return (Left e)
         Right image ->
@@ -114,7 +141,7 @@ startValkey cfg = do
                       "--unixsocket",
                       "/run/haskoin/valkey.sock",
                       "--unixsocketperm",
-                      "600",
+                      "666",
                       "--dir",
                       "/data",
                       "--maxmemory-policy",
@@ -131,9 +158,10 @@ startValkey cfg = do
                     { podman = cfg.podman,
                       name = containerName "valkey" dataDir,
                       labelled = label dataDir,
-                      runDir,
+                      runDir = sockets,
                       owner = "valkey-owner.sock",
-                      options = ["--volume", dataDir <> ":/data"],
+                      identity = ["--user", "valkey"],
+                      options = ["--network", "none", "--volume", snapshots <> ":/data"],
                       image,
                       command = "-" : "/usr/bin/valkey-server" : args,
                       ready = ("Ready to accept connections unix" `T.isInfixOf`),

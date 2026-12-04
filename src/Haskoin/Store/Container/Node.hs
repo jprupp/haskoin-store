@@ -14,11 +14,16 @@
 --
 -- * __Its block files are the store's.__ The node's data directory is a
 --   directory of the host, mounted in the container. The store reads
---   @blocks\/@ in it directly ('blocksDir'), and keeps no copy. In
---   rootless Podman the container's root is the store's user, so every
---   file that the node writes belongs to the store's user. The node never
---   prunes (@-prune=0@).
+--   @blocks\/@ in it directly ('blocksDir'), and keeps no copy. The node
+--   writes them @0600@ under @0700@, so it runs as the store's own user and
+--   group inside the container (@--userns=keep-id@), and every file that it
+--   writes belongs to the store's user on the host. The container's root is
+--   an id of the user's subordinate range, which no process of the
+--   container has, and the node can gain no privilege
+--   ('Haskoin.Store.Container.securityOptions'). The node never prunes
+--   (@-prune=0@).
 -- * __Unix sockets in the run directory, and no port of the machine.__ The
+--   run directory is made @0700@: only the store's user enters it. The
 --   node publishes over ZeroMQ on @zmq.sock@ itself: Bitcoin Core takes the
 --   address @unix:PATH@ (and reads @ipc:\/\/@ as a host and a port, and
 --   does not start), Bitcoin Cash Node @ipc:\/\/PATH@. Neither serves
@@ -159,6 +164,7 @@ import System.Directory (doesFileExist, listDirectory)
 import System.Exit (ExitCode)
 import System.FilePath ((</>))
 import System.IO (IOMode (..), withBinaryFile)
+import System.Posix.Files (setFileMode)
 
 -- | A chain that a node of the store runs, and how that node is told so.
 data Chain = Chain
@@ -384,6 +390,8 @@ startNode :: NodeConfig -> IO (Either ContainerError Node)
 startNode cfg = do
   dataDir <- absoluteDirectory cfg.dataDir
   runDir <- absoluteDirectory cfg.runDir
+  -- only the store's user enters the run directory
+  setFileMode runDir 0o700
   let r = releaseOf cfg.chain.kind
       rpcSocket = runDir </> "rpc.sock"
       zmqSocket = runDir </> "zmq.sock"
@@ -453,6 +461,9 @@ startNode cfg = do
                     labelled = label dataDir,
                     runDir,
                     owner = "node-owner.sock",
+                    -- the store's user and group inside: its files are the
+                    -- store's on the host
+                    identity = ["--userns=keep-id"],
                     options,
                     image,
                     command = show cfg.chain.rpcPort : nodeDaemon : nodeArgs,
