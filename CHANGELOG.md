@@ -525,6 +525,16 @@ replace those pins with `haskoin-core-4.0.0`, `haskoin-node-2.8.0` and
   core. haskoin-node 2.8 reads nothing on a step while the tip and the
   best header stay, and each connection remembers only what its last step
   read, so the memory does not grow with the chain.
+- **A store that runs for days no longer grows, and one that syncs is
+  not held back by its own peers' bookkeeping.** haskoin-node kept
+  unevaluated values at each header, each announcement and each idle step
+  of a connection: a store of Bitcoin Cash testnet4 with an empty mempool
+  went from 87 MB of live data to 249 MB in its first hour. And the first
+  haskoin-node that stopped the header reads read the whole download
+  window of a peer at every `block` message, which made a sync ten times
+  slower (6000 blocks in 50 seconds where 5 did). Both are fixed in the
+  haskoin-node this store is built with, and the heap test now samples a
+  store at rest, before and after 5000 blocks, asked for and announced.
 - **Needs haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0.**
 - **The `mempool` of `/health` says how it stands in booleans, and
   never `unknown`** (the owner's decisions). This breaks clients: the

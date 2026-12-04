@@ -64,7 +64,9 @@ spec = do
       describe "Downloads from two Bitcoin Cash Nodes, one that hangs" $
         it "asks the other node for the blocks that the frozen one does not deliver" stallTest
       describe "Downloads from Bitcoin Cash Node, memory" $
-        it "keeps the heap flat while syncing" heapTest
+        it "keeps the heap flat while syncing headers and blocks that it asks for" (heapTest False)
+      describe "Downloads from Bitcoin Cash Node, memory, of announced blocks" $
+        it "keeps the heap flat while syncing blocks that the node announces" (heapTest True)
 
 kind :: NodeKind
 kind = BitcoinCashNode
@@ -127,34 +129,57 @@ stallTest = withNodes 2 $ \p nodes -> case nodes of
 -- | The heap of a store does not grow with the blocks it syncs. When
 -- 'forever' went through a dictionary, each of six loops kept 33 to 107
 -- bytes per message, a few hundred bytes per block in all: over the 5000
--- blocks measured, megabytes. A leak of 200 bytes per block fails the test.
-heapTest :: IO ()
-heapTest = do
+-- blocks measured, megabytes.
+--
+-- The store syncs a thousand blocks, and the heap is measured once it is
+-- quiet; the node then finds 5000 more, in five pieces of a thousand, and
+-- the heap is measured again once the store has them and is quiet. The
+-- store hears of the 5000 either as the node announces each, or, with
+-- the node cut off from its peers while it finds them, by asking for
+-- their headers once it is connected again. Measured in the middle of a download, the heap held what a
+-- connection keeps of its last step, half a megabyte while a peer is
+-- ahead, or not, whichever the sample caught: the growth read anything
+-- from 0.1 to 0.5 MB, a leak of a hundred bytes a block could pass, and a
+-- busy machine could fail it. Quiet at both ends, it reads tens of
+-- kilobytes. The limit, 256 kB, fails a leak of 52 bytes a block.
+heapTest :: Bool -> IO ()
+heapTest announced = do
   enabled <- getRTSStatsEnabled
   unless enabled $ pendingWith "run with +RTS -T to measure the heap"
   withNodes 1 $ \_ nodes -> do
     n <- one nodes
     ensureWallet n
     miner <- getNewAddress n
-    -- in pieces, each within the time that an RPC call may take
-    forM_ [1 .. 6 :: Int] $ \_ -> generateTo n 1000 miner
-    tip <- hashOf =<< bestBlockHash n
-    at1000 <- hashOf . textOf =<< rpc n "getblockhash" [Number 1000]
+    first <- lastOf <$> generateTo n 1000 miner
     withStoreOf [n] (\_ -> return ()) 10 $ \store -> do
-      waitBlock store at1000
-      early <- live
+      waitBlock store first
+      early <- quiet
+      unless announced (() <$ rpc n "setnetworkactive" [Bool False])
+      -- in pieces, each within the time that an RPC call may take
+      forM_ [1 .. 5 :: Int] $ \_ -> generateTo n 1000 miner
+      unless announced (() <$ rpc n "setnetworkactive" [Bool True])
+      tip <- hashOf =<< bestBlockHash n
       waitBlock store tip
-      late <- live
+      late <- quiet
       let growth = fromIntegral late - fromIntegral early :: Integer
       putStrLn $ "heap growth over 5000 blocks: " <> show growth <> " bytes"
-      growth `shouldSatisfy` (< 1024 * 1024)
+      growth `shouldSatisfy` (< 256 * 1024)
   where
     live = do
       performMajorGC
       (.gc.gcdetails_live_bytes) <$> getRTSStats
-    textOf = \case
-      String t -> t
-      v -> error ("Not a string: " <> show v)
+    -- the least live heap of samples a third of a second apart, once five
+    -- in a row find no less: what the store holds when it is done with
+    -- what it was doing; for twelve seconds at most
+    quiet = live >>= settle (40 :: Int) (0 :: Int)
+    settle left still least
+      | left <= 0 || still >= 5 = return least
+      | otherwise = do
+          threadDelay 300000
+          now <- live
+          if now < least
+            then settle (left - 1) 0 now
+            else settle (left - 1) (still + 1) least
 
 -- | A pod of so many Bitcoin Cash Nodes, each after the first a peer of the
 -- one before, with their RPC answering.
@@ -248,7 +273,7 @@ tapped seen sa f =
 -- | Wait until the store has a block as its best, or one after it.
 waitBlock :: Store -> BlockHash -> IO ()
 waitBlock store h =
-  waitUntil 120 ("the store to have block " <> T.unpack (blockHashToHex h)) $ do
+  waitUntil 300 ("the store to have block " <> T.unpack (blockHashToHex h)) $ do
     best <- Q.getBestBlock store.db
     case best of
       Nothing -> return False
