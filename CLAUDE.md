@@ -72,7 +72,13 @@
 - A test that drives `Node.Watch` itself must look for a block as
   `Shared.placeOf` does (an update, then `deepen` and an update): after a
   restart of the node, a block written over leftovers that a walk read is
-  found only that way (`locateAll` of `WatchNodeSpec`).
+  found only that way (`locateAll` of `WatchNodeSpec`). `HeldByNode` only
+  for a block that the node has: a look for a forgotten one that moves the
+  cursors hides the node's next blocks (`restartSpec` of `WatchSpec`, made
+  with `rewindWriter`).
+- `showingLog` of `SharedNodeSpec` prints the log without `Best block`
+  lines, then the last 10 lines of all: the end shows twice, which is not
+  a walk done twice.
 - Their specs read `test/data/regtest` (its README lists each case by
   height), and `Haskoin.Store.NodeFiles.ChainMapSpec` exports the loaders
   that the other specs of the files use.
