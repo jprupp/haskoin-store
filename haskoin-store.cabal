@@ -141,6 +141,8 @@ library
       Haskoin.Store.Manager.Files
       Haskoin.Store.Manager.Fleet
       Haskoin.Store.Manager.Node
+      Haskoin.Store.Mirror
+      Haskoin.Store.Mirror.Capped
       Haskoin.Store.Node.Link
       Haskoin.Store.Node.Locate
       Haskoin.Store.Node.Shared

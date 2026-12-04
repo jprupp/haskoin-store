@@ -1,0 +1,840 @@
+-- |
+-- Module      : Haskoin.Store.Mirror
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- How the mempool of a store follows the mempool of its node: one pure
+-- machine, 'step', that hears what the node publishes, asks the node what
+-- it cannot hear, and says how the store's pool must change.
+-- @docs\/mempool-mirror.md@ says what it guarantees on each chain, what it
+-- assumes of each node, and how each claim is known;
+-- @Haskoin.Store.MirrorSpec@ and @Haskoin.Store.Mirror.Model@ check it.
+--
+-- = The problem
+--
+-- The node judges every transaction; the store judges none. So the store's
+-- pool should hold what the node's mempool holds, no more and no less.
+-- The node says what changes over ZeroMQ, and answers questions over its
+-- RPC. Neither is enough alone: ZeroMQ says nothing of what came before a
+-- subscription and drops messages that a slow reader leaves, and the RPC
+-- says nothing unless asked. Asking on a clock is ruled out: the store
+-- reads the node only when something happened.
+--
+-- = What each node says
+--
+-- * __Bitcoin Core__ publishes the topic @sequence@: @A@ when a
+--   transaction enters the mempool and @R@ when it leaves for any reason
+--   but a block, each with the mempool's sequence number, and @C@ and @D@
+--   for blocks, without one (@CTxMemPool::removeUnchecked@, v32.1). A
+--   transaction that a block confirms leaves silently, though it takes a
+--   sequence number. @getrawmempool false true@ gives the ids with the
+--   sequence number of the next change, under one lock: a change numbered
+--   below it is in the list, one numbered at it or above is not. So the
+--   mirror is exact: it keeps what it hears during a reading, and lays the
+--   changes numbered at or above the reading's number on top of it.
+--
+-- * __Bitcoin Cash Node__ publishes @hashtx@ when a transaction enters the
+--   mempool and again for every transaction of a block connected or
+--   disconnected, with no way to tell which (@CZMQNotificationInterface@,
+--   v29.2.0). Nothing says that a transaction left: an eviction or an
+--   expiry is silent. So the mirror fetches what it hears, which shows
+--   whether the node still has it, and reads the whole mempool again each
+--   time that the store takes a block. Between two blocks the store's pool
+--   may hold transactions that the node let go silently, and no other
+--   difference: 'reading' and the document say exactly how far.
+--
+-- = The shape of it
+--
+-- * __Events in, requests and changes out.__ The inputs are what happened
+--   ('Input'): a subscription made or lost, a message with whether others
+--   were lost before it, a block of the store, a loss of the store's pool,
+--   and the answers to the machine's own requests. The outputs
+--   ('Output') are requests to the node ('Request': read the mempool,
+--   fetch transactions, send some back) and changes to the store's pool
+--   ('Add', 'Remove' with a 'Reason'). There is no clock among the inputs,
+--   so the machine cannot ask on one: every request is the answer to an
+--   input.
+--
+-- * __A reading when the mirror cannot know__ ('Why'). After a
+--   subscription the node may have restarted, so the mirror reads the
+--   node's mempool and sends back what the store holds and the node lacks
+--   ('Restoring'): both nodes write @mempool.dat@ only when they stop
+--   cleanly, so a node that crashed has lost its mempool, and the store's
+--   durable records still hold it. After a lost message, a block taken
+--   back by the store, a loss of the pool, or a block on Bitcoin Cash Node,
+--   the mirror reads the mempool and takes out of the store what the node
+--   lacks ('Mirroring').
+--
+-- * __One request of a kind at a time.__ One reading, one fetch, one
+--   sending back. What comes meanwhile waits in the machine, and goes in
+--   the next request of its kind, so that a busy node gets larger requests
+--   and never more of them: batching without a timer.
+--
+-- * __A bound on everything held__ ('limit'). What the machine holds grows
+--   with what the node does in three places, each a t'Capped' of
+--   "Haskoin.Store.Mirror.Capped", which cannot hold more than its
+--   capacity: the ids to fetch, the ids of the fetch out, and what is
+--   heard during a reading. Over the bound the machine forgets what did
+--   not fit and reads the mempool again once it has fetched what it holds
+--   ('drained'): it never holds more, and loses nothing for good. It holds
+--   no copy of the store's pool: a reading lists both sides.
+--
+-- * __Repair at the next block__ ('atMove'). Some changes can be wrong for
+--   a while for reasons that no message shows: the store may be a block
+--   behind the node, so that a transaction that the node confirmed looks
+--   gone from its mempool, or one that spends from that block is refused by
+--   the pool. Each such change marks the machine, and the next block that
+--   the store takes makes it read again, when the two agree.
+--
+-- The ids and the bodies of transactions can be of any type, so that the
+-- specs run the machine on small numbers.
+module Haskoin.Store.Mirror
+  ( -- * Configuration
+    Chain (..),
+    Config,
+    config,
+    defaultConfig,
+    chainOf,
+    roomOf,
+    batchOf,
+    limit,
+
+    -- * The machine
+    Mirror,
+    start,
+    step,
+
+    -- * Inputs
+    Input (..),
+    Continuity (..),
+    Heard (..),
+    Move (..),
+    Listing (..),
+    Kept (..),
+    Sent (..),
+    Verdict (..),
+
+    -- * Outputs
+    Output (..),
+    Request (..),
+    Reason (..),
+    Req (..),
+
+    -- * Reading it
+    Why (..),
+    Owed (..),
+    owed,
+    isLinked,
+    reading,
+    fetching,
+    sendingBack,
+    wanted,
+    isDirty,
+    isSynced,
+    held,
+    sendOrder,
+
+    -- * For the model checker
+    outstanding,
+    renumber,
+  )
+where
+
+-- Every function here handles every case: GHC checks it with
+-- -Wincomplete-patterns of -Wall, and the package has no warning. Only
+-- 'sendOrder' calls itself, once for each id that it puts in order, and
+-- an id is put in order once; everything else goes through finite lists
+-- and maps with folds, so each step ends.
+
+import Data.List (partition, sortOn)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, isNothing)
+import Data.Set qualified as Set
+import Data.Word (Word64)
+import Haskoin.Store.Mirror.Capped (Capped)
+import Haskoin.Store.Mirror.Capped qualified as Capped
+
+-------------------------------------------------------------------------------
+-- Configuration
+-------------------------------------------------------------------------------
+
+-- | The node that a store follows. What it publishes differs, and with it
+-- what the mirror can know without asking.
+data Chain
+  = -- | Bitcoin Core: the topic @sequence@, with removals and the
+    -- mempool's sequence numbers
+    BitcoinCore
+  | -- | Bitcoin Cash Node: @hashtx@ only, with no removal and no sequence
+    -- number
+    BitcoinCashNode
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The chain of the node and the bounds of the machine. Abstract, so that
+-- the bounds are always sound: made by 'config' or 'defaultConfig'.
+data Config = Config
+  { chain :: !Chain,
+    -- | the most ids to fetch that the machine keeps, and the most changes
+    -- that it keeps of what it hears during a reading
+    room :: !Int,
+    -- | the most ids in one fetch
+    batch :: !Int
+  }
+  deriving (Eq, Ord, Show)
+
+-- | A configuration, if its bounds are sound: room for one id at least,
+-- and a fetch of one id at least and of no more than the room.
+config :: Chain -> Int -> Int -> Either String Config
+config c r b
+  | r < 1 = Left ("the room of the mirror must be one id at least, not " <> show r)
+  | b < 1 = Left ("a fetch of the mirror must ask for one id at least, not " <> show b)
+  | b > r = Left ("a fetch of the mirror cannot ask for more than its room of " <> show r <> " ids")
+  | otherwise = Right Config {chain = c, room = r, batch = b}
+
+-- | The bounds of a store: room for a hundred thousand ids, and fetches of
+-- a thousand. The mempool of Bitcoin Core holds about three hundred
+-- thousand transactions when full, so a store that starts against a full
+-- node reads it three times, and fetches a thousand at a time; in normal
+-- work the machine holds the few that came since the last answer. A
+-- hundred thousand ids of 32 bytes in two trees each cost about 15 MB, and
+-- the machine has two such places ('limit').
+defaultConfig :: Chain -> Config
+defaultConfig c = Config {chain = c, room = 100000, batch = 1000}
+
+chainOf :: Config -> Chain
+chainOf c = c.chain
+
+roomOf :: Config -> Int
+roomOf c = c.room
+
+batchOf :: Config -> Int
+batchOf c = c.batch
+
+-- | The most ids that a machine of this configuration ever holds, whatever
+-- happens: the room of the ids to fetch, the room of what it hears during
+-- a reading, and one fetch. 'held' is never more, by construction.
+limit :: Config -> Int
+limit c = 2 * c.room + c.batch
+
+-------------------------------------------------------------------------------
+-- Inputs and outputs
+-------------------------------------------------------------------------------
+
+-- | The number of a request, by which its answer names it. An answer to a
+-- request that the machine no longer waits for is not used.
+newtype Req = Req Word64
+  deriving (Eq, Ord, Show)
+
+-- | Whether messages of the node's topic were lost before a message. The
+-- runner says 'Broken' when the counter of the message is not the one
+-- after the last on the connection, and for a message that cannot be
+-- read, which counts as lost. The first message of a topic on a connection
+-- is 'Unbroken': 'Linked' said that nothing before it was heard.
+data Continuity = Unbroken | Broken
+  deriving (Eq, Ord, Show)
+
+-- | What a message of the node says that matters to the mirror.
+data Heard i
+  = -- | Bitcoin Core, @A@: the transaction entered the mempool, at this
+    -- sequence number
+    Added !i !Word64
+  | -- | Bitcoin Core, @R@: it left the mempool, for any reason but a block,
+    -- at this sequence number
+    Removed !i !Word64
+  | -- | Bitcoin Cash Node, @hashtx@: the transaction entered the mempool,
+    -- or is in a block connected or disconnected
+    Announced !i
+  | -- | anything else of the topic, such as a block (@C@ and @D@ of
+    -- Bitcoin Core): counted, and nothing more
+    Other
+  deriving (Eq, Ord, Show)
+
+-- | Which way the store's tip moved.
+data Move
+  = -- | it took a block
+    Forward
+  | -- | it took a block back
+    Back
+  deriving (Eq, Ord, Show)
+
+-- | What the store holds of a transaction of its pool, as a reading lists
+-- it: from the pool and from the durable records, which outlive a loss of
+-- the pool.
+data Kept i = Kept
+  { txid :: !i,
+    -- | when it entered the store's pool: the oldest is sent back first
+    time :: !Word64,
+    -- | the transactions that it spends from, of those that the store
+    -- keeps: they are sent back before it
+    parents :: ![i],
+    -- | whether it is in the pool now, and not only in the records
+    pooled :: !Bool
+  }
+  deriving (Eq, Ord, Show)
+
+-- | The answer to 'ReadPool': the node's mempool, then what the store
+-- keeps, read in that order.
+data Listing i = Listing
+  { -- | the ids of the node's mempool, in the node's order, which puts a
+    -- transaction after those that it spends from
+    node :: ![i],
+    -- | Bitcoin Core: the sequence number of the next change of the
+    -- mempool, read under the same lock as the ids. 'Nothing' for Bitcoin
+    -- Cash Node, which has none: every change heard during the reading is
+    -- then taken to come after it.
+    sequence :: !(Maybe Word64),
+    kept :: ![Kept i]
+  }
+  deriving (Eq, Ord, Show)
+
+-- | What became of a transaction sent back to the node.
+data Sent
+  = -- | the node has it now: it took it, or had it already
+    Accepted
+  | -- | the node refused it
+    Refused
+  deriving (Eq, Ord, Show)
+
+-- | What the store's pool did with an 'Add'. The runner offers again by
+-- itself a transaction that came while the tip was moving; the machine
+-- hears only the end.
+data Verdict
+  = -- | it is in the pool, now or already
+    Taken
+  | -- | the pool refused it: it spends what another of the pool spends,
+    -- or what neither the pool nor the store's tip has
+    NotTaken
+  deriving (Eq, Ord, Show)
+
+-- | What happened.
+data Input i t
+  = -- | the subscription to the node's messages is made: what was
+    -- published before is not known, and the node may have restarted
+    Linked
+  | -- | the subscription ended
+    Unlinked
+  | -- | a message of the node's topic
+    Heard !Continuity !(Heard i)
+  | -- | the store's tip moved
+    StoreMoved !Move
+  | -- | the store's pool was lost, as when Redis is emptied: the durable
+    -- records hold what it had
+    PoolLost
+  | -- | the answer to 'ReadPool'
+    Listed !Req !(Listing i)
+  | -- | the answer to 'Fetch': each id asked for, with the transaction if
+    -- the node's mempool still had it
+    Fetched !Req ![(i, Maybe t)]
+  | -- | the answer to 'SendBack': each id with what the node did with it
+    SentBack !Req ![(i, Sent)]
+  | -- | a request got no answer: the node's RPC failed
+    Failed !Req
+  | -- | what the store's pool did with an 'Add'
+    Offered !i !Verdict
+  deriving (Eq, Show)
+
+-- | A request to the node, which the runner answers with the input of the
+-- same number.
+data Request i
+  = -- | read the ids of the node's mempool (@getrawmempool false true@ on
+    -- Bitcoin Core, @getrawmempool@ on Bitcoin Cash Node), then what the
+    -- store keeps; answered by 'Listed'
+    ReadPool !Req
+  | -- | fetch these transactions from the node's mempool; answered by
+    -- 'Fetched'
+    Fetch !Req ![i]
+  | -- | send these transactions of the store's records to the node with
+    -- @sendrawtransaction@, one after the other in this order, which puts
+    -- the oldest first and each after those that it spends from; answered
+    -- by 'SentBack'
+    SendBack !Req ![i]
+  deriving (Eq, Ord, Show)
+
+-- | Why a transaction leaves the store's pool.
+data Reason
+  = -- | the node said that it left its mempool (Bitcoin Core, @R@)
+    LeftNode
+  | -- | a reading of the node's mempool did not list it
+    NotInNode
+  | -- | the node refused it when the store sent it back
+    RefusedByNode
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | What the machine says to do, in order.
+data Output i t
+  = -- | ask the node
+    Ask !(Request i)
+  | -- | offer the transaction to the store's pool, and say what became of
+    -- it with 'Offered'
+    Add !i !t
+  | -- | take the transaction, and what spends from it, out of the store's
+    -- pool and its records
+    Remove !i !Reason
+  deriving (Eq, Show)
+
+-------------------------------------------------------------------------------
+-- The state
+-------------------------------------------------------------------------------
+
+-- | Why the machine reads the node's mempool.
+data Why
+  = -- | to take out of the store what the node lacks
+    Mirroring
+  | -- | to send back to the node what the store holds and the node lacks:
+    -- after every subscription, since the node may have lost its mempool
+    Restoring
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | What the machine owes: the readings that it will make, and when.
+data Owed = Owed
+  { -- | a reading at once, as soon as no other is out and nothing is being
+    -- sent back
+    now :: !(Maybe Why),
+    -- | a reading once the ids to fetch are fetched: some did not fit
+    drained :: !Bool,
+    -- | a reading at the next block that the store takes: a change was
+    -- made that only a reading in agreement with the store's tip can
+    -- check
+    atMove :: !Bool
+  }
+  deriving (Eq, Ord, Show)
+
+-- | The last change heard of a transaction during a reading, with its
+-- sequence number.
+data Seen = SawAdded !Word64 | SawRemoved !Word64
+  deriving (Eq, Ord, Show)
+
+-- | A reading out.
+data Reading i = Reading
+  { request :: !Req,
+    why :: !Why,
+    -- | the last change of each transaction heard since it was asked
+    heard :: !(Capped i Seen),
+    -- | whether a change did not fit: the answer is then of no use, and
+    -- the mempool is read again
+    spoiled :: !Bool
+  }
+  deriving (Eq, Show)
+
+-- | A fetch out, with the ids of it that are still wanted.
+data Fetching i = Fetching
+  { fetchReq :: !Req,
+    ids :: !(Capped i ())
+  }
+  deriving (Eq, Show)
+
+-- | The machine. Abstract: made by 'start' and changed by 'step'.
+data Mirror i = Mirror
+  { config :: !Config,
+    -- | whether the subscription is made
+    linked :: !Bool,
+    reading :: !(Maybe (Reading i)),
+    -- | the ids to fetch, in the order in which they came
+    want :: !(Capped i ()),
+    asked :: !(Maybe (Fetching i)),
+    -- | the sending back out
+    sending :: !(Maybe Req),
+    owed :: !Owed,
+    -- | whether a request failed and no event came since: requests wait
+    -- for one, so that a node that fails at once is not asked in a loop
+    stalled :: !Bool,
+    -- | Bitcoin Core: the sequence number of the last reading. A change
+    -- numbered below it is in that reading already.
+    listedAt :: !(Maybe Word64),
+    -- | the number of the next request
+    next :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | A machine that knows nothing: not subscribed, and owing a reading that
+-- restores the node's mempool once it is. A store starts with it, after a
+-- restart too: its pool and its records are durable, and the machine holds
+-- nothing that must outlive the process.
+start :: Config -> Mirror i
+start c =
+  Mirror
+    { config = c,
+      linked = False,
+      reading = Nothing,
+      want = Capped.empty c.room,
+      asked = Nothing,
+      sending = Nothing,
+      owed = restore,
+      stalled = False,
+      listedAt = Nothing,
+      next = 0
+    }
+
+restore :: Owed
+restore = Owed {now = Just Restoring, drained = False, atMove = False}
+
+clear :: Owed
+clear = Owed {now = Nothing, drained = False, atMove = False}
+
+-- | Owe a reading at once, for a reason, or the stronger of that and the
+-- one owed already.
+need :: Why -> Owed -> Owed
+need w o = case o.now of
+  Nothing -> o {now = Just w}
+  Just v -> o {now = Just (max v w)}
+
+-------------------------------------------------------------------------------
+-- The step
+-------------------------------------------------------------------------------
+
+-- | Take an input, and say what to do. The outputs are carried out in
+-- their order: changes to the pool before the requests that follow them,
+-- so that a reading lists what the store keeps after them.
+step :: (Ord i) => Input i t -> Mirror i -> (Mirror i, [Output i t])
+step input m0 =
+  let (m1, said) = react input m0
+      m2 = if isAnswer input then m1 else m1 {stalled = False}
+      (m3, asks) = settle m2
+   in (m3, said <> asks)
+
+-- | Whether an input answers a request. Only another input ends a stall.
+isAnswer :: Input i t -> Bool
+isAnswer = \case
+  Listed _ _ -> True
+  Fetched _ _ -> True
+  SentBack _ _ -> True
+  Failed _ -> True
+  Offered _ _ -> True
+  Linked -> False
+  Unlinked -> False
+  Heard _ _ -> False
+  StoreMoved _ -> False
+  PoolLost -> False
+
+-- | Forget all that was out and all that was wanted: what the node said on
+-- a subscription that ended no longer tells what it has.
+forget :: Bool -> Mirror i -> Mirror i
+forget up m =
+  m
+    { linked = up,
+      reading = Nothing,
+      want = Capped.empty m.config.room,
+      asked = Nothing,
+      sending = Nothing,
+      owed = restore,
+      stalled = False,
+      listedAt = Nothing
+    }
+
+react :: (Ord i) => Input i t -> Mirror i -> (Mirror i, [Output i t])
+react input m = case input of
+  Linked -> (forget True m, [])
+  Unlinked -> (forget False m, [])
+  Offered _ verdict -> case verdict of
+    Taken -> (m, [])
+    NotTaken -> (m {owed = m.owed {atMove = True}}, [])
+  _
+    | not m.linked -> (m, [])
+    | otherwise -> case input of
+        Heard c h -> hear c h m
+        StoreMoved Back -> (m {owed = need Mirroring m.owed}, [])
+        StoreMoved Forward
+          | m.config.chain == BitcoinCashNode || m.owed.atMove -> (m {owed = need Mirroring m.owed}, [])
+          | otherwise -> (m, [])
+        PoolLost -> (m {owed = need Mirroring m.owed}, [])
+        Listed r l -> case m.reading of
+          Just rd | rd.request == r -> listed rd l m
+          _ -> (m, [])
+        Fetched r got -> case m.asked of
+          Just f | f.fetchReq == r -> fetched f got m
+          _ -> (m, [])
+        SentBack r got
+          | m.sending == Just r ->
+              let refused = [i | (i, Refused) <- got]
+                  o = if null refused then m.owed else m.owed {atMove = True}
+               in (m {sending = Nothing, owed = o}, [Remove i RefusedByNode | i <- refused])
+          | otherwise -> (m, [])
+        Failed r -> (failed r m, [])
+
+-- | A request failed: what it was for is owed again, at the next event.
+failed :: Req -> Mirror i -> Mirror i
+failed r m
+  | Just rd <- m.reading, rd.request == r = m {reading = Nothing, owed = need rd.why m.owed, stalled = True}
+  | Just f <- m.asked, f.fetchReq == r = m {asked = Nothing, owed = need Mirroring m.owed, stalled = True}
+  | m.sending == Just r = m {sending = Nothing, owed = need Restoring m.owed, stalled = True}
+  | otherwise = m
+
+-- | A message of the node.
+hear :: (Ord i) => Continuity -> Heard i -> Mirror i -> (Mirror i, [Output i t])
+hear c h m0 =
+  let m = case c of
+        Unbroken -> m0
+        Broken -> m0 {owed = need Mirroring m0.owed}
+   in case h of
+        Added i s -> case m.reading of
+          Just rd -> (record i (SawAdded s) rd m, [])
+          Nothing
+            | stale s m -> (m, [])
+            | otherwise -> (wantId False i m, [])
+        Removed i s -> case m.reading of
+          Just rd -> (record i (SawRemoved s) rd m, [])
+          Nothing
+            | stale s m -> (m, [])
+            | otherwise -> (unwant i m, [Remove i LeftNode])
+        Announced i -> (wantId True i m, [])
+        Other -> (m, [])
+
+-- | Whether a change numbered so is in the last reading already.
+stale :: Word64 -> Mirror i -> Bool
+stale s m = case m.listedAt of
+  Just at -> s < at
+  Nothing -> False
+
+-- | Keep a change heard during a reading, or spoil the reading if there is
+-- no room for it.
+record :: (Ord i) => i -> Seen -> Reading i -> Mirror i -> Mirror i
+record i seen rd m
+  | rd.spoiled = m
+  | otherwise = case Capped.insert i seen rd.heard of
+      Just h -> m {reading = Just rd {heard = h}}
+      Nothing -> m {reading = Just rd {heard = Capped.empty m.config.room, spoiled = True}}
+
+-- | Want an id fetched, unless it is wanted or, if so said, being fetched;
+-- with no room, owe a reading once what is wanted is fetched.
+wantId :: (Ord i) => Bool -> i -> Mirror i -> Mirror i
+wantId evenIfAsked i m
+  | not evenIfAsked, Just f <- m.asked, Capped.member i f.ids = m
+  | otherwise = case Capped.insert i () m.want of
+      Just w -> m {want = w}
+      Nothing -> m {owed = m.owed {drained = True}}
+
+-- | Want an id no longer, and do not use what a fetch out brings of it.
+unwant :: (Ord i) => i -> Mirror i -> Mirror i
+unwant i m = m {want = Capped.delete i m.want, asked = fmap (\f -> f {ids = Capped.delete i f.ids}) m.asked}
+
+-- | The answer to a fetch: what the node still had is offered to the pool,
+-- in the order of the request, which put each after what it spends from.
+-- What the node no longer had is let be: a removal or a block says why.
+fetched :: (Ord i) => Fetching i -> [(i, Maybe t)] -> Mirror i -> (Mirror i, [Output i t])
+fetched f got m =
+  let bodies = Map.fromList [(i, t) | (i, Just t) <- got]
+   in (m {asked = Nothing}, [Add i t | i <- Capped.keys f.ids, Just t <- [Map.lookup i bodies]])
+
+-- | The answer to a reading: the node's mempool as it is now, from the
+-- listing and what was heard since, set against what the store keeps.
+--
+-- * What the node has and the pool lacks is wanted.
+-- * What the store keeps and the node lacks leaves the store, with
+--   'LeftNode' if the node said that it left it, or else, after a
+--   subscription, is sent back to the node, and otherwise leaves with
+--   'NotInNode'.
+-- * On Bitcoin Core, what was wanted or asked and is gone is dropped. On
+--   Bitcoin Cash Node, where a reading cannot be placed among the
+--   messages, what is wanted or asked was heard after the reading was
+--   asked for, and its fetch, which is answered after the reading, says
+--   more than the reading: it is left to it.
+listed :: (Ord i) => Reading i -> Listing i -> Mirror i -> (Mirror i, [Output i t])
+listed rd l m
+  | rd.spoiled = (m {reading = Nothing, owed = need rd.why m.owed}, [])
+  | otherwise =
+      let inNode = Set.fromList l.node
+          after s = case l.sequence of
+            Nothing -> True
+            Just q -> s >= q
+          lastHeard i = Capped.lookup i rd.heard
+          present i = case lastHeard i of
+            Just (SawAdded s) | after s -> True
+            Just (SawRemoved s) | after s -> False
+            _ -> Set.member i inNode
+          leftNode i = case lastHeard i of
+            Just (SawRemoved _) -> True
+            _ -> False
+          exact = isJust l.sequence
+          want1 = if exact then dropKeys (not . present) m.want else m.want
+          asked1 =
+            if exact
+              then fmap (\f -> f {ids = dropKeys (not . present) f.ids}) m.asked
+              else m.asked
+          pending i = Capped.member i want1 || any (Capped.member i . (.ids)) asked1
+          kept = Map.elems (Map.fromList [(k.txid, k) | k <- l.kept])
+          pooled = Set.fromList [k.txid | k <- kept, k.pooled]
+          late = [i | (i, SawAdded s) <- Capped.toList rd.heard, after s, Set.notMember i inNode]
+          toWant = [i | i <- filter present l.node <> late, Set.notMember i pooled, not (pending i)]
+          gone = [k | k <- kept, not (present k.txid), not (pending k.txid)]
+          (saidGone, lacking) = partition (leftNode . (.txid)) gone
+          (want2, full) = wantAll toWant want1
+          base =
+            m
+              { reading = Nothing,
+                want = want2,
+                asked = asked1,
+                listedAt = l.sequence,
+                owed = if full then m.owed {drained = True} else m.owed
+              }
+          removedSaid = [Remove k.txid LeftNode | k <- saidGone]
+       in case rd.why of
+            Mirroring ->
+              let o = if null lacking then base.owed else base.owed {atMove = True}
+               in (base {owed = o}, removedSaid <> [Remove k.txid NotInNode | k <- lacking])
+            Restoring
+              | null lacking -> (base, removedSaid)
+              | otherwise ->
+                  let r = Req base.next
+                   in ( base {sending = Just r, next = base.next + 1},
+                        removedSaid <> [Ask (SendBack r (sendOrder lacking))]
+                      )
+
+-- | Take out the keys that a test picks.
+dropKeys :: (Ord k) => (k -> Bool) -> Capped k v -> Capped k v
+dropKeys out c = foldl' (flip Capped.delete) c (filter out (Capped.keys c))
+
+-- | Want ids in order, as many as there is room for, and say whether some
+-- did not fit.
+wantAll :: (Ord i) => [i] -> Capped i () -> (Capped i (), Bool)
+wantAll ids w0 = foldl' add (w0, False) ids
+  where
+    add (w, full) i = case Capped.insert i () w of
+      Just w' -> (w', full)
+      Nothing -> (w, True)
+
+-- | The order in which transactions are sent back: the oldest first, and
+-- none before those of the list that it spends from. A list that goes in
+-- a circle, which no pool can hold, puts the rest at the end, oldest
+-- first.
+sendOrder :: (Ord i) => [Kept i] -> [i]
+sendOrder ks = go ready0 unmet0 []
+  where
+    -- each transaction with its time and those of the list that it
+    -- spends from and that are not in order yet
+    byId = Map.fromList [(k.txid, k) | k <- ks]
+    unmet0 =
+      Map.fromList
+        [ (k.txid, (k.time, Set.fromList [p | p <- k.parents, p /= k.txid, Map.member p byId]))
+        | k <- Map.elems byId
+        ]
+    children = Map.fromListWith (<>) [(p, [c]) | (c, (_, ps)) <- Map.toList unmet0, p <- Set.toList ps]
+    ready0 = Set.fromList [(t, i) | (i, (t, ps)) <- Map.toList unmet0, Set.null ps]
+    go ready unmet acc = case Set.minView ready of
+      Nothing -> reverse acc <> map snd (sortOn fst [(t, i) | (i, (t, _)) <- Map.toList unmet])
+      Just ((_, i), ready') ->
+        let unmet' = Map.delete i unmet
+            kids = case Map.lookup i children of
+              Just cs -> cs
+              Nothing -> []
+            (ready'', unmet'') = foldl' (release i) (ready', unmet') kids
+         in go ready'' unmet'' (i : acc)
+    release i (ready, unmet) c = case Map.lookup c unmet of
+      Nothing -> (ready, unmet)
+      Just (t, ps) ->
+        let ps' = Set.delete i ps
+            ready' = if Set.null ps' && not (Set.null ps) then Set.insert (t, c) ready else ready
+         in (ready', Map.insert c (t, ps') unmet)
+
+-- | Ask what is owed and wanted, if the subscription is made and no
+-- request failed since the last event: a reading first, then a fetch.
+settle :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
+settle m0
+  | not m0.linked || m0.stalled = (m0, [])
+  | otherwise =
+      let (m1, r) = readIfOwed m0
+          (m2, f) = fetchIfWanted m1
+       in (m2, r <> f)
+
+readIfOwed :: Mirror i -> (Mirror i, [Output i t])
+readIfOwed m
+  | isJust m.reading || isJust m.sending = (m, [])
+  | Just w <- m.owed.now = issue w
+  | m.owed.drained && Capped.size m.want == 0 && isNothing m.asked = issue Mirroring
+  | otherwise = (m, [])
+  where
+    issue w =
+      let r = Req m.next
+          rd = Reading {request = r, why = w, heard = Capped.empty m.config.room, spoiled = False}
+       in (m {reading = Just rd, owed = clear, next = m.next + 1}, [Ask (ReadPool r)])
+
+fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
+fetchIfWanted m
+  | isJust m.asked || Capped.size m.want == 0 = (m, [])
+  | otherwise =
+      let (taken, rest) = Capped.takeFirst m.config.batch m.want
+          r = Req m.next
+          f = Fetching {fetchReq = r, ids = Capped.fromList m.config.batch taken}
+       in (m {want = rest, asked = Just f, next = m.next + 1}, [Ask (Fetch r (map fst taken))])
+
+-------------------------------------------------------------------------------
+-- Reading it
+-------------------------------------------------------------------------------
+
+-- | What the machine owes.
+owed :: Mirror i -> Owed
+owed m = m.owed
+
+-- | Whether the subscription is made.
+isLinked :: Mirror i -> Bool
+isLinked m = m.linked
+
+-- | The reading out, and why.
+reading :: Mirror i -> Maybe (Req, Why)
+reading m = (\rd -> (rd.request, rd.why)) <$> m.reading
+
+-- | The fetch out, with the ids of it that are still wanted.
+fetching :: Mirror i -> Maybe (Req, [i])
+fetching m = (\f -> (f.fetchReq, Capped.keys f.ids)) <$> m.asked
+
+-- | The sending back out.
+sendingBack :: Mirror i -> Maybe Req
+sendingBack m = m.sending
+
+-- | The ids to fetch, in order.
+wanted :: Mirror i -> [i]
+wanted m = Capped.keys m.want
+
+-- | Whether the machine knows that the store's pool may differ from the
+-- node's mempool for more than the time of the requests out: it is not
+-- subscribed, it reads, it owes a reading, or a change waits for the next
+-- block to be checked.
+isDirty :: Mirror i -> Bool
+isDirty m =
+  not m.linked
+    || isJust m.reading
+    || isJust m.owed.now
+    || m.owed.drained
+    || m.owed.atMove
+
+-- | Whether the store's pool is the node's mempool as far as the machine
+-- knows: not dirty, and nothing to fetch or send back. On Bitcoin Cash
+-- Node, short of what the node let go silently since the last reading.
+isSynced :: Mirror i -> Bool
+isSynced m =
+  not (isDirty m)
+    && Capped.size m.want == 0
+    && isNothing m.asked
+    && isNothing m.sending
+
+-- | How many ids the machine holds: never more than 'limit'.
+held :: Mirror i -> Int
+held m = Capped.size m.want + inFetch + inReading
+  where
+    inFetch = case m.asked of
+      Just f -> Capped.size f.ids
+      Nothing -> 0
+    inReading = case m.reading of
+      Just rd -> Capped.size rd.heard
+      Nothing -> 0
+
+-- | The requests that the machine waits for.
+outstanding :: Mirror i -> [Req]
+outstanding m =
+  [rd.request | Just rd <- [m.reading]]
+    <> [f.fetchReq | Just f <- [m.asked]]
+    <> [r | Just r <- [m.sending]]
+
+-- | Give the requests new numbers, and the next request the number given:
+-- for a model checker, so that two states that differ only in how many
+-- requests were made are one. The numbers must keep their order, and the
+-- next number must be above them all.
+renumber :: (Req -> Req) -> Req -> Mirror i -> Mirror i
+renumber f (Req n) m =
+  m
+    { reading = fmap (\rd -> rd {request = f rd.request}) m.reading,
+      asked = fmap (\a -> a {fetchReq = f a.fetchReq}) m.asked,
+      sending = fmap f m.sending,
+      next = n
+    }
