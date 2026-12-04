@@ -93,7 +93,7 @@ import System.Directory
   )
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
 import System.IO (BufferMode (..), hFlush, hGetLine, hSetBuffering, stderr, stdout)
 import System.Posix.Files (fileMode, fileOwner, getFileStatus, intersectFileModes)
 import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
@@ -628,7 +628,9 @@ nodeSpec kind = describe (show kind) $ do
     log' <- logger
     image <- ensureImage p workDir log' (nodeRecipe (releaseOf kind)) >>= orFail
     let (k, v) = label (dir </> "node")
-        stale = "haskoin-store-test-stale-" <> show kind
+        -- the directory's own name: the tests of other processes make
+        -- theirs at the same time
+        stale = "haskoin-store-test-stale-" <> show kind <> "-" <> takeFileName dir
     _ <- podmanRun p ["create", "--name", stale, "--label", k <> "=" <> v, image, "-", "true"] >>= orFail
     flip finally (podmanStatus p ["rm", "--force", "--ignore", stale]) $ do
       r <- withNode (nodeConfig p kind dir log') $ \_ ->
@@ -747,8 +749,24 @@ data World = World
     credentials :: !RpcCredentials
   }
 
+-- | The shared node of a kind, with its two ports published on ports of
+-- the host that the kernel found free. Another process can take one
+-- between that choice and Podman's bind: Podman then says @Address
+-- already in use@ and the node does not start, and this tries again with
+-- other ports, at most five times.
 withWorld :: NodeKind -> (World -> IO ()) -> Podman -> IO ()
-withWorld kind act p = withDir $ \dir -> do
+withWorld kind act p = attempt (5 :: Int)
+  where
+    attempt n =
+      worldOnce kind act p >>= \case
+        Right () -> return ()
+        Left e
+          | "Address already in use" `isInfixOf` show e && n > 1 -> attempt (n - 1)
+          | otherwise -> expectationFailure (show e)
+
+-- | One try of 'withWorld'.
+worldOnce :: NodeKind -> (World -> IO ()) -> Podman -> IO (Either ContainerError ())
+worldOnce kind act p = withDir $ \dir -> do
   log' <- logger
   p2pPort <- freePort
   rpcPort <- freePort
@@ -761,9 +779,8 @@ withWorld kind act p = withDir $ \dir -> do
             p2p = P2pPublished "0.0.0.0" p2pPort,
             rpcPublished = Just RpcPublished {port = rpcPort, credentials}
           }
-  r <- withNode cfg $ \node ->
+  withNode cfg $ \node ->
     act World {podman = p, node, chain = node.chain, dir, p2pPort, rpcPort, credentials}
-  either (expectationFailure . show) return r
 
 -- | A node given one peer, the node of the world, as the user's own: the
 -- connection that it makes is its only one, it tries no other address, it
@@ -789,7 +806,12 @@ onlyPeersExample kind w = withDir $ \dir -> do
           }
   r <- withNode cfg $ \b -> do
     -- a bound for the test only: the connection is an event of the log
-    timeout 120000000 (readMVar connected) >>= maybe (expectationFailure "no connection to the peer") return
+    timeout 120000000 (readMVar connected) >>= \case
+      Just () -> return ()
+      Nothing -> do
+        printed <- readIORef seen
+        let heading = "no connection to the peer in 120 seconds; the node printed:"
+        expectationFailure (unlines (heading : map T.unpack (reverse printed)))
     peers <- nodeRpc b "getpeerinfo" [] >>= orFail
     case peers of
       Array ps -> do

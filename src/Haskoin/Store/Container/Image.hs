@@ -113,6 +113,7 @@ import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hClose)
+import System.Posix.Temp (mkdtemp)
 import System.Process (CreateProcess (..), StdStream (..), createPipe, proc, waitForProcess, withCreateProcess)
 
 -- | The node software of a chain.
@@ -352,8 +353,8 @@ imageExists p r =
     (ExitFailure 1, _, _) -> return (Right False)
     (ExitFailure code, _, err) -> return (Left (PodmanFailed ["image", "exists", recipeImage r] code (T.pack err)))
 
--- | Build the image of a recipe, in a context folder made under the
--- directory given and removed afterwards. Every line that @podman build@
+-- | Build the image of a recipe, in a context folder of its own made under
+-- the directory given (@mkdtemp@) and removed afterwards. Every line that @podman build@
 -- prints goes to the callback, as its progress. A release whose hash is
 -- not the one pinned is 'ReleaseHashMismatch'; an architecture with no
 -- release, 'UnsupportedArchitecture'; any other failure, such as no
@@ -361,12 +362,13 @@ imageExists p r =
 buildImage :: Podman -> FilePath -> (Text -> IO ()) -> Recipe -> IO (Either ContainerError ())
 buildImage (Podman path) work progress r = do
   let ref = recipeImage r
-      dir = work </> ("build-" <> drop (length ("localhost/" :: String)) (map clean ref))
       clean c = if c == ':' then '-' else c
-      args = ["build", "--layers", "--tag", ref, "--file", dir </> "Containerfile", dir]
+  createDirectoryIfMissing True work
+  -- a folder of this build's own: two stores, or two tests, may build the
+  -- same recipe at once in the same directory
+  dir <- mkdtemp (work </> ("build-" <> drop (length ("localhost/" :: String)) (map clean ref) <> "-"))
+  let args = ["build", "--layers", "--tag", ref, "--file", dir </> "Containerfile", dir]
   flip finally (removePathForcibly dir) $ do
-    removePathForcibly dir
-    createDirectoryIfMissing True dir
     B.writeFile (dir </> "Containerfile") r.containerfile
     forM_ r.files $ \(p, bytes) -> do
       createDirectoryIfMissing True (takeDirectory (dir </> p))

@@ -204,6 +204,10 @@ Without them, `podman build` fails, and the store reports
 `ImageBuildFailed` with the last lines that it printed. The snapshot
 service sometimes answers 503: apt tries each file again eight times, and
 a build that still fails can be run again, from the step that failed.
+Each build writes its context in a folder of its own under the store's
+work directory, removed afterwards, so two stores, or two tests, can
+build the same image at once (tested: six copies of the container spec
+at once).
 
 ## The node's container
 
