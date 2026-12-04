@@ -128,6 +128,11 @@ library
       Haskoin.Store.Keeper
       Haskoin.Store.Logic
       Haskoin.Store.Manager
+      Haskoin.Store.NodeFiles
+      Haskoin.Store.NodeFiles.BlockTable
+      Haskoin.Store.NodeFiles.ChainMap
+      Haskoin.Store.NodeFiles.Compress
+      Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodePeer
       Haskoin.Store.NodeRpc
       Haskoin.Store.NodeZmq
@@ -284,6 +289,7 @@ library
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -354,10 +360,78 @@ library integration
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
     , temporary ==1.3.*
+    , text >=2.1.4 && <2.2
+    , time ==1.14.*
+    , time-manager >=0.4.2 && <0.5
+    , unix >=2.8.8.0 && <2.9
+    , unordered-containers >=0.2.21 && <0.3
+    , vault >=0.3.2.0 && <0.4
+    , vector >=0.13.2.0 && <0.14
+    , wai >=3.2.5 && <3.3
+    , wai-extra >=3.1.18 && <3.2
+    , wai-websockets >=3.0.1.2 && <3.1
+    , warp >=3.4.17 && <3.5
+    , warp-tls >=3.4.14 && <3.5
+    , websockets >=0.13.0.0 && <0.14
+    , wreq >=0.5.4.5 && <0.6
+  default-language: GHC2024
+
+executable haskoin-node-files
+  main-is: Main.hs
+  other-modules:
+      NodeFilesTool
+      Paths_haskoin_store
+  autogen-modules:
+      Paths_haskoin_store
+  hs-source-dirs:
+      tools/node-files
+      tools/node-files/lib
+  default-extensions:
+      DuplicateRecordFields
+      NoFieldSelectors
+      OverloadedRecordDot
+      OverloadedStrings
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -rtsopts "-with-rtsopts=-T"
+  build-depends:
+      aeson >=2.2.5.1 && <2.3
+    , async >=2.2.6 && <2.3
+    , base >=4.21.2.0 && <4.22
+    , base16 ==2.0.*
+    , bytes >=0.17.5 && <0.18
+    , bytestring >=0.12.2.0 && <0.13
+    , case-insensitive >=1.2.1.0 && <1.3
+    , cereal >=0.5.8.3 && <0.6
+    , conduit >=1.3.6.1 && <1.4
+    , containers ==0.7.*
+    , data-default >=0.8.0.2 && <0.9
+    , deepseq >=1.5.1.0 && <1.6
+    , directory >=1.3.10.1 && <1.4
+    , file-embed >=0.0.16.0 && <0.1
+    , filepath >=1.5.5.0 && <1.6
+    , hashable >=1.5.1.0 && <1.6
+    , hashtables >=1.4.2 && <1.5
+    , haskoin-core >=4.0.0 && <4.1
+    , haskoin-node >=2.8.0 && <2.9
+    , haskoin-store
+    , haskoin-store-data >=5.0.0 && <5.1
+    , hedis >=0.16.4 && <0.17
+    , http-client >=0.7.19 && <0.8
+    , http-types >=0.12.6 && <0.13
+    , lens >=5.3.6 && <5.4
+    , network >=3.2.12.0 && <3.3
+    , nqe >=0.7.0 && <0.8
+    , random >=1.3.1 && <1.4
+    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
+    , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
+    , statsd-rupp >=0.6.0 && <0.7
+    , stm >=2.5.3.1 && <2.6
+    , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
     , time-manager >=0.4.2 && <0.5
@@ -420,6 +494,7 @@ executable haskoin-store
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -488,6 +563,7 @@ executable haskoin-store-bootstrap
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -561,6 +637,12 @@ test-suite spec
       Haskoin.Store.LogicSpec
       Haskoin.Store.MempoolSpec
       Haskoin.Store.NodeAxiomsSpec
+      Haskoin.Store.NodeFiles.BlockTableSpec
+      Haskoin.Store.NodeFiles.ChainMapSpec
+      Haskoin.Store.NodeFiles.CompressSpec
+      Haskoin.Store.NodeFiles.HashIndexSpec
+      Haskoin.Store.NodeFiles.ToolSpec
+      Haskoin.Store.NodeFilesSpec
       Haskoin.Store.OutageSpec
       Haskoin.Store.PeerSpec
       Haskoin.Store.PoolKeptSpec
@@ -651,11 +733,13 @@ test-suite spec
       Haskoin.Store.WebSpec
       Haskoin.Store.XPub.IndexerSpec
       Haskoin.Store.XPub.ServiceSpec
+      NodeFilesTool
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store
   hs-source-dirs:
       test
+      tools/node-files/lib
   default-extensions:
       DuplicateRecordFields
       NoFieldSelectors
@@ -701,6 +785,7 @@ test-suite spec
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -768,6 +853,7 @@ benchmark bootstrap-chain
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5
@@ -841,6 +927,7 @@ benchmark haskoin-store-bench
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
+    , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
     , string-conversions >=0.4.0.1 && <0.5

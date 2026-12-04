@@ -63,6 +63,9 @@ dependencies:
   - haskoin-store-data ^>= 5.0.0
   - haskoin-core ^>= 4.0.0
   - haskoin-node ^>= 2.8.0
+  # the keys of the compressed scripts of undo data
+  # (Haskoin.Store.NodeFiles.Compress)
+  - secp256k1-haskell ^>= 3.1.1
   - nqe ^>= 0.7.0
   - random ^>= 1.3.1
   - string-conversions ^>= 0.4.0.1
@@ -195,10 +198,27 @@ executables:
       - filepath ^>= 1.5.5.0
       - http-client ^>= 0.7.19
       - optparse-applicative ^>= 0.19.0.0
+  # The readers of the files of a node run over the blocks folder of a
+  # real one: the map of its chain, to compare with the node's best block
+  # (tools/node-files/Main.hs). Its logic is in tools/node-files/lib, which
+  # the test suite compiles too.
+  haskoin-node-files:
+    main: Main.hs
+    source-dirs:
+      - tools/node-files
+      - tools/node-files/lib
+    ghc-options:
+      - -rtsopts
+      - '"-with-rtsopts=-T"'
+    dependencies:
+      - haskoin-store
 tests:
   spec:
     main: Spec.hs
-    source-dirs: test
+    source-dirs:
+      - test
+      # the logic of the tool haskoin-node-files (Haskoin.Store.NodeFiles.ToolSpec)
+      - tools/node-files/lib
     verbatim:
       build-tool-depends:
         hspec-discover:hspec-discover
