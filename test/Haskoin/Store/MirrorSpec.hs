@@ -1,0 +1,299 @@
+-- |
+-- Module      : Haskoin.Store.MirrorSpec
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The checks of "Haskoin.Store.Mirror" against @docs\/mempool-mirror.md@,
+-- of three kinds, and what each is worth:
+--
+-- * __every order of events of a small world__
+--   ("Haskoin.Store.Mirror.Model"), on both nodes: nothing is sampled, so
+--   a pass means that no order of events in those worlds breaks a rule;
+--
+-- * __sampled runs__ of random scripts in a larger world, and of random
+--   inputs to the machine alone: there to say whether what holds in the
+--   small worlds holds with more of everything, and of the bound;
+--
+-- * __examples__, which prove nothing and pin down what the rules mean,
+--   among them the boundary of a reading's sequence number, which is easy
+--   to get wrong by one.
+module Haskoin.Store.MirrorSpec (spec) where
+
+import Control.Monad (forM_)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, isNothing)
+import Haskoin.Store.Mirror hiding (step)
+import Haskoin.Store.Mirror qualified as Mirror
+import Haskoin.Store.Mirror.Capped qualified as Capped
+import Haskoin.Store.Mirror.Model
+import Test.Hspec
+import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
+import Test.QuickCheck
+
+spec :: Spec
+spec = do
+  describe "Haskoin.Store.Mirror in every order of events" $
+    forM_ scenarios $ \sc ->
+      it ("of " <> sc.name) $ do
+        let result = explore sc
+        case result.failure of
+          Nothing -> result.restful `shouldSatisfy` (> 0)
+          Just _ -> expectationFailure (describeResult result)
+  describe "Haskoin.Store.Mirror in runs drawn at random" $
+    modifyMaxSuccess (const 300) $
+      forM_ [minBound .. maxBound] $ \c ->
+        prop ("of random scripts in a larger world, " <> show c) $
+          forAll (scriptOf (longer c)) $ \s ->
+            forAll (listOf (chooseInt (0, 1000))) $ \choices ->
+              case wander (longer c) {script = s} choices of
+                Right () -> property True
+                Left (what, path) -> counterexample (unlines (what : map ("  " <> ) path)) False
+  describe "the reading of Bitcoin Core" $ do
+    it "takes a change numbered at the reading's sequence number as newer, and one below it as in the list" $ do
+      -- CTxMemPool::GetAndIncrementSequence returns the number and then
+      -- adds one (txmempool.h), so the change that takes number S comes
+      -- after a getrawmempool that returned mempool_sequence S, which is
+      -- pool.GetSequence() under the same lock (rpc/mempool.cpp,
+      -- MempoolToJSON). Dropping the change numbered S would lose it.
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          (m2, _) = step (Heard Unbroken (Added 5 10)) m1
+          (m3, _) = step (Heard Unbroken (Added 6 9)) m2
+          (_, out) = step (Listed r (Listing [] (Just 10) [])) m3
+      fetches out `shouldBe` [[5]]
+    it "after a reading, ignores a change numbered below it and follows one at it" $ do
+      let m = following core [] 10
+          (m1, o1) = step (Heard Unbroken (Added 7 9)) m
+          (_, o2) = step (Heard Unbroken (Added 8 10)) m1
+      fetches o1 `shouldBe` []
+      fetches o2 `shouldBe` [[8]]
+    it "takes out at once what the node says left" $ do
+      let m = following core [] 10
+          (_, out) = step (Heard Unbroken (Removed 4 11)) m
+      out `shouldBe` [Remove 4 LeftNode]
+    it "lays a removal heard during the reading over the list" $ do
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          (m2, _) = step (Heard Unbroken (Removed 2 12)) m1
+          (_, out) = step (Listed r (Listing [1, 2] (Just 11) [kept 2 0 [] True])) m2
+      out `shouldBe` [Remove 2 LeftNode, Ask (Fetch (Req 1) [1])]
+    it "reads again after a lost message, and not after a block" $ do
+      let m = following core [] 10
+          (_, o1) = step (Heard Broken (Added 7 11)) m
+          (_, o2) = step (StoreMoved Forward) m
+      [() | Ask (ReadPool _) <- o1] `shouldBe` [()]
+      o2 `shouldBe` []
+  describe "the reading of Bitcoin Cash Node" $ do
+    it "reads at every block that the store takes" $ do
+      let m = following cash [] 0
+          (_, out) = step (StoreMoved Forward) m
+      [() | Ask (ReadPool _) <- out] `shouldBe` [()]
+    it "fetches what it hears, and takes out nothing for a fetch that finds nothing" $ do
+      let m = following cash [] 0
+          (m1, o1) = step (Heard Unbroken (Announced 3)) m
+          r = case fetching m1 of
+            Just (q, _) -> q
+            Nothing -> Req 99
+          (_, o2) = step (Fetched r [(3, Nothing)]) m1
+      fetches o1 `shouldBe` [[3]]
+      o2 `shouldBe` []
+  describe "a store whose node lost its mempool" $ do
+    it "sends back what it keeps, oldest first and parents first, and lets go what the node refuses" $ do
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          ks = [kept 2 5 [1] True, kept 1 5 [] True, kept 3 1 [] False]
+          (m2, o2) = step (Listed r (Listing [] (Just 1) ks)) m1
+          s = case sendingBack m2 of
+            Just q -> q
+            Nothing -> Req 99
+          (m3, o3) = step (SentBack s [(3, Accepted), (1, Refused), (2, Refused)]) m2
+      o2 `shouldBe` [Ask (SendBack s [3, 1, 2])]
+      take 2 o3 `shouldBe` [Remove 1 RefusedByNode, Remove 2 RefusedByNode]
+      -- and reads again, to offer what the removals dragged along and the
+      -- node still has
+      isJust (reading m3) `shouldBe` True
+    it "takes the subscription for lost when a request fails, and restores on the next" $ do
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          (m2, o2) = step (Failed r) m1
+          (m3, o3) = step Linked m2
+      o2 `shouldBe` [Resubscribe]
+      isLinked m2 `shouldBe` False
+      fmap snd (reading m3) `shouldBe` Just Restoring
+      [() | Ask (ReadPool _) <- o3] `shouldBe` [()]
+  describe "a removal that drags along what the node still has" $
+    it "wants it again, after the removal" $ do
+      -- 2 spends from 1, which a block that the store has not taken yet
+      -- confirmed: the node lists 2 and not 1
+      let (m1, _) = step PoolLost (following core [] 0)
+          r = readingOf m1
+          (_, out) = step (Listed r (Listing [2] (Just 3) [kept 1 0 [] True, kept 2 1 [1] True])) m1
+      out `shouldBe` [Remove 1 NotInNode, Ask (Fetch (Req 2) [2])]
+  describe "the bound" $ do
+    prop "a burst of more changes than the room holds no more than the limit, and reads once drained" $
+      forAll (chooseInt (1, 30)) $ \room ->
+        let c = conf BitcoinCore room (max 1 (room `div` 3))
+            m0 = following c [] 0
+            go (m, most) n =
+              let (m', _) = step (Heard Unbroken (Added n (fromIntegral n))) m
+               in (m', max most (held m'))
+            (m1, worst) = foldl' go (m0, 0) [1 .. 10 * limit c]
+         in worst <= limit c && (owed m1).drained
+    it "holds the same few ids under twenty times its room of transactions, and nothing at the end" $ do
+      let c = conf BitcoinCore 50 10
+          (worst, end) = traffic c 1000
+      worst `shouldSatisfy` (<= limit c)
+      worst `shouldSatisfy` (<= 2 * 10)
+      end `shouldBe` 0
+    prop "is kept by every sequence of inputs" $
+      forAll (listOf input) $ \ins ->
+        let c = conf BitcoinCore 3 2
+            states = scanl (\m i -> fst (step i m)) (start c) ins
+         in all (\m -> held m <= limit c) states
+  describe "no clock" $
+    prop "from any state, answering its requests from a quiet node ends its requests" $
+      forAll (listOf input) $ \ins ->
+        let c = conf BitcoinCore 3 2
+            m = foldl' (\s i -> fst (step i s)) (start c) ins
+         in quiet c m
+  describe "Haskoin.Store.Mirror.Capped" $ do
+    prop "never holds more than its capacity, and keeps the order of first insertion" $
+      forAll (chooseInt (0, 6)) $ \cap ->
+        forAll (listOf (chooseInt (0, 9))) $ \ks ->
+          let c = foldl' (\acc k -> maybe acc id (Capped.insert k () acc)) (Capped.empty cap) ks
+              firsts = take cap (foldl' (\seen k -> if k `elem` seen then seen else seen <> [k]) [] ks)
+           in Capped.size c <= Capped.capacity c && Capped.keys c == firsts
+    it "refuses a new key when full, and takes a known one" $ do
+      let c = Capped.fromList 2 [(1 :: Int, 'a'), (2, 'b')]
+      Capped.insert 3 'c' c `shouldBe` Nothing
+      fmap Capped.toList (Capped.insert 1 'z' c) `shouldBe` Just [(1, 'z'), (2, 'b')]
+
+-------------------------------------------------------------------------------
+-- Helpers
+-------------------------------------------------------------------------------
+
+-- | The machine on transactions that are their own ids.
+step :: Input Int Int -> Mirror Int -> (Mirror Int, [Output Int Int])
+step = Mirror.step
+
+conf :: Chain -> Int -> Int -> Config
+conf c r b = either error id (config c r b)
+
+core :: Config
+core = conf BitcoinCore 8 4
+
+cash :: Config
+cash = conf BitcoinCashNode 8 4
+
+kept :: Int -> Word -> [Int] -> Bool -> Kept Int
+kept i t ps p = Kept {txid = i, time = fromIntegral t, parents = ps, pooled = p}
+
+readingOf :: Mirror Int -> Req
+readingOf m = case reading m of
+  Just (r, _) -> r
+  Nothing -> Req 99
+
+fetches :: [Output Int Int] -> [[Int]]
+fetches out = [ids | Ask (Fetch _ ids) <- out]
+
+-- | A machine subscribed, after a reading of an empty mempool and store
+-- at a sequence number.
+following :: Config -> [Int] -> Word -> Mirror Int
+following c node s =
+  let (m1, _) = step Linked (start c)
+      seqNo = case chainOf c of
+        BitcoinCore -> Just (fromIntegral s)
+        BitcoinCashNode -> Nothing
+      (m2, _) = step (Listed (readingOf m1) (Listing node seqNo [])) m1
+   in m2
+
+-- | Transactions that each come, are fetched and leave, a few at a time:
+-- the most ids held at once, and the ids held at the end.
+traffic :: Config -> Int -> (Int, Int)
+traffic c n = go (following c [] 0) 0 1
+  where
+    go m worst k
+      | k > n = (worst, held (drain m))
+      | otherwise =
+          let ks = [k .. min n (k + 4)]
+              m1 = foldl' (\s i -> fst (step (Heard Unbroken (Added i (fromIntegral i))) s)) m ks
+              m2 = drain m1
+              m3 = foldl' (\s i -> fst (step (Heard Unbroken (Removed i (fromIntegral (n + i)))) s)) m2 ks
+           in go m3 (maximum [worst, held m1, held m2]) (k + 5)
+    drain m = case fetching m of
+      Just (r, ids) -> drain (fst (step (Fetched r [(i, Just i) | i <- ids]) m))
+      Nothing -> m
+
+-- | An input of any kind, with numbers small enough to meet.
+input :: Gen (Input Int Int)
+input =
+  oneof
+    [ pure Linked,
+      pure Unlinked,
+      Heard <$> elements [Unbroken, Broken] <*> heard,
+      StoreMoved <$> elements [Forward, Back],
+      pure PoolLost,
+      Listed <$> req <*> (Listing <$> listOf small <*> (Just . fromIntegral <$> chooseInt (0, 9)) <*> listOf keptG),
+      Fetched <$> req <*> listOf ((,) <$> small <*> oneof [pure Nothing, Just <$> small]),
+      SentBack <$> req <*> listOf ((,) <$> small <*> elements [Accepted, Refused]),
+      Failed <$> req,
+      Offered <$> small <*> elements [Taken, NotTaken]
+    ]
+  where
+    small = chooseInt (0, 6)
+    req = Req . fromIntegral <$> chooseInt (0, 8)
+    heard =
+      oneof
+        [ Added <$> small <*> (fromIntegral <$> chooseInt (0, 9)),
+          Removed <$> small <*> (fromIntegral <$> chooseInt (0, 9)),
+          Announced <$> small,
+          pure Other
+        ]
+    keptG = (\i t p b -> kept i (fromIntegral t) p b) <$> small <*> chooseInt (0, 5) <*> listOf small <*> arbitrary
+
+-- | Whether answering every request of the machine from a node with an
+-- empty mempool that takes nothing, with no other event, leaves it with no
+-- request out within a few answers.
+quiet :: Config -> Mirror Int -> Bool
+quiet c = go (20 :: Int)
+  where
+    seqNo = case chainOf c of
+      BitcoinCore -> Just 100
+      BitcoinCashNode -> Nothing
+    go n m
+      | null (outstanding m) = True
+      | n == 0 = False
+      | Just (r, _) <- reading m = go (n - 1) (fst (step (Listed r (Listing [] seqNo [])) m))
+      | Just (r, ids) <- fetching m = go (n - 1) (fst (step (Fetched r [(i, Nothing) | i <- ids]) m))
+      | Just r <- sendingBack m = go (n - 1) (fst (step (SentBack r []) m))
+      | otherwise = isNothing (sendingBack m)
+
+-- | A script of the node over the transactions of a world, ending with
+-- the node up.
+scriptOf :: Scenario -> Gen [Act]
+scriptOf sc = do
+  acts <- resize 10 (listOf act)
+  return (fixUp True acts)
+  where
+    hs = Map.keys sc.txs
+    act =
+      frequency
+        [ (6, Accept <$> elements hs),
+          (2, Evict <$> elements hs),
+          (1, Expire <$> elements hs),
+          (2, Mine <$> sublistOf hs),
+          (1, Reorg <$> oneof [pure Nothing, Just <$> sublistOf hs]),
+          (1, pure Crash),
+          (1, pure Stop)
+        ]
+    -- a node that stops starts again before it acts, and at the end
+    fixUp up [] = [Start | not up]
+    fixUp up (a : rest) = case a of
+      Crash | up -> Crash : Start : fixUp True rest
+      Stop | up -> Stop : Start : fixUp True rest
+      Crash -> fixUp up rest
+      Stop -> fixUp up rest
+      _ -> a : fixUp up rest

@@ -55,7 +55,9 @@
 -- the node's tip): on Bitcoin Core, the store's pool __is__ the node's
 -- mempool, and nothing is left in the records alone; on Bitcoin Cash
 -- Node, the pool holds the whole mempool, and what more it holds was let
--- go silently by the node since the last reading was asked for.
+-- go silently by the node since the last reading was asked for, and since
+-- the store last moved its tip: the reading that a block causes sees all
+-- that was let go before it.
 --
 -- And the state graph has no cycle: no order of events makes the machine
 -- go round for ever. A machine that asked on its own, or asked again
@@ -72,6 +74,7 @@ module Haskoin.Store.Mirror.Model
     describeResult,
     scenarios,
     longer,
+    apart,
   )
 where
 
@@ -196,6 +199,8 @@ data World = World
     -- | what the node let go silently since the last reading that the
     -- machine took was asked for
     unseen :: !(Set H),
+    -- | what the node let go silently since the store last moved its tip
+    sinceMove :: !(Set H),
     -- | what is left of the node's script
     todo :: ![Act],
     budget :: !(Map Disturbance Int)
@@ -234,7 +239,10 @@ canJoin :: Scenario -> Set H -> Set Coin -> Set H -> H -> Bool
 canJoin sc confirmed spent others h =
   Set.notMember h confirmed
     && Set.notMember h others
-    && all (\c@(p, _) -> (p == 0 || Set.member p confirmed || Set.member p others) && Set.notMember c spent) (coinsOf sc h)
+    && all spendable (coinsOf sc h)
+  where
+    spendable c@(p, _) =
+      (p == 0 || Set.member p confirmed || Set.member p others) && Set.notMember c spent
 
 -- | The transactions of a list that spend from these, at any depth, in
 -- the order of the list.
@@ -265,6 +273,7 @@ silently counted hs w
   | otherwise =
       w
         { unseen = Set.union w.unseen (Set.fromList hs),
+          sinceMove = Set.union w.sinceMove (Set.fromList hs),
           requests = fmap (\(r, s) -> (r, Set.union s (Set.fromList hs))) w.requests,
           answers = fmap (\(a, s) -> (a, Set.union s (Set.fromList hs))) w.answers
         }
@@ -563,6 +572,7 @@ initial sc =
       requests = Seq.empty,
       answers = Seq.empty,
       unseen = Set.empty,
+      sinceMove = Set.empty,
       todo = sc.script,
       budget = sc.disturbances
     }
@@ -591,7 +601,7 @@ calm sc w =
         EmptyL -> [],
       [("subscribe", feed sc M.Linked w {linked = True}) | not w.linked, w.node.up],
       case moveS sc w of
-        Just (w', mv) -> [("store moves " <> show mv, feed sc (M.StoreMoved mv) w')]
+        Just (w', mv) -> [("store moves " <> show mv, feed sc (M.StoreMoved mv) w' {sinceMove = Set.empty})]
         Nothing -> [],
       [ ("node: Mine [] after an unshown loss", actN sc (Mine []) w)
       | null w.todo,
@@ -630,7 +640,8 @@ disturbed sc w = concatMap one [minBound .. maxBound]
             | w.linked
             ]
           RpcFails -> case viewl w.requests of
-            (r, u) :< rest -> [("request fails", spend d w {requests = rest, answers = w.answers |> (AFailed (reqOf r), u)})]
+            (r, u) :< rest ->
+              [("request fails", spend d w {requests = rest, answers = w.answers |> (AFailed (reqOf r), u)})]
             EmptyL -> []
           StoreRestarts ->
             [ ( "store restarts",
@@ -676,6 +687,12 @@ atRest sc w
         | not (Set.null extra) -> Just ("the store holds " <> show (Set.toList extra) <> ", which the node lacks")
         | otherwise -> Nothing
       M.BitcoinCashNode
+        | not (Set.isSubsetOf extra w.sinceMove) ->
+            Just
+              ( "the store holds "
+                  <> show (Set.toList (Set.difference extra w.sinceMove))
+                  <> ", which the node lacks and did not let go silently since the store's last block"
+              )
         | not (Set.isSubsetOf extra w.unseen) ->
             Just
               ( "the store holds "
@@ -704,7 +721,8 @@ explore sc = case visit [] (Map.empty, 0) (normal (initial sc)) of
       Just True -> Right (seen, rest)
       Just False -> Left ("goes round for ever: a state comes back", path, Map.size seen)
       Nothing
-        | Map.size seen >= sc.limit -> Left ("more states than the limit: a smaller world is needed", path, Map.size seen)
+        | Map.size seen >= sc.limit ->
+            Left ("more states than the limit: a smaller world is needed", path, Map.size seen)
         | Just why <- safe sc w -> Left (why, path, Map.size seen)
         | otherwise ->
             let (next, quiet) = moves sc w
@@ -778,11 +796,19 @@ scenarios =
   concat
     [ both "a transaction that comes and is evicted" pair [Accept 1, Evict 1] [(Lose, 1), (Cut, 1)],
       both "a chain of two and a block" pair [Accept 1, Accept 2, Mine [1]] [(Lose, 1), (RpcFails, 1)],
-      both "a chain of two, a block, and the store restarting" pair [Accept 1, Accept 2, Mine [1]] [(StoreRestarts, 1)],
+      both
+        "a chain of two, a block, and the store restarting"
+        pair
+        [Accept 1, Accept 2, Mine [1]]
+        [(StoreRestarts, 1)],
       both "a block taken back" pair [Accept 1, Mine [1], Accept 2, Reorg Nothing] [(Cut, 1)],
       both "a block replaced by one that conflicts" pair [Accept 1, Accept 2, Mine [1], Reorg (Just [3])] [],
       both "a node that crashes" pair [Accept 1, Accept 2, Crash, Start] [(RpcFails, 1)],
-      both "a node that crashes, and a store that restarts" pair [Accept 1, Accept 2, Crash, Start] [(StoreRestarts, 1)],
+      both
+        "a node that crashes, and a store that restarts"
+        pair
+        [Accept 1, Accept 2, Crash, Start]
+        [(StoreRestarts, 1)],
       both "a clean stop, then a crash" pair [Accept 1, Stop, Start, Accept 2, Crash, Start] [],
       both "Redis emptied" pair [Accept 1, Accept 2, Expire 1] [(RedisLost, 1), (StoreRestarts, 1)],
       both "a block of what the node never had" pair [Mine [1], Accept 2] [(Lose, 1)],
@@ -791,8 +817,18 @@ scenarios =
         (world "room for one id, Bitcoin Cash Node" M.BitcoinCashNode line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
           {config = cfg M.BitcoinCashNode 1 1},
         world "a replacement, Bitcoin Core" M.BitcoinCore pair [Accept 1, Accept 2, Accept 3] [(Lose, 1), (Cut, 1)],
-        world "a replacement and a crash, Bitcoin Core" M.BitcoinCore pair [Accept 1, Accept 2, Accept 3, Crash, Start] [],
-        world "an eviction seen at the next block, Bitcoin Cash Node" M.BitcoinCashNode line3 [Accept 1, Accept 2, Evict 2, Mine []] [(Lose, 1)]
+        world
+          "a replacement and a crash, Bitcoin Core"
+          M.BitcoinCore
+          pair
+          [Accept 1, Accept 2, Accept 3, Crash, Start]
+          [],
+        world
+          "an eviction seen at the next block, Bitcoin Cash Node"
+          M.BitcoinCashNode
+          line3
+          [Accept 1, Accept 2, Evict 2, Mine []]
+          [(Lose, 1)]
       ]
     ]
   where
@@ -801,16 +837,39 @@ scenarios =
       M.BitcoinCore -> "Bitcoin Core"
       M.BitcoinCashNode -> "Bitcoin Cash Node"
 
--- | A larger world, for runs drawn at random ('wander') and for the
--- longer check of @scripts\/check-mirror.sh@: four transactions, two
--- replacements, blocks, a reorganisation, a crash, and every disturbance.
+-- | The transactions of the larger worlds: 1 and 3 spend the same coin,
+-- 2 spends from 1, 4 from 2 and a coin that 5 spends too.
+five :: Map H [Coin]
+five = Map.fromList [(1, [(0, 0)]), (2, [(1, 0)]), (3, [(0, 0)]), (4, [(2, 0), (0, 1)]), (5, [(0, 1)])]
+
+-- | A larger world, for runs drawn at random ('wander'), with a script
+-- that the runs replace: five transactions, every kind of act, and every
+-- disturbance.
 longer :: M.Chain -> Scenario
 longer c =
   ( world
       ("a longer world, " <> show c)
       c
-      (Map.fromList [(1, [(0, 0)]), (2, [(1, 0)]), (3, [(0, 0)]), (4, [(2, 0), (0, 1)]), (5, [(0, 1)])])
+      five
       [Accept 1, Accept 2, Accept 4, Mine [1], Accept 3, Evict 4, Accept 5, Reorg (Just [3]), Crash, Start, Mine [5]]
       [(d, 1) | d <- [minBound .. maxBound]]
   )
     {limit = 20000000}
+
+-- | Larger worlds gone through whole by @scripts\/check-mirror.sh longer@,
+-- in minutes, apart from the test suite.
+apart :: [Scenario]
+apart =
+  concat
+    [ [ (world ("blocks and a reorganisation among five, " <> show c) c five traffic [(Lose, 1), (Cut, 1)])
+          {limit = 6000000}
+      | c <- [minBound .. maxBound]
+      ],
+      [ (world ("a crash among five, " <> show c) c five crash [(StoreRestarts, 1), (RedisLost, 1)])
+          {limit = 6000000}
+      | c <- [minBound .. maxBound]
+      ]
+    ]
+  where
+    traffic = [Accept 1, Accept 2, Accept 4, Mine [1], Evict 4, Reorg (Just [3]), Accept 5]
+    crash = [Accept 1, Accept 2, Accept 5, Crash, Start, Accept 4, Mine [5]]

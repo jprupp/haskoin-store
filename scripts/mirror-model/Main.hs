@@ -2,11 +2,10 @@
 -- scripts/check-mirror.sh: it goes through the worlds of
 -- Haskoin.Store.Mirror.Model, all of them or those numbered on the command
 -- line, and says how many states each has, or what went wrong and after
--- which steps. "longer" goes through the longer world of each chain too,
--- which takes minutes.
+-- which steps. "longer" goes through the larger worlds instead, which
+-- take minutes.
 import Control.Monad (forM, unless)
 import Data.Maybe (isJust)
-import Haskoin.Store.Mirror qualified as M
 import Haskoin.Store.Mirror.Model
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
@@ -17,7 +16,7 @@ main = do
   hSetBuffering stdout LineBuffering
   args <- getArgs
   let numbered = zip (map show [0 :: Int ..]) scenarios
-      extra = [("longer " <> show c, longer c) | c <- [minBound .. maxBound :: M.Chain]]
+      extra = zip (map (("longer " <>) . show) [0 :: Int ..]) apart
       chosen = case args of
         [] -> numbered
         ["longer"] -> extra

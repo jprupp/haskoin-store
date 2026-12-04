@@ -32,9 +32,15 @@
 --   transaction that a block confirms leaves silently, though it takes a
 --   sequence number. @getrawmempool false true@ gives the ids with the
 --   sequence number of the next change, under one lock: a change numbered
---   below it is in the list, one numbered at it or above is not. So the
---   mirror is exact: it keeps what it hears during a reading, and lays the
---   changes numbered at or above the reading's number on top of it.
+--   below it is in the list, one numbered at it or above is not. The
+--   boundary is easy to get wrong by one: a change takes its number with
+--   @GetAndIncrementSequence@, which returns @m_sequence_number++@
+--   (@txmempool.h@), and the reading returns @mempool_sequence@ from
+--   @pool.GetSequence()@, which is @m_sequence_number@, in the same lock
+--   as the ids (@MempoolToJSON@ in @rpc\/mempool.cpp@). So a change
+--   numbered as the reading came after it, and is kept. The mirror is
+--   exact: it keeps what it hears during a reading, and lays the changes
+--   numbered at or above the reading's number on top of it.
 --
 -- * __Bitcoin Cash Node__ publishes @hashtx@ when a transaction enters the
 --   mempool and again for every transaction of a block connected or
@@ -74,20 +80,36 @@
 --   and never more of them: batching without a timer.
 --
 -- * __A bound on everything held__ ('limit'). What the machine holds grows
---   with what the node does in three places, each a t'Capped' of
+--   with what the node does in four places, each a t'Capped' of
 --   "Haskoin.Store.Mirror.Capped", which cannot hold more than its
---   capacity: the ids to fetch, the ids of the fetch out, and what is
---   heard during a reading. Over the bound the machine forgets what did
+--   capacity: the ids to fetch, the ids of the fetch out, the ids that the
+--   pool refused, and what is heard during a reading. Over the bound the machine forgets what did
 --   not fit and reads the mempool again once it has fetched what it holds
 --   ('drained'): it never holds more, and loses nothing for good. It holds
 --   no copy of the store's pool: a reading lists both sides.
 --
--- * __Repair at the next block__ ('atMove'). Some changes can be wrong for
---   a while for reasons that no message shows: the store may be a block
---   behind the node, so that a transaction that the node confirmed looks
---   gone from its mempool, or one that spends from that block is refused by
---   the pool. Each such change marks the machine, and the next block that
---   the store takes makes it read again, when the two agree.
+-- * __The store may be behind the node.__ The node's mempool and the
+--   store's pool are only comparable at the same tip, and the store takes
+--   a block a moment after the node. Two things follow, each handled
+--   where it happens, with no wait for a block:
+--
+--     * a reading may not list what the node confirmed in a block that
+--       the store has not taken; taking it out of the store takes with it
+--       what spends from it, which the node may still have. Those are
+--       wanted again at once, and offered after the removal;
+--
+--     * the pool refuses what spends from a transaction that it lacks, or
+--       from a block that the store has not taken. The refused ids are
+--       kept, in a t'Capped' too, and wanted again when the pool takes another
+--       transaction or the store's tip moves, the two events that can
+--       make room for them. Only when they do not fit does the machine
+--       owe a reading at the next block ('atMove').
+--
+-- * __A failed request ends the subscription__ ('Resubscribe'). What the
+--   node did while its RPC failed is unknown, and so is whether it will
+--   answer again; the runner makes the subscription again when it does,
+--   and the next 'Linked' restores. That is an event, and no request is
+--   tried again on a clock.
 --
 -- The ids and the bodies of transactions can be of any type, so that the
 -- specs run the machine on small numbers.
@@ -144,10 +166,11 @@ module Haskoin.Store.Mirror
 where
 
 -- Every function here handles every case: GHC checks it with
--- -Wincomplete-patterns of -Wall, and the package has no warning. Only
--- 'sendOrder' calls itself, once for each id that it puts in order, and
--- an id is put in order once; everything else goes through finite lists
--- and maps with folds, so each step ends.
+-- -Wincomplete-patterns of -Wall, and the package has no warning. Two
+-- functions call themselves: 'sendOrder', once for each id that it puts in
+-- order, and an id is put in order once; and 'spenders', once for each id
+-- that it finds, and an id is found once. Everything else goes through
+-- finite lists and maps with folds, so each step ends.
 
 import Data.List (partition, sortOn)
 import Data.Map.Strict qualified as Map
@@ -400,9 +423,9 @@ data Owed = Owed
     now :: !(Maybe Why),
     -- | a reading once the ids to fetch are fetched: some did not fit
     drained :: !Bool,
-    -- | a reading at the next block that the store takes: a change was
-    -- made that only a reading in agreement with the store's tip can
-    -- check
+    -- | a reading at the next block that the store takes: the pool
+    -- refused more ids than the machine has room to try again, and the
+    -- next block is the event that can make room for them
     atMove :: !Bool
   }
   deriving (Eq, Ord, Show)
@@ -639,11 +662,14 @@ fetched f got m =
 --   'LeftNode' if the node said that it left it, or else, after a
 --   subscription, is sent back to the node, and otherwise leaves with
 --   'NotInNode'.
+-- * What leaves drags along what spends from it, of what the store keeps:
+--   what of that the node has is wanted again.
 -- * On Bitcoin Core, what was wanted or asked and is gone is dropped. On
 --   Bitcoin Cash Node, where a reading cannot be placed among the
 --   messages, what is wanted or asked was heard after the reading was
 --   asked for, and its fetch, which is answered after the reading, says
---   more than the reading: it is left to it.
+--   more than the reading: it stays wanted, and is offered again if the
+--   node has it.
 listed :: (Ord i) => Reading i -> Listing i -> Mirror i -> (Mirror i, [Output i t])
 listed rd l m
   | rd.spoiled = (m {reading = Nothing, owed = need rd.why m.owed}, [])
