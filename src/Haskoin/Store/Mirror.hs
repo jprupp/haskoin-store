@@ -83,10 +83,15 @@
 --   with what the node does in four places, each a t'Capped' of
 --   "Haskoin.Store.Mirror.Capped", which cannot hold more than its
 --   capacity: the ids to fetch, the ids of the fetch out, the ids that the
---   pool refused, and what is heard during a reading. Over the bound the machine forgets what did
---   not fit and reads the mempool again once it has fetched what it holds
---   ('drained'): it never holds more, and loses nothing for good. It holds
---   no copy of the store's pool: a reading lists both sides.
+--   pool refused, and what is heard during a reading. Over the bound the
+--   machine forgets what did not fit and reads the mempool again once it
+--   has asked for what it holds ('drained'): it never holds more, and
+--   loses nothing for good. It holds no copy of the store's pool: a
+--   reading lists both sides. A node's mempool larger than the room is
+--   so taken in windows of a room each, one reading a window: a quiet
+--   node of N transactions is mirrored after @max 1 (ceiling (N \/ room))@
+--   readings, and one that takes new transactions more slowly than the
+--   store fetches them after a few more.
 --
 -- * __The store may be behind the node.__ The node's mempool and the
 --   store's pool are only comparable at the same tip, and the store takes
@@ -217,9 +222,10 @@ config c r b
   | otherwise = Right Config {chain = c, room = r, batch = b}
 
 -- | The bounds of a store: room for a hundred thousand ids, and fetches of
--- a thousand. The mempool of Bitcoin Core holds about three hundred
--- thousand transactions when full, so a store that starts against a full
--- node reads it three times, and fetches a thousand at a time; in normal
+-- a thousand. The mempool of Bitcoin Core has held more than three hundred
+-- thousand transactions, so a store that starts empty against such a node
+-- reads it four times, a window of a room each, and fetches a thousand at
+-- a time; in normal
 -- work the machine holds the few that came since the last answer. A
 -- hundred thousand ids of 32 bytes in two trees each cost about 15 MB, and
 -- the machine has two such places ('limit').
@@ -424,7 +430,8 @@ data Owed = Owed
   { -- | a reading at once, as soon as no other is out and nothing is being
     -- sent back
     now :: !(Maybe Why),
-    -- | a reading once the ids to fetch are fetched: some did not fit
+    -- | a reading once the ids to fetch are all asked for: some did not
+    -- fit
     drained :: !Bool,
     -- | a reading at the next block that the store takes: the pool
     -- refused more ids than the machine has room to try again, and the
@@ -798,21 +805,34 @@ sendOrder ks = go ready0 unmet0 []
             ready' = if Set.null ps' && not (Set.null ps) then Set.insert (t, c) ready else ready
          in (ready', Map.insert c (t, ps') unmet)
 
--- | Ask what is owed and wanted, if the subscription is made: a reading
--- first, then a fetch.
+-- | Ask what is wanted and owed, if the subscription is made: a fetch
+-- first, then a reading.
+--
+-- The fetch goes first so that a reading owed because ids did not fit
+-- ('drained') goes out as soon as the last of the ids that it waits for
+-- are in a fetch, without waiting for the answer. Under steady traffic a
+-- fetch is almost always out, and new ids come during each one: a reading
+-- that waited for no fetch to be out, or for none to be wanted when an
+-- answer comes, could wait for ever, and a node whose mempool is larger
+-- than the room would never be mirrored whole. Since the node answers in
+-- order, the fetch is answered before the reading, whose listing then
+-- counts what it brought as the store's.
 settle :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 settle m0
   | not m0.linked = (m0, [])
   | otherwise =
-      let (m1, r) = readIfOwed m0
-          (m2, f) = fetchIfWanted m1
-       in (m2, r <> f)
+      let (m1, f) = fetchIfWanted m0
+          (m2, r) = readIfOwed m1
+       in (m2, f <> r)
 
+-- | A reading, if one is owed now, or if some ids did not fit and those
+-- that did are all asked for: its listing then gives the next window of
+-- what the store lacks, a room of ids, in the node's order.
 readIfOwed :: Mirror i -> (Mirror i, [Output i t])
 readIfOwed m
   | isJust m.out || isJust m.sending = (m, [])
   | Just w <- m.owed.now = issue w
-  | m.owed.drained && Capped.size m.want == 0 && isNothing m.asked = issue Mirroring
+  | m.owed.drained && Capped.size m.want == 0 = issue Mirroring
   | otherwise = (m, [])
   where
     issue w =

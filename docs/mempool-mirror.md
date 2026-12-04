@@ -27,6 +27,7 @@ difference, and it lasts until the reading that the store's next block
 causes is answered.
 
 The machine holds at most a fixed number of ids, whatever the traffic.
+A node's mempool larger than that is taken in windows, one reading each.
 
 ## Words used here
 
@@ -165,7 +166,7 @@ input.
 - wanted: Ids to fetch, in the order they came.
 - refused: Ids the pool refused, to try again.
 - owed: A reading at once (mirroring or restoring), a reading once wanted
-  is empty, a reading at the next block.
+  is all asked for, a reading at the next block.
 - last sequence number: Bitcoin Core: the number of the last reading. A
   change below it is in that reading already.
 
@@ -204,9 +205,13 @@ machine's memory does not grow with the mempool.
    block back owes a mirroring reading, on both nodes: the pool gets the
    block's transactions back, and the node may not take them all. On
    Bitcoin Cash Node every block owes one.
-9. After every input, if linked: ask for an owed reading if none is out
-   and nothing is being sent back, then fetch what is wanted if no fetch
-   is out.
+9. After every input, if linked: fetch what is wanted if no fetch is
+   out, then ask for an owed reading if none is out and nothing is being
+   sent back. The fetch goes first so that a reading owed because ids did
+   not fit goes out as soon as the last of them is asked for. Under
+   steady traffic a fetch is nearly always out: a reading that waited for
+   none to be out would never come, and a mempool larger than the room
+   would never be taken whole.
 
 ## What is guaranteed
 
@@ -237,6 +242,48 @@ machine's memory does not grow with the mempool.
   which shows the gap. On Bitcoin Cash Node also at the store's next
   block. *How it is known:* Checked: the model loses messages, and lets
   the node mine one more block when the loss was the last message.
+- **M8.** A mempool of N transactions larger than the room is taken whole.
+  From a quiet node, a store that starts empty reads it `max 1 (ceiling
+  (N / room))` times, and each reading adds a room. With w new
+  transactions coming while one reading is out, each reading adds
+  `room - w` at least, so `ceiling (N / (room - w))` readings take the
+  node's first N. This needs w below the room, and fewer new transactions
+  during one fetch than `batch`. *How it is known:* Sampled, on both
+  nodes: N up to twenty times the room, quiet or with traffic, the newest
+  listed first so that traffic takes what it can of each window.
+
+### A mempool larger than the room
+
+The machine never holds the whole list of what the store lacks. A reading
+lists the node's whole mempool and what the store keeps. The machine
+wants what fits, a room of ids, in the node's order, which is parents
+first. It forgets the rest and owes a reading. That reading goes out once
+the last wanted id is in a fetch. Its list then counts what was fetched as
+the store's, and the next room of ids is wanted. The store's pool, outside
+the machine, is what remembers the progress.
+
+At the default bound (room 100,000, batch 1,000), a store that starts
+empty against a Bitcoin Core node holding 300,000 transactions reads the
+pool three times; with 300,001 to 400,000, four times. Traffic of a few
+transactions a second, and a reading answered in a second or two, take a
+few dozen ids of each window, which changes nothing.
+
+What a reading costs the node, in the pinned sources:
+
+- Bitcoin Core (`MempoolToJSON` in `src/rpc/mempool.cpp`): under the
+  mempool's lock, `entryAll` sorts every entry by the transaction graph's
+  order (`GetSortedScoreWithTopology` in `src/txmempool.cpp`), N log N
+  comparisons, and the hex id of each is put in the answer while the lock
+  is held. At 300,000 transactions the answer is about 20 MB of JSON.
+- Bitcoin Cash Node (`MempoolToJSON` in `src/rpc/blockchain.cpp`):
+  `queryHashes` copies the ids in the order of entry under the lock, with
+  no sort, and the hex strings are made after the lock is released.
+
+This was not timed on a node. The default should stay where it is. Four
+readings in place of one happen only when a store starts far behind a
+full mempool, and cost the node four sorts. A larger room raises, for
+ever, the most that the machine may hold: `limit` is three rooms and a
+fetch, about 45 MB at the default.
 
 ### How far Bitcoin Cash Node can differ, and for how long
 
@@ -316,8 +363,8 @@ machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 25 small | 279 to 128,485 | 15 s |
-| `scripts/check-mirror.sh longer` | 4 of five transactions | 41,045 to 1,448,260 | 2 min 20 s |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 25 small | 266 to 128,828 | 25 s |
+| `scripts/check-mirror.sh longer` | 4 of five transactions | 41,108 to 1,387,712 | 2 to 3 min |
 
 The script builds the machine and its model with GHC alone, without the
 store.
@@ -340,7 +387,9 @@ Each rule was broken on purpose once, and a world failed:
 each node, each run in a random order of events, and checks what the
 model checks. It also samples M1 and M2 on random inputs to the machine
 alone, and runs 1,000 transactions through a machine with room for 50: it
-never holds more than 20 ids, and none at the end.
+never holds more than 20 ids, and none at the end. It also starts
+stores empty against nodes of up to twenty rooms of transactions, quiet or
+busy, and counts their readings (M8), in under two seconds.
 
 ### Tested
 

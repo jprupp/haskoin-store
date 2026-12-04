@@ -25,6 +25,7 @@ module Haskoin.Store.MirrorSpec (spec) where
 import Control.Monad (forM_)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
+import Data.Set qualified as Set
 import Haskoin.Store.Mirror hiding (step)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Capped qualified as Capped
@@ -153,6 +154,29 @@ spec = do
         let c = conf BitcoinCore 3 2
             states = scanl (\m i -> fst (step i m)) (start c) ins
          in all (\m -> held m <= limit c) states
+  describe "a node's mempool larger than the room" $ do
+    prop "is mirrored from a quiet node after one reading for each room of it, each taking a room more" $
+      forAll ((,) <$> elements [BitcoinCore, BitcoinCashNode] <*> chooseInt (2, 12)) $ \(ch, room) ->
+        forAll ((,) <$> chooseInt (1, room) <*> chooseInt (0, 20 * room)) $ \(batch, n) ->
+          let f = filling id (conf ch room batch) n 0 0
+           in f.reads === max 1 ((n + room - 1) `div` room)
+                .&&. f.sizes === take f.reads [0, room ..]
+                .&&. f.same
+    modifyMaxSuccess (const 25) $
+      prop "is mirrored while new transactions come, if they come slower than the fetches" $
+        forAll ((,) <$> elements [BitcoinCore, BitcoinCashNode] <*> chooseInt (4, 12)) $ \(ch, room) ->
+          forAll (chooseInt (1, (room - 1) `div` 2)) $ \rate ->
+            forAll (chooseInt (rate + 1, room)) $ \batch ->
+              -- the newest first in each listing, so that new transactions
+              -- take what they can of each window; a reading is out over
+              -- two answers at most here, during which 2 * rate come
+              let n = 20 * room
+                  f = filling reverse (conf ch room batch) n rate (40 * room)
+                  bound = (n + room - 2 * rate - 1) `div` (room - 2 * rate)
+               in counterexample (show f) $
+                    maybe False (<= bound) f.readsToFirst
+                      .&&. and (zipWith (<) f.sizes (drop 1 f.sizes))
+                      .&&. f.same
   describe "no clock" $
     prop "from any state, answering its requests from a quiet node ends its requests" $
       forAll (listOf input) $ \ins ->
@@ -226,6 +250,76 @@ traffic c n = go (following c [] 0) 0 1
     drain m = case fetching m of
       Just (r, ids) -> drain (fst (step (Fetched r [(i, Just i) | i <- ids]) m))
       Nothing -> m
+
+-- | What became of a store that started empty against a node of many
+-- transactions ('filling').
+data Filled = Filled
+  { -- | the readings asked for before the node's first transactions were
+    -- all in the store's pool
+    readsToFirst :: Maybe Int,
+    -- | the readings asked for in all
+    reads :: Int,
+    -- | the size of the store's pool when each reading was answered
+    sizes :: [Int],
+    -- | whether the store's pool was the node's mempool at the end
+    same :: Bool
+  }
+  deriving (Show)
+
+-- | A store that starts empty against a node of transactions @1 .. n@,
+-- which takes @rate@ new ones before each of its first @busy@ answers,
+-- tells of them, answers the store's requests one an answer in order, and
+-- lists its mempool in the order that @order@ makes of the ids. The
+-- store's pool takes every transaction.
+filling :: ([Int] -> [Int]) -> Config -> Int -> Int -> Int -> Filled
+filling order c n rate busy = go (0 :: Int) m1 (asks o1) Set.empty (Set.fromList first) Nothing 0 []
+  where
+    first = [1 .. n]
+    (m1, o1) = step Linked (start c)
+    asks out = [r | Ask r <- out]
+    heardOf i k = case chainOf c of
+      BitcoinCore -> Added i (fromIntegral k)
+      BitcoinCashNode -> Announced i
+    seqNo node = case chainOf c of
+      BitcoinCore -> Just (fromIntegral (Set.size node))
+      BitcoinCashNode -> Nothing
+    -- t: answers so far; the node's ids are 1 .. its size, each its own
+    -- sequence number
+    go t m queue pool node0 firstDone nReads sizes
+      | t > 100 * (n + busy + 10) = Filled firstDone nReads (reverse sizes) False
+      | otherwise =
+          let new
+                | t < busy = [Set.size node0 + 1 .. Set.size node0 + rate]
+                | otherwise = []
+              node = foldr Set.insert node0 new
+              hearOne w i = apply w (step (Heard Unbroken (heardOf i (i - 1))) (fst3 w))
+              (m2, q2, p2) = foldl' hearOne (m, queue, pool) new
+              firstDone'
+                | isNothing firstDone && all (`Set.member` p2) first = Just nReads
+                | otherwise = firstDone
+           in case q2 of
+                []
+                  | t >= busy -> Filled firstDone' nReads (reverse sizes) (p2 == node)
+                  | otherwise -> go (t + 1) m2 q2 p2 node firstDone' nReads sizes
+                r : rest ->
+                  let (answer, nReads', sizes') = case r of
+                        ReadPool q ->
+                          let kepts = [kept i 0 [] True | i <- Set.toList p2]
+                              listing = Listing (order (Set.toList node)) (seqNo node) kepts
+                           in (Listed q listing, nReads + 1, Set.size p2 : sizes)
+                        Fetch q ids ->
+                          let body i = if Set.member i node then Just i else Nothing
+                           in (Fetched q [(i, body i) | i <- ids], nReads, sizes)
+                        SendBack q ids -> (SentBack q [(i, Accepted) | i <- ids], nReads, sizes)
+                      (m4, q4, p4) = apply (m2, rest, p2) (step answer m2)
+                   in go (t + 1) m4 q4 p4 node firstDone' nReads' sizes'
+    fst3 (a, _, _) = a
+    apply (_, queue, pool) (m, out) = foldl' one (m, queue, pool) out
+    one (m, queue, pool) o = case o of
+      Ask r -> (m, queue <> [r], pool)
+      Add i _ -> (m, queue, Set.insert i pool)
+      Remove i _ -> (m, queue, Set.delete i pool)
+      Resubscribe -> (m, queue, pool)
 
 -- | An input of any kind, with numbers small enough to meet.
 input :: Gen (Input Int Int)
