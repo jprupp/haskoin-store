@@ -113,7 +113,7 @@ it in seven steps, every time.
 | --- | --- |
 | By construction | a transaction id is in exactly one place: the places are the values of one map |
 | Proved, for every state and input | nothing leaves in silence; the two bounds on memory; every step ends |
-| Checked, every order of events in small worlds | the 37 worlds: the rules above, and that the store always converges |
+| Checked, every order of events in small worlds | the 37 worlds: the rules above, and that the store converges |
 | Sampled | thousands of random runs of a larger world, which is weaker |
 | Tested against real nodes | a store that must end with exactly its node's mempool, in a dozen situations |
 
