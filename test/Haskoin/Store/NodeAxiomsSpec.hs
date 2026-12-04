@@ -29,7 +29,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (elemIndex, sort)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Serialize (encode, runGet, runPut)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -61,13 +61,17 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store.Ingest.Run (Feed (..))
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, submit, withBed, withBedOf)
-import Haskoin.Store.NodeRpc (RpcFailure (..), nodeFeed, nodeSession)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Mirror qualified as Mirror
+import Haskoin.Store.Mirror.Node (fetchTxs, readPool)
+import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
+import Haskoin.Store.NodeRpc (RpcFailure (..))
 import Haskoin.Store.NodeZmq
   ( SequenceEvent (..),
+    ZmqAddress (..),
     ZmqMessage (..),
     parseZmqAddress,
     sequenceEvent,
@@ -101,7 +105,7 @@ spec = do
           withBedOf (bare kind) kind (noSource kind)
       on "asked for its mempool over its RPC" $
         it "gives all of it, the transactions asked for, and its word for one that it has not" $
-          withBed kind overRpc
+          withBed kind (overRpc kind)
       on "publishes over ZeroMQ" $
         it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
           withBed kind publishes
@@ -337,42 +341,58 @@ noSource kind bed = do
         named <- namedIn <$> collect p 8
         Set.fromList named `shouldBe` Set.fromList (map txHash txs)
 
--- | What the path into the pool assumes of the RPC of a node as a source
--- ('nodeFeed'), which is A2 and A3 for something that is no peer: it gives
--- the id of every transaction of the mempool; asked for transactions, it
--- gives each that it has and says of one that it never had that it has it
--- not. And a node that does not answer, or does not let the store in, is
--- an exception: it is never taken for an empty mempool, or for a
--- transaction that is gone.
-overRpc :: Bed -> IO ()
-overRpc bed = do
+-- | What the mirror of a node's mempool assumes of the RPC of the node
+-- ("Haskoin.Store.Mirror.Node", @docs\/mempool-mirror.md@, A3 and A4): it
+-- gives the id of every transaction of the mempool, each after those that
+-- it spends from; asked for transactions, it gives each that it has and
+-- says of one that it never had that it has it not. And a node that does
+-- not answer, or does not let the store in, is an exception: it is never
+-- taken for an empty mempool, or for a transaction that is gone.
+overRpc :: NodeKind -> Bed -> IO ()
+overRpc kind bed = do
   roots <- fund bed 3
   let chains = map (chainOf 5) roots
+      chain = case kind of
+        BitcoinCore -> Mirror.BitcoinCore
+        BitcoinCashNode -> Mirror.BitcoinCashNode
   submit bed chains
-  session <- nodeSession (Just bed.node.rpcSocket)
-  let feed = nodeFeed session bed.node.url
-  named <- feed.names
+  link <- linkTo bed.node.url (Just bed.node.rpcSocket)
+  (named, sequenced) <- readPool link chain
   has <- rawMempool bed.node
   length named `shouldBe` 15
   Set.fromList (map txHashToHex named) `shouldBe` Set.fromList has
+  -- the mempool sequence of Bitcoin Core, read with the ids
+  isJust sequenced `shouldBe` (kind == BitcoinCore)
   -- each after those it spends from, as a peer names them (A5)
-  forM_ chains $ \chain -> do
-    let places = mapMaybe ((`elemIndex` named) . txHash) chain
+  forM_ chains $ \c -> do
+    let places = mapMaybe ((`elemIndex` named) . txHash) c
     places `shouldBe` sort places
   let mine = map txHash (concat chains)
       never = TxHash (doubleSHA256 ("never sent" :: ByteString))
       asked = take 2 mine <> [never] <> drop 13 mine
-  found <- feed.bodies asked
-  map (fmap txHash) found `shouldBe` map Just (take 2 mine) <> [Nothing] <> map Just (drop 13 mine)
+  found <- fetchTxs link asked
+  map (fmap (fmap txHash)) found `shouldBe` zip asked (map Just (take 2 mine) <> [Nothing] <> map Just (drop 13 mine))
   -- nobody listens
-  deaf <- nodeSession (Just "/nowhere/rpc.sock")
-  (nodeFeed deaf bed.node.url).names `shouldThrow` anyException
-  (nodeFeed deaf bed.node.url).bodies asked `shouldThrow` anyException
+  deaf <- linkTo bed.node.url (Just "/nowhere/rpc.sock")
+  readPool deaf chain `shouldThrow` anyException
+  fetchTxs deaf asked `shouldThrow` anyException
   -- the node does not know the account
-  let stranger = nodeFeed session (T.unpack (T.replace "test:test@" "test:other@" (T.pack bed.node.url)))
+  stranger <- linkTo (T.unpack (T.replace "test:test@" "test:other@" (T.pack bed.node.url))) (Just bed.node.rpcSocket)
   bed.node.url `shouldContain` "test:test@"
-  stranger.names `shouldThrow` \(RpcFailure _) -> True
-  stranger.bodies asked `shouldThrow` \(RpcFailure _) -> True
+  readPool stranger chain `shouldThrow` \(RpcFailure _) -> True
+  fetchTxs stranger asked `shouldThrow` \(RpcFailure _) -> True
+  where
+    linkTo url socket =
+      newNodeLink
+        LinkConfig
+          { net = bed.net,
+            url,
+            socket,
+            zmq = ZmqUnix "/nowhere/zmq.sock",
+            rpcWait = 1000000,
+            rpcServerTimeout = 30000000,
+            logger = Logger {level = LevelError, source = "", push = \_ -> return ()}
+          }
 
 -- | The transactions that messages name, in their order.
 namedIn :: [Message] -> [TxHash]

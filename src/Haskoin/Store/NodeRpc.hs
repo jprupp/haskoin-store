@@ -7,22 +7,15 @@
 -- Portability : POSIX
 --
 -- The JSON-RPC of the store's node (@--node-rpc@), as far as the store
--- uses it: the HTTP client that reaches it, and the mempool of the node
--- read through it, as a source of the path into the shared mempool
--- ('nodeFeed').
---
--- A store needs nothing of a node but to be its peer, and the RPC is an
--- option. What it adds to the path into the pool is a source that does not
--- depend on what the node allows its peers: a node announces a transaction
--- to a peer once, so what a store misses comes back only by reading a
--- whole mempool again, and Bitcoin Core lets only a peer that it
--- whitelists do that. The RPC always answers its account.
+-- uses it: the HTTP client that reaches it, and the calls in one batch
+-- ('nodeAnswers') that the link to the node makes
+-- ("Haskoin.Store.Node.Link"), for the follower and for the mirror of the
+-- node's mempool ("Haskoin.Store.Mirror.Node").
 --
 -- The rule that this module keeps is to tell a node that __says__
 -- something from a node that __does not answer__. A node that says that it
--- has not a transaction is believed, and the transaction is given up as
--- gone from its mempool. A node that does not answer, or whose answer
--- cannot be read, says nothing about any transaction: that is an
+-- has not a transaction is believed. A node that does not answer, or whose
+-- answer cannot be read, says nothing about any transaction: that is an
 -- exception here, t'RpcFailure', never an empty mempool or a transaction
 -- that is gone. The code before this one read a failed call as an empty
 -- mempool.
@@ -32,8 +25,6 @@ module Haskoin.Store.NodeRpc
     nodeOptions,
     RpcFailure (..),
     nodeAnswers,
-    nodeFeed,
-    nodeFeedWith,
   )
 where
 
@@ -45,12 +36,9 @@ import Data.Aeson qualified as A
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
 import Data.HashMap.Strict qualified as HashMap
-import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (decodeHex, hexToTxHash, txHashToHex)
 import Haskoin.Store.Exception (onException)
-import Haskoin.Store.Ingest.Run (Feed (..))
 import Network.HTTP.Client (ManagerSettings (..), defaultManagerSettings)
 import Network.HTTP.Client.Internal (socketConnection)
 import Network.Socket (Family (AF_UNIX), SockAddr (SockAddrUnix), SocketType (Stream))
@@ -139,44 +127,3 @@ nodeAnswers session url calls = do
       (_, Just v) -> Just (Right v)
       _ -> Nothing
 
--- | The mempool of a node, read over its RPC, as a source of the path
--- into the shared mempool ('Haskoin.Store.Ingest.Run.Feed'):
--- @getrawmempool@ for the ids, and @getrawtransaction@ in one batch for
--- the transactions that the path asks for.
---
--- A transaction is said to be gone only when the node says so, with the
--- error that both Bitcoin Core and Bitcoin Cash Node give for a
--- transaction that they have not (@RPC_INVALID_ADDRESS_OR_KEY@, -5).
--- Anything else that is not the transaction is an t'RpcFailure'.
---
--- How many transactions a batch has is not decided here: the path asks
--- for as many as the window that it keeps for this source, which follows
--- what the node delivers in time.
-nodeFeed :: Session -> String -> Feed
-nodeFeed session url = nodeFeedWith (nodeAnswers session url)
-
--- | 'nodeFeed' with the calls given: the link of a store that follows
--- its node bounds each call, and says whether the node answers
--- ("Haskoin.Store.Node.Link").
-nodeFeedWith :: ([(Text, [A.Value])] -> IO [Either A.Value A.Value]) -> Feed
-nodeFeedWith calls = Feed {label = "the mempool of the node over its RPC", names, bodies}
-  where
-    names =
-      calls [("getrawmempool", [])] >>= \case
-        [Right (A.Array a)] | Just hs <- mapM hash (toList a) -> return hs
-        other -> throwIO (RpcFailure ("Unexpected answer to getrawmempool: " <> brief other))
-    hash = \case
-      A.String t -> hexToTxHash t
-      _ -> Nothing
-    bodies hs = do
-      answers <- calls [("getrawtransaction", [A.String (txHashToHex h)]) | h <- hs]
-      forM answers $ \case
-        Right (A.String hex)
-          | Just bytes <- decodeHex hex, Right tx <- decode bytes -> return (Just tx)
-        Left e | lacks e -> return Nothing
-        other -> throwIO (RpcFailure ("Unexpected answer to getrawtransaction: " <> brief other))
-    lacks = \case
-      A.Object o -> KeyMap.lookup "code" o == Just (A.Number (-5))
-      _ -> False
-    brief :: (Show x) => x -> String
-    brief = take 200 . show

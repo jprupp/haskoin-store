@@ -243,13 +243,10 @@ everything that happens, in the order of one queue:
 
 The machine decides. The runner carries out.
 
-The runner can also be given a feed (`withFeed`): something that is
-no peer and that a whole mempool can be read from, with a thread of its
-own. A store that follows a node has its node as a feed, for each
-session of the link ([node.md](node.md#the-mempool)). To the machine a
-feed is a peer. It comes when its session starts, and goes when the
-session ends. The feed decides nothing either: it makes the calls that
-the machine asked for, and puts the answers in the queue of events.
+This runner is that of a store of peers. A store that follows a node
+runs the mirror of its node's mempool instead, on the same pattern: one
+pure machine, one thread that owns it, and a worker for its calls
+([mempool-mirror.md](mempool-mirror.md#in-the-store)).
 
 [mempool-ingestion.md](mempool-ingestion.md) says what the machine
 guarantees, and whether each guarantee is proved, checked or tested.
@@ -259,7 +256,6 @@ guarantees, and whether each guarantee is proved, checked or tested.
 | the machine: where each id is, and the window of each peer (the most requests out to it) | the runner | single owner; every change is `step` |
 | the queue of events | written by the thread that reads the node's events, read by the runner | events of peers are dropped past 20,000, and the machine is told that something was lost |
 | `state`, what `/health` reads | written by the runner after each step | one STM transaction per write |
-| what is asked of the RPC of the node | written by the runner and by the session of the link (what the node published), read by the feed | a queue for each session, named in the event that tells the machine of it; what the feed answers goes into the queue of events, and waits for room there |
 | the number of the next feed | the feed | read and added to in the STM transaction that tells the machine of the feed, so no number is used twice (U1) |
 
 ## The fleet

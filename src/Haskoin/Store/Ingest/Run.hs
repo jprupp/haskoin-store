@@ -53,31 +53,17 @@
 -- again at each tick. The runner makes one such attempt a tick, not one
 -- for each transaction that is held.
 --
--- = A source that is no peer
---
--- A node announces a transaction to a peer once, so what the store misses
--- comes back only from a /source/: something that gives a node's whole
--- mempool when asked. A peer is one when its node allows it, which Bitcoin
--- Core does only for a peer that it whitelists. The RPC of a node always
--- answers, so a store that has it has a source whatever its peers are: it
--- is described by a t'Feed'.
---
--- To the machine a feed is one more peer that is a source: it is told that
--- the feed came, asks it for its mempool and for transactions with the
--- same outputs, within the same window, and gets the same inputs back. A
--- feed that fails is a peer that went, and one that answers again is a
--- new peer, with a new number (U1).
---
 -- = A source that says when it has answered
 --
 -- The machine takes a peer to have named its whole mempool when as long
 -- passed as it is given: the protocol has no word for the end of the
--- answer. A feed has one: its reading of the mempool is one answer of the
--- RPC, and once it is in the runner tells the machine that this source
--- has answered ('Answered'). A peer that answers each message in the
--- order that it came would have one too, the pong of a ping sent after
--- @mempool@ ('inOrder'); no peer does now. Bitcoin Core answers a ping
--- before the @mempool@ that came first.
+-- answer. The machine has an input for a source that says when it has
+-- answered ('Answered'), which this runner never gives: no peer of the
+-- network answers each message in the order that it came, so the pong of
+-- a ping sent after @mempool@ is no such end (Bitcoin Core answers a ping
+-- before the @mempool@ that came first). The RPC of the store's own node
+-- was such a source, and is no longer one: a store that follows a node
+-- mirrors that node's mempool instead ("Haskoin.Store.Mirror").
 module Haskoin.Store.Ingest.Run
   ( Ingester,
     IngestConfig (..),
@@ -85,13 +71,6 @@ module Haskoin.Store.Ingest.Run
     FleetPool (..),
     withIngest,
     ingestState,
-
-    -- * A source that is no peer
-    Feed (..),
-    FeedLink,
-    withFeed,
-    feedNamedSTM,
-    feedRereadSTM,
 
     -- * What happens
     ingestPeerUpSTM,
@@ -105,13 +84,12 @@ module Haskoin.Store.Ingest.Run
     witnessCame,
     witnessKind,
     ingestMissingSTM,
-    ingestPongSTM,
     ingestLookSTM,
     ingestEmptiedSTM,
   )
 where
 
-import Control.Concurrent.Async (link, race, withAsync)
+import Control.Concurrent.Async (link, withAsync)
 import Control.Concurrent.STM
   ( STM,
     TQueue,
@@ -119,7 +97,6 @@ import Control.Concurrent.STM
     atomically,
     check,
     modifyTVar',
-    newTQueue,
     newTQueueIO,
     newTVarIO,
     orElse,
@@ -131,7 +108,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (evaluate)
-import Control.Monad (forM_, forever, unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet (HashSet)
@@ -140,8 +117,6 @@ import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef,
 import Data.List (find, nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Set (Set)
-import Data.Set qualified as Set
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -155,7 +130,6 @@ import Haskoin
     Message (..),
     Network (..),
     OutPoint (..),
-    Ping (..),
     Tx (..),
     TxHash (..),
     TxIn (..),
@@ -165,13 +139,11 @@ import Haskoin
   )
 import Haskoin.Node (Peer, killPeer, sendMessage)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Data.Void (Void, absurd)
-import Haskoin.Store.Exception (catchAny, finally)
-import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferFromNode, memberOfferJudged, memberSettled)
+import Haskoin.Store.Exception (catchAny)
+import Haskoin.Store.Fleet.Member (Member, OfferCost (..), memberOfferJudged, memberSettled)
 import Haskoin.Store.Validate (TxRefusal (..), notOfTheNetwork)
 import Haskoin.Store.Ingest
 import System.Metrics.StatsD (StatCounter, StatGauge, Stats, incrementCounter, newStatCounter, newStatGauge, setGauge)
-import System.Random (randomIO)
 
 -- | What the runner needs of the store.
 data IngestConfig = IngestConfig
@@ -188,21 +160,8 @@ data IngestConfig = IngestConfig
     -- ('Haskoin.Node.judgeMessage')
     source :: !(Peer -> IO Bool),
     -- | whether a peer is a node of the operator, which is taken at its
-    -- word ("Haskoin.Store.Ingest"). A feed always is: the operator gave
-    -- the store the RPC of that node.
+    -- word ("Haskoin.Store.Ingest")
     own :: !(Peer -> IO Bool),
-    -- | whether a peer answers every message in the order that it came,
-    -- so that the pong of a ping sent after @mempool@ is the end of the
-    -- answer: no node of the network does, and the store gives false for
-    -- every peer since the node that it had through its RPC as a peer
-    -- became a feed
-    inOrder :: !(Peer -> IO Bool),
-    -- | whether a peer's transactions are trusted, as those of a feed
-    -- are: offered to the pool without their scripts
-    -- ('memberOfferFromNode'). The store gives false for every peer: a
-    -- node of the operator over the peer-to-peer protocol is not trusted
-    -- so, since that connection is not authenticated.
-    fromRpc :: !(Peer -> IO Bool),
     -- | how many blocks the store has to take back and take in to have
     -- the best header of its node: 0 when it has it. A move of more than
     -- two blocks makes the store say that its mempool is syncing at once
@@ -238,50 +197,17 @@ data FleetPool = FleetPool
   }
   deriving (Eq, Show)
 
--- | A way to read the whole mempool of a node that is no peer of the
--- store, such as its RPC. Both actions throw when the node does not
--- answer, and only then: what they return is the node's word.
-data Feed = Feed
-  { -- | what it is, for the log, as in "Reading the mempool of …"
-    label :: !Text,
-    -- | the id of every transaction of the node's mempool; none for an
-    -- empty mempool
-    names :: !(IO [TxHash]),
-    -- | the transactions asked for, in the order asked, with 'Nothing'
-    -- for one that the node says it has not
-    bodies :: !([TxHash] -> IO [Maybe Tx])
-  }
-
--- | What the runner asks of a feed.
-data Job
-  = -- | every id of the mempool: 'True' when the machine asked for it, and
-    -- is told when it is all there ('Answered')
-    ReadAll !Bool
-  | Fetch ![TxHash]
-
--- | What the machine knows as a peer: a connection to a node, or a feed
--- from when it is reached to when it fails, with its number among the
--- feeds, its label and the queue of what is asked of it.
-data Link
-  = Wire !Peer
-  | Fed !Int !Text !(TQueue Job)
-  deriving (Eq)
-
 -- | Something that happened, for the runner.
 data Event
-  = PeerCame !Link
-  | PeerLeft !Link
-  | Names !Link ![TxHash]
+  = PeerCame !Peer
+  | PeerLeft !Peer
+  | Names !Peer ![TxHash]
   | -- | a peer that relays by witness id (BIP 339) named these: they are
     -- witness ids, which the machine takes as ids until it has the
     -- transactions, as t'Witnessed' says
-    NamesWitness !Link ![TxHash]
-  | Came !Link !Tx
-  | Lacks !Link ![TxHash]
-  | -- | a peer answered a ping, with its nonce
-    Ponged !Link !Word64
-  | -- | a feed named all of its mempool that the machine asked for
-    Read !Link
+    NamesWitness !Peer ![TxHash]
+  | Came !Peer !Tx
+  | Lacks !Peer ![TxHash]
   | -- | the store may be in sync now, or no longer
     Look
   | PoolLost
@@ -359,8 +285,6 @@ data Ingester = Ingester
     -- | how many were dropped since the machine was last told
     dropped :: !(TVar Int),
     state :: !(TVar IngestState),
-    -- | the number of the next feed
-    feeds :: !(TVar Int),
     logger :: !Logger
   }
 
@@ -410,93 +334,17 @@ bulk e ing = do
     then modifyTVar' ing.dropped (+ 1)
     else writeTQueue ing.events e >> writeTVar ing.waiting (n + 1)
 
--- | An event that waits until there is room for it: for the thread of a
--- feed, which may wait, where the reader of the node's events may not.
-patient :: Event -> Ingester -> STM ()
-patient e ing = do
-  n <- readTVar ing.waiting
-  check (n < room)
-  writeTQueue ing.events e
-  writeTVar ing.waiting (n + 1)
-
--- | A feed while it is served ('withFeed'): what is needed to tell the
--- runner what the node names of itself.
-data FeedLink = FeedLink
-  { link :: !Link,
-    jobs :: !(TQueue Job),
-    ingester :: !Ingester
-  }
-
--- | Serve a feed while an action runs, and give the action the feed.
---
--- The feed is told to the machine as a source that says when it has
--- answered ('SourceUp'). What the machine asks of it is asked of the
--- feed, one thing at a time, and what the feed answers goes to the machine
--- as what a peer names and sends. The machine asks within the window that
--- it keeps for every peer, which follows what the feed delivers.
---
--- It ends when the action returns, or with the exception of the feed when
--- a call fails; either way the machine is told that the peer went, which
--- makes it give up what it had asked of it, with a reason, and remember
--- that it has something to read again. The next feed is a new peer, with
--- a new number (U1): the store that follows a node serves one for each
--- session of its link ("Haskoin.Store.Node.Link"). Nothing here is on a
--- clock: a feed is served again when the link comes up again.
---
--- Its events wait for room in the queue of the runner and are never
--- dropped: its thread reads nothing else, so making it wait holds up
--- nothing.
-withFeed :: Ingester -> Feed -> (FeedLink -> IO a) -> IO a
-withFeed ing feed act = do
-  fl <- atomically $ do
-    n <- readTVar ing.feeds
-    writeTVar ing.feeds (n + 1)
-    jobs <- newTQueue
-    let me = Fed n feed.label jobs
-    always (PeerCame me) ing
-    return FeedLink {link = me, jobs, ingester = ing}
-  let gone = atomically (always (PeerLeft fl.link) ing)
-  (either absurd id <$> race (serve fl) (act fl)) `finally` gone
-  where
-    serve :: FeedLink -> IO Void
-    serve fl = forever (atomically (readTQueue fl.jobs) >>= carry fl.link)
-    carry me = \case
-      ReadAll asked -> do
-        hs <- feed.names
-        forM_ (pieces hs) $ \some -> atomically (patient (Names me some) ing)
-        when asked (atomically (always (Read me) ing))
-      Fetch hs -> do
-        found <- feed.bodies hs
-        forM_ found . mapM_ $ \tx -> atomically (patient (Came me tx) ing)
-        let lacking = [h | (h, Nothing) <- zip hs found]
-        unless (null lacking) (atomically (patient (Lacks me lacking) ing))
-    -- as many ids to an event as a node names in a message
-    pieces hs
-      | null hs = []
-      | otherwise = take 50000 hs : pieces (drop 50000 hs)
-
--- | The node of a feed published the ids of transactions that it took
--- (@hashtx@): the machine is told, as of a peer that names them.
-feedNamedSTM :: FeedLink -> [TxHash] -> STM ()
-feedNamedSTM fl hs = bulk (Names fl.link hs) fl.ingester
-
--- | Something that the node of a feed published may have been lost (a
--- counter of ZeroMQ skipped): the feed names the whole mempool of its
--- node, as a peer that names what it has.
-feedRereadSTM :: FeedLink -> STM ()
-feedRereadSTM fl = writeTQueue fl.jobs (ReadAll False)
-
 -- | A peer finished its handshake.
 ingestPeerUpSTM :: Peer -> Ingester -> STM ()
-ingestPeerUpSTM = always . PeerCame . Wire
+ingestPeerUpSTM = always . PeerCame
 
 -- | A peer is gone.
 ingestPeerDownSTM :: Peer -> Ingester -> STM ()
-ingestPeerDownSTM = always . PeerLeft . Wire
+ingestPeerDownSTM = always . PeerLeft
 
 -- | A peer named transactions (@inv@).
 ingestNamedSTM :: Peer -> [TxHash] -> Ingester -> STM ()
-ingestNamedSTM p hs = bulk (Names (Wire p) hs)
+ingestNamedSTM p hs = bulk (Names p hs)
 
 -- | A peer that relays by witness id (BIP 339, @wtxidrelay@) named these
 -- transactions by their witness ids (@MSG_WTX@): Bitcoin Core does so to a
@@ -504,22 +352,15 @@ ingestNamedSTM p hs = bulk (Names (Wire p) hs)
 -- for their ids once the store has seen the transactions, which
 -- t'Witnessed' records.
 ingestNamedWitnessSTM :: Peer -> [TxHash] -> Ingester -> STM ()
-ingestNamedWitnessSTM p hs = bulk (NamesWitness (Wire p) hs)
+ingestNamedWitnessSTM p hs = bulk (NamesWitness p hs)
 
 -- | A peer sent a transaction.
 ingestTxSTM :: Peer -> Tx -> Ingester -> STM ()
-ingestTxSTM p tx = bulk (Came (Wire p) tx)
+ingestTxSTM p tx = bulk (Came p tx)
 
 -- | A peer does not have transactions that it was asked for (@notfound@).
 ingestMissingSTM :: Peer -> [TxHash] -> Ingester -> STM ()
-ingestMissingSTM p hs = bulk (Lacks (Wire p) hs)
-
--- | A peer answered a ping (@pong@), with its nonce: the end of the answer
--- to @mempool@ of a peer that answers in order ('inOrder'), when the
--- nonce is that of the ping that the runner sent after it. Any other is
--- no word of the runner's, and is left alone.
-ingestPongSTM :: Peer -> Word64 -> Ingester -> STM ()
-ingestPongSTM p n = always (Ponged (Wire p) n)
+ingestMissingSTM p hs = bulk (Lacks p hs)
 
 -- | The store has a new best header or a new best block: it may be in
 -- sync now, or no longer.
@@ -537,8 +378,8 @@ ingestEmptiedSTM = always PoolLost
 -- | What the runner keeps beside the machine.
 data Run = Run
   { machine :: !(Ingest Int TxHash Tx),
-    -- | the connections and the feeds, by the numbers that name them
-    peers :: !(Map Int Link),
+    -- | the connections, by the numbers that name them
+    peers :: !(Map Int Peer),
     -- | the number of the next connection
     next :: !Int
   }
@@ -586,12 +427,11 @@ withIngest cfg action = do
   dropped <- newTVarIO 0
   state <- newTVarIO (IngestState 0 0 0 False 0 PoolSyncing False)
   metrics <- mapM newMetrics cfg.stats
-  feeds <- newTVarIO 0
   now <- milliseconds
   -- With a fleet, the machine is not at its tip until the runner has
   -- read that it is: what it reads at its first look.
   seen <- fmap (\f -> f {atTip = False}) <$> sequence cfg.fleet
-  let ing = Ingester {events, waiting, dropped, state, feeds, logger = cfg.logger}
+  let ing = Ingester {events, waiting, dropped, state, logger = cfg.logger}
       fresh = start cfg.config now
       machine0 = case seen of
         Just _ -> fst (step parentsOf (AtTip False) fresh)
@@ -638,8 +478,7 @@ loop cfg ing metrics seen run0 = do
   saidAt <- newIORef t
   senders <- newIORef Map.empty
   witness <- newIORef noWitnessed
-  pings <- newIORef Map.empty
-  loopWith senders witness costs pings saidAt cfg ing metrics seen run0 t
+  loopWith senders witness costs saidAt cfg ing metrics seen run0 t
 
 -- | The blocks that a move of the chain may take, back and in, for the
 -- store to go on saying that its mempool is in sync: a block found, or
@@ -648,20 +487,11 @@ loop cfg ing metrics seen run0 = do
 longMove :: Int
 longMove = 2
 
--- | Who sent the body of a transaction last: a peer, or the RPC of the
--- node of the operator (the node as a peer, or a feed), which gave the
--- body with this witness id.
-data Sender
-  = SentBy !Peer
-  | ByRpc !TxHash
-
 loopWith ::
-  IORef (Map TxHash Sender) ->
+  -- | who sent each transaction last
+  IORef (Map TxHash Peer) ->
   IORef Witnessed ->
   IORef Costs ->
-  -- | the peers that answer in order, by their numbers, with the nonces
-  -- of the pings sent after a request for their mempools and not answered
-  IORef (Map Int (Set Word64)) ->
   IORef Tick ->
   IngestConfig ->
   Ingester ->
@@ -671,22 +501,17 @@ loopWith ::
   Run ->
   Tick ->
   IO a
-loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go False seen0 t0 run0
+loopWith senders witness costs saidAt cfg ing metrics seen0 run0 t0 = go False seen0 t0 run0
   where
     -- who sent a transaction, for the last that came: all are dropped
     -- when there are too many, as none is needed for long
     sentBy who h = modifyIORef' senders (\m -> Map.insert h who (if Map.size m >= 20000 then Map.empty else m))
-    -- the body to offer is the one that the RPC of the node gave: the
-    -- same witness id, so the same bytes, whoever sent it first
-    fromNode h tx = (\case Just (ByRpc w) -> w == txWitnessHash tx; _ -> False) . Map.lookup h <$> readIORef senders
     -- validation refused a transaction: say why with the words of the
     -- node, and disconnect a stranger that the node would punish
     refused h r = do
       say LevelInfo ("Transaction " <> shown h <> " refused: " <> r.reason)
       when r.punish $
-        Map.lookup h <$> readIORef senders >>= \case
-          Just (SentBy p) -> punish p
-          _ -> return ()
+        Map.lookup h <$> readIORef senders >>= mapM_ punish
     punish p = do
       ours <- cfg.own p
       unless ours $ do
@@ -830,52 +655,29 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
         when (droppable e) (atomically (modifyTVar' ing.waiting (subtract 1)))
         case e of
           PeerCame p -> do
-            (src, ours, orderly) <- case p of
-              Wire peer -> do
-                src <- cfg.source peer
-                unless src . say LevelInfo . T.unwords $
-                  [ "Peer " <> shown peer <> " does not give its mempool when asked:",
-                    "what the store misses of it stays missed"
-                  ]
-                ours <- cfg.own peer
-                -- said for each peer, so that an operator sees that the
-                -- store knows its node: a node taken for a stranger
-                -- shows late what the store cannot verify
-                say LevelInfo $
-                  if ours
-                    then "Peer " <> shown peer <> " is a node of the operator: what it names is taken at its word"
-                    else "Peer " <> shown peer <> " is a stranger: what only strangers name is verified first"
-                orderly <- if src then cfg.inOrder peer else return False
-                -- its pongs say when it has named its whole mempool
-                when orderly (modifyIORef' pings (Map.insert run.next Set.empty))
-                return (src, ours, orderly)
-              -- a feed is nothing but a source, of a node of the operator,
-              -- and it says when it has read the whole mempool
-              Fed {} -> return (True, True, True)
+            src <- cfg.source p
+            unless src . say LevelInfo . T.unwords $
+              [ "Peer " <> shown p <> " does not give its mempool when asked:",
+                "what the store misses of it stays missed"
+              ]
+            ours <- cfg.own p
+            -- said for each peer, so that an operator sees that the
+            -- store knows its node: a node taken for a stranger
+            -- shows late what the store cannot verify
+            say LevelInfo $
+              if ours
+                then "Peer " <> shown p <> " is a node of the operator: what it names is taken at its word"
+                else "Peer " <> shown p <> " is a stranger: what only strangers name is verified first"
             return
               ( run {peers = Map.insert run.next p run.peers, next = run.next + 1},
-                (if orderly then SourceUp run.next else PeerUp run.next src) : [Own run.next | ours]
+                PeerUp run.next src : [Own run.next | ours]
               )
           PeerLeft p -> forgetRelaying p >> case keyOf run p of
-            Just k -> do
-              modifyIORef' pings (Map.delete k)
-              return (run {peers = Map.delete k run.peers}, [PeerDown k])
-            Nothing -> return (run, [])
-          Ponged p n -> case keyOf run p of
-            Just k -> do
-              out <- Map.lookup k <$> readIORef pings
-              case out of
-                Just ns
-                  | Set.member n ns -> do
-                      modifyIORef' pings (Map.insert k (Set.delete n ns))
-                      return (run, [Answered k])
-                _ -> return (run, [])
+            Just k -> return (run {peers = Map.delete k run.peers}, [PeerDown k])
             Nothing -> return (run, [])
           Names p hs -> return (run, [Named k hs | Just k <- [keyOf run p]])
           NamesWitness p ws -> do
-            case p of
-              Wire q -> modifyIORef' witness (\w -> if q `elem` w.relaying then w else w {relaying = q : w.relaying})
-              Fed {} -> return ()
+            modifyIORef' witness (\w -> if p `elem` w.relaying then w else w {relaying = p : w.relaying})
             hs <- atomicModifyIORef' witness (\w -> let (hs, w') = witnessName ws w in (w', hs))
             return (run, [Named k hs | Just k <- [keyOf run p]])
           Came from tx
@@ -895,19 +697,13 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
                 return (run, [])
             | otherwise -> do
                 h <- atomicModifyIORef' witness (\w -> let (h, w') = witnessCame tx w in (w', h))
-                who <- case from of
-                  Wire p -> (\rpc -> if rpc then ByRpc (txWitnessHash tx) else SentBy p) <$> cfg.fromRpc p
-                  Fed {} -> return (ByRpc (txWitnessHash tx))
-                sentBy who h
+                sentBy from h
                 return (run, [Body (keyOf run from) h tx])
           Lacks p hs -> return (run, [Missing k hs | Just k <- [keyOf run p]])
-          Read p -> return (run, [Answered k | Just k <- [keyOf run p]])
           Look -> return (run, [])
           PoolLost -> return (run, [Emptied])
     coinbase tx = any ((== nullOutPoint) . (.outpoint)) tx.inputs
-    forgetRelaying = \case
-      Wire q -> modifyIORef' witness (\w -> w {relaying = filter (/= q) w.relaying})
-      Fed {} -> return ()
+    forgetRelaying q = modifyIORef' witness (\w -> w {relaying = filter (/= q) w.relaying})
     droppable = \case
       Names {} -> True
       NamesWitness {} -> True
@@ -930,28 +726,15 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
       drive peers failing lostNow m' (is <> answers)
     perform m peers failing lostNow = \case
       Get k hs -> timed (\c d -> c {inSends = c.inSends + d}) $ do
-        forM_ (Map.lookup k peers) $ \case
-          Wire p -> do
-            w <- readIORef witness
-            let relays = p `elem` w.relaying
-            MGetData (GetData [InvVector (witnessKind cfg.net relays w h) h.get | h <- hs]) `sendMessage` p
-          Fed _ _ jobs -> atomically (writeTQueue jobs (Fetch hs))
+        forM_ (Map.lookup k peers) $ \p -> do
+          w <- readIORef witness
+          let relays = p `elem` w.relaying
+          MGetData (GetData [InvVector (witnessKind cfg.net relays w h) h.get | h <- hs]) `sendMessage` p
         return []
       Sweep k -> do
-        forM_ (Map.lookup k peers) $ \case
-          Wire p -> do
-            say LevelInfo ("Asking peer " <> shown p <> " for its mempool")
-            MMempool `sendMessage` p
-            -- of a peer that answers in order, a ping after it: its pong
-            -- is the end of the answer
-            orderly <- Map.member k <$> readIORef pings
-            when orderly $ do
-              n <- randomIO
-              modifyIORef' pings (Map.adjust (Set.insert n) k)
-              MPing (Ping n) `sendMessage` p
-          Fed _ label jobs -> do
-            say LevelInfo ("Reading " <> label)
-            atomically (writeTQueue jobs (ReadAll True))
+        forM_ (Map.lookup k peers) $ \p -> do
+          say LevelInfo ("Asking peer " <> shown p <> " for its mempool")
+          MMempool `sendMessage` p
         return []
       Check k hs -> case cfg.member of
         Nothing -> return [Unchecked k hs]
@@ -965,12 +748,7 @@ loopWith senders witness costs pings saidAt cfg ing metrics seen0 run0 t0 = go F
         case cfg.member of
           Just member | not down -> do
             time <- round <$> getPOSIXTime
-            -- a body that the RPC of the node gave is trusted
-            -- ('memberOfferFromNode'); any other is judged in full
-            trusted <- fromNode h tx
-            let offerIt
-                  | trusted = memberOfferFromNode member time tx
-                  | otherwise = memberOfferJudged member (vouchedFor h m) time tx
+            let offerIt = memberOfferJudged member (vouchedFor h m) time tx
             (verdict, parts, refusal) <-
               timed (\c d -> c {inOffers = c.inOffers + d, offersMade = c.offersMade + 1}) $
                 offerIt `catchAny` \e -> do

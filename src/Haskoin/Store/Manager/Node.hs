@@ -145,7 +145,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Views (retiredGenerations)
 import Haskoin.Store.Fleet.Member (Member (..), memberTip, noteBest)
-import Haskoin.Store.Ingest (Config (sweepEvery, sweepFast, sweepGap, sweepWait), Standing (..), defaultConfig)
+import Haskoin.Store.Ingest (Config (sweepFast, sweepGap, sweepWait), Standing (..), defaultConfig)
 import Haskoin.Store.Ingest qualified as Ingest
 import Haskoin.Store.Ingest.Run
   ( FleetPool (..),
@@ -158,7 +158,6 @@ import Haskoin.Store.Ingest.Run
     ingestNamedWitnessSTM,
     ingestPeerDownSTM,
     ingestPeerUpSTM,
-    ingestPongSTM,
     ingestState,
     ingestTxSTM,
     withIngest,
@@ -544,8 +543,7 @@ sweeps cfg =
   defaultConfig
     { sweepWait = max 1 (round (cfg.mempoolWait * 1000)),
       sweepGap = cfg.clocks.readGap,
-      sweepFast = cfg.clocks.readFast,
-      sweepEvery = cfg.clocks.readEvery
+      sweepFast = cfg.clocks.readFast
     }
 
 -- | What the fleet says of its pool (t'Haskoin.Store.Ingest.Run.FleetPool'). The tip first, then
@@ -823,8 +821,6 @@ ingestCfg begun lastBest cfg node db member validation =
       own = ownPeer cfg,
       -- no peer answers in order: the node that a store follows is a
       -- feed, in the other mode
-      inOrder = \_ -> return False,
-      fromRpc = \_ -> return False,
       behind = do
         top <- chainGetBest node.chain
         here <- maybe (return Nothing) (chainGetBlock node.chain) =<< Q.getBestBlock db
@@ -976,7 +972,6 @@ storeDispatch b ing pub (PeerEvent pe) =
         MPong (Pong n) -> do
           publishSTM (StorePeerPong p n) pub
           blockStorePongSTM p n b
-          ingestPongSTM p n ing
         -- the headers of a message are a chain: the last says what the
         -- peer has
         MHeaders (Headers hs)

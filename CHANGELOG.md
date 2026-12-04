@@ -220,7 +220,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   xpubs now read through. The REST API does not change.
 - `StoreConfig` takes `clocks` (`StoreClocks`, `defaultClocks`): the clocks
   that no option of the command line names, which were constants: how often
-  a source's mempool is read (`readGap`, `readFast`, `readEvery`), the
+  a source's mempool is read (`readGap`, `readFast`), the
   lease of the keeper of the fleet's pool (`lease`), and the two waits of
   the link to a node that the store follows, which are the nodes' own
   (`rpcWait`, one second, as `bitcoin-cli -rpcwait`; `rpcServerTimeout`,
@@ -432,6 +432,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   RPC of a node beside peers: `--node-rpc` without `--node-zmq`, and with
   `--peer` or `--discover`, stops the store at start with a message that
   says why. `WebConfig` has no `nodeZmq`.
+- The node's mempool as a source of the path into the pool, which the
+  mirror replaces in a store that follows a node: in the library, `Feed`,
+  `FeedLink`, `withFeed`, `feedNamedSTM` and `feedRereadSTM` of
+  `Haskoin.Store.Ingest.Run`, `nodeFeed` and `nodeFeedWith` of
+  `Haskoin.Store.NodeRpc`, `linkFeed` of `Haskoin.Store.Node.Link`;
+  `inOrder` and `fromRpc` of `IngestConfig`, with the pings that the
+  runner sent after `mempool` to a peer that answers in order, which no
+  peer does (`ingestPongSTM`); and `readEvery` of `StoreClocks`, the
+  least pace of reading such a source. A store of peers is unchanged.
 
 ### Fixed
 - **A peer whose check the pool did not answer is no longer forgotten.**

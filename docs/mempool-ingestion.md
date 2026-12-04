@@ -4,6 +4,14 @@ What the path from a node's mempool to the pool in Redis has to
 guarantee, what it may assume, and how each guarantee is known to hold.
 [fleet-mempool.md](fleet-mempool.md) has the pool itself.
 
+This path is that of a store of peers. A store that follows a node
+(`--node-rpc` with `--node-zmq`) does not take it: the keeper of its
+fleet mirrors the node's mempool instead
+([mempool-mirror.md](mempool-mirror.md)), and nothing here runs in it.
+The machine still has the inputs of a source that says when it has
+answered, and of a body that the node gave, which the RPC of a node fed
+before the mirror; its model checks them, and no runner gives them now.
+
 ## In short
 
 A node tells a peer about a new transaction once, and never again. So a
@@ -437,19 +445,11 @@ and gave them up for seven minutes after it had its blocks.
 **A window for each peer.** It grows while the peer answers and shrinks
 when it does not, in place of a fixed number.
 
-**A node that publishes is a feed.** The RPC of a node names nothing by
-itself, and a node names to a peer at its own pace (A8). A store that
-follows a node (`--node-rpc` with `--node-zmq`, [node.md](node.md)) has
-the node as a feed for each session of its link: it reads the node's
-whole mempool when the session starts, and each id that the node
-publishes as it takes the transaction (F2) is named to the machine at
-once. To the machine this is a source and a node of the operator, as a
-peer that the node whitelists already is; no rule of the machine
-changed. The RPC without the ZeroMQ socket is refused.
-
-What may not have been heard, when a counter skips, is named again with
-the whole mempool of the node. So ZeroMQ makes the store fast and is
-never the only way that it hears.
+**A node that publishes was a feed.** The RPC of a node names nothing
+by itself, and a node names to a peer at its own pace (A8). A store that
+followed a node had the node as a feed for each session of its link, a
+source and a node of the operator to the machine. It no longer has: it
+mirrors the node's mempool ([mempool-mirror.md](mempool-mirror.md)).
 
 The ids come in runs, a thousand at most, since a block that becomes
 the tip publishes every transaction that it has at once. The pool has
@@ -518,12 +518,10 @@ of the network. Tested: `deferPremature` in
 `Haskoin.Store.ValidationSpec`, and the end-to-end test on Bitcoin
 Cash, which lost two payments to it.
 
-One exception, in the runner and not in the machine: a body that the RPC
-of the node of the operator gave (the node that is a peer, or a feed) is
-offered as trusted (`memberOfferFromNode`), and the keeper takes it with
-no script ([validation.md](validation.md#what-the-node-of-the-operator-sends)).
-The runner tells it from the others by its witness id, which it keeps
-with who sent the body last (`Sender`).
+The runner keeps who sent each of the last 20,000 bodies, to disconnect
+a stranger whose transaction the node would hold against it. A body of
+the RPC of a node was once offered here as trusted; the mirror offers
+those now (`memberOfferMirrored`).
 
 Without validation, the runner looks at any other
 transaction before it offers it (`judgeRelayed` of haskoin-core, in
@@ -623,12 +621,10 @@ not make it say `syncing` again, as before: only the pool emptied, a
 long move, and a source that comes after none do.
 
 The RPC of a node has an end to its answer: `getrawmempool` returns all
-of it (F1). So when the feed has read the whole mempool, the machine is
-told that this source has answered (`SourceUp`, `Answered`); a peer of
-the network gets no such word, and is given the time of
-`--mempool-wait`. A store that follows a node says `synced` as soon as
-the pool has what the node named: about a second after a start on a
-regtest, where it was twenty. An answer counts only for a reading asked since the store
+of it (F1). So when a feed had read the whole mempool, the machine was
+told that this source had answered (`SourceUp`, `Answered`); no runner
+gives that word now, and a peer of the network never got it: it is given
+the time of `--mempool-wait`. An answer counts only for a reading asked since the store
 last may have missed something of the node: the readings are answered in
 the order asked, and those asked before a miss are counted out
 (`stale`).
@@ -1105,10 +1101,6 @@ never does (U1).
 - The runner (`Haskoin.Store.Ingest.Run`). It decides nothing: it turns
   messages into inputs and carries out outputs. It drops events of peers
   past a bound, and tells the machine so.
-- The calls of the RPC of a node as a feed (`withFeed`, `nodeFeed`,
-  `linkFeed`), and the subscription to its ZeroMQ socket
-  (`Haskoin.Store.NodeZmq`), tested against both nodes
-  ([node.md](node.md) has the tests).
 - The two functions of the member that ask the pool and offer to it
   (`memberSettled`, `memberOffer`). What an offer finds of a
   transaction that is not vouched for is tested against a real pool,

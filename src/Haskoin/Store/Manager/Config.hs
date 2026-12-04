@@ -27,7 +27,7 @@ import Data.Word (Word32, Word64)
 import Haskoin (Network)
 import Haskoin.Node (Grants, WithConnection)
 import Haskoin.Store.Log (Logger)
-import Haskoin.Store.Ingest (Config (sweepEvery, sweepFast, sweepGap), defaultConfig)
+import Haskoin.Store.Ingest (Config (sweepFast, sweepGap), defaultConfig)
 import Haskoin.Store.Peer (Peering)
 import Haskoin.Store.TipLayer.Fold (SettledConfig)
 import Haskoin.Store.Validate (ValidationConfig)
@@ -207,9 +207,6 @@ data StoreClocks = StoreClocks
     -- | how often a source is read while peers name transactions that
     -- the pool lacks, in milliseconds ('Haskoin.Store.Ingest.sweepFast')
     readFast :: !Int,
-    -- | how often the RPC of a node is read at least, in milliseconds
-    -- ('Haskoin.Store.Ingest.sweepEvery')
-    readEvery :: !Int,
     -- | how long a keeping of the pool of the fleet lasts without a
     -- renewal, in milliseconds ('Haskoin.Store.Fleet.Member.MemberConfig').
     -- The member renews it every two seconds, so it must be well above
@@ -227,8 +224,8 @@ data StoreClocks = StoreClocks
   deriving (Eq, Show)
 
 -- | The clocks of a store in production: a source read at most every ten
--- seconds, every thirty while transactions come, and at least every
--- minute ('Haskoin.Store.Ingest.defaultConfig'); a lease of ten seconds;
+-- seconds, and every thirty while transactions come
+-- ('Haskoin.Store.Ingest.defaultConfig'); a lease of ten seconds;
 -- the link to a node tried again every second while it is down, and a
 -- call of its RPC given thirty seconds.
 defaultClocks :: StoreClocks
@@ -236,7 +233,6 @@ defaultClocks =
   StoreClocks
     { readGap = defaultConfig.sweepGap,
       readFast = defaultConfig.sweepFast,
-      readEvery = defaultConfig.sweepEvery,
       lease = 10000,
       rpcWait = 1000000,
       rpcServerTimeout = 30000000

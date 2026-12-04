@@ -88,7 +88,6 @@ module Haskoin.Store.Node.Link
     headerAt,
     hashesAt,
     blockOf,
-    linkFeed,
 
     -- * The node to follow
     checkNode,
@@ -139,9 +138,8 @@ import Haskoin
   )
 import Haskoin.Store.Exception (finally, tryAny)
 import Haskoin.Store.Follow (Seen (..))
-import Haskoin.Store.Ingest.Run (Feed)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.NodeRpc (RpcFailure (..), nodeAnswers, nodeFeedWith, nodeSession)
+import Haskoin.Store.NodeRpc (RpcFailure (..), nodeAnswers, nodeSession)
 import Haskoin.Store.NodeZmq (Heard, ZmqAddress, hearNode)
 import Network.Wreq.Session (Session)
 import System.Timeout (timeout)
@@ -341,11 +339,6 @@ blockOf link h =
     Left e | code e == Just (-5) -> return Nothing
     Right (A.String hex) | Just bytes <- decodeHex hex, Right b <- decode bytes -> return (Just b)
     other -> unexpected "getblock" (B.take 200 . cs . show <$> other)
-
--- | The node's mempool as a source of the path into the pool
--- ('Haskoin.Store.NodeRpc.nodeFeedWith'), with the calls of the link.
-linkFeed :: NodeLink -> Feed
-linkFeed link = nodeFeedWith (rpcCalls link)
 
 -- | Whether the node is one that the store can follow: of the store's
 -- network, by its first block and by the node it is, and not pruned:
