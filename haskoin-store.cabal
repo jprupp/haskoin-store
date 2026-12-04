@@ -99,7 +99,6 @@ library
       Haskoin.Store.Container.Valkey
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.Merge
-      Haskoin.Store.Database.Migrate
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
       Haskoin.Store.Database.Query.Settled
@@ -108,6 +107,7 @@ library
       Haskoin.Store.Database.Stalls
       Haskoin.Store.Database.Table
       Haskoin.Store.Database.Types
+      Haskoin.Store.Database.Version
       Haskoin.Store.Database.Views
       Haskoin.Store.Database.Views.Readers
       Haskoin.Store.Database.Writer
@@ -629,9 +629,9 @@ test-suite spec
       Haskoin.Store.ConsensusSpec
       Haskoin.Store.ContainerSpec
       Haskoin.Store.Database.MergeSpec
-      Haskoin.Store.Database.MigrateSpec
       Haskoin.Store.Database.SlicesSpec
       Haskoin.Store.Database.StallsSpec
+      Haskoin.Store.Database.VersionSpec
       Haskoin.Store.Database.Views.ReadersSpec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec

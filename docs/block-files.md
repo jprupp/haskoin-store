@@ -185,14 +185,11 @@ under a lock. Readers do not take that lock:
 ## What changed for the database
 
 The block files came with version 25 of the database; version 26 adds
-the mode, own files or the node's ([shared-files.md](shared-files.md)),
-and brings a database of version 25 to it as one of own files. A
-database older than 25 is refused
-when the store starts, with a message that says to start with an empty
-database folder and an empty folder of block files. Nothing in it is
-changed, and an older store can still open it. There is no migration: it
-would have to write out every block of the chain again with the coins
-each spent, which a sync from the peers does as well, and checks better.
+the mode, own files or the node's ([shared-files.md](shared-files.md)).
+The store converts no database of another version: it refuses one when
+it starts, says to remove it or to point the store at a new data
+directory, and changes nothing in it
+(`Haskoin.Store.Database.Version`).
 
 ## How it is tested
 
@@ -200,7 +197,7 @@ each spent, which a sync from the peers does as well, and checks better.
 | --- | --- |
 | `Haskoin.Store.BlockFilesSpec` | Every block and its undo data come back, on both chains, after many rolls and after the folder is opened again. Each file walks with the readers of `Haskoin.Store.NodeFiles` as a node's file does. Eight readers read while one writer appends 200 blocks. Each state that a crash can leave is repaired, and the next block goes right after. A block imported again after a reorganisation is not written again. A raw block from the files is the same bytes that the database gives. |
 | `Haskoin.Store.IntegrationSpec` (`blockFilesTest`) | Against a real node of each chain, after blocks that spend coins and a reorganisation of the tip: every block of the main chain has the record that the node wrote for it, byte for byte, and every one but the genesis block an undo record that the node wrote too; the reverted block is in both folders; the raw-block routes give what `getblock HASH 0` gives; and a node of the same kind started on a copy of the store's folder with `-reindex` comes to the same tip. |
-| `Haskoin.Store.Database.MigrateSpec` | An older database is refused and left as it was. |
+| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was. |
 
 ## The benchmark
 

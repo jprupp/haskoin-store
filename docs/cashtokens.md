@@ -12,8 +12,7 @@ store reads the tokens of every output, files the output under the
 address of its script, keeps a token balance for each address, and
 indexes each kind of token. Four endpoints serve this, and they count
 the mempool, as an address's balance does. The cost: each token balance
-is written twice, an existing database of Bitcoin Cash must be migrated,
-and every store of a fleet must be upgraded together.
+is written twice, and every store of a fleet must run the same version.
 
 ## Words used here
 
@@ -174,37 +173,6 @@ joins them again. The reason is Lua, whose numbers are exact only up to
 | Holders of a category | the chain's and the pool's together, in the order of their addresses |
 | Transactions, unspent outputs | the pool's first, as an address's do |
 
-## Migration of an existing database
-
-A database of version 23 on Bitcoin Cash was built without the addresses
-of token outputs. haskoin-core 3.0 finds those addresses when such an
-output is spent. Without a migration, the store would take out of a
-balance coins that were never put in.
-
-The migration to version 24 goes like this:
-
-1. It walks the blocks from 792,772, the activation of CashTokens, to
-   the tip.
-2. For every transaction with an output or an input that holds tokens,
-   it adds what version 24 would have written: the addresses' entries
-   and balances for the outputs that now have an address, the token
-   balances, and the category indexes.
-3. Like the earlier migrations, it works in batches, each one atomic,
-   and keeps its place in the database. So it can be stopped and carried
-   on.
-
-On Bitcoin and its test networks there are no tokens, and the migration
-only writes the new version.
-
-**The mempool is not migrated.** It is in Redis, not in the database.
-The scripts of the new version read the entries that the old one kept,
-so the pool carries on. The transactions that were already in it have no
-token entries, though. Their tokens count once a block confirms them, a
-few minutes after the upgrade.
-
-**Every store of a fleet has to be upgraded together.** An older store's
-script does not know the token entries.
-
 ## Where it stands
 
 All of it ships in **haskoin-store 2.0.0**, with haskoin-core 3.0,
@@ -215,10 +183,6 @@ haskoin-store-data 4.0 and haskoin-node 2.7:
 - **Database version 24**: the four column families. The import of a
   block writes them and a revert takes them out
   (`Haskoin.Store.Logic`). The four endpoints read them.
-- **The migration from version 23**
-  (`Haskoin.Store.Database.Migrate.Tokens`). Its test imports the same
-  blocks as version 23 did and as version 24 does, migrates the first,
-  and finds every column family of the two the same.
 - **The publishing checks**, on haskoin-core's parser.
 - **The shared mempool**: the token entries of the pool, their reads,
   and the endpoints with the pool on top. Two tests cover it. The test

@@ -188,7 +188,7 @@ repaired in silence: it needs a new bootstrap.
 | Every rule of sharing or not | tested (`LocateSpec`) |
 | A block is read at its place and checked against its hash and Merkle root; a changed byte, or an undo record whose checksum fails, is refused | tested on the regtest data (`SharedSpec`) |
 | A block becomes foldable only after a confirmed answer and a flush, and never from an instance that stopped | tested (`SharedSpec`) |
-| A change of the mode of an existing database is refused, untouched | tested (`MigrateSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
+| A change of the mode of an existing database is refused, untouched | tested (`VersionSpec`), and from the command line on both nodes (`SharedNodeSpec`) |
 | A store bootstrapped in place from a running node follows blocks and a reorganisation, folds only after the node's flush, and serves the spent outputs of settled transactions from the node's undo records, with no block files of its own | tested on both nodes (`SharedNodeSpec`) |
 | After `SIGKILL`, and other blocks over those that the node forgot, a store that shares the files answers as a store that never saw them: the same chain, transactions and addresses, the forgotten blocks off its chain | tested on both nodes (`SharedNodeSpec`) |
 | The program shares the folder given, refuses without one and names both options, and keeps its own with `--own-blocks` | tested on both nodes (`SharedNodeSpec`) |

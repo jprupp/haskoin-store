@@ -39,8 +39,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   the node's, with the node's blocks folder and block index. It is
   written by the first start or the bootstrap, and a start that would
   read another folder is refused with what to do (`ModeChanged`,
-  `settleBlockMode`). A database of version 25 is brought to 26 in one
-  batch, as one of own files.
+  `settleBlockMode`). A database of any other version is refused at the
+  start, untouched, with one message that says what to do: remove it, or
+  point the store at a new data directory, and make the store again by a
+  bootstrap or a sync (`checkVersion`, `VersionRefused`, as a fault of the
+  start: the message, and the code 1).
 - **A store follows a node** (`--node-rpc` with `--node-zmq`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
   by `getblock HASH 0` into its own block files, with no validation, and
@@ -366,6 +369,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   179 to 198 with 16.
 
 ### Removed
+- **Every conversion of a database** (the owner's decision of
+  4 December 2026: the data model is going to change a lot, and a store
+  is made again in about an hour). `Haskoin.Store.Database.Migrate` is
+  now `Haskoin.Store.Database.Version`, with the version check and the
+  refusal only: `upgradeDatabase` is `checkVersion`, `MigrationError` is
+  `VersionRefused`, and the step from version 25 to 26 is gone. The key
+  of a migration in progress (`MigrationKey`, `0x0f`) is gone too. The
+  spec is `Haskoin.Store.Database.VersionSpec`; the README has no section
+  on upgrading a database any more, and `docs/cashtokens.md` no section
+  on the migration to version 24.
 - The take of a node's folder by the bootstrap (`Haskoin.Store.Bootstrap.Take`,
   `takeNodeFolder`, `readTaken`): the bootstrap reads the folder in place
   (above). The stop at the end of the take went from `BootstrapSpec`; the

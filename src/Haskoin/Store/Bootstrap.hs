@@ -157,7 +157,7 @@ import Haskoin.Store.Bootstrap.Rest (RestNode, fetchToFiles, restMarker)
 import Haskoin.Store.Bootstrap.Spent (Mismatch, describeMismatch, findMismatches)
 import Haskoin.Store.Bootstrap.Tokens (chainTokens, tokenOps)
 import Haskoin.Store.Database.BlockIndex (settleBlockMode)
-import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Consensus (forgetConsensusOp)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, withLayeredReader)
 import Haskoin.Store.Database.Types
@@ -1159,7 +1159,7 @@ load settings cores atOnce ours manifest found tell = do
   sizes <- guarded FileFailed (pooled (2 * cores) numbers (fileSizes ours))
   guarded DatabaseFailed $
     opened $ \reader -> do
-      upgradeDatabase (const (pure ())) reader
+      checkVersion (const (pure ())) reader
       -- where the blocks are: a store that opens the database reads them
       -- there, and nowhere else
       settleBlockMode (const (pure ())) reader mode

@@ -79,7 +79,7 @@ import Haskoin.Store.Consensus (consensusHealth)
 import Haskoin.Store.Consensus qualified as Consensus
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), ConsensusHealth (..), RefusalHealth (..), Unspent (..))
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal, openStoreBlockFiles)
-import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..), unspentCF, withLayeredReader)
 import Haskoin.Store.Database.Types (BlockFileVal (..), UnspentKey (..), UnspentVal)
@@ -362,7 +362,7 @@ data Rig = Rig
 withRig :: Network -> ValidationConfig -> (Rig -> IO a) -> IO a
 withRig net config go = withRamDir $ \dir ->
   withLayeredReader net 20 32 (dir </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \db0 -> do
-    upgradeDatabase (\_ -> return ()) db0
+    checkVersion (\_ -> return ()) db0
     db <- openStoreBlockFiles (\_ -> return ()) (blockFilesConfig net (dir </> "blocks")) db0
     runWriter net db quiet initBest
     tip <- newIORef 0

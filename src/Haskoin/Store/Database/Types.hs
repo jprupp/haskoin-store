@@ -64,9 +64,6 @@
 -- | 0x0e      | @MemDeletedKey@  | 'TxData' of a transaction that left the   |
 -- |           |                  | mempool unconfirmed: not written any more |
 -- +-----------+------------------+-------------------------------------------+
--- | 0x0f      | t'MigrationKey'  | version a migration in progress started   |
--- |           |                  | from                                      |
--- +-----------+------------------+-------------------------------------------+
 -- | 0x10      | t'SpenderKey'    | t'SpenderVal': inputs of blocks that      |
 -- |           |                  | spend outputs of a transaction            |
 -- +-----------+------------------+-------------------------------------------+
@@ -132,7 +129,6 @@ module Haskoin.Store.Database.Types
     MemSummary (..),
     PoolTokens (..),
     CategorySummary (..),
-    MigrationKey (..),
     ReplacedKey (..),
     ReplacedAtKey (..),
     SpenderKey (..),
@@ -493,24 +489,6 @@ data CategorySummary = CategorySummary
     spent :: !Word64
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
-
--- | Key that is present while a migration of the database is under way,
--- with the version that it started from. A migration that works in several
--- batches sets it with the first and removes it with the last, so that a
--- store that finds it knows to carry on, whatever the version says.
-data MigrationKey = MigrationKey
-  deriving (Eq, Show, Read, Ord, Generic, Hashable)
-
-instance Serialize MigrationKey where
-  -- 0x0f
-  put MigrationKey = putWord8 0x0f
-  get = do
-    guard . (== 0x0f) =<< getWord8
-    return MigrationKey
-
-instance Key MigrationKey
-
-instance KeyValue MigrationKey Word32
 
 -- | Key of what is kept of a mempool transaction that a block replaced
 -- ('Replaced'), in the @block@ column family, since haskoin-store 1.13.0.

@@ -43,7 +43,7 @@
 --   plain functions, and "Haskoin.Store.Database.Query.Pooled", which lays
 --   the fleet's pool over them: what the store answers with.
 -- * "Haskoin.Store.Logic": the rules that import and revert blocks, and
---   "Haskoin.Store.Database.Migrate", the version of the database. The
+--   "Haskoin.Store.Database.Version", the version of the database. The
 --   database has no mempool; see @docs\/one-fleet.md@.
 -- * "Haskoin.Store.BlockFiles": the block and undo files of the store, in
 --   the format of the full nodes, and "Haskoin.Store.Database.BlockIndex",

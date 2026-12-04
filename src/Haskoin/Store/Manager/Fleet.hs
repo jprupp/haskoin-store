@@ -47,7 +47,7 @@ import Haskoin.Store.BlockFiles
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.BlockIndex (ModeChanged, openStoreBlockFiles, settleBlockMode)
-import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     createDataMetrics,
@@ -165,7 +165,7 @@ withFleetEvents _ _ (Just member) action =
     hash = either (const Nothing) Just . decode
 
 -- | Open the database described by the configuration, check its version
--- ('upgradeDatabase'), open the block files with what the database holds
+-- ('checkVersion'), open the block files with what the database holds
 -- of them ("Haskoin.Store.Database.BlockIndex"), and run an action with
 -- the reader. A database of another version is refused before the folder
 -- of the block files is touched, and is left as it was.
@@ -191,7 +191,10 @@ connectDB cfg files f = do
     cfg.blockCache
     stats
     $ \db -> do
-      upgradeDatabase (logAt LevelInfo (withSource "Database" cfg.logger)) db
+      -- a database of another version is a fault of the start, which the
+      -- program reports in words
+      handle (\(v :: VersionRefused) -> throwIO (StartupError (T.pack (displayException v)))) $
+        checkVersion (logAt LevelInfo (withSource "Database" cfg.logger)) db
       withBlockFiles db (withSettled f)
   where
     -- settled-api: the generations of the settled files, opened when a

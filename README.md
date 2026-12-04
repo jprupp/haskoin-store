@@ -697,8 +697,7 @@ and the rest for compactions. `--background-jobs` sets another number, and
   each compaction has one thread.
 
 - **When it helps:** a backlog of compactions on a machine whose disk and
-  cores have room: the first sync, or the hours after a migration (see
-  [Upgrading an existing database](#upgrading-an-existing-database)). One
+  cores have room: the first sync, or the hours after a bootstrap. One
   thread compacts about 90 MiB a second if the disk keeps up.
 - **When it does not:** on a disk that is already the limit. Measured on a
   store of Bitcoin on a SATA SSD, the one compaction thread was on a core a
@@ -721,8 +720,7 @@ output or a balance would otherwise read.
   `--no-bloom`.
 - **An existing database** gets filters for the table files that are
   written from now on, so their memory comes gradually, as RocksDB
-  compacts. The migration to database version 22 rewrites nearly every
-  transaction, and with it most of the filters arrive at once.
+  compacts.
 - **`--bloom`** was the way to turn them on, and is still accepted. Up to
   version 1.8.1 it built no filters at all on RocksDB 6.24 or later,
   because of a wrong type in the binding, fixed in
@@ -1300,123 +1298,15 @@ its password out of the list of processes. The command line wins.
 `docs/bootstrap.md` has every step, the formats, what is checked and what
 is trusted, what was measured, and what is not written yet.
 
-### Upgrading an existing database
+### A database of another version
 
 This is version 26 of the database, which says whether the store keeps
-block files of its own or reads its node's (`docs/shared-files.md`). **A
-database of version 25 is brought to 26 when the store starts**, in one
-batch: it kept files of its own, and goes on with them; a store that
-would now share its node's files refuses it and says what to do (start
-with `--own-blocks`, or bootstrap a new database). **A database of an
-older version is not migrated**: the store refuses it when it starts,
-says so, and leaves it as it was. Start the store with an empty database
-folder and an empty folder of block files, and it syncs the chain again.
-The migrations below are those of earlier releases, which a store of
-this version no longer does.
-
-**The headers of the node.** haskoin-node 2.9.0 keeps its headers in
-version 2 of its own layout, in the default column family of the store's
-database. When a store of this version starts on a database whose headers
-were written by an older node, the node deletes those headers (and only
-those: the blocks, the block files and the indexes of the store stay) and
-syncs them again from its peers. Until the headers reach the best block of
-the store, the store asks for no block, reverts none, and reports itself
-out of sync. On a main network this takes the minutes that a header sync
-takes; nothing has to be done by hand.
-
-**The records of the mempool** (key `0x48` of the default column family,
-`Haskoin.Store.Fleet.Records`) need no new version of the database and no
-migration: a database made before them opens as it is, with
-no records, and the keeper writes them from its next load on.
-
-**Upgrading to 3.0.0** means syncing again, as above. The keys of the
-fleet in Redis are the same, but a store of 2.0.0 does not validate, and
-puts into the shared pool transactions that a store of 3.0.0 refuses:
-upgrade every store of a fleet together. The release moves the store to
-haskoin-core 4.0, haskoin-node 2.8 and haskoin-store-data 5.0 (see the
-CHANGELOG for the answers that differ).
-
-**Upgrading to 2.0.0**, which brings the tokens of Bitcoin Cash:
-
-- **Take a copy of the database first.** The migration from version 23 is
-  the one below; on Bitcoin Cash it reads every block since May 2023, which
-  takes hours, and carries on where it was if it is stopped.
-- **Upgrade every store of a fleet together.** The stores of 2.0.0 keep
-  the shared pool under keys that start with `hs3:`, where older stores
-  use `hs2:`: on one Redis the two are separate fleets, each with a pool
-  of its own, and their answers differ until all are upgraded. The new
-  pool starts empty and fills from the nodes. Once no older store runs,
-  the keys under `hs2:` are of no use: flush that Redis, or delete them
-  (`redis-cli --scan --pattern 'hs2:*' | xargs redis-cli unlink`).
-- **Clients** that do not know the `token` field ignore it; on Bitcoin the
-  JSON is as it was.
-
-| From | What the migration does | How long |
-| --- | --- | --- |
-| 18, 19 | Not migrated: sync again | |
-| 20 | Takes the unconfirmed transactions out of the chain's indices; the pool gets them again from the peers | Seconds to minutes |
-| 21 | Reads every transaction and writes nearly every one again | Many hours for Bitcoin |
-| 22 | Writes the new version | At once |
-| 23 | Bitcoin Cash: indexes the outputs that hold tokens, under their addresses and in the token indexes, from the upgrade of May 2023 (`docs/cashtokens.md`). Others: writes the new version | Bitcoin Cash: hours, it reads every transaction since then. Others: at once |
-
-**From 23 to 24 on Bitcoin Cash, outputs with tokens get their
-addresses.** Until version 24 an output that holds tokens had no address,
-so the addresses that held tokens were missing their history and part of
-their balance. The migration walks the blocks since CashTokens began and
-adds them, with the token balances and the indexes of each category. It
-works in batches of 200 blocks, each written at once with its place, so
-it can be stopped and carries on where it was. The four new column
-families keep an older store out, as `merge-operators` does.
-
-**From 22 to 23 nothing in the database changes, and it is still one
-way.** From version 23 a block writes the balances of its addresses and
-the spenders of the outputs that it spends as RocksDB merge records, which
-only a store with the merge operators can read (see
-[Importing a block](#importing-a-block)). An older haskoin-store does not
-have them:
-
-- **It fails to open the database**, with a RocksDB error that names a
-  column family that it does not know, `merge-operators`. That column
-  family is empty, and is there for this: without it, RocksDB would open
-  the database for the older store and silently drop the merge records
-  that were still in its write-ahead log.
-- **The database is unchanged by the attempt**, and this version opens it
-  as before.
-- **To go back to an older version,** restore the copy, or sync again.
-
-The step from 21 is the long one. Nothing lists the records that need a
-change, and nearly all do.
-
-- **Time:** a database of Bitcoin has more than a billion transactions.
-  The store does not start until it is done. The log says how far it is
-  every million transactions.
-- **Disk:** it needs room for a second copy of the transactions, until
-  RocksDB has compacted the first away.
-- **Interrupted,** it starts again and skips what is done.
-- **Afterwards** RocksDB writes the spenders once more, in the background,
-  while the store runs. The migration writes them in the order of their
-  keys, so their files reach the last level without being compacted, and
-  RocksDB compacts each such file by itself once the store starts. On a
-  store of Bitcoin that was 196 GiB in about two hours on a SATA SSD, with
-  the machine waiting for its disk most of that time: the store answered
-  and imported blocks slowly until it was over. It needs no more room, and
-  nothing has to be done about it. On a faster disk `--background-jobs`
-  shortens it.
-- **Deleted transactions** that an old database still holds are left where
-  they are and ignored. Finding them would mean reading everything again.
-
-What changed for clients in version 23: nothing in the answers. A balance
-or the spenders of a transaction that recent blocks changed take a few
-microseconds more to read until RocksDB has compacted them:
-`docs/block-import.md` explains why.
-
-What changed for clients in version 22:
-
-- A confirmed transaction that the server first saw in its mempool used to
-  keep that time. Now every server gives the time of the block.
-- Reading one confirmed transaction in full takes a second key: 18
-  microseconds where it took 11.5. Lists by address and by xpub cost the
-  same as before.
+block files of its own or reads its node's (`docs/shared-files.md`). **The
+store converts no database of another version**: it refuses one when it
+starts, says so, and leaves it as it was. Remove the database folder, or
+point the store at a new data directory (`--dir`), and make the store
+again with `haskoin-store-bootstrap` or by letting it sync. The data model
+is going to change a lot, and a store is made again in about an hour.
 
 ### Tokens
 
@@ -1507,12 +1397,12 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Table` | The hash tables of a batch, whose keys are hashed quickly |
 | `Haskoin.Store.Database.Merge` | The merge operators of balances and spenders, which are C functions (`cbits/`) |
 | `Haskoin.Store.Database.Query` | The queries of the chain's column families |
-| `Haskoin.Store.Database.Reader` | Opening the database, with its migration, column families and metrics |
+| `Haskoin.Store.Database.Reader` | Opening the database, with its column families and metrics |
 | `Haskoin.Store.Database.Query.Pooled` | The queries of the chain with the fleet's pool on top |
 | `Haskoin.Store.Database.Views` | Views of the database at recent blocks, one of them the fleet tip |
 | `Haskoin.Store.Database.Views.Readers` | The count of readers of each view, and when it is released, with its proof |
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
-| `Haskoin.Store.Database.Migrate` | The version of the database, and the refusal of an older one |
+| `Haskoin.Store.Database.Version` | The version of the database, and the refusal of any other |
 | `Haskoin.Store.Bootstrap` | The bootstrap build: the steps, their markers, the check of the coins and the hand-over |
 | `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, hashed, and loaded into the database |
 | `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, its log path, a flush of its files, and what its coins hash to |
@@ -1927,7 +1817,7 @@ such as `[Info#BlockStore] Best block: ...`.
 | --- | --- |
 | Error | Something wrong with the store or its database. Alert on these |
 | Warn | Something unusual that the store dealt with: a misbehaving peer, no peers left, Redis or the price service not answering, a block reverted, the shared mempool of a fleet started again |
-| Info | Milestones: start-up, each new best block, migrations, the mempool pruned |
+| Info | Milestones: start-up, each new best block, the mempool pruned |
 | Debug | Everything else, with `--debug`: each peer, each transaction, each request |
 
 What the log says about the server itself, without `--debug`:

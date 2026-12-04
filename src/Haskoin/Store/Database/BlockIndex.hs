@@ -121,7 +121,7 @@ instance Exception ModeChanged where
 -- has: a start that would read the blocks from another folder throws
 -- t'ModeChanged', and changes nothing. The function given is told of a
 -- mode written. The version of the database must have been checked first
--- ('Haskoin.Store.Database.Migrate.upgradeDatabase'). Paths are compared
+-- ('Haskoin.Store.Database.Version.checkVersion'). Paths are compared
 -- as given: the caller makes them absolute.
 settleBlockMode :: (Text -> IO ()) -> DatabaseReader -> BlockMode -> IO ()
 settleBlockMode report r wanted =
@@ -154,7 +154,7 @@ readCommitted r =
 -- is told of each repair.
 --
 -- The version of the database must have been checked first
--- ('Haskoin.Store.Database.Migrate.upgradeDatabase').
+-- ('Haskoin.Store.Database.Version.checkVersion').
 openStoreBlockFiles :: (Text -> IO ()) -> BlockFilesConfig -> DatabaseReader -> IO DatabaseReader
 openStoreBlockFiles report cfg r = do
   committed <- readCommitted r

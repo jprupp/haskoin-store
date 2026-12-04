@@ -49,7 +49,7 @@ import Haskoin
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
-import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Writer (BatchReport (..), BlockTimes (..), ReadTimes (..), runWriter, runWriterReport)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
@@ -133,7 +133,7 @@ validateBench args = do
 measure :: Network -> FilePath -> [(Block, BlockNode)] -> How -> IO (Double, BlockTimes, Maybe Work)
 measure net dir chain how =
   withLayeredReader net 20 32 (dir </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \db0 -> do
-    upgradeDatabase (\_ -> return ()) db0
+    checkVersion (\_ -> return ()) db0
     db <- openStoreBlockFiles (\_ -> return ()) (blockFilesConfig net (dir </> "blocks")) db0
     void (runWriter net db quiet initBest)
     forM_ (init chain) $ \(b, n) -> runWriter net db quiet (\w -> importBlock w b n)

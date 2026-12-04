@@ -39,7 +39,7 @@ import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (blockFilesConfig, closeStoreBlocks)
 import Haskoin.Store.Data (BlockData)
 import Haskoin.Store.Database.BlockIndex (openStoreBlockFiles)
-import Haskoin.Store.Database.Migrate (upgradeDatabase)
+import Haskoin.Store.Database.Version (checkVersion)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
@@ -89,7 +89,7 @@ rawBlockBench args = do
 measure :: Int -> FilePath -> Bool -> (Block, BlockNode) -> (Block, BlockNode) -> IO (Double, (L.ByteString, [Double]))
 measure reads' dir files funding full =
   withLayeredReader net 20 32 (dir </> "db") True Nothing Nothing Nothing Nothing Nothing Nothing $ \db0 -> do
-    upgradeDatabase (\_ -> return ()) db0
+    checkVersion (\_ -> return ()) db0
     db <-
       if files
         then openStoreBlockFiles (\_ -> return ()) (blockFilesConfig net (dir </> "blocks")) db0

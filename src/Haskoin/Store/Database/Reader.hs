@@ -9,7 +9,7 @@
 -- Portability : POSIX
 --
 -- The RocksDB database of the store: opening it ('withLayeredReader'), which
--- also creates or migrates it, its column families, its metrics, and the
+-- also creates it, its column families, its metrics, and the
 -- memo of the addresses of extended public keys. The queries are in
 -- "Haskoin.Store.Database.Query".
 --
@@ -225,7 +225,7 @@ createDataMetrics s = do
 -- bytes, and metrics. 'Nothing' leaves a setting to RocksDB.
 --
 -- It neither checks nor sets the version of the database:
--- 'Haskoin.Store.Database.Migrate.upgradeDatabase' does, and has to be
+-- 'Haskoin.Store.Database.Version.checkVersion' does, and has to be
 -- called before anything reads the database. Nor does it open the block
 -- files: "Haskoin.Store.Database.BlockIndex" does, after the version.
 -- The store opens its database with the three ("Haskoin.Store.Manager").
