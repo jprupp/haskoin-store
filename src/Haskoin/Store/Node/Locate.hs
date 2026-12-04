@@ -52,6 +52,14 @@
 -- missing, unreadable, or not the node's is refused ('NotFound',
 -- 'CannotRead', 'OtherFolder'), with what the user can do.
 --
+-- Unreadable means that a read failed: the probe lists the folder, opens
+-- and reads block files and reads the block index, and never judges from
+-- the mode bits, the owner or the group of a file. Those say nothing of
+-- an entry of an access control list, the way an operator lets another
+-- user read the files of Bitcoin Core in spite of its umask 0077: such a
+-- file shows @rw-r-----@ to a store's user that is neither its owner nor
+-- in its group, and reads.
+--
 -- The decision is made once, at the first start: the database records it,
 -- and a change needs a new bootstrap.
 module Haskoin.Store.Node.Locate
@@ -223,8 +231,10 @@ describeDecision = \case
         "the node must run on this machine, and its blocks folder must be readable by the store's user.",
         "Give the folder with --node-blocks DIR if it is elsewhere, and run the store as the node's user,",
         "or give the store's user read access: Bitcoin Core makes its files readable by its own user only",
-        "(a fixed umask of 0077), so a store of Bitcoin runs as that user; Bitcoin Cash Node started with",
-        "-sysperms keeps the umask of its user, and a group that both users share can read its files."
+        "(a fixed umask of 0077), so a store of Bitcoin runs as that user, or is given entries in the access",
+        "control lists of the files, with a default entry on the folder that new files inherit; Bitcoin Cash",
+        "Node started with -sysperms keeps the umask of its user, and a group that both users share can read",
+        "its files."
       ]
   where
     describeMismatch = \case

@@ -100,18 +100,34 @@ node's choice, and the two nodes choose differently:
 
 So the user that runs the store must be able to read the node's files:
 
-- **Run the store as the node's user.** For Bitcoin Core this is the one
-  sure way to read its files in place. A group read on its data directory
-  does not last: each new block file and undo file is created with mode
-  0600, whatever the directory allows.
+- **Run the store as the node's user.** The simplest way, for either
+  node.
+- **Give the store's user an entry in the access control lists of the
+  node's files** (POSIX ACLs, on a file system that has them). This was
+  seen to work for Bitcoin Core on a server, with no restart of the
+  node: an entry that lets the store's user read each existing `blk`,
+  `rev` and `xor.dat` file and the block index; a *default* entry on
+  the `blocks` folder (and on `blocks/index`), which every file that the
+  node creates there afterwards inherits, in spite of its umask 0077;
+  and search permission for that user on each folder above. A plain
+  group read on the data directory does not last for Bitcoin Core: each
+  new block file and undo file is created with mode 0600, whatever the
+  directory allows; the default entry of the list is what lasts.
 - **Bitcoin Cash Node with `-sysperms`**: new files then take the
   permissions that the system's umask gives them, which another user can
   read when the umask lets it (the usual 022 does), if the node's data
   directory lets that user in.
 
-A folder that the store cannot read stops it (`CannotRead` of
-`Haskoin.Store.Node.Locate`), with the folder and the error of the
-system.
+The store decides whether it can read the folder by reading it: it
+lists the folder, opens and reads the first block file and the one that
+holds the node's best block, and reads the block index. It never judges
+from the mode bits, the owner or the group of a file, which say nothing
+of an entry of an access control list: with one, a file shows
+`rw-r-----`, and the store's user is neither its owner nor in its group
+(`probeFolder` of `Haskoin.Store.Node.Locate`; a test gives the folder
+to another user with an entry for the user of the tests only, and takes
+the entry away again). A folder that the store cannot read stops it
+(`CannotRead`), with the folder and the error of the system.
 
 The folder is found at the first start and recorded in the database
 (`BlockModeKey`, version 26): the node's blocks folder and block index,

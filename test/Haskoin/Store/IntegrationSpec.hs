@@ -1805,7 +1805,7 @@ clientTest env = do
     Bool _ -> True
     _ -> False
   -- the database is in the check, with what RocksDB said at its last poll
-  (health ! "database") ! "errors" `shouldBe` Number 0
+  (health ! "database") ! "background-errors" `shouldBe` Number 0
   -- an error comes back as the error that it is
   unknown <- Client.apiCall conf (Client.GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
   either Just (const Nothing) unknown `shouldBe` Just ThingNotFound

@@ -301,8 +301,15 @@ keeps no copy of its own: the chain is on the machine once.
 
 - **Bitcoin Core** sets the umask 0077 when it starts, whatever it is
   given (`SetupEnvironment` in `src/common/system.cpp`), and has no
-  option to change it. Its files can be read by its own user only: run
-  the store as the node's user.
+  option to change it. Its files are made readable by its own user only:
+  run the store as the node's user, or give the store's user POSIX ACL
+  entries, which was seen to work on a server without a restart of the
+  node: read on the existing `blk`, `rev` and `xor.dat` files and on the
+  block index, a default entry on `blocks/` and `blocks/index` that new
+  files inherit in spite of the umask, and search on the folders above
+  ([docs/shared-files.md](docs/shared-files.md), "File permissions").
+  The store tells whether it can read the files by reading them, never
+  from their mode bits.
 - **Bitcoin Cash Node** does the same unless it is started with
   `-sysperms` (`AppInitBasicSetup` in `src/init.cpp`). With it, the files
   that it makes take the umask of its process, so a group that the
@@ -1136,8 +1143,9 @@ holds the node's best block, and its block index is beside it).
   it tried, and says to give the folder with `--node-blocks` if it is
   elsewhere, and to run the store as the node's user or give the store's
   user read access. Bitcoin Core makes its files readable by its own
-  user only, so the store runs as that user; Bitcoin Cash Node can share
-  them with a group (`-sysperms`): see the permissions in
+  user only, so the store runs as that user or is given entries in the
+  access control lists of the files; Bitcoin Cash Node can share them
+  with a group (`-sysperms`): see the permissions in
   [The node](#the-node). A node on another machine meets the same
   refusal: the store does not ask where the node is, only whether its
   files are found and can be read.
