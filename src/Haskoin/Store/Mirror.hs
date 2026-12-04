@@ -385,6 +385,12 @@ data Sent
     Accepted
   | -- | the node refused it
     Refused
+  | -- | nothing was sent: the store no longer has its body, neither in
+    -- its records nor in the pool at the fleet tip. Only a move of the
+    -- tip takes a transaction out of the pool behind the keeper, and the
+    -- move owes a reading of its own ('atMove'), so nothing more is owed
+    -- for it, and nothing leaves: the pool does not hold it
+    Unsent
   deriving (Eq, Ord, Show)
 
 -- | What the store's pool did with an 'Add'.
@@ -708,7 +714,8 @@ react input m = case input of
               -- What leaves takes what spends from it with it, of which
               -- the node may still have some, if it refused for a block
               -- that the store has not taken: a reading after the
-              -- removals offers those again.
+              -- removals offers those again. What was not sent changes
+              -- nothing ('Unsent').
               let refused = [i | (i, Refused) <- got]
                   o = if null refused then m.owed else need Mirroring m.owed
                in (m {sending = Nothing, owed = o}, [Remove i RefusedByNode | i <- refused])

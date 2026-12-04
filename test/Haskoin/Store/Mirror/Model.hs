@@ -468,7 +468,7 @@ carryOut sc req w
               | Map.member i acc.store.kept =
                   let (acc', ok) = acceptN sc False i acc
                    in (acc', out <> [(i, if ok then M.Accepted else M.Refused)])
-              | otherwise = (acc, out <> [(i, M.Refused)])
+              | otherwise = (acc, out <> [(i, M.Unsent)])
             (w', results) = foldl send (w, []) ids
          in (w', ASent r results)
 

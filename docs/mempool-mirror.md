@@ -225,7 +225,11 @@ machine's memory does not grow with the mempool.
    owes a mirroring reading at the next move (below, "What the machine
    could not apply").
 6. **A sending back is answered.** What the node refused leaves, and a
-   mirroring reading is owed, to offer again what that dragged along.
+   mirroring reading is owed, to offer again what that dragged along. A
+   transaction whose body the store no longer has, in its records or in
+   the pool at the fleet tip, was not sent (`Unsent`): only a move of the
+   tip takes one out of the pool behind the keeper, and the move owes its
+   own reading, so nothing leaves and nothing more is owed.
 7. **A question fails.** The machine is as after `Unlinked`, and says
    `Resubscribe`. The next `Linked` restores.
    **The store cannot read its side of a reading** (`Unread`). Nothing is

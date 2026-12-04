@@ -191,7 +191,7 @@ data Job
   = JobRead !M.Req
   | JobFetch !M.Req ![TxHash]
   | -- | the transactions to send back, and the ids of those whose body
-    -- the store does not have
+    -- the store no longer has, which are 'M.Unsent'
     JobSend !M.Req ![Tx] ![TxHash]
   | JobProofs
 
@@ -355,7 +355,7 @@ worker r = forever $ do
     JobSend q txs missing ->
       answered q $ do
         sent <- sendBack r.config.link chain txs
-        return (AnsSent q (sent <> [(h, M.Refused) | h <- missing]))
+        return (AnsSent q (sent <> [(h, M.Unsent) | h <- missing]))
     JobProofs -> either (AnsProofsFailed . T.pack . show) AnsProofs <$> tryAny (proofList r.config.link)
   atomically (writeTQueue r.answers said)
   where
@@ -641,13 +641,16 @@ answer r st = \case
         feed r st (Failed q)
   AnsFetched q got -> feed r st (Fetched q got)
   AnsSent q got -> do
-    let refused = length [() | (_, M.Refused) <- got]
+    let count outcome = length [() | (_, o) <- got, o == outcome]
+        unsent = count M.Unsent
     unless (null got) . say r LevelInfo $
       T.unwords
         [ "The node was given back",
-          T.pack (show (length got)),
+          T.pack (show (length got - unsent)),
           "transactions that the store keeps and it lacked, and refused",
-          T.pack (show refused)
+          T.pack (show (count M.Refused)) <> ";",
+          T.pack (show unsent),
+          "more were not sent: the store no longer has them"
         ]
     feed r st (SentBack q got)
   AnsFailed q why -> do

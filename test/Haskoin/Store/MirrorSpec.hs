@@ -171,6 +171,18 @@ spec = do
       -- and reads again, to offer what the removals dragged along and the
       -- node still has
       isJust (reading m3) `shouldBe` True
+    it "neither removes nor reads again for what it could not send, whose body the store no longer has" $ do
+      let (m1, _) = step Linked (start core)
+          r = readingOf m1
+          ks = [kept 1 5 [] True, kept 2 5 [] True]
+          (m2, _) = step (Listed r (Listing [] (Just 1) ks True)) m1
+          s = case sendingBack m2 of
+            Just q -> q
+            Nothing -> Req 99
+          (m3, o3) = step (SentBack s [(1, Accepted), (2, Unsent)]) m2
+      o3 `shouldBe` []
+      reading m3 `shouldBe` Nothing
+      sendingBack m3 `shouldBe` Nothing
     it "takes the subscription for lost when a request fails, and restores on the next" $ do
       let (m1, _) = step Linked (start core)
           r = readingOf m1
@@ -427,7 +439,7 @@ input =
         <$> req
         <*> (Listing <$> listOf small <*> (Just . fromIntegral <$> chooseInt (0, 9)) <*> listOf keptG <*> arbitrary),
       Fetched <$> req <*> listOf ((,) <$> small <*> oneof [pure Nothing, Just <$> small]),
-      SentBack <$> req <*> listOf ((,) <$> small <*> elements [Accepted, Refused]),
+      SentBack <$> req <*> listOf ((,) <$> small <*> elements [Accepted, Refused, Unsent]),
       Failed <$> req,
       Unread <$> req,
       NotRemoved <$> small,
