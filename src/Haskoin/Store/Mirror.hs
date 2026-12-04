@@ -370,7 +370,7 @@ data Listing i = Listing
     -- them, was both times the tip of the store's pool that the machine
     -- was last told of ('StoreMoved'). Otherwise a transaction that the
     -- list lacks may be one that the node confirmed in a block that the
-    -- store has not taken, and the reading takes nothing out ('listed').
+    -- store has not taken, and the reading takes nothing out (@listed@).
     onTip :: !Bool
   }
   deriving (Eq, Ord, Show)
@@ -528,7 +528,7 @@ data Seen = SawAdded !Word64 | SawRemoved !Word64
 
 -- | The first message of the subscription, heard while a reading was out:
 -- with its sequence number on Bitcoin Core, if it has one. The answer
--- says whether the reading was made after it ('listed').
+-- says whether the reading was made after it (@listed@).
 data FirstHeard
   = FirstNumbered !Word64
   | -- | a block of Bitcoin Core, or any message of Bitcoin Cash Node: it
@@ -730,7 +730,7 @@ hear c h m0 =
 --   message. On Bitcoin Core the answer says which: its sequence number
 --   @q@ is that of the next change, so a message numbered @s <= q@ came
 --   before it, and every change before the message is in the listing
---   ('listed'). On Bitcoin Cash Node, or for a block of Bitcoin Core, the
+--   (@listed@). On Bitcoin Cash Node, or for a block of Bitcoin Core, the
 --   answer cannot say, and the mirror reads once more after it.
 --
 -- * With no reading out or owed, the last reading of the subscription
