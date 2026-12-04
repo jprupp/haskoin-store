@@ -61,7 +61,7 @@ import Haskoin.Store.EndToEndSpec (valkey, valkeyURL)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
-import Haskoin.Store.IntegrationSpec (Server, difference, getJSON, grantedBy, listening, storeConfig, webConfig)
+import Haskoin.Store.IntegrationSpec (Server, difference, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.WatchNodeSpec (sharedNode)
@@ -129,7 +129,7 @@ inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis
   handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
   (logger, logged) <- keeping
   let cfg =
-        (following node (storeConfig net logger out (valkeyURL p "redis") node.peer (grantedBy True kind)))
+        (shareFiles (storeConfig net logger out (valkeyURL p "redis") node))
           { db = settings.dbDir,
             blocks = settings.blocksDir,
             settled = Just (settledConfig settings.indexDir) {depth, every},
@@ -238,7 +238,7 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
   void (generateTo node 101 miner)
   (logger, logged) <- keeping
   let base folder fleet =
-        following node (storeConfig net logger (dir </> folder) (valkeyURL p fleet) node.peer (grantedBy True kind))
+        shareFiles (storeConfig net logger (dir </> folder) (valkeyURL p fleet) node)
       shared = (base "shared" "redis-shared") {followBlocks = Just blocks}
       own = (base "own" "redis-own") {ownBlocks = True}
   showingLog logged $ served logger shared $ \store server -> do
@@ -425,16 +425,10 @@ withChain named kind extra others go = withRamDir $ \dir -> do
     blocks <- canonicalizePath (chain </> "regtest" </> "blocks")
     go p node dir blocks
 
--- | A configuration that follows the node: its RPC and its ZeroMQ socket,
--- and no peer.
-following :: Node -> StoreConfig -> StoreConfig
-following node c =
-  c
-    { followRpc = Just node.url,
-      followRpcSocket = Just node.rpcSocket,
-      followZmq = Just node.zmq,
-      initPeers = []
-    }
+-- | A configuration that follows the node ('storeConfig') and keeps no
+-- block files of its own unless told to: the rule of the files decides.
+shareFiles :: StoreConfig -> StoreConfig
+shareFiles c = c {ownBlocks = False}
 
 -- | A store with its web server, while an action runs.
 served :: Logger -> StoreConfig -> (Store -> Server -> IO a) -> IO a

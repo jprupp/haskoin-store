@@ -1,8 +1,8 @@
 -- | A store that starts from a bootstrap, against the real nodes, in
 -- Podman: the files of a node are bootstrapped to an end height, and a
--- store then takes over there and follows the node over the peer-to-peer
--- protocol, through payments that spend settled outputs and through a
--- reorganisation. Its coins, and the hash that it carries of them, must be
+-- store then takes over there and follows the node, by its RPC and its
+-- ZeroMQ socket, through payments that spend settled outputs and through a
+-- reorganisation. Its coins, with the store closed at the end, must be
 -- those that the node says it has. After a fold, a reorganisation inside
 -- the tip layer is followed; one that leaves the settled blocks is
 -- refused, with what an operator must do, and the store goes on answering
@@ -10,16 +10,15 @@
 module Haskoin.Store.TipLayer.StartSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
-import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, commitmentToHex, hexToBlockHash)
+import Haskoin (BlockHash, BlockHeight, Network (..), blockHashToHex, hexToBlockHash)
 import Haskoin.Node (withConnection)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
@@ -31,8 +30,6 @@ import Haskoin.Store.Bootstrap.NodeSpec (asked, copyBlocks, settingsIn, varied, 
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.Validate.State (getCoinHash)
-import Haskoin.Validation.UtxoHash (UtxoHash, utxoCommitment)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.Log.FastLogger (fromLogStr)
@@ -63,7 +60,6 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             waitBest store first
             Q.getSettled store.db
               `shouldReturn` Just SettledVal {generation = 0, height = handOver.height, hash = handOver.hash}
-            carried net node store
             -- nothing of a settled block was written: the store did not
             -- sync the chain again
             Q.getBlocksAtHeight store.db (handOver.height - 1) `shouldReturn` []
@@ -76,14 +72,12 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             right <- generateTo node 4 miner
             top <- hashOf (last right)
             waitBest store top
-            carried net node store
             -- enough blocks for several folds, of 'every' blocks each,
             -- which keep 'depth' blocks in the tip layer
             mined <- generateTo node 300 miner
             end <- hashOf (last mined)
             waitBest store end
-            carried net node store
-            -- the folds run beside the block store, which writes each
+            -- the folds run beside the follower, which writes each
             -- batch once its files are made
             settledAt <- waitSettled node store
             (settledAt.generation >= 2, settledAt.height >= handOver.height + 2 * every) `shouldBe` (True, True)
@@ -104,16 +98,22 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             -- a reorganisation of depth + 1 blocks leaves the block of the
             -- fold height: refused, and the store keeps its state
             below <- rpc node "getblockhash" [Number (fromIntegral folded.height)]
+            ours <- forM [folded.height .. topHeight] $ \h -> rpc node "getblockhash" [Number (fromIntegral h)]
             void (rpc node "invalidateblock" [below])
             -- a payment, so that the first block is not the one invalidated
             void (sendTo node to 750000)
             void (generateTo node (fromIntegral depth + 2) miner)
             waitLine lines' "new bootstrap"
             threadDelay 2000000
-            kept <- hashOf (last atFold)
-            Q.getBestBlock store.db `shouldReturn` Just kept
+            -- @invalidateblock@ takes the blocks off one at a time, and
+            -- releases the node's lock between two: the store may follow
+            -- the node down a few blocks of its tip layer before the
+            -- settled block leaves the node's best chain, as it follows
+            -- any shallower reorganisation. It never goes below the
+            -- settled block, nor onto the new chain
+            stayed <- Q.getBestBlock store.db
+            (stayed >>= \h -> lookup (blockHashToHex h) [(t, ()) | String t <- ours]) `shouldBe` Just ()
             Q.getSettled store.db `shouldReturn` Just folded
-            fmap fst <$> getCoinHash store.db `shouldReturn` Just kept
             -- the node comes back to the chain of the store, which follows
             -- it again
             void (rpc node "reconsiderblock" [below])
@@ -121,7 +121,6 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             void (rpc node "invalidateblock" [other])
             back <- generateTo node 2 miner
             waitBest store =<< hashOf (last back)
-            carried net node store
             -- a reorganisation of depth blocks: followed
             backHeight <- blockHeight node =<< hashOf (last back)
             leaving <- rpc node "getblockhash" [Number (fromIntegral (backHeight - depth + 1))]
@@ -130,7 +129,6 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
             right2 <- generateTo node (fromIntegral depth + 1) miner
             top2 <- hashOf (last right2)
             waitBest store top2
-            carried net node store
             Q.getSettled store.db `shouldReturn` Just folded
             return top2
           -- the coins of the database, with the store closed: those of
@@ -143,18 +141,6 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
-
--- | The hash of the coins that the store carries is the one of its best
--- block, and what the node says of its own coins there.
-carried :: Network -> Node -> Store -> IO ()
-carried net node store = do
-  best <- Q.getBestBlock store.db >>= maybe (fail "no best block") return
-  height <- Q.getBlock store.db best >>= maybe (fail "no best block data") (return . (.height))
-  (at, bytes) <- getCoinHash store.db >>= maybe (fail "the store carries no hash of its coins") return
-  at `shouldBe` best
-  hash <- either fail return (decode bytes) :: IO UtxoHash
-  theirs <- maybe (fail "no question") (\ask -> ask height best) (asked net node)
-  Right (commitmentToHex (utxoCommitment hash)) `shouldBe` theirs
 
 blockHeight :: Node -> BlockHash -> IO BlockHeight
 blockHeight node h =
@@ -211,16 +197,17 @@ waitBest store h = go (240 * 4 :: Int)
         threadDelay 250000
         go (n - 1)
 
--- | A store on the folders that a bootstrap filled, whose one peer is the
--- node, with no Redis: it carries the hash of its coins.
+-- | A store on the folders that a bootstrap filled, that follows the node
+-- by its RPC and its ZeroMQ socket and keeps block files of its own (the
+-- node's are in its container), with no Redis.
 configWith :: Logger -> Network -> Node -> FilePath -> StoreConfig
 configWith logger net node out =
   StoreConfig
-    { maxPeers = 2,
-      initPeers = [node.peer],
+    { maxPeers = 0,
+      initPeers = [],
       peerPermissions = mempty,
       foreignPeers = False,
-      validation = Just defaultValidationConfig {commitment = True},
+      validation = Nothing,
       discover = False,
       db = out </> "db",
       blocks = out </> "blocks",
@@ -241,11 +228,11 @@ configWith logger net node out =
       mempoolWait = 20,
       maxPeerLife = 48 * 3600,
       connect = withConnection,
-      followRpc = Nothing,
-      followRpcSocket = Nothing,
-      followZmq = Nothing,
+      followRpc = Just node.url,
+      followRpcSocket = Just node.rpcSocket,
+      followZmq = Just node.zmq,
       followBlocks = Nothing,
-      ownBlocks = False,
+      ownBlocks = True,
       peering = noPeering,
       clocks = defaultClocks,
       stats = Nothing,

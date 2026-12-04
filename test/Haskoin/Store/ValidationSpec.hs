@@ -92,7 +92,7 @@ import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (withTestLog)
 import Haskoin.Store.Logic (acceptBlock, disconnectBlock, importBlock, initBest)
-import Haskoin.Store.MempoolSpec (Bed (..), withBed, withMember)
+import Haskoin.Store.MempoolSpec (Bed (..), withMember, withPeerBed)
 import Haskoin.Store.Scripted
 import Haskoin.Store.Validate
 import Haskoin.Store.Validate.Chain
@@ -1257,7 +1257,7 @@ syncTest kind = withOracle kind $ \n -> do
 -- (@testmempoolaccept@) and offered to the store as the path into the
 -- pool offers it ('memberOfferJudged').
 mempoolTest :: NodeKind -> IO ()
-mempoolTest kind = withBed kind $ \bed -> do
+mempoolTest kind = withPeerBed kind $ \bed -> do
   let net = bed.net
       lock = payScript testKey
       address = fromMaybe (error "no address") (eitherToMaybe (scriptToAddressBS net lock) >>= addrToText net)

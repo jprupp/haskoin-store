@@ -28,11 +28,12 @@
 -- seconds before it fails.
 --
 -- Each environment is a pod of podman-test ("Test.Podman"): Valkey on a Unix
--- socket of its own, and the node with its RPC and peer-to-peer ports
--- bridged to sockets. The store reaches all three through the sockets,
--- with @--redis-url unix:PATH@, the peer @unix:PATH@ and
--- @--node-rpc-socket@, so the pod has no network and environments that run
--- at once never meet. The web servers of the store listen on Unix sockets
+-- socket of its own, and the node with its RPC bridged to a socket and its
+-- ZeroMQ publisher on another. The store follows the node through them,
+-- with @--redis-url unix:PATH@, @--node-rpc@ with its socket, and
+-- @--node-zmq ipc:\/\/PATH@, and keeps block files of its own, as with a
+-- node on another machine: the node's are in its container. The pod has no
+-- network, and environments that run at once never meet. The web servers of the store listen on Unix sockets
 -- of their own too ('listening'), and the tests reach them there: no test
 -- names an address or a port of the machine.
 --
@@ -51,6 +52,8 @@ module Haskoin.Store.IntegrationSpec
     getJSON,
     grantedBy,
     listening,
+    nodeWeb,
+    peerConfig,
     storeConfig,
     testClocks,
     webConfig,
@@ -132,8 +135,8 @@ import Haskoin.Node (Grants (..), Permission (..), grants, withConnection)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
 import Haskoin.Store
-  ( defaultValidationConfig,
-    defaultClocks,
+  ( defaultClocks,
+    defaultValidationConfig,
     StoreClocks (..),
     DeriveType (..),
     Store (..),
@@ -247,22 +250,13 @@ spec = do
         it "check the store against Bitcoin Core and Bitcoin Cash Node" $
           pendingWith why
     Right () -> do
-      forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
-        aroundAll (withEnvOf False kind) $
-          describe ("Regtest " <> name kind <> " that does not whitelist the store") $
-            it "publishes what the mempool took, and keeps its node when sent what a node refuses" strangerTest
-      aroundAll (withEnvAt True (Just (30 * 24 * 3600)) BitcoinCore) $
+      aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
         describe "Regtest Bitcoin Core with blocks of a month ago" $
           it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
       aroundAll (withEnv BitcoinCore) $
         describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
       aroundAll (withEnv BitcoinCashNode) $
         describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode)
-
--- | The name of a node, as people write it.
-name :: NodeKind -> String
-name BitcoinCore = "Bitcoin Core"
-name BitcoinCashNode = "Bitcoin Cash Node"
 
 chainSpec :: NodeKind -> SpecWith Env
 chainSpec kind = do
@@ -281,8 +275,8 @@ chainSpec kind = do
   it "refuses unknown parameters and values it cannot read" strictTest
   it "answers an error in JSON, whatever was asked for" errorFormatTest
   it "answers the Haskell client of haskoin-store-data" clientTest
-  it "hands what it verified to its peers, and shows only what a node announced back" publishTest
-  it "publishes over the RPC of its node when given it, and through its peers when that fails" askTest
+  it "gives what it is posted to its node, and answers what the node said" publishTest
+  it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
   when (kind == BitcoinCashNode) $
     it "publishes transactions that make and spend tokens" tokenTest
   it "publishes spends of a multisig, signed the old way and with Schnorr signatures" multisigTest
@@ -291,7 +285,7 @@ chainSpec kind = do
   it "serves HTTPS, and nothing else, when given a certificate" tlsTest
   it "tells each client of the transactions it chose, and takes up where it left" eventsTest
   it "drops a transaction double-spent in a reorganisation" reorgTest
-  it "sends again a payment that the nodes forgot and the store lists" resendTest
+  it "lets go of a payment that its node forgot, and has it again once it is posted again" resendTest
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
   it "writes the block and undo records of the node, which the node reindexes, and serves raw blocks from them"
     blockFilesTest
@@ -335,24 +329,16 @@ initGap = 20
 gap = 32
 
 withEnv :: NodeKind -> (Env -> IO ()) -> IO ()
-withEnv = withEnvOf True
-
--- | The same with a node that whitelists the store, as an operator's own
--- node should, or with one that does not. The second announces
--- transactions seconds later, so the web servers wait longer for one they
--- published, and it does not give its mempool when asked.
-withEnvOf :: Bool -> NodeKind -> (Env -> IO ()) -> IO ()
-withEnvOf whitelisted = withEnvAt whitelisted Nothing
+withEnv = withEnvAt Nothing
 
 -- | The same, with the first blocks made a number of seconds in the past:
 -- the node's clock is set back for them with @setmocktime@, and left so.
-withEnvAt :: Bool -> Maybe Int -> NodeKind -> (Env -> IO ()) -> IO ()
-withEnvAt whitelisted ago kind go = do
+withEnvAt :: Maybe Int -> NodeKind -> (Env -> IO ()) -> IO ()
+withEnvAt ago kind go = do
   -- Valkey and the node in one pod, reached through sockets of the pod:
   -- tests that run at once each have their own, and no port of the
   -- machine is taken
-  let nodeSpec = (if whitelisted then nodeContainer else strangerContainer) kind
-      envPod = (pod "env" [redisContainer, nodeSpec]) {readyWithin = 120}
+  let envPod = (pod "env" [redisContainer, nodeContainer kind]) {readyWithin = 120}
   withPod envPod $ \p -> do
     let redisURL = Valkey.redisURL p
     writeOldKeys redisURL
@@ -370,11 +356,10 @@ withEnvAt whitelisted ago kind go = do
     void $ generateTo node 150 miner
     withRamDir $ \dir -> withTestLog $ \logger logTail -> do
       let net = nodeNetwork kind
-          granted = grantedBy whitelisted kind
-          cfg = storeConfig net logger dir redisURL node.peer granted
+          cfg = storeConfig net logger dir redisURL node
       withStore cfg $ \store -> do
         listening $ \(cachedSock, cachedServer) -> listening $ \(plainSock, plainServer) -> do
-          let web s = runWebSocket (webConfig logger s)
+          let web s = runWebSocket (nodeWeb node (webConfig logger s))
           conn <- Redis.checkedConnect (either error id (redisConnectInfo redisURL))
           withAsync (web store cachedSock) $ \a1 ->
             -- a second server of the same store: the cache cannot be
@@ -392,8 +377,8 @@ withEnvAt whitelisted ago kind go = do
                         plain = plainServer,
                         miner = miner,
                         redis = conn,
-                        configIn = \d -> storeConfig net logger d redisURL node.peer granted,
-                        memberIn = \d -> storeConfig net logger d redisURL node.peer granted,
+                        configIn = \d -> storeConfig net logger d redisURL node,
+                        memberIn = \d -> storeConfig net logger d redisURL node,
                         logTail,
                         envPod = p,
                         blocksDir = cfg.blocks
@@ -403,18 +388,14 @@ withEnvAt whitelisted ago kind go = do
 
 -- | Print what the node and the store say of their sync, and the last lines
 -- of the log of the store, to the standard error: for a store that did not
--- sync in time. The node gives its chain and, for each peer, the height it
--- started at and the headers and blocks that it knows the peer has; the
--- store gives its health, which has its blocks and headers, and its peers;
--- and the log of its block store says which blocks it asked for, which came,
--- and which peer it let go and why.
+-- sync in time. The node gives its chain; the store gives its health, which
+-- has its blocks, the node's headers and its link to the node; and the log
+-- of its follower says which blocks it took and which it had to give back.
 syncDiagnostics :: Env -> IO ()
 syncDiagnostics env = do
   say "--- the store did not sync: what the node and the store say"
   report "the node's chain" (rpc env.node "getblockchaininfo" [])
-  report "the node's peers" (rpc env.node "getpeerinfo" [])
   report "the store's health" (snd <$> getJSON env.plain "/health")
-  report "the store's peers" (snd <$> getJSON env.plain "/peers")
   recent <- env.logTail
   say ("--- the last " <> show (length recent) <> " lines of the log of the store")
   mapM_ say recent
@@ -477,31 +458,34 @@ withTestLog f = do
           padded = replicate (3 - length (show millis)) '0' <> show millis
       return (toLogStr (show seconds <> "." <> padded <> " "))
 
--- | The permissions that the node of an environment grants the store, as
--- its operator would tell the store with @--peer-permission@: a bare
--- @-whitelist@ gives @noban@, @mempool@ and @relay@ ('nodeContainer'), and
--- the node that does not whitelist the store gives Bitcoin Core's
--- @mempool@ alone ('strangerContainer').
-grantedBy :: Bool -> NodeKind -> Grants
-grantedBy whitelisted kind
-  | whitelisted = grants (Set.fromList [PermNoBan, PermMempool, PermRelay])
-  | kind == BitcoinCore = Grants {core = Set.singleton PermMempool, bchn = Set.empty}
-  | otherwise = mempty
-
 -- | How many of the last lines of the log of a store a test keeps.
 tailLines :: Int
 tailLines = 400
 
--- | Store with the default gaps, caching every used xpub, with small RocksDB
--- buffers and caches.
-storeConfig :: Network -> Logger -> FilePath -> String -> String -> Grants -> StoreConfig
-storeConfig net logger dir redisURL peer granted =
+-- | A store that follows a node of the tests, by its RPC and its ZeroMQ
+-- socket, with the default gaps, caching every used xpub, with small
+-- RocksDB buffers and caches. The node's files are in its container, which
+-- the store cannot read: it keeps block files of its own (@--own-blocks@),
+-- as with a node on another machine.
+storeConfig :: Network -> Logger -> FilePath -> String -> Node -> StoreConfig
+storeConfig net logger dir redisURL node =
+  (baseConfig net logger dir redisURL)
+    { followRpc = Just node.url,
+      followRpcSocket = Just node.rpcSocket,
+      followZmq = Just node.zmq,
+      ownBlocks = True
+    }
+
+-- | What 'storeConfig' and 'peerConfig' share: a store with neither a node
+-- nor a peer.
+baseConfig :: Network -> Logger -> FilePath -> String -> StoreConfig
+baseConfig net logger dir redisURL =
   StoreConfig
-    { maxPeers = 1,
-      initPeers = [peer],
-      peerPermissions = granted,
+    { maxPeers = 0,
+      initPeers = [],
+      peerPermissions = mempty,
       foreignPeers = False,
-      validation = Just defaultValidationConfig,
+      validation = Nothing,
       discover = False,
       db = dir,
       blocks = dir </> "blocks",
@@ -531,9 +515,7 @@ storeConfig net logger dir redisURL peer granted =
       ownBlocks = False,
       peering = noPeering,
       -- the clocks of a store whose node holds a handful of transactions:
-      -- sources read every two seconds at least, every six while
-      -- transactions come, a lease of five seconds (the member renews it
-      -- every two), and a node without a socket asked every second. A store
+      -- a lease of five seconds (the member renews it every two). A store
       -- then does what it does in production, sooner, and a test waits
       -- less for it
       clocks = testClocks,
@@ -546,6 +528,29 @@ storeConfig net logger dir redisURL peer granted =
       blockCache = Just (16 * 1024 * 1024),
       logger = logger
     }
+
+-- | A store whose one peer is a node of the tests, the store of before
+-- that validates what its peers send: for the tests of the peer-to-peer
+-- mode, which go with it. 'storeConfig' with the peer in place of the
+-- node, and the permissions that the node grants it ('grantedBy').
+peerConfig :: Network -> Logger -> FilePath -> String -> String -> Grants -> StoreConfig
+peerConfig net logger dir redisURL peer granted =
+  (baseConfig net logger dir redisURL)
+    { maxPeers = 1,
+      initPeers = [peer],
+      peerPermissions = granted,
+      validation = Just defaultValidationConfig
+    }
+
+-- | The permissions that a node of the tests grants the store as a peer:
+-- a bare @-whitelist@ gives @noban@, @mempool@ and @relay@
+-- ('nodeContainer'), and a node that does not whitelist the store gives
+-- Bitcoin Core's @mempool@ alone.
+grantedBy :: Bool -> NodeKind -> Grants
+grantedBy whitelisted kind
+  | whitelisted = grants (Set.fromList [PermNoBan, PermMempool, PermRelay])
+  | kind == BitcoinCore = Grants {core = Set.singleton PermMempool, bchn = Set.empty}
+  | otherwise = mempty
 
 -- | The clocks of the stores of the tests ('storeConfig').
 testClocks :: StoreClocks
@@ -578,6 +583,11 @@ webConfig logger store =
       tls = Nothing,
       logger = logger
     }
+
+-- | A web server that publishes through the RPC of the node of the tests,
+-- as the program's does with @--node-rpc@.
+nodeWeb :: Node -> WebConfig -> WebConfig
+nodeWeb node c = c {nodeRpc = Just node.url, nodeRpcSocket = Just node.rpcSocket}
 
 -- | A web server of the tests, on a Unix socket of its own: the URL that the
 -- requests name, whose host is never looked up, the socket, and an HTTP
@@ -1377,8 +1387,6 @@ endpointsTest env = do
   ra <- plainJSON env ("/blockchain/rawaddr/" <> cs a)
   num "n_tx" ra `shouldBe` 2
   num "final_balance" ra `shouldBe` 450000
-  peers <- arr <$> plainJSON env "/peers"
-  length peers `shouldBe` 1
   sameAnswers env $
     [ "/block/best",
       "/block/height/" <> show (numV height),
@@ -1770,18 +1778,24 @@ youngCoinbase env k = do
   void $ mine env 99
   return (coinbaseSpend, cbValue)
 
--- | A payment that the nodes forgot while the store still lists it is sent
--- again when it is posted again. The payment spends a coinbase in the
--- first block where it may; invalidating the parent of that block makes
--- the coinbase too young, and the node drops the payment. The store keeps
--- the longer chain until the new one is longer, and then has the payment
--- unconfirmed, as the coinbase may be spent again.
+-- | A payment that the node forgot leaves the pool, which mirrors the
+-- node's mempool, and comes back when a client posts it again. The payment
+-- spends a coinbase in the first block where it may; invalidating the
+-- parent of that block makes the coinbase too young, and the node drops
+-- the payment. Once the new chain is longer the coinbase may be spent
+-- again, but the node does not take the payment back by itself: the
+-- store lets go of it, and has it again once it is posted, which is how a
+-- wallet gets it back to the node.
 resendTest :: Env -> IO ()
 resendTest env = do
   let x = newXPub env "resend" DeriveNormal
   (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "resend-coinbase" DeriveNormal)
   txA <- coinbaseSpend (at env x [0, 0]) (cbValue - 100000)
   [blockX] <- mine env 1
+  waitSynced env
+  -- the transaction, from the store, while a block of its chain has it
+  (_, raw) <- getJSON env.plain ("/transaction/" <> cs txA <> "/raw")
+  tx <- maybe (fail "No raw transaction") (either fail return . decodeTxBody env.net . cs) (textField "result" raw)
   header <- rpc env.node "getblockheader" [String blockX]
   parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
   void $ rpc env.node "invalidateblock" [String parent]
@@ -1790,19 +1804,21 @@ resendTest env = do
   void $ generateTo env.node 1 other
   void $ mine env 2
   (txA `elem`) <$> rawMempool env.node `shouldReturn` False
-  (code, v) <- getJSON env.plain ("/transaction/" <> cs txA)
-  code `shouldBe` 200
-  (field "block" v >>= field "mempool") `shouldSatisfy` isJust
-  (_, raw) <- getJSON env.plain ("/transaction/" <> cs txA <> "/raw")
-  tx <- maybe (fail "No raw transaction") (either fail return . decodeTxBody env.net . cs) (textField "result" raw)
+  -- the pool mirrors the node: what the node forgot leaves it
+  waitSynced env
+  waitFor "the store to let go of the payment" $
+    notElem (String txA) . arr <$> plainJSON env "/mempool?limit=1000000"
   publishTx env tx >>= \(c, r) -> (c, textField "txid" r) `shouldBe` (202, Just txA)
   (txA `elem`) <$> rawMempool env.node `shouldReturn` True
+  waitFor "the store to have the payment again" $
+    elem (String txA) . arr <$> plainJSON env "/mempool?limit=1000000"
 
 -- | A payment confirmed in a block of a month ago that a reorganisation
 -- reverts goes back to the mempool, and stays there while the node has
--- it. It went back with the time of its block, and the store deletes
--- mempool transactions older than its timeout of 14 days on every clock
--- tick, so it was gone in under a second. The node's clock is a month
+-- it. It goes back with the time of its block, older than the timeout of
+-- 14 days of the store; a store that deleted old mempool transactions by
+-- its own clock had it gone in under a second. The node decides what
+-- expires, and the pool mirrors it. The node's clock is a month
 -- back when the test starts ('withEnvAt'); the new blocks are made with
 -- @generateblock@ and no transactions, so that the node keeps the payment.
 oldBlockTest :: Env -> IO ()
@@ -2040,14 +2056,14 @@ httpTest env = do
   described `shouldSatisfy` C8.isInfixOf "servers:\n  - url: './'\n"
   described `shouldNotSatisfy` C8.isInfixOf "api.haskoin.com"
 
--- | Transactions posted to the store. A good one is handed to the node
--- and answered 202 at once; the store asks for it back, and has it a few
--- seconds later. Posted again, it is handed over again. What the node
--- would refuse is refused by the mempool of the fleet, with the message of
--- @sendrawtransaction@ of the node, and sent to no peer: an output that
--- nothing has or that a block spent, a signature that does not verify,
--- and one that pays no fee, which never shows; after them the store still
--- has its node, and publishes the next.
+-- | Transactions posted to the store. A good one is given to the node
+-- (@sendrawtransaction@) and answered 202 once the node took it; the
+-- store has it a moment later, when the node says so over ZeroMQ. Posted
+-- again, it is answered 202 again. What the node refuses is refused with
+-- the node's reason: an output that nothing has or that a block spent, a
+-- signature that does not verify, and one that pays no fee, which never
+-- shows. A transaction that the store has in a block is answered 200, and
+-- not sent.
 publishTest :: Env -> IO ()
 publishTest env = do
   first <- unsent env
@@ -2055,24 +2071,22 @@ publishTest env = do
   handedOver env first
   inNode <- rpc env.node "getrawmempool" []
   arr inNode `shouldSatisfy` elem (String firstId)
+  -- the node has it: it says so, and the store answers 202 again
   publishTx env first >>= \(code, _) -> code `shouldBe` 202
-  -- an output that the store does not know
+  -- an output that nobody knows
   let nowhere = OutPoint (TxHash (sha256 ("nowhere" :: C8.ByteString))) 0
       orphan =
         Tx first.version [TxIn nowhere i.script i.sequence | i <- take 1 first.inputs] first.outputs [] first.locktime
   publishTx env orphan >>= refusedWith missing
-  -- a forged one: the outputs are not those that were signed. The wallets
-  -- of both nodes pay to one key, so the store can tell by itself
+  -- a forged one: the outputs are not those that were signed
   second <- unsent env
   let forged = cheaper second
   publishTx env forged >>= refusedWith scriptFails
   (unseen, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash forged)))
   unseen `shouldBe` 404
-  -- one that pays no fee, which only a node refuses: Bitcoin Cash Node
-  -- says why, Bitcoin Core takes it in silence and does not keep it
+  -- one that pays no fee: both nodes say why over their RPC
   free <- unsentFree env
   publishTx env free >>= refusedWith ["min relay fee not met"]
-  threadDelay 4000000
   (unpaid, _) <- getJSON env.plain ("/transaction/" <> cs (txHashToHex (txHash free)))
   unpaid `shouldBe` 404
   handedOver env second
@@ -2089,14 +2103,15 @@ publishTest env = do
     -- Bitcoin Cash Node say it differently
     missing = ["bad-txns-inputs-missingorspent", "Missing inputs"]
 
--- | Post a good transaction: it is answered 202 with its id and a message,
--- and the store has it a few seconds later, when it has asked for it back.
+-- | Post a good transaction: it is answered 202 with its id and the word
+-- that the node took it, and the store has it a moment later, when the
+-- node has said so over ZeroMQ.
 handedOver :: Env -> Tx -> IO ()
 handedOver env tx = do
   let txid = txHashToHex (txHash tx)
   publishTx env tx >>= \(code, v) -> do
     (code, textField "txid" v) `shouldBe` (202, Just txid)
-    fmap (T.isInfixOf "Handed over") (textField "message" v) `shouldBe` Just True
+    fmap (T.isInfixOf "full node took") (textField "message" v) `shouldBe` Just True
   waitFor "the store to have the transaction" $
     (== 200) . fst <$> getJSON env.plain ("/transaction/" <> cs txid)
 
@@ -2169,8 +2184,7 @@ refusedWith whys (code, v) =
     `shouldSatisfy` \(c, m) -> c == 400 && maybe False (\t -> any (`T.isInfixOf` t) whys) m
 
 -- | The pieces of the message of a refusal for a script that fails, as
--- the mempool of the fleet says it after the node, which names the rule
--- of the script that failed: Bitcoin Core says
+-- the node says it, naming the rule of the script that failed: Bitcoin Core says
 -- @block-script-verify-flag-failed@ for a rule of the chain and
 -- @mempool-script-verify-flag-failed@ for one of relay, Bitcoin Cash
 -- Node @mandatory-script-verify-flag-failed@ and
@@ -2181,12 +2195,10 @@ scriptFails = ["script-verify-flag"]
 -- | A spend of a coin locked by a script of its own, here one that anyone
 -- can spend, which the wallet of the node pays first. The script is in a
 -- witness script hash on Bitcoin, and in a script hash on Bitcoin Cash.
--- Only a full node, or the mempool of the fleet, which runs every script,
--- can judge it: the checks of the store alone run none.
+-- Only the node, which runs every script, judges it.
 --
 -- 'unjudged' is good. 'misscripted' shows another script than the one
--- that the coin is locked to, which every node refuses, and Bitcoin Core
--- and Bitcoin Cash Node punish the peer that sent it for.
+-- that the coin is locked to, which every node refuses.
 unjudged, misscripted :: Env -> IO Tx
 unjudged env = spendShowing env "\x51"
 misscripted env = spendShowing env "\x52"
@@ -2205,57 +2217,6 @@ spendShowing env shown = do
     if env.net.segWit
       then tx {witness = [[shown]]}
       else withInputs tx (map (withScript (encode (H.Script [H.opPushData shown]))) tx.inputs)
-
--- | A node that does not whitelist the store, which is what a node makes
--- of any peer it did not choose.
---
--- Such a node may close every connection of a peer that sends it a
--- transaction it finds invalid, and Bitcoin Cash Node does. So the store
--- sends a peer only what the mempool of the fleet took, which judges a
--- transaction as @sendrawtransaction@ of the node does and runs every
--- script: a spend of a coin that a script locks is published when it is
--- good, and refused when it shows another script. A push in a longer form
--- than it needs, and on Bitcoin Cash more tokens out than in, which were
--- measured to cost the store its connections, are refused too. None of
--- those reaches the node; the store keeps the connection it had to it, and
--- publishes the next good transaction.
-strangerTest :: Env -> IO ()
-strangerTest env = do
-  peersBefore <- peerIds
-  unsent env >>= published
-  -- a spend of a coin that a script locks: the mempool of the fleet runs
-  -- the script, as the node would
-  unjudged env >>= published
-  misscripted env >>= refused scriptFails
-  -- a signature pushed in a longer form than it needs, which Bitcoin Cash
-  -- Node closes every connection over, and Bitcoin Core does not relay
-  legacy <- legacySpend env
-  refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
-  -- more tokens out than in, which Bitcoin Cash Node closes them over too
-  when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused ["token"]
-  unsent env >>= published
-  -- the store kept the connection that it had to the node all along
-  threadDelay 1000000
-  peersAfter <- peerIds
-  all (`elem` peersAfter) peersBefore `shouldBe` True
-  -- the store follows the chain
-  void $ mine env 1
-  where
-    peerIds = map (\p' -> numV (p' ! "id")) . arr <$> rpc env.node "getpeerinfo" []
-    -- the node does not whitelist the store, and does not give back what
-    -- the store sent it when it has no other peer: the node has it
-    published tx = do
-      publishTx env tx >>= \(code, _) -> code `shouldBe` 202
-      waitFor "the node to have the transaction" $
-        elem (txHashToHex (txHash tx)) <$> rawMempool env.node
-    refused whys tx = publishTx env tx >>= refusedWith whys
-    -- every push with a byte of length, even where the opcode says it
-    longer bytes = case decode bytes of
-      Right (H.Script ops) -> encode (H.Script (map lengthened ops))
-      Left _ -> bytes
-    lengthened = \case
-      H.OP_PUSHDATA d _ -> H.OP_PUSHDATA d H.OPDATA1
-      o -> o
 
 -- | A spend, signed by the wallet of the node, of a coin locked to the hash
 -- of a key, whose input script holds the signature and the key.
@@ -2312,45 +2273,52 @@ inflatedTokens env = do
   rpc env.node "createrawtransaction" [spending (txHashToHex (txHash genesis)), toJSON [holding "2000" 0.002]]
     >>= signed env Nothing
 
--- | A store that was given the RPC of its node publishes through it. A
--- transaction that the node does not take is refused with the node's
--- reason, on Bitcoin Core too, which says nothing to a peer. A good
--- spend of a coin that a script locks is published by each server: the
--- mempool of the fleet ran its script, so a server without the RPC, or
--- whose RPC does not answer, hands it to the peers. (A store that keeps
--- no mempool of the fleet publishes such a spend over RPC only, which
--- "Haskoin.Store.Web.PublishSpec" tests.) And when the RPC does not
--- answer, what the store verified goes to the peers. Each that is
--- published is answered 202.
+-- | A store publishes through the RPC of its node, and answers what the
+-- node said: the node runs every script, so a good spend of a coin that a
+-- script locks is published, and one that shows another script is refused
+-- with the node's reason. So are a push in a longer form than it needs and,
+-- on Bitcoin Cash, more tokens out than in. Each that is published is
+-- answered 202, and the node has it. A server whose node does not answer
+-- publishes nothing, and answers 500.
 askTest :: Env -> IO ()
-askTest env = withTestLogger $ \logger -> listening $ \(sock, server) -> listening $ \(deaf, deafServer) ->
+askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) ->
   withRamDir $ \dir -> do
-    let rpc' socket =
-          (webConfig logger env.store) {nodeRpc = Just env.node.url, nodeRpcSocket = Just socket} :: WebConfig
-        asking = env {plain = server} :: Env
-        unanswered = env {plain = deafServer} :: Env
-        up e = (== 200) . fst <$> getJSON e.plain "/block/best?notx=true"
-        handed (code, v) = (code, fmap (T.isInfixOf "Handed over") (textField "message" v)) `shouldBe` (202, Just True)
+    let unanswered = env {plain = deafServer} :: Env
         -- an RPC that does not answer: a socket that nothing listens on
-        withBoth go =
-          withAsync (runWebSocket (rpc' env.node.rpcSocket) sock) $ \a ->
-            withAsync (runWebSocket (rpc' (dir <> "/nothing.sock")) deaf) $ \b ->
-              link a >> link b >> go
-    withBoth $ do
-      waitFor "the server that has the RPC of the node" (up asking)
-      waitFor "the server whose node does not answer" (up unanswered)
-      unsentFree env >>= publishTx asking >>= refusedWith ["min relay fee not met"]
-      unsent env >>= publishTx asking >>= \(code, v) -> do
+        silent = (webConfig logger env.store) {nodeRpc = Just env.node.url, nodeRpcSocket = Just (dir <> "/nothing.sock")}
+    withAsync (runWebSocket silent deaf) $ \b -> do
+      link b
+      waitFor "the server whose node does not answer" $
+        (== 200) . fst <$> getJSON deafServer "/block/best?notx=true"
+      unsent env >>= published
+      -- a spend of a coin that a script locks: the node runs the script
+      unjudged env >>= published
+      misscripted env >>= refused scriptFails
+      -- a signature pushed in a longer form than it needs
+      legacy <- legacySpend env
+      refused scriptFails (withInputs legacy [withScript (longer i.script) i | i <- legacy.inputs])
+      -- more tokens out than in
+      when (env.kind == BitcoinCashNode) $ inflatedTokens env >>= refused ["token"]
+      -- without its node, nothing is published
+      lost <- unsent env
+      publishTx unanswered lost >>= \(code, _) -> code `shouldBe` 500
+      (txHashToHex (txHash lost) `elem`) <$> rawMempool env.node `shouldReturn` False
+      -- the store follows the chain
+      void $ mine env 1
+  where
+    published tx = do
+      publishTx env tx >>= \(code, v) -> do
         code `shouldBe` 202
         fmap (T.isInfixOf "full node took") (textField "message" v) `shouldBe` Just True
-      -- its script run by the mempool of the fleet: to the peers without
-      -- the RPC, or when it does not answer
-      first <- unjudged env
-      publishTx env first >>= handed
-      publishTx unanswered first >>= handed
-      publishTx asking first >>= \(code, _) -> code `shouldBe` 202
-      -- verified by the store: to the peers when the RPC does not answer
-      unsent env >>= publishTx unanswered >>= handed
+      (txHashToHex (txHash tx) `elem`) <$> rawMempool env.node `shouldReturn` True
+    refused whys tx = publishTx env tx >>= refusedWith whys
+    -- every push with a byte of length, even where the opcode says it
+    longer bytes = case decode bytes of
+      Right (H.Script ops) -> encode (H.Script (map lengthened ops))
+      Left _ -> bytes
+    lengthened = \case
+      H.OP_PUSHDATA d _ -> H.OP_PUSHDATA d H.OPDATA1
+      o -> o
 
 -- | Pay a script from the wallet of the node, and give the coin: where it
 -- is, and the output that holds it.
@@ -2409,9 +2377,8 @@ cashSchnorr k h = case [sig | Just sig <- map attempt [1 ..]] of
       | even i = let half = powMod b (i `div` 2) in half * half `mod` p
       | otherwise = b * powMod b (i - 1) `mod` p
 
--- | Spends of a coin that two of three keys open, published through a
--- peer: the store has no RPC here, and sends a peer only what it
--- verified. Each is made with keys of the test, not by the wallet of the
+-- | Spends of a coin that two of three keys open, published through the
+-- node. Each is made with keys of the test, not by the wallet of the
 -- node, and the node takes it.
 --
 -- On both networks, the multisig of old, with ECDSA signatures. On

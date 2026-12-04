@@ -57,7 +57,7 @@ import Haskoin.Store.Fleet.Member (Member (..), memberProof, memberProofIds, mem
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node hiding (nodeNetwork, nodeOf)
 import Haskoin.Store.Keeper (Verdict (..))
-import Haskoin.Store.MempoolSpec (Bed (..), withBed, withBedOf, withMember, withMemberOf)
+import Haskoin.Store.MempoolSpec (Bed (..), withMember, withMemberOf, withPeerBed, withPeerBedOf)
 import Haskoin.Store.Integration.Node qualified as Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Test.Podman (ContainerSpec (..))
@@ -163,7 +163,7 @@ submitted member tx =
     other -> return (Right (show other))
 
 replacement :: NodeKind -> IO ()
-replacement kind = withBed kind $ \bed -> do
+replacement kind = withPeerBed kind $ \bed -> do
   ([c], block) <- fund bed 1
   let a = spending bed.net [(c, coin)] [coin - 10000]
       b = spending bed.net [(c, coin)] [coin - 20000]
@@ -188,7 +188,7 @@ replacement kind = withBed kind $ \bed -> do
     rawMempool bed.node `shouldReturn` [txHashToHex (txHash b)]
 
 packaged :: NodeKind -> IO ()
-packaged kind = withBed kind $ \bed -> do
+packaged kind = withPeerBed kind $ \bed -> do
   ([c], block) <- fund bed 1
   let parent = spending bed.net [(c, coin)] [coin]
       child = spending bed.net [(OutPoint (txHash parent) 0, coin)] [coin - 50000]
@@ -204,7 +204,7 @@ packaged kind = withBed kind $ \bed -> do
     waitUntil 60 "the store to have the package" ((== [True, True]) <$> pooled member [parent, child])
 
 reorganised :: NodeKind -> IO ()
-reorganised kind = withBed kind $ \bed -> do
+reorganised kind = withPeerBed kind $ \bed -> do
   ([c], block) <- fund bed 1
   let r = spending bed.net [(c, coin)] [coin - 10000]
   keeping bed block $ \_ member -> do
@@ -226,7 +226,7 @@ reorganised kind = withBed kind $ \bed -> do
     rawMempool bed.node `shouldReturn` [txHashToHex (txHash r)]
 
 doubleSpend :: NodeKind -> IO ()
-doubleSpend kind = withBed kind $ \bed -> do
+doubleSpend kind = withPeerBed kind $ \bed -> do
   ([c], block) <- fund bed 1
   let a = spending bed.net [(c, coin)] [coin - 10000]
       b = spending bed.net [(c, coin)] [coin - 50000]
@@ -279,7 +279,7 @@ doubleSpend kind = withBed kind $ \bed -> do
 -- inbox, and answered with the words of the node; what the node takes
 -- reaches the pool through either.
 fleetOfTwo :: NodeKind -> IO ()
-fleetOfTwo kind = withBed kind $ \bed -> do
+fleetOfTwo kind = withPeerBed kind $ \bed -> do
   ([c, d], block) <- fund bed 2
   let a = spending bed.net [(c, coin)] [coin - 10000]
       b = spending bed.net [(c, coin)] [coin - 20000]
@@ -326,7 +326,7 @@ fleetOfTwo kind = withBed kind $ \bed -> do
 -- once the pool is full, and evict the same, so that they end with the
 -- same mempool. Bitcoin Core has 5 MB of mempool, Bitcoin Cash Node 1 MB.
 fullPool :: NodeKind -> IO ()
-fullPool kind = withBedOf small kind $ \bed -> do
+fullPool kind = withPeerBedOf small kind $ \bed -> do
   -- one coin of the key of the tests, split into many: each transaction
   -- of the test spends one of them, so that none depends on another
   (cs, _) <- fund bed 10
@@ -376,7 +376,7 @@ fullPool kind = withBedOf small kind $ \bed -> do
 -- the node not given to the store, announcement and request are the only
 -- way.
 witnessNamed :: NodeKind -> IO ()
-witnessNamed kind = withBed kind $ \bed -> do
+witnessNamed kind = withPeerBed kind $ \bed -> do
   ([_], block) <- fund bed 1
   keeping bed block $ \_ member -> do
     -- the wallet of the node spends its coins of version 0 witness

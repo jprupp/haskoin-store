@@ -12,14 +12,12 @@
 -- under the store, a crash with Redis put back to an older state, and a
 -- copy of the database taken while the store runs ("Haskoin.Store.Fleet.Records").
 --
--- The store has no source of the mempool once the transactions came, as a
--- store that serves on a server has none: its only peer is a node of
--- Bitcoin Core that does not whitelist it, which announces each
--- transaction once and answers no @mempool@ request, and the store is told
--- so (no permission granted). Bitcoin Cash Node is started without Bloom
--- filters, which it serves by default, so that it answers no @mempool@
--- request either. What the store has after the event can only
--- come from what it kept.
+-- The store follows its node, by its RPC and its ZeroMQ socket. At each
+-- event the node is killed too (@SIGKILL@) and started again: it writes
+-- no @mempool.dat@ and comes back with an empty mempool, so that what the
+-- store has after the event can only come from what it kept. The store
+-- gives the node back what it kept ("Haskoin.Store.Mirror.Run"), and the
+-- pool and the node's mempool end the same.
 --
 -- The pool of each test: a parent and its child, a transaction of its own,
 -- and one that a block of the node then confirms in some tests, all four
@@ -49,20 +47,19 @@ import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, arr, getJSON)
-import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, withBedOf, withMemberOf)
+import Haskoin.Store.MempoolSpec (Bed (..), chainOf, durable, fund, restartKilled, send, withBedOf, withMemberOf)
 import Haskoin.Store.Startup (redisConnectInfo)
 import System.Directory (copyFileWithMetadata, createDirectory, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
-import Test.Podman (ContainerSpec (..))
 
 spec :: Spec
 spec = do
   usable <- runIO podmanReady
   case usable of
-    Left why -> describe "The pool of a store with no source" $ it "survives a loss of Redis" (pendingWith why)
+    Left why -> describe "The pool of a store whose node forgot its mempool" $ it "survives a loss of Redis" (pendingWith why)
     Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
-      let on what = describe ("The pool of a store with no source, " <> what <> ", on " <> name kind)
+      let on what = describe ("The pool of a store whose node forgot its mempool, " <> what <> ", on " <> name kind)
       on "after a restart with the same Redis" $
         it "is as before" (withKeptBed kind restartSame)
       on "after a restart with a new empty Redis and a block while it was away" $
@@ -85,6 +82,7 @@ spec = do
 restartSame :: Bed -> IO ()
 restartSame bed = withRamDir $ \dir -> do
   pool <- arrive bed dir
+  restartKilled bed
   withMemberOf id bed dir $ \_ server -> holds bed server (ids (everything pool))
 
 -- | A restart with a new empty Redis, as a server that upgrades a slot
@@ -94,6 +92,7 @@ restartEmpty :: Bed -> IO ()
 restartEmpty bed = withRamDir $ \dir -> do
   pool <- arrive bed dir
   confirm bed pool
+  restartKilled bed
   flush bed
   withMemberOf id bed dir $ \_ server -> holds bed server (ids (unmined pool))
 
@@ -103,8 +102,9 @@ flushedUnder bed = withRamDir $ \dir -> do
   pool <- makePool bed
   withMemberOf id bed dir $ \_ server -> do
     sendAll bed server (everything pool)
+    restartKilled bed
     flush bed
-    -- nothing is left of the pool at once
+    -- nothing is left of the pool, or of the node's mempool, at once
     holds bed server (ids (everything pool))
 
 -- | A crash: the database as the disk has it while the store runs, and
@@ -122,13 +122,14 @@ crashedOlder bed = withRamDir $ \dir -> withRamDir $ \copy -> do
     copyTree dir (copy </> "db")
     return snapshot
   confirm bed pool
+  restartKilled bed
   restoreRedis bed older
   withMemberOf id bed (copy </> "db") $ \_ server -> holds bed server (ids (unmined pool))
 
 -- | A copy of the database taken while the store runs, as a server takes
 -- one to upgrade, opened by a new store with a new empty Redis. A
--- transaction that came after the copy is not in it, and the node, which
--- announced it once, does not give it again.
+-- transaction that came after the copy is not in it, and the node, killed,
+-- has forgotten it.
 copiedRunning :: Bed -> IO ()
 copiedRunning bed = withRamDir $ \dir -> withRamDir $ \copy -> do
   pool <- makePool bed
@@ -137,6 +138,7 @@ copiedRunning bed = withRamDir $ \dir -> withRamDir $ \copy -> do
     sendAll bed server (everything pool)
     copyTree dir (copy </> "db")
     sendAll bed server [later]
+  restartKilled bed
   flush bed
   withMemberOf id bed (copy </> "db") $ \_ server -> holds bed server (ids (everything pool))
   where
@@ -243,37 +245,36 @@ has server want seconds = do
         else threadDelay 1000000 >> has server want (seconds - 1)
 
 -- | Wait until the store has the node's best block and its pool is these
--- transactions, exactly, and check that it stays so for a few seconds.
+-- transactions, exactly, and check that it stays so for a few seconds, and
+-- that the node has them back.
 holds :: Bed -> Server -> Set Text -> IO ()
 holds bed server want = do
   atBest bed server 60
   go (60 :: Int)
   threadDelay 3000000
   poolOf server `shouldReturn` want
+  Set.fromList <$> rawMempool bed.node `shouldReturn` want
   where
+    -- the node has them back once the store keeps the pool, which may be
+    -- once the lease of the store of before ran out
     go seconds = do
       got <- poolOf server
-      if got == want
+      node <- Set.fromList <$> rawMempool bed.node
+      if got == want && node == want
         then return ()
         else
           if seconds <= 0
-            then got `shouldBe` want
+            then (got, node) `shouldBe` (want, want)
             else threadDelay 1000000 >> go (seconds - 1)
 
 -------------------------------------------------------------------------------
 -- The bed, Redis and the folder
 -------------------------------------------------------------------------------
 
--- | A bed whose node does not whitelist the store and grants it nothing.
--- Bitcoin Cash Node serves Bloom filters by default, and so gives its
--- mempool to any peer: it is started without them, as Bitcoin Core is.
+-- | A bed whose node keeps its chain when it is killed ('durable'), and
+-- whose stores follow it.
 withKeptBed :: NodeKind -> (Bed -> IO ()) -> IO ()
-withKeptBed kind go = withBedOf node kind (\bed -> go bed {granted = mempty})
-  where
-    c = bare kind
-    node = case kind of
-      BitcoinCore -> c
-      BitcoinCashNode -> c {name = c.name <> "-nobloom", command = c.command <> ["-peerbloomfilters=0"]}
+withKeptBed kind = withBedOf (durable kind) kind
 
 -- | A connection to the Valkey of the bed, while an action runs.
 withRedis :: Bed -> (Redis.Connection -> IO a) -> IO a

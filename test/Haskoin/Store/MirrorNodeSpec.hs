@@ -63,6 +63,7 @@ import Haskoin.Store.MempoolSpec
     fund,
     lock,
     note,
+    restartKilled,
     send,
     spend,
     standing,
@@ -91,7 +92,7 @@ import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
 import System.Mem (performMajorGC)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), PodSpec (..), containerName, pod, podman, withPod)
+import Test.Podman (ContainerSpec (..), PodSpec (..), pod, withPod)
 
 spec :: Spec
 spec = do
@@ -538,20 +539,6 @@ silenced Bed {pod = inPod, ..} = Bed {pod = inPod, logger = nothing, ..}
 -- | The bed with another node.
 onNode :: Node -> Bed -> Bed
 onNode n Bed {pod = inPod, ..} = Bed {pod = inPod, node = n, ..}
-
--- | Kill the node of the bed (@SIGKILL@), and start it again: it writes
--- no @mempool.dat@, and starts with an empty mempool, and the chain that
--- it had.
-restartKilled :: Bed -> IO ()
-restartKilled bed = do
-  let container = containerName bed.pod (nodeContainer bed.node.kind).name
-  -- the chain is written to disk first (@FlushStateToDisk@): a node killed
-  -- with its blocks in memory starts without the last of them, and the
-  -- test would be of its chain, not of its mempool
-  void (rpc bed.node "gettxoutsetinfo" [])
-  void (podman ["kill", "--signal", "KILL", container])
-  void (podman ["start", container])
-  waitRpc bed.node
 
 -- | A pod of two nodes, the second a peer of the first, and a Valkey; a bed
 -- of the first, and the second.

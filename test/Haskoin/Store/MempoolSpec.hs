@@ -31,11 +31,14 @@ module Haskoin.Store.MempoolSpec
     Bed (..),
     withBed,
     withBedOf,
+    withPeerBed,
+    withPeerBedOf,
     withMember,
     withMemberIn,
     withMemberOf,
     bare,
     durable,
+    restartKilled,
     chainOf,
     converges,
     fund,
@@ -110,7 +113,7 @@ import Haskoin.Store.IntegrationSpec
     getJSON,
     grantedBy,
     listening,
-    storeConfig,
+    peerConfig,
     webConfig,
     withTestLog,
   )
@@ -148,60 +151,55 @@ spec = do
         on "A store whose pool let transactions go that its node still has" $
           it "has them again when it next reads the mempool of its node" (withBed kind letGo)
         on "A store whose pool lost transactions that its node then takes children of" $
-          it "asks its node for them, and has them and their children" (withBed kind bereft)
+          it "has them and their children at its next block" (withBed kind bereft)
         on "A store whose node takes chains while it finds blocks" $
           it "has every transaction that no block confirmed" (withBed kind busy)
         on "A store that follows its node" $
           it "has its blocks, its mempool, what the node takes next, its next block and its new chain" $
-            withBed kind (alone . following)
+            withBed kind alone
         on "A store that follows its node, started again" $
           it "says that its mempool is in sync within seconds, and syncing at once after a long move" $
-            withBed kind (readyAtOnce . following)
+            withBed kind readyAtOnce
         on "A store that follows its node, when the node freezes" $
           it "says within the bound of a call that its RPC is down, and follows the node again when it goes on" $
-            withBed kind (nodeStops . following)
+            withBed kind nodeStops
         on "A store that follows its node, when the node is stopped and started again" $
           it "follows it again, with nothing asking for its health" $
-            withBedOf (durable kind) kind (nodeRestarts . following)
+            withBedOf (durable kind) kind nodeRestarts
         on "A store that follows its node, when the node is told to forget a block of a coinbase alone" $
           it "follows it at once, with nothing asking for its health" $
-            withBed kind (forgotten . following)
+            withBed kind forgotten
         on "A store that follows its node, from no chain at all" $
           it "has more than 2,500 blocks, the mempool, what the node finds and takes next, and its new chain" $
-            withBed kind (noPeerEver . following)
+            withBed kind noPeerEver
         on "A store that hears of the coinbase of a block that its node took back" $
           it "does not show it as an unconfirmed transaction" $
-            withBed kind (staleCoinbase . following)
+            withBed kind staleCoinbase
         on "A store that starts while its node takes transactions without a pause" $
           it "says that its mempool is in sync while they still come" (withBed kind underTraffic)
         on "A store whose node never stops taking transactions" $
           it "answers from each new block within seconds of it" (withBedNaming 1000 kind unceasing)
+      -- the two tests of a store of peers: they go with the peer-to-peer
+      -- mode
       describe "A store whose only peer is a node of somebody else, on Bitcoin Core" $
         it "takes of it what passes its own validation, a spend of a script too" $
-          withBed BitcoinCore strangers
+          withBed BitcoinCore (strangers . peers)
       -- Bitcoin Cash Node names what it takes to a peer that it
       -- whitelists as fast as it takes it
       describe "A store whose node takes transactions faster than it names them, on Bitcoin Core" $
         it "has them at the node's pace, with no reading of the node's mempool by the clock" $
-          withBedNaming 50 BitcoinCore burst
+          withBedNaming 50 BitcoinCore (burst . peers)
       describe "A store that follows its node through bursts of transactions, on Bitcoin Core" $
         it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
-          withBed BitcoinCore (hears . following)
+          withBed BitcoinCore hears
       -- Bitcoin Cash Node replaces nothing by fee
       describe "A store whose node replaces transactions by ones that pay more, on Bitcoin Core" $
         it "has the replacements, and nothing of what they replaced" (withBed BitcoinCore outbid)
-      -- a node that grants the store nothing, as a peer: the store that
-      -- follows it is no peer, and needs nothing of the kind
-      forM_ [False, True] $ \block ->
-        describe ("A store that follows a node that whitelists nobody" <> withBlock block) $
-          it "has what came while it was away" $
-            withBedOf (bare BitcoinCore) BitcoinCore (away block . following . \bed -> bed {granted = mempty})
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
-    withBlock block = if block then ", and a block while it is away" else ""
-    -- the store follows the node, by its RPC and its ZeroMQ socket
-    following bed = bed {following = True}
+    -- a store of peers, with no node to follow
+    peers bed = bed {following = False}
 
 -------------------------------------------------------------------------------
 -- The tests
@@ -272,7 +270,8 @@ underTraffic bed = do
 -- | The experiment that was made on the server: a store whose database is
 -- at the tip of its node, started with an empty pool on a node with a
 -- large mempool. While it takes the mempool, its health never fails for
--- the transactions that it asked for, and it keeps its peer.
+-- the transactions that it asked for, and it keeps its link to the node,
+-- its RPC and its ZeroMQ socket.
 atTheTip :: Bed -> IO ()
 atTheTip bed = withRamDir $ \dir -> do
   roots <- fund bed 200
@@ -280,19 +279,19 @@ atTheTip bed = withRamDir $ \dir -> do
   submit bed (map (chainOf 24) roots)
   flush bed
   withMemberIn bed dir $ \_ server -> do
-    -- the most requests out, whether the peer was seen, and whether it
-    -- was lost after that
+    -- the most requests out, whether the link was seen whole, and
+    -- whether it was lost after that
     worst <- newIORef (0 :: Integer, False, False)
     let sample = do
           (_, h) <- getJSON server "/health"
           let count k = fromMaybe 0 (field k h >>= field "count" >>= number)
-              there = count "peers" > 0
+              there = nodeLinksOf h == [("json-rpc", True), ("zmq", True)]
           modifyIORef' worst $ \(p, seen, lost) ->
             (max p (count "pending-txs"), seen || there, lost || (seen && not there))
     convergesWith sample bed server 120
     -- the store may have its node's mempool before its health is next
-    -- checked, which is when it first says that it has a peer: look until
-    -- it does, for longer than the time between two checks
+    -- checked, which is when it first says that it has the link: look
+    -- until it does, for longer than the time between two checks
     let awaited n = do
           (_, seen, _) <- readIORef worst
           unless (seen || n <= (0 :: Int)) (threadDelay 500000 >> sample >> awaited (n - 1))
@@ -607,7 +606,7 @@ refusesRpcAlone :: IO ()
 refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
   -- nothing is listening at these: the store must stop before it tries
   let cfg =
-        (storeConfig btcRegTest logger dir "redis://127.0.0.1:1" "unix:/nonexistent" mempty)
+        (peerConfig btcRegTest logger dir "redis://127.0.0.1:1" "unix:/nonexistent" mempty)
           { followRpc = Just "http://user:pass@127.0.0.1:1/",
             followRpcSocket = Nothing,
             followZmq = Nothing,
@@ -768,16 +767,17 @@ outbid bed = do
     converges bed server 60
 
 -- | A store that runs while its pool loses transactions, without the
--- store being told, and whose node then takes a transaction that spends
--- from each. The node named the lost ones once and will not name them
--- again, so nothing brings them back but the store asking for them when
--- the pool says that it lacks what a child spends from (@seek@ in
--- "Haskoin.Store.Ingest").
+-- store knowing, as when their keys are deleted from Redis; then its node
+-- takes children of them. The pool refuses each child, for what it spends
+-- from: a difference that the mirror sees itself. It tries each again at
+-- the next move of the tip, which is not enough here, and reads the
+-- node's mempool at that move ("What the machine could not apply" in
+-- @docs\/mempool-mirror.md@), which lists what the pool lacks. So the
+-- store has them all again at its next block: one that confirms none of
+-- them, which the node is told to leave out.
 --
--- Without that the children waited, tried again after two seconds, four,
--- eight, and were given up after twenty minutes, when the store read the
--- mempool of its node again: a test ended with 84 transactions waiting
--- behind four.
+-- Tried again alone, the children were refused at every block for ever,
+-- and the pool held fewer transactions than the node.
 bereft :: Bed -> IO ()
 bereft bed = do
   roots <- fund bed 6
@@ -790,6 +790,12 @@ bereft bed = do
     Redis.disconnect conn
     length left `shouldBe` 6
     submit bed (map (drop 1) chains)
+    -- a block without them: both nodes leave out of a block what has a
+    -- fee below nothing
+    forM_ (concat chains) $ \tx ->
+      rpc bed.node "prioritisetransaction" [String (txHashToHex (txHash tx)), Number 0, Number (-100000000)]
+    void (generateTo bed.node 1 bed.miner)
+    length <$> rawMempool bed.node `shouldReturn` 12
     converges bed server 60
 
 -- | A store that stops, whose pool then lets go of the first transaction
@@ -1156,8 +1162,10 @@ submit bed chains = forConcurrently_ (transpose (groups chains)) (mapM_ (mapM_ (
 -- The bed of a test
 -------------------------------------------------------------------------------
 
--- | A node that whitelists the store, with 150 blocks, and a Valkey, in a
--- pod: what a store needs, without the store.
+-- | A node with 150 blocks, and a Valkey, in a pod: what a store needs,
+-- without the store. The stores of the bed follow the node, by its RPC
+-- and its ZeroMQ socket, but in the tests of the peer-to-peer mode, which
+-- go with it.
 data Bed = Bed
   { -- | the pod, to stop and start its containers
     pod :: !Pod,
@@ -1166,9 +1174,11 @@ data Bed = Bed
     -- | address of the wallet of the node, to mine to
     miner :: !Text,
     redisURL :: !String,
+    -- | what the node grants a store that is its peer, and whether the
+    -- stores of the bed follow the node, by its RPC and its ZeroMQ
+    -- socket, and have no peer: they do but in the tests of the
+    -- peer-to-peer mode
     granted :: !Grants,
-    -- | whether the stores of the bed follow the node, by its RPC and its
-    -- ZeroMQ socket, and have no peer
     following :: !Bool,
     logger :: !Logger,
     -- | the last lines of the log of the stores of the bed
@@ -1177,6 +1187,15 @@ data Bed = Bed
 
 withBed :: NodeKind -> (Bed -> IO ()) -> IO ()
 withBed kind = withBedOf (nodeContainer kind) kind
+
+-- | 'withBed' and 'withBedOf' whose stores are peers of the node, which
+-- whitelists them: for the tests of the peer-to-peer mode, which go with
+-- it.
+withPeerBed :: NodeKind -> (Bed -> IO ()) -> IO ()
+withPeerBed kind = withPeerBedOf (nodeContainer kind) kind
+
+withPeerBedOf :: ContainerSpec -> NodeKind -> (Bed -> IO ()) -> IO ()
+withPeerBedOf c kind go = withBedOf c kind (\bed -> go bed {following = False})
 
 -- | 'withBed' on a node that, if it is Bitcoin Core, names to its peers
 -- so many of the transactions that it takes a second, and thirty times
@@ -1230,10 +1249,24 @@ withBedOf nodeSpec kind go =
             miner,
             redisURL = Valkey.redisURL p,
             granted = grantedBy True kind,
-            following = False,
+            following = True,
             logger,
             logTail
           }
+
+-- | Kill the node of the bed (@SIGKILL@), and start it again: it writes
+-- no @mempool.dat@, and starts with an empty mempool, and the chain that
+-- it had.
+restartKilled :: Bed -> IO ()
+restartKilled bed = do
+  let container = containerName bed.pod (nodeContainer bed.node.kind).name
+  -- the chain is written to disk first (@FlushStateToDisk@): a node killed
+  -- with its blocks in memory starts without the last of them, and the
+  -- test would be of its chain, not of its mempool
+  void (rpc bed.node "gettxoutsetinfo" [])
+  void (podman ["kill", "--signal", "KILL", container])
+  void (podman ["start", container])
+  waitRpc bed.node
 
 -- | Empty the Valkey of the bed, as a server whose Redis lost its data.
 flush :: Bed -> IO ()
@@ -1260,7 +1293,7 @@ withMemberWeb ::
   (Store -> Server -> IO a) ->
   IO a
 withMemberWeb change changeWeb bed dir f =
-  withStore (change (heard (storeConfig bed.net bed.logger dir bed.redisURL bed.node.peer bed.granted))) $ \store ->
+  withStore (change (heard (peerConfig bed.net bed.logger dir bed.redisURL bed.node.peer bed.granted))) $ \store ->
     listening $ \(sock, server) ->
       withAsync (runWebSocket (changeWeb (web store)) sock) $ \running ->
         link running >> f store server

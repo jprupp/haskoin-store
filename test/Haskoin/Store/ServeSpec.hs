@@ -64,7 +64,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
-import Haskoin.Store.IntegrationSpec (arr, grantedBy, storeConfig, withTestLog)
+import Haskoin.Store.IntegrationSpec (arr, grantedBy, peerConfig, withTestLog)
 import Network.Socket (SockAddr (SockAddrUnix))
 import System.Directory (doesPathExist)
 import System.FilePath (takeDirectory, (</>))
@@ -107,7 +107,7 @@ serveTest kind booted =
     next <- nodeAt 1 kind p
     waitRpc next
     withRamDir $ \dir -> withTestLog $ \logger _ -> do
-      let plain = storeConfig net logger (dir </> "store") (Valkey.redisURL p) source.peer (grantedBy True kind)
+      let plain = peerConfig net logger (dir </> "store") (Valkey.redisURL p) source.peer (grantedBy True kind)
       base <-
         if booted
           then do

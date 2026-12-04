@@ -7,14 +7,13 @@
 -- 2. @haskoin-store-bootstrap@ builds a store from a copy of the node's
 --    @blocks@ folder ('bootstrap');
 -- 3. a store starts on that database ("Haskoin.Store.TipLayer.Start"),
---    and a second store syncs the same chain from the genesis block over
---    P2P only; once both have the best block, each is followed on
---    @\/events@;
+--    and a second store follows the same node from the genesis block;
+--    once both have the best block, each is followed on @\/events@;
 -- 4. the node mines on: a block that spends the output that the bootstrap
 --    settled, more payments to the extended key, on Bitcoin Cash new
 --    tokens, more blocks, and a reorganisation above the bootstrap; then
 --    transactions that stay in its pool;
--- 5. both stores follow the node over P2P, validating every block, and
+-- 5. both stores follow the node, by its RPC and its ZeroMQ socket, and
 --    every route of the API is asked of both: blocks, transactions,
 --    addresses, the extended key, the pool and tokens (made below and
 --    above the end height of the bootstrap). They must answer alike, and
@@ -50,7 +49,6 @@ import Haskoin.Store.IntegrationSpec
   ( Server (..),
     difference,
     getJSON,
-    grantedBy,
     listening,
     storeConfig,
     webConfig,
@@ -69,11 +67,15 @@ spec = do
   case usable of
     Left why ->
       describe "The store from a bootstrap to the tip" $
-        it "answers as a store synced over P2P" (pendingWith why)
+        it "answers as a store that followed its node from the genesis block" (pendingWith why)
     Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
       describe ("The store from a bootstrap to the tip, on " <> name kind) $
         it
-          "answers every route as a store synced over P2P, after a spend of a settled output and a reorganisation"
+          ( unwords
+              [ "answers every route as a store that followed its node from the genesis block,",
+                "after a spend of a settled output and a reorganisation"
+              ]
+          )
           (endToEnd kind)
   where
     name BitcoinCore = "Bitcoin Core"
@@ -116,20 +118,20 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
     withTestLog $ \logger recent -> do
       -- each store is a fleet of its own, with a Valkey of its own: a
       -- store without one answers 503 to every route
-      let config d fleet = storeConfig net logger d (valkeyURL p fleet) node.peer (grantedBy True kind)
+      let config d fleet = storeConfig net logger d (valkeyURL p fleet) node
           booted =
             (config (dir </> "boot-store") "redis-boot")
               { db = settings.dbDir,
                 blocks = settings.blocksDir,
                 settled = Just (settledConfig settings.indexDir)
               }
-          synced = config (dir </> "p2p-store") "redis-p2p"
-      serving logger booted $ \fromBoot -> serving logger synced $ \fromP2P -> do
+          synced = config (dir </> "genesis-store") "redis-genesis"
+      serving logger booted $ \fromBoot -> serving logger synced $ \fromGenesis -> do
         -- both stores at the same block before the events are followed
         start <- bestBlockHash node
         waitFor fromBoot start "the store started on the bootstrap"
-        waitFor fromP2P start "the store synced over P2P"
-        following fromBoot $ \bootEvents -> following fromP2P $ \p2pEvents -> do
+        waitFor fromGenesis start "the store that followed from the genesis block"
+        following fromBoot $ \bootEvents -> following fromGenesis $ \genesisEvents -> do
           -- the tip: the settled output spent, the extended key paid
           -- again, tokens, more blocks, and a branch of two blocks left
           -- for one of three
@@ -151,11 +153,11 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           let inPools = do
                 txids <- rawMempool node
                 waitPool recent fromBoot txids "the store started on the bootstrap"
-                waitPool recent fromP2P txids "the store synced over P2P"
+                waitPool recent fromGenesis txids "the store that followed from the genesis block"
               atTip = do
                 best <- bestBlockHash node
                 waitFor fromBoot best "the store started on the bootstrap"
-                waitFor fromP2P best "the store synced over P2P"
+                waitFor fromGenesis best "the store that followed from the genesis block"
           spendOutput node keptTx kept
           inPools
           void (generateTo node 1 miner)
@@ -174,17 +176,17 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           void (generateTo node 3 other)
           best <- bestBlockHash node
           waitFor fromBoot best "the store started on the bootstrap"
-          waitFor fromP2P best "the store synced over P2P"
+          waitFor fromGenesis best "the store that followed from the genesis block"
           -- the pool: transactions that no block has
           pooledTo <- sequence [xkey.at 0 4, xkey.at 1 1, getNewAddress node]
           pooled <- forM pooledTo (\a -> sendTo node a 400000)
           waitPool recent fromBoot pooled "the store started on the bootstrap"
-          waitPool recent fromP2P pooled "the store synced over P2P"
+          waitPool recent fromGenesis pooled "the store that followed from the genesis block"
           xaddresses <- sequence [xkey.at ch i | (ch, n) <- [(0, 6), (1, 2)], i <- [0 .. n - 1]]
           paths <- routesOf node handOver.height xkey.text xaddresses
           results <- forM paths $ \path -> do
             a <- getJSON fromBoot path
-            b <- getJSON fromP2P path
+            b <- getJSON fromGenesis path
             pure (path, a, b)
           let differing = [r | r@(_, a, b) <- results, a /= b || fst a /= 200]
           hPutStrLn stderr $
@@ -201,12 +203,12 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
           -- surely sent
           threadDelay 2000000
           evA <- bootEvents
-          evB <- p2pEvents
+          evB <- genesisEvents
           hPutStrLn stderr (unwords [name', show (length evA), "and", show (length evB), "events"])
           when (evA /= evB) $ do
             hPutStrLn stderr "  events of the store on the bootstrap:"
             forM_ evA (\e -> hPutStrLn stderr ("    " <> take 200 (show e)))
-            hPutStrLn stderr "  events of the store synced over P2P:"
+            hPutStrLn stderr "  events of the store that followed from the genesis block:"
             forM_ evB (\e -> hPutStrLn stderr ("    " <> take 200 (show e)))
           -- a short list: never the values of the answers whole
           [describe' r | r <- take 20 differing] `shouldBe` []
@@ -216,7 +218,7 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
   where
     c = nodeContainer kind
     indexed = c {command = c.command <> ["-coinstatsindex=1", "-rest=1"]}
-    containers = [indexed, valkey "redis-boot", valkey "redis-p2p"]
+    containers = [indexed, valkey "redis-boot", valkey "redis-genesis"]
     name' = show kind <> ":"
     describe' (path, (sa, a), (sb, b)) =
       path <> ": " <> show sa <> " / " <> show sb <> ": " <> take 300 (difference "" a b)
@@ -226,9 +228,9 @@ endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -
 --
 -- @\/events@ says what entered the pool of a store as it entered. Two
 -- stores that each have a pool of their own, as these do, hear of
--- transactions that a node takes at once in the order that the node
--- announces them to each, which it does not keep from peer to peer, and
--- judge them in that order: one run of the end-to-end test on Bitcoin
+-- transactions that a node takes at once in the order that each hears
+-- them over ZeroMQ and reads them, which need not be the same, and take
+-- them in that order: one run of the end-to-end test on Bitcoin
 -- Cash had two wallet payments in one order on one store and in the other
 -- on the other, all else equal. The routes of the pool do not depend on
 -- it: they give transactions of the same time in the order of their ids.

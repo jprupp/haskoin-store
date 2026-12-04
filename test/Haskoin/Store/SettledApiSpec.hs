@@ -5,8 +5,8 @@
 -- A regtest node makes a varied chain. Its block files are bootstrapped,
 -- three blocks below its best block, and a store takes over there: its
 -- history is in the settled files and its last blocks in the tip layer. A
--- second store syncs the same chain from the node over the peer-to-peer
--- protocol, the old way. Each store has a Valkey of its own and a web
+-- second store follows the same node from the genesis block, with the
+-- whole chain in its database. Each store has a Valkey of its own and a web
 -- server. Every route is asked of both, for every block, transaction and
 -- address of the chain, and the JSON of the two answers must be the same,
 -- but for the differences listed in 'expectedDifference', each with its
@@ -33,7 +33,7 @@ import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir, withSystemTempDirectory)
 import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Valkey qualified as Valkey
-import Haskoin.Store.IntegrationSpec (Server, arr, difference, getJSON, grantedBy, listening, storeConfig, webConfig)
+import Haskoin.Store.IntegrationSpec (Server, arr, difference, getJSON, listening, storeConfig, webConfig)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Hspec
@@ -44,7 +44,7 @@ spec = do
   usable <- runIO podmanReady
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("the API of a bootstrapped store of " <> name kind) $
-      it "answers every route as a store synced over the peer-to-peer protocol" $
+      it "answers every route as a store that followed its node from the genesis block" $
         case usable of
           Left why -> pendingWith why
           Right () -> compareStores kind
@@ -71,10 +71,9 @@ compareStores kind = do
         void (either (fail . describeFailure) pure =<< fromCopy (dir </> "node") settings (\_ -> pure ()))
         withRamDir $ \synced -> do
           let quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
-              granted = grantedBy True kind
-              old = storeConfig net quiet synced (Valkey.redisURL p) node.peer granted
+              old = storeConfig net quiet synced (Valkey.redisURL p) node
               new =
-                (storeConfig net quiet (out </> "db") (Valkey.redisURL q) node.peer granted)
+                (storeConfig net quiet (out </> "db") (Valkey.redisURL q) node)
                   { blocks = out </> "blocks",
                     settled = Just (settledConfig (out </> "settled"))
                   }
@@ -274,7 +273,7 @@ routesOf node = do
       v -> fail ("not a string: " <> show v)
 
 -- | The routes whose answers are known to differ between a bootstrapped
--- store and a store synced over the peer-to-peer protocol, each with its
+-- store and a store that followed its node from the genesis block, each with its
 -- reason (@docs\/settled-api.md@, "What the settled files cannot answer").
 expectedDifference :: NodeKind -> String -> Bool
 expectedDifference kind path =
