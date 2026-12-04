@@ -117,7 +117,7 @@ import Control.Concurrent.STM
     writeTQueue,
     writeTVar,
   )
-import Control.Monad (forM, forever, unless, void, when)
+import Control.Monad (forM, forever, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.HashMap.Strict qualified as HashMap
@@ -151,7 +151,7 @@ import Haskoin.Store.Fleet.Member
   )
 import Haskoin.Store.Fleet.Proofs (writeProofSet)
 import Haskoin.Store.Fleet.Records (Record (..), changeOps, readRecord, readRecords)
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdraw)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), poolWithdrawNow)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
@@ -785,11 +785,18 @@ carry r st = \case
           else return M.NotTaken
       let (machine, outs) = M.step (Offered h taken) st.machine
       carry r st {machine} (outs <> rest)
-    Remove h why -> do
-      void (poolWithdraw m.redis m.keys 32 [encode h])
-      RocksDB.write m.db.db (changeOps [] [h])
-      say r LevelDebug ("A transaction left the pool, " <> T.pack (show why) <> ": " <> T.pack (show h))
-      carry r st rest
+    Remove h why ->
+      -- a move of the tip holds the pool: nothing changes, and the
+      -- machine reads the node's mempool again at the move
+      poolWithdrawNow m.redis m.keys 32 [encode h] >>= \case
+        Nothing -> do
+          say r LevelDebug ("A move of the tip held the pool: not taken out now, " <> T.pack (show h))
+          let (machine, outs) = M.step (NotRemoved h) st.machine
+          carry r st {machine} (outs <> rest)
+        Just _ -> do
+          RocksDB.write m.db.db (changeOps [] [h])
+          say r LevelDebug ("A transaction left the pool, " <> T.pack (show why) <> ": " <> T.pack (show h))
+          carry r st rest
     Resubscribe -> do
       say r LevelWarn "The mirror subscribes to the node again"
       atomically (modifyTVar' r.resubscribe (+ 1))

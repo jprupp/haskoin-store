@@ -110,8 +110,22 @@
 --       from a block that the store has not taken. The refused ids are
 --       kept, in a t'Capped' too, and wanted again when the pool takes another
 --       transaction or the store's tip moves, the two events that can
---       make room for them. Only when they do not fit does the machine
---       owe a reading at the next block ('atMove').
+--       make room for them. A refusal also owes a reading at the next
+--       move ('atMove'), once however many refusals: what the machine
+--       could not apply it reads again then. Tried again alone, an
+--       offer that spends from what the pool lost, as when its keys
+--       were deleted from Redis, would be refused at every block for
+--       ever; the reading lists what the pool lacks, and takes it.
+--
+-- * __The pool is held while the tip moves.__ A move of the fleet's tip
+--   refuses every other change of the pool until it is done. An offer
+--   refused so comes back as 'NotTaken', and is offered again when the
+--   tip moves; a removal refused so comes back as 'NotRemoved', and the
+--   machine reads the node's mempool again at that move. A move back puts
+--   the transactions of the blocks it leaves into the pool, and owes a
+--   reading of its own ('StoreMoved'): so the pool can hold, for the time
+--   of one reading after a reorganisation, transactions that the node
+--   did not take back.
 --
 -- * __A failed request ends the subscription__ ('Resubscribe'). What the
 --   node did while its RPC failed is unknown, and so is whether it will
@@ -353,14 +367,14 @@ data Sent
     Refused
   deriving (Eq, Ord, Show)
 
--- | What the store's pool did with an 'Add'. The runner offers again by
--- itself a transaction that came while the tip was moving; the machine
--- hears only the end.
+-- | What the store's pool did with an 'Add'.
 data Verdict
   = -- | it is in the pool, now or already
     Taken
-  | -- | the pool refused it: it spends what another of the pool spends,
-    -- or what neither the pool nor the store's tip has
+  | -- | the pool did not take it: it spends what another of the pool
+    -- spends, or what neither the pool nor the store's tip has, or a move
+    -- of the tip held the pool. Tried again at the next move of the tip,
+    -- which also owes a reading ('atMove')
     NotTaken
   deriving (Eq, Ord, Show)
 
@@ -373,7 +387,21 @@ data Input i t
     Unlinked
   | -- | a message of the node's topic
     Heard !Continuity !(Heard i)
-  | -- | the store's tip moved
+  | -- | the store's tip moved, said once the move is complete: the pool
+    -- is then as the move left it.
+    --
+    -- A move back owes a reading, on both chains, and this is why. The
+    -- move puts back into the pool, from the store's own data, every
+    -- transaction of the blocks that it leaves, so that none is missing
+    -- for a moment; the node takes them back into its mempool too, but
+    -- not all of them: Bitcoin Core keeps out a spend of a coinbase that
+    -- is no longer mature, and both keep out one whose input the new
+    -- branch spends. The node says so before the store's move, if at
+    -- all: when the node reorganises, those transactions are still
+    -- confirmed for the store, and a removal of them does nothing. Only a
+    -- reading taken after the move sees what the node did not take back,
+    -- and takes it out of the pool. On Bitcoin Cash Node the reading that
+    -- every block owes is that reading: there is one, not two.
     StoreMoved !Move
   | -- | the store's pool was lost, as when Redis is emptied: the durable
     -- records hold what it had
@@ -390,6 +418,16 @@ data Input i t
     Failed !Req
   | -- | what the store's pool did with an 'Add'
     Offered !i !Verdict
+  | -- | the store's pool could not take a transaction out for a 'Remove'
+    -- now: a move of the tip held it, and nothing was changed. The pool
+    -- refuses every change while a move of the tip is carried out, and
+    -- until the move's transactions have left. A move that holds the pool
+    -- ends in a move of the tip, so the machine owes a reading at the
+    -- next move ('atMove'), which lists the transaction again if the
+    -- store still keeps it, and takes it out if the node lacks it then.
+    -- Taken as done, a removal refused in the middle of a reorganisation
+    -- left in the pool for good a transaction that the node had dropped.
+    NotRemoved !i
   deriving (Eq, Ord, Show)
 
 -- | A request to the node, which the runner answers with the input of the
@@ -457,9 +495,10 @@ data Owed = Owed
     -- | a reading once the ids to fetch are all asked for: some did not
     -- fit
     drained :: !Bool,
-    -- | a reading at the next block that the store takes: the pool
-    -- refused more ids than the machine has room to try again, and the
-    -- next block is the event that can make room for them
+    -- | a reading at the next move of the store's tip: the pool did not
+    -- take an offer ('NotTaken'), or could not take a transaction out
+    -- while a move held it ('NotRemoved'). What the machine could not
+    -- apply, it reads again at the next move, once however many
     atMove :: !Bool
   }
   deriving (Eq, Ord, Show)
@@ -590,11 +629,17 @@ react :: (Ord i) => Input i t -> Mirror i -> (Mirror i, [Output i t])
 react input m = case input of
   Linked -> (forget True m, [])
   Unlinked -> (forget False m, [])
+  -- What the machine could not apply owes a reading at the next move,
+  -- once however many: a refused offer, as a refused removal. A refused
+  -- offer is also tried again at that move, which is enough when the
+  -- store was a block behind; the reading is for a pool that lost what
+  -- the offer spends, which no move gives back.
   Offered i verdict -> case verdict of
     Taken -> (retry m, [])
     NotTaken -> case Capped.insert i () m.refused of
-      Just r -> (m {refused = r}, [])
+      Just r -> (m {refused = r, owed = m.owed {atMove = True}}, [])
       Nothing -> (m {owed = m.owed {atMove = True}}, [])
+  NotRemoved _ -> (m {owed = m.owed {atMove = True}}, [])
   _
     | not m.linked -> (m, [])
     | otherwise -> case input of

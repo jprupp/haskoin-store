@@ -144,13 +144,16 @@ input.
   is the first of the topic in the subscription, whose counter shows
   nothing; `Unbroken` otherwise.
 - `StoreMoved Forward` or `Back`: The store took a block, or took one
-  back.
+  back. Said once the move is complete, when the pool is as the move left
+  it.
 - `PoolLost`: The store's pool was emptied, as when Redis is lost. The
   records hold it still.
 - `Listed`, `Fetched`, `SentBack`: The answers to the machine's questions,
   with the number of the question.
 - `Failed`: A question got no answer.
 - `Offered id Taken` or `NotTaken`: What the pool did with an `Add`.
+- `NotRemoved id`: The pool could not carry a `Remove` out now, because a
+  move of the tip held it. Nothing changed.
 
 ### Outputs
 
@@ -213,16 +216,23 @@ machine's memory does not grow with the mempool.
    alone: a removal or a block says why.
 5. **The pool refuses an offer.** The id is kept, and wanted again when
    the pool takes another transaction or the store's tip moves. Those are
-   the only two events that can make the pool take it.
+   the only two events that can make the pool take it. The refusal also
+   owes a mirroring reading at the next move (below, "What the machine
+   could not apply").
 6. **A sending back is answered.** What the node refused leaves, and a
    mirroring reading is owed, to offer again what that dragged along.
 7. **A question fails.** The machine is as after `Unlinked`, and says
    `Resubscribe`. The next `Linked` restores.
 8. **The store's tip moves.** Refused ids are wanted again. Taking a
-   block back owes a mirroring reading, on both nodes: the pool gets the
-   block's transactions back, and the node may not take them all. On
-   Bitcoin Cash Node every block owes one.
-9. After every input, if linked: fetch what is wanted if no fetch is
+   block back owes a mirroring reading, on both nodes (below, "After a
+   reorganisation"). On Bitcoin Cash Node every block owes one, and that
+   one is the reading: there are not two.
+9. **The pool refuses a removal.** A move of the fleet's tip holds the
+   pool, which refuses every other change until the move is done and its
+   transactions have left. A move that holds the pool ends in a move of
+   the tip, so the machine owes a mirroring reading at the next move,
+   which lists the transaction again if the store still keeps it.
+10. After every input, if linked: fetch what is wanted if no fetch is
    out, then ask for an owed reading if none is out and nothing is being
    sent back. The fetch goes first so that a reading owed because ids did
    not fit goes out as soon as the last of them is asked for. Under
@@ -241,7 +251,10 @@ machine's memory does not grow with the mempool.
   any state reached by random inputs, answering its questions from a quiet
   node ends them within 20 answers. Checked: no cycle in any world.
 - **M3.** Bitcoin Core, at rest: the store's pool is the node's mempool,
-  and nothing is in the records alone. *How it is known:* Checked, in
+  and nothing is in the records alone. At rest includes the store's next
+  move when something that the machine could not apply waits for it (a
+  refused offer or removal, "What the machine could not apply"): until
+  then the pool can lack what the pool refused. *How it is known:* Checked, in
   every order of events of the small worlds. Sampled, in random scripts of
   a larger world.
 - **M4.** Bitcoin Cash Node, at rest: the store's pool holds the whole
@@ -374,6 +387,63 @@ The store's own block is the trigger, not the node's `hashblock`: at that
 moment the store has the node's tip, so the reading compares the two at
 the same block.
 
+### After a reorganisation
+
+When the store takes a block back, the move of the fleet's tip puts the
+block's transactions back into the pool from the store's own data, all of
+them, judging none, so that none is missing while the node is asked. The
+node takes them back into its mempool too, but not all: Bitcoin Core
+keeps out a spend of a coinbase that is no longer mature, and both nodes
+keep out one whose input the new branch spends. What the node says of
+them it says when it reorganises, before the store's move: Bitcoin Core
+an `A` and an `R`, Bitcoin Cash Node nothing that says which. At that
+moment those transactions are still confirmed for the store, and taking
+them out does nothing. So the reading that the move back owes, taken once
+the move is complete, is what takes them out, and what takes in whatever
+else the node now holds.
+
+So the pool can hold, for the time of one reading after a
+reorganisation, transactions that the node has already dropped. If that
+reading's removals come while the next move holds the pool, the pool
+refuses them (`NotRemoved`), and the reading at that move takes them
+out. Before that rule, a removal refused so was taken as done, and the
+pool kept for good a payment that the node had dropped: the integration
+test of a payment that its node forgot found it, and the model then
+failed two worlds (below).
+
+### What the machine could not apply
+
+One rule: what the machine could not apply to the pool owes one
+mirroring reading at the next move of the store's tip, however many
+refusals came before it. That is an offer that the pool did not take,
+for any reason (an input that neither the pool nor the store's tip has, a
+conflict with what the pool holds and the node dropped, a move that held
+the pool), and a removal that a move held off (`NotRemoved`).
+
+- **Why.** An offer that the pool refuses is a transaction that the node
+  holds and the pool lacks: a difference that the machine sees itself.
+  Tried again at the move alone, it is taken when the store was merely a
+  block behind, its input confirmed in the block that the store had not
+  taken; the model's world "a block of what the node never had" fails
+  without that try. But if the pool lost what it spends, as when its keys
+  are deleted from Redis behind the keeper, it would be refused at every
+  block for ever, and the pool would hold fewer transactions than the
+  node, which neither node's guarantee allows. The reading lists what
+  the pool lacks, and takes it.
+- **Not at once.** A reading at the refusal would be wasted when the
+  store is a block behind, which is the ordinary case: the offer would be
+  refused again. The next move is the import of that very block, a moment
+  later.
+- **The bound.** The pool can lack a transaction so refused until the
+  store's next move: within a second when it was a block behind; until
+  the next block when the pool lost what it spends.
+- **The cost.** On Bitcoin Core, one reading at each block during whose
+  import something was refused; on Bitcoin Cash Node nothing more, since
+  every block owes a reading already. A reading is `getrawmempool false
+  true`, every id of the node's mempool, about 70 bytes each in JSON
+  (some megabytes for a full mempool of mainnet), and the list of what
+  the store keeps, read from its records and the pool.
+
 ### What a store behind its node sees, on Bitcoin Core
 
 The store takes a block a moment after the node. Meanwhile a transaction
@@ -388,7 +458,8 @@ later block:
   confirmed. Taking that out of the store drags along what spends from
   it, which the node still has. Those are wanted again at once.
 - The pool refuses a transaction that spends from a block that the store
-  has not taken. It is tried again when the store's tip moves.
+  has not taken. It is tried again when the store's tip moves, and the
+  refusal owes a reading at that move.
 
 ## In the store
 
@@ -423,6 +494,7 @@ out, by a timer of that length, because by then another store may keep.
 | `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
 | `Listed`, `Fetched`, `SentBack`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
 | `Offered` | whether the pool took an `Add` |
+| `NotRemoved` | the pool refused a `Remove` while a move of the tip held it (`poolWithdrawNow`) |
 
 The machine is linked only once the store has had the node's best block.
 Before that, while the store takes the node's chain, the pool is at a tip
@@ -440,7 +512,8 @@ move of the tip would fetch it all again.
   (`memberOfferMirrored`), and the transaction recorded in the store's
   database if the pool took it.
 - `Remove`: a withdrawal from the pool with what spends from it, and the
-  record deleted.
+  record deleted. If a move of the tip holds the pool, nothing is changed,
+  and the machine hears `NotRemoved`.
 
 While the store keeps, its records follow the fleet tip: a move deletes
 the records of what the blocks confirmed, and records what an abandoned
@@ -547,7 +620,18 @@ next message. The owner accepted that: no clock looks for it.
 - a ZeroMQ connection that can lose a message or break;
 - an RPC whose answers come later, in order;
 - a store that follows the node's chain and whose pool does what the
-  fleet's pool does; it can restart, and Redis can be emptied.
+  fleet's pool does: a block taken back puts all its transactions back,
+  judging none; it can restart, and Redis can be emptied;
+- in every world, a move of the store's tip that holds the pool while up
+  to three other steps come, and refuses the machine's changes
+  meanwhile; other moves are one step, so that the worlds stay small;
+- a pool that loses a transaction with what spends from it, with nothing
+  to tell the store, when the node takes a child of it later; and, once
+  the script is done, one more block when a reading waits for the next
+  move;
+- a node that does not take back into its mempool a transaction of a
+  block taken back, as Bitcoin Core does not take back a spend of a
+  coinbase that is no longer mature.
 
 It goes through every order of events. In every state it checks M1. In
 every state at rest it checks M3 or M4. It fails on a cycle, which a
@@ -555,8 +639,8 @@ machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 25 small | 326 to 200,161 | 25 s |
-| `scripts/check-mirror.sh longer` | 4 of five transactions | 46,299 to 2,007,331 | 4 min |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 29 small | 326 to 316,634 | 47 s |
+| `scripts/check-mirror.sh longer` | 6 of five transactions | 56,892 to 2,633,639 | 5 min |
 
 The script builds the machine and its model with GHC alone, without the
 store.
@@ -569,10 +653,12 @@ Each rule was broken on purpose once, and a world failed:
 | what a removal drags along not wanted again | 1 |
 | refused offers not tried again | 8 |
 | an id being fetched not wanted again when heard | 2 |
-| nothing sent back after a new subscription | 12 |
+| nothing sent back after a new subscription | 14 |
 | a failed question not ending the subscription | 4 |
 | no reading at a block on Bitcoin Cash Node | 1 |
 | the first message of a subscription taken as following the last | 6, on both nodes |
+| a removal that the pool refused during a move taken as done | 0, 10 |
+| a refused offer owing no reading at the next move | 22 |
 
 ### Sampled
 

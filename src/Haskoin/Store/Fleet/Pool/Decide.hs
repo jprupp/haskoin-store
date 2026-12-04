@@ -49,6 +49,7 @@ module Haskoin.Store.Fleet.Pool.Decide
     takeOut,
     offer,
     withdraw,
+    withdrawNow,
     expire,
     How (..),
     advance,
@@ -656,10 +657,18 @@ takeOut k ts = do
 -- | Withdraw transactions and all that spends them: those that left. None
 -- while a store is moving the tip.
 withdraw :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]
-withdraw k from = do
+withdraw k from = fromMaybe [] <$> withdrawNow k from
+
+-- | 'withdraw', saying when the pool refused: 'Nothing' while a move of
+-- the tip holds the floor or its transactions have not all left, when
+-- nothing is withdrawn. The mirror of a node's mempool has to know, since
+-- a withdrawal refused so must be made again after the move
+-- ("Haskoin.Store.Mirror", @NotRemoved@).
+withdrawNow :: (Monad m) => Keys -> [ByteString] -> Atomic m (Maybe [ByteString])
+withdrawNow k from = do
   held <- floorHeld k
   busy <- leavingHeld k
-  if held || busy then return [] else withdrawn k from
+  if held || busy then return Nothing else Just <$> withdrawn k from
 
 -- | 'withdraw' whoever has the floor: for the move of the tip itself.
 withdrawn :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]

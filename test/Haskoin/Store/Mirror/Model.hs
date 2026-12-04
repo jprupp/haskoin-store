@@ -86,6 +86,7 @@ import Data.Foldable (toList)
 import Data.List (intercalate, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, isNothing)
 import Data.Sequence (Seq, ViewL (..), viewl, (|>))
 import Data.Sequence qualified as Seq
 import Data.Set (Set)
@@ -136,6 +137,17 @@ data Disturbance
     StoreRestarts
   | -- | Redis is emptied
     RedisLost
+  | -- | a move of the store's tip holds the pool while other steps come,
+    -- as the fleet's pool is held while a store moves the tip: the
+    -- machine's changes to the pool are refused meanwhile. Other moves
+    -- are carried out in one step, so that the worlds stay small
+    Held
+  | -- | the pool loses a transaction, with what spends from it, and
+    -- nothing tells the store, as when its keys are deleted from Redis;
+    -- the records keep it. Only a transaction of which the node takes a
+    -- child later in the script: a loss that nothing ever touches again
+    -- is not seen on Bitcoin Core, by design
+    Dropped
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | A world to go through.
@@ -146,6 +158,13 @@ data Scenario = Scenario
     -- | the transactions that there can be, each with what it spends
     txs :: Map H [Coin],
     script :: [Act],
+    -- | the transactions that the node does not take back into its
+    -- mempool when a block of them is taken back: on Bitcoin Core a
+    -- spend of a coinbase that is no longer mature
+    -- (@MaybeUpdateMempoolForReorg@). The node takes back none whose
+    -- input the new branch spends either, which the world shows of
+    -- itself
+    stuck :: Set H,
     disturbances :: Map Disturbance Int,
     -- | the most states to go through before giving up
     limit :: Int
@@ -168,9 +187,19 @@ data Node = Node
 data Entry = Entry {time :: !Int, pooled :: !Bool}
   deriving (Eq, Ord, Show)
 
+-- | A move of the store's tip, decided and not carried out yet: to take
+-- this block, or to take the last block back.
+data Pending = PForward ![H] | PBack
+  deriving (Eq, Ord, Show)
+
 data Store = Store
   { -- | the blocks that it took above the start, oldest first
     taken :: ![[H]],
+    -- | a move of the tip under way, with how many steps of the world
+    -- came since it began: it holds the pool, which refuses every other
+    -- change until it is done, as the fleet's pool does while a store
+    -- moves the tip (@floorHeld@)
+    floor :: !(Maybe (Pending, Int)),
     kept :: !(Map H Entry),
     clock :: !Int,
     mirror :: !(M.Mirror H)
@@ -372,7 +401,11 @@ reorgN sc next w0 = case reverse w0.node.blocks of
           M.BitcoinCore -> publish M.Other w1
           M.BitcoinCashNode -> foldl (flip (publish . M.Announced)) w1 (0 : old)
         w3 = maybe w2 (\hs -> connectN sc hs w2) next
-        w4 = foldl (\acc h -> fst (acceptN sc False h acc)) w3 old
+        -- Bitcoin Core takes back what it will not keep, then lets it go
+        -- with an R: what the store hears before it moves its own tip
+        w4 =
+          removeN sc False (filter (`Set.member` sc.stuck) old) $
+            foldl (\acc h -> fst (acceptN sc False h acc)) w3 old
         n4 = w4.node
         conf = confirmedN n4
         orphans = [x | x <- n4.pool, any (\p -> Set.notMember p conf && p `notElem` n4.pool) (parentsOf sc x)]
@@ -470,27 +503,57 @@ removeS sc roots s =
       out = descendants sc roots order
    in s {kept = foldr Map.delete s.kept out}
 
--- | The store takes the node's next block, or takes its own last block
--- back, as the fleet's pool does it.
-moveS :: Scenario -> World -> Maybe (World, M.Move)
-moveS sc w
+-- | The pool loses a transaction, with what spends from it; the records
+-- keep them.
+dropS :: Scenario -> H -> Store -> Store
+dropS sc h s =
+  let order = map fst (sortOn (\(x, e) -> (e.time, x)) (Map.toList s.kept))
+      out = descendants sc [h] order
+   in s {kept = foldr (Map.adjust (\e -> e {pooled = False})) s.kept out}
+
+-- | The move of the tip that the store decides on, if any: to take the
+-- node's next block, or to take its own last block back.
+nextMove :: World -> Maybe Pending
+nextMove w
   | not w.node.up || s.taken == nb = Nothing
   | s.taken == take (length s.taken) nb = case drop (length s.taken) nb of
-      b : _ ->
-        let s1 = s {taken = s.taken <> [b], kept = foldr Map.delete s.kept b}
-            coins = spentBy sc b
-            rivals = [h | (h, _) <- Map.toList s1.kept, any (`Set.member` coins) (coinsOf sc h)]
-         in Just (w {store = removeS sc rivals s1}, M.Forward)
+      b : _ -> Just (PForward b)
       [] -> Nothing
-  | otherwise = case reverse s.taken of
-      b : rest ->
-        let s1 = s {taken = reverse rest}
-            s2 = foldl (\acc h -> fst (offerS sc h acc)) s1 b
-         in Just (w {store = s2}, M.Back)
-      [] -> Nothing
+  | null s.taken = Nothing
+  | otherwise = Just PBack
   where
     s = w.store
     nb = w.node.blocks
+
+-- | Carry a move out, as the fleet's pool does it. A block taken takes
+-- out what it confirms and, with what spends from them, what conflicts
+-- with it. A block taken back puts all its transactions back, from the
+-- store's own data, judging none: what spends the same in the pool gives
+-- way to them (@changed@ of "Haskoin.Store.Fleet.Pool.Decide"). Whether
+-- the node took them back too is for a reading to say.
+moveS :: Scenario -> Pending -> Store -> (Store, M.Move)
+moveS sc p s = case p of
+  PForward b ->
+    let s1 = s {taken = s.taken <> [b], kept = foldr Map.delete s.kept b}
+        coins = spentBy sc b
+        rivals = [h | (h, _) <- Map.toList s1.kept, any (`Set.member` coins) (coinsOf sc h)]
+     in (removeS sc rivals s1, M.Forward)
+  PBack -> case reverse s.taken of
+    b : rest -> (foldl putBack s {taken = reverse rest} b, M.Back)
+    [] -> (s, M.Back)
+  where
+    putBack acc h
+      | maybe False (.pooled) (Map.lookup h acc.kept) = acc
+      | otherwise =
+          let rivals =
+                [ x
+                | (x, e) <- Map.toList acc.kept,
+                  e.pooled,
+                  x /= h,
+                  any (`elem` coinsOf sc h) (coinsOf sc x)
+                ]
+              acc' = removeS sc rivals acc
+           in acc' {kept = Map.insert h (Entry acc'.clock True) acc'.kept, clock = acc'.clock + 1}
 
 -- | What the store keeps, as a reading lists it.
 keptList :: Scenario -> Store -> [M.Kept H]
@@ -519,11 +582,18 @@ feed sc input w =
 carry :: Scenario -> World -> M.Output H H -> World
 carry sc w = \case
   M.Ask r -> w {requests = w.requests |> (r, Set.empty)}
-  M.Add h _ ->
-    let (s, v) = offerS sc h w.store
-     in feed sc (M.Offered h v) w {store = s}
-  M.Remove h _ -> w {store = removeS sc [h] w.store}
+  -- a move under way holds the pool: it refuses, and changes nothing
+  M.Add h _
+    | moving -> feed sc (M.Offered h M.NotTaken) w
+    | otherwise ->
+        let (s, v) = offerS sc h w.store
+         in feed sc (M.Offered h v) w {store = s}
+  M.Remove h _
+    | moving -> feed sc (M.NotRemoved h) w
+    | otherwise -> w {store = removeS sc [h] w.store}
   M.Resubscribe -> w {linked = False, msgs = Seq.empty, lost = False, heard = False}
+  where
+    moving = isJust w.store.floor
 
 -- | Give the requests of the world numbers from 0, in their order, and
 -- the store's times too: two states that differ only in those are one.
@@ -574,7 +644,7 @@ initial :: Scenario -> World
 initial sc =
   World
     { node = Node {up = True, blocks = [], pool = [], sequenceNo = 1, saved = []},
-      store = Store {taken = [], kept = Map.empty, clock = 0, mirror = M.start sc.config},
+      store = Store {taken = [], floor = Nothing, kept = Map.empty, clock = 0, mirror = M.start sc.config},
       linked = False,
       msgs = Seq.empty,
       lost = False,
@@ -587,11 +657,36 @@ initial sc =
       budget = sc.disturbances
     }
 
--- | The steps that go well: the node's script, a delivery, an answer, the
--- connection made, the store taking a block, and, once the script is
--- done, the next block after a loss that no message showed yet.
+-- | How many steps of the world a move of the tip may let come before
+-- it is done. A move holds the pool for a moment, and ends: a world in
+-- which it never ended would have the machine refused for ever, and
+-- read again and again a window that the pool cannot take. Three steps
+-- let a reading be answered, a message heard and a fetch answered while
+-- the pool is held, which is what the races of a real move are made of.
+heldFor :: Int
+heldFor = 3
+
+-- | The steps that go well: those of 'going', and a move of the store's
+-- tip, in one step, or the end of a move that holds the pool ('Held').
+-- The move is told to the machine once it is complete.
 calm :: Scenario -> World -> [(String, World)]
-calm sc w =
+calm sc w = case w.store.floor of
+  Nothing -> going sc w <> [moved p | Just p <- [nextMove w]]
+  Just (p, n) -> moved p : (if n < heldFor then map (fmap held) (going sc w) else [])
+  where
+    moved p =
+      let (s, mv) = moveS sc p w.store {floor = Nothing}
+       in ("store moves " <> show mv, feed sc (M.StoreMoved mv) w {store = s, sinceMove = Set.empty})
+
+-- | A step taken while a move holds the pool: one more since it began.
+held :: World -> World
+held w = w {store = w.store {floor = fmap (\(p, n) -> (p, n + 1)) w.store.floor}}
+
+-- | The steps that go well but the store's moves: the node's script, a
+-- delivery, an answer, the connection made, and, once the script is
+-- done, the next block after a loss that no message showed yet.
+going :: Scenario -> World -> [(String, World)]
+going sc w =
   concat
     [ case w.todo of
         a : rest | w.node.up || a == Start -> [("node: " <> show a, actN sc a w {todo = rest})]
@@ -614,13 +709,25 @@ calm sc w =
         (a, u) :< rest -> [("store hears " <> show a, deliver sc a u w {answers = rest})]
         EmptyL -> [],
       [("subscribe", feed sc M.Linked w {linked = True}) | not w.linked, w.node.up],
-      case moveS sc w of
-        Just (w', mv) -> [("store moves " <> show mv, feed sc (M.StoreMoved mv) w' {sinceMove = Set.empty})]
-        Nothing -> [],
       [ ("node: Mine [] after an unshown loss", actN sc (Mine []) w)
       | null w.todo,
         w.lost,
         Seq.null w.msgs,
+        w.node.up,
+        w.linked
+      ],
+      -- what the machine could not apply waits for the next move of the
+      -- store's tip: once nothing else can happen, the next block comes,
+      -- as on a real chain
+      [ ("node: Mine [] after a refusal", actN sc (Mine []) w)
+      | null w.todo,
+        not w.lost,
+        (M.owed w.store.mirror).atMove,
+        Seq.null w.msgs,
+        Seq.null w.requests,
+        Seq.null w.answers,
+        w.store.taken == w.node.blocks,
+        isNothing w.store.floor,
         w.node.up,
         w.linked
       ]
@@ -664,7 +771,7 @@ disturbed sc w = concatMap one [minBound .. maxBound]
                 spend
                   d
                   w
-                    { store = w.store {mirror = M.start sc.config},
+                    { store = w.store {mirror = M.start sc.config, floor = Nothing},
                       linked = False,
                       msgs = Seq.empty,
                       lost = False,
@@ -676,9 +783,23 @@ disturbed sc w = concatMap one [minBound .. maxBound]
             ]
           RedisLost ->
             [ ( "Redis emptied",
-                feed sc M.PoolLost (spend d w {store = w.store {kept = fmap (\e -> e {pooled = False}) w.store.kept}})
+                feed
+                  sc
+                  M.PoolLost
+                  (spend d w {store = w.store {floor = Nothing, kept = fmap (\e -> e {pooled = False}) w.store.kept}})
               )
             | not (Map.null w.store.kept)
+            ]
+          Held ->
+            [ ("store begins to move, holding the pool", spend d w {store = w.store {floor = Just (p, 0)}})
+            | Nothing <- [w.store.floor],
+              Just p <- [nextMove w]
+            ]
+          Dropped ->
+            [ ("the pool loses " <> show h, spend d w {store = dropS sc h w.store})
+            | (h, e) <- Map.toList w.store.kept,
+              e.pooled,
+              any (\c -> h `elem` parentsOf sc c) [c | Accept c <- w.todo]
             ]
 
 -------------------------------------------------------------------------------
@@ -725,7 +846,12 @@ atRest sc w
 moves :: Scenario -> World -> ([(String, World)], Bool)
 moves sc w =
   let c = calm sc w
-   in (map (fmap normal) (c <> disturbed sc w), null c)
+      d = case w.store.floor of
+        Nothing -> disturbed sc w
+        Just (_, n)
+          | n < heldFor -> map (fmap held) (disturbed sc w)
+          | otherwise -> []
+   in (map (fmap normal) (c <> d), null c)
 
 -- | Go through every state of a world, depth first, and say what went
 -- wrong and after which steps, if anything did.
@@ -791,7 +917,9 @@ world name c txs script ds =
       config = cfg c 8 4,
       txs,
       script,
-      disturbances = Map.fromList ds,
+      stuck = Set.empty,
+      -- every world has a move that holds the pool, among its orders
+      disturbances = Map.insertWith (\_ old -> old) Held 1 (Map.fromList ds),
       limit = 400000
     }
 
@@ -818,8 +946,16 @@ scenarios =
         pair
         [Accept 1, Accept 2, Mine [1]]
         [(StoreRestarts, 1)],
-      both "a block taken back" pair [Accept 1, Mine [1], Accept 2, Reorg Nothing] [(Cut, 1)],
-      both "a block replaced by one that conflicts" pair [Accept 1, Accept 2, Mine [1], Reorg (Just [3])] [],
+      -- on Bitcoin Cash Node, which announces every transaction of a
+      -- block, a move that holds the pool takes these two past the limit:
+      -- its races are gone through in the world after them, and in the
+      -- larger worlds of 'apart'
+      byChain "a block taken back" pair [Accept 1, Mine [1], Accept 2, Reorg Nothing] [(Cut, 1)],
+      byChain "a block replaced by one that conflicts" pair [Accept 1, Accept 2, Mine [1], Reorg (Just [3])] [],
+      [ (world ("a payment that the node does not take back, " <> label c) c pair [Accept 1, Mine [1], Reorg (Just [])] [])
+          {stuck = Set.singleton 1}
+      | c <- [M.BitcoinCore, M.BitcoinCashNode]
+      ],
       both "a node that crashes" pair [Accept 1, Accept 2, Crash, Start] [(RpcFails, 1)],
       both
         "a node that crashes, and a store that restarts"
@@ -829,6 +965,7 @@ scenarios =
       both "a clean stop, then a crash" pair [Accept 1, Stop, Start, Accept 2, Crash, Start] [],
       both "Redis emptied" pair [Accept 1, Accept 2, Expire 1] [(RedisLost, 1), (StoreRestarts, 1)],
       both "a block of what the node never had" pair [Mine [1], Accept 2] [(Lose, 1)],
+      both "a pool that loses a parent, then a child and a block" pair [Accept 1, Accept 2, Mine []] [(Dropped, 1)],
       [ (world "room for one id, Bitcoin Core" M.BitcoinCore line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
           {config = cfg M.BitcoinCore 1 1},
         (world "room for one id, Bitcoin Cash Node" M.BitcoinCashNode line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
@@ -850,6 +987,10 @@ scenarios =
     ]
   where
     both n txs s ds = [world (n <> ", " <> label c) c txs s ds | c <- [M.BitcoinCore, M.BitcoinCashNode]]
+    byChain n txs s ds =
+      [ world (n <> ", " <> label c) c txs s (ds <> [(Held, 0) | c == M.BitcoinCashNode])
+      | c <- [M.BitcoinCore, M.BitcoinCashNode]
+      ]
     label = \case
       M.BitcoinCore -> "Bitcoin Core"
       M.BitcoinCashNode -> "Bitcoin Cash Node"
@@ -879,16 +1020,25 @@ longer c =
 apart :: [Scenario]
 apart =
   concat
-    [ [ (world ("blocks and a reorganisation among five, " <> show c) c five (traffic c) (lossy c))
+    [ [ (world ("blocks and a reorganisation among five, " <> show c) c five (traffic c) (lossy c <> [(Held, 0)]))
           {limit = 6000000}
       | c <- [minBound .. maxBound]
       ],
-      [ (world ("a crash among five, " <> show c) c five crash [(StoreRestarts, 1), (RedisLost, 1)])
+      [ (world ("a crash among five, " <> show c) c five crash [(StoreRestarts, 1), (RedisLost, 1), (Held, 0)])
           {limit = 6000000}
+      | c <- [minBound .. maxBound]
+      ],
+      -- a move that holds the pool takes the two worlds above past
+      -- millions of states: its races among five are gone through here
+      [ (world ("a reorganisation among five, with a move that holds the pool, " <> show c) c five (holding c) [])
+          {limit = 6000000, stuck = Set.singleton 2}
       | c <- [minBound .. maxBound]
       ]
     ]
   where
+    holding = \case
+      M.BitcoinCore -> [Accept 1, Accept 2, Accept 4, Mine [1, 2], Reorg (Just [3])]
+      M.BitcoinCashNode -> [Accept 1, Accept 2, Mine [1, 2], Reorg (Just [3])]
     traffic = \case
       M.BitcoinCore -> [Accept 1, Accept 2, Accept 4, Mine [1], Evict 4, Reorg (Just [3]), Accept 5]
       M.BitcoinCashNode -> [Accept 1, Accept 2, Mine [1], Evict 2, Reorg (Just [3])]

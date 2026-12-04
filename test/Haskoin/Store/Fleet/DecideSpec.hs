@@ -221,6 +221,8 @@ longMove saying conn keys = do
   fleetReport conn keys Nothing 10000 "a" [target] [] `shouldReturn` True
   cacheBegin conn keys "token" "" `shouldReturn` Begun
   poolOffer conn keys 4 Nothing (childTx 1) [False] [] `shouldReturn` Late
+  -- a withdrawal is refused too, and says so
+  poolWithdrawNow conn keys 4 (take 1 (map (.txid) txs)) `shouldReturn` Nothing
   planned <- plan conn move
   planned.result `shouldBe` MovedTo target
   carried <-
@@ -664,6 +666,8 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       unless (null marked) $ do
         transact conn 1 (D.offer k (Just target) [] [] (txOf 4000 [])) `shouldReturn` Just Late
         transact conn 1 (D.withdraw k marked) `shouldReturn` Just []
+        -- and says that it refused, for the mirror of a node
+        transact conn 1 (D.withdrawNow k marked) `shouldReturn` Just Nothing
         let order = if even n then marked else reverse marked
             size = 1 + fromIntegral (n `mod` 3)
             pieces xs = case splitAt size xs of

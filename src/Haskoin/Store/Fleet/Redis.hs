@@ -88,6 +88,7 @@ module Haskoin.Store.Fleet.Redis
     PoolTokenOut (..),
     poolOffer,
     poolWithdraw,
+    poolWithdrawNow,
     poolExpire,
     poolLeaving,
     poolTakeOut,
@@ -209,6 +210,11 @@ poolOffer conn keys tsize seen tx unspents replaced =
 -- those that left.
 poolWithdraw :: Connection -> FleetKeys -> Int -> [ByteString] -> IO [ByteString]
 poolWithdraw conn keys tsize ts = insist conn (D.withdraw (D.poolKeys keys.prefix tsize) ts)
+
+-- | 'poolWithdraw', with 'Nothing' when the pool refused because a move of
+-- the tip holds it ('Haskoin.Store.Fleet.Pool.Decide.withdrawNow').
+poolWithdrawNow :: Connection -> FleetKeys -> Int -> [ByteString] -> IO (Maybe [ByteString])
+poolWithdrawNow conn keys tsize ts = insist conn (D.withdrawNow (D.poolKeys keys.prefix tsize) ts)
 
 -- | Take out of the pool what has been in it since before a time, in
 -- seconds of the clock of Redis, so many at most, with all that spends
