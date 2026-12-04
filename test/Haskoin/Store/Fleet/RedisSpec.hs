@@ -64,6 +64,16 @@ instance Arbitrary Step where
 spec :: Spec
 spec = do
   usable <- runIO podmanUsable
+  -- the property of the shared mempool is a group with a Redis of its own,
+  -- which runs apart from the rest (@slow-specs@)
+  describe "the shared mempool in Redis, by the rules" $ case usable of
+    Left why -> it "keeps the shared mempool as the rules say" (pendingWith why)
+    Right () -> aroundAll withRedis $
+      modifyMaxSuccess (const 300) $
+        it "keeps the shared mempool as the rules say, step by step" $ \(conn, fresh) ->
+          property $ \steps -> ioProperty $ do
+            keys <- fresh
+            foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
   describe "fleet tip in Redis" $ case usable of
     Left why -> it "does what the rules say" (pendingWith why)
     Right () -> aroundAll withRedis $ do
@@ -81,11 +91,6 @@ spec = do
         fleetReport conn keys Nothing 60000 "b" [block 1] [block 1] `shouldReturn` False
         fleetReport conn keys Nothing 60000 "b" [block 2] [block 2] `shouldReturn` True
         map fst <$> fleetLive conn keys `shouldReturn` ["a", "b"]
-      modifyMaxSuccess (const 300) $
-        it "keeps the shared mempool as the rules say, step by step" $ \(conn, fresh) ->
-          property $ \steps -> ioProperty $ do
-            keys <- fresh
-            foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
       it "turns away an offer that was checked against another tip" $ \(conn, fresh) -> do
         keys <- fresh
         fleetReport conn keys Nothing 60000 "a" [block 1] [] `shouldReturn` True

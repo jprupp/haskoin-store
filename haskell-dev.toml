@@ -23,6 +23,8 @@ slow-specs = [
   # the properties against a Redis, each part with a Redis of its own
   "Haskoin.Store.Fleet.Decide",
   "Haskoin.Store.Fleet.XPubDecide",
+  # the fleet tip and the shared mempool against a Redis each
+  "Haskoin.Store.Fleet.Redis",
   # each world of the checker of the pool after a move is a group
   "Haskoin.Store.Fleet.Leaving",
   # each bootstrap from the peers of a chain is a group with a pod of
