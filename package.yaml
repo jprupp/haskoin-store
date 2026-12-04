@@ -206,8 +206,12 @@ tests:
       - -threaded
       - -rtsopts
       # -T lets the memory test read the heap size; -M4g makes a runaway
-      # test fail with heap overflow instead of exhausting the machine
-      - '"-with-rtsopts=-N4 -T -M4g"'
+      # test fail with heap overflow instead of exhausting the machine.
+      # -qg collects garbage on one thread: haskell-dev runs sixteen of
+      # these processes at once on twelve cores, where the threads of a
+      # parallel collection only wait for each other (a gate took a tenth
+      # less processor time with it, and as long)
+      - '"-with-rtsopts=-N4 -T -M4g -qg"'
     dependencies:
       - haskoin-store
       - hspec ^>= 2.11.18
