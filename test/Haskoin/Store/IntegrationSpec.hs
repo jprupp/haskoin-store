@@ -303,6 +303,7 @@ serverSpec _ = do
   it "reports a price service that does not answer, and stays healthy" pricesTest
   it "refuses a list longer than the cap, and caps a page of the mempool" capsTest
   it "answers the largest requests that the production servers see" productionTest
+  it "lists no transaction of a history whose days are outside the chain" historyRangeTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -2873,6 +2874,18 @@ capsTest env = withTestLogger $ \logger -> do
       listening $ \(sock, server) ->
         withAsync (runWebSocket (webConfig logger env.store) {limits} sock) $ \web -> link web >> go server
 
+-- | A history of Blockchain.info for days before the first block, or after
+-- the last, is empty: it was the whole history of the address.
+historyRangeTest :: Env -> IO ()
+historyRangeTest env = do
+  today <- utctDay <$> getCurrentTime
+  let day d = formatTime defaultTimeLocale "%d-%m-%Y" (addDays d today)
+      history s e = "/blockchain/export-history?active=" <> cs env.miner <> "&start=" <> s <> "&end=" <> e
+  plainJSON env (history (day 5) (day 6)) `shouldReturn` toJSON ([] :: [Value])
+  plainJSON env (history "01-01-1990" "02-01-1990") `shouldReturn` toJSON ([] :: [Value])
+  -- the days of the chain still list its transactions
+  (not . null . arr <$> plainJSON env (history (day (-1)) (day 1))) `shouldReturn` True
+
 -- | The largest lists and pages that clients sent the production servers
 -- in a day (4 to 5 December 2026: 210 addresses, 100 transaction ids, 144
 -- heights, 20 addresses of a wallet with a filter, a limit of 10,000 and
@@ -2941,6 +2954,7 @@ pricesTest env = do
     key k = \case
       Object o -> KeyMap.lookup (Key.fromText k) o
       _ -> Nothing
+
 -- | A list one item longer than the cap of a server with the default
 -- limits ('maxFullItemCount'). Only heights fit in the head of a request:
 -- 5,001 addresses or ids do not, and a form posted to a route has the

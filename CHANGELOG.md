@@ -837,6 +837,9 @@ that the node's `-rpcwhitelist` refused one of them.
   them, so that its own decoder, which reads 32 bytes, could not read it.
   Nothing decoded it. A test now reads back every full key of the
   database (`Haskoin.Store.Database.KeysSpec`).
+
+- `/blockchain/export-history` for days after the last block, or before
+  the first, listed every transaction of the wallet; it lists none.
 - **No wrong prevouts after a reorganisation between two blocks of one
   parent of the same shape.** The checksum of an undo record in the
   node's files is the hash of the parent's hash and of the undo data

@@ -481,6 +481,8 @@ pageFor offset n = fromIntegral (max 16 (min 1000 (offset + n)))
 -- answer holds every transaction of the range, so a range of more
 -- transactions than 'maxFullItemCount' is refused ('checkNamed'), once
 -- one more than that is known, before the body of any transaction is read.
+-- The range is of whole days, @start@ to the end of @end@; one outside the
+-- chain has no transaction.
 binfoHistory :: WebState -> Api.BinfoHistoryRequest -> IO [BinfoHistory]
 binfoHistory st r =
   withMetrics st (.binfoExportHistory) $ do
@@ -492,15 +494,19 @@ binfoHistory st r =
     let xaddrs = HashSet.fromList $ concatMap (map get_addr) (HashMap.elems xbals)
         aaddrs = xaddrs <> addrs
         cur = price'.fifteen
-        cs' = conduits (HashMap.toList xbals) addrs endM
     let most = st.config.limits.maxFullItemCount
         capped = if most == 0 then mapC id else takeC (fromIntegral most + 1)
-    refs <-
-      runConduit $
-        joinDescStreams txRefKey cs'
-          .| takeWhileC (is_newer startM)
-          .| capped
-          .| sinkList
+    refs <- case (startM, endM) of
+      (Just first, Just final) ->
+        runConduit $
+          joinDescStreams txRefKey (conduits (HashMap.toList xbals) addrs (Just final))
+            .| takeWhileC (is_newer first)
+            .| capped
+            .| sinkList
+      -- a range that ends before the first block or begins after the
+      -- last has no transaction; the walk once ran from the newest
+      -- transaction or down to the oldest, and listed every one
+      _ -> return []
     checkNamed st "transactions" (length refs)
     txs <- catMaybes <$> mapM get_transaction refs
     let times = map (\Transaction {..} -> timestamp) txs
@@ -511,12 +517,10 @@ binfoHistory st r =
     rates <- map (.price) <$> getRates logger net session st.prices url code times
     return (zipWith (convert cur aaddrs) txs (rates <> repeat 0.0))
   where
-    is_newer
-      (Just BlockData {height = bh})
-      TxRef {block = BlockRef {height = th}} =
-        bh <= th
-    is_newer Nothing TxRef {} = True
-    is_newer _ _ = undefined
+    -- the walk starts at a block, so it meets no transaction of the mempool
+    is_newer BlockData {height = bh} = \case
+      TxRef {block = BlockRef {height = th}} -> bh <= th
+      TxRef {block = MemRef {}} -> error "binfoHistory: a transaction of the mempool in a walk from a block"
     get_addr = (.balance.address)
     get_transaction TxRef {txid = h} =
       C.getTransaction st.query h
