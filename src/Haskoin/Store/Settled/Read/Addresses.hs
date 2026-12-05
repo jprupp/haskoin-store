@@ -59,11 +59,22 @@
 -- output that has the key and pays another address is left out, and the
 -- reader says that the record is shared. "Haskoin.Store.Settled.Read"
 -- then answers from the exact path.
+--
+-- The manifest lists the keys whose record two scripts share
+-- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact
+-- path"). The record of any other key holds the outputs of one script.
+-- Whose script that is, 'recordWitness' tells from one output of the
+-- record: an address that no settled block pays can have the key of one
+-- that some block pays, and must not get its history.
 module Haskoin.Store.Settled.Read.Addresses
   ( Records (..),
     findRecords,
+    hasRecord,
     settledTotals,
     settledHistory,
+    recordNumbers,
+    historyPiece,
+    recordWitness,
     txRefs,
     checkedTxRefs,
     foreignOutput,
@@ -79,7 +90,7 @@ where
 import Haskoin.Store.Attempt qualified as Attempt
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
-import Control.Monad (forM, unless)
+import Control.Monad (forM, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Short (ShortByteString)
 import Data.ByteString.Short qualified as BSS
@@ -103,6 +114,7 @@ import Haskoin.Store.NodeFiles (File)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
 import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..))
 import Haskoin.Store.Settled.Read.Index
+import Haskoin.Store.Settled.Read.History (Numbers (..), noMore)
 import Haskoin.Store.Settled.Read.Txs (SettledTx (..), readTx)
 import Haskoin.Block.Common (BlockHeight)
 import Haskoin.Store.Data (BlockRef (..), TxRef (..))
@@ -129,6 +141,12 @@ findRecords index key = do
   where
     findIn kind sorted = orDefect AddressFile =<< Attempt.io (findAddress kind sorted.keys sorted.file key)
 
+-- | Whether an address file has a record of the key.
+hasRecord :: Records -> Bool
+hasRecord records = case (records.base, records.recent) of
+  (Nothing, Nothing) -> False
+  _ -> True
+
 -- | The totals of an address in the settled blocks: all zero for an
 -- address that none pays.
 settledTotals :: Records -> Either String Totals
@@ -140,13 +158,122 @@ settledTotals records = fromMaybe zero <$> joinTotals (startOf records.base) (st
 -- | The numbers of the transactions of the history of an address that a
 -- page wants, newest first: those of the recent record, then those of the
 -- base record.
+--
+-- A page from the newest entry takes the count of the recent history
+-- from the start of its record, and asks each record only for its part
+-- of the page: so a page deep in a long history does not decode the
+-- recent numbers that it skips. A page from a transaction does not know
+-- how many recent numbers are at or below it, and asks the recent
+-- record for the numbers that it skips too ('newestOfBoth').
 settledHistory :: Index -> Records -> Page -> Lookup [Word32]
-settledHistory index records = newestOfBoth (pageIn index.addresses.recent records.recent)
-      (pageIn (Just index.addresses.base) records.base)
+settledHistory index records page = case page.from of
+  Nothing -> do
+    let recentCount = maybe 0 (\found -> found.start.txCount) records.recent
+        skip = max 0 page.skip
+        limit = max 0 page.limit
+        inRecent = min limit (max 0 (recentCount - skip))
+    newer <- if inRecent > 0 then recent page {skip, limit = inRecent} else pure []
+    older <-
+      if limit > length newer
+        then base page {skip = max 0 (skip - recentCount), limit = limit - length newer}
+        else pure []
+    pure (newer <> older)
+  Just _ -> newestOfBoth recent base page
   where
-    pageIn file found page = case (,) <$> file <*> found of
+    recent = pageIn index.addresses.recent records.recent
+    base = pageIn (Just index.addresses.base) records.base
+    pageIn file found wanted = case (,) <$> file <*> found of
       Nothing -> pure []
-      Just (sorted, record) -> orDefect AddressFile =<< Attempt.io (historyNumbers sorted.file record page)
+      Just (sorted, record) -> orDefect AddressFile =<< Attempt.io (historyNumbers sorted.file record wanted)
+
+-- | How many numbers of a history 'recordNumbers' reads at a time: four
+-- blocks of the history, about 20 kB of the file at most.
+historyPiece :: Int
+historyPiece = 4096
+
+-- | The history of an address in the settled blocks, at or below a
+-- transaction number when one is given, pieces of so many numbers at a
+-- time ("Haskoin.Store.Settled.Read.History"): 'historyPiece', or fewer
+-- in a test of where pieces end. Each piece is checked to fall below the
+-- one before: the join of histories depends on it.
+recordNumbers :: Int -> Index -> Records -> Maybe Word32 -> Numbers Lookup
+recordNumbers size index records from = piece 0 Nothing
+  where
+    piece rank before = Numbers $ do
+      when (size <= 0) $ defect AddressFile "a history is read in pieces of no number"
+      numbers <- settledHistory index records Page {from, skip = rank, limit = size}
+      unless (falling (maybe id (:) before numbers)) $
+        defect AddressFile "the history of an address record does not fall"
+      pure $ case numbers of
+        [] -> Nothing
+        _ | length numbers < size -> Just (numbers, noMore)
+        _ -> Just (numbers, piece (rank + size) (lastOf numbers))
+    falling numbers = and (zipWith (>) numbers (drop 1 numbers))
+    lastOf = foldl (\_ number -> Just number) Nothing
+
+-- | The script of an output that a record names: the newest unspent
+-- output of the recent record or of the base record, or else an output
+-- of the base that the recent record spends, or else the first output
+-- with the key of the oldest transactions of the history. Every record
+-- has one: a history starts with a transaction that pays the address.
+-- With a key that the manifest does not list, the record holds the
+-- outputs of one script, and this is it.
+--
+-- It costs a read of a transaction, and rarely more: on Bitcoin Cash a
+-- transaction can spend an output of a later one of its block, so the
+-- oldest numbers of a history that has no unspent output can be spends.
+-- A record whose outputs do not have its key is a defect of the file.
+recordWitness :: Confirmed -> KeyOf -> AddressKey -> Records -> Lookup ByteString
+recordWitness confirmed keyOf key records = do
+  recentUnspent <- newestOf index.addresses.recent records.recent
+  baseUnspent <- newestOf (Just index.addresses.base) records.base
+  recentSpent <- spentOf index.addresses.recent records.recent
+  case recentUnspent <> baseUnspent <> recentSpent of
+    output : _ -> scriptOf output
+    [] -> case oldest of
+      Just (file, found) -> fromHistory file found (found.start.txCount - historyPiece)
+      Nothing -> defect AddressFile "a record has neither a base part nor a recent part"
+  where
+    index = confirmed.index
+    -- The record that holds the oldest transactions of the history
+    oldest = case (records.base, records.recent) of
+      (Just found, _) -> Just (index.addresses.base.file, found)
+      (Nothing, Just found) -> (\sorted -> (sorted.file, found)) <$> index.addresses.recent
+      (Nothing, Nothing) -> Nothing
+    newestOf file found = case (,) <$> file <*> found of
+      Just (sorted, record)
+        | record.start.unspentCount > 0 ->
+            orDefect AddressFile =<< Attempt.io (unspentOutputs sorted.file record (newest 1))
+      _ -> pure []
+    spentOf file found = case (,) <$> file <*> found of
+      Just (sorted, record)
+        | record.start.spentCount > 0 ->
+            take 1 <$> (orDefect AddressFile =<< Attempt.io (spentOutputs sorted.file record))
+      _ -> pure []
+    scriptOf output = do
+      tx <- readTx confirmed AddressFile output.tx
+      case drop (fromIntegral (output.position - tx.firstOutput)) tx.tx.outputs of
+        txOut : _ | output.position >= tx.firstOutput && keyOf txOut.script == Just key -> pure txOut.script
+        _ ->
+          defect AddressFile $
+            printf "output %d of transaction %d does not have the key of its record" output.position output.tx
+    -- The oldest numbers of a record, a piece at a time from the oldest,
+    -- until a transaction pays the key
+    fromHistory file found rank = do
+      when (rank + historyPiece <= 0) $
+        defect AddressFile "no transaction of the history of a record pays its key"
+      let from = max 0 rank
+      numbers <- orDefect AddressFile =<< Attempt.io
+            (historyNumbers file found Page {from = Nothing, skip = from, limit = rank + historyPiece - from})
+      paying <- firstPaying (reverse numbers)
+      maybe (fromHistory file found (rank - historyPiece)) pure paying
+    firstPaying = \case
+      [] -> pure Nothing
+      number : later -> do
+        tx <- readTx confirmed AddressFile number
+        case [txOut.script | txOut <- tx.tx.outputs, keyOf txOut.script == Just key] of
+          script : _ -> pure (Just script)
+          [] -> firstPaying later
 
 -- | Transactions by their numbers, each by its id and its place in the
 -- chain, in the order of the numbers.

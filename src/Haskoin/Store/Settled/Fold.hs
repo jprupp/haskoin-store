@@ -44,7 +44,10 @@
 --    current generation reads each as no spender: its number is not
 --    below the count of transactions of that generation.
 -- 4. The new recent files, under names that hold the next generation.
--- 5. The manifest of the next generation.
+-- 5. The manifest of the next generation, with the keys of the exact
+--    path of before and those that the blocks of the fold add
+--    ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact
+--    path"), which the caller finds ('Haskoin.Store.Settled.Read.sharedBy').
 --
 -- Then the caller names the next generation in the database, in the
 -- batch that takes the blocks out of it
@@ -83,6 +86,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import Data.List (isPrefixOf, partition, sort)
+import Data.Set qualified as Set
 import Data.Serialize (runGet)
 import Data.Serialize.Get (getWord64be, remaining)
 import Data.Word (Word32, Word64)
@@ -167,6 +171,11 @@ data Facts = Facts
     spenders :: ![(Word64, Word32)],
     -- | each output of theirs that has an address, in any order
     funded :: ![(AddressKey, Output)],
+    -- | The address keys of their outputs, each with the whole SHA-256 of
+    -- the script of the address ('Haskoin.Store.Settled.Scan.AddressKey.addressDigest'),
+    -- each pair once, in any order: two scripts of one key make it a key
+    -- of the exact path.
+    digests :: ![(AddressKey, ByteString)],
     -- | each output with an address that they spend, with the number of
     -- its spender, in any order
     spent :: ![(AddressKey, (Output, Word32))]
@@ -185,12 +194,14 @@ journalPath folder = folder </> "fold-journal"
 
 -- | Writes the files of the generation after the one of a manifest, with
 -- the blocks of a fold on top: see the head of the module. Gives its
--- manifest, which is on the drive, as all its files are. The action is
--- told each step when it is done. A fold whose records cannot be written
--- ends with the reason; the next fold, or the next start, undoes what it
--- wrote.
-foldFiles :: FilePath -> Word64 -> Manifest -> Facts -> (FoldStep -> IO ()) -> IO (Either String Manifest)
-foldFiles folder current before facts tell = runAttempt $ do
+-- manifest, which is on the drive, as all its files are. The keys given
+-- are those that the blocks add to the keys of the exact path. The action
+-- is told each step when it is done. A fold whose records cannot be
+-- written ends with the reason; the next fold, or the next start, undoes
+-- what it wrote.
+foldFiles ::
+  FilePath -> Word64 -> Manifest -> Facts -> [AddressKey] -> (FoldStep -> IO ()) -> IO (Either String Manifest)
+foldFiles folder current before facts added tell = runAttempt $ do
   top <- case reverse facts.blocks of
     block : _ -> pure block
     [] -> failWith "a fold of no block"
@@ -240,7 +251,7 @@ foldFiles folder current before facts tell = runAttempt $ do
             spenders = before.spenders,
             txids = SortedFiles {base = before.txids.base, recent = Just txidFiles},
             addresses = SortedFiles {base = before.addresses.base, recent = Just addressFiles},
-            exactKeys = before.exactKeys
+            exactKeys = Set.toAscList (Set.fromList (before.exactKeys <> added))
           }
   io (writeDurably (manifestOf folder next) (encodeManifest after) >> syncFolder folder >> tell ManifestWritten)
   pure after

@@ -39,12 +39,19 @@
 --   settled files, without the settled outputs that the tip layer or the
 --   pool spends ('mergedUnspent', 'mergedHistory', rules 4 and 5).
 --
--- A page is cut once, after the join: the pool and the tip layer are
--- asked for as many entries as the offset and the limit together, the
--- settled files as many again, and the offset and the limit are applied
--- to the joined list. Every entry of the tip layer is above every settled
--- one, so the joined list is in the order of the store, and a page that
--- starts in the tip layer and ends in the settled files is exact.
+-- A page of unspent outputs is cut once, after the join: the pool and
+-- the tip layer are asked for as many entries as the offset and the limit
+-- together, the settled files as many again, and the offset and the
+-- limit are applied to the joined list. Every entry of the tip layer is
+-- above every settled one, so the joined list is in the order of the
+-- store, and a page that starts in the tip layer and ends in the settled
+-- files is exact.
+--
+-- A page of a history is cut the same way in the pool and the tip layer,
+-- and the settled files are asked only for the rest of it: they skip
+-- what of the offset the newer layers did not hold, and give what of the
+-- limit they did not fill. They skip it by rank, without reading the
+-- transactions that they skip ("Haskoin.Store.Settled.Read.History").
 --
 -- == What it does not answer from the settled files
 --
@@ -55,6 +62,8 @@ module Haskoin.Store.Database.Query.Settled
   ( layeredRead,
     layeredHeader,
     settledRead,
+    SettledRest (..),
+    settledRest,
     SettledFailure (..),
   )
 where
@@ -87,7 +96,6 @@ import Haskoin.Store.Data
     BlockRef (..),
     Spender,
     TxData (..),
-    TxRef (..),
     Unspent (..),
     XPubBal (..),
     XPubUnspent (..),
@@ -114,6 +122,7 @@ import Haskoin.Store.Settled.Read
   ( Failure,
     Generation,
     TxList (..),
+    TxPage (..),
     Want (..),
     describeFailure,
     unspentOrder,
@@ -384,8 +393,15 @@ settledRead g fold r pool =
           -- a page that starts at a settled transaction has nothing of the
           -- pool or of the tip layer
           upperPart <- if upper then base.getAddressesTxs as (deOffset limits) else pure []
-          lower <- settled (S.addressTxs g as Want {from, count = wanted limits})
-          pure (applyLimits limits (mergedHistory upperPart lower))
+          -- what of the page the newer layers fill, and what is left of
+          -- its offset and of its limit for the settled files, whose
+          -- entries are all older
+          let rest = settledRest limits upperPart
+          lower <-
+            if rest.left <= 0
+              then pure []
+              else settled (S.addressTxs g as TxPage {from, skip = rest.skip, limit = rest.left})
+          pure (mergedHistory rest.kept lower)
 
     -- Unspent outputs (rule 4): the pool and the tip layer, then the
     -- settled outputs that the tip layer and the pool do not spend
@@ -425,12 +441,43 @@ settledRead g fold r pool =
 
     -- The distinct transactions of addresses: those of the pool and of the
     -- tip layer, counted by the database, and those of the settled files,
-    -- which share none with them
+    -- which share none with them, counted without reading one
     addressesTxCount [] = pure 0
     addressesTxCount as = do
       upper <- base.getAddressesTxCount as
-      lower <- settled (S.addressTxs g as Want {from = Nothing, count = maxBound})
-      pure (upper + fromIntegral (length (nubOrd (map (.txid) lower))) :: Word32)
+      lower <- settled (S.addressTxCount g as)
+      pure (upper + fromIntegral lower :: Word32)
+
+-- | What of a page of a history the newer layers fill, and what is left
+-- of it for the settled files, whose entries are all older.
+data SettledRest a = SettledRest
+  { -- | the entries of the newer layers that are on the page
+    kept :: ![a],
+    -- | how many settled entries the page skips
+    skip :: !Int,
+    -- | how many settled entries the page takes at most
+    left :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | The cut of a page of a history between the newer layers and the
+-- settled files, from the entries that the newer layers gave for the
+-- page with its offset folded into its limit ('deOffset'). The page is
+-- then the kept entries, and the settled entries after the first @skip@,
+-- @left@ of them at most: the same as the page of the newer entries and of the
+-- settled ones all together ('applyLimits'), with no settled entry read
+-- for the offset.
+settledRest :: Limits -> [a] -> SettledRest a
+settledRest limits newer =
+  SettledRest
+    { kept,
+      skip = max 0 (fromIntegral limits.offset - length newer),
+      left = case limits.limit of
+        0 -> maxBound
+        n -> fromIntegral n - length kept
+    }
+  where
+    kept = applyLimits limits newer
 
 -- | A transaction with other spenders of its outputs in the chain.
 withChainSpenders :: TxData -> IntMap.IntMap Spender -> TxData

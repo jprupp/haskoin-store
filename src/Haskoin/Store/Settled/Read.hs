@@ -36,12 +36,17 @@
 -- are those of its module @Haskoin.Indexer.Answers@, without its tip
 -- layer and its mempool.
 --
--- A list of an address is asked for with a t'Want': where it starts, and
--- how many entries at least. The reader of the store asks for as many as
--- the offset and the limit of a page together, and cuts the page after
--- it joined the tip layer and the pool: the settled entries are the
--- oldest, so they come last, and a page that starts in the tip layer and
--- ends here is cut as one list.
+-- The history of addresses is asked for with a t'TxPage': where it
+-- starts, how many transactions to skip, and how many to give. The
+-- reader of the store skips what the pool and the tip layer gave, which
+-- are newer, and asks for the rest of the page. The history is made of
+-- transaction numbers, which are in the order of the chain: the
+-- histories of several addresses are joined on them, the offset is
+-- skipped by rank, and only the transactions of the page are read, for
+-- their ids ("Haskoin.Store.Settled.Read.History"). The unspent outputs
+-- are asked for with a t'Want': where the list starts, and how many
+-- outputs at least; the reader of the store cuts the page after it
+-- joined the tip layer and the pool.
 --
 -- == Two scripts with one key
 --
@@ -52,26 +57,27 @@
 -- 2^96 attempts, but a search for two scripts that share a key takes
 -- 2^48: anyone can make two addresses of his own that do. The rule:
 --
--- 1. Every output that a list reads is compared with the address asked by
---    its address, which is how the store indexes an output, and not by
---    its key. A transaction of a history is read anyway, to give its id:
---    its outputs are compared too.
--- 2. An output that has the key and pays another address shows that the
---    record is shared. The answer is then computed again on the exact
---    path ('exactAddress'): every transaction of the record is read, with
---    the outputs that it spends, and only what pays or spends the address
---    asked is kept. Its balance is computed from what is kept.
--- 3. The balance alone is the start of the record, with no transaction
---    read. It is not checked: for a shared record it is the sum of both
---    addresses. A list question on that address finds it.
---
--- So a list is exact whenever one of the outputs it reads shows the
--- sharing. It is not when the page holds only transactions that spend
--- from the other address and pay neither: no output of them has the key.
--- An exact balance and an exact list in every case need the build to say
--- which keys are shared: the scan would keep the whole hash of each
--- script beside its key, and the address step compare them. That is not
--- written (@docs\/settled-api.md@, "Two scripts with one key").
+-- 1. The manifest lists the keys of the exact path: those that two
+--    scripts of the settled blocks share, and those whose record holds
+--    two transactions of one id ("Haskoin.Store.Settled.Files.Manifest").
+--    For such a key, every answer is made on the exact path
+--    ('exactAddress'): every transaction of the record is read, with the
+--    outputs that it spends, and only what pays or spends the address
+--    asked is kept. Its balance is counted from what is kept.
+-- 2. The record of any other key holds the outputs of one script. Its
+--    history and its count are those of the record, once one of its
+--    outputs shows that the script is the address asked
+--    ('recordWitness'): an address that no settled block pays can have
+--    the key of one that a block pays, and has no history.
+-- 3. A list of unspent outputs compares each output with the address
+--    asked, by its address and not by its key, as before the manifest
+--    listed the keys: an output that pays another address sends the
+--    answer to the exact path.
+-- 4. The balance of a key that is not listed is the start of the record,
+--    with no transaction read. For an address that no settled block pays
+--    and that has the key of one that a block pays, it is the balance of
+--    the other: the one case that is not exact
+--    (@docs\/settled-api.md@, "Two scripts with one key").
 module Haskoin.Store.Settled.Read
   ( -- * A generation
     Generation (..),
@@ -102,16 +108,20 @@ module Haskoin.Store.Settled.Read
     unspentAt,
 
     -- * Addresses
+    TxPage (..),
+    everyTx,
     Want (..),
     wantAll,
     balance,
     balances,
     addressTxs,
+    addressTxCount,
     addressUnspents,
     unspentOrder,
     exactAddress,
     Exact (..),
     Numbered (..),
+    sharedBy,
 
     -- * Failures
     Failure (..),
@@ -121,14 +131,16 @@ module Haskoin.Store.Settled.Read
   )
 where
 
-import Control.Monad (unless)
+import Control.Monad (join, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as BSS
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
-import Data.List (sortBy)
+import Data.List (sortBy, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Ord (Down (..), comparing)
 import Data.Serialize (encode)
 import Data.Bits ((.|.))
@@ -154,15 +166,20 @@ import Haskoin.Store.Settled.Read.Addresses
   ( KeyOf,
     Records (..),
     UnspentOutput (..),
-    checkedTxRefs,
     findRecords,
+    hasRecord,
+    historyPiece,
+    recordNumbers,
+    recordWitness,
     settledHistory,
     settledTotals,
     settledUnspent,
+    txRefs,
     unspentTxs,
   )
 import Haskoin.Store.Settled.Read.Blocks (TxList (..), blockData, blockRawTxs, blockTxs)
 import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..), settledOnly, settledTxidsIn)
+import Haskoin.Store.Settled.Read.History (Numbers (..), distinctCount, distinctPage, noMore)
 import Haskoin.Store.Settled.Read.Index
   ( Failure (..),
     Index (..),
@@ -184,7 +201,7 @@ import Haskoin.Store.Settled.Read.Index
 import Haskoin.Store.Settled.Read.Txs
   (SettledTx (..), findTx, fullTx, fullTxs, prevsMany, readTx, spendersFrom)
 import Haskoin.Store.Settled.Files.Txids (idPrefix)
-import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressDigest, addressKey)
 import Text.Printf (printf)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxOut (..))
@@ -200,7 +217,14 @@ data Generation = Generation
     -- | The address key of an output script: 'addressKey' of the
     -- network, as the build computed it. A test gives another, to make
     -- two scripts share a key.
-    keyOf :: KeyOf
+    keyOf :: KeyOf,
+    -- | The keys of the exact path, from the manifest: see the head of
+    -- the module. A test that makes two scripts share a key lists it.
+    exactKeys :: !(Set AddressKey),
+    -- | How many numbers of a history a join reads at a time:
+    -- 'historyPiece'. A test gives fewer, so that its short histories end
+    -- pieces.
+    pieceSize :: !Int
   }
 
 -- | Opens the settled files of a folder, on the block files of the node
@@ -238,7 +262,14 @@ withGeneration settled folder action =
 
 -- | The generation of an index that is open.
 generationOf :: Index -> Generation
-generationOf index = Generation {index, chain = settledOnly index, keyOf = addressKey index.network}
+generationOf index =
+  Generation
+    { index,
+      chain = settledOnly index,
+      keyOf = addressKey index.network,
+      exactKeys = Set.fromList index.manifest.exactKeys,
+      pieceSize = historyPiece
+    }
 
 -- | The last settled block: its height and its hash.
 settledTop :: Generation -> (BlockHeight, BlockHash)
@@ -448,7 +479,8 @@ keyOf generation address = addressToScriptBS address >>= generation.keyOf
 
 -- | The balance of an address in the settled blocks, or 'Nothing' for an
 -- address that no settled block pays: the start of its record, with one
--- read of each address file. See the head of the module for an address
+-- read of each address file. For a key of the exact path, the balance is
+-- counted on the exact path. See the head of the module for an address
 -- that shares its record.
 balance :: Generation -> Address -> IO (Either Failure (Maybe Balance))
 balance generation address = runLookup (balanceOf generation address)
@@ -463,45 +495,143 @@ balances generation addresses = runLookup (inParallel generation.index (balanceO
 balanceOf :: Generation -> Address -> Lookup (Maybe Balance)
 balanceOf generation address = case keyOf generation address of
   Nothing -> pure Nothing
-  Just key -> do
-    records <- findRecords generation.index key
-    if not (isJust records.base || isJust records.recent)
-      then pure Nothing
-      else do
-        totals <- orDefect AddressFile (settledTotals records)
-        pure
-          ( Just
-              Balance
-                { address,
-                  confirmed = totals.balance,
-                  unconfirmed = 0,
-                  utxo = totals.unspentCount,
-                  txs = totals.txCount,
-                  received = totals.received
-                }
-          )
+  Just key
+    | key `Set.member` generation.exactKeys -> do
+        exact <- exactAddress generation key address
+        pure (if null exact.history then Nothing else Just exact.totals)
+    | otherwise -> do
+        records <- findRecords generation.index key
+        if not (hasRecord records)
+          then pure Nothing
+          else do
+            totals <- orDefect AddressFile (settledTotals records)
+            pure
+              ( Just
+                  Balance
+                    { address,
+                      confirmed = totals.balance,
+                      unconfirmed = 0,
+                      utxo = totals.unspentCount,
+                      txs = totals.txCount,
+                      received = totals.received
+                    }
+              )
+
+-- | Which transactions of the history of addresses a page wants. A
+-- history is newest first.
+data TxPage = TxPage
+  { -- | Only the transactions at or below this place in the chain.
+    -- 'Nothing', or a place above the last settled block, for the
+    -- newest.
+    from :: !(Maybe BlockRef),
+    -- | how many transactions to leave out first, from there
+    skip :: !Int,
+    -- | how many transactions at most, after them; 'maxBound' for all
+    limit :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | Every transaction of a history.
+everyTx :: TxPage
+everyTx = TxPage {from = Nothing, skip = 0, limit = maxBound}
 
 -- | The transactions of addresses in the settled blocks, newest first,
--- each once: so many from where the list starts, as t'Want' says.
-addressTxs :: Generation -> [Address] -> Want -> IO (Either Failure [TxRef])
-addressTxs generation addresses want = runLookup $ case numberAt generation.chain want.from of
+-- each once: the page that a t'TxPage' says.
+--
+-- The histories are joined on their transaction numbers, which are in
+-- the order of the chain, and the offset is skipped by rank: only the
+-- transactions of the page are read, for their ids. One address skips
+-- with the table of the blocks of its record; several decode the
+-- numbers of the offset of each, a piece at a time, and hold no more
+-- than a piece of each ("Haskoin.Store.Settled.Read.History").
+addressTxs :: Generation -> [Address] -> TxPage -> IO (Either Failure [TxRef])
+addressTxs generation addresses page = runLookup $ case numberAt generation.chain page.from of
   Just Nothing -> pure []
+  _ | page.limit <= 0 -> pure []
   bound -> do
-    let from = maybe Nothing id bound
-    lists <- inParallel generation.index (txsOf from)
-          (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
-    pure (take want.count (nubOrdOn (\ref -> ref.txid) (sortBy (comparing (Down . refKey)) (concat lists))))
-  where
-    refKey ref = (ref.block, Down ref.txid)
-    txsOf from (key, address) = do
+    let from = join bound
+    numbers <- case askedOf generation addresses of
+      [one] ->
+        historyOf generation from one >>= \case
+          NoHistory -> pure []
+          Listed listed -> pure (take page.limit (drop page.skip (onePerId [listed])))
+          InRecord records ->
+            settledHistory generation.index records Page {from, skip = page.skip, limit = page.limit}
+      asked -> distinctPage page.skip page.limit =<< opened generation from asked
+    txRefs generation.chain numbers
+
+-- | The count of the distinct transactions of addresses in the settled
+-- blocks. The count of one address is the one of its record. Those of
+-- several are joined on their numbers, as 'addressTxs' joins them, and no
+-- transaction is read.
+addressTxCount :: Generation -> [Address] -> IO (Either Failure Word64)
+addressTxCount generation addresses = runLookup $ case askedOf generation addresses of
+  [one] ->
+    historyOf generation Nothing one >>= \case
+      NoHistory -> pure 0
+      Listed listed -> pure (fromIntegral (length (onePerId [listed])))
+      InRecord records -> (\totals -> totals.txCount) <$> orDefect AddressFile (settledTotals records)
+  asked -> fromIntegral <$> (distinctCount =<< opened generation Nothing asked)
+
+-- | The keys of addresses, each address once. An address with no script
+-- has no key, and no history.
+askedOf :: Generation -> [Address] -> [(AddressKey, Address)]
+askedOf generation addresses =
+  nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]]
+
+-- | Where the history of an address is in the settled blocks.
+data History
+  = -- | nowhere: no record has its key, or the record is of another
+    -- address
+    NoHistory
+  | -- | Its transactions, newest first, read on the exact path: its key
+    -- is one of the exact path.
+    Listed ![(Word32, TxHash)]
+  | -- | Its record, of a key that the manifest does not list: every
+    -- number of the record is one of its transactions.
+    InRecord !Records
+
+-- | Where the history of an address is, at or below a transaction number
+-- when one is given: see the head of the module. A key of the exact path
+-- reads the whole record. Of a record of another key, one output is read,
+-- to see that it pays the address ('recordWitness').
+historyOf :: Generation -> Maybe Word32 -> (AddressKey, Address) -> Lookup History
+historyOf generation from (key, address)
+  | key `Set.member` generation.exactKeys = do
+      exact <- exactAddress generation key address
+      pure (Listed [(number, ref.txid) | (number, ref) <- exact.history, maybe True (number <=) from])
+  | otherwise = do
       records <- findRecords generation.index key
-      numbers <- settledHistory generation.index records Page {from, skip = 0, limit = want.count}
-      refs <- checkedTxRefs generation.chain generation.keyOf (Just (key, address)) numbers
-      if any snd refs
-        then do
-          exact <- exactAddress generation key address
-          pure [ref | (number, ref) <- exact.history, maybe True (number <=) from]
-        else pure (map fst refs)
+      if not (hasRecord records)
+        then pure NoHistory
+        else do
+          script <- recordWitness generation.chain generation.keyOf key records
+          pure $
+            if eitherToMaybe (scriptToAddressBS generation.index.network script) == Just address
+              then InRecord records
+              else NoHistory
+
+-- | The numbers of transactions read on the exact path, newest first,
+-- each id once, the newest of it. Two transactions have one id only in a
+-- chain before BIP 34, which let two coinbases be the same; the history
+-- of addresses gives each id once, as the store does. Every record that
+-- holds such a transaction has a key of the exact path, so the other
+-- histories of a join need no such care.
+onePerId :: [[(Word32, TxHash)]] -> [Word32]
+onePerId listed = map fst (nubOrdOn snd (sortOn (Down . fst) (concat listed)))
+
+-- | The histories of addresses, each with its first piece read, several
+-- at once, for a join: those with no transaction are left out. The
+-- histories read on the exact path are one, with each id once
+-- ('onePerId').
+opened :: Generation -> Maybe Word32 -> [(AddressKey, Address)] -> Lookup [([Word32], Numbers Lookup)]
+opened generation from asked = do
+  found <- inParallel generation.index (historyOf generation from) asked
+  let pieceOf records = (recordNumbers generation.pieceSize generation.index records from).next
+  firsts <- catMaybes <$> inParallel generation.index pieceOf [records | InRecord records <- found]
+  pure $ case onePerId [listed | Listed listed <- found] of
+    [] -> firsts
+    numbers -> (numbers, noMore) : firsts
 
 -- | The unspent outputs of addresses in the settled blocks, in the order
 -- of the store ('unspentOrder'), each once: so many at least from where
@@ -511,21 +641,23 @@ addressUnspents :: Generation -> [Address] -> Want -> IO (Either Failure [Unspen
 addressUnspents generation addresses want = runLookup $ case numberAt generation.chain want.from of
   Just Nothing -> pure []
   bound -> do
-    let from = maybe Nothing id bound
-    lists <- inParallel generation.index (unspentsOf from)
-          (nubOrdOn snd [(key, address) | address <- addresses, Just key <- [keyOf generation address]])
+    let from = join bound
+    lists <- inParallel generation.index (unspentsOf from) (askedOf generation addresses)
     pure (sortBy unspentOrder (concat lists))
   where
     network = generation.index.network
-    unspentsOf from (key, address) = do
-      records <- findRecords generation.index key
-      outputs <- settledUnspent generation.index records from want.count
-      (found, shared) <- unspentTxs generation.chain generation.keyOf key address outputs
-      if shared
-        then do
-          exact <- exactAddress generation key address
-          pure [unspentOf network output | output <- exact.unspent, maybe True (\top -> output.number <= top) from]
-        else pure [unspentOf network Numbered {number, output} | (number, output) <- found]
+    exactly from key address = do
+      exact <- exactAddress generation key address
+      pure [unspentOf network output | output <- exact.unspent, maybe True (\top -> output.number <= top) from]
+    unspentsOf from (key, address)
+      | key `Set.member` generation.exactKeys = exactly from key address
+      | otherwise = do
+          records <- findRecords generation.index key
+          outputs <- settledUnspent generation.index records from want.count
+          (found, shared) <- unspentTxs generation.chain generation.keyOf key address outputs
+          if shared
+            then exactly from key address
+            else pure [unspentOf network Numbered {number, output} | (number, output) <- found]
 
 -- | An unspent output, with the number of its transaction.
 data Numbered = Numbered
@@ -615,3 +747,32 @@ exactAddress generation key address = do
             then Just (number, TxRef {block = BlockRef {height = tx.height, position = tx.position}, txid = tx.txid},
                   paid :: Word64)
             else Nothing
+
+-- | The keys that outputs of new blocks make keys of the exact path, from
+-- the key of each output and the whole SHA-256 of its script
+-- ('addressDigest'), for a fold of these blocks onto a generation: a key
+-- with two digests among the outputs, and a key with one whose record in
+-- the generation is of another script ('recordWitness'). A key that the
+-- generation lists already is not given again.
+--
+-- It reads the records of the keys of the outputs, and one transaction
+-- for each that has one, several at once: about one read of each address
+-- file for each address that the blocks pay, and one transaction for
+-- each such address that the settled blocks paid too.
+sharedBy :: Generation -> [(AddressKey, ByteString)] -> IO (Either Failure [AddressKey])
+sharedBy generation outputs = runLookup $ do
+  let digests = Map.fromListWith Set.union [(key, Set.singleton digest) | (key, digest) <- outputs]
+      fresh = Map.filterWithKey (\key _ -> key `Set.notMember` generation.exactKeys) digests
+      (two, one) = Map.partition ((> 1) . Set.size) fresh
+  others <- catMaybes <$> inParallel generation.index other (Map.toList one)
+  pure (Map.keys two <> others)
+  where
+    other (key, digest) = do
+      records <- findRecords generation.index key
+      if not (hasRecord records)
+        then pure Nothing
+        else do
+          script <- recordWitness generation.chain generation.keyOf key records
+          let witness = addressDigest generation.index.network script
+          pure (if fmap Set.singleton witness == Just digest then Nothing else Just key)
+

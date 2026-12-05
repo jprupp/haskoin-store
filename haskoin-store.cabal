@@ -220,6 +220,7 @@ library
       Haskoin.Store.Settled.Read.Addresses
       Haskoin.Store.Settled.Read.Blocks
       Haskoin.Store.Settled.Read.Confirmed
+      Haskoin.Store.Settled.Read.History
       Haskoin.Store.Settled.Read.Index
       Haskoin.Store.Settled.Read.Txs
       Haskoin.Store.Settled.Scan.AddressKey
@@ -618,6 +619,7 @@ test-suite spec
       Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockReadSpec
+      Haskoin.Store.Bootstrap.Chains
       Haskoin.Store.Bootstrap.CoinsSpec
       Haskoin.Store.Bootstrap.Model
       Haskoin.Store.Bootstrap.NodeSpec
@@ -630,6 +632,7 @@ test-suite spec
       Haskoin.Store.ContainerSpec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.MergeSpec
+      Haskoin.Store.Database.Query.SettledSpec
       Haskoin.Store.Database.SlicesSpec
       Haskoin.Store.Database.StallsSpec
       Haskoin.Store.Database.VersionSpec
@@ -737,6 +740,7 @@ test-suite spec
       Haskoin.Store.Settled.Kernel.Sha256Spec
       Haskoin.Store.Settled.Kernel.SortSpec
       Haskoin.Store.Settled.Kernel.SpendSpec
+      Haskoin.Store.Settled.Read.HistorySpec
       Haskoin.Store.Settled.ReadModel
       Haskoin.Store.Settled.ReadSpec
       Haskoin.Store.Settled.RegtestAddresses

@@ -409,7 +409,7 @@ spec = describe "the fold of a store" $ do
         _ <- runWriter btcRegTest db quiet $ \wr -> do
           blocks <- foldedBlocks wr second.height
           facts <- foldFacts wr lower.indexDir manifest blocks
-          _ <- foldFiles lower.indexDir 0 manifest facts (\_ -> pure ()) >>= either fail pure
+          _ <- foldFiles lower.indexDir 0 manifest facts [] (\_ -> pure ()) >>= either fail pure
           foldDatabase wr second.height
         fmap (.generation) <$> Q.getSettled db `shouldReturn` Just 1
       doesFileExist (journalPath lower.indexDir) `shouldReturn` True

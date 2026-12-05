@@ -73,20 +73,22 @@ module Haskoin.Store.TipLayer.Fold
   )
 where
 
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, bracket, throwIO)
 import Control.Monad (foldM)
 import Control.Monad (forM, forM_, unless, when)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.ByteString qualified as B
 import Data.Map.Strict qualified as Map
+import Data.ByteString.Short (toShort)
 import Data.Serialize (decode, encode)
 import Data.Vector.Unboxed qualified as VU
 import Data.Word (Word32, Word64)
 import Database.RocksDB (flush)
 import Data.Set qualified as Set
-import Database.RocksDB.Query (deleteOpCF, insertOp)
+import Database.RocksDB.Query (deleteOpCF, insertOp, retrieve)
 import Haskoin
   ( Address,
     TxHash,
@@ -111,6 +113,8 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), heightCF)
 import Haskoin.Store.Database.Types
   ( BalVal (..),
     BlockFileVal (..),
+    BlockMode (..),
+    BlockModeKey (..),
     HeightKey (..),
     SettledKey (..),
     SettledVal (..),
@@ -127,8 +131,10 @@ import Haskoin.Store.Settled.Files.Txids (encodeTxid, idPrefix)
 import Haskoin.Store.Settled.Files.Txs (decodeTxPlace, txPlaceOffset, txPlaceSize)
 import Haskoin.Store.Settled.Fold (Facts (..), FoldStep, FoldedBlock (..), foldDone, foldFiles, manifestOf)
 import Haskoin.Store.Settled.Join (DriveRoom (..), joinFiles, partBytes, recentBytes, roomMargin)
-import Haskoin.Store.Settled.Read.Index (Index)
-import Haskoin.Store.Settled.Scan.AddressKey (addressKey)
+import Haskoin.Store.Settled.Generations (generationAt)
+import Haskoin.Store.Settled.Read (Generation (..), describeOpenFailure, openGenerationAt, sharedBy)
+import Haskoin.Store.Settled.Read.Index (Index (..), describeFailure)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..), addressDigest, addressKey, addressKeySize)
 import Haskoin.Store.Settled.Scan.BuildRecord (TxPlace (..))
 import Haskoin.Store.TipLayer.Rules (Delta, isNoDelta, negateDelta)
 import Haskoin.Store.NodeFiles (Place (..))
@@ -380,11 +386,12 @@ foldFacts wr folder manifest blocks =
     let ordered = reverse parts
     return
       Facts
-        { blocks = map (\(b, _, _, _, _) -> b) ordered,
-          txids = concatMap (\(_, x, _, _, _) -> x) ordered,
-          spenders = concatMap (\(_, _, x, _, _) -> x) ordered,
-          funded = concatMap (\(_, _, _, x, _) -> x) ordered,
-          spent = concatMap (\(_, _, _, _, x) -> x) ordered
+        { blocks = map (\(b, _, _, _, _, _) -> b) ordered,
+          txids = concatMap (\(_, x, _, _, _, _) -> x) ordered,
+          spenders = concatMap (\(_, _, x, _, _, _) -> x) ordered,
+          funded = concatMap (\(_, _, _, x, _, _) -> x) ordered,
+          digests = nubOrd (concatMap (\(_, _, _, _, _, x) -> x) ordered),
+          spent = concatMap (\(_, _, _, _, x, _) -> x) ordered
         }
   where
     r = writerReader wr
@@ -431,6 +438,13 @@ foldFacts wr folder manifest blocks =
               (k, o) <- zip [0 ..] tx.outputs,
               Just key <- [addressKey net o.script]
             ]
+          -- the key of the digest is its first bytes, as 'addressKey' takes them
+          digests =
+            [ (AddressKey (toShort (B.take addressKeySize digest)), digest)
+            | tx <- block.txs,
+              o <- tx.outputs,
+              Just digest <- [addressDigest net o.script]
+            ]
       spends <- fmap concat . forM (zip3 [0 ..] bd.txs block.txs) $ \(j, h, tx) ->
         if all ((== nullOutPoint) . (.outpoint)) tx.inputs
           then return []
@@ -450,7 +464,8 @@ foldFacts wr folder manifest blocks =
             txids,
             [(output, spender) | (output, spender, _) <- spends],
             funded,
-            [x | (_, _, Just x) <- spends]
+            [x | (_, _, Just x) <- spends],
+            digests
           )
             : parts
         )
@@ -497,8 +512,27 @@ prepareFold net r logger folder newFold tell =
         >>= maybe (throwIO (FilesFailed "the manifest of the current generation cannot be read")) return
     blocks <- foldedBlocks wr newFold
     facts <- foldFacts wr folder manifest blocks
-    _ <- foldFiles folder old.generation manifest facts tell >>= either (throwIO . FilesFailed) return
+    added <- withCurrent old.generation $ \generation -> do
+      unless (generation.index.manifest == manifest) $
+        throwIO (FilesFailed "the generation open is not the one that the database names")
+      sharedBy generation facts.digests >>= either (throwIO . FilesFailed . describeFailure) return
+    _ <- foldFiles folder old.generation manifest facts added tell >>= either (throwIO . FilesFailed) return
     planFold wr newFold
+  where
+    -- The current generation: that of the store when it has its
+    -- generations open, or else opened for the fold, on the block files
+    -- that the database names
+    withCurrent number go = case r.settled of
+      Just gens -> generationAt gens number >>= go
+      Nothing ->
+        retrieve r.db BlockModeKey >>= \case
+          Just (SharedFilesMode blocks _) ->
+            bracket
+              (openGenerationAt net folder (manifestOf folder number) blocks Nothing >>= either
+                (throwIO . FilesFailed . describeOpenFailure) return)
+              snd
+              (go . fst)
+          _ -> throwIO (FilesFailed "the database names no block files of a node for the settled files")
 
 -- | The end of a fold, in the batch of the block store: the plan of
 -- 'prepareFold' is written ('applyFold'), the database is flushed, and
