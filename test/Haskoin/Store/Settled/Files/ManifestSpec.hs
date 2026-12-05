@@ -7,18 +7,22 @@ module Haskoin.Store.Settled.Files.ManifestSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as BC
 import Data.Either (isLeft)
+import Data.ByteString.Short qualified as SBS
+import Data.List (isInfixOf)
 import Data.Maybe (fromJust, isNothing)
+import Data.Set qualified as Set
 import Haskoin.Store.Settled.Files.Manifest
 import Haskoin.Store.Settled.Hex (blockHash)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..))
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (Gen, arbitrary, chooseInt, elements, forAll, listOf1, oneof, (===))
+import Test.QuickCheck (Gen, arbitrary, chooseInt, elements, forAll, listOf, listOf1, oneof, vectorOf, (===))
 
 spec :: Spec
 spec = do
   describe "encodeManifest" $ do
-    it "writes an index with its recent files as 13 lines of text" $
+    it "writes an index with its recent files and two keys of the exact path as 14 lines of text" $
       encodeManifest withRecent `shouldBe` BC.unlines withRecentLines
     it "writes no line for the recent files of an index that the first build just wrote" $
       encodeManifest baseOnly `shouldBe` BC.unlines baseOnlyLines
@@ -35,7 +39,21 @@ spec = do
     it "refuses a file without a byte" $
       decodeManifest "" `shouldSatisfy` isLeft
     it "refuses another version of the format" $
-      decodeManifest (BC.unlines ("haskoin-store-manifest 2" : drop 1 baseOnlyLines)) `shouldSatisfy` isLeft
+      decodeManifest (BC.unlines ("haskoin-store-manifest 3" : drop 1 baseOnlyLines)) `shouldSatisfy` isLeft
+    it "refuses version 1, which lists no key of the exact path, and says to bootstrap again" $
+      either (\why -> "Bootstrap the store again" `isInfixOf` why) (const False)
+        (decodeManifest (BC.unlines ("haskoin-store-manifest 1" : drop 1 (filter (/= "exact-keys") baseOnlyLines))))
+        `shouldBe` True
+    it "refuses a manifest without the line of the keys of the exact path" $
+      decodeManifest (BC.unlines (filter (/= "exact-keys") baseOnlyLines)) `shouldSatisfy` isLeft
+    it "refuses keys of the exact path that do not rise" $
+      decodeManifest (BC.unlines (changed "exact-keys" ("exact-keys " <> keyOne <> " 0f4c2a1b9e8d7c6b5a493826")))
+        `shouldSatisfy` isLeft
+    it "refuses a key of the exact path that is there twice" $
+      decodeManifest (BC.unlines (changed "exact-keys" ("exact-keys " <> keyOne <> " " <> keyOne)))
+        `shouldSatisfy` isLeft
+    it "refuses a key of the exact path that is not 12 bytes" $
+      decodeManifest (BC.unlines (changed "exact-keys" "exact-keys 0f4c2a1b9e8d7c6b5a4938")) `shouldSatisfy` isLeft
     it "refuses a line that this version does not know" $
       decodeManifest (BC.unlines (init baseOnlyLines <> ["colour blue", "end"])) `shouldSatisfy` isLeft
     it "refuses a line that is there twice" $
@@ -70,7 +88,8 @@ spec = do
   where
     -- The lines of the manifest without recent files, with the line of
     -- this name replaced
-    changed label line = [if (label <> " ") `BC.isPrefixOf` l then line else l | l <- baseOnlyLines]
+    changed label line = [if (label <> " ") `BC.isPrefixOf` l || l == label then line else l | l <- baseOnlyLines]
+    keyOne = "0f4c2a1b9e8d7c6b5a493827"
 
 -- | The name of a file, which must be one that a manifest can hold.
 name :: String -> FileName
@@ -88,13 +107,14 @@ baseOnly =
       txs = name "txs.dat",
       spenders = name "spenders.dat",
       txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) Nothing,
-      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) Nothing
+      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) Nothing,
+      exactKeys = []
     }
 
 -- | The lines of 'baseOnly'.
 baseOnlyLines :: [ByteString]
 baseOnlyLines =
-  [ "haskoin-store-manifest 1",
+  [ "haskoin-store-manifest 2",
     "height 978060",
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
@@ -104,6 +124,7 @@ baseOnlyLines =
     "spenders spenders.dat",
     "txids-base txids.1 txids.1.keys 17870532408",
     "addresses-base addresses.1 addresses.1.keys 52204117730",
+    "exact-keys",
     "end"
   ]
 
@@ -119,13 +140,17 @@ withRecent =
       txs = name "txs.dat",
       spenders = name "spenders.dat",
       txids = SortedFiles (SortedFile (name "txids.1") (name "txids.1.keys") 17870532408) (Just (SortedFile (name "txids.2") (name "txids.2.keys") 20740512)),
-      addresses = SortedFiles (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730) (Just (SortedFile (name "addresses.2") (name "addresses.2.keys") 80112997))
+      addresses =
+        SortedFiles
+          (SortedFile (name "addresses.1") (name "addresses.1.keys") 52204117730)
+          (Just (SortedFile (name "addresses.2") (name "addresses.2.keys") 80112997)),
+      exactKeys = ["0f4c2a1b9e8d7c6b5a493827", "a1b2c3d4e5f60718293a4b5c"]
     }
 
 -- | The lines of 'withRecent'.
 withRecentLines :: [ByteString]
 withRecentLines =
-  [ "haskoin-store-manifest 1",
+  [ "haskoin-store-manifest 2",
     "height 978060",
     "block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
     "transactions 1489211034",
@@ -137,6 +162,7 @@ withRecentLines =
     "txids-recent txids.2 txids.2.keys 20740512",
     "addresses-base addresses.1 addresses.1.keys 52204117730",
     "addresses-recent addresses.2 addresses.2.keys 80112997",
+    "exact-keys 0f4c2a1b9e8d7c6b5a493827 a1b2c3d4e5f60718293a4b5c",
     "end"
   ]
 
@@ -154,7 +180,9 @@ manifests =
     <*> names
     <*> sortedFiles
     <*> sortedFiles
+    <*> (Set.toAscList . Set.fromList <$> listOf key)
   where
+    key = AddressKey . SBS.pack <$> vectorOf 12 arbitrary
     names = name <$> listOf1 (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "_-")) :: Gen FileName
     sortedFile = SortedFile <$> names <*> names <*> chooseInt (0, maxBound)
     sortedFiles = SortedFiles <$> sortedFile <*> oneof [pure Nothing, Just <$> sortedFile]

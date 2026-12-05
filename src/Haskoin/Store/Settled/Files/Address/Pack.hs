@@ -76,6 +76,16 @@
 -- 'Haskoin.Store.Settled.Files.Address.Build.bucketRecords' on buckets drawn
 -- at random.
 --
+-- == The keys of the exact path
+--
+-- The pass that sums the funding records of an address also compares
+-- the rest of the hash of their scripts, after the key: two rests are two
+-- scripts that share the key. It looks for the transactions that share
+-- their id with another too, which the caller gives: few chains have
+-- any. The key of either case goes to the list of t'Packed', for the
+-- manifest ("Haskoin.Store.Settled.Files.Manifest", "The keys of the
+-- exact path").
+--
 -- == Speed
 --
 -- One bucket of mainnet on one thread, 8.2 million funding records
@@ -96,6 +106,7 @@ module Haskoin.Store.Settled.Files.Address.Pack
     -- * A whole bucket
     packWhole,
     packedRecords,
+    packedWith,
   )
 where
 
@@ -109,7 +120,9 @@ import Data.Word (Word16, Word32, Word64, Word8, byteSwap16, byteSwap32, byteSwa
 import Foreign.Marshal.Alloc (allocaBytes, free, mallocBytes, reallocBytes)
 import Foreign.Marshal.Utils (copyBytes, moveBytes)
 import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
-import Foreign.Storable (peekByteOff, peekElemOff, pokeByteOff, pokeElemOff)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
+import Foreign.Storable (Storable, peekByteOff, peekElemOff, pokeByteOff, pokeElemOff)
 import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import Haskoin.Store.Settled.Files.Address.Build (fundingSize, historySize, unspentMark)
 import Haskoin.Store.Settled.Files.Address.Record (directoryEntrySize, historyBlockCount, historyBlockLength, maxStartSize, outputSize)
@@ -126,7 +139,10 @@ data Bucket = Bucket
     fundingCount :: !Int,
     histories :: !(Ptr Word8),
     -- | the count of the history records
-    historyCount :: !Int
+    historyCount :: !Int,
+    -- | the numbers of the transactions of the chain that share their id
+    -- with another: their addresses take the exact path
+    twins :: !IntSet
   }
   deriving (Eq, Show)
 
@@ -148,13 +164,17 @@ data Packed = Packed
     -- | the sum of what the addresses received, in satoshis
     received :: !Word64,
     -- | the sum of the balances, in satoshis
-    balance :: !Word64
+    balance :: !Word64,
+    -- | The address keys of the records, last first, that two scripts
+    -- share, or that hold a transaction that shares its id with another:
+    -- see the head of the module.
+    exactKeys :: ![ByteString]
   }
   deriving (Eq, Show)
 
 -- | Nothing is written yet: what the first call for a bucket takes.
 nothingPacked :: Packed
-nothingPacked = Packed 0 0 0 0 0 0 0 0
+nothingPacked = Packed 0 0 0 0 0 0 0 0 []
 
 -- | The most bytes of the record of an address with this many
 -- transactions and unspent outputs: the start, 16 bytes for each
@@ -179,12 +199,12 @@ packBucket bucket buffer capacity from =
   -- The sums of the funding records of an address: what it received,
   -- its balance and the count of its unspent outputs
   allocaBytes 24 $ \sums ->
-    let go !fundingAt !historyAt !bytes !addresses !transactions !unspent !received !balance
+    let go !fundingAt !historyAt !bytes !addresses !transactions !unspent !received !balance exact
           | fundingAt >= bucket.fundingCount =
               pure $
                 if historyAt < bucket.historyCount
                   then Left orphan
-                  else Right (Packed fundingAt historyAt bytes addresses transactions unspent received balance)
+                  else Right (Packed fundingAt historyAt bytes addresses transactions unspent received balance exact)
           | otherwise = do
               !keyStart <- keyStartAt bucket.fundings (fundingSize * fundingAt)
               !keyEnd <- keyEndAt bucket.fundings (fundingSize * fundingAt)
@@ -195,7 +215,7 @@ packBucket bucket buffer capacity from =
               !fundingsRise <- sumFundings bucket.fundings fundingAt fundingEnd sums
               !historiesRise <- txsRise bucket.histories historyAt historyEnd
               let sorted = keysRise && fundingsRise && historiesRise
-                  stopped = Packed fundingAt historyAt bytes addresses transactions unspent received balance
+                  stopped = Packed fundingAt historyAt bytes addresses transactions unspent received balance exact
               case () of
                 _ | historyOrder == LT -> pure (Left orphan)
                 _ | not sorted -> pure (Left "the records of a bucket are not sorted")
@@ -209,8 +229,39 @@ packBucket bucket buffer capacity from =
                     else do
                       let address = Address bucket.fundings fundingAt fundingEnd bucket.histories historyAt historyEnd
                       !end <- writeRecord address txCount outputs paid held (buffer `plusPtr` bytes)
-                      go fundingEnd historyEnd (end `minusPtr` buffer) (addresses + 1) (transactions + txCount) (unspent + outputs) (received + paid) (balance + held)
-     in go from.fundingsDone from.historiesDone from.bytes from.addresses from.transactions from.unspent from.received from.balance
+                      !twoScripts <- restsDiffer bucket.fundings fundingAt fundingEnd
+                      !twin <-
+                        if IntSet.null bucket.twins
+                          then pure False
+                          else (||) <$> holdsAny bucket.twins bucket.fundings fundingSize fundingAt fundingEnd
+                                <*> holdsAny bucket.twins bucket.histories historySize historyAt historyEnd
+                      !exact' <-
+                        if twoScripts || twin
+                          then
+                            (: exact)
+                              <$> BS.packCStringLen
+                                (castPtr (bucket.fundings `plusPtr` (fundingSize * fundingAt)), addressKeySize)
+                          else pure exact
+                      go
+                        fundingEnd
+                        historyEnd
+                        (end `minusPtr` buffer)
+                        (addresses + 1)
+                        (transactions + txCount)
+                        (unspent + outputs)
+                        (received + paid)
+                        (balance + held)
+                        exact'
+     in go
+          from.fundingsDone
+          from.historiesDone
+          from.bytes
+          from.addresses
+          from.transactions
+          from.unspent
+          from.received
+          from.balance
+          from.exactKeys
   where
     orphan = "a history record of a bucket has a key without a funding record"
 
@@ -247,10 +298,21 @@ packWhole bucket room larger = mallocBytes first >>= \buffer -> go buffer first 
 -- and small buckets. Bytes after the last whole record of a string are
 -- not a record.
 packedRecords :: ByteString -> ByteString -> Either String (ByteString, Packed)
-packedRecords fundings histories = unsafePerformIO $
+packedRecords = packedWith IntSet.empty
+
+-- | 'packedRecords' with the numbers of the transactions that share their
+-- id with another.
+packedWith :: IntSet -> ByteString -> ByteString -> Either String (ByteString, Packed)
+packedWith twins fundings histories = unsafePerformIO $
   unsafeUseAsCStringLen fundings $ \(fundingsAt, fundingBytes) ->
     unsafeUseAsCStringLen histories $ \(historiesAt, historyBytes) -> do
-      let bucket = Bucket (castPtr fundingsAt) (fundingBytes `div` fundingSize) (castPtr historiesAt) (historyBytes `div` historySize)
+      let bucket =
+            Bucket
+              (castPtr fundingsAt)
+              (fundingBytes `div` fundingSize)
+              (castPtr historiesAt)
+              (historyBytes `div` historySize)
+              twins
       -- A small first room, so that the buffer grows on the way
       packWhole bucket 64 (\room _ -> pure (2 * room)) >>= \case
         Left refused -> pure (Left refused)
@@ -349,6 +411,44 @@ sumFundings fundings from to sums = go from 0 0 0 0 True
 -- | Where the amount is in a funding record.
 amountAt :: Int
 amountAt = 20
+
+-- | Where the rest of the hash of the script is in a funding record, and
+-- its bytes: 'Haskoin.Store.Settled.Scan.BuildRecord.digestRestSize'.
+restAt :: Int
+restAt = 28
+
+-- | Whether funding records, from a rank to before another, have more
+-- than one rest of the hash of their script: two scripts share their key.
+-- The rest is 20 bytes, read as two numbers of 8 bytes and one of 4.
+restsDiffer :: Ptr Word8 -> Int -> Int -> IO Bool
+restsDiffer fundings from to = do
+  !a <- part from 0 :: IO Word64
+  !b <- part from 8 :: IO Word64
+  !c <- part from 16 :: IO Word32
+  let go :: Int -> IO Bool
+      go !rank
+        | rank >= to = pure False
+        | otherwise = do
+            !a' <- part rank 0
+            !b' <- part rank 8
+            !c' <- part rank 16
+            if a' == a && b' == b && c' == c then go (rank + 1) else pure True
+  go (from + 1)
+  where
+    part :: (Storable n) => Int -> Int -> IO n
+    part rank offset = peekByteOff fundings (fundingSize * rank + restAt + offset)
+
+-- | Whether records of a size, from a rank to before another, have the
+-- transaction number of one of a set.
+holdsAny :: IntSet -> Ptr Word8 -> Int -> Int -> Int -> IO Bool
+holdsAny numbers records size from to = go from
+  where
+    go :: Int -> IO Bool
+    go !rank
+      | rank >= to = pure False
+      | otherwise = do
+          !tx <- txAt records size rank
+          if tx `IntSet.member` numbers then pure True else go (rank + 1)
 
 -- | Whether the transaction numbers of history records, from a rank to
 -- before another, do not fall.

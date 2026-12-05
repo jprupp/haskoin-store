@@ -248,7 +248,10 @@ joinFiles folder current index partSize margin tell = do
                 txs = before.txs,
                 spenders = before.spenders,
                 txids = SortedFiles {base = idsBase, recent = Nothing},
-                addresses = SortedFiles {base = addressesBase, recent = Nothing}
+                addresses = SortedFiles {base = addressesBase, recent = Nothing},
+                -- a join neither makes nor ends the sharing of a key: the
+                -- keys of the exact path are those of before
+                exactKeys = before.exactKeys
               }
       io (writeDurably (manifestOf folder next) (encodeManifest after) >> tell JoinWritten)
       pure after

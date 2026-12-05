@@ -175,6 +175,11 @@ import Control.Concurrent.MVar (newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (Exception, finally, mask, onException, throwIO, try)
 import Control.Monad (foldM, forM_, unless)
+import Data.ByteString (ByteString)
+import Data.ByteString.Short (toShort)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
+import Data.List (sort)
 import Data.Bifunctor (first)
 import Data.Bits (clearBit, shiftR, testBit, (.&.))
 import Data.ByteString qualified as BS
@@ -189,7 +194,7 @@ import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.AddressesFiles
 import Haskoin.Store.Settled.Build.AddressesPlan (bucketNeed, grownRoom, recordsRoom, sharedMemory, taskCount, tooLarge)
 import Haskoin.Store.Settled.Build.Drive (createFlat, readAt, sizesDiffer, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
-import Haskoin.Store.Settled.Build.Replaced (ChainTx (..), nodeTx, replacedTxs)
+import Haskoin.Store.Settled.Build.Replaced (ChainTx (..), nodeTx, replacedTxs, twinTxs)
 import Haskoin.Store.Settled.Build.ScanFiles (Marker (..), RecordKind (..), ScanFolders (..), bucketFile, bucketFileSizes, readMarker)
 import Haskoin.Store.Settled.Build.Step (Settings (..), Step (AddressesStep), startOver)
 import Haskoin.Store.Settled.Build.SpendersFiles (SpendersMarker (..), blocksFile, readSpendersMarker, unspentBytes, unspentFile)
@@ -204,7 +209,7 @@ import Haskoin.Store.Settled.Files.Sorted (Seam, fileStart, partKeys, seamEnd)
 import Haskoin.Store.Settled.Kernel.Mark (markUnspent)
 import Haskoin.Store.Settled.Kernel.Sort (Layout (..), sortBuffer)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder)
-import Haskoin.Store.Settled.Scan.AddressKey (addressKeySize)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..), addressKeySize)
 import Haskoin.Transaction.Common (TxHash)
 import System.IO (Handle)
 import System.Posix.Files (fileSize, getFdStatus)
@@ -416,7 +421,9 @@ data Run = Run
     -- the turn appends to
     keys :: !Handle,
     -- | the buckets that have memory
-    running :: !(IORef Int)
+    running :: !(IORef Int),
+    -- | the numbers of the transactions that share their id with another
+    twins :: !IntSet
   }
 
 -- | The turn to place records in the file: see the head of the module.
@@ -436,14 +443,24 @@ data Sums = Sums
     transactions :: !Int,
     unspent :: !Int,
     received :: !Word64,
-    balance :: !Word64
+    balance :: !Word64,
+    -- | the keys of the exact path, as the records start
+    exactKeys :: ![ByteString]
   }
 
 instance Semigroup Sums where
-  a <> b = Sums (a.addresses + b.addresses) (a.bytes + b.bytes) (a.transactions + b.transactions) (a.unspent + b.unspent) (a.received + b.received) (a.balance + b.balance)
+  a <> b =
+    Sums
+      (a.addresses + b.addresses)
+      (a.bytes + b.bytes)
+      (a.transactions + b.transactions)
+      (a.unspent + b.unspent)
+      (a.received + b.received)
+      (a.balance + b.balance)
+      (a.exactKeys <> b.exactKeys)
 
 instance Monoid Sums where
-  mempty = Sums 0 0 0 0 0 0
+  mempty = Sums 0 0 0 0 0 0 []
 
 -- | Step 4 for the chain of the marker of step 2, in folders that hold
 -- nothing of the step: its marker, which is on the drive, and what it
@@ -459,7 +476,7 @@ fromNothing custom settings node scanned ids report = do
   forM_ (tooLarge custom.room shared scanned.fundingCounts scanned.historyCounts) $ \(bucket, need) ->
     throwIO (BucketTooLarge bucket need shared)
   withMemory (unspentBytes scanned.outputs) $ \bits -> do
-    ((replaced, idsRead), replacing) <- timed $ do
+    ((replaced, idsRead, twins), replacing) <- timed $ do
       loadWhole (unspentFile folders) bits (unspentBytes scanned.outputs)
       clearReplaced custom node folders blocks ids bits
     createFlat (addressesFile folders) 0
@@ -468,7 +485,20 @@ fromNothing custom settings node scanned ids report = do
     running <- newIORef 0
     reporting <- newMVar ()
     (sums, cost) <- writeDurablyWith (addressKeysFile folders) $ \keys -> do
-      let run = Run {folders, chain, bits, recordsRoom = custom.room, fundingCounts = scanned.fundingCounts, historyCounts = scanned.historyCounts, room, turn, keys, running}
+      let run =
+            Run
+              { folders,
+                chain,
+                bits,
+                recordsRoom = custom.room,
+                fundingCounts = scanned.fundingCounts,
+                historyCounts = scanned.historyCounts,
+                room,
+                turn,
+                keys,
+                running,
+                twins = IntSet.fromList (map fromIntegral twins)
+              }
       inThreads
         (taskCount settings.machine bucketCount)
         [0 .. bucketCount - 1]
@@ -489,7 +519,8 @@ fromNothing custom settings node scanned ids report = do
               unspent = sums.unspent,
               received = sums.received,
               balance = sums.balance,
-              replaced
+              replaced,
+              exactKeys = sort (map (AddressKey . toShort) sums.exactKeys)
             }
     ((), finishing) <- timed $ do
       syncFile (addressesFile folders)
@@ -539,16 +570,20 @@ loadWhole path memory size = withFd path ReadOnly $ \descriptor -> do
 
 -- | Takes the outputs of the replaced transactions out of the bits:
 -- "Haskoin.Store.Settled.Build.Replaced". Gives the count of the outputs that
--- it took out, and of the whole ids that it read.
-clearReplaced :: Custom -> BlocksFolder -> ScanFolders -> Blocks -> TxidsMarker -> Ptr Word8 -> IO (Int, Int)
+-- it took out, of the whole ids that it read, and the numbers of the
+-- transactions that share their id with another ('twinTxs').
+clearReplaced ::
+  Custom -> BlocksFolder -> ScanFolders -> Blocks -> TxidsMarker -> Ptr Word8 -> IO (Int, Int, [Word32])
 clearReplaced custom node folders blocks ids bits = do
   groups <- either (differ . ("the transactions that share the start of their id: " <>)) pure =<< readSameStarts folders
   let idsRead = sum (map length groups)
   unless (idsRead == ids.sameStarts) . differ $
     printf "%d transactions share the start of their id, and the marker of the file of transaction ids says %d" idsRead ids.sameStarts
-  replaced <- either throwIO pure =<< replacedTxs (\number -> first (TxNotRead number) <$> custom.wholeId blocks number) groups
+  let wholeId number = first (TxNotRead number) <$> custom.wholeId blocks number
+  replaced <- either throwIO pure =<< replacedTxs wholeId groups
   cleared <- foldM (\count number -> (count +) <$> clearOutputs number) 0 replaced
-  pure (cleared, idsRead)
+  twins <- either throwIO pure =<< twinTxs wholeId groups
+  pure (cleared, idsRead, twins)
   where
     clearOutputs number = do
       tx <- either (throwIO . TxNotRead number) pure =<< nodeTx node blocks number
@@ -590,7 +625,14 @@ bucketTask run output bucket = do
         giveRoom run.room spare
         (packed,encoding,) <$> placeRecords run output bucket buffer packed.bytes
     pure
-      ( Sums packed.addresses packed.bytes packed.transactions packed.unspent packed.received packed.balance,
+      ( Sums
+          packed.addresses
+          packed.bytes
+          packed.transactions
+          packed.unspent
+          packed.received
+          packed.balance
+          packed.exactKeys,
         encoding <> placing <> mempty {buckets = 1, largestBucket = needOf run bucket, mostAtOnce = atOnce}
       )
   where
@@ -618,7 +660,8 @@ encodeBucket run bucket borrow =
           borrow (more - had)
           atomicModifyIORef' grown (const (1, ()))
           pure more
-    (result, packing) <- timed (packWhole (Bucket fundings fundingCount histories historyCount) (run.recordsRoom (fundingBytes + historyBytes)) larger)
+    let records = Bucket fundings fundingCount histories historyCount run.twins
+    (result, packing) <- timed (packWhole records (run.recordsRoom (fundingBytes + historyBytes)) larger)
     (buffer, packed) <- either wrong pure result
     unless (packed.unspent == marked) . (`onException` free buffer) . wrong $
       printf "%d funding records have the mark of an unspent output, and its address records have %d unspent outputs" marked packed.unspent

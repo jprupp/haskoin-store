@@ -66,7 +66,7 @@
 -- one address, for a second way to read a bucket, and the largest
 -- bucket of mainnet is far below the limit. Rejected too: room for the
 -- largest records that the files of a bucket can give, 51 bytes for an
--- address with one unspent output, whose funding record has 28. Half
+-- address with one unspent output, whose funding record has 48. Half
 -- as many buckets would run at once, for a size that no chain has.
 module Haskoin.Store.Settled.Build.AddressesPlan
   ( -- * The memory of the step

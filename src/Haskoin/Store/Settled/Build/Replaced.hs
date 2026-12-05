@@ -67,6 +67,8 @@ module Haskoin.Store.Settled.Build.Replaced
   ( -- * The rule
     replacedAmong,
     replacedTxs,
+    twinsAmong,
+    twinTxs,
 
     -- * The transactions of the node's files
     ChainTx (..),
@@ -99,6 +101,22 @@ replacedTxs :: (Monad m) => (Word32 -> m (Either e TxHash)) -> [[Word32]] -> m (
 replacedTxs wholeId groups = fmap (sort . concat) . sequence <$> mapM ofGroup groups
   where
     ofGroup numbers = fmap (replacedAmong . zip numbers) . sequence <$> mapM wholeId numbers
+
+-- | The numbers of the transactions, rising, among transactions that are
+-- given by their number and their whole id, that share their id with
+-- another: the replaced ones and those that replaced them. The address
+-- records that hold one of them take the exact path of the readers
+-- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact
+-- path"): the history of addresses gives an id once.
+twinsAmong :: [(Word32, TxHash)] -> [Word32]
+twinsAmong txs = sort [number | (number, txid) <- txs, any (\(other, id') -> other /= number && id' == txid) txs]
+
+-- | 'twinsAmong' for the groups of transactions that share the start of
+-- their id, as 'replacedTxs' takes them.
+twinTxs :: (Monad m) => (Word32 -> m (Either e TxHash)) -> [[Word32]] -> m (Either e [Word32])
+twinTxs wholeId groups = fmap (sort . concat) . sequence <$> mapM ofGroup groups
+  where
+    ofGroup numbers = fmap (twinsAmong . zip numbers) . sequence <$> mapM wholeId numbers
 
 -- | What the node's files say of a transaction of the chain.
 data ChainTx = ChainTx

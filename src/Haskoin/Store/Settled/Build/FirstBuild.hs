@@ -33,15 +33,18 @@
 --
 -- == The room on the drive
 --
--- The temporary files of step 2 are 246 GB on mainnet. The build
+-- The temporary files of step 2 are 320 GB on mainnet. The build
 -- deletes each part as soon as the steps that read it are complete: the
 -- spend records (72 GB) when step 3 is, and @txids.dat@ (12 GB) when
 -- steps 3 and 5 are ("Haskoin.Store.Settled.Build.Scan.releaseParts"). The
--- funding records and the history records (162 GB), the bits of the
+-- funding records and the history records (236 GB), the bits of the
 -- unspent outputs and the markers go with the build folder when the
 -- manifest is on the drive. The most room is at the end of step 3:
 -- every temporary file of step 2, the bits, and the first 28 GB of the
--- index, 274 GB. 'KeepTemporaryFiles' deletes nothing, for measures.
+-- index, 348 GB. 'KeepTemporaryFiles' deletes nothing, for measures.
+-- These were measured with funding records of 28 bytes, 246, 162 and 274
+-- GB, and the figures above add the 20 bytes that each of the 3.7 billion
+-- funding records of mainnet has since for the hash of its script.
 --
 -- == A build that stops
 --
@@ -549,7 +552,8 @@ manifestOf folders scanned spent ids written = do
         txs,
         spenders,
         txids,
-        addresses
+        addresses,
+        exactKeys = written.exactKeys
       }
   where
     name path = maybe (Left (path <> " has a name that a manifest cannot hold")) Right (fileName (takeFileName path))

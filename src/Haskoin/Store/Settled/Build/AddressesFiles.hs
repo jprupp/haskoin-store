@@ -51,13 +51,25 @@ module Haskoin.Store.Settled.Build.AddressesFiles
   )
 where
 
+import Control.Monad (replicateM)
 import Data.ByteString (ByteString)
-import Data.Serialize (Get, get, getWord32le, getWord64le, put, putWord32le, putWord64le)
+import Data.Serialize
+  ( Get,
+    get,
+    getShortByteString,
+    getWord32le,
+    getWord64le,
+    put,
+    putShortByteString,
+    putWord32le,
+    putWord64le,
+  )
 import Data.Word (Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.Drive (readDecoded)
 import Haskoin.Store.Settled.Build.Marker (markerBytes, markerFields)
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..))
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..), addressKeySize)
 import System.FilePath ((</>))
 
 -- | The folder of step 4 in the build folder: @address-file@. Nothing
@@ -102,19 +114,25 @@ data AddressesMarker = AddressesMarker
     -- of a transaction whose id a later transaction has too
     -- ("Haskoin.Store.Settled.Build.Replaced"). The outputs with an address
     -- key and those without one are counted.
-    replaced :: !Int
+    replaced :: !Int,
+    -- | The keys of the exact path, rising: those whose record holds the
+    -- outputs of two scripts, or a transaction that shares its id with
+    -- another ("Haskoin.Store.Settled.Files.Manifest", "The keys of the
+    -- exact path"). The manifest of the build lists them.
+    exactKeys :: ![AddressKey]
   }
   deriving (Eq, Show)
 
 -- | The first bytes of a marker: what the file is, and the version of
 -- its layout.
 magic :: ByteString
-magic = "haskoin-store addresses 1\n"
+magic = "haskoin-store addresses 2\n"
 
 -- | The bytes of a marker: the name and the version of the file, as a
 -- line of text, then each field in its order. The height is 4 bytes and
 -- every other number 8, least significant byte first, and the hash is
--- its 32 bytes.
+-- its 32 bytes. The keys of the exact path end it: their count, then the
+-- 12 bytes of each.
 encodeAddressesMarker :: AddressesMarker -> ByteString
 encodeAddressesMarker marker = markerBytes magic $ do
   putWord32le marker.tipHeight
@@ -122,6 +140,8 @@ encodeAddressesMarker marker = markerBytes magic $ do
   mapM_ (putWord64le . fromIntegral) [marker.addresses, marker.bytes, marker.keysBytes, marker.transactions, marker.unspent]
   mapM_ putWord64le [marker.received, marker.balance]
   putWord64le (fromIntegral marker.replaced)
+  putWord64le (fromIntegral (length marker.exactKeys))
+  mapM_ (\(AddressKey key) -> putShortByteString key) marker.exactKeys
 
 -- | The marker from the bytes of its file, or why they are not one:
 -- bytes of another layout, bytes that are cut, or bytes after the end.
@@ -137,7 +157,22 @@ decodeAddressesMarker = markerFields magic "step 4" $ do
   received <- getWord64le
   balance <- getWord64le
   replaced <- count
-  pure AddressesMarker {tipHeight, tipHash, addresses, bytes, keysBytes, transactions, unspent, received, balance, replaced}
+  keyCount <- count
+  exactKeys <- replicateM keyCount (AddressKey <$> getShortByteString addressKeySize)
+  pure
+    AddressesMarker
+      { tipHeight,
+        tipHash,
+        addresses,
+        bytes,
+        keysBytes,
+        transactions,
+        unspent,
+        received,
+        balance,
+        replaced,
+        exactKeys
+      }
   where
     count :: Get Int
     count = fromIntegral <$> getWord64le

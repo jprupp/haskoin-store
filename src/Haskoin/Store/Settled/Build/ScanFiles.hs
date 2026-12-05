@@ -37,7 +37,7 @@
 -- * @totals.dat@ is flat too: the record of a block is at 48 times its
 --   height, a t'Haskoin.Store.Settled.Scan.BuildRecord.BlockResult'.
 -- * A bucket file holds whole records of its kind, in no order: 20 bytes
---   for a spend record, 28 for a funding record and 16 for a history
+--   for a spend record, 48 for a funding record and 16 for a history
 --   record ('recordSize'), as "Haskoin.Store.Settled.Scan.BuildRecord" lays
 --   them out, every number with its most significant byte first. The
 --   sort kernel sorts a bucket by the first bytes of its records.
@@ -252,7 +252,7 @@ kinds = [minBound .. maxBound]
 recordSize :: RecordKind -> Int
 recordSize = \case
   Spends -> 20
-  Fundings -> 28
+  Fundings -> 48
   Histories -> 16
 
 -- | The folder of the bucket files of a kind.

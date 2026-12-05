@@ -265,7 +265,7 @@ bucketFiles plan = 2 * plan.keyBuckets + VU.length plan.heightRanges
 -- bytes for each block), shared by as many tasks as processors. One
 -- part in 'margin' of that share is the size of:
 --
--- * a bucket of address keys: 28 bytes for each funding record and 16
+-- * a bucket of address keys: 48 bytes for each funding record and 16
 --   for each history record;
 -- * what a range of heights needs in step 3: 16 bytes for each
 --   transaction (its place and the start of its id), 4 for each output
@@ -298,7 +298,7 @@ planScan machine size firstTxs =
     bucketsFor bytes = max (tasksApart * processors) (ceilDiv (margin * bytes) share)
     -- Cut down to the files that may be open
     allowed = max 3 (machine.openFiles - 4 * processors - 64)
-    wantedKeys = bucketsFor (28 * estimate.fundings + 16 * estimate.histories)
+    wantedKeys = bucketsFor (48 * estimate.fundings + 16 * estimate.histories)
     wantedRanges = bucketsFor (16 * size.transactions + 4 * estimate.outputs + 20 * estimate.spends)
     cut wanted
       | 2 * wantedKeys + wantedRanges <= allowed = wanted

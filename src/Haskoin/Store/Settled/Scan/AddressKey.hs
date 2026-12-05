@@ -52,6 +52,7 @@ module Haskoin.Store.Settled.Scan.AddressKey
   ( AddressKey (..),
     addressKeySize,
     addressKey,
+    addressDigest,
     scriptKey,
   )
 where
@@ -97,6 +98,15 @@ addressKeySize = 12
 -- its address is the one of the script after the prefix.
 addressKey :: Network -> ByteString -> Maybe AddressKey
 addressKey network script = scriptKey <$> (eitherToMaybe (scriptToAddressBS network script) >>= addressToScriptBS)
+
+-- | The whole SHA-256 of the script of the address of an output script,
+-- 32 bytes, or 'Nothing' for a script that has no address: the key is its
+-- first 12 bytes. Two scripts with one key and two digests share a record
+-- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact
+-- path"); two with one digest are one address.
+addressDigest :: Network -> ByteString -> Maybe ByteString
+addressDigest network script =
+  encode . sha256 <$> (eitherToMaybe (scriptToAddressBS network script) >>= addressToScriptBS)
 
 -- | The first 12 bytes of the SHA-256 of a script: its address key, when
 -- the script has an address. This does not look at the script.

@@ -42,7 +42,7 @@ spec = do
 -- | The manifest of the index of the 241 blocks, as the file holds it.
 manifest240 :: ByteString
 manifest240 =
-  "haskoin-store-manifest 1\n\
+  "haskoin-store-manifest 2\n\
   \height 240\n\
   \block 612cbab6a6daba43b63cd2e85eedb12afb4521941ea8a4131f6308b7136ffeb0\n\
   \transactions 530\n\
@@ -52,6 +52,7 @@ manifest240 =
   \spenders spenders.dat\n\
   \txids-base txids txids.keys 6360\n\
   \addresses-base addresses addresses.keys 4647\n\
+  \exact-keys\n\
   \end\n"
 
 indexSpec :: Spec
@@ -64,7 +65,15 @@ indexSpec = describe "firstBuild" $ do
       -- 241 × 180 of blocks.dat, 530 × 8 of txs.dat, 1,343 × 4 of
       -- spenders.dat, 530 × 12 of txids, and the tables of first keys
       sizes (out </> "index")
-        `shouldReturn` [("addresses", 4647), ("addresses.keys", 36), ("blocks.dat", 43380), ("manifest", 271), ("spenders.dat", 5372), ("txids", 6360), ("txids.keys", 28), ("txs.dat", 4240)]
+        `shouldReturn` [ ("addresses", 4647),
+                         ("addresses.keys", 36),
+                         ("blocks.dat", 43380),
+                         ("manifest", 282),
+                         ("spenders.dat", 5372),
+                         ("txids", 6360),
+                         ("txids.keys", 28),
+                         ("txs.dat", 4240)
+                       ]
   it "runs steps 2, 3, 5 and 4 in that order, and deletes the spend records after step 3 and txids.dat after step 5" $
     builtIndex id blocksFolder $ \_ events ->
       milestones events `shouldBe` [Done ScanStep True, Done SpendersStep True, Gone SpendRecords, Done TxidsStep True, Gone IdStarts, Done AddressesStep True]
@@ -218,10 +227,12 @@ chainSpec = describe "the chain of a firstBuild that starts again" $ do
         -- The first start sees block 127 as the best block of the node
         stoppedAt matches (buildSettings out) {bestBlock = Just block127} blocksFolder
         _ <- wholeBuild (buildSettings out) blocksFolder
-        BS.take 35 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-store-manifest 1\nheight 127"
+        BS.take 35 <$> BS.readFile (manifestPath (out </> "index"))
+          `shouldReturn` "haskoin-store-manifest 2\nheight 127"
   it "leaves out the last blocks of the chain of the node when it starts: 100 below block 240 is block 140" $
     builtIndex (\settings -> settings {unsettledBlocks = 100}) blocksFolder $ \out _ ->
-      BS.take 35 <$> BS.readFile (manifestPath (out </> "index")) `shouldReturn` "haskoin-store-manifest 1\nheight 140"
+      BS.take 35 <$> BS.readFile (manifestPath (out </> "index"))
+        `shouldReturn` "haskoin-store-manifest 2\nheight 140"
   it "is the chain of now, and every step runs again, when the node's files do not hold the chain of the marker of step 2" $
     withFolderOf ["xor.dat", "blk00000.dat", "rev00000.dat"] $ \short ->
       withFolderOf [] $ \out -> do

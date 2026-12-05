@@ -30,7 +30,7 @@
 -- one space between them. A number is in decimal. The hash of the block
 -- is hex as the node prints it.
 --
--- > haskoin-store-manifest 1
+-- > haskoin-store-manifest 2
 -- > height 978060
 -- > block 00000000000000000001a0b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6
 -- > transactions 1489211034
@@ -42,10 +42,13 @@
 -- > txids-recent txids.2 txids.2.keys 20740512
 -- > addresses-base addresses.1 addresses.1.keys 52204117730
 -- > addresses-recent addresses.2 addresses.2.keys 80112997
+-- > exact-keys 0f4c2a1b9e8d7c6b5a493827
 -- > end
 --
 -- The first line names the format and its version. The lines of the
--- recent files are there when the files are. The last line is @end@: a
+-- recent files are there when the files are. The line @exact-keys@ is
+-- always there, with no key or with some: see "The keys of the exact
+-- path" below. The last line is @end@: a
 -- manifest that was cut short, which a rename without a sync to disk can
 -- leave after a loss of power, is refused, and not read as a shorter
 -- one. A line that this version does not know is refused too: a later
@@ -57,6 +60,30 @@
 -- A flat file has its name only: what counts in it is the first
 -- @height + 1@ blocks, the transactions and the outputs of the lines
 -- above.
+--
+-- == The keys of the exact path
+--
+-- An address record is named by 12 bytes of the SHA-256 of a script
+-- ("Haskoin.Store.Settled.Scan.AddressKey"). Two scripts can share them,
+-- and their record then holds the transactions of both
+-- (@docs\/settled-api.md@, "Two scripts with one key"). A record can also
+-- hold two transactions with one id, which only two coinbases of the
+-- days before BIP 34 have ("Haskoin.Store.Settled.Build.Replaced"). The
+-- readers answer for such a record only on the exact path, which reads
+-- every transaction of the record; for any other record they answer from
+-- its numbers alone, and resolve only the transactions of a page.
+--
+-- So the manifest lists, in hex and in rising order, every key whose
+-- record is of one of these two kinds: the keys of the exact path. Each
+-- writer of a generation keeps the list whole: the first build finds
+-- them, a fold adds those that its blocks make, and a join keeps the
+-- list. A key that is not listed has the record of one script, with one
+-- transaction for each of its numbers.
+--
+-- Version 1 had no such list. Its manifests are refused, with a message
+-- that says to bootstrap again: read as a manifest with no key of the
+-- exact path, they would make the readers answer for a shared record as
+-- for any other.
 --
 -- A name is the name of a file in the folder of the index: it has no
 -- folder in it, and no space. t'FileName' holds such names only, so that
@@ -84,9 +111,12 @@ import Data.ByteString.Char8 qualified as BC
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.List (sort)
 import Data.Maybe (isJust)
+import Data.ByteString.Short (fromShort, toShort)
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..), addressKeySize)
+import Haskoin.Util (decodeHex, encodeHex)
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
@@ -114,7 +144,10 @@ data Manifest = Manifest
     -- | the files of transaction ids
     txids :: !SortedFiles,
     -- | the address files
-    addresses :: !SortedFiles
+    addresses :: !SortedFiles,
+    -- | The keys of the exact path, in rising order, each once: see the
+    -- head of the module.
+    exactKeys :: ![AddressKey]
   }
   deriving (Eq, Show)
 
@@ -161,7 +194,22 @@ fileNameText (FileName name) = BC.unpack name
 
 -- | The first line: the name of the format, and its version.
 firstLine :: ByteString
-firstLine = "haskoin-store-manifest 1"
+firstLine = "haskoin-store-manifest 2"
+
+-- | The first line of a manifest of version 1, which listed no key of the
+-- exact path.
+firstLineOne :: ByteString
+firstLineOne = "haskoin-store-manifest 1"
+
+-- | Why a manifest of version 1 is refused, and what to do.
+versionOne :: String
+versionOne =
+  unwords
+    [ "The settled files are of version 1, which this store no longer reads:",
+      "their manifest does not list the address keys that two scripts share.",
+      "Bootstrap the store again: stop it, delete its database and its settled",
+      "files (the folders db and settled of its network), and start it."
+    ]
 
 -- | The last line.
 lastLine :: ByteString
@@ -184,6 +232,7 @@ encodeManifest manifest =
           ]
             <> sorted "txids" manifest.txids
             <> sorted "addresses" manifest.addresses
+            <> [("exact-keys" : map keyHex manifest.exactKeys)]
         )
       <> [lastLine]
   where
@@ -192,6 +241,7 @@ encodeManifest manifest =
     name (FileName bytes) = bytes
     sorted label files = (label <> "-base") `line` Just files.base <> (label <> "-recent") `line` files.recent
     line label = maybe [] (\file -> [[label, name file.records, name file.keys, decimal file.size]])
+    keyHex (AddressKey key) = encodeUtf8 (encodeHex (fromShort key))
 
 -- | A manifest from its bytes. Refused: another first line, a manifest
 -- that does not end with its last line, a line that is there twice, that
@@ -201,12 +251,26 @@ decodeManifest :: ByteString -> Either String Manifest
 decodeManifest bytes = do
   body <- case BC.lines bytes of
     first : rest | first == firstLine -> Right rest
+    first : _ | first == firstLineOne -> Left versionOne
     _ -> Left "not a manifest of this version"
   values <- case reverse body of
     final : before | final == lastLine && BC.last bytes == '\n' -> Right (map BC.words (reverse before))
     _ -> Left "the manifest is cut short"
   let labels = [label | label : _ <- values]
-      known = ["height", "block", "transactions", "outputs", "blocks", "txs", "spenders", "txids-base", "txids-recent", "addresses-base", "addresses-recent"]
+      known =
+        [ "height",
+          "block",
+          "transactions",
+          "outputs",
+          "blocks",
+          "txs",
+          "spenders",
+          "txids-base",
+          "txids-recent",
+          "addresses-base",
+          "addresses-recent",
+          "exact-keys"
+        ]
       duplicates = [a | (a, b) <- zip (sort labels) (drop 1 (sort labels)), a == b]
       the :: ByteString -> Either String [ByteString]
       the label = maybe (Left ("the manifest has no line " <> BC.unpack label)) Right (lookup label [(l, v) | l : v <- values])
@@ -233,9 +297,18 @@ decodeManifest bytes = do
   spenders <- one parseName "spenders"
   txids <- sorted "txids"
   addresses <- sorted "addresses"
-  pure Manifest {height, hash, txCount, outputCount, blocks, txs, spenders, txids, addresses}
+  exactKeys <- the "exact-keys" >>= rising . traverse parseKey
+  pure Manifest {height, hash, txCount, outputCount, blocks, txs, spenders, txids, addresses, exactKeys}
   where
     parseName = fileName . BC.unpack
+    parseKey hex = case decodeHex (decodeLatin1 hex) of
+      Just key | BC.length key == addressKeySize -> Right (AddressKey (toShort key))
+      _ -> Left "the manifest has a key of the exact path that is not 12 bytes of hex"
+    rising = \case
+      Left why -> Left why
+      Right keys
+        | and (zipWith (<) keys (drop 1 keys)) -> Right keys
+        | otherwise -> Left "the keys of the exact path of the manifest do not rise"
     sortedFile label = \case
       [records, keys, size]
         | Just recordsName <- parseName records,

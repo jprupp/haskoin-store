@@ -32,6 +32,8 @@ module Haskoin.Store.Settled.Files.Address.Cases
 
     -- * The records of a bucket of the first build
     fundingRecord,
+    withRest,
+    restOf,
     markedFunding,
     historyRecord,
     spentOnceFunding,
@@ -47,7 +49,7 @@ module Haskoin.Store.Settled.Files.Address.Cases
   )
 where
 
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (complement, shiftL, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder (toLazyByteString, word32BE, word64BE)
@@ -216,11 +218,23 @@ outputLists = do
   amounts <- vectorOf (length places) (choose (0, 2100000000000000))
   pure (VU.fromList [Output tx position amount | ((tx, position), amount) <- zip (sortOn (\(tx, position) -> (Down tx, position)) places) amounts])
 
--- | A funding record of a bucket, 28 bytes: the key in hex, the
+-- | A funding record of a bucket, 48 bytes: the key in hex, the
 -- transaction number, the position of the output in its block, and the
--- amount.
+-- amount, then the rest of the hash of the script ('withRest').
 fundingRecord :: Text -> Word32 -> Word32 -> Word64 -> ByteString
-fundingRecord key tx position amount = hex key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE amount))
+fundingRecord key tx position amount =
+  withRest (hex key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE amount)))
+
+-- | The first 28 bytes of a funding record with the 20 of the rest of the
+-- hash of its script after them: in these cases, the first 20 bytes of
+-- the key twice. Each key has one script, as a chain has, unless a case
+-- says otherwise.
+withRest :: ByteString -> ByteString
+withRest record = record <> restOf (BS.take 12 record)
+
+-- | The rest of the hash of the one script of a key, in these cases.
+restOf :: ByteString -> ByteString
+restOf key = BS.take 20 (key <> key)
 
 -- | The same record with the mark of an unspent output: the most
 -- significant bit of its amount, which is bit 63.
@@ -235,7 +249,7 @@ historyRecord key tx = hex key <> BL.toStrict (toLazyByteString (word32BE tx))
 -- | The funding record of 'spentOnce': output 1 of the block of
 -- transaction 200 = 0xc8 pays 150,000 = 0x249f0.
 spentOnceFunding :: ByteString
-spentOnceFunding = hex ("aabbccddeeff001122334455" <> "000000c8" <> "00000001" <> "00000000000249f0")
+spentOnceFunding = withRest (hex ("aabbccddeeff001122334455" <> "000000c8" <> "00000001" <> "00000000000249f0"))
 
 -- | A history record of 'spentOnce': an input of transaction 300 = 0x12c.
 spentOnceHistory :: ByteString
@@ -247,7 +261,7 @@ spentOnceHistory = hex ("aabbccddeeff001122334455" <> "0000012c")
 threeFundings :: ByteString
 threeFundings =
   foldMap
-    hex
+    (withRest . hex)
     [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
       "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "0000000000001388",
       "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "0000000000011170"
@@ -259,7 +273,7 @@ threeFundings =
 threeFundingsMarked :: ByteString
 threeFundingsMarked =
   foldMap
-    hex
+    (withRest . hex)
     [ "0102030405060708090a0b0c" <> "00000005" <> "00000009" <> "00000000000061a8",
       "0102030405060708090a0b0c" <> "00000384" <> "00000000" <> "8000000000001388",
       "0102030405060708090a0b0c" <> "000003e8" <> "00000003" <> "8000000000011170"
@@ -272,11 +286,14 @@ oneHistory = hex ("0102030405060708090a0b0c" <> "00000384")
 
 -- | An address of a generated bucket: its key, the outputs that pay it,
 -- by rising transaction and position, and the transaction of each input
--- that spends from it, rising, some of them several times.
+-- that spends from it, rising, some of them several times. With
+-- @twoScripts@, every other funding record has another rest of the hash
+-- of its script: two scripts share the key.
 data BucketAddress = BucketAddress
   { key :: ByteString,
     funded :: [(Word32, Word32, Word64)],
-    spending :: [Word32]
+    spending :: [Word32],
+    twoScripts :: Bool
   }
   deriving (Eq, Show)
 
@@ -303,7 +320,9 @@ bucketAddresses = do
       amounts <- vectorOf (length places) (frequency [(4, choose (0, 100000)), (1, choose (0, 2100000000000000))])
       spends <- frequency [(1, pure 0), (2, chooseInt (0, 2 * size))]
       spending <- sort <$> vectorOf spends (choose (0, fromIntegral (3 * size)))
-      pure BucketAddress {key, funded = [(tx, position, amount) | ((tx, position), amount) <- zip places amounts], spending}
+      twoScripts <- frequency [(5, pure False), (1, pure True)]
+      let funded = [(tx, position, amount) | ((tx, position), amount) <- zip places amounts]
+      pure BucketAddress {key, funded, spending, twoScripts}
 
 -- | The funding records of generated addresses, as a sorted bucket has
 -- them. With marks, an output that 'isUnspentPlace' accepts has the
@@ -311,10 +330,14 @@ bucketAddresses = do
 bucketFundings :: Bool -> [BucketAddress] -> ByteString
 bucketFundings marks addresses =
   BS.concat
-    [ address.key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE (if marks && isUnspentPlace tx position then amount .|. 1 `shiftL` 63 else amount)))
+    [ address.key
+        <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE (marked tx position amount)))
+        <> (if address.twoScripts && odd rank then BS.map complement else id) (restOf address.key)
     | address <- addresses,
-      (tx, position, amount) <- address.funded
+      (rank, (tx, position, amount)) <- zip [0 :: Int ..] address.funded
     ]
+  where
+    marked tx position amount = if marks && isUnspentPlace tx position then amount .|. 1 `shiftL` 63 else amount
 
 -- | The history records of generated addresses, as a sorted bucket has
 -- them.

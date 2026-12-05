@@ -344,7 +344,7 @@ roomFor blockSize = unsafePerformIO $
     pure Capacity {txs, spends, fundings, histories}
 
 -- | The memory, in bytes, of arrays with this capacity: 16 bytes for a
--- transaction, 20 for a spend record, 28 for a funding record and 16 for
+-- transaction, 20 for a spend record, 48 for a funding record and 16 for
 -- a history record.
 capacityBytes :: Capacity -> Int
 capacityBytes capacity =

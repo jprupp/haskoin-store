@@ -239,7 +239,8 @@ foldFiles folder current before facts tell = runAttempt $ do
             txs = before.txs,
             spenders = before.spenders,
             txids = SortedFiles {base = before.txids.base, recent = Just txidFiles},
-            addresses = SortedFiles {base = before.addresses.base, recent = Just addressFiles}
+            addresses = SortedFiles {base = before.addresses.base, recent = Just addressFiles},
+            exactKeys = before.exactKeys
           }
   io (writeDurably (manifestOf folder next) (encodeManifest after) >> syncFolder folder >> tell ManifestWritten)
   pure after

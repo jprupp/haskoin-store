@@ -13,6 +13,7 @@ import Control.Monad (forM, forM_)
 import Data.Bits (shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Either (isLeft, isRight)
 import Data.Serialize (encode)
 import Data.Text (Text)
@@ -83,7 +84,8 @@ spec = do
                 -- The SHA-256 of a914 bb...bb 87. The first transaction
                 -- has the output at position 0 of the block, so this one
                 -- is at position 1.
-                fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 1 3000000000],
+                -- The rest of that hash is the rest of the record.
+                fundings = VS.fromList [FundingRecord "bf6a7cd8fa4429337460836d" 11 1 3000000000 bbRest],
                 -- The SHA-256 of 76a914 aa...aa 88ac, which the undo data
                 -- has as form 0 and 20 bytes
                 histories = VS.fromList [HistoryRecord "0ea5aa996d9cffea9ddd4202" 11]
@@ -97,11 +99,18 @@ spec = do
         -- Height 3, output 2, and transaction 11, which is 0b in hex
         fmap (bytesOf . (.spends)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("00000003" <> "1122334455667788" <> "00000002" <> "0000000b"))
-      it "writes a funding record as 28 bytes: the address key, the transaction, the position in the block and the amount, each number most significant byte first" $
+      it
+        "writes a funding record as 48 bytes: the address key, the transaction, the position in the block, the \
+        \amount, each number most significant byte first, and the rest of the hash of the script" $
         -- Transaction 11, position 1, and 3,000,000,000 satoshis, which
         -- is b2d05e00 in hex
         fmap (bytesOf . (.fundings)) (kernelRecords btc (spending spentOutput))
-          `shouldBe` Right (hex ("bf6a7cd8fa4429337460836d" <> "0000000b" <> "00000001" <> "00000000b2d05e00"))
+          `shouldBe` Right
+            ( hex
+                ( "bf6a7cd8fa4429337460836d" <> "0000000b" <> "00000001" <> "00000000b2d05e00"
+                    <> "fa0546e68c1e30bcac64177bd363097c6694b034"
+                )
+            )
       it "writes a history record as 16 bytes: the address key, then the transaction, most significant byte first" $
         fmap (bytesOf . (.histories)) (kernelRecords btc (spending spentOutput))
           `shouldBe` Right (hex ("0ea5aa996d9cffea9ddd4202" <> "0000000b"))
@@ -244,9 +253,11 @@ spec = do
       (roomFor 59).txs `shouldBe` 0
 
   describe "capacityBytes" $
-    it "counts 16 bytes for a transaction, 20 for a spend record, 28 for a funding record and 16 for a history record" $
-      -- 16 × 1 + 20 × 10 + 28 × 100 + 16 × 1,000 = 16 + 200 + 2,800 + 16,000
-      capacityBytes (Capacity 1 10 100 1000) `shouldBe` 19016
+    it
+      "counts 16 bytes for a transaction, 20 for a spend record, 48 for a funding record \
+      \and 16 for a history record" $
+      -- 16 × 1 + 20 × 10 + 48 × 100 + 16 × 1,000 = 16 + 200 + 4,800 + 16,000
+      capacityBytes (Capacity 1 10 100 1000) `shouldBe` 21016
 
   describe "addressKey" $ do
     keysOfExamples (addressKey . addressKinds)
@@ -740,3 +751,9 @@ data StoredScript
   | -- | any other script, as it is
     WholeScript !ByteString
   deriving (Eq, Show)
+
+-- | Bytes 12 to 31 of the SHA-256 of a914 bb...bb 87, from Python's
+-- hashlib: the rest of the hash of the script of its funding record.
+bbRest :: ShortByteString
+bbRest = toShort (hex "fa0546e68c1e30bcac64177bd363097c6694b034")
+

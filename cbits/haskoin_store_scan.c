@@ -74,11 +74,12 @@ _Static_assert(sizeof(struct haskoin_store_scan_spend) == 20 &&
                    offsetof(struct haskoin_store_scan_spend, output) == 12 &&
                    offsetof(struct haskoin_store_scan_spend, spender) == 16,
                "a spend record is 20 bytes with no gap");
-_Static_assert(sizeof(struct haskoin_store_scan_funding) == 28 &&
+_Static_assert(sizeof(struct haskoin_store_scan_funding) == 48 &&
                    offsetof(struct haskoin_store_scan_funding, tx) == 12 &&
                    offsetof(struct haskoin_store_scan_funding, position) == 16 &&
-                   offsetof(struct haskoin_store_scan_funding, amount) == 20,
-               "a funding record is 28 bytes with no gap");
+                   offsetof(struct haskoin_store_scan_funding, amount) == 20 &&
+                   offsetof(struct haskoin_store_scan_funding, digest_rest) == 28,
+               "a funding record is 48 bytes with no gap");
 _Static_assert(sizeof(struct haskoin_store_scan_history) == 16 &&
                    offsetof(struct haskoin_store_scan_history, tx) == 12,
                "a history record is 16 bytes with no gap");
@@ -308,12 +309,16 @@ static int has_address(const uint8_t *script, size_t size, uint32_t kinds)
 }
 
 /* Writes the address key of a script that has an address: the first 12
- * bytes of its SHA-256. */
-static void key_of(const uint8_t *script, size_t size, uint8_t key[ADDRESS_KEY])
+ * bytes of its SHA-256. With "rest" not NULL, writes the other 20 bytes
+ * there. */
+static void key_of(const uint8_t *script, size_t size, uint8_t key[ADDRESS_KEY],
+                   uint8_t *rest)
 {
     uint8_t digest[HASKOIN_STORE_SHA256_SIZE];
     haskoin_store_sha256(digest, script, size);
     memcpy(key, digest, ADDRESS_KEY);
+    if (rest != NULL)
+        memcpy(rest, digest + ADDRESS_KEY, HASKOIN_STORE_SCAN_DIGEST_REST);
 }
 
 /* A compact size of a token prefix, in any of its forms: writes the
@@ -394,7 +399,7 @@ int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
 {
     if (!address_script(&script, &size, kinds))
         return 0;
-    key_of(script, size, key);
+    key_of(script, size, key, NULL);
     return 1;
 }
 
@@ -415,10 +420,12 @@ int haskoin_store_scan_address_key(const uint8_t *script, size_t size,
 #define WINDOW_LEVELS 6
 
 /* The address keys that wait: the one block of each script, padded, and
- * where its key goes, in a record of the block that is being scanned. */
+ * where its key goes, in a record of the block that is being scanned, and
+ * where the rest of its hash goes, or NULL. */
 struct waiting_keys {
     uint8_t blocks[WINDOW][HASKOIN_STORE_SHA256_BLOCK];
     uint8_t *keys[WINDOW];
+    uint8_t *rests[WINDOW];
     unsigned count;
 };
 
@@ -429,23 +436,29 @@ static void write_keys(struct waiting_keys *w)
     haskoin_store_sha256_padded(
         digests, (const uint8_t (*)[HASKOIN_STORE_SHA256_BLOCK])w->blocks,
         w->count);
-    for (unsigned i = 0; i < w->count; i++)
+    for (unsigned i = 0; i < w->count; i++) {
         memcpy(w->keys[i], digests[i], ADDRESS_KEY);
+        if (w->rests[i] != NULL)
+            memcpy(w->rests[i], digests[i] + ADDRESS_KEY,
+                   HASKOIN_STORE_SCAN_DIGEST_REST);
+    }
     w->count = 0;
 }
 
 /* The address key of a script that has an address, written to "key"
- * later: by the next write_keys at the latest. The script is copied, and
- * may change after the call. A script with an address is 42 bytes at
- * most, which is one block. */
+ * later: by the next write_keys at the latest, and the rest of its hash
+ * to "rest" when it is not NULL. The script is copied, and may change
+ * after the call. A script with an address is 42 bytes at most, which is
+ * one block. */
 static void key_later(struct waiting_keys *w, const uint8_t *script,
-                      size_t size, uint8_t key[ADDRESS_KEY])
+                      size_t size, uint8_t key[ADDRESS_KEY], uint8_t *rest)
 {
     if (size > HASKOIN_STORE_SHA256_ONE_BLOCK) {
-        key_of(script, size, key);
+        key_of(script, size, key, rest);
         return;
     }
     haskoin_store_sha256_pad(w->blocks[w->count], script, size);
+    w->rests[w->count] = rest;
     w->keys[w->count++] = key;
     if (w->count == WINDOW)
         write_keys(w);
@@ -836,7 +849,7 @@ static void emit_spend(struct emitter *e, const uint8_t *outpoint)
     if (has_key && has_room(c, out->count.histories, out->capacity.histories)) {
         struct haskoin_store_scan_history *history =
             &out->histories[out->count.histories++];
-        key_later(&e->keys, script, script_size, history->key);
+        key_later(&e->keys, script, script_size, history->key, NULL);
         write_big_endian(history->tx, e->tx, sizeof history->tx);
     }
 }
@@ -855,7 +868,7 @@ static void emit_funding(struct cursor *c, struct emitter *e, uint32_t index,
         return;
     struct haskoin_store_scan_funding *funding =
         &out->fundings[out->count.fundings++];
-    key_later(&e->keys, script, hashed, funding->key);
+    key_later(&e->keys, script, hashed, funding->key, funding->digest_rest);
     write_big_endian(funding->tx, e->tx, sizeof funding->tx);
     write_big_endian(funding->position, e->first_output + index,
                      sizeof funding->position);

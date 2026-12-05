@@ -27,7 +27,7 @@
 -- significant byte first, so that the sort kernel, which compares bytes,
 -- orders them as numbers.
 --
--- A funding record, 28 bytes, for an output that pays to the address:
+-- A funding record, 48 bytes, for an output that pays to the address:
 --
 -- +------+------+----------------------------------------------------+
 -- | Byte | Size | Field                                              |
@@ -41,6 +41,15 @@
 -- +------+------+----------------------------------------------------+
 -- | 20   | 8    | the amount, in satoshis                            |
 -- +------+------+----------------------------------------------------+
+-- | 28   | 20   | the rest of the SHA-256 of the script of the       |
+-- |      |      | address, after the key                             |
+-- +------+------+----------------------------------------------------+
+--
+-- The rest of the hash is not part of the record of the address. Two
+-- funding records of one key with two rests are two scripts that share
+-- the key, which step 4 lists for the exact path of the readers
+-- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact
+-- path").
 --
 -- A history record, 16 bytes, for an input that spends an output of the
 -- address: the first two fields of a funding record, with the number of
@@ -89,7 +98,7 @@ import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..), addressKeySize)
 
 -- | Bytes of a funding record of a bucket.
 fundingSize :: Int
-fundingSize = 28
+fundingSize = 48
 
 -- | Bytes of a history record of a bucket.
 historySize :: Int

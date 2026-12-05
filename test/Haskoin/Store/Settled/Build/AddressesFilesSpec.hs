@@ -25,7 +25,7 @@ spec = do
     it "writes the name and the version of the file, then the tip and each number with its least significant byte first" $
       encodeAddressesMarker marker
         `shouldBe` BS.concat
-          [ "haskoin-store addresses 1\n",
+          [ "haskoin-store addresses 2\n",
             -- The height of the tip, and its hash in the byte order of
             -- a header, which is the reverse of the hex
             hex "f0000000",
@@ -38,19 +38,23 @@ spec = do
             -- 818,748,409,273 = 0xbea13545b9 held
             hex "583bff71e6000000" <> hex "b94535a1be000000",
             -- 2 outputs replaced
-            hex "0200000000000000"
+            hex "0200000000000000",
+            -- 2 keys of the exact path, of 12 bytes each
+            hex "0200000000000000",
+            hex "0102030405060708090a0b0c",
+            hex "f0f1f2f3f4f5f6f7f8f9fafb"
           ]
 
   describe "decodeAddressesMarker" $ do
     it "gives back the marker that was encoded" $
       decodeAddressesMarker (encodeAddressesMarker marker) `shouldBe` Right marker
     it "refuses a marker that is cut" $
-      -- 28 + 4 + 32 + 8 × 8 = 128 bytes
-      decodeAddressesMarker (BS.take 125 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
+      -- 26 + 4 + 32 + 9 × 8 + 2 × 12 = 158 bytes
+      decodeAddressesMarker (BS.take 155 (encodeAddressesMarker marker)) `shouldSatisfy` isLeft
     it "refuses bytes after the marker" $
       decodeAddressesMarker (encodeAddressesMarker marker <> "\0") `shouldSatisfy` isLeft
     it "refuses a marker of another version" $
-      decodeAddressesMarker ("haskoin-store addresses 2\n" <> BS.drop 26 (encodeAddressesMarker marker))
+      decodeAddressesMarker ("haskoin-store addresses 1\n" <> BS.drop 26 (encodeAddressesMarker marker))
         `shouldBe` Left "Failed reading: not a marker of step 4 of this version\nEmpty call stack\n"
 
   describe "readAddressesMarker" $ do
@@ -80,5 +84,6 @@ spec = do
           unspent = 217,
           received = 989755030360,
           balance = 818748409273,
-          replaced = 2
+          replaced = 2,
+          exactKeys = ["0102030405060708090a0b0c", "f0f1f2f3f4f5f6f7f8f9fafb"]
         }

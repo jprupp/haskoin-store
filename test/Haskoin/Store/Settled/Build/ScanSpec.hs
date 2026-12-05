@@ -88,12 +88,15 @@ flatFilesSpec = describe "scanWithPlan, on the 241 blocks of the regtest chain" 
   it "writes to totals.dat the totals that the reference gives each block, with the counts of its records" $ \reference ->
     scanned plain blocksFolder $ \folders _ ->
       recordsOf (totalsFile folders) `shouldReturn` map (.totals) reference.records
-  it "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 53,816 bytes of records and 20,048 of flat files" $ \_ ->
+  it
+    "reads the 239,090 bytes of the block files and the 39,525 of the undo files, and writes 72,256 bytes of records \
+    \and 20,048 of flat files"
+    $ \_ ->
     scanned plain blocksFolder $ \_ done ->
-      -- Records: 836 × 20 + 922 × 28 + 705 × 16 = 16,720 + 25,816 +
+      -- Records: 836 × 20 + 922 × 48 + 705 × 16 = 16,720 + 44,256 +
       -- 11,280. Flat files: 2 × 530 × 8 + 241 × 48 = 8,480 + 11,568.
       fmap (\cost -> (cost.blocksRead, cost.undoRead, cost.bucketsWritten, cost.flatWritten)) done.cost
-        `shouldBe` Just (239090, 39525, 53816, 20048)
+        `shouldBe` Just (239090, 39525, 72256, 20048)
   it "tells the caller each of the five block files once" $ \_ ->
     withFolderOf [] $ \out -> do
       (folder, survey) <- surveyed blocksFolder
@@ -134,19 +137,19 @@ bucketsSpec = describe "the bucket files of scanWithPlan" $ do
       (VU.toList done.marker.spendCounts, VU.toList done.marker.fundingCounts, VU.toList done.marker.historyCounts) `shouldBe` ([836], [922], [705])
       everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "writes the same records with 64 buckets of keys, 25 ranges of 10 heights and buffers of one record" $ \reference ->
-    -- A buffer of 28 bytes holds one record of any kind: each record is
+    -- A buffer of 48 bytes holds one record of any kind: each record is
     -- a write of its own
-    scanned (planWith 64 [0, 10 .. 240] 28) blocksFolder $ \folders done -> do
+    scanned (planWith 64 [0, 10 .. 240] 48) blocksFolder $ \folders done -> do
       (VU.length done.marker.spendCounts, VU.length done.marker.fundingCounts, VU.length done.marker.historyCounts) `shouldBe` (25, 64, 64)
       everyRecord folders done.marker `shouldReturn` recordsOfReference reference
   it "puts in each of 64 buckets of keys only keys whose first byte, divided by 4, is the rank of the bucket" $ \_ ->
-    scanned (planWith 64 [0, 10 .. 240] 28) blocksFolder $ \folders _ ->
+    scanned (planWith 64 [0, 10 .. 240] 48) blocksFolder $ \folders _ ->
       forM_ [0 .. 63] $ \bucket -> do
         fundings <- recordsOf (bucketFile folders Fundings bucket) :: IO [FundingRecord]
         histories <- recordsOf (bucketFile folders Histories bucket) :: IO [HistoryRecord]
         [firstByte key `div` 4 | key <- map (.key) fundings <> map (.key) histories] `shouldSatisfy` all (== bucket)
   it "puts in each of 25 ranges of 10 heights only the spends of outputs of these heights" $ \_ ->
-    scanned (planWith 64 [0, 10 .. 240] 28) blocksFolder $ \folders _ ->
+    scanned (planWith 64 [0, 10 .. 240] 48) blocksFolder $ \folders _ ->
       forM_ [0 .. 24] $ \range -> do
         spends <- recordsOf (bucketFile folders Spends range) :: IO [SpendRecord]
         [fromIntegral spend.height `div` 10 | spend <- spends] `shouldSatisfy` all (== range)
@@ -176,8 +179,9 @@ markerSpec = describe "the marker of scanWithPlan" $ do
       result <- scanInto out plain blocksFolder
       fmap (isJust . (.cost)) result `shouldBe` Right True
       mapM doesFileExist [bucketFile folders Fundings 9, scanFolder folders </> "left.over"] `shouldReturn` [False, False]
-      -- 530 transactions of 8 bytes, and 507 funding records of 28
-      mapM (fmap BS.length . BS.readFile) [txsFile folders, txIdsFile folders, bucketFile folders Fundings 0] `shouldReturn` [4240, 4240, 14196]
+      -- 530 transactions of 8 bytes, and 507 funding records of 48
+      mapM (fmap BS.length . BS.readFile) [txsFile folders, txIdsFile folders, bucketFile folders Fundings 0]
+        `shouldReturn` [4240, 4240, 24336]
   it "starts from nothing when the marker is the one of another chain" $
     withFolderOf [] $ \out -> do
       -- The chain of the first file alone ends at block 127: the file is

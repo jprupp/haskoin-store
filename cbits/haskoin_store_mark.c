@@ -4,6 +4,14 @@
  */
 
 #include "haskoin_store_mark.h"
+#include "haskoin_store_scan.h"
+
+#include <stddef.h>
+
+/* The records are those that the scanner writes. */
+_Static_assert(HASKOIN_STORE_MARK_RECORD == sizeof(struct haskoin_store_scan_funding) &&
+                   HASKOIN_STORE_MARK_BYTE == offsetof(struct haskoin_store_scan_funding, amount),
+               "the mark kernel reads the funding records of the scanner");
 
 #define RECORD HASKOIN_STORE_MARK_RECORD
 #define MARK_BYTE HASKOIN_STORE_MARK_BYTE

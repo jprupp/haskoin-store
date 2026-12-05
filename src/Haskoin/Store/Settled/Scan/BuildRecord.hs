@@ -87,6 +87,7 @@ module Haskoin.Store.Settled.Scan.BuildRecord
     idPrefixSize,
     SpendRecord (..),
     FundingRecord (..),
+    digestRestSize,
     HistoryRecord (..),
 
     -- * The scan of a block
@@ -198,9 +199,12 @@ instance Storable SpendRecord where
     pokeNumber MostFirst p 16 4 spend.spender
 
 -- | An output that pays to an address. @struct
--- haskoin_store_scan_funding@, 28 bytes: the address key, then the
+-- haskoin_store_scan_funding@, 48 bytes: the address key, then the
 -- transaction, the position and the amount, each number with its most
--- significant byte first.
+-- significant byte first, then the rest of the SHA-256 of the script of
+-- the address. Step 4 compares the rests of the records of a key: two
+-- scripts that share a key make it a key of the exact path
+-- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact path").
 data FundingRecord = FundingRecord
   { key :: !AddressKey,
     -- | the number of the transaction of the output
@@ -214,19 +218,33 @@ data FundingRecord = FundingRecord
     -- transaction, which its t'TxPlace' holds.
     position :: !Word32,
     -- | the amount, in satoshis
-    amount :: !Word64
+    amount :: !Word64,
+    -- | bytes 12 to 31 of the SHA-256 of the script of the address, after
+    -- those of the key: 'digestRestSize' bytes
+    rest :: !ShortByteString
   }
   deriving (Eq, Show)
 
+-- | Bytes of the rest of the SHA-256 of a script, after its address key.
+digestRestSize :: Int
+digestRestSize = 20
+
 instance Storable FundingRecord where
-  sizeOf _ = 28
+  sizeOf _ = 48
   alignment _ = 1
-  peek p = FundingRecord <$> peekKey p <*> peekNumber MostFirst p 12 4 <*> peekNumber MostFirst p 16 4 <*> peekNumber MostFirst p 20 8
+  peek p =
+    FundingRecord
+      <$> peekKey p
+      <*> peekNumber MostFirst p 12 4
+      <*> peekNumber MostFirst p 16 4
+      <*> peekNumber MostFirst p 20 8
+      <*> peekBytes p 28 digestRestSize
   poke p funding = do
     pokeKey p funding.key
     pokeNumber MostFirst p 12 4 funding.tx
     pokeNumber MostFirst p 16 4 funding.position
     pokeNumber MostFirst p 20 8 funding.amount
+    pokeBytes p 28 digestRestSize funding.rest
 
 -- | A transaction that spends an output of an address. @struct
 -- haskoin_store_scan_history@, 16 bytes: the address key, then the

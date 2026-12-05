@@ -127,6 +127,9 @@ static inline void copy_record(uint8_t *to, const uint8_t *from, size_t size)
     case 40:
         memcpy(to, from, 40);
         break;
+    case 48:
+        memcpy(to, from, 48);
+        break;
     default:
         memcpy(to, from, size);
     }

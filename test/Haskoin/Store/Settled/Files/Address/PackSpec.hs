@@ -11,7 +11,9 @@ module Haskoin.Store.Settled.Files.Address.PackSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.Bits (complement)
 import Data.Either (isLeft)
+import Data.IntSet qualified as IntSet
 import Data.Set qualified as Set
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (castPtr)
@@ -21,7 +23,7 @@ import Haskoin.Store.Settled.Files.Address.Pack
 import Haskoin.Store.Settled.Hex (hex)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess, prop)
-import Test.QuickCheck (forAll, (===))
+import Test.QuickCheck (forAll, sublistOf, (===))
 
 spec :: Spec
 spec = do
@@ -29,17 +31,19 @@ spec = do
     it "writes the record of 23 bytes of an address that was paid once and spent once" $
       -- 1 funding record, 1 history record, 2 transactions, no unspent
       -- output, 150,000 received
-      packedRecords spentOnceFunding spentOnceHistory `shouldBe` Right (spentOnceBytes, Packed 1 1 23 1 2 0 150000 0)
+      packedRecords spentOnceFunding spentOnceHistory
+        `shouldBe` Right (spentOnceBytes, Packed 1 1 23 1 2 0 150000 0 [])
     it "writes the same record when a transaction spends from the address with two inputs" $
       fmap fst (packedRecords spentOnceFunding (spentOnceHistory <> spentOnceHistory)) `shouldBe` Right spentOnceBytes
     it "writes the outputs with a mark as unspent, newest first, without their marks, and sums them as the balance" $
       -- 3 funding records and 1 history record, 3 transactions, 2
       -- unspent outputs, 100,000 received, 5,000 + 70,000 = 75,000 held
-      packedRecords threeFundingsMarked oneHistory `shouldBe` Right (twoUnspentBytes, Packed 3 1 60 1 3 2 100000 75000)
+      packedRecords threeFundingsMarked oneHistory
+        `shouldBe` Right (twoUnspentBytes, Packed 3 1 60 1 3 2 100000 75000 [])
     it "writes the records of two addresses one after the other" $
       -- 60 + 23 = 83 bytes, 3 + 2 transactions
       packedRecords (threeFundingsMarked <> spentOnceFunding) (oneHistory <> spentOnceHistory)
-        `shouldBe` Right (twoUnspentBytes <> spentOnceBytes, Packed 4 2 83 2 5 2 250000 75000)
+        `shouldBe` Right (twoUnspentBytes <> spentOnceBytes, Packed 4 2 83 2 5 2 250000 75000 [])
     it "writes a record for an address without a history record" $
       fmap fst (packedRecords spentOnceFunding "") `shouldBe` Right (foldMap hex ["aabbccddeeff001122334455", "09", "01" <> "00", "899370", "000000c8"])
     it "keeps the unspent outputs of one transaction by rising position, with the newest transaction first" $
@@ -78,7 +82,7 @@ spec = do
               )
           )
     it "writes no record for a bucket without a record" $
-      packedRecords "" "" `shouldBe` Right ("", Packed 0 0 0 0 0 0 0 0)
+      packedRecords "" "" `shouldBe` Right ("", Packed 0 0 0 0 0 0 0 0 [])
     it "refuses a history record whose key is between the keys of two addresses" $
       packedRecords (threeFundings <> spentOnceFunding) (historyRecord "020202020202020202020202" 7) `shouldSatisfy` isLeft
     it "refuses a history record whose key is after the last address" $
@@ -111,8 +115,37 @@ spec = do
                 transactions = sum [Set.size (Set.fromList ([tx | (tx, _, _) <- address.funded] <> address.spending)) | address <- addresses],
                 unspent = length [() | address <- addresses, (tx, position, _) <- address.funded, isUnspentPlace tx position],
                 received = sum [amount | address <- addresses, (_, _, amount) <- address.funded],
-                balance = sum [amount | address <- addresses, (tx, position, amount) <- address.funded, isUnspentPlace tx position]
+                balance =
+                  sum
+                    [ amount
+                    | address <- addresses,
+                      (tx, position, amount) <- address.funded,
+                      isUnspentPlace tx position
+                    ],
+                exactKeys = reverse [address.key | address <- addresses, twoScriptsIn address]
               }
+    prop "lists the key of each address whose transactions include one that shares its id with another" $
+      forAll bucketAddresses $ \addresses ->
+        forAll (sublistOf (concatMap txsOf addresses)) $ \twins ->
+          let numbers = IntSet.fromList (map fromIntegral twins)
+              holds address = any ((`IntSet.member` numbers) . fromIntegral) (txsOf address)
+              packed = packedWith numbers (bucketFundings True addresses) (bucketHistories addresses)
+           in fmap (\(_, written) -> written.exactKeys) packed
+                === Right (reverse [address.key | address <- addresses, twoScriptsIn address || holds address])
+
+  describe "packedRecords, the keys of the exact path" $ do
+    it "lists a key whose two funding records have two rests of the hash of their script" $
+      fmap (\(_, packed) -> packed.exactKeys)
+        (packedRecords (fundingRecord keyA 10 0 1 <> otherScript (fundingRecord keyA 11 0 1)) "")
+        `shouldBe` Right [hex keyA]
+    it "lists no key whose funding records have one rest" $
+      fmap (\(_, packed) -> packed.exactKeys)
+        (packedRecords (fundingRecord keyA 10 0 1 <> fundingRecord keyA 11 0 1) "")
+        `shouldBe` Right []
+    it "lists a key whose history holds a transaction that shares its id with another, and no other key" $
+      fmap (\(_, packed) -> packed.exactKeys)
+        (packedWith (IntSet.singleton 300) (threeFundings <> spentOnceFunding) (oneHistory <> spentOnceHistory))
+        `shouldBe` Right [hex "aabbccddeeff001122334455"]
 
   describe "recordBound" $ do
     it "is 98 bytes for 2 transactions and no unspent output" $
@@ -126,10 +159,16 @@ spec = do
     it "writes nothing into a buffer of 97 bytes, where the record of 2 transactions may take 98, and says that no record is done" $
       packInto 97 nothingPacked `shouldReturn` (Right nothingPacked, "")
     it "writes the record into a buffer of 98 bytes" $
-      packInto 98 nothingPacked `shouldReturn` (Right (Packed 1 1 23 1 2 0 150000 0), spentOnceBytes)
+      packInto 98 nothingPacked `shouldReturn` (Right (Packed 1 1 23 1 2 0 150000 0 []), spentOnceBytes)
   where
     keyA = "aabbccddeeff001122334455"
     withoutBytes packed = (packed :: Packed) {bytes = 0}
+    -- Two scripts with the key: a funding record of each, at least
+    twoScriptsIn address = address.twoScripts && length address.funded >= 2
+    -- The transactions of an address
+    txsOf address = [tx | (tx, _, _) <- address.funded] <> address.spending
+    -- The record with another rest of the hash of its script
+    otherScript record = BS.take 28 record <> BS.map complement (BS.drop 28 record)
 
 -- | 'packBucket' on the bucket of 'spentOnce', into a buffer of this
 -- many bytes: what it answers, and the bytes that it says it wrote.
@@ -138,6 +177,6 @@ packInto capacity from =
   unsafeUseAsCStringLen spentOnceFunding $ \(fundings, _) ->
     unsafeUseAsCStringLen spentOnceHistory $ \(spendings, _) ->
       allocaBytes capacity $ \buffer -> do
-        answer <- packBucket (Bucket (castPtr fundings) 1 (castPtr spendings) 1) buffer capacity from
+        answer <- packBucket (Bucket (castPtr fundings) 1 (castPtr spendings) 1 IntSet.empty) buffer capacity from
         written <- BS.packCStringLen (castPtr buffer, either (const 0) (.bytes) answer)
         pure (answer, written)

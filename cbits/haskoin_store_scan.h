@@ -317,6 +317,9 @@ size_t haskoin_store_scan_blocks(
 /* Bytes of an address key. */
 #define HASKOIN_STORE_SCAN_ADDRESS_KEY 12
 
+/* Bytes of the SHA-256 of a script after its address key. */
+#define HASKOIN_STORE_SCAN_DIGEST_REST 20
+
 /*
  * The kinds of script that have an address on a network, besides the two
  * that every network has: a key hash (OP_DUP OP_HASH160, 20 bytes,
@@ -427,10 +430,12 @@ struct haskoin_store_scan_spend {
 };
 
 /*
- * An output that pays to an address. 28 bytes, with no gap between the
+ * An output that pays to an address. 48 bytes, with no gap between the
  * fields, and each number with its most significant byte first. The first
  * 20 bytes are its sort key: the outputs of an address in the order of
- * the chain.
+ * the chain. The last 20 are the rest of the SHA-256 of the script of the
+ * address, after the 12 of the key: two scripts that share a key differ
+ * there, and step 4 lists the key for the exact path of the readers.
  */
 struct haskoin_store_scan_funding {
     uint8_t key[HASKOIN_STORE_SCAN_ADDRESS_KEY];
@@ -443,6 +448,8 @@ struct haskoin_store_scan_funding {
     uint8_t position[HASKOIN_STORE_SCAN_NUMBER];
     /* the amount in satoshis, a number of 64 bits */
     uint8_t amount[8];
+    /* bytes 12 to 31 of the SHA-256 of the script of the address */
+    uint8_t digest_rest[HASKOIN_STORE_SCAN_DIGEST_REST];
 };
 
 /*

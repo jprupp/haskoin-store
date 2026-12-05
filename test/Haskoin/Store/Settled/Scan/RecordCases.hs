@@ -20,6 +20,7 @@ module Haskoin.Store.Settled.Scan.RecordCases
     referenceRecords,
     kernelRecords,
     keyOf,
+    restOf,
   )
 where
 
@@ -27,17 +28,18 @@ import Control.Monad (forM_)
 import Crypto.Hash (SHA256 (..), hashWith)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.ByteString.Short (toShort)
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Serialize (encode)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector.Storable qualified as VS
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
-import Haskoin.Crypto.Hash (Hash256)
+import Haskoin.Crypto.Hash (Hash256, sha256)
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), ScanError)
 import Haskoin.Store.Settled.Kernel.ScanRecords (BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords)
@@ -122,7 +124,7 @@ recordsAgainstTheNode scan = do
     it "gives a funding record to each output that the node gives an address, and to no other, with its rank among the outputs of its block" $
       everyBlock scan $ \node asked scanned ->
         VS.toList scanned.fundings
-          `shouldBe` [ FundingRecord (keyOf output.script) number position output.amount
+          `shouldBe` [ FundingRecord (keyOf output.script) number position output.amount (restOf output.script)
                      | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- numbered asked node, output <- tx.outputs],
                        Just _ <- [output.address]
                      ]
@@ -176,7 +178,7 @@ recordsAgainstTheNode scan = do
             }
     it "gives block 121 the records of its two transactions, numbers 121 and 122 of the chain" $ do
       asked <- askedAt 121
-      scan asked
+      fmap withoutRests (scan asked)
         `shouldBe` Just
           BlockRecords
             { -- The amount is 50 coins of the coinbase, and 50 coins less
@@ -192,12 +194,14 @@ recordsAgainstTheNode scan = do
               -- coinbase has one output, at position 0 of the block, so
               -- outputs 0, 4 and 5 of transaction 122 are at positions
               -- 1, 5 and 6.
+              -- The rests of the hashes of their scripts are checked on
+              -- every block above, and not written here.
               fundings =
                 VS.fromList
-                  [ FundingRecord "25789d94d149e1744e764691" 121 0 5000000000,
-                    FundingRecord "046351c919a81ecf8b96ffc8" 122 1 1000000000,
-                    FundingRecord "baf3e6018197507338ce2272" 122 5 200000000,
-                    FundingRecord "25789d94d149e1744e764691" 122 6 3549990000
+                  [ funding "25789d94d149e1744e764691" 121 0 5000000000,
+                    funding "046351c919a81ecf8b96ffc8" 122 1 1000000000,
+                    funding "baf3e6018197507338ce2272" 122 5 200000000,
+                    funding "25789d94d149e1744e764691" 122 6 3549990000
                   ],
               histories = VS.fromList [HistoryRecord "25789d94d149e1744e764691" 122]
             }
@@ -241,18 +245,18 @@ recordsAgainstTheNode scan = do
       -- of the block has two outputs, so output N is at position N + 2
       -- of the block, and the first 19 outputs end before position 21.
       Just scanned <- scan <$> askedAt 126
-      [funding | funding <- VS.toList scanned.fundings, funding.tx == 140, funding.position < 21]
-        `shouldBe` [ FundingRecord "25789d94d149e1744e764691" 140 2 0,
-                     FundingRecord "7958612b3d0f7ce16857014c" 140 3 1,
-                     FundingRecord "baf3e6018197507338ce2272" 140 4 10,
-                     FundingRecord "208bacab984bfad4563a3242" 140 5 100,
-                     FundingRecord "81b2b2708d8abf16b0fb9ac7" 140 10 10000000,
-                     FundingRecord "d348adb1a5aab5aa8c20b815" 140 11 100000000,
-                     FundingRecord "5d323a2d04f7e73e5df2df98" 140 12 1000000000,
-                     FundingRecord "a6fe0f77b8f1ea889782e640" 140 16 546,
-                     FundingRecord "a1ef8cda689170360426a97d" 140 17 200000000,
-                     FundingRecord "4a2b680cbe48804e84277348" 140 19 2500000000,
-                     FundingRecord "eb0aa8f67bbe40a743e0ece8" 140 20 123456789
+      [unhashed f | f <- VS.toList scanned.fundings, f.tx == 140, f.position < 21]
+        `shouldBe` [ funding "25789d94d149e1744e764691" 140 2 0,
+                     funding "7958612b3d0f7ce16857014c" 140 3 1,
+                     funding "baf3e6018197507338ce2272" 140 4 10,
+                     funding "208bacab984bfad4563a3242" 140 5 100,
+                     funding "81b2b2708d8abf16b0fb9ac7" 140 10 10000000,
+                     funding "d348adb1a5aab5aa8c20b815" 140 11 100000000,
+                     funding "5d323a2d04f7e73e5df2df98" 140 12 1000000000,
+                     funding "a6fe0f77b8f1ea889782e640" 140 16 546,
+                     funding "a1ef8cda689170360426a97d" 140 17 200000000,
+                     funding "4a2b680cbe48804e84277348" 140 19 2500000000,
+                     funding "eb0aa8f67bbe40a743e0ece8" 140 20 123456789
                    ]
     it "gives 161 history records for the 280 inputs of tx 1 of block 130, and its fee of 54,321 satoshis" $ do
       Just scanned <- scan <$> askedAt 130
@@ -271,6 +275,25 @@ idPrefix = IdPrefix . toShort . BS.take 8 . BS.reverse . hex
 -- SHA-256 by crypton, which shows a digest as its hex.
 keyOf :: Text -> AddressKey
 keyOf script = fromString (take 24 (show (hashWith SHA256 (hex script))))
+
+-- | Bytes 12 to 31 of the SHA-256 of a script in hex: the rest of the
+-- hash of a funding record.
+restOf :: Text -> ShortByteString
+restOf script = toShort (BS.drop 12 (encode (sha256 (hex script))))
+
+-- | A funding record without the rest of the hash of its script: 20 bytes
+-- of 0 in its place.
+funding :: AddressKey -> Word32 -> Word32 -> Word64 -> FundingRecord
+funding key tx position amount = FundingRecord key tx position amount (toShort (BS.replicate 20 0))
+
+-- | A funding record with the rest of the hash of its script left out,
+-- as 'funding' writes one.
+unhashed :: FundingRecord -> FundingRecord
+unhashed f = funding f.key f.tx f.position f.amount
+
+-- | The records of a block with the rests of the hashes left out.
+withoutRests :: BlockRecords -> BlockRecords
+withoutRests records = records {fundings = VS.map unhashed records.fundings}
 
 -- | Every output of the blocks of @chain.json@ and of @stale.json@, by
 -- the id of its transaction and its index.

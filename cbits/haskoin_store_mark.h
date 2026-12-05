@@ -12,8 +12,9 @@
  *
  * The contract. A record is HASKOIN_STORE_MARK_RECORD bytes, as the
  * scanner writes it (struct haskoin_store_scan_funding): the address
- * key, the transaction number, the position and the amount, each number
- * with its most significant byte first. Two arrays say where the blocks
+ * key, the transaction number, the position, the amount, each number
+ * with its most significant byte first, and the rest of the hash of the
+ * script, which the kernel does not read. Two arrays say where the blocks
  * are: "first_txs" has the number of the first transaction of each
  * block, in the order of the heights, and "first_outputs" the number of
  * its first output, then the count of the outputs of the chain. The bit
@@ -60,7 +61,7 @@
 #include <stdint.h>
 
 /* Bytes of a funding record. */
-#define HASKOIN_STORE_MARK_RECORD 28
+#define HASKOIN_STORE_MARK_RECORD 48
 
 /* Where the mark is in a record: the first byte of the amount. */
 #define HASKOIN_STORE_MARK_BYTE 20

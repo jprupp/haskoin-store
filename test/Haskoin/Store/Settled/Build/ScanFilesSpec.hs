@@ -27,8 +27,8 @@ spec = do
     it "names a bucket file by its rank in 5 digits, in the folder of its kind" $
       [bucketFile folders Spends 0, bucketFile folders Fundings 7, bucketFile folders Histories 12345]
         `shouldBe` ["/build/scan/spends/00000.dat", "/build/scan/fundings/00007.dat", "/build/scan/histories/12345.dat"]
-    it "gives a spend record 20 bytes, a funding record 28 and a history record 16" $
-      map recordSize kinds `shouldBe` [20, 28, 16]
+    it "gives a spend record 20 bytes, a funding record 48 and a history record 16" $
+      map recordSize kinds `shouldBe` [20, 48, 16]
     it "puts the spend records of the parts that the build deletes in their folder, and the starts of the ids in txids.dat" $
       map (partPaths folders) [SpendRecords, IdStarts] `shouldBe` [["/build/scan/spends"], ["/build/scan/txids.dat"]]
     it "gives each file of a part the size that the marker counts: 20 bytes a spend record, 8 bytes a start of id" $

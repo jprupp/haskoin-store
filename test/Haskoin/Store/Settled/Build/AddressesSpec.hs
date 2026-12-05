@@ -88,13 +88,15 @@ fileSpec = describe "addressesToFiles, on the regtest chain" $ do
             unspent = 217,
             received = 989755030360,
             balance = 818748409273,
-            replaced = 0
+            replaced = 0,
+            -- no two scripts of the chain share a key
+            exactKeys = []
           }
       readAddressesMarker (foldersIn out) `shouldReturn` Just written.marker
   it "reads the 922 funding records and the 705 history records, and writes the file and its table" $
     addressed inOrder 1 ample $ \_ written ->
-      -- 922 × 28 + 705 × 16 = 37,096, and 4,647 + 36
-      fmap (\cost -> (cost.bytesRead, cost.bytesWritten, cost.buckets)) written.cost `shouldBe` Just (37096, 4683, 1)
+      -- 922 × 48 + 705 × 16 = 55,536, and 4,647 + 36
+      fmap (\cost -> (cost.bytesRead, cost.bytesWritten, cost.buckets)) written.cost `shouldBe` Just (55536, 4683, 1)
   it "reads the whole id of no transaction: no two transactions of the chain share the start of their id" $
     addressed inOrder 1 ample $ \_ written ->
       fmap (.idsRead) written.cost `shouldBe` Just 0
@@ -188,17 +190,17 @@ plansSpec = describe "addressesToFiles, with other buckets, tasks and memory" $ 
   it "writes the same file when the tasks share no more memory than the largest of 4 buckets needs, which is three times an even share for 3 tasks" $
     addressed inOrder 1 ample $ \one _ ->
       -- The buckets have 507, 95, 250 and 70 funding records and 422,
-      -- 49, 200 and 34 history records. The first one has 507 × 28 +
-      -- 422 × 16 = 20,948 bytes of files, and takes half as much again
-      -- for its records: 31,422. The step holds once 168 bytes of bits
+      -- 49, 200 and 34 history records. The first one has 507 × 48 +
+      -- 422 × 16 = 31,088 bytes of files, and takes half as much again
+      -- for its records: 46,632. The step holds once 168 bytes of bits
       -- for 1,343 outputs and 12 × 241 + 8 bytes for 241 blocks: 3,068.
-      addressed plain 3 (3068 + 31422) $ \tight written -> do
-        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (31422, 31422)
+      addressed plain 3 (3068 + 46632) $ \tight written -> do
+        fmap (\cost -> (cost.shared, cost.largestBucket)) written.cost `shouldBe` Just (46632, 46632)
         indexOf tight `shouldReturnSame` indexOf one
   it "refuses a bucket that needs one byte more than the tasks share, before it writes a file" $
     withFolderOf [] $ \out -> do
       beforeAddresses plain out
-      fmap (.marker) <$> addressesInto out 3 (3068 + 31421) `shouldReturn` Left (BucketTooLarge 0 31422 31421)
+      fmap (.marker) <$> addressesInto out 3 (3068 + 46631) `shouldReturn` Left (BucketTooLarge 0 46632 46631)
       doesFileExist (addressesFile (foldersIn out)) `shouldReturn` False
   it "writes the same file when each task starts with room for one byte of records, and borrows the rest" $
     addressed inOrder 1 ample $ \one _ ->
@@ -227,6 +229,7 @@ replacedSpec = describe "addressesToFiles, when two transactions share the first
       withPair $ \out -> do
         written <- addressesInto out 2 ample >>= either (fail . describeAddressesFailure) pure
         (written.marker.replaced, written.marker.unspent, fmap (.idsRead) written.cost) `shouldBe` (0, 217, Just 2)
+        written.marker.exactKeys `shouldBe` []
         BS.readFile (addressesFile (foldersIn out)) `shouldReturnSame` BS.readFile (addressesFile (foldersIn usualOut))
   it "takes the unspent output of the earlier one out of the unspent outputs and of the balance when their whole ids are the same" $
     withPair $ \out -> do
@@ -242,6 +245,17 @@ replacedSpec = describe "addressesToFiles, when two transactions share the first
       (found.start.txCount, found.start.unspentCount, found.start.received, found.start.balance) `shouldBe` (9, 0, 20527142640, 0)
       runIdentity (historyNumbers file found (newest 10)) `shouldBe` Right [505, 489, 487, 409, 408, 407, 149, 143, 126]
       (written.marker.received, written.marker.transactions) `shouldBe` (989755030360, 795)
+  it "lists for the exact path the keys of the records that hold either of them, and no other" $
+    withPair $ \out -> do
+      written <- withOneId out
+      (keys, file) <- lookupsIn out
+      -- every key of the file, with whether its history holds 143 or 144
+      let holdsTwin key = case findIn keys file key of
+            Right (Just found) ->
+              either (const False) (any (`elem` [143, 144])) (runIdentity (historyNumbers file found (newest 100000)))
+            _ -> False
+      all holdsTwin written.marker.exactKeys `shouldBe` True
+      ["5d323a2d04f7e73e5df2df98", "83750ea7b90cd18818a20440"] `shouldSatisfy` all (`elem` written.marker.exactKeys)
   it "keeps the output of the later one unspent" $
     withPair $ \out -> do
       _ <- withOneId out
@@ -298,7 +312,9 @@ markerSpec = describe "the marker of addressesToFiles" $ do
   it "starts from nothing when the marker is the one of another chain" $
     addressed inOrder 1 ample $ \out first -> do
       let was = first.marker
-          other = AddressesMarker 239 was.tipHash was.addresses was.bytes was.keysBytes was.transactions was.unspent was.received was.balance was.replaced
+          other =
+            AddressesMarker 239 was.tipHash was.addresses was.bytes was.keysBytes was.transactions was.unspent
+              was.received was.balance was.replaced was.exactKeys
       BS.writeFile (addressesMarkerFile (foldersIn out)) (encodeAddressesMarker other)
       second <- addressesInto out 1 ample
       fmap (\written -> (isJust written.cost, written.marker)) second `shouldBe` Right (True, first.marker)
@@ -327,8 +343,8 @@ failureSpec = describe "a step 4 that stops" $ do
       fmap (.marker) <$> addressesInto out 1 ample `shouldReturn` Left TxidsNotComplete
   it "stops when a file of funding records has one record less than the marker of step 2 says" $
     afterSteps $ \out -> do
-      -- 922 records of 28 bytes
-      cutFile (bucketFile (foldersIn out) Fundings 0) (921 * 28)
+      -- 922 records of 48 bytes
+      cutFile (bucketFile (foldersIn out) Fundings 0) (921 * 48)
       differs =<< addressesInto out 1 ample
   it "stops when the bits of the unspent outputs have one byte more than the outputs of the chain need" $
     afterSteps $ \out -> do

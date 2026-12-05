@@ -88,7 +88,7 @@ import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Crypto.Hash (Hash256)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles (checkUndo, decodeUndo)
-import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
+import Haskoin.Store.Settled.Scan.AddressKey (AddressKey (..), addressDigest, addressKey, addressKeySize)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.Record
 import Haskoin.Network.Common (VarInt (..), maxListSize)
@@ -226,9 +226,9 @@ scanRecords network expected height firstTx previous root bytes undoRecord = do
       -- The position of an output is its rank among the outputs of the
       -- block
       fundings =
-        [ FundingRecord key number position output.value
+        [ FundingRecord (AddressKey (toShort key)) number position output.value (toShort rest)
         | (position, (number, output)) <- zip [0 ..] [(number, output) | (number, tx) <- zip numbers block.txs, output <- tx.outputs],
-          Just key <- [addressKey network output.script]
+          Just (key, rest) <- [BS.splitAt addressKeySize <$> addressDigest network output.script]
         ]
   pure
     BlockRecords

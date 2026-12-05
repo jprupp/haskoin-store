@@ -23,16 +23,16 @@ spec = do
       sharedMemory (Machine 4 3000 1024) 1343 241 `shouldBe` 0
 
   describe "the memory of a bucket" $ do
-    it "has 116 bytes of files for 3 funding records and 2 history records" $
-      -- 3 × 28 + 2 × 16
-      bucketInputs 3 2 `shouldBe` 116
+    it "has 176 bytes of files for 3 funding records and 2 history records" $
+      -- 3 × 48 + 2 × 16
+      bucketInputs 3 2 `shouldBe` 176
     it "keeps room for records of half the bytes of the files" $
-      recordsRoom 116 `shouldBe` 58
-    it "takes the bytes of the files and the room of the records: 174 bytes" $
-      bucketNeed recordsRoom 3 2 `shouldBe` 174
+      recordsRoom 176 `shouldBe` 88
+    it "takes the bytes of the files and the room of the records: 264 bytes" $
+      bucketNeed recordsRoom 3 2 `shouldBe` 264
     it "takes the room that another function gives" $
-      -- 116 + 1
-      bucketNeed (const 1) 3 2 `shouldBe` 117
+      -- 176 + 1
+      bucketNeed (const 1) 3 2 `shouldBe` 177
 
   describe "grownRoom" $ do
     it "is twice the room when no record is written yet" $
@@ -47,19 +47,19 @@ spec = do
       grownRoom 0 0 0 10 `shouldBe` 2
 
   describe "leastMemory" $ do
-    it "is what the step holds once and what its largest bucket takes: 3,662 bytes" $
-      -- The third bucket: 9 × 28 + 9 × 16 = 396 bytes of files, and 198.
-      -- 3,068 + 594
-      leastMemory recordsRoom 1343 241 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` 3662
+    it "is what the step holds once and what its largest bucket takes: 3,932 bytes" $
+      -- The third bucket: 9 × 48 + 9 × 16 = 576 bytes of files, and 288.
+      -- 3,068 + 864
+      leastMemory recordsRoom 1343 241 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` 3932
     it "is what the step holds once when there is no bucket" $
       leastMemory recordsRoom 1343 241 VU.empty VU.empty `shouldBe` 3068
 
   describe "tooLarge" $ do
     it "names the first bucket that needs more than the shared memory, with what it needs" $
-      -- The second bucket: 3 × 28 + 3 × 16 = 132 bytes of files, and 66
-      tooLarge recordsRoom 174 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` Just (1, 198)
+      -- The second bucket: 3 × 48 + 3 × 16 = 192 bytes of files, and 96
+      tooLarge recordsRoom 264 (VU.fromList [3, 3, 9]) (VU.fromList [2, 3, 9]) `shouldBe` Just (1, 288)
     it "names no bucket when each one fits alone" $
-      tooLarge recordsRoom 198 (VU.fromList [3, 3]) (VU.fromList [2, 3]) `shouldBe` Nothing
+      tooLarge recordsRoom 288 (VU.fromList [3, 3]) (VU.fromList [2, 3]) `shouldBe` Nothing
     it "names no bucket when there is none" $
       tooLarge recordsRoom 0 VU.empty VU.empty `shouldBe` Nothing
 
