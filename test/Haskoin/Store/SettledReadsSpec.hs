@@ -8,7 +8,10 @@
 --   at once and the deltas of the tip layer read together, and before
 --   one address after the other ('oldBalances');
 -- * the unspent outputs of the database read together, which were read
---   one by one.
+--   one by one;
+-- * the short ids of Blockchain.info, which answered nothing below the
+--   fold height: what they answer there for a transaction is what they
+--   answered for it above, before a fold.
 --
 -- The store of the tests is a bootstrap of the regtest chain of the test
 -- data with a margin of 125 blocks, which then imports the blocks above
@@ -22,10 +25,13 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
 import Data.Set qualified as Set
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Data.ByteString qualified as B
 import Data.Containers.ListUtils (nubOrd)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, maybeToList)
+import Data.Aeson.Encoding (encodingToLazyByteString)
+import Data.IntMap.Strict qualified as IntMap
+import Data.Serialize (encode)
 import Haskoin
   ( Address (..),
     Block (..),
@@ -47,9 +53,18 @@ import Haskoin.Store.Bootstrap (Settings (..), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.Model (chainOf, placesOf, stillFolder)
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Data (Balance, BlockData (..), UnixTime, zeroBalance)
+import Haskoin.Store.Data
+  ( Balance,
+    BinfoTxId (..),
+    BlockData (..),
+    Spender (..),
+    UnixTime,
+    encodeBinfoTxId,
+    toTransaction,
+    zeroBalance,
+  )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (emptyPool)
+import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool)
 import Haskoin.Store.Database.Query.Settled (layeredHeader, layeredRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withGenerations, withLayeredReader)
 import Haskoin.Store.Database.Types (SettledVal (..))
@@ -59,7 +74,10 @@ import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Logic (importBlockAt)
 import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
 import Haskoin.Store.Settled.RegtestData (regtestFiles, withFolderOf)
+import Haskoin.Store.TestBlocks (coinbaseTx)
+import Haskoin.Store.TipLayer.Fold (foldStore)
 import Haskoin.Store.TipLayer.Start (takeOver)
+import Haskoin.Util.Marshal (MarshalJSON (..))
 import System.Directory (renameDirectory)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -88,7 +106,9 @@ data Store = Store
     -- | the height of the best block
     best :: BlockHeight,
     -- | the blocks of the chain, by height
-    chain :: [(BlockHeight, Block)]
+    chain :: [(BlockHeight, Block)],
+    -- | the folder of the settled files
+    settledDir :: FilePath
   }
 
 spec :: Spec
@@ -137,6 +157,41 @@ spec = do
           new <- Q.getUnspents s.db ps
           old <- mapM (Q.getUnspent s.db) ps
           pure (new === old)
+
+  describe "the short ids of Blockchain.info" $
+    it "answer for a transaction below the fold height what they answered above it" $
+      withStore $ \s -> do
+        let target = s.fold + 60
+            folded = [tx | (h, b) <- s.chain, h > s.fold, h <= target, tx <- b.txs]
+            older = [tx | (h, b) <- s.chain, h <= s.fold, tx <- b.txs]
+            json = map (map (encodingToLazyByteString . marshalEncoding btcRegTest . toTransaction btcRegTest))
+        atTip <- layeredRead s.db spendingPool
+        above <- mapM (atTip.getNumTxData . shortId) folded
+        settledNow <- mapM (atTip.getNumTxData . shortId) older
+        byId <- mapM (atTip.getTxData . txHash) older
+        _ <- foldStore btcRegTest s.db quiet s.settledDir target (\_ -> pure ())
+        settledNowQ <- layeredRead s.db spendingPool
+        below <- mapM (settledNowQ.getNumTxData . shortId) folded
+        (length folded > 100, map length above == map (const 1) folded) `shouldBe` (True, True)
+        (below == above, json below == json above) `shouldBe` (True, True)
+        (settledNow == map maybeToList byId, json settledNow == json (map maybeToList byId)) `shouldBe` (True, True)
+
+-- | The short id of Blockchain.info of a transaction.
+shortId :: Tx -> Word64
+shortId tx = case encodeBinfoTxId True (txHash tx) of
+  BinfoTxIdIndex i -> i
+  BinfoTxIdHash _ -> error "a short id is a number"
+
+-- | A pool that spends the first output of some transactions.
+spendingPool :: PoolReads
+spendingPool =
+  emptyPool
+    { bodies = \hs -> pure [(Nothing, spends h) | h <- hs]
+    }
+  where
+    spends h
+      | B.head (encode h) `mod` 3 == 0 = IntMap.singleton 0 (Spender (txHash (coinbaseTx 100003)) 0)
+      | otherwise = IntMap.empty
 
 -------------------------------------------------------------------------------
 -- Balances and unspent outputs
@@ -399,7 +454,7 @@ withStore go = withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       let db = withGenerations gens db0
       best <- maybe (fail "no best block") pure =<< Q.getBestBlock db
       top <- maybe (fail "no best block data") pure =<< Q.getBlock db best
-      go Store {db, node, fold = taken.height, best = top.height, chain} `finally` closeGenerations gens
+      go Store {db, node, fold = taken.height, best = top.height, chain, settledDir = settings.indexDir} `finally` closeGenerations gens
 
 -- | The store takes over from the bootstrap, and imports the blocks of the
 -- chain above its end height, without validation, with the places of

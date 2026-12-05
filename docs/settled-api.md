@@ -205,6 +205,32 @@ test holds the reads of a request, data and raw, to the reads of before,
 which it keeps, for such lists, and counts one question to the pool for
 any count of settled transactions.
 
+### Short ids
+
+Blockchain.info names a transaction by a number too (`txidindex`): the
+first 51 bits of its id, 6 bytes and the 5 high bits of the seventh
+(`decodeTxKey`). Several transactions may share one; the routes answer
+with all of them, in the order of their ids.
+
+The file `txids` is sorted by the first 8 bytes of each id, so the
+settled transactions of a short id are the records of one range of
+those 8 bytes: the 7th from the masked byte to it with its 3 low bits
+set, the 8th any. The table of first keys gives the blocks of the range,
+one or two, in one read (`candidatesIn` of
+`Haskoin.Store.Settled.Files.Txids`). Each candidate is then read as a
+transaction by id is, its whole id hashed, and of two with one id the
+later is kept (`shortIdTxs`). The pool and the tip layer answer first,
+as they did; the settled ones that neither has get the spenders of the
+tip layer and of the pool laid over them, as a transaction read by id.
+
+How it is known: tested. `Haskoin.Store.SettledReadsSpec` reads the
+short id of every transaction of 60 blocks of the tip layer, folds them
+into the settled files, and reads them again: the answers are the same,
+spenders of the pool included; a settled transaction answers what a read
+by its id answers. `Haskoin.Store.Settled.Files.TxidsSpec` holds the
+search of a range to a filter of every record, over random files whose
+ids share their first bytes, with one read at most.
+
 ### Transactions
 
 | Route | Source | Through |
@@ -258,7 +284,7 @@ of each.
 | `/blockchain/balance`, `/blockchain/multiaddr`, `/blockchain/rawaddr/{address}`, `/blockchain/unspent`, `/blockchain/export-history` | merged: the same functions as the routes of addresses and xpubs | `getBalances`, `getAddressesTxs`, `getAddressesUnspents`, `getManyTxData` |
 | `/blockchain/rawblock/{block}`, `/blockchain/block-height/{height}` | merged; each block read once | `getBlock`, `getBlocksAtHeight`, `getBlockTransactions` |
 | `/blockchain/latestblock`, `/blockchain/blocks/{milliseconds}` | merged | `getBlock`, `getBlocksAtHeight`, `getManyTxData` |
-| `/blockchain/rawtx/{txid}`, `/blockchain/q/tx*` | merged, but the short ids, see below | `getTxData`, `getNumTxData` |
+| `/blockchain/rawtx/{txid}`, `/blockchain/q/tx*` | merged, short ids too ("Short ids", above) | `getTxData`, `getNumTxData` |
 | `/blockchain/q/getreceivedbyaddress`, `getsentbyaddress`, `addressbalance` | merged balances | `getBalance` |
 | `/blockchain/q/addressfirstseen/{address}` | merged history, read to its oldest entry | `getAddressTxs` |
 | `/blockchain/q/getblockcount`, `latesthash`, `bcperblock` | tip layer | `getBestBlock` |
@@ -289,9 +315,8 @@ Of the 70 paths of `swagger.yaml` (counted from the file as it stands):
 | no read of the chain | 8: `/health`, `/events`, `/dbstats`, and 5 of `/blockchain/q` that compute from the request |
 | the token indexes of the database | 4: the routes of tokens |
 
-Of the 49 merged paths, two have a gap: `/blockchain/rawtx` and the
-other routes that take `txidindex` (short ids), and the routes of blocks
-at a height, which do not list blocks of other branches below the fold.
+Of the 49 merged paths, one kind has a gap: the routes of blocks at a
+height, which do not list blocks of other branches below the fold.
 
 ## What the settled files cannot answer
 
@@ -299,7 +324,6 @@ at a height, which do not list blocks of other branches below the fold.
 | --- | --- | --- |
 | A block of another branch at a settled height | The settled files hold the main chain only (`main = true`). | Nothing, if the store accepts it: a store that imported every block from the genesis block saw the stale blocks its node had; a bootstrapped one did not. The block index of the database has every block of the files, stale ones included, but not their `BlockData`. |
 | A transaction that was deleted or replaced before the end height | Neither the files nor the database keep them. | Nothing: since database version 22 no store keeps them; `getReplaced` comes from the pool, for 2,016 blocks. |
-| The short ids of Blockchain.info (`txidindex`, `getNumTxData`) | The file `txids` is searched by 8 bytes of an id; a short id is 51 bits of it. | A search of a range of `txids` by its first 6 bytes, with the 7th masked, as `getNumTxData` does over `TxKeyS`. Not written: the settled part of these routes answers nothing. |
 | `/dbstats` | It reports RocksDB. | A line for the settled files, if wanted. |
 | An exact balance of a shared record | The start of a record is the sum of every script that writes into it. | See "Two scripts with one key". |
 
@@ -375,7 +399,6 @@ the chain), and `POST` routes.
 
 ## What is not written
 
-- The short ids of Blockchain.info over the settled files.
 - The readers outside of a request (`chainRead`, used by the importer
   and by the web server before it has a view of the fleet tip) read the
   database alone.

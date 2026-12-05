@@ -117,6 +117,7 @@ module Haskoin.Store.Settled.Files.Sorted
     -- * Finding the block of a key
     Span (..),
     blockOf,
+    blocksOfRange,
     bytesBelow,
 
     -- * A file read in parts
@@ -594,6 +595,24 @@ blockOf keys key
       let offset = entryOffset keys block
           next = if block + 1 < count then entryOffset keys (block + 1) else keys.end
        in Span {offset, size = next - offset}
+
+-- | The blocks that hold the records of the keys from one to another,
+-- both included, if the file has any: from the block of the first key,
+-- or the first block of the file when the first key is below it, to the
+-- block of the last key ('blockOf'), as one range of the file, so one
+-- read. 'Nothing' when the last key is below the first key of the file,
+-- or below the first key asked: the file then has no record in the range.
+--
+-- The keys of a range share their first bytes, as the short ids of
+-- Blockchain.info do: the range is then one block or two, and rarely
+-- more.
+blocksOfRange :: FirstKeys -> ByteString -> ByteString -> Maybe Span
+blocksOfRange keys low high
+  | high < low = Nothing
+  | otherwise = do
+      last' <- blockOf keys high
+      let start = maybe (entryOffset keys 0) (\first -> first.offset) (blockOf keys low)
+      pure Span {offset = start, size = last'.offset + last'.size - start}
 
 -- | The bytes at the start of whole records, such as a block that
 -- 'blockOf' gives, whose keys are below a key: where the records of the

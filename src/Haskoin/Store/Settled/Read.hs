@@ -95,6 +95,7 @@ module Haskoin.Store.Settled.Read
     txData,
     txDataMany,
     txRef,
+    shortIdTxs,
     rawTx,
     rawTxs,
     spenderOf,
@@ -130,7 +131,8 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, isJust)
 import Data.Ord (Down (..), comparing)
 import Data.Serialize (encode)
-import Data.Word (Word32, Word64, byteSwap32)
+import Data.Bits ((.|.))
+import Data.Word (Word16, Word32, Word64, Word8, byteSwap32)
 import Haskoin.Address (Address, addressToScriptBS, scriptToAddressBS)
 import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight, headerHash)
 import Haskoin.Store.Data
@@ -160,7 +162,7 @@ import Haskoin.Store.Settled.Read.Addresses
     unspentTxs,
   )
 import Haskoin.Store.Settled.Read.Blocks (TxList (..), blockData, blockRawTxs, blockTxs)
-import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..), settledOnly)
+import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..), settledOnly, settledTxidsIn)
 import Haskoin.Store.Settled.Read.Index
   ( Failure (..),
     Index (..),
@@ -181,7 +183,9 @@ import Haskoin.Store.Settled.Read.Index
   )
 import Haskoin.Store.Settled.Read.Txs
   (SettledTx (..), findTx, fullTx, fullTxs, prevsMany, readTx, spendersFrom)
+import Haskoin.Store.Settled.Files.Txids (idPrefix)
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey, addressKey)
+import Text.Printf (printf)
 import Haskoin.Network.Data (Network)
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxOut (..))
 import Haskoin.Util (eitherToMaybe)
@@ -320,6 +324,33 @@ txDataMany generation txids = runLookup $ do
   datas <- fullTxs generation.chain found
   let byId = Map.fromList (zip (map (\tx -> tx.txid) found) datas)
   pure [Map.lookup txid byId | txid <- txids]
+
+-- | The settled transactions whose id starts with 51 bits, the short id of
+-- Blockchain.info: its first 6 bytes, and the 5 high bits of the seventh
+-- as a byte whose 3 low bits are clear
+-- ('Haskoin.Store.Database.Types.decodeTxKey'). Each with its id, in no
+-- order, and once: of two transactions with one id, the later, as
+-- 'txData' finds it.
+--
+-- The file of ids is sorted by the first 8 bytes of each id, so the
+-- transactions of a short id are the records of one range of those 8
+-- bytes, in one read ('settledTxidsIn'); then each is read and its
+-- whole id hashed, as for 'txData'. A record whose transaction does not
+-- have its 8 bytes is a defect of the file.
+shortIdTxs :: Generation -> (Word32, Word16) -> Word8 -> IO (Either Failure [(TxHash, TxData)])
+shortIdTxs generation (high4, low2) seventh = runLookup $ do
+  records <- settledTxidsIn generation.index (start <> BS.pack [seventh, 0]) (start <> BS.pack [seventh .|. 7, 0xff])
+  found <- inParallel generation.index checked records
+  let unique = nubOrdOn (\tx -> tx.txid) found
+  datas <- fullTxs generation.chain unique
+  pure (zip (map (\tx -> tx.txid) unique) datas)
+  where
+    start = encode high4 <> encode low2
+    checked (prefix, number) = do
+      found <- readTx generation.chain TxidsFile number
+      unless (idPrefix found.txid == prefix) $
+        defect TxidsFile (printf "it gives transaction %d for an id that the transaction does not start with" number)
+      pure found
 
 -- | Where a settled transaction is, or 'Nothing': for the start of a page.
 txRef :: Generation -> TxHash -> IO (Either Failure (Maybe BlockRef))

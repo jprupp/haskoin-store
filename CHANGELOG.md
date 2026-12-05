@@ -572,6 +572,12 @@ that the node's `-rpcwhitelist` refused one of them.
   outputs are checked against the tip layer in one multi-get
   (`getUnspents` of `Haskoin.Store.Database.Query`). Each address and each
   output was read in turn. The answers are the same.
+- **The short ids of Blockchain.info answer below the fold height**
+  (`/blockchain/rawtx/{txidindex}` and the `q/tx*` routes): a settled
+  transaction answered nothing. Its records are one range of the sorted
+  file of ids, read once (`candidatesIn`, `shortIdTxs`), and it answers
+  what the tip layer answered for it before the fold
+  (`docs/settled-api.md`, "Short ids").
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or

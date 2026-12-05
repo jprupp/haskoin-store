@@ -63,6 +63,7 @@ module Haskoin.Store.Settled.Files.Txids
     txidKeys,
     sameStarts,
     candidates,
+    candidatesIn,
   )
 where
 
@@ -74,7 +75,7 @@ import Data.Serialize (encode)
 import Data.Serialize.Get (getWord32be, runGet)
 import Data.Serialize.Put (putWord32be, runPut)
 import Data.Word (Word32)
-import Haskoin.Store.Settled.Files.Sorted (FirstKeys, Span (..), blockOf, fixedKeys)
+import Haskoin.Store.Settled.Files.Sorted (FirstKeys, Span (..), blockOf, blocksOfRange, fixedKeys)
 import Haskoin.Store.NodeFiles (File (..))
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix (..), idPrefixSize)
 import Haskoin.Transaction.Common (TxHash)
@@ -139,6 +140,27 @@ sameStarts records = go 1
         && (byte == 0 || sameAsBefore record (byte - 1))
     numberOf :: Int -> Word32
     numberOf record = BS.foldl' (\n byte -> n * 256 + fromIntegral byte) 0 (BS.take 4 (BS.drop (record * txidSize + idPrefixSize) records))
+
+-- | The records whose 8 bytes of an id are from one string to another,
+-- both included, with the 8 bytes and the number of each, in the reverse
+-- order of the file: by those bytes falling, and the newest first among
+-- records of the same bytes, as 'candidates' gives them. One read of the
+-- file at most ('blocksOfRange'). This is for the short ids of
+-- Blockchain.info, which name 51 bits of an id: the range of 8 bytes
+-- that start with them. The caller reads each transaction and compares
+-- its id.
+candidatesIn :: (Monad m) => FirstKeys -> File m -> ByteString -> ByteString -> m (Either String [(IdPrefix, Word32)])
+candidatesIn keys file low high = case blocksOfRange keys low high of
+  Nothing -> pure (Right [])
+  Just range -> do
+    bytes <- file.range range.offset range.size
+    pure $
+      if BS.length bytes < range.size
+        then Left "the file of transaction ids ends inside a block"
+        else reverse <$> mapM decodeTxid (filter inRange (records bytes))
+  where
+    inRange record = let key = BS.take txidKeySize record in low <= key && key <= high
+    records bytes = [BS.take txidSize (BS.drop at bytes) | at <- [0, txidSize .. BS.length bytes - txidSize]]
 
 -- | The numbers of the transactions whose id starts with these 8 bytes,
 -- newest first, with one read of the file at most. None, when no id of

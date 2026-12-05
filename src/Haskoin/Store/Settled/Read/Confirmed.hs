@@ -46,16 +46,18 @@ module Haskoin.Store.Settled.Read.Confirmed
   ( Confirmed (..),
     settledOnly,
     settledTxids,
+    settledTxidsIn,
   )
 where
 
 import Haskoin.Store.Attempt qualified as Attempt
+import Data.ByteString (ByteString)
 import Data.Word (Word32, Word64)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, blockAt, heightOfHash, heightOfTx)
 import Haskoin.Store.Settled.Files.Manifest (Manifest (..))
 import Haskoin.Store.Settled.Files.Spenders (readSpenders)
-import Haskoin.Store.Settled.Files.Txids (candidates)
+import Haskoin.Store.Settled.Files.Txids (candidates, candidatesIn)
 import Haskoin.Store.Settled.Files.Txs (readTxPlaces)
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix, TxPlace)
 import Haskoin.Store.Settled.Read.Index
@@ -106,6 +108,16 @@ settledOnly index =
             (readSpenders index.spenders index.manifest.txCount first count),
       txids = settledTxids index
     }
+
+-- | The settled transactions whose 8 bytes of an id are from one string
+-- to another, both included, with those bytes: those of the recent file,
+-- then those of the base file, each in the order of 'candidatesIn'.
+settledTxidsIn :: Index -> ByteString -> ByteString -> Lookup [(IdPrefix, Word32)]
+settledTxidsIn index low high = do
+  recent <- maybe (pure []) inFile index.txids.recent
+  (recent <>) <$> inFile index.txids.base
+  where
+    inFile sorted = orDefect TxidsFile =<< Attempt.io (candidatesIn sorted.keys sorted.file low high)
 
 -- | The settled transactions whose id starts with these 8 bytes, newest
 -- first: those of the recent file, then those of the base file.

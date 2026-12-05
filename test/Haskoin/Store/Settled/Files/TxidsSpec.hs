@@ -8,7 +8,7 @@ module Haskoin.Store.Settled.Files.TxidsSpec (spec) where
 import Data.ByteString (ByteString)
 import Data.ByteString.Builder (toLazyByteString, word32BE, word64BE)
 import Data.ByteString.Lazy qualified as BL
-import Data.ByteString.Short (toShort)
+import Data.ByteString.Short (fromShort, toShort)
 import Data.Either (isLeft)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -20,7 +20,7 @@ import Haskoin.Store.Settled.Hex (hex, txHash)
 import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix (..))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (arbitrary, choose, forAll, listOf, (===))
+import Test.QuickCheck (arbitrary, choose, forAll, ioProperty, listOf, (===))
 
 spec :: Spec
 spec = do
@@ -106,7 +106,33 @@ spec = do
       (keys, _, _) <- sevenHundred
       (cut, _) <- countedFile (foldMap (\k -> record k (fromIntegral k)) [0 .. 400])
       candidates keys cut (prefix 500) >>= (`shouldSatisfy` isLeft)
+
+  describe "candidatesIn" $ do
+    prop "gives the records of a range, in the reverse order of the file, with one read at most" $
+      forAll ((,,) <$> listOf ((,) <$> choose (0, 3000) <*> arbitrary) <*> choose (0, 3100) <*> choose (0, 400)) $
+        \(pairs, low, width) -> ioProperty $ do
+          let records = Set.toAscList (Set.fromList pairs)
+              high = low + width
+              naive = reverse [(prefix start, number) | (start, number) <- records, low <= start, start <= high]
+          (keys, file, asked) <- fileOf (foldMap (uncurry record) records)
+          found <- candidatesIn keys file (keyOf low) (keyOf high)
+          reads' <- asked
+          pure ((found, length reads' <= 1) === (Right naive, True))
+    it "gives every record of a range that crosses blocks, reading them at once" $ do
+      -- the range of records 300 to 400 is in the first block and the
+      -- second, which starts at byte 4,092
+      (keys, file, asked) <- sevenHundred
+      found <- candidatesIn keys file (keyOf 300) (keyOf 400)
+      reads' <- asked
+      (fmap (map snd) found, reads') `shouldBe` (Right [1400, 1399 .. 1300], [(0, 8184)])
+    it "gives nothing, and reads nothing, for a range below the first id of the file, or upside down" $ do
+      (keys, file, asked) <- fileOf (foldMap (\k -> record (k + 10) (fromIntegral k)) [0 .. 699])
+      below <- candidatesIn keys file (keyOf 0) (keyOf 9)
+      upside <- candidatesIn keys file (keyOf 20) (keyOf 19)
+      reads' <- asked
+      (below, upside, reads') `shouldBe` (Right [], Right [], [])
   where
+    keyOf = (\(IdPrefix p) -> fromShort p) . prefix
     -- 700 records: the id of record k starts with k, and its transaction
     -- has number 1,000 + k
     sevenHundred = fileOf (foldMap (\k -> record k (1000 + fromIntegral k)) [0 .. 699])

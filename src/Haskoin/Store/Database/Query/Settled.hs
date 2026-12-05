@@ -48,8 +48,8 @@
 --
 -- == What it does not answer from the settled files
 --
--- The tokens of Bitcoin Cash, the short ids of Blockchain.info and the
--- blocks of other branches below the fold height: see
+-- The tokens of Bitcoin Cash and the blocks of other branches below the
+-- fold height: see
 -- @docs\/settled-api.md@, "What the settled files cannot answer".
 module Haskoin.Store.Database.Query.Settled
   ( layeredRead,
@@ -69,7 +69,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Set qualified as Set
 import Data.Word (Word32)
-import Haskoin (Address, BlockHeight, headerHash)
+import Haskoin (Address, BlockHeight, headerHash, txHash)
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common
   ( Limits (..),
@@ -108,7 +108,7 @@ import Haskoin.Store.Database.Query.Pooled
     withSpenders,
   )
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
-import Haskoin.Store.Database.Types (BalVal (..), SettledVal (..))
+import Haskoin.Store.Database.Types (BalVal (..), SettledVal (..), decodeTxKey)
 import Haskoin.Store.Settled.Generations (generationAt)
 import Haskoin.Store.Settled.Read
   ( Failure,
@@ -192,6 +192,7 @@ settledRead g fold r pool =
       getBlockTransactions = blockTransactions,
       getBlockTxBytes = blockTxBytes,
       getSpender = spender,
+      getNumTxData = numTxData,
       getBalance = balance,
       getBalances = balances,
       getAddressesTxs = addressesTxs,
@@ -307,6 +308,23 @@ settledRead g fold r pool =
       let missing = nubOrd [h | (h, Nothing) <- zip hs found]
       fromFiles <- Map.fromList . zip missing <$> settled (S.rawTxs g missing)
       pure (zipWith (\h f -> maybe (join (Map.lookup h fromFiles)) Just f) hs found)
+    -- The short ids of Blockchain.info: those of the pool and of the tip
+    -- layer, then the settled transactions of the short id that neither
+    -- has, with the spenders of the tip layer and of the pool laid over
+    -- them as 'manyTxData' lays them; in the order of their ids, as the
+    -- pool and the tip layer give them
+    numTxData i = do
+      upper <- base.getNumTxData i
+      let (start, seventh) = decodeTxKey i
+          above = Set.fromList (map (\td -> txHash td.tx) upper)
+      lower <- filter ((`Set.notMember` above) . fst) <$> settled (S.shortIdTxs g start seventh)
+      spent <- case lower of
+        [] -> pure HashMap.empty
+        _ -> do
+          answers <- pool.bodies (map fst lower)
+          pure (HashMap.fromList [(h, s) | (h, (_, s)) <- zip (map fst lower) answers, not (IntMap.null s)])
+      fromFiles <- overlaidAll spent lower
+      pure (Map.elems (Map.fromList ([(txHash td.tx, td) | td <- upper] <> fromFiles)))
     spender p =
       base.getSpender p >>= \case
         Just s -> pure (Just s)
