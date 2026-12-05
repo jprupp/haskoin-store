@@ -14,10 +14,10 @@
  * inside every arena, but it shrinks the end of the main arena only:
  * after it, the program still held 1,119 and 720 MiB.
  *
- * So the program of the bootstrap build has one arena, the main one,
- * which every thread shares: a constructor of haskoin_store_one_arena.c,
- * which that program alone links, sets it when the program loads, before
- * the Haskell runtime starts its threads. The setting must come that
+ * So the program of the bootstrap build had one arena, the main one,
+ * which every thread shared: a constructor in C, which that program alone
+ * linked, set it when the program loaded, before the Haskell runtime
+ * started its threads (the program and the constructor are deleted). The setting must come that
  * early, as a thread keeps the arena that it takes at its first malloc:
  * set at the start of the build, the program still held 1,266 MiB after
  * it. The server does not link that file: its database and its web server

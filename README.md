@@ -286,8 +286,8 @@ that another program holds stops the start with an error that names
 node still takes RPC connections from its own loopback only, and the
 published port reaches it through a relay of the container's entry
 point. The two variables are an error with a node of yours, as `--peer`
-is. It keeps an index of coin statistics (`-coinstatsindex=1`), for the
-bootstrap ([The bootstrap build](#the-bootstrap-build)).
+is. It keeps an index of coin statistics (`-coinstatsindex=1`), for a
+later bootstrap ([The bootstrap build](#the-bootstrap-build)).
 
 **A node loaded from a snapshot.** A Bitcoin Core that runs from an
 assumeutxo snapshot (`loadtxoutset`) that it has not checked yet does not
@@ -314,10 +314,8 @@ initial block download, so the store waits for that first, which for its
 own node is the whole first sync; meanwhile `/health` answers 503 and
 says what the store is doing, and every other route answers 503
 (`behind-fleet`). The store keeps every index of the whole chain in its
-database. A data directory that holds a `settled` folder was made by a
-bootstrap for an older store, which read the flat files of that folder:
-this store refuses it at the start, and says to delete the folders `db`
-and `settled` of the network and start again (`Haskoin.Store.Prepare`).
+database. A `settled` folder that a bootstrap for an older store left in
+the data directory is not read: delete it.
 
 For a big public deployment, also set `MALLOC_ARENA_MAX=2` to keep glibc
 from fragmenting RocksDB's memory.
@@ -362,34 +360,29 @@ and Bitcoin Cash Node `ipc:///run/node/zmq.sock`; the store takes both
 forms ([docs/node.md](docs/node.md), "Setting it up"). The socket has no
 password: keep it on the machine of the node and the store.
 
-**JSON-RPC.** The store and the bootstrap call the node's RPC with the
-client of haskoin-core (`Haskoin.Bitcoind.Rpc`), each call a typed method.
-Neither asks the node for a block: both read blocks in the node's files.
+**JSON-RPC.** The store calls the node's RPC with the client of
+haskoin-core (`Haskoin.Bitcoind.Rpc`), each call a typed method. It never
+asks the node for a block: it reads blocks in the node's files.
 
 #### The node's RPC methods
 
-These are all the methods that each program calls, in the form of the
-node's `rpcwhitelist`, one user for each program (the users' names are
-yours to choose). `haskoin-store` calls them from `Haskoin.Store.Node.Link`
+These are all the methods that the store calls, in the form of the
+node's `rpcwhitelist` (the user's name is yours to choose). `haskoin-store` calls them from `Haskoin.Store.Node.Link`
 (the node's chain and its checks), `Manager.Files` (where its files are,
-at start), `Mirror.Node` (its mempool) and `sendNode` of `Haskoin.Store.Web` (`POST /transactions`); the
-bootstrap from `Haskoin.Store.Bootstrap.Node`:
+at start), `Mirror.Node` (its mempool) and `sendNode` of `Haskoin.Store.Web` (`POST /transactions`):
 
 ```ini
 # Bitcoin Core
 rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getchainstates,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,getzmqnotifications,sendrawtransaction
-rpcwhitelist=haskoin-bootstrap:getbestblockhash,getblockchaininfo,getchainstates,getnetworkinfo,getrpcinfo,gettxoutsetinfo
 ```
 
 ```ini
 # Bitcoin Cash Node
 rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getdsprooflist,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,getzmqnotifications,sendrawtransaction
-rpcwhitelist=haskoin-bootstrap:getbestblockhash,getblockchaininfo,getchainstates,getnetworkinfo,getrpcinfo,gettxoutsetinfo
 ```
 
-The lines cannot be split, as the node reads each on one line. A user that
-runs both programs takes both lists in one line: two lines for one user
-leave it only the methods that both name. Both nodes read the whitelists
+The lines cannot be split, as the node reads each on one line. Two lines
+for one user leave it only the methods that both name. Both nodes read the whitelists
 in `InitRPCAuthentication` of `src/httprpc.cpp`, and once one is set, any
 other user, the cookie's too, may call nothing unless the node also has
 `-rpcwhitelistdefault=0`. A test keeps these lists equal to the methods
@@ -414,9 +407,9 @@ for a node that does not answer. A wrong password is told apart (HTTP
 401: check the credentials of `--node-rpc`), and so is a node that is
 still starting. The node's `debug.log` names the method too: "RPC User haskoin-store not allowed to call method …".
 
-**Coin statistics.** The bootstrap checks the coins that it built against
-the node's, which needs `-coinstatsindex=1` on the node: without it, the
-bootstrap cannot be checked ([The bootstrap build](#the-bootstrap-build)).
+**Coin statistics.** The check of the bootstrap's coins against the
+node's, kept for a later bootstrap, needs `-coinstatsindex=1` on the node
+([The bootstrap build](#the-bootstrap-build)).
 
 **The permissions of the node's files.** The store reads the node's
 `blocks` folder in place: `blk*.dat`, `rev*.dat`, `xor.dat` on Bitcoin
@@ -1367,73 +1360,17 @@ the peak memory.
 
 ### The bootstrap build
 
-**The store does not use the bootstrap at the moment.** A new store
-follows its node from the genesis block ([Running](#running)). The
-program `haskoin-store-bootstrap` and its code stay, tested, for a later
-version, in which the bootstrap will write the store's database itself;
-the store of this version refuses a data directory that a bootstrap made.
-What follows describes the program as it is.
-
-`haskoin-store-bootstrap` builds the indexes of a chain from the `blocks`
-folder of a node on the same machine, while the node runs:
-
-```
-NODE_RPC=http://user:password@127.0.0.1:8332 \
-  haskoin-store-bootstrap --net btc --dir /srv/haskoin \
-  --node-blocks /srv/bitcoin/blocks
-```
-
-It reads the node's block and undo files where they are, and copies
-nothing. It reads every block on
-every core, in no order, and writes the *settled files*: flat files with
-the place of every transaction, the spender of every output, the
-transaction ids and the record of every address. Then it reads the blocks
-a second time for the outputs that nothing spends, counts them and sums
-their amounts, compares both with what the node says of its own coins at
-that height (`gettxoutsetinfo none HEIGHT`), and only then writes them to
-the database, with the place of every block.
-
-- **What it checks**: the merkle root of every block, that every input
-  spends an output that exists and is spent once, that each undo record
-  is that of its block and agrees with the outputs, and the count and the
-  amount of the coins against the node. It checks no proof of work and
-  runs no script: the node judged every block.
-- **What it needs**: the node's `blocks` folder, not pruned, written by
-  Bitcoin Core 0.15 or later or by Bitcoin Cash Node, readable by the
-  program (the permissions are those of [The node](#the-node)), and the
-  node's RPC (`--node-rpc`): the program checks that the folder is the
-  node's, and asks the node to flush once it has read the files, so that
-  a node that starts again cannot change what it read. The check of the
-  coins needs `-coinstatsindex=1` on the node.
-- **What it writes**: the settled files and the database, in `--dir`,
-  and temporary files in `--build-dir`. Nothing in the node's folder, and
-  no block file: the database names the places of the blocks in the
-  node's files.
-
-Without `--node-rpc` the program does not start: it needs the node to
-find and check its folder, to flush it, and to check the coins.
-
-| Option | Environment | Default | Meaning |
-| --- | --- | --- | --- |
-| `--net` | `NET` | none: needed | Network of the node |
-| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node of `--node-rpc`, on this machine, read in place: nothing is copied or written, and the store then reads the same files |
-| `--dir` | `DIR` | none: needed | Data directory of the store, as `--dir` of `haskoin-store` |
-| `--build-dir` | `BUILD_DIR` | `DIR/NET/bootstrap` | Folder of the temporary files, removed at the end |
-| `--cores` | `CORES` | all | Cores to use |
-| `--memory` | `MEMORY` | half of what is available | Memory to use, such as `24G` |
-| `--margin` | `MARGIN` | `100` | Blocks below the best block of the files where the bootstrap ends |
-| `--node-rpc` | `NODE_RPC` | none: needed | RPC of the node, such as `http://user:password@127.0.0.1:8332`: where its files are, the flush of its files, and the coins to check against |
-| `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket of that RPC |
-| `--keep` | `KEEP` | off | Keep the temporary files at the end |
-| `--bench` | `BENCH` | off | Print the cost of each step at the end |
-
-Give the RPC as `NODE_RPC` to keep its password out of the list of
-processes. The command line wins. An empty variable counts as unset, and
-one that does not parse stops the program with its name, as it stops the
-server.
-
-`docs/bootstrap.md` has every step, the formats, what is checked and what
-is trusted, what was measured, and what is not written yet.
+**There is no bootstrap at the moment.** A new store follows its node
+from the genesis block ([Running](#running)). The program
+`haskoin-store-bootstrap`, the settled files that it wrote, its markers
+and its hand-over were deleted on 2026-12-05. What a later bootstrap that
+writes the store's database will need stays in the library, compiling and
+tested: the map of the node's files, the scan and the join of the spends
+with their kernels in C, the coins read from the block files, the flush
+of the node, the check of the coins against `gettxoutsetinfo none HEIGHT`
+and the load into the database (`Haskoin.Store.Bootstrap`).
+`docs/bootstrap.md` has the steps, what is checked and what is trusted,
+and what was measured.
 
 ### A database of another version
 
@@ -1537,11 +1474,11 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Database.Views.Readers` | The count of readers of each view, and when it is released, with its proof |
 | `Haskoin.Store.Database.Slices` | Stored blocks and transactions read in part, for what an answer needs |
 | `Haskoin.Store.Database.Version` | The version of the database, and the refusal of any other |
-| `Haskoin.Store.Bootstrap` | The bootstrap build: the steps, their markers, the check of the coins and the hand-over |
+| `Haskoin.Store.Bootstrap` | The steps of a bootstrap after the scan and the join: the coins, the flush, the check of the coins and the load, with no program to run them |
 | `Haskoin.Store.Bootstrap.Coins` | The unspent outputs read from the block files, counted with their amounts, and loaded into the database |
-| `Haskoin.Store.Bootstrap.Node` | What the bootstrap asks the node: its best block, its log path, a flush of its files, and the count and amount of its coins |
-| `Haskoin.Store.Settled.Build.*` | The settled files, step by step: the scan, the join of spends and outputs, the ids, the addresses |
-| `Haskoin.Store.Settled.Files.*` | The formats of the settled files, pure |
+| `Haskoin.Store.Bootstrap.Node` | What a bootstrap asks the node: a flush of its files, and the count and amount of its coins |
+| `Haskoin.Store.Settled.Build.*` | The scan and the join of spends and outputs, the memory plans of the steps, and the twins and replaced transactions |
+| `Haskoin.Store.Settled.Files.*` | The files of the blocks and the spenders that the join writes for the coins, pure |
 | `Haskoin.Store.Settled.Kernel.*`, `Settled.Scan.*` | The bindings of the kernels in C (`cbits/`), their records, and the slow function that says what the scanner must give |
 | `Haskoin.Store.BlockFiles` | The reader of the node's block and undo files, which reads records at their places and has no function that writes |
 | `Haskoin.Store.NodeFiles` | The records of the block and undo files of either node: the mask, the walk of a file, a block, the checksum and the coins of an undo record, and the same records written |

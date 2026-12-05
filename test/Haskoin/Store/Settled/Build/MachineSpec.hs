@@ -66,9 +66,8 @@ spec = do
     -- often one that other threads used, and malloc_trim does not shrink
     -- the free end of an arena other than the main one: the test failed
     -- so on the owner's server. The child has one arena, the main one, as
-    -- the program of the bootstrap has (glibc's tunable here,
-    -- cbits/haskoin_store_one_arena.c there), and the bootstrap is the
-    -- only program that calls giveBackFreeMemory.
+    -- the program of the bootstrap had (glibc's tunable here), and only a
+    -- bootstrap calls giveBackFreeMemory.
     childVariable = "HASKOIN_STORE_GIVE_BACK_CHILD"
     childItem = "in a process of its own"
     inChild = do

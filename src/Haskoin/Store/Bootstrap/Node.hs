@@ -22,22 +22,18 @@
 -- amount, and the store would need the code of both hashes to make its
 -- own; it compares what any node gives without that code.
 --
--- A bootstrap that reads a node's folder in place asks the node two more
--- things: the path of its log, to check the folder as the store does
--- ('nodeLogPath', "Haskoin.Store.Node.Locate"), and a flush of its files
--- to the drive once the steps have read them ('nodeFlush').
+-- A bootstrap that reads a node's folder in place also asks the node for
+-- a flush of its files to the drive once the steps have read them
+-- ('nodeFlush').
 --
 -- Each is a typed method of the client of haskoin-core
 -- ("Haskoin.Bitcoind.Rpc"), or of "Haskoin.Store.Node.Rpc" where
--- haskoin-core lacks it, and is listed in
--- 'Haskoin.Store.Node.Rpc.bootstrapMethods'. A call waits as long as the
+-- haskoin-core lacks it. A call waits as long as the
 -- node takes: a count of the coins without the node's index takes
 -- minutes on the main network, and the bootstrap has nothing else to do
 -- meanwhile.
 module Haskoin.Store.Bootstrap.Node
-  ( nodeBestBlock,
-    nodeLogPath,
-    nodeFlush,
+  ( nodeFlush,
     nodeCoinsOf,
     coinsAnswer,
   )
@@ -50,25 +46,10 @@ import Haskoin.Bitcoind.Rpc
     CoinSetInfo (..),
     RpcConfig,
     RpcError,
-    RpcInfo (..),
     call,
-    getBestBlockHash,
-    getRpcInfo,
     getTxOutSetInfo,
   )
 import Haskoin.Store.Node.Rpc (describeCallFailure, getTxOutSetInfoAt, getTxOutSetInfoUnindexed)
-
--- | The best block of the node, asked before its files are taken: the
--- chain of the bootstrap is then the node's, and a block of it whose undo
--- record is missing or damaged stops the bootstrap, where the best chain
--- of the files alone would end below that block and say nothing.
-nodeBestBlock :: RpcConfig -> IO (Either String BlockHash)
-nodeBestBlock rpc = either (Left . described "getbestblockhash") Right <$> call rpc getBestBlockHash
-
--- | The path of the node's log, which @getrpcinfo@ gives as @logpath@: the
--- data directory of the network, where its blocks folder usually is.
-nodeLogPath :: RpcConfig -> IO (Either String (Maybe FilePath))
-nodeLogPath rpc = either (Left . described "getrpcinfo") (Right . Just . T.unpack . (.logPath)) <$> call rpc getRpcInfo
 
 -- | Makes the node write its block and undo files, its coins and its block
 -- index to the drive: @gettxoutsetinfo none@, which both nodes begin with a

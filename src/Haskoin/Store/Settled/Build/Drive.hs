@@ -10,11 +10,10 @@
 --
 -- == The problem
 --
--- A step is done when its marker is there, and the marker must say the
--- truth after a loss of power. So every file of a step is written to
--- the drive, and not only given to the system, before the marker, and
--- the marker itself is there whole or not at all ('writeDurably',
--- 'syncFile', 'syncFolder').
+-- A file that a step writes must be whole or not there after a loss of
+-- power. So it is written to the drive, and not only given to the
+-- system, under another name, then renamed ('writeDurably', 'syncFile',
+-- 'syncFolder').
 --
 -- A flat file is written by several tasks, each at the place of its
 -- records, and read back by parts. It gets its whole size when it is
@@ -37,9 +36,6 @@ module Haskoin.Store.Settled.Build.Drive
     syncFile,
     syncFolder,
     removeIfThere,
-    removeDurably,
-    readDecoded,
-    sizesDiffer,
 
     -- * Flat files
     createFlat,
@@ -86,12 +82,11 @@ import System.FilePath (takeDirectory)
 import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), withBinaryFile)
 import System.IO.Error (isFullError)
 import System.Posix.Fcntl (Advice (..), fileAdvise, fileAllocate)
-import System.Posix.Files (FileStatus, fileSize, getFdStatus, getFileStatus, setFdSize)
+import System.Posix.Files (fileSize, getFdStatus, setFdSize)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, fdReadBuf, fdSeek, fdWriteBuf, openFd)
 import System.Posix.IO qualified as Posix (OpenMode)
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
-import Text.Printf (printf)
 
 -- | Writes a file so that it is there whole, or not at all, also after a
 -- loss of power: under another name, to the drive, then renamed.
@@ -123,37 +118,6 @@ syncFolder path = bracket (openFd path ReadOnly defaultFileFlags {directory = Tr
 -- | Removes a file, if it is there.
 removeIfThere :: FilePath -> IO ()
 removeIfThere path = doesFileExist path >>= \there -> when there (removeFile path)
-
--- | Removes a file, if it is there, and has the system write the names
--- of its folder to the drive: for a marker, whose removal must be on
--- the drive before the files that it describes are touched.
-removeDurably :: FilePath -> IO ()
-removeDurably path = doesFileExist path >>= \there -> when there (removeFile path >> syncFolder (takeDirectory path))
-
--- | What a decoder gives for the bytes of a file, such as the marker
--- of a step: 'Nothing' when the file is not there, cannot be read, or
--- does not decode, which a marker of another version of the indexer
--- does not.
-readDecoded :: (ByteString -> Either String a) -> FilePath -> IO (Maybe a)
-readDecoded decoder path = do
-  bytes <- try (BS.readFile path) :: IO (Either IOException ByteString)
-  pure (either (const Nothing) (either (const Nothing) Just . decoder) bytes)
-
--- | The first file of a list that is not there with exactly its count
--- of bytes, with what is wrong, or 'Nothing' when each one is: for a
--- step that looks at the files that it reads before it deletes anything
--- of its own. A file of another size is not the one that a marker
--- describes, and a file that is not there was deleted since.
-sizesDiffer :: [(FilePath, Int)] -> IO (Maybe String)
-sizesDiffer = \case
-  [] -> pure Nothing
-  (path, size) : rest ->
-    (try (getFileStatus path) :: IO (Either IOException FileStatus)) >>= \case
-      Left _ -> pure (Just (path <> " is not there"))
-      Right status
-        | fromIntegral (fileSize status) /= size ->
-            pure (Just (printf "%s has %d bytes, and the markers of the build say %d" path (fromIntegral (fileSize status) :: Int) size))
-        | otherwise -> sizesDiffer rest
 
 -- | Creates a flat file of this size in bytes. The file system is asked
 -- for the whole room at once, so that it gives room in one piece when it

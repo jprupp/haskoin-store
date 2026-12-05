@@ -208,8 +208,7 @@ place of a section of peers:
 | `ok` | `rpc`, `zmq`, `synced` and `following` are all true |
 
 Before the store follows its node, while it waits for the node's initial
-block download to end or builds its empty database by the bootstrap
-(`Haskoin.Store.Prepare`), a server of its own answers `/health`
+block download to end (`Haskoin.Store.Prepare`), a server of its own answers `/health`
 (`Haskoin.Store.Web.Preparing`): 503, `zmq` false (the store has no
 subscription yet), `synced` as the node last said, and `stop` saying what
 the store is doing, as `The store is not following its node yet: it is
@@ -342,9 +341,9 @@ NODE_RPC=http://user:password@127.0.0.1:8332/ haskoin-store --node-blocks /srv/b
 The store speaks the protocol of ZeroMQ itself and needs no library for
 it. The node must run on the store's machine, with files that the store
 can read: the store reads each block in the node's block files, and does
-not start without them ([shared-files.md](shared-files.md)). A whole
-chain is better taken by the bootstrap ([bootstrap.md](bootstrap.md))
-than by importing it block by block.
+not start without them ([shared-files.md](shared-files.md)). There is
+no bootstrap at the moment ([bootstrap.md](bootstrap.md)): a new store
+imports the whole chain block by block.
 
 ## How it is known
 

@@ -154,17 +154,10 @@ bucketsSpec = describe "the bucket files of scanWithPlan" $ do
         spends <- recordsOf (bucketFile folders Spends range) :: IO [SpendRecord]
         [fromIntegral spend.height `div` 10 | spend <- spends] `shouldSatisfy` all (== range)
 
--- | A run that finds a marker, and a run that finds none.
+-- | A run over what a run before left.
 markerSpec :: Spec
-markerSpec = describe "the marker of scanWithPlan" $ do
-  it "does nothing when the marker of the chain is there: a file that was changed since stays changed" $
-    withFolderOf [] $ \out -> do
-      first <- scanInto out plain blocksFolder
-      BS.writeFile (txIdsFile (foldersIn out)) "changed"
-      second <- scanInto out plain blocksFolder
-      (fmap (.cost) second, fmap (.marker) second) `shouldBe` (Right Nothing, fmap (.marker) first)
-      BS.readFile (txIdsFile (foldersIn out)) `shouldReturn` "changed"
-  it "starts from nothing when there is no marker: the files of a run that stopped are deleted, and the new files are whole" $
+markerSpec = describe "a run of scanWithPlan" $ do
+  it "starts from nothing: the files of a run that stopped are deleted, and the new files are whole" $
     withFolderOf [] $ \out -> do
       let folders = foldersIn out
       -- What a run that stopped can leave: flat files, a bucket file
@@ -182,7 +175,7 @@ markerSpec = describe "the marker of scanWithPlan" $ do
       -- 530 transactions of 8 bytes, and 507 funding records of 48
       mapM (fmap BS.length . BS.readFile) [txsFile folders, txIdsFile folders, bucketFile folders Fundings 0]
         `shouldReturn` [4240, 4240, 24336]
-  it "starts from nothing when the marker is the one of another chain" $
+  it "starts from nothing after a run on another chain" $
     withFolderOf [] $ \out -> do
       -- The chain of the first file alone ends at block 127: the file is
       -- cut after it, at byte 55,567
@@ -191,7 +184,6 @@ markerSpec = describe "the marker of scanWithPlan" $ do
         fmap (.marker.tipHeight) first `shouldBe` Right 127
       second <- scanInto out plain blocksFolder
       (fmap (isJust . (.cost)) second, fmap (.marker.tipHeight) second) `shouldBe` (Right True, Right 240)
-      readMarker (foldersIn out) `shouldReturn` either (const Nothing) (Just . (.marker)) second
 
 -- | A chain with no undo record.
 oneBlockSpec :: Spec
@@ -213,7 +205,7 @@ oneBlockSpec = describe "a chain of one block" $
 -- | A block that the scanner refuses.
 failureSpec :: Spec
 failureSpec = describe "a failed block" $ do
-  it "stops the build with block 121, whose input has a byte changed, and its refusal, and leaves no marker" $
+  it "stops the build with block 121, whose input has a byte changed, and its refusal" $
     withFolderOf regtestFiles $ \copy -> do
       -- The byte of the test of scanChain: byte 33,208 of blk00000.dat,
       -- in the first outpoint of tx 1 of block 121
@@ -221,7 +213,6 @@ failureSpec = describe "a failed block" $ do
       withFolderOf [] $ \out -> do
         result <- scanInto out plain copy
         fmap (const ()) result `shouldBe` Left (BlockFailed (failedBlock121 (Refused (ScanError WrongRoot 575))))
-        readMarker (foldersIn out) `shouldReturn` Nothing
   it "stops the build with block 121, whose undo record has a byte changed since the map was made" $
     withFolderOf regtestFiles $ \copy -> do
       (_, survey) <- surveyed copy

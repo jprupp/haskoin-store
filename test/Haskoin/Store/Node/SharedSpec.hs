@@ -269,11 +269,10 @@ spec = describe "The node's files shared by a store" $ do
       let h = chain !! 0
       let replaced =
             [ GenesisDiffers "f" (FirstRecordShort 0),
-              SettledMoved h ChecksumWrong,
               DurableMoved h ChecksumWrong,
               FileShrank "f" 0 9
             ]
-      map filesStopKind replaced `shouldBe` replicate 4 Lasting
+      map filesStopKind replaced `shouldBe` replicate 3 Lasting
       map filesStopKind [NodeUnreadable "denied", IndexUnreadable "i" "denied"] `shouldBe` [Walked, Walked]
     it "names what to do, for the log and /health" $ do
       let said = displayException (SharedFailed (DurableMoved (chain !! 0) ChecksumWrong))
@@ -303,7 +302,7 @@ withSharedIn :: FilePath -> (Shared -> IO a) -> IO a
 withSharedIn dir action = do
   folder <- either (fail . describeWatchFailure) return =<< openWatchFolder btcRegTest dir (dir </> "index")
   reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
-  shared <- either (fail . describeWatchFailure) return =<< openShared folder reader (folderSpends folder.blocks) []
+  shared <- either (fail . describeWatchFailure) return =<< openShared folder reader (folderSpends folder.blocks)
   action shared `finally` closeBlockReader reader
 
 -- | The shared files of a new copy of the regtest folder.

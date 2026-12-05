@@ -87,7 +87,6 @@ library
       Haskoin.Store.BlockStore.Import
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
-      Haskoin.Store.Bootstrap.FromNode
       Haskoin.Store.Bootstrap.Node
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Tokens
@@ -158,16 +157,12 @@ library
       Haskoin.Store.Prepare
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
-      Haskoin.Store.Settled.Build.Addresses
-      Haskoin.Store.Settled.Build.AddressesFiles
       Haskoin.Store.Settled.Build.AddressesPlan
       Haskoin.Store.Settled.Build.BlocksFile
       Haskoin.Store.Settled.Build.BucketFiles
       Haskoin.Store.Settled.Build.Doubt
       Haskoin.Store.Settled.Build.Drive
-      Haskoin.Store.Settled.Build.FirstBuild
       Haskoin.Store.Settled.Build.Machine
-      Haskoin.Store.Settled.Build.Marker
       Haskoin.Store.Settled.Build.Replaced
       Haskoin.Store.Settled.Build.Scan
       Haskoin.Store.Settled.Build.ScanFiles
@@ -178,24 +173,12 @@ library
       Haskoin.Store.Settled.Build.SpendJoin
       Haskoin.Store.Settled.Build.Step
       Haskoin.Store.Settled.Build.Tasks
-      Haskoin.Store.Settled.Build.Tip
       Haskoin.Store.Settled.Build.Twins
-      Haskoin.Store.Settled.Build.Txids
-      Haskoin.Store.Settled.Build.TxidsFiles
       Haskoin.Store.Settled.Build.TxidsPlan
       Haskoin.Store.Settled.Build.UnspentBits
       Haskoin.Store.Settled.Build.UnspentMark
-      Haskoin.Store.Settled.Files.Address.Build
-      Haskoin.Store.Settled.Files.Address.Lookup
-      Haskoin.Store.Settled.Files.Address.Pack
-      Haskoin.Store.Settled.Files.Address.Record
       Haskoin.Store.Settled.Files.Blocks
-      Haskoin.Store.Settled.Files.Manifest
-      Haskoin.Store.Settled.Files.Sorted
       Haskoin.Store.Settled.Files.Spenders
-      Haskoin.Store.Settled.Files.Txids
-      Haskoin.Store.Settled.Files.Txs
-      Haskoin.Store.Settled.Files.Vlq
       Haskoin.Store.Settled.Kernel.Coins
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
@@ -209,10 +192,8 @@ library
       Haskoin.Store.Settled.Node.BlocksFolder
       Haskoin.Store.Settled.Scan.AddressKey
       Haskoin.Store.Settled.Scan.BuildRecord
-      Haskoin.Store.Settled.Scan.Chain
       Haskoin.Store.Settled.Scan.Plan
       Haskoin.Store.Settled.Scan.Record
-      Haskoin.Store.Settled.Scan.Reference
       Haskoin.Store.Settled.Scan.Totals
       Haskoin.Store.Start
       Haskoin.Store.Startup
@@ -253,7 +234,6 @@ library
   include-dirs:
       cbits
   c-sources:
-      cbits/haskoin_store_arenas.c
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
       cbits/haskoin_store_alarm.c
@@ -536,78 +516,6 @@ executable haskoin-store
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
 
-executable haskoin-store-bootstrap
-  main-is: Main.hs
-  other-modules:
-      Paths_haskoin_store
-  autogen-modules:
-      Paths_haskoin_store
-  hs-source-dirs:
-      app-bootstrap
-  default-extensions:
-      DuplicateRecordFields
-      NoFieldSelectors
-      OverloadedRecordDot
-      OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts "-with-rtsopts=-N -T -A16m"
-  cc-options: -Wall -Wextra -O2
-  c-sources:
-      cbits/haskoin_store_one_arena.c
-  build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
-    , base >=4.21.2.0 && <4.22
-    , base16 ==2.0.*
-    , bytes >=0.17.5 && <0.18
-    , bytestring >=0.12.2.0 && <0.13
-    , case-insensitive >=1.2.1.0 && <1.3
-    , cereal >=0.5.8.3 && <0.6
-    , conduit >=1.3.6.1 && <1.4
-    , containers ==0.7.*
-    , data-default >=0.8.0.2 && <0.9
-    , deepseq >=1.5.1.0 && <1.6
-    , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
-    , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=4.0.0 && <4.1
-    , haskoin-store
-    , hedis >=0.16.4 && <0.17
-    , http-client >=0.7.19 && <0.8
-    , http-types >=0.12.6 && <0.13
-    , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
-    , optparse-applicative >=0.19.0.0 && <0.20
-    , process >=1.6.26.1 && <1.7
-    , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
-    , secp256k1-haskell >=3.1.1 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
-    , stm >=2.5.3.1 && <2.6
-    , streaming-commons >=0.2.3 && <0.3
-    , string-conversions >=0.4.0.1 && <0.5
-    , text >=2.1.4 && <2.2
-    , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
-    , unix >=2.8.8.0 && <2.9
-    , unordered-containers >=0.2.21 && <0.3
-    , vault >=0.3.2.0 && <0.4
-    , vector >=0.13.2.0 && <0.14
-    , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
-    , wai-websockets >=3.0.1.2 && <3.1
-    , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
-    , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
-  default-language: GHC2024
-
 test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
@@ -616,13 +524,8 @@ test-suite spec
       Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockReadSpec
-      Haskoin.Store.Bootstrap.Chains
       Haskoin.Store.Bootstrap.CoinsSpec
-      Haskoin.Store.Bootstrap.Model
-      Haskoin.Store.Bootstrap.NodeSpec
-      Haskoin.Store.Bootstrap.RandomSpec
       Haskoin.Store.Bootstrap.TokensSpec
-      Haskoin.Store.BootstrapSpec
       Haskoin.Store.CommandLineSpec
       Haskoin.Store.CommonSpec
       Haskoin.Store.Container.RedisChoiceSpec
@@ -681,14 +584,11 @@ test-suite spec
       Haskoin.Store.PrepareSpec
       Haskoin.Store.Records
       Haskoin.Store.ResolveSpec
-      Haskoin.Store.Settled.Build.AddressesFilesSpec
       Haskoin.Store.Settled.Build.AddressesPlanSpec
-      Haskoin.Store.Settled.Build.AddressesSpec
       Haskoin.Store.Settled.Build.BlocksFileSpec
       Haskoin.Store.Settled.Build.BucketFilesSpec
       Haskoin.Store.Settled.Build.DoubtSpec
       Haskoin.Store.Settled.Build.DriveSpec
-      Haskoin.Store.Settled.Build.FirstBuildSpec
       Haskoin.Store.Settled.Build.MachineSpec
       Haskoin.Store.Settled.Build.MarkCases
       Haskoin.Store.Settled.Build.ReplacedSpec
@@ -700,28 +600,14 @@ test-suite spec
       Haskoin.Store.Settled.Build.SpendersPlanSpec
       Haskoin.Store.Settled.Build.SpendersSpec
       Haskoin.Store.Settled.Build.SpendJoinSpec
-      Haskoin.Store.Settled.Build.StepSpec
       Haskoin.Store.Settled.Build.TasksSpec
-      Haskoin.Store.Settled.Build.TipSpec
       Haskoin.Store.Settled.Build.TwinsSpec
-      Haskoin.Store.Settled.Build.TxidsFilesSpec
       Haskoin.Store.Settled.Build.TxidsPlanSpec
-      Haskoin.Store.Settled.Build.TxidsSpec
       Haskoin.Store.Settled.Build.UnspentBitsSpec
       Haskoin.Store.Settled.Build.UnspentMarkSpec
       Haskoin.Store.Settled.CountedFile
-      Haskoin.Store.Settled.Files.Address.BuildSpec
-      Haskoin.Store.Settled.Files.Address.Cases
-      Haskoin.Store.Settled.Files.Address.LookupSpec
-      Haskoin.Store.Settled.Files.Address.PackSpec
-      Haskoin.Store.Settled.Files.Address.RecordSpec
       Haskoin.Store.Settled.Files.BlocksSpec
-      Haskoin.Store.Settled.Files.ManifestSpec
-      Haskoin.Store.Settled.Files.SortedSpec
       Haskoin.Store.Settled.Files.SpendersSpec
-      Haskoin.Store.Settled.Files.TxidsSpec
-      Haskoin.Store.Settled.Files.TxsSpec
-      Haskoin.Store.Settled.Files.VlqSpec
       Haskoin.Store.Settled.Hex
       Haskoin.Store.Settled.Kernel.CoinsSpec
       Haskoin.Store.Settled.Kernel.IdsSpec
@@ -737,11 +623,11 @@ test-suite spec
       Haskoin.Store.Settled.RegtestReads
       Haskoin.Store.Settled.Scan.AddressKeySpec
       Haskoin.Store.Settled.Scan.ByHand
-      Haskoin.Store.Settled.Scan.ChainSpec
       Haskoin.Store.Settled.Scan.KeyCases
       Haskoin.Store.Settled.Scan.NodeCases
       Haskoin.Store.Settled.Scan.PlanSpec
       Haskoin.Store.Settled.Scan.RecordCases
+      Haskoin.Store.Settled.Scan.Reference
       Haskoin.Store.Settled.Scan.ReferenceSpec
       Haskoin.Store.Settled.Scan.TotalsSpec
       Haskoin.Store.SharedNodeSpec
@@ -833,75 +719,6 @@ test-suite spec
     , zlib >=0.7.1 && <0.8
   default-language: GHC2024
   build-tool-depends: hspec-discover:hspec-discover
-
-benchmark bootstrap-chain
-  type: exitcode-stdio-1.0
-  main-is: Main.hs
-  other-modules:
-      Paths_haskoin_store
-  autogen-modules:
-      Paths_haskoin_store
-  hs-source-dirs:
-      bench-bootstrap
-  default-extensions:
-      DuplicateRecordFields
-      NoFieldSelectors
-      OverloadedRecordDot
-      OverloadedStrings
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -rtsopts
-  build-depends:
-      aeson >=2.2.5.1 && <2.3
-    , async >=2.2.6 && <2.3
-    , base >=4.21.2.0 && <4.22
-    , base16 ==2.0.*
-    , bytes >=0.17.5 && <0.18
-    , bytestring >=0.12.2.0 && <0.13
-    , case-insensitive >=1.2.1.0 && <1.3
-    , cereal >=0.5.8.3 && <0.6
-    , conduit >=1.3.6.1 && <1.4
-    , containers ==0.7.*
-    , data-default >=0.8.0.2 && <0.9
-    , deepseq >=1.5.1.0 && <1.6
-    , directory >=1.3.10.1 && <1.4
-    , fast-logger >=3.2.9 && <3.4
-    , file-embed >=0.0.16.0 && <0.1
-    , filepath >=1.5.5.0 && <1.6
-    , hashable >=1.5.1.0 && <1.6
-    , hashtables >=1.4.2 && <1.5
-    , haskoin-core >=4.0.0 && <4.1
-    , haskoin-store
-    , hedis >=0.16.4 && <0.17
-    , http-client >=0.7.19 && <0.8
-    , http-types >=0.12.6 && <0.13
-    , lens >=5.3.6 && <5.4
-    , network >=3.2.12.0 && <3.3
-    , nqe >=0.7.0 && <0.8
-    , process >=1.6.26.1 && <1.7
-    , random >=1.3.1 && <1.4
-    , rocksdb-haskell-jprupp >=2.8.1 && <2.9
-    , rocksdb-query >=0.7.0 && <0.8
-    , secp256k1-haskell >=3.1.1 && <3.2
-    , statsd-rupp >=0.6.0 && <0.7
-    , stm >=2.5.3.1 && <2.6
-    , streaming-commons >=0.2.3 && <0.3
-    , string-conversions >=0.4.0.1 && <0.5
-    , text >=2.1.4 && <2.2
-    , time ==1.14.*
-    , time-manager >=0.4.2 && <0.5
-    , unix >=2.8.8.0 && <2.9
-    , unordered-containers >=0.2.21 && <0.3
-    , vault >=0.3.2.0 && <0.4
-    , vector >=0.13.2.0 && <0.14
-    , wai >=3.2.5 && <3.3
-    , wai-extra >=3.1.18 && <3.2
-    , wai-websockets >=3.0.1.2 && <3.1
-    , warp >=3.4.17 && <3.5
-    , warp-tls >=3.4.14 && <3.5
-    , warpy >=0.1.0 && <0.2
-    , warpy-server >=0.1.0 && <0.2
-    , websockets >=0.13.0.0 && <0.14
-    , wreq >=0.5.4.5 && <0.6
-  default-language: GHC2024
 
 benchmark haskoin-store-bench
   type: exitcode-stdio-1.0

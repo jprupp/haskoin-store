@@ -161,7 +161,7 @@ alike: it lists the folder, and reads the sizes of its `*.log` files
 from the folder's entries (`readIndexStamp` of
 `Haskoin.Store.Node.Watch`, which `probeFolder` of
 `Haskoin.Store.Node.Locate` calls to find the folder, the watch at each
-update, and the bootstrap around its flush). The names of the manifests
+update, and a bootstrap around its flush). The names of the manifests
 and the sizes of the logs tell a flush and a start of the node, and
 nothing else is needed. It never opens a file of the folder: not the
 LevelDB database, which only the node opens, nor its `LOCK`, nor a log
@@ -415,9 +415,8 @@ blocks, most of them in two files) after a catch-up of 100 blocks; what
 it holds now on such a chain was not measured. Until 2026-12-05 a store
 that started from a bootstrap gave the watch the bootstrap's end block,
 and the watch kept nothing at or below it; a store now follows its node
-from the genesis block, and gives the watch no such block
-(`startShared`). The watch still takes such blocks (`startWatch`,
-`Settled`), for the bootstrap of a later version.
+from the genesis block, and the watch takes no such block
+(`startWatch`).
 
 **Seeing a flush.** The block index of the node is a LevelDB folder,
 `blocks/index` in the data directory. The node writes to it only at a

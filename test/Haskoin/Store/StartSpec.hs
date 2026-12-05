@@ -101,10 +101,7 @@ import Network.Socket
     tupleToHostAddress,
   )
 import Network.Socket.ByteString (recv, sendAll)
-import System.Directory
-  ( createDirectoryIfMissing,
-    doesDirectoryExist,
-  )
+import System.Directory (createDirectoryIfMissing)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hGetLine, hSetBuffering, stdout)
@@ -148,9 +145,6 @@ everything = do
     it "is followed at both" twoAddresses
   describe "the user's node with --peer, and the Redis on the default port" $
     it "refuses the peers, takes that Redis, and starts no container" foreignAndRedis
-  describe "an empty store of the user's node with a long chain" $
-    it "builds its database by the bootstrap" $
-      \_ -> pendingWith "The store follows from the genesis block until the bootstrap writes the database itself"
   describe "an empty store of its own node" $
     it "waits for the node's initial download, says so on /health, and then follows" waitsForDownload
   describe "a store whose database has data" $
@@ -348,7 +342,6 @@ waitsForDownload p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort
           tryReadMVar done `shouldReturn` Nothing
           _ <- mine started.follow.rpc btcRegTest
           takeMVar done
-      doesDirectoryExist (folder </> "settled") `shouldReturn` False
       databaseState btcRegTest folder `shouldReturn` EmptyDatabase
       -- the socket listens still, for the store's web server
       let ok _ respond = respond (responseLBS status200 [] "ok")
@@ -382,7 +375,6 @@ hasData p = withDir $ \dir -> withTestLog $ \logger _ ->
         reports <- newIORef []
         prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
         readIORef reports `shouldReturn` []
-        doesDirectoryExist (folder </> "settled") `shouldReturn` False
         withStore (storeOf logger started) (`waitBest` tip)
 
 -- | The preparation of a store, as the program runs it.

@@ -32,8 +32,8 @@
 -- A t'ChainBlocks' says where each block of the chain starts among the
 -- transactions and among the outputs. The block of a record is the last
 -- one whose first transaction is not above the transaction of the
--- record. A record whose output has its bit set gets the mark of
--- 'Haskoin.Store.Settled.Files.Address.Build.unspentMark' in its amount, and
+-- record. A record whose output has its bit set gets the mark of an
+-- unspent output, the top bit of the first byte of its amount, and
 -- nothing else of it changes.
 --
 -- Every record is checked, because a record that does not fit the
@@ -54,6 +54,10 @@ module Haskoin.Store.Settled.Build.UnspentMark
     -- * The marking
     outputOf,
     markFundings,
+
+    -- * The records of the scan
+    fundingSize,
+    historySize,
   )
 where
 
@@ -63,7 +67,14 @@ import Data.ByteString qualified as BS
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Settled.Build.SpendersFiles (isUnspent)
-import Haskoin.Store.Settled.Files.Address.Build (fundingSize)
+
+-- | Bytes of a funding record of a bucket.
+fundingSize :: Int
+fundingSize = 48
+
+-- | Bytes of a history record of a bucket.
+historySize :: Int
+historySize = 16
 
 -- | Where the blocks of a chain start among its transactions and among
 -- its outputs, in the order of the heights.

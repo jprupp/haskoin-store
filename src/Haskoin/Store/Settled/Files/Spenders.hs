@@ -40,16 +40,11 @@
 -- the index of the input too, and whoever builds it reads the spender
 -- anyway, for its id, and finds the input there.
 --
--- == The one file that is written in place
+-- == No spender
 --
--- A fold writes the spender of each old output that its blocks spend, at
--- the place of the output. If the indexer stops before the manifest is
--- replaced, such a record names a transaction that is not settled: its
--- number is at or above the count of settled transactions of the
--- manifest. 'decodeSpender' reads such a number as no spender, so the
--- file is right with the old manifest and with the new one. Transaction
--- number @ffffffff@ is never used, since the count that follows it does
--- not fit in 4 bytes.
+-- 'decodeSpender' reads a number at or above the count of transactions
+-- as no spender. Transaction number @ffffffff@ is never used, since the
+-- count that follows it does not fit in 4 bytes.
 --
 -- For mainnet at height 978,160: 4.04 billion outputs, 16.2 GB. The file
 -- is read at a place and never held in memory.

@@ -15,7 +15,8 @@
 --
 -- Step 4 sorts each bucket of funding records and of history records in
 -- memory and writes the address records of the bucket into memory too
--- ("Haskoin.Store.Settled.Build.Addresses"). Step 2 made the buckets, for the
+-- (that step is deleted with the settled files; the plan stays for a
+-- later bootstrap). Step 2 made the buckets, for the
 -- machine that it ran on, and its marker has the count of the records
 -- of each. The buckets are not of one size, and the machine of this run
 -- can have less memory than the one of the scan.
@@ -89,7 +90,7 @@ where
 import Data.Vector.Unboxed qualified as VU
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendersFiles (unspentBytes)
-import Haskoin.Store.Settled.Files.Address.Build (fundingSize, historySize)
+import Haskoin.Store.Settled.Build.UnspentMark (fundingSize, historySize)
 
 -- | The memory, in bytes, that the step holds for all its time: the
 -- bits of the unspent outputs of the chain, and for each block the
@@ -151,7 +152,7 @@ grownRoom room written done fundings
 -- blocks of the chain, and the counts of the funding records and of the
 -- history records of each bucket. The first build gives the step no
 -- less, when its budget holds it, whatever the steps before left in
--- the process ("Haskoin.Store.Settled.Build.FirstBuild").
+-- the process.
 leastMemory :: (Int -> Int) -> Int -> Int -> VU.Vector Int -> VU.Vector Int -> Int
 leastMemory room outputs chainBlocks fundings histories =
   heldOnce outputs chainBlocks + VU.maximum (VU.cons 0 (VU.zipWith (bucketNeed room) fundings histories))

@@ -63,8 +63,7 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (peek)
-import Haskoin.Store.Settled.Build.UnspentMark (ChainBlocks (..), MarkRefusal, Marks (..))
-import Haskoin.Store.Settled.Files.Address.Build (fundingSize)
+import Haskoin.Store.Settled.Build.UnspentMark (ChainBlocks (..), MarkRefusal, Marks (..), fundingSize)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | Marks each of this count of funding records at the pointer whose

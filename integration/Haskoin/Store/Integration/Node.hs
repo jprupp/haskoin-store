@@ -72,7 +72,7 @@ import Data.Word (Word64)
 import Haskoin (Network, bchRegTest, btcRegTest)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
-import Haskoin.Store.Node.Rpc (bootstrapMethods, followMethods)
+import Haskoin.Store.Node.Rpc (followMethods)
 import Data.List.NonEmpty (NonEmpty (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
@@ -328,11 +328,9 @@ nodeContainerAt i kind =
 -- tests call as and which may call any method:
 --
 -- * @store@, as which the store calls the node ('url'): the node lets it
---   call the methods of the README's list for its chain, those of a
---   store and those of a bootstrap, and no other. So every test of a
---   store against a node checks that the list is whole
---   ('Haskoin.Store.Node.Rpc.followMethods',
---   'Haskoin.Store.Node.Rpc.bootstrapMethods').
+--   call the methods of the README's list for its chain, and no other.
+--   So every test of a store against a node checks that the list is
+--   whole ('Haskoin.Store.Node.Rpc.followMethods').
 -- * @narrow@, the same methods of a store but @getrawmempool@, for the
 --   test of what the store says of a method that the node refuses
 --   ("Haskoin.Store.NodeAxiomsSpec").
@@ -344,7 +342,7 @@ storeAccess :: NodeKind -> [String]
 storeAccess kind =
   [ "-rpcauth=store:" <> storeAuth,
     "-rpcauth=narrow:" <> storeAuth,
-    "-rpcwhitelist=store:" <> commas (followMethods chain <> bootstrapMethods),
+    "-rpcwhitelist=store:" <> commas (followMethods chain),
     "-rpcwhitelist=narrow:" <> commas (filter (/= "getrawmempool") (followMethods chain)),
     "-rpcwhitelistdefault=0"
   ]

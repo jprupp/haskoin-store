@@ -40,19 +40,6 @@ spec = do
       withFolderOf [] $ \out ->
         writeDurablyWith (out </> "table") (\file -> BS.hPut file "one" >> pure (3 :: Int)) `shouldReturn` 3
 
-  describe "readDecoded" $ do
-    it "gives what the decoder gives for the bytes of the file" $
-      withFolderOf [] $ \out -> do
-        BS.writeFile (out </> "marker") "abc"
-        readDecoded (Right . BS.length) (out </> "marker") `shouldReturn` Just 3
-    it "gives nothing for a file that the decoder refuses" $
-      withFolderOf [] $ \out -> do
-        BS.writeFile (out </> "marker") "abc"
-        readDecoded (const (Left "not a marker") :: BS.ByteString -> Either String Int) (out </> "marker") `shouldReturn` Nothing
-    it "gives nothing for a file that is not there" $
-      withFolderOf [] $ \out ->
-        readDecoded (Right . BS.length) (out </> "marker") `shouldReturn` Nothing
-
   describe "removeIfThere" $ do
     it "removes a file" $
       withFolderOf [] $ \out -> do

@@ -18,7 +18,8 @@
 -- Step 2 of the first build leaves the first 8 bytes of the id of each
 -- transaction, at 8 times its number: 1.49 billion of them on mainnet.
 -- Step 5 needs records of 12 bytes, the 8 bytes then the number, in
--- buckets that it sorts in memory ("Haskoin.Store.Settled.Files.Txids"). The
+-- buckets that it sorts in memory (the step and its file of ids are
+-- deleted with the settled files; the kernel stays). The
 -- number of a start is its place, so the record is made where the start
 -- is read. Nothing may be done for one record in Haskell.
 --

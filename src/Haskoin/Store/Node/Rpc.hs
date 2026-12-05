@@ -21,7 +21,7 @@
 -- that the store cannot stop the node or spend from its wallet, and no
 -- less, so that the store works. Every call of the store is a typed
 -- 'Method' of haskoin-core or of this module, so the list is a fact of the
--- code: 'followMethods' and 'bootstrapMethods' name the methods by their
+-- code: 'followMethods' names the methods by their
 -- values, and a test reads the code for the methods that it can call and
 -- compares them with these lists and with the README
 -- (@Haskoin.Store.Node.RpcSpec@), so that neither can drift.
@@ -66,7 +66,6 @@ module Haskoin.Store.Node.Rpc
 
     -- * The methods that the store calls
     followMethods,
-    bootstrapMethods,
     getChainStates,
   )
 where
@@ -114,7 +113,6 @@ import Haskoin.Bitcoind.Rpc
     getRawMempool,
     getRawMempoolSequence,
     getRpcInfo,
-    getTxOutSetInfo,
     method,
     password,
     readBlockHash,
@@ -317,22 +315,3 @@ followMethods kind =
     -- the arguments of a method do not change its name: any will do
     aBlock = headerHash btc.genesisHeader
     aTxHash = txHash btc.genesisTx
-
--- | The methods that a bootstrap calls (@haskoin-store-bootstrap@,
--- "Haskoin.Store.Bootstrap.Node"), on either chain: the node's best block,
--- the path of its log, and @gettxoutsetinfo@, for a flush of its files and
--- for its count of the coins.
-bootstrapMethods :: [Text]
-bootstrapMethods =
-  sort . nub $
-    [ getBestBlockHash.name,
-      getRpcInfo.name,
-      -- what the node is, and its chain states, as the store's start asks
-      -- them ("Haskoin.Store.Start")
-      getNetworkInfo.name,
-      getBlockchainInfo.name,
-      getChainStates.name,
-      (getTxOutSetInfo NoCoinSetHash).name,
-      getTxOutSetInfoUnindexed.name,
-      (getTxOutSetInfoAt 0).name
-    ]

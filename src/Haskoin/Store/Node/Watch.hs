@@ -132,8 +132,7 @@
 -- the floors. What it holds is the records that walks found and 'locate'
 -- did not give: blocks ahead of the store, and the few that the node
 -- wrote and never connected. The memory and the work of a block do not
--- grow with the blocks before it. Nothing at or below the settled block
--- is held (@aboveSettled@), and an undo record is looked up by its count
+-- grow with the blocks before it. An undo record is looked up by its count
 -- of entries, never tried among all those held.
 --
 -- __Seeing a flush.__ The node writes its block index, a LevelDB folder
@@ -171,9 +170,8 @@
 --
 -- = What the caller does
 --
--- 1. 'startWatch' with the places of some settled blocks: the last one,
---    and any others to check. A folder that was reindexed or replaced
---    fails here ('GenesisDiffers', 'SettledMoved', 'FileShrank').
+-- 1. 'startWatch'. A folder of another network or that was replaced
+--    fails here ('GenesisDiffers').
 -- 2. At each event of the node (a block announced, a reconnection):
 --    'updateWatch', then 'locate' for each block wanted, 'HeldByNode' for
 --    a block that the node said it has on its best chain after that
@@ -183,7 +181,7 @@
 -- 3. The places that the store recorded become 'durable' at the node's
 --    next flush of the same instance.
 -- 4. At every start of the store and of the node, and at a reconnection,
---    check each place that the store recorded above the settled blocks:
+--    check each place that the store recorded:
 --    where the node vouches for it, at its place ('checkBlockAt',
 --    'checkUndoAt'); elsewhere, with 'locate', for the blocks that the
 --    node has: the others are the store's to take back.
@@ -210,7 +208,6 @@ module Haskoin.Store.Node.Watch
     Watch (..),
     Copies (..),
     UndoKey (..),
-    Settled (..),
     WatchFailure (..),
     describeWatchFailure,
     startWatch,
@@ -267,7 +264,7 @@ import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashT
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut, txHash, txHashToHex)
-import Haskoin.Store.Attempt (Attempt, attempt, failWith, io, orFail, runAttempt)
+import Haskoin.Store.Attempt (Attempt, attempt, failWith, runAttempt)
 import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
     File (..),
@@ -448,9 +445,7 @@ data Watch = Watch
     walked :: !(IntMap Int),
     -- | the same in each undo file
     undoWalked :: !(IntMap Int),
-    -- | the blocks that walks found and 'locate' has not given, by hash:
-    -- never the settled block, nor a block that only a reorganisation
-    -- below it could bring back ('startWatch')
+    -- | the blocks that walks found and 'locate' has not given, by hash
     seen :: !(Map BlockHash Copies),
     -- | the undo records that walks found and 'locate' has not given, by
     -- file, then by their count of entries and their offset: never one
@@ -464,15 +459,6 @@ data Watch = Watch
   }
   deriving (Eq, Show)
 
--- | A settled block with the places that the store recorded for it.
-data Settled = Settled
-  { hash :: !BlockHash,
-    block :: !Place,
-    -- | none for the genesis block
-    undo :: !(Maybe Place)
-  }
-  deriving (Eq, Show)
-
 -- | Why the node's files cannot be followed. Each is for an operator to
 -- act on: nothing here is repaired in silence.
 data WatchFailure
@@ -480,11 +466,8 @@ data WatchFailure
     -- network: the folder is another node's, of another network, or was
     -- replaced
     GenesisDiffers !FilePath !GenesisMismatch
-  | -- | a settled block, or its undo record, is no longer at the place
-    -- that the store recorded: the node was reindexed, or its files were
-    -- replaced
-    SettledMoved !BlockHash !PlaceProblem
-  | -- | a durable answer no longer holds: the same, found later
+  | -- | a block, or its undo record, is no longer at a place that the
+    -- node had flushed: the node was reindexed, or its files were replaced
     DurableMoved !BlockHash !PlaceProblem
   | -- | a file is shorter than its records that are durable: its name, its
     -- size, and the end of those records
@@ -505,14 +488,6 @@ describeWatchFailure = \case
       <> describeGenesisMismatch mismatch
       <> ". The folder is not that of a node of this network, or it was replaced.\
          \ Check the folder, or bootstrap the store again."
-  SettledMoved hash problem ->
-    unwords
-      [ "The settled block",
-        hex hash,
-        "is no longer where the store recorded it:",
-        describePlaceProblem problem <> ".",
-        "The node was reindexed or its files were replaced: bootstrap the store again."
-      ]
   DurableMoved hash problem ->
     unwords
       [ "The block",
@@ -533,23 +508,15 @@ describeWatchFailure = \case
   where
     hex = T.unpack . blockHashToHex
 
--- | The first walk: see the head of the module. The settled blocks given
--- are checked at their places; the last block file among them is where
--- the walks start, and the end of their records the first floors. With
--- none, every file is walked from its start once, and every record is
--- held until 'locate' gives it: right for a test, and for a store with
--- no settled block, but on a real network that holds the whole chain.
--- Of the settled block's file, read from its first byte, only the blocks
--- above the settled block are kept (@aboveSettled@); the undo files are
--- read from their floors.
-startWatch :: WatchFolder -> [Settled] -> IO (Either WatchFailure Watch)
-startWatch folder settled = runAttempt $ do
+-- | The first walk: see the head of the module. Every file is walked from
+-- its start once, and every record is held until 'locate' gives it.
+startWatch :: WatchFolder -> IO (Either WatchFailure Watch)
+startWatch folder = runAttempt $ do
   stamp0 <- attempt (readIndexStamp folder.index)
   checkGenesis folder genesis
-  mapM_ (checkSettled folder) settled
-  let low = maximum (0 : [s.block.file | s <- settled])
-      floors = IntMap.fromListWith max [(s.block.file, end s.block) | s <- settled]
-      undoFloors = IntMap.fromListWith max [(u.file, end u + checksumSize) | s <- settled, Just u <- [s.undo]]
+  let low = 0
+      floors = IntMap.empty
+      undoFloors = IntMap.empty
       empty =
         Watch
           { genesis,
@@ -568,66 +535,14 @@ startWatch folder settled = runAttempt $ do
             wanted = IntSet.empty,
             stamp = stamp0
           }
-  -- Every block record of the files from the last settled one, from
-  -- their first byte: the node stores a block as it comes, and in its
-  -- first download the blocks come out of order, so a block after the
-  -- settled one can lie before it in its file. Only the blocks that can
-  -- still be given are kept ('aboveSettled').
   blockWalks <- walkBlocks (const 0) floors low folder
-  let keep = aboveSettled (map (.hash) settled) [r | (_, _, _, rs) <- blockWalks, r <- rs]
-      kept = [(n, from, upto, filter (keep . headerHash . (.header)) rs) | (n, from, upto, rs) <- blockWalks]
-  -- The undo records from the floors only: the node writes the undo
-  -- record of a block when it connects it, after its parent, so the undo
-  -- records of the blocks after the settled one lie after the settled
-  -- one's in its file.
   undoWalks <- walkUndo (floorOf undoFloors) undoFloors (>= low) folder
   stamp1 <- attempt (readIndexStamp folder.index)
   -- a node that started again during the walks: the next update goes back
   -- to the floors
-  pure (absorb empty kept undoWalks) {stamp = laterStamp stamp0 stamp1}
+  pure (absorb empty blockWalks undoWalks) {stamp = laterStamp stamp0 stamp1}
   where
     genesis = headerHash folder.blocks.network.genesisHeader
-
--- | Of the blocks that the first walk read, whether each can still be
--- given once these blocks are settled. A settled block is never asked
--- for again, nor any block that its chain or a branch below it holds:
--- the store follows no reorganisation below its settled blocks, which
--- only a new bootstrap mends. So a block is kept only if the parents of
--- its header, as far as the walk read them, lead to a settled block that
--- no other settled block descends from, or to a parent that the walk did
--- not read (a block of a file before the walks, kept to be safe). The
--- first walk of a file of 300,000 small blocks, as on the testnet4 of
--- Bitcoin Cash, kept them all before: 185 MB, and every 'locate' tried
--- the undo record of each.
---
--- Each block is decided once: a walk down its parents stops at the first
--- one decided, and decides the whole path; a path longer than the blocks
--- read, which hashes cannot make, is kept.
-aboveSettled :: [BlockHash] -> [BlockRecord] -> BlockHash -> Bool
-aboveSettled [] _ = const True
-aboveSettled settled records = \hash -> Map.findWithDefault True hash decided
-  where
-    parents = Map.fromList [(headerHash r.header, r.header.prev) | r <- records]
-    limit = Map.size parents
-    -- the settled blocks and every block of their chains that was read
-    chains = foldl' (\acc s -> down acc limit s) Set.empty settled
-    down acc n hash
-      | n < 0 || Set.member hash acc = acc
-      | otherwise = maybe (Set.insert hash acc) (down (Set.insert hash acc) (n - 1)) (Map.lookup hash parents)
-    -- the settled blocks below none of the others
-    tops = Set.fromList [s | s <- settled, not (any (\o -> o /= s && below s o) settled)]
-    below s o = maybe False (Set.member s . down Set.empty limit) (Map.lookup o parents)
-    decided = foldl' decide (Map.fromSet (const False) chains) (Map.keys parents)
-    decide memo hash = walk memo [] limit hash
-    walk memo path n hash
-      | Just verdict <- Map.lookup hash memo = settle memo path verdict
-      | n < 0 = settle memo path True
-      | otherwise = case Map.lookup hash parents of
-          Nothing -> settle memo path True
-          Just parent
-            | Set.member parent tops -> settle memo (hash : path) True
-            | otherwise -> walk memo (hash : path) (n - 1) parent
-    settle memo path verdict = foldl' (\m h -> Map.insert h verdict m) memo path
 
 -- | The stamp to keep after reads made between two stamps: the later one,
 -- unless the node started again in between, when the earlier one makes
@@ -1233,15 +1148,6 @@ checkGenesis folder genesis = do
   case first of
     Right () -> pure ()
     Left mismatch -> failWith (GenesisDiffers (folder.blocks.path </> fileName BlockFile 0) mismatch)
-
--- | The places of a settled block, checked.
-checkSettled :: WatchFolder -> Settled -> Attempt WatchFailure ()
-checkSettled folder settled = do
-  header <- io (checkBlockAt folder settled.hash settled.block)
-  parent <- orFail (either (Left . SettledMoved settled.hash) (Right . (.prev)) header)
-  case settled.undo of
-    Nothing -> pure ()
-    Just undo -> attempt (either (Left . SettledMoved settled.hash) Right <$> checkUndoAt folder parent undo)
 
 -- | The block records of every block file from a number, each file from
 -- an offset, with where each walk started and stopped. A file that has a

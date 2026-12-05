@@ -3,8 +3,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The totals of scans: how the totals of two sets of files combine.
--- What the totals of a file are is tested on the regtest chain in
--- "Haskoin.Store.Settled.Scan.ChainSpec".
 module Haskoin.Store.Settled.Scan.TotalsSpec (spec) where
 
 import Haskoin.Store.Settled.Kernel.Scan (Refusal (..), ScanError (..))

@@ -67,8 +67,8 @@
   The property pins 300 cases, so `--qc-max-success` does nothing: run
   the release `spec` over many `--seed`s (2,000 seeds take 14 minutes).
 - A new call of the node's RPC: make it a typed method (core's, or one of
-  `Haskoin.Store.Node.Rpc`), add it to `followMethods` or
-  `bootstrapMethods` and to the README's whitelists. The nodes of the tests
+  `Haskoin.Store.Node.Rpc`), add it to `followMethods` and to the
+  README's whitelist. The nodes of the tests
   let the store call those lists only (`storeAccess` of
   `Integration.Node`): a method left out fails with HTTP 403, and
   `Node.RpcSpec` fails on a list that differs from the code.
@@ -100,7 +100,7 @@
   transaction. Touch each `.c` that includes the header.
 - A change to the size of a record of the scan changes literal figures
   in `ScanPlanSpec`, `PlanSpec`, `AddressesPlanSpec`, `ScanSpec`,
-  `ScanFilesSpec`, `AddressesSpec`, `ScanRecordsSpec` and the static
+  `ScanFilesSpec`, `ScanRecordsSpec` and the static
   asserts of `cbits/`: run `haskell-dev test Settled` and recompute each.
 - The web server's routes are the endpoint values of haskoin-core
   (`Haskoin.Store.Api`), each a line of `webRoutes` of `Web.hs` with its

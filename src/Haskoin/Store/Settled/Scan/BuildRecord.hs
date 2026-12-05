@@ -77,8 +77,8 @@
 -- choose what they keep of it.
 --
 -- "Haskoin.Store.Settled.Kernel.ScanRecords" is the scan that fills the arrays,
--- and 'Haskoin.Store.Settled.Scan.Reference.scanRecords' the slow function that
--- says what is right. Both answer with t'BlockRecords', and a test
+-- and @scanRecords@ of @Haskoin.Store.Settled.Scan.Reference@, of the tests,
+-- the slow function that says what is right. Both answer with t'BlockRecords', and a test
 -- compares them with @==@.
 module Haskoin.Store.Settled.Scan.BuildRecord
   ( -- * The records
@@ -202,9 +202,9 @@ instance Storable SpendRecord where
 -- haskoin_store_scan_funding@, 48 bytes: the address key, then the
 -- transaction, the position and the amount, each number with its most
 -- significant byte first, then the rest of the SHA-256 of the script of
--- the address. Step 4 compares the rests of the records of a key: two
--- scripts that share a key make it a key of the exact path
--- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact path").
+-- the address. The address step, deleted with the settled files,
+-- compared the rests of the records of a key: two scripts that share a
+-- key made it a key of the exact path.
 data FundingRecord = FundingRecord
   { key :: !AddressKey,
     -- | the number of the transaction of the output

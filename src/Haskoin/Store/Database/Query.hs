@@ -42,7 +42,6 @@ module Haskoin.Store.Database.Query
     chainSpendersOf,
     withChainSpenders,
     getNumTxData,
-    getSpender,
 
     -- * Addresses
     getBalance,
@@ -317,20 +316,6 @@ getNumTxData r i = do
       txs = [(h, td) | (TxKey h, td) <- ls, f h]
   count r $ \s -> incrementCounter s.dataTxCount (length txs)
   withChainSpenders r txs
-
--- | Transaction that spends an output, if any, as the database alone
--- knows it: by its key, or, in a database older than version 22, from the
--- record of the transaction that made the output.
---
--- Nothing in the store calls this one any more.
-getSpender :: DatabaseReader -> OutPoint -> IO (Maybe Spender)
-getSpender r op =
-  getChainSpender r op >>= \case
-    Just s -> return (Just s)
-    Nothing ->
-      getTxRecord r op.hash <&> \case
-        Nothing -> Nothing
-        Just td -> IntMap.lookup (fromIntegral op.index) td.spenders
 
 -------------------------------------------------------------------------------
 -- Addresses

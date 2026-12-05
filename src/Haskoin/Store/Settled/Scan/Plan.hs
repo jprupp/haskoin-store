@@ -37,7 +37,7 @@
 -- 'recordCapacity' and 'recordsPeak' are for that scan what 'recordsEnd'
 -- and 'filePeak' are for the scan of the ids.
 --
--- Everything here is pure. "Haskoin.Store.Settled.Scan.Chain" runs the plan.
+-- Everything here is pure. "Haskoin.Store.Settled.Build.Scan" runs the plan.
 module Haskoin.Store.Settled.Scan.Plan
   ( -- * The blocks of each file
     FileBlocks (..),

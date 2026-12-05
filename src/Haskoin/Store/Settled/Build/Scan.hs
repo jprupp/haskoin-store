@@ -12,7 +12,7 @@
 -- Step 2 of the first build: the scan of every block of the main chain,
 -- with its records written to files. This is the input and output of the
 -- step. The plan is in "Haskoin.Store.Settled.Build.ScanPlan", and the files
--- and their marker in "Haskoin.Store.Settled.Build.ScanFiles".
+-- in "Haskoin.Store.Settled.Build.ScanFiles".
 --
 -- == What it does
 --
@@ -20,8 +20,8 @@
 -- that the later steps need from the blocks: the place and the start of
 -- the id of each transaction in two flat files, the spend records in a
 -- file for each range of heights, the funding and the history records in
--- a file for each bucket of address keys, the totals of each block, and
--- a marker. The later steps read a block again in two rare cases only:
+-- a file for each bucket of address keys, and the totals of each block.
+-- The later steps read a block again in two rare cases only:
 -- step 3 reads two blocks for each spend of a transaction of a block
 -- that has another transaction with the same first 8 bytes of id (none
 -- on mainnet), and step 4 reads the whole ids of the transactions that
@@ -50,33 +50,12 @@
 -- out in one piece where it can, and a drive that is too small is seen
 -- at the start.
 --
--- == A build that stops
---
--- The marker is written last: after every file was written to the drive
--- and not only given to the system (@fsync@), under another name, then
--- renamed. A marker is there whole or not at all, and says the truth
--- after a loss of power.
---
--- A run that finds the marker of the chain that it is asked to scan does
--- nothing. Any other run starts step 2 from nothing: it deletes the
--- manifest of the index and the markers of the later steps, then its
--- own marker, then the folder @scan@ of the build folder with all that
--- is in it, and @txs.dat@ of the index folder
--- ('Haskoin.Store.Settled.Build.Step.startOver'). Nothing of a run that
--- stopped is used again: a file that was half written has no record of
--- where it stopped, and the step is a few minutes.
---
--- The first build deletes the temporary files of the step when the
--- steps that read them are complete ('releaseParts'). The marker then
--- says which parts are gone, and a step that needs one of them refuses
--- to run: step 2 must run again.
---
 -- == A block that fails
 --
 -- A block that the scanner kernel refuses stops the build, with a
 -- t'ScanFailure' that names the block, its file and the refusal: an
 -- index with a block missing answers wrong. The files that were written
--- stay, with no marker, for the next run to delete. Undo data that
+-- stay, for the next run to delete. Undo data that
 -- Bitcoin Core wrote before version 0.15 is such a refusal, with a
 -- message of its own ('describeFailure').
 --
@@ -100,9 +79,6 @@ module Haskoin.Store.Settled.Build.Scan
     ScanFailure (..),
     describeFailure,
 
-    -- * The parts that the build deletes
-    releaseParts,
-
     -- * The digests of the outputs
     digestsFile,
 
@@ -121,7 +97,7 @@ import Data.ByteString.Unsafe (unsafePackCStringLen)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub, sort, sortOn)
+import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Vector.Storable qualified as VS
@@ -149,7 +125,6 @@ import Haskoin.Store.Settled.Build.Drive
 import Haskoin.Store.Settled.Build.ScanFiles
 import Haskoin.Store.Settled.Build.ScanPlan
 import Haskoin.Store.Settled.Build.Step (Settings (..), Step (ScanStep), startOver)
-import Haskoin.Store.Settled.Build.Tip (chainPlaces)
 import Haskoin.Store.Settled.Kernel.Route (Buckets, RouteError, Selector (..), drain, route, withBuckets)
 import Haskoin.Store.Settled.Kernel.Scan (BlockPlace (..), Refusal (..), ScanError (..), unmask, unmaskInPlace)
 import Haskoin.Store.Settled.Kernel.ScanRecords (AddressKinds, Batch (..), BlockJob (..), UndoPlace (..), addressKinds, scanBlockRecords, withDigestScans)
@@ -169,7 +144,6 @@ import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 import Haskoin.Store.Settled.Scan.Plan (chainEnd, FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
 import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
-import System.Directory (removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
@@ -315,16 +289,10 @@ scanToFiles settings node chain = scanWithPlan (planOf settings chain) settings.
 -- | Step 2 with a plan that the caller gives: for a test, and for a
 -- measure of plans that 'planScan' does not make.
 scanWithPlan :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> (Int -> IO ()) -> IO (Either ScanFailure Scanned)
-scanWithPlan plan folders node chain doubts report = do
-  found <- readMarker folders
-  case found of
-    Just marker | (marker.tipHeight, marker.tipHash) == tip -> pure (Right (Scanned marker Nothing))
-    _ -> try $ do
-      startOver folders ScanStep
-      (marker, cost) <- scanFromNothing plan folders node chain doubts (filesOfChain chain) (writeDurably (markerFile folders) . encodeMarker) report
-      pure (Scanned marker (Just cost))
-  where
-    tip = chainEnd node.network chain
+scanWithPlan plan folders node chain doubts report = try $ do
+  startOver folders ScanStep
+  (marker, cost) <- scanFromNothing plan folders node chain doubts (filesOfChain chain) report
+  pure (Scanned marker (Just cost))
 
 -- | Step 2 for some of the block files of a chain, from nothing: for a
 -- measure on a part of a chain, which no later step can use. The files
@@ -332,32 +300,12 @@ scanWithPlan plan folders node chain doubts report = do
 -- wanted. The flat files have the size of the whole chain, and hold
 -- zeros for the blocks of the other files.
 --
--- It writes no marker, and gives the one that it would write: its
--- counts are those of the blocks that were scanned.
+-- Its counts are those of the blocks that were scanned.
 scanPart :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> [FileBlocks] -> (Int -> IO ()) -> IO (Either ScanFailure Scanned)
 scanPart plan folders node chain doubts files report = try $ do
   startOver folders ScanStep
-  (marker, cost) <- scanFromNothing plan folders node chain doubts files (const (pure ())) report
+  (marker, cost) <- scanFromNothing plan folders node chain doubts files report
   pure (Scanned marker (Just cost))
-
--- | Deletes these parts of the temporary files of a complete step 2:
--- writes the marker again with the parts among those that are gone,
--- then deletes their files, and gives the parts that the marker did not
--- name yet. A part that is gone already is deleted again, which does
--- nothing when its files are gone too: a run that stopped between the
--- marker and the files leaves them, and the next one deletes them. Does
--- nothing without a marker.
-releaseParts :: ScanFolders -> [ScanPart] -> IO [ScanPart]
-releaseParts folders parts =
-  readMarker folders >>= \case
-    Nothing -> pure []
-    Just marker -> do
-      let released = sort (nub (marker.released <> parts))
-      unless (released == marker.released) $
-        writeDurably (markerFile folders) (encodeMarker marker {released})
-      forM_ (concatMap (partPaths folders) parts) removePathForcibly
-      syncFolder (scanFolder folders)
-      pure (filter (`notElem` marker.released) (nub parts))
 
 -- | The bucket files that a plan has for a kind of record.
 bucketsOf :: Plan -> RecordKind -> Int
@@ -396,10 +344,17 @@ data Run = Run
   }
 
 -- | Step 2 for these files of a chain, in folders that hold nothing of
--- it: the marker of what it wrote, and what it cost. The action gets the
--- marker when every file is on the drive.
-scanFromNothing :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> [FileBlocks] -> (Marker -> IO ()) -> (Int -> IO ()) -> IO (Marker, ScanCost)
-scanFromNothing plan folders node chain doubts files seal report = do
+-- it: what it wrote, and what it cost.
+scanFromNothing ::
+  Plan ->
+  ScanFolders ->
+  BlocksFolder ->
+  ChainMap ->
+  [Doubt] ->
+  [FileBlocks] ->
+  (Int -> IO ()) ->
+  IO (Marker, ScanCost)
+scanFromNothing plan folders node chain doubts files report = do
   totals <- VSM.new blocks
   settled <- newIORef []
   createFlat (txsFile folders) (8 * transactions)
@@ -427,10 +382,7 @@ scanFromNothing plan folders node chain doubts files seal report = do
                arena
              }
      scanCost <- runTasks run files report
-     (marker, finishing) <- timed $ do
-       marker <- finish run (sum [b.txCount | file <- files, b <- fileBlocks file])
-       seal marker
-       pure marker
+     (marker, finishing) <- timed (finish run (sum [b.txCount | file <- files, b <- fileBlocks file]))
      let bucketsWritten = sum [recordSize kind * VU.sum counts | (kind, counts) <- [(Spends, marker.spendCounts), (Fundings, marker.fundingCounts), (Histories, marker.historyCounts)]]
      pure (marker, scanCost <> mempty {bucketsWritten, flatWritten = 16 * marker.transactions + 48 * blocks, finishing})
   where
@@ -710,7 +662,6 @@ finish run transactions = do
     Marker
       { tipHeight,
         tipHash,
-        places = chainPlaces run.chain,
         transactions,
         inputs = summed (.inputCount),
         outputs = summed (.outputCount),
@@ -718,8 +669,7 @@ finish run transactions = do
         spendCounts,
         fundingCounts,
         historyCounts,
-        idBuckets = run.plan.idBuckets,
-        released = []
+        idBuckets = run.plan.idBuckets
       }
   where
     (tipHeight, tipHash) = chainEnd run.node.network run.chain

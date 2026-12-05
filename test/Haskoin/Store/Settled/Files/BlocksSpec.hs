@@ -4,8 +4,7 @@
 
 -- | The table of blocks: records written out in hex, the values that a
 -- record cannot hold, and the lookups of a table of four made-up blocks
--- and of the table of the regtest chain. A table laid on the table of an earlier generation ('blocksOnTop')
--- must answer as the same table read whole.
+-- and of the table of the regtest chain.
 module Haskoin.Store.Settled.Files.BlocksSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -15,7 +14,7 @@ import Data.Serialize (decode)
 import Data.Text (Text)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
-import Haskoin.Block.Common (BlockHash, BlockHeader (..), BlockHeight, headerHash)
+import Haskoin.Block.Common (BlockHeader (..))
 import Haskoin.Store.Settled.Files.Blocks
 import Haskoin.Store.Settled.Hex (blockHash, hex)
 import Haskoin.Store.NodeFiles (Place (..))
@@ -108,37 +107,6 @@ spec = do
       fmap (`heightOfTx` 0) none `shouldBe` Right Nothing
       fmap (\blocks -> (settledTxCount blocks, settledOutputCount blocks)) none `shouldBe` Right (0, 0)
 
-  describe "blocksOnTop" $ beforeAll regtestBytes $ do
-    let on earlier count bytes = do
-          base <- earlier
-          blocksOnTop base count (BS.drop (sharedCount base * entrySize) bytes)
-    it "lays the 241 blocks of the regtest chain on a table of 100, sharing those, with the answers of the whole" $
-      \(count, bytes) -> do
-        let whole = blocksTable count bytes
-            laid = on (blocksTable 100 bytes) count bytes
-        fmap ownBlocks laid `shouldBe` Right 141
-        (said <$> whole <*> laid) `shouldBe` (said <$> whole <*> whole)
-    it "lays a table on a laid one on the same base, with the blocks above it only" $ \(count, bytes) -> do
-      let middle = on (blocksTable 100 bytes) 180 bytes
-          laid = on middle count bytes
-      fmap sharedCount middle `shouldBe` Right 100
-      fmap ownBlocks laid `shouldBe` Right 141
-      let whole = blocksTable count bytes
-      (said <$> whole <*> laid) `shouldBe` (said <$> whole <*> whole)
-    it "lays a table of as many blocks as its base with no record of its own" $ \(_, bytes) -> do
-      let laid = on (blocksTable 100 bytes) 100 bytes
-      fmap (\t -> (blockCount t, ownBlocks t, sharedCount t)) laid `shouldBe` Right (100, 0, 100)
-    it "refuses a table of fewer blocks than its base" $ \(_, bytes) ->
-      on (blocksTable 100 bytes) 99 bytes `shouldSatisfy` isLeft
-    it "refuses bytes for fewer records than the count asks" $ \(_, bytes) -> do
-      base <- either fail pure (blocksTable 100 bytes)
-      blocksOnTop base 241 (BS.take (140 * entrySize) (BS.drop (100 * entrySize) bytes)) `shouldSatisfy` isLeft
-    it "refuses records that do not follow the last block of the base" $ \(_, bytes) -> do
-      base <- either fail pure (blocksTable 100 bytes)
-      blocksOnTop base 240 (BS.drop (101 * entrySize) bytes) `shouldSatisfy` isLeft
-    it "shares at most 16,384 records above a base: past them a generation reads its table whole" $ \_ ->
-      shareLimit `shouldBe` 16384
-
   describe "the table of the 241 blocks of the regtest chain" $ beforeAll regtestTable $ do
     it "finds blocks 40 and 210 by their hash" $ \blocks ->
       map (heightOfHash blocks . blockHash) [block40, block210] `shouldBe` [Just 40, Just 210]
@@ -150,31 +118,6 @@ spec = do
       map (heightOfTx blocks) [150, 405] `shouldBe` [Just 131, Just 131]
     it "finds block 130 for transaction 149, and block 132 for transaction 406" $ \blocks ->
       map (heightOfTx blocks) [149, 406] `shouldBe` [Just 130, Just 132]
-
--- | What a table answers, for its heights and the hashes of a table read
--- whole: small enough to compare.
-said ::
-  Blocks ->
-  Blocks ->
-  ( Int,
-    [Maybe (BlockHash, Word32, Word32)],
-    [Maybe BlockHeight],
-    [Maybe BlockHeight],
-    (Word32, Word64),
-    [Word32],
-    [Word64]
-  )
-said whole t =
-  ( blockCount t,
-    [(\e -> (headerHash e.header, e.firstTx, e.txCount)) <$> blockAt t h | h <- heights],
-    [heightOfHash t . headerHash . (.header) =<< blockAt whole h | h <- heights],
-    map (heightOfTx t) [0 .. settledTxCount whole],
-    (settledTxCount t, settledOutputCount t),
-    VS.toList (firstTxs t),
-    VS.toList (firstOutputs t)
-  )
-  where
-    heights = [0 .. fromIntegral (blockCount whole)]
 
 -- | The header of the first block of regtest, and of the block after it.
 headerZero, headerOne :: Text

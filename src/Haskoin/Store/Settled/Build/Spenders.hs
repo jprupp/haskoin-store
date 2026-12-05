@@ -11,7 +11,7 @@
 --
 -- Step 3 of the first build: the table of blocks, the file of spenders,
 -- and one bit for each output that says whether it is unspent. This is
--- the input and output of the step. Its files and its marker are in
+-- the input and output of the step. Its files are in
 -- "Haskoin.Store.Settled.Build.SpendersFiles", its ranges and their memory in
 -- "Haskoin.Store.Settled.Build.SpendersPlan", and the work for each spend
 -- record in the spend kernel, "Haskoin.Store.Settled.Kernel.Spend", by the
@@ -19,7 +19,7 @@
 --
 -- == What it does
 --
--- 'spendersToFiles' reads what step 2 left, and the map of the chain. It
+-- 'spendersToFiles' reads what step 2 left, and the chain. It
 -- reads blocks of the node's files only for a spend of twins (below).
 -- It writes the table of blocks
 -- ("Haskoin.Store.Settled.Build.BlocksFile") while its tasks run: they work
@@ -41,14 +41,9 @@
 --
 -- == The chain
 --
--- The step takes the tip of its chain from the marker of step 2, and
--- the chain that ends there from the map that it is given
--- ("Haskoin.Store.Settled.Build.Tip"). It never takes the best chain of the
--- map: the node has new blocks since step 2, and the files of step 2
--- know nothing of them. A map whose blocks or undo records are at other
--- places than when step 2 read them, as after a reindex, stops the
--- step: the table of blocks would name the old places, and step 2 must
--- run again.
+-- The step is given the chain that step 2 scanned, with what step 2
+-- left. It never takes the best chain of a map: the node has new blocks
+-- since step 2, and the files of step 2 know nothing of them.
 --
 -- == The bits at the border of two ranges
 --
@@ -77,20 +72,12 @@
 --
 -- == A build that stops
 --
--- The marker is written last, after every file was written to the
--- drive, under another name, then renamed. A run that finds the marker
--- of the tip of step 2 does nothing. Any other run first reads what it
--- needs of step 2, and looks at the size of each file that it reads:
--- the marker of step 2 must not say that the build deleted a part that
--- the step reads, the totals of the blocks and the undo records of the
--- doubts are read whole, and each other file must have the size that
--- the marker gives it. A step that cannot run stops there, and deletes
--- nothing. Then it starts step 3 from nothing: it deletes the manifest
--- and the marker of step 4, then its own marker, then the folder
--- @spenders@ of the build folder, and @spenders.dat@ and @blocks.dat@
--- of the index folder ('Haskoin.Store.Settled.Build.Step.startOver'). It
--- deletes nothing of step 2: the first build deletes the spend records
--- when the step is complete.
+-- A run first reads what it needs of step 2: the totals of the blocks
+-- and the undo records of the doubts, whole. Then it starts step 3 from
+-- nothing: it deletes the folder @spenders@ of the build folder, and
+-- @spenders.dat@ and @blocks.dat@ of the index folder
+-- ('Haskoin.Store.Settled.Build.Step.startOver'). It deletes nothing of
+-- step 2.
 --
 -- == A spend that is refused
 --
@@ -98,7 +85,7 @@
 -- by the rules of "Haskoin.Store.Settled.Build.SpendJoin". The first one that
 -- is refused stops the build with a t'SpendersFailure' that names it:
 -- an index with a wrong spender answers wrong. The files that were
--- written stay, with no marker, for the next run to delete.
+-- written stay, for the next run to delete.
 --
 -- An 'IOError', such as a drive that is full, is thrown as it is.
 module Haskoin.Store.Settled.Build.Spenders
@@ -131,25 +118,44 @@ import Data.Word (Word32, Word8)
 import Foreign.Marshal.Alloc (callocBytes, free)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
-import Foreign.Storable (peekByteOff, sizeOf)
-import Haskoin.Block.Common (Block (..), BlockHash, BlockHeight, blockHashToHex)
+import Foreign.Storable (peekByteOff)
+import Haskoin.Block.Common (Block (..), BlockHeight)
 import Haskoin.Store.Settled.Build.BlocksFile (blockEntries, runningCounts)
-import Haskoin.Store.Settled.Build.Drive (createFlat, readAt, sizesDiffer, syncFile, syncFolder, timed, withFd, withMemory, writeAt, writeDurably, writeDurablyWith)
-import Haskoin.Store.Settled.Build.ScanFiles (Marker (..), RecordKind (Spends), ScanFolders (..), ScanPart (..), bucketFile, partFiles, readMarker, readSettled, storedRecords, totalsFile, txIdsFile, txsFile)
+import Haskoin.Store.Settled.Build.Drive
+  ( createFlat,
+    readAt,
+    syncFile,
+    syncFolder,
+    timed,
+    withFd,
+    withMemory,
+    writeAt,
+    writeDurablyWith,
+  )
+import Haskoin.Store.Settled.Build.ScanFiles
+  ( Marker (..),
+    RecordKind (Spends),
+    ScanFolders (..),
+    bucketFile,
+    readSettled,
+    storedRecords,
+    totalsFile,
+    txIdsFile,
+    txsFile,
+  )
 import Haskoin.Store.Settled.Build.ScanPlan (Machine (..))
 import Haskoin.Store.Settled.Build.SpendJoin (IndexError, RangeBlocks (..), SpendRefusal (..), Stop (..))
 import Haskoin.Store.Settled.Build.SpendersFiles
 import Haskoin.Store.Settled.Build.SpendersPlan (RangeWork (..), blocksOfRange, pieceRecords, rangeMemory, rangeWorks, sharedMemory, taskShare)
 import Haskoin.Store.Settled.Build.Tasks (Room, inThreads, newRoom, withRoom)
-import Haskoin.Store.Settled.Build.Step (Settings (..), Step (SpendersStep), deletedInput, describeDeleted, startOver)
-import Haskoin.Store.Settled.Build.Tip (ChainGone (..), markedChain)
+import Haskoin.Store.Settled.Build.Step (Settings (..), Step (SpendersStep), startOver)
 import Haskoin.Store.Settled.Build.Twins (Twin (..), hasOutput, spentTwin, twinsNamed)
 import Haskoin.Store.Settled.Build.UnspentBits (markUnspent, packUnspent)
 import Haskoin.Store.Settled.Files.Blocks (BlockEntry, encodeEntry, entrySize)
 import Haskoin.Store.Settled.Kernel.Spend (indexTxs, joinSpends, placeSpender, slotCount, slotSize, spendSize, spenderAt)
 import Haskoin.Store.Settled.Node.BlocksFolder (BlocksFolder, readBlock)
-import Haskoin.Store.NodeFiles.ChainMap (BlockTree, ChainBlock (..), ChainMap, LinkedBlock (..), Pairing, chainBlock)
-import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..), TxPlace)
+import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), ChainMap, LinkedBlock (..), chainBlock)
+import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..), IdPrefix (..), SpendRecord (..))
 import Haskoin.Util (encodeHex)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly, WriteOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Unistd (fileSynchronise)
@@ -159,8 +165,7 @@ import Text.Printf (printf)
 data Spent = Spent
   { -- | what the step leaves for the steps after it
     marker :: !SpendersMarker,
-    -- | What the step cost. 'Nothing' when the files of this chain were
-    -- there, complete, and nothing was done.
+    -- | what the step cost
     cost :: !(Maybe SpendersCost)
   }
   deriving (Eq, Show)
@@ -258,22 +263,8 @@ data RefusedSpend = RefusedSpend
 
 -- | Why step 3 stopped.
 data SpendersFailure
-  = -- | Step 2 is not complete in these folders: it left no marker.
-    ScanNotComplete
-  | -- | The tip of the marker of step 2, this block, is not in the map
-    -- of the node's files, or a block before it has no undo record
-    -- there: the files of the node are not those that were scanned.
-    TipNotInFiles !BlockHeight !BlockHash
-  | -- | The chain that ends with this block is in the node's files, and
-    -- a block or an undo record of it is at another place than when
-    -- step 2 read it: the node was reindexed.
-    BlocksMoved !BlockHeight !BlockHash
-  | -- | The build deleted this part of the files of step 2, which the
-    -- step reads, when a run of the step before was complete: step 2
-    -- must run again.
-    InputDeleted !ScanPart
-  | -- | The files of step 2 are not what its marker says, or not those
-    -- of the chain of the map: the text says what differs.
+  = -- | The files of step 2 are not what its marker says, or not those
+    -- of the chain: the text says what differs.
     ScanFilesDiffer !String
   | -- | a spend record does not fit the chain
     SpendRefused !RefusedSpend
@@ -288,18 +279,6 @@ instance Exception SpendersFailure
 -- | A failure as a message for the user of the indexer.
 describeSpendersFailure :: SpendersFailure -> String
 describeSpendersFailure = \case
-  ScanNotComplete -> "The scan of the blocks is not complete: its marker is not in the build folder."
-  TipNotInFiles height hash ->
-    printf
-      "The files of the build describe the chain that ends with block %d (%s), and the files of the node do not hold that chain any more. The build must start again from the scan of the blocks."
-      height
-      (blockHashToHex hash)
-  BlocksMoved height hash ->
-    printf
-      "The files of the build describe the chain that ends with block %d (%s), and the node's files hold its blocks or their undo data at other places now: the node was reindexed. The build must start again from the scan of the blocks."
-      height
-      (blockHashToHex hash)
-  InputDeleted part -> describeDeleted part
   ScanFilesDiffer what -> "The files of the build are not what the scan of the blocks left: " <> what
   BlockNotRead height why -> printf "Block %d could not be read again from the files of the node: %s" height why
   SpendRefused refused -> case refused.refusal of
@@ -334,45 +313,24 @@ describeSpendersFailure = \case
     idEnd (IdPrefix bytes) = T.unpack (encodeHex (BS.reverse (fromShort bytes)))
 
 -- | Step 3 of the first build, on the files of a complete step 2, with
--- the tree and the pairing of a survey of the node's files
--- ('Haskoin.Store.Settled.Node.BlocksFolder.Survey'). See the head of the
+-- what it left and the chain that it scanned. See the head of the
 -- module.
 --
 -- The action is called with the rank of each range of heights when its
 -- task is done, by one thread at a time: for a caller that shows
 -- progress.
-spendersToFiles :: Settings -> BlocksFolder -> BlockTree -> Pairing -> (Int -> IO ()) -> IO (Either SpendersFailure Spent)
-spendersToFiles settings node tree pairing report =
-  readMarker settings.folders >>= \case
-    Nothing -> pure (Left ScanNotComplete)
-    Just scanned ->
-      readSpendersMarker settings.folders >>= \case
-        Just marker | marker.tipHeight == scanned.tipHeight && marker.tipHash == scanned.tipHash -> pure (Right (Spent marker Nothing))
-        _ -> try $ do
-          -- Before anything is deleted: a step that cannot run leaves
-          -- the folders as they are
-          chain <- either (throwIO . gone scanned) pure (markedChain scanned tree pairing)
-          forM_ (deletedInput SpendersStep scanned) (throwIO . InputDeleted)
-          maybe (pure ()) (throwIO . ScanFilesDiffer) =<< sizesDiffer (inputFiles settings.folders scanned)
-          inputs <- readInputs settings.folders scanned chain
-          startOver settings.folders SpendersStep
-          (marker, cost) <- spendersFromNothing settings node scanned chain inputs report
-          pure (Spent marker (Just cost))
-  where
-    gone scanned = \case
-      TipGone _ -> TipNotInFiles scanned.tipHeight scanned.tipHash
-      PlacesMoved -> BlocksMoved scanned.tipHeight scanned.tipHash
-
--- | The files of step 2 that step 3 reads, each with the count of its
--- bytes, which the marker of step 2 gives: the places of the
--- transactions, the totals of the blocks, the starts of the ids and the
--- spend records of each range of heights.
-inputFiles :: ScanFolders -> Marker -> [(FilePath, Int)]
-inputFiles folders scanned =
-  [ (txsFile folders, sizeOf (undefined :: TxPlace) * scanned.transactions),
-    (totalsFile folders, sizeOf (undefined :: BlockResult) * (fromIntegral scanned.tipHeight + 1))
-  ]
-    <> concatMap (partFiles folders scanned) [IdStarts, SpendRecords]
+spendersToFiles ::
+  Settings ->
+  BlocksFolder ->
+  Marker ->
+  ChainMap ->
+  (Int -> IO ()) ->
+  IO (Either SpendersFailure Spent)
+spendersToFiles settings node scanned chain report = try $ do
+  inputs <- readInputs settings.folders scanned chain
+  startOver settings.folders SpendersStep
+  (marker, cost) <- spendersFromNothing settings node scanned chain inputs report
+  pure (Spent marker (Just cost))
 
 -- | What step 3 reads of step 2 in memory, before it writes anything.
 data Inputs = Inputs
@@ -456,7 +414,6 @@ spendersFromNothing settings node scanned chain Inputs {totals, entries, firstTx
         writeAt (unspentFile folders) descriptor 0 bits (unspentBytes outputs)
         fileSynchronise descriptor
       mapM_ syncFolder [folders.index, spendersFolder folders]
-      writeDurably (spendersMarkerFile folders) (encodeSpendersMarker marker)
     pure (marker, cost <> mempty {bytesWritten = entrySize * blocks + unspentBytes outputs, tabling, finishing, shared})
   where
     folders = settings.folders

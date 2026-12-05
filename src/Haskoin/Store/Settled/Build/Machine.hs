@@ -65,11 +65,11 @@
 -- only. The program serves after the build, and held that memory as long
 -- as it ran: 1,414 MiB after a whole build of testnet4 on 24 cores, where
 -- a start on the built index holds 329 MiB. So the program of the
--- bootstrap, the only one that builds, has one arena, which a constructor
--- of @cbits\/haskoin_store_one_arena.c@ sets when the program loads,
--- before the runtime starts its threads, and the build gives back what
--- @malloc@ holds free at its end ('giveBackFreeMemory'): the program then
--- held 375 MiB. In a process with the arenas of glibc, such as the
+-- bootstrap, the only one that built, had one arena, which a constructor
+-- in C set when the program loaded, before the runtime started its
+-- threads (that program and its constructor are deleted), and the build
+-- gives back what @malloc@ holds free at its end ('giveBackFreeMemory'):
+-- the program then held 375 MiB. In a process with the arenas of glibc, such as the
 -- server or the tests, it gives back less: what a thread freed at the
 -- end of an arena other than the main one stays, below 32 MiB an arena.
 -- Between the steps, a step can still take again what the steps before it

@@ -11,18 +11,16 @@
 -- Portability : POSIX
 --
 -- The files that step 3 of the first build writes: where each one is,
--- the bits of the unspent outputs, and the marker that says that the
--- step is complete.
+-- and the bits of the unspent outputs.
 --
 -- == The files
 --
--- Step 3 writes two files of the index, at their final place, and two
--- temporary files, in a folder of its own of the build folder:
+-- Step 3 writes two files of the index, at their final place, and a
+-- temporary file, in a folder of its own of the build folder:
 --
 -- > INDEX/blocks.dat         the table of blocks
 -- > INDEX/spenders.dat       the spender of each output
 -- > BUILD/spenders/unspent   one bit for each output: whether it is unspent
--- > BUILD/spenders/complete  the marker
 --
 -- The first two are the settled files of "Haskoin.Store.Settled.Files.Blocks"
 -- and "Haskoin.Store.Settled.Files.Spenders".
@@ -42,43 +40,33 @@
 -- those that are left, and the bits after the last output are not set.
 -- 'unspentBytes' is its size and 'isUnspent' reads a bit.
 --
--- == The marker
+-- == What the step leaves
 --
--- The t'SpendersMarker' is written last, when the other three files are
--- complete and on the drive. It names the tip of the chain that the
--- files describe, which is the tip of the marker of step 2 that the
--- step read, and has the counts of the step.
+-- A t'SpendersMarker' names the tip of the chain that the files
+-- describe, which is the tip of step 2, and has the counts of the step.
 --
--- This module is pure, but for the read of the marker.
--- "Haskoin.Store.Settled.Build.Spenders" writes the files.
+-- This module is pure. "Haskoin.Store.Settled.Build.Spenders" writes the
+-- files.
 module Haskoin.Store.Settled.Build.SpendersFiles
   ( -- * Where the files are
     blocksFile,
     spendersFile,
     spendersFolder,
     unspentFile,
-    spendersMarkerFile,
 
     -- * The bits of the unspent outputs
     unspentBytes,
     isUnspent,
 
-    -- * The marker
+    -- * What the step leaves
     SpendersMarker (..),
-    encodeSpendersMarker,
-    decodeSpendersMarker,
-    readSpendersMarker,
   )
 where
 
-import Control.Monad (replicateM)
 import Data.Bits (testBit)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.Serialize (get, getWord32le, getWord64le, put, putWord32le, putWord64le)
 import Data.Word (Word64)
-import Haskoin.Store.Settled.Build.Drive (readDecoded)
-import Haskoin.Store.Settled.Build.Marker (markerBytes, markerFields)
 import Haskoin.Block.Common (BlockHash, BlockHeight)
 import Haskoin.Store.Settled.Build.ScanFiles (ScanFolders (..))
 import System.FilePath ((</>))
@@ -99,10 +87,6 @@ spendersFolder folders = folders.build </> "spenders"
 -- | The bits of the unspent outputs, for step 4.
 unspentFile :: ScanFolders -> FilePath
 unspentFile folders = spendersFolder folders </> "unspent"
-
--- | The marker of a complete step 3.
-spendersMarkerFile :: ScanFolders -> FilePath
-spendersMarkerFile folders = spendersFolder folders </> "complete"
 
 -- | Bytes of the bits of this count of outputs: one for each 8 outputs,
 -- and one for those that are left.
@@ -133,33 +117,3 @@ data SpendersMarker = SpendersMarker
     unspent :: !Int
   }
   deriving (Eq, Show)
-
--- | The first bytes of a marker: what the file is, and the version of
--- its layout.
-magic :: ByteString
-magic = "haskoin-store spenders 1\n"
-
--- | The bytes of a marker: the name and the version of the file, as a
--- line of text, then the height in 4 bytes, the 32 bytes of the hash,
--- and the three counts in 8 bytes each, every number with its least
--- significant byte first.
-encodeSpendersMarker :: SpendersMarker -> ByteString
-encodeSpendersMarker marker = markerBytes magic $ do
-  putWord32le marker.tipHeight
-  put marker.tipHash
-  mapM_ (putWord64le . fromIntegral) [marker.outputs, marker.spent, marker.unspent]
-
--- | The marker from the bytes of its file, or why they are not one:
--- bytes of another layout, bytes that are cut, or bytes after the end.
-decodeSpendersMarker :: ByteString -> Either String SpendersMarker
-decodeSpendersMarker = markerFields magic "step 3" $ do
-  tipHeight <- getWord32le
-  tipHash <- get
-  [outputs, spent, unspent] <- replicateM 3 (fromIntegral <$> getWord64le)
-  pure SpendersMarker {tipHeight, tipHash, outputs, spent, unspent}
-
--- | The marker of the build folder, if step 3 is complete there:
--- 'Nothing' when there is no marker, or when its file does not decode,
--- which a marker of another version of the indexer does not.
-readSpendersMarker :: ScanFolders -> IO (Maybe SpendersMarker)
-readSpendersMarker folders = readDecoded decodeSpendersMarker (spendersMarkerFile folders)

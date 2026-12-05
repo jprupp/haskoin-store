@@ -82,7 +82,6 @@ import Haskoin.Store.Node.Watch
     IndexStamp,
     Located (..),
     NotYet (..),
-    Settled (..),
     Spends,
     StampChange (..),
     Update (..),
@@ -131,12 +130,12 @@ newtype SharedFailed = SharedFailed WatchFailure
 instance Exception SharedFailed where
   displayException (SharedFailed failure) = describeWatchFailure failure
 
--- | Start the watch of a node's files, from the settled blocks given: see
--- 'startWatch'. The store gives none, and its watch keeps every record of
--- every file. A folder that was reindexed, replaced or cut fails here.
-openShared :: WatchFolder -> BlockReader -> Spends -> [Settled] -> IO (Either WatchFailure Shared)
-openShared folder reader spends settled =
-  startWatch folder settled >>= \case
+-- | Start the watch of a node's files: see 'startWatch'. The watch keeps
+-- every record of every file. A folder of another network or that was
+-- replaced fails here.
+openShared :: WatchFolder -> BlockReader -> Spends -> IO (Either WatchFailure Shared)
+openShared folder reader spends =
+  startWatch folder >>= \case
     Left failure -> pure (Left failure)
     Right started -> do
       watch <- newMVar started

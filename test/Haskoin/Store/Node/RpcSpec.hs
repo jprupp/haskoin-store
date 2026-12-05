@@ -5,7 +5,7 @@
 -- ("The node's RPC methods"), against the methods that the code can call.
 --
 -- Three things must agree: the README's whitelists, the lists of the code
--- ('followMethods', 'bootstrapMethods'), and the methods that the code
+-- ('followMethods'), and the methods that the code
 -- really uses. The last is read from the source: every method is a value
 -- of "Haskoin.Bitcoind.Rpc" or of "Haskoin.Store.Node.Rpc", so the names
 -- of those values in the code of a program are the methods it can call.
@@ -44,8 +44,7 @@ import Haskoin.Bitcoind.Rpc
   )
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Node.Rpc
-  ( bootstrapMethods,
-    followMethods,
+  ( followMethods,
     getChainStates,
     getDsProofList,
     getRawTransactionInfo,
@@ -150,7 +149,7 @@ methodsOf files = do
   return (sort (nub (mapMaybe (`lookup` methodValues) words')))
 
 -- | The README's whitelists, by the chain named in the comment above them,
--- and by user: @haskoin-store@ or @haskoin-bootstrap@.
+-- and by user: @haskoin-store@.
 whitelists :: Text -> [((Text, Text), [Text])]
 whitelists = go "" . map T.strip . T.lines
   where
@@ -169,9 +168,7 @@ spec = describe "the node's RPC methods" $ do
     let lists = whitelists readme
         expect =
           [ (("Bitcoin Core", "haskoin-store"), followMethods BitcoinCore),
-            (("Bitcoin Core", "haskoin-bootstrap"), bootstrapMethods),
-            (("Bitcoin Cash Node", "haskoin-store"), followMethods BitcoinCashNode),
-            (("Bitcoin Cash Node", "haskoin-bootstrap"), bootstrapMethods)
+            (("Bitcoin Cash Node", "haskoin-store"), followMethods BitcoinCashNode)
           ]
     map (fmap sort) lists `shouldBe` expect
     -- each line as a node reads it: no space, no method twice
@@ -181,12 +178,8 @@ spec = describe "the node's RPC methods" $ do
     let store = filter (not . ("src/Haskoin/Store/Bootstrap" `isPrefixOf`)) files \\ ["src/Haskoin/Store/Node/Rpc.hs"]
     methodsOf store
       `shouldReturn` sort (nub (followMethods BitcoinCore <> followMethods BitcoinCashNode))
-  it "the bootstrap's list is what its code can call" $ do
-    -- the start of the store finds the bootstrap's node too
-    files <- (["src/Haskoin/Store/Bootstrap/Node.hs", "src/Haskoin/Store/Start.hs"] <>) <$> sourcesIn "app-bootstrap"
-    methodsOf files `shouldReturn` bootstrapMethods
   it "names every method of the code: no raw method, and no method made outside its module" $ do
-    files <- concat <$> mapM sourcesIn ["src", "app", "app-bootstrap"]
+    files <- concat <$> mapM sourcesIn ["src", "app"]
     let others = files \\ ["src/Haskoin/Store/Node/Rpc.hs"]
     sources <- mapM T.readFile others
     -- no raw method anywhere, and the maker of methods, and the stopping

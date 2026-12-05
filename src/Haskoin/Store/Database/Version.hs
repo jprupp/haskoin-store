@@ -73,7 +73,7 @@ instance Exception VersionRefused where
         show currentVersion,
         "and converts no database of another version. Nothing was changed.",
         "Remove the database folder, or point the store at a new data directory (--dir),",
-        "and make the store again: with haskoin-store-bootstrap, or by letting it sync."
+        "and let the store sync again."
       ]
 
 -- | Give a new database the current version, accept one of it, and throw

@@ -81,7 +81,7 @@ crashTest kind =
         blocks = node.blocks
         (early, late, again) = counts kind
     folder <- orFailWith =<< openWatchFolder net blocks (blocks </> "index")
-    watch0 <- orFailWith =<< startWatch folder []
+    watch0 <- orFailWith =<< startWatch folder
     -- blocks that come while the watch follows: an update and a locate
     -- after each batch, as after each announcement
     (watch1, first) <- mine node folder watch0 addressA early

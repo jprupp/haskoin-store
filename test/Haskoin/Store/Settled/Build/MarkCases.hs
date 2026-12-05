@@ -18,13 +18,15 @@ module Haskoin.Store.Settled.Build.MarkCases
   )
 where
 
-import Data.Bits (setBit)
+import Data.Bits (setBit, shiftL, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder (toLazyByteString, word32BE, word64BE)
+import Data.ByteString.Lazy qualified as BL
+import Data.Text (Text)
 import Data.Vector.Storable qualified as VS
 import Data.Word (Word32, Word64)
 import Haskoin.Store.Settled.Build.UnspentMark
-import Haskoin.Store.Settled.Files.Address.Cases (fundingRecord, markedFunding)
 import Haskoin.Store.Settled.Hex (hex)
 import Test.Hspec
 import Test.QuickCheck (Gen, chooseInt, frequency, listOf, vectorOf)
@@ -106,3 +108,26 @@ chainsWithRecords = do
     amount <- frequency [(30, fromIntegral <$> chooseInt (0, 1000000)), (1, pure (2 ^ (63 :: Int) + 5))]
     pure (fundingRecord "0102030405060708090a0b0c" (fromIntegral tx :: Word32) (fromIntegral position) (amount :: Word64))
   pure (blocks, bits, BS.concat records)
+
+-- | A funding record of a bucket, 48 bytes: the key in hex, the
+-- transaction number, the position of the output in its block, and the
+-- amount, then the rest of the hash of the script ('withRest').
+fundingRecord :: Text -> Word32 -> Word32 -> Word64 -> ByteString
+fundingRecord key tx position amount =
+  withRest (hex key <> BL.toStrict (toLazyByteString (word32BE tx <> word32BE position <> word64BE amount)))
+
+-- | The first 28 bytes of a funding record with the 20 of the rest of the
+-- hash of its script after them: in these cases, the first 20 bytes of
+-- the key twice. Each key has one script, as a chain has, unless a case
+-- says otherwise.
+withRest :: ByteString -> ByteString
+withRest record = record <> restOf (BS.take 12 record)
+
+-- | The rest of the hash of the one script of a key, in these cases.
+restOf :: ByteString -> ByteString
+restOf key = BS.take 20 (key <> key)
+
+-- | The same record with the mark of an unspent output: the most
+-- significant bit of its amount, which is bit 63.
+markedFunding :: Text -> Word32 -> Word32 -> Word64 -> ByteString
+markedFunding key tx position amount = fundingRecord key tx position (amount .|. 1 `shiftL` 63)

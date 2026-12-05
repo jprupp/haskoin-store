@@ -21,8 +21,8 @@
 -- it. A decoder that builds each transaction as a value allocates for
 -- every input and every script. The kernel steps over the fields and
 -- hashes the bytes where they are. Its header says what it accepts and
--- refuses, and "Haskoin.Store.Settled.Scan.Reference" is the slow function that
--- it must agree with.
+-- refuses, and @Haskoin.Store.Settled.Scan.Reference@ of the tests is the
+-- slow function that it must agree with.
 --
 -- == One call for a whole file
 --

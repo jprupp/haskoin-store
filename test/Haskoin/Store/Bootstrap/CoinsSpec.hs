@@ -1,11 +1,10 @@
--- | The records of the coins, the file of the hand-over, and the answer
--- of a node about its coins: what a bootstrap writes and reads back.
+-- | The records of the coins, and the answer of a node about its coins:
+-- what a bootstrap writes and reads back.
 module Haskoin.Store.Bootstrap.CoinsSpec (spec) where
 
 import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (toLazyByteString)
-import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
 import Data.Serialize qualified as S
@@ -21,7 +20,6 @@ import Haskoin
     txHash,
   )
 import Haskoin.Util.Arbitrary (arbitraryTx)
-import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
 import Haskoin.Bitcoind.Rpc (CoinSetHash (..), RpcError (..), readCoinSetInfo)
@@ -96,27 +94,6 @@ spec = do
       isCoin btcRegTest (prefix <> "\x6a") `shouldBe` True
       -- no valid prefix: the bytes are the script, which starts with ef
       isCoin bchRegTest (B.singleton 0xef <> "\x6a") `shouldBe` True
-  describe "the hand-over" $ do
-    let handOver =
-          HandOver
-            { network = "btcreg",
-              height = 140,
-              hash = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
-              confirmed = ByNode,
-              coins = 236,
-              amount = 1234567890123456789,
-              txCount = 500,
-              outputCount = 5000000000
-            }
-    it "reads back as it was written" $
-      decodeHandOver (encodeHandOver handOver) `shouldBe` Right handOver
-    it "is refused when a line is missing, or the version is another" $ do
-      let bytes = encodeHandOver handOver
-      decodeHandOver (C.unlines (filter (not . C.isPrefixOf "outputs") (C.lines bytes)))
-        `shouldBe` Left "the hand-over has no outputs"
-      decodeHandOver (encodeHandOver handOver {confirmed = Unconfirmed})
-        `shouldBe` Right handOver {confirmed = Unconfirmed}
-      decodeHandOver ("haskoin-store handover 1" <> B.drop 24 bytes) `shouldBe` Left "not a hand-over of this version"
   describe "the answer of a node about its coins" $ do
     let hash = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
         block = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206" :: Text

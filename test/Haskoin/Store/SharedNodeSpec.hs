@@ -19,8 +19,9 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, race, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (onException)
-import Control.Monad (forM, forM_, unless, void, when, (<=<))
-import Data.Aeson (Value (..))
+import Control.Monad (forM, forM_, replicateM, replicateM_, unless, void, when, (<=<))
+import Data.Aeson (Value (..), object, toJSON, (.=))
+import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Foldable (toList)
@@ -38,15 +39,16 @@ import Haskoin
     BlockHeight,
     Network (..),
     Tx,
+    TxHash,
     blockHashToHex,
     decodeHex,
     headerHash,
     hexToBlockHash,
+    hexToTxHash,
     txHash,
     txHashToHex,
   )
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
-import Haskoin.Store.Bootstrap.NodeSpec (varied)
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
@@ -502,3 +504,61 @@ valkeyURL :: Pod -> String -> String
 valkeyURL p name = case address p name of
   UnixSocket path -> "unix:" <> path
   TcpPort host port -> "redis://" <> host <> ":" <> show port
+
+-- | A chain with coinbases that mature, payments within a block and
+-- across blocks, a branch that the node leaves, and tokens on Bitcoin
+-- Cash.
+varied :: NodeKind -> Node -> IO (Maybe TxHash)
+varied kind node = do
+  miner <- getNewAddress node
+  void (generateTo node 120 miner)
+  replicateM_ 4 $ do
+    addresses <- replicateM 3 (getNewAddress node)
+    forM_ addresses (\a -> sendTo node a 150000)
+    void (sendMany node [(a, 70000) | a <- addresses])
+    void (generateTo node 1 miner)
+  -- a branch of two blocks that the node leaves for a longer one
+  left <- generateTo node 2 miner
+  forM_ (take 1 left) (\h -> rpc node "invalidateblock" [String h])
+  other <- getNewAddress node
+  void (sendTo node other 990000)
+  void (generateTo node 4 other)
+  category <-
+    if kind == BitcoinCashNode
+      then Just <$> madeTokens node <* generateTo node 1 miner
+      else pure Nothing
+  void (generateTo node 6 miner)
+  pure category
+
+-- | Tokens made and moved once, both in one block. Gives their category.
+madeTokens :: Node -> IO TxHash
+madeTokens node = do
+  coins <- rpc node "listunspent" []
+  to <- getNewAddress node
+  let large c = case field "amount" c of
+        Just (Number n) -> n >= 1
+        _ -> False
+  coin <- case [c | Array cs <- [coins], c <- foldr (:) [] cs, field "vout" c == Just (Number 0), large c] of
+    c : _ -> pure c
+    [] -> fail "the wallet has no first output"
+  let amount less = case field "amount" coin of
+        Just (Number n) -> Number (n - less)
+        _ -> Null
+      holding less =
+        object
+          [ Key.fromText to
+              .= object
+                [ "amount" .= amount less,
+                  "tokenData" .= object ["category" .= field "txid" coin, "amount" .= ("1000" :: Text)]
+                ]
+          ]
+      spending txid = toJSON [object ["txid" .= txid, "vout" .= (0 :: Int)]]
+      publish raw = do
+        signed <- rpc node "signrawtransactionwithwallet" [raw]
+        hex <- maybe (fail "no signed transaction") pure (textField "hex" signed)
+        rpc node "sendrawtransaction" [String hex]
+  genesis <- rpc node "createrawtransaction" [spending (field "txid" coin), toJSON [holding 0.001]] >>= publish
+  void (rpc node "createrawtransaction" [spending genesis, toJSON [holding 0.002]] >>= publish)
+  case field "txid" coin of
+    Just (String t) | Just c <- hexToTxHash t -> pure c
+    _ -> fail "no id of the first output"

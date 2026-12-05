@@ -46,8 +46,8 @@
 -- so the rule changes nothing for them.
 --
 -- The files of the build have the first 8 bytes of each id only. Step 5
--- sorts them, and notes the transactions that share them, group by
--- group ("Haskoin.Store.Settled.Build.TxidsFiles"): four transactions on
+-- sorted them, and noted the transactions that share them, group by
+-- group (that step is deleted with the settled files): four transactions on
 -- mainnet. Step 4 reads the whole ids of these transactions in the
 -- node's files ('nodeTx'), and takes the outputs of the replaced ones
 -- out of its copy of the bits of step 3. The files of step 3 stay as
@@ -105,9 +105,9 @@ replacedTxs wholeId groups = fmap (sort . concat) . sequence <$> mapM ofGroup gr
 -- | The numbers of the transactions, rising, among transactions that are
 -- given by their number and their whole id, that share their id with
 -- another: the replaced ones and those that replaced them. The address
--- records that hold one of them take the exact path of the readers
--- ("Haskoin.Store.Settled.Files.Manifest", "The keys of the exact
--- path"): the history of addresses gives an id once.
+-- records that hold one of them took the exact path of the readers of
+-- the settled files, now deleted: the history of addresses gives an id
+-- once.
 twinsAmong :: [(Word32, TxHash)] -> [Word32]
 twinsAmong txs = sort [number | (number, txid) <- txs, any (\(other, id') -> other /= number && id' == txid) txs]
 

@@ -68,7 +68,6 @@ spec = do
   staleSpec
   siblingsSpec
   restartSpec
-  settledSpec
   replacedSpec
   genesisSpec
 
@@ -102,9 +101,9 @@ reopen dir = do
 orFailWith :: Either WatchFailure a -> IO a
 orFailWith = either (fail . describeWatchFailure) pure
 
--- | The watch, started with these settled blocks.
-started :: WatchFolder -> [Settled] -> IO Watch
-started folder settled = orFailWith =<< startWatch folder settled
+-- | The watch, started.
+started :: WatchFolder -> IO Watch
+started folder = orFailWith =<< startWatch folder
 
 -- | The watch after an update.
 updated :: WatchFolder -> Watch -> IO Update
@@ -227,7 +226,7 @@ findSpec = describe "locate" $ do
       truth <- loadTruth
       undoBytes <- loadUndoBytes
       hashes <- allHashes
-      watch <- started folder []
+      watch <- started folder
       (_, answers) <- follow folder watch hashes
       forM_ (zip hashes answers) $ \(hash, answer) -> case answer of
         Right l -> do
@@ -263,12 +262,12 @@ findSpec = describe "locate" $ do
       let hash = hashOf first1.hash
           record = B.take (first1.size + 8) (B.drop (first1.offset - 8) unmasked1)
       putBytes dir "blk00004.dat" (blockFileOf files 4).recordsEnd record
-      watch <- started folder []
+      watch <- started folder
       (_, answers) <- follow folder watch [hash]
       map (fmap (.block)) answers `shouldBe` [maybe (Left NotWritten) Right (Map.lookup hash truth.blocks)]
   it "says that a block is not written" $
     withWatched $ \_ folder -> do
-      watch <- started folder []
+      watch <- started folder
       (_, answers) <- follow folder watch [hashOf (T.replicate 64 "1")]
       answers `shouldBe` [Left NotWritten]
 
@@ -282,7 +281,7 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
       ioProperty . withWatched $ \dir folder -> do
         grownTo dir (hex lastBlock) (hex lastUndo)
         hashes <- mainHashes
-        watch <- started folder []
+        watch <- started folder
         (watch1, early) <- follow folder watch hashes
         let wrong = [h | (h, Right l) <- zip hashes early, Just l.block /= Map.lookup h truth.blocks]
         -- then every file whole: the watch walks again what changed
@@ -302,7 +301,7 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
         bytes <- B.readFile path
         B.writeFile path (B.take cut bytes <> (if zeros then B.replicate (B.length bytes - cut) 0 else ""))
         let inFile = [(hashOf b.hash, b) | b <- file4.blocks]
-        watch <- started folder []
+        watch <- started folder
         (_, answers) <- follow folder watch (map fst inFile)
         pure . counterexample (show answers) . and $
           [ case answer of
@@ -323,7 +322,7 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
         bytes <- B.readFile path
         B.writeFile path (B.take cut bytes <> B.replicate (2048 + B.length bytes - cut) 0)
         let records = [(hashOf u.block, u) | u <- undo4.records]
-        watch <- started folder []
+        watch <- started folder
         (_, answers) <- follow folder watch (map fst records)
         pure . and $
           [ case answer of
@@ -373,7 +372,7 @@ durableSpec = describe "durable and leftForGood" $ do
   it "make durable what was given before an update that a flush follows, and the files before the last left for good" $
     withWatched $ \dir folder -> do
       hashes <- allHashes
-      watch <- started folder []
+      watch <- started folder
       (w1, answers) <- follow folder watch hashes
       let located = given answers
       leftForGood w1 `shouldBe` 0
@@ -394,7 +393,7 @@ durableSpec = describe "durable and leftForGood" $ do
   it "does not make durable what was given after the last update before the flush" $
     withWatched $ \dir folder -> do
       hashes <- allHashes
-      watch <- started folder []
+      watch <- started folder
       (w1, answers) <- follow folder watch hashes
       flush dir
       u2 <- updated folder w1
@@ -405,7 +404,7 @@ durableSpec = describe "durable and leftForGood" $ do
   it "never makes durable what an instance of the node that stopped wrote, until it is given again" $
     withWatched $ \dir folder -> do
       hashes <- allHashes
-      watch <- started folder []
+      watch <- started folder
       (w1, answers) <- follow folder watch hashes
       u2 <- updated folder w1
       reopen dir
@@ -438,7 +437,7 @@ staleSpec = describe "leftovers" $ do
       other <- case (blockFileOf files 3).blocks of
         b : _ -> B.take (b.size + 8) . B.drop (b.offset - 8) <$> loadUnmaskedBlockFile 3
         [] -> fail "no block in file 3"
-      watch <- started folder []
+      watch <- started folder
       (w1, answers) <- follow folder watch (map (hashOf . (.hash)) file4.blocks)
       -- the records after the third one of file 4 become other bytes: the
       -- first block of file 3, then zeros, as a node started again writes
@@ -470,7 +469,7 @@ staleSpec = describe "leftovers" $ do
       -- the copy of the fourth block, written over the second, must leave
       -- room before the fourth
       (start b1 + b3.size + 8 < start b3) `shouldBe` True
-      watch <- started folder []
+      watch <- started folder
       (w1, first) <- follow folder watch [hashOf b0.hash]
       map (fmap (.block)) first `shouldBe` [Right (Place 4 b0.offset b0.size)]
       -- the node, started again before the watch, writes the fourth block
@@ -530,7 +529,7 @@ withSiblings spent action =
   withSystemTempDirectory "haskoin-store-watch-siblings-" $ \dir -> do
     made <- writeSiblings dir spent
     folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
-    watch <- started folder []
+    watch <- started folder
     action dir folder watch made
 
 -- | Blocks of one parent with as many transactions, whose inputs have the
@@ -576,7 +575,7 @@ siblingsSpec = describe "blocks of one parent of the same shape" $ do
       pure (spent, order)
 
 -- | The layout made with the test writer, as the node and the store go
--- through it: blocks flushed and settled; blocks of the past instance
+-- through it: blocks flushed; blocks of the past instance
 -- that the watch followed; a start of the node after an unclean stop,
 -- which writes again from the end of the flushed blocks; 'written' new
 -- blocks; a reader that asks for a forgotten block; the rest of the new
@@ -591,13 +590,12 @@ restartAnswers askForgotten layout =
     writer <- newChainWriter btcRegTest dir layout.fileSize
     let genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
     _ <- writeRecords writer genesis Nothing
-    (tip, settled) <- writeShapes writer genesis.header 1000 (replicate 3 (Shape 0 1))
+    (tip, _) <- writeShapes writer genesis.header 1000 (replicate 3 (Shape 0 1))
     createDirectory (dir </> "index")
     B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
     B.writeFile (dir </> "index" </> "000003.log") "log"
     folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
-    let (lastHash, lastVal) = last settled
-    watch0 <- started folder [Settled {hash = lastHash, block = lastVal.block, undo = lastVal.undo}]
+    watch0 <- started folder
     flushedEnd <- writerPlace writer
     -- the past instance: the watch follows its blocks as the store does
     (_, old) <- writeShapes writer tip 2000 layout.forgotten
@@ -674,120 +672,18 @@ restartSpec = describe "a node started again over its leftovers" $ do
         ask
         layout {forgotten = replicate 12 small, new = replicate 10 small, asked = 10, fileSize = 2400}
 
--- | What the watch keeps of the files around the settled block: only
--- what the store can still ask for. The files of the regtest data hold
--- stale branches below and above the settled block; the writer puts a
--- block after the settled one before it in the file, as a node does when
--- the blocks of its first download come out of order, and a branch below
--- it.
-settledSpec :: Spec
-settledSpec = describe "the records around the settled block" $ do
-  it "are not kept below it, and every block of the main chain above it is found where the node wrote it" $
-    withWatched $ \dir folder -> do
-      truth <- loadTruth
-      undoBytes <- loadUndoBytes
-      chain <- mainHashes
-      let (low, high) = splitAt 121 chain
-          settledHash = last low
-          settled =
-            Settled
-              { hash = settledHash,
-                block = truth.blocks Map.! settledHash,
-                undo = Map.lookup settledHash truth.undo
-              }
-      watch <- started folder [settled]
-      filter (`Map.member` watch.seen) low `shouldBe` []
-      (_, answers) <- lookAll (folderSpends folder.blocks) folder watch high
-      -- each block at its place, with an undo record of its bytes: the
-      -- node's own, or that of a stale sibling of the same parent and the
-      -- same undo data, which the node wrote first
-      got <- forM answers $ \case
-        Right l -> (,) l.block <$> traverse (undoBytesAt dir) l.undo
-        Left notYet -> fail (show notYet)
-      let wrong =
-            [ height
-            | (height, h, answer) <- zip3 [121 :: Int ..] high got,
-              answer /= (truth.blocks Map.! h, Map.lookup h undoBytes)
-            ]
-      wrong `shouldBe` []
-  it "keeps a block after it that lies before it in the file, and drops a branch below it" $
-    withSystemTempDirectory "haskoin-store-watch-settled-" $ \dir -> do
-      writer <- newChainWriter btcRegTest dir 1000000
-      let genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
-          small = Shape 0 1
-      _ <- writeRecords writer genesis Nothing
-      (fork, _) <- writeShapes writer genesis.header 100 (replicate 4 small)
-      (parent, early) <- writeShapes writer fork 104 (replicate 4 small)
-      -- a branch of two blocks from the fourth block, and the block after
-      -- the settled one, without its undo record yet: it came early
-      (_, branch) <- writeShapes writer fork 200 (replicate 2 small)
-      let (settledBlock, settledUndo) = madeBlock parent 300 small
-          (next, nextUndo) = madeBlock settledBlock.header 301 small
-      _ <- writeRecords writer next Nothing
-      settledVal <- writeRecords writer settledBlock (Just settledUndo)
-      -- the node connects the settled block, then the next, and writes
-      -- the next again, with its undo record
-      nextVal <- writeRecords writer next (Just nextUndo)
-      createDirectory (dir </> "index")
-      B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
-      B.writeFile (dir </> "index" </> "000003.log") "log"
-      folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
-      let settledHash = headerHash settledBlock.header
-      watch <- started folder [Settled {hash = settledHash, block = settledVal.block, undo = settledVal.undo}]
-      Map.keys watch.seen `shouldBe` [headerHash next.header]
-      filter (`Map.member` watch.seen) (settledHash : map fst (early <> branch)) `shouldBe` []
-      (_, answer) <- orFailWith =<< locate folder madeSpends watch HeldByNode (headerHash next.header)
-      -- the first copy, before the settled block, with the undo record
-      -- written after the settled one's
-      fmap (\l -> (l.block.offset < settledVal.block.offset, l.undo)) answer `shouldBe` Right (True, nextVal.undo)
-
 replacedSpec :: Spec
 replacedSpec = describe "a folder reindexed or replaced" $ do
-  let settledOf truth hash = Settled {hash, block = truth.blocks Map.! hash, undo = Map.lookup hash truth.undo}
   it "is refused when its first file does not start with the genesis block" $
     withWatched $ \dir folder -> do
       renameFile (dir </> "blk00000.dat") (dir </> "spare")
       renameFile (dir </> "blk00001.dat") (dir </> "blk00000.dat")
-      startWatch folder [] >>= \case
+      startWatch folder >>= \case
         Left (GenesisDiffers _ _) -> pure ()
         other -> expectationFailure ("another first file was taken: " <> either describeWatchFailure (const "") other)
-  it "is refused when a settled block is no longer at its place" $
-    withWatched $ \dir folder -> do
-      truth <- loadTruth
-      chain <- loadChain
-      let inFile1 = [h | b <- chain, let h = hashOf b.hash, (truth.blocks Map.! h).file == 1]
-      moved <- case inFile1 of
-        h : _ -> pure h
-        [] -> fail "no block of the main chain in file 1"
-      let settled = map (settledOf truth) (map (hashOf . (.hash)) (take 1 chain) <> [moved])
-      void (started folder settled)
-      reindexed dir
-      startWatch folder settled >>= \case
-        Left (SettledMoved hash _) -> hash `shouldBe` moved
-        other -> expectationFailure ("a reindexed folder was taken: " <> either describeWatchFailure (const "") other)
-  it "is refused when a file is shorter than its settled records, or gone" $
-    withWatched $ \dir folder -> do
-      truth <- loadTruth
-      chain <- loadChain
-      top <- case reverse chain of
-        b : _ -> pure (settledOf truth (hashOf b.hash))
-        [] -> fail "no chain"
-      watch <- started folder [top]
-      leftForGood watch `shouldBe` top.block.file
-      cutFile (dir </> printf "blk%05d.dat" top.block.file) (top.block.offset + 10)
-      startWatch folder [top] >>= \case
-        Left (SettledMoved _ (PastEnd _ _)) -> pure ()
-        other -> expectationFailure ("a cut file was taken at start: " <> either describeWatchFailure (const "") other)
-      updateWatch folder watch >>= \case
-        Left (FileShrank _ _ _) -> pure ()
-        other -> expectationFailure ("a cut file was taken: " <> either describeWatchFailure (const "") (void other))
-      removeFile (dir </> printf "blk%05d.dat" top.block.file)
-      updateWatch folder watch >>= \case
-        Left (FileShrank _ 0 _) -> pure ()
-        other -> expectationFailure ("a file gone was taken: " <> either describeWatchFailure (const "") (void other))
   it "is refused without its block index" $
     withWatched $ \_ folder -> do
-      startWatch folder {index = "/nonexistent-index"} [] >>= \case
+      startWatch folder {index = "/nonexistent-index"} >>= \case
         Left (IndexUnreadable _ _) -> pure ()
         other -> expectationFailure ("no index was taken: " <> either describeWatchFailure (const "") other)
 
@@ -807,13 +703,13 @@ genesisSpec = describe "the first record of the first block file" $ do
             next = blockOfSize 500 (Just genesis.header)
             records = genesis : [next | followed]
         withFirstFile masked genesis.header (foldMap (blockRecordBytes magic) records) $ \folder ->
-          startWatch folder [] >>= \case
+          startWatch folder >>= \case
             Right _ -> pure ()
             Left failure -> expectationFailure (describeWatchFailure failure)
   it "refuses a first record of another magic, and says which magic it read" $ do
     let genesis = blockOfSize 261 Nothing
     withFirstFile True genesis.header (blockRecordBytes 0x0b110907 genesis) $ \folder ->
-      startWatch folder [] >>= \case
+      startWatch folder >>= \case
         Left failure@(GenesisDiffers _ (MagicDiffers 0x0b110907 m)) | m == magic ->
           describeWatchFailure failure `shouldSatisfy` T.isInfixOf "magic 0b110907" . T.pack
         other -> expectationFailure ("not refused for its magic: " <> either describeWatchFailure (const "") other)
@@ -821,7 +717,7 @@ genesisSpec = describe "the first record of the first block file" $ do
     let genesis = blockOfSize 261 Nothing
         other = blockOfSize 262 Nothing
     withFirstFile False genesis.header (blockRecordBytes magic other <> blockRecordBytes magic genesis) $ \folder ->
-      startWatch folder [] >>= \case
+      startWatch folder >>= \case
         Left failure@(GenesisDiffers _ (GenesisHashDiffers firstHash expected))
           | firstHash == headerHash other.header && expected == headerHash genesis.header ->
               describeWatchFailure failure `shouldSatisfy` T.isInfixOf (hex firstHash) . T.pack

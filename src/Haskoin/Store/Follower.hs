@@ -444,7 +444,6 @@ filesStopKind = \case
   NodeUnreadable _ -> Walked
   IndexUnreadable _ _ -> Walked
   GenesisDiffers _ _ -> Lasting
-  SettledMoved _ _ -> Lasting
   DurableMoved _ _ -> Lasting
   FileShrank {} -> Lasting
 

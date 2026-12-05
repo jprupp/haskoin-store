@@ -26,17 +26,23 @@ and never works block by block:
 
 The node keeps running the whole time.
 
-**Status.** The store does not use the bootstrap at the moment. Since
-2026-12-05 the store keeps every index of the chain in its database and
-follows its node from the genesis block; it no longer reads the settled
-files, and refuses a data directory that holds them. The bootstrap stays,
-with its program `haskoin-store-bootstrap` and its tests, for a later
-version, in which it will write the store's database itself. This page
-describes it as it is: what it says of the store taking over from it is
-the design of before, kept for that later version.
+**Status.** There is no bootstrap at the moment. Since 2026-12-05 the
+store keeps every index of the chain in its database and follows its node
+from the genesis block. The program `haskoin-store-bootstrap`, the run of
+the steps one after the other, the settled files and their formats, the
+markers that let a stopped bootstrap go on, and the hand-over were
+deleted the same day. What stays, compiling and tested, is what a later
+bootstrap that writes the tables of the database will need: the map, the
+scan and the join of the spends with their kernels in C, the coins, the
+flush, the check against the node and the load
+(`Haskoin.Store.Bootstrap`), and the memory plans. A bootstrap that stops
+will start again from nothing. This page describes the steps as they
+were; the files of the steps that wrote only the settled files (the ids
+and the addresses) are gone.
 
-The bootstrap runs for both chains, from the folder of a node
-on the same machine, and is tested against both nodes. The store
+The bootstrap ran for both chains, from the folder of a node on the same
+machine, and was tested against both nodes; those tests ran the whole
+bootstrap, and went with it. The store
 trusts the node for the rules of the chain: the bootstrap checks that the
 files are whole and agree with each other, and that the coins are the
 node's by count and amount, not that the chain obeys the rules.
@@ -49,9 +55,8 @@ node's by count and amount, not that the chain obeys the rules.
 | **undo record** | What a node writes beside each block that it connects: the outputs that the block spends, each with its amount, its script, the height of the block that made it and whether a coinbase made it. |
 | **spent outputs** | What an undo record says of the outputs that a block spends. |
 | **end height** | The height where the bootstrap ends. The best block of the source when the bootstrap first starts, less a margin (100 blocks). It never moves afterwards. |
-| **settled files** | The flat files that hold the history up to the end height. They are not a database. |
+| **settled files** | Until 2026-12-05, the flat files that held the history up to the end height. They are deleted. |
 | **coin** | An output that nothing spends, up to the end height, and that can be spent. |
-| **marker** | A small file that a step writes last, when its files are on the drive. A step with a marker is not run again. |
 | **bucket** | One of a few hundred temporary files that records are thrown into by the first bits of a key, so that each can be sorted in memory. |
 | **kernel** | A small part written in C, because it does most of the processor work. |
 | **tip layer** | Until 2026-12-05, the part of the store that followed the node's chain from the end height, in the database. It is not part of the bootstrap. |
@@ -84,19 +89,17 @@ at a random place, in a file or in a database.
 | 2. Map | Finds every block of the files, links them into chains, gives each block its undo record, and fixes the end height. | the first 97 bytes of each block, 17 of each undo record | nothing: the map is held in memory |
 | 3. Scan | Reads every block with its undo record. | all the files | `txs.dat`, and temporary files: the start of each transaction id, a record for each input, for each output with an address, for each spend from an address |
 | 4. Join | Matches each input with the output that it spends. | the records of the inputs, the starts of the ids | `blocks.dat`, `spenders.dat`, one bit for each output: unspent or not |
-| 5. Ids | Sorts the transaction ids. | the starts of the ids | `txids` |
-| 6. Addresses | One record for each address: its balance, its unspent outputs, its history. | the records of the addresses, the bits | `addresses` |
+| 5. Ids | Gone: sorted the transaction ids into `txids`. | | |
+| 6. Addresses | Gone: wrote one record for each address into `addresses`. | | |
 | 7. Coins | Reads the unspent outputs from the block files, counts them and adds up their amounts. | the bits, `txs.dat`, the block files | temporary bucket files of coins |
-| 7b. Flush | The node is still the instance of the first start, and flushes its files. | the node's block index | a marker |
+| 7b. Flush | The node is still the instance that the steps read, and flushes its files. | the node's block index | nothing |
 | 8. Check | Compares the count and the amount of the coins with the node's. | | |
 | 9. Load | Writes the coins and the place of each block to the database. | the bucket files | the database |
-| 10. Hand-over | Writes one small file that says where the store stands. | | `handover` |
 
 Steps 2 to 6 are the first build of
 [haskoin-indexer](https://github.com/jprupp/haskoin-indexer), taken into
-the store: see "What comes from haskoin-indexer". The steps run in this
-order, but for one that runs beside another: the coins beside the
-addresses, when the memory holds both.
+the store: see "What comes from haskoin-indexer". Nothing runs them one
+after the other now: each is a function of the library.
 
 ### 1. The files
 
@@ -123,9 +126,9 @@ The node keeps running, and a node that is killed writes again, after
 it starts, the records that it had not flushed. So the steps must read
 records that the node never writes over:
 
-1. At the first start, the program keeps the names of the manifests of
-   the node's block index (`node-stamp`). They change at each start of
-   the node, and at no other time.
+1. Before the steps, the caller reads the names of the manifests of the
+   node's block index (its stamp). They change at each start of the
+   node, and at no other time.
 2. After the coins (step 7b), it reads them again: the same names, or
    the node started again while the steps read its files.
 3. It asks the node to flush (`gettxoutsetinfo none`, which both nodes
@@ -140,15 +143,11 @@ records that the node never writes over:
    steps read is on the drive where the node keeps it.
 
 Anything else stops the bootstrap before the database is written, and
-says to remove the folder of the temporary files and the settled folder
-and to run it again: what the steps built from the files must be built
-again. The marker of the flush (`node-flushed`) makes a later start skip
-this step.
+says to remove the folder of the temporary files and to run it again:
+what the steps built from the files must be built again.
 
 The load then names, for the store, the places of the blocks of the
-chain up to the end height, in the node's files. The blocks above it,
-those of the margin, are not named: the store of before took them from
-the node into its tip layer.
+chain up to the end height, in the node's files.
 
 ### 2. Map, and the end height
 
@@ -157,18 +156,10 @@ blocks among them. The map
 (`Haskoin.Store.NodeFiles.ChainMap`) links the blocks
 by the hash of the block before, and pairs each with its undo record.
 
-The chain of the bootstrap is the chain of the node's best block, which
-the program asks the node first. A caller of the library that gives no
-best block (`bestBlock` of `Settings`) gets the chain with the most work
-whose every block has an undo record.
-
-The difference matters when an undo record is missing or damaged. With the
-node's best block, the bootstrap stops and names the block. Without it,
-the chain ends just below that block, and the bootstrap ends lower than it
-could, without a word. So the program always asks the node.
-
-The end height is that chain's tip less the margin. It is written down by
-the first start. A later start keeps it, whatever the node did since.
+The chain of the bootstrap was the chain of the node's best block, which
+the program asked the node first, and the end height that chain's tip
+less the margin, written down by the first start. That choice was part of
+the run of the steps, and is deleted with it.
 
 ### 3. Scan
 
@@ -240,32 +231,17 @@ later transaction: its blocks are sorted by id. The join does not care.
 
 ### 5 and 6. Ids and addresses
 
-Both are bucket sorts of hashes, so the buckets are even. The address file
-is written last: it needs the bits of step 4. The coins (step 7) run
-beside it when the memory holds both: see there.
-
-The address step also lists the keys of the exact path, which the
-manifest names (`exact-keys`). Each funding record of the scan holds, beside
-the key of its script (the first 12 bytes of its SHA-256), the next 20
-bytes of the hash: 48 bytes a record, where they were 28. The records of
-one key are sorted together, so a key whose records do not all hold the
-same 20 bytes is of two scripts. A key is listed too when its record
-holds a transaction whose id another transaction has, which step 5
-finds already for the outputs that such a transaction replaced
-(`twinTxs` of `Settled.Build.Replaced`).
+Both were bucket sorts of hashes, which wrote the settled files `txids`
+and `addresses`, and are deleted with them. The id kernel
+(`Settled.Kernel.Ids`), the mark kernel of the unspent outputs
+(`Settled.Kernel.Mark`) and the plans of their memory stay, for the
+tables that a later bootstrap writes.
 
 ### 7. Coins
 
 The bits of step 4 say which outputs are unspent. This step needs them,
-`txs.dat` and `blocks.dat`, and nothing else of the settled files: all
-three are there once the ids (step 5) are complete, and no step after
-those scans again. So it starts then, beside the address file (step 6),
-when the budget of memory is three times what the coins hold at least
-(`coinsBeside`: 512 MiB for each task and 512 MiB more, 2.5 GiB on 4
-cores, so 7.5 GiB). The address file is then planned with the budget less
-that. With less memory the coins wait for the settled files. The marker
-of the coins names the block that they end at, so a marker of a chain
-that a later start left is not taken.
+`txs.dat` and `blocks.dat`, and nothing else of what the steps before it
+wrote.
 
 This step reads the
 block files once more, one task for each file, read ahead as the scan
@@ -322,9 +298,9 @@ of the two numbers. A hash (MuHash3072 on Bitcoin, the EC multiset hash
 on Bitcoin Cash) would need the code of both in the store, to say what
 the node says for itself, and the node is the judge of its chain here.
 
-The program always asks the node. A caller of the library that gives no
-way to ask it (`nodeCoins` of `Settings`) gets a hand-over that says
-`Unconfirmed`: the coins are those of the files, and nobody else agreed.
+A caller that gives no way to ask the node (`nodeCoins` of `Settings`)
+gets `Unconfirmed`: the coins are those of the files, and nobody else
+agreed.
 
 ### 9. Load
 
@@ -366,38 +342,7 @@ prefix made before (`bad-txns-vin-token-created-pre-activation`); the
 import of blocks by the store would index such an output, the bootstrap
 does not.
 
-Tested against Bitcoin Cash Node in Podman, on a regtest chain where
-tokens are made and moved (the numbers of the holder, the transactions
-and the unspent output of the category), and by unit tests of each number.
-
-### 10. Hand-over
-
-The file `handover` in the folder of the settled files is written last.
-With it, a start does nothing. It holds:
-
-| Field | Meaning |
-| --- | --- |
-| `network` | the network |
-| `height`, `hash` | the end height and its block |
-| `confirmed` | who agreed on the coins: `ByNode` (the node's count and amount are the same) or `Unconfirmed` (the node was not asked, which only a caller of the library can choose) |
-| `coins`, `amount` | the count of the coins and the sum of their amounts |
-| `transactions`, `outputs` | the counts of the settled files |
-
-## What the tip layer started from
-
-Until 2026-12-05 the store took over from the bootstrap: it imported the
-blocks that its node had above the end height, as it imports every block
-([block-import.md](block-import.md)), in its *tip layer*, and answered
-for the history below from the settled files. It received the end height
-and its block, written as the best block of the database at its first
-start; the settled files, named by the manifest; the coins after that
-block, in the database; and the places of the blocks up to the end
-height, in the block index. The store of today does none of this.
-
-The store checks none of the rules of the chain, and neither does the
-bootstrap: the node judged every block, those above the end height
-included. The blocks above it get no rule from the store, scripts
-included.
+Tested by unit tests of each number (`TokensSpec`).
 
 ## What is checked, and what is trusted
 
@@ -407,9 +352,9 @@ How each claim is known, with the words of [README.md](README.md).
 | --- | --- | --- |
 | The transactions of a block are those of its header | checked for every block | the merkle root of the ids, in the scanner; tested with a changed byte |
 | Every input spends an output that exists, once, made no later than its block | checked for every input | the join; tested on the regtest chains |
-| An undo record is the one of its block | checked for every block | its checksum covers the hash of the block before; tested with a changed byte, against both nodes |
-| The coins are the node's coins at that height, by count and amount | checked when the node is asked (`--node-rpc`) | `gettxoutsetinfo none HEIGHT`; tested against Bitcoin Core and Bitcoin Cash Node, and against a replay in order |
-| The amount, the script and the coinbase flag of each **spent** output are those of the output | checked for every input | a keyed digest of every output made, spent and left, summed by range of height (`Settled.Kernel.Digest`); a planted false record is named, tested on both nodes |
+| An undo record is the one of its block | checked for every block | its checksum covers the hash of the block before; tested with a changed byte |
+| The coins are the node's coins at that height, by count and amount | checked when the node is asked (`--node-rpc`) | `gettxoutsetinfo none HEIGHT`; its tests against both nodes ran the whole bootstrap, and went with it |
+| The amount, the script and the coinbase flag of each **spent** output are those of the output | checked for every input | a keyed digest of every output made, spent and left, summed by range of height (`Settled.Kernel.Digest`); a planted false record was named in the tests of the whole bootstrap, which went with it |
 | The headers have their proof of work; the scripts, amounts, sizes and lock times of the blocks obey the rules | **not checked, by decision** | the node judged every block: the store does not repeat it |
 
 The undo records are not trusted. The scan adds a keyed digest of each
@@ -422,160 +367,11 @@ transaction and the input whose record is false, and what it said. A
 script that pays to a public key of 65 bytes is compared by the x of the
 key and the parity of its y: that is all the undo data stores of it.
 
-## The files
-
-All of them are in the folder of the settled files. A number of a flat
-file has its least significant byte first. A number of a sorted file has
-its most significant byte first, so that bytes sort as keys.
-
-| File | One record for each | Record |
-| --- | --- | --- |
-| `blocks.dat` | block of the chain | 180 bytes: the header, the place of the block and of its undo data **in the node's files**, the number of its first transaction and of its first output, its counts, its fees, its output value, its weight, its chain work (the sum of the work that each header claims; not checked against any rule) |
-| `txs.dat` | transaction, by its number | 8 bytes: its offset in its block, and the position of its first output in the block |
-| `spenders.dat` | output, by its number | 4 bytes: the number of the transaction that spends it, or none |
-| `txids`, `txids.keys` | transaction, sorted by id | 12 bytes: the first 8 of the id, and its number; the second file is the first key of each 4 kB |
-| `addresses`, `addresses.keys` | address, sorted by key | the key (the first 12 bytes of the SHA-256 of its script), its counts, what it received, its balance, its unspent outputs newest first, its history newest first |
-| `manifest` | | the names of the files, the end height, the counts, the keys of the exact path, as text; version 2 (a store refuses a generation of version 1 and says to bootstrap again) |
-| `handover` | | see above |
-
-A transaction is a number of 4 bytes: its rank in the chain. A lookup in a
-flat file is arithmetic. A lookup in a sorted file is one read.
-
-### Compared with haskoin-indexer
-
-| File | Decision | Why |
-| --- | --- | --- |
-| `blocks.dat` | kept; the places are in the node's files | The store reads its blocks where the node keeps them, as haskoin-indexer does. Two bootstraps of one chain from files laid out differently give the same bytes but for these two fields. |
-| `txs.dat`, `spenders.dat`, `txids` | kept as they are | |
-| `addresses` | kept, with one change: on Bitcoin Cash an output that holds tokens has the address of its script after the token prefix | haskoin-indexer left these outputs out. An index without them is wrong the day one is spent. |
-| base and recent parts, the manifest | kept | The bootstrap writes the base; the store of before wrote recent files. |
-| the coins in the database | added | The import of a block spends from them. haskoin-indexer imports no blocks and has none. |
-| the block index in the database | added | From the storage module of the store. |
-| `handover` | added | |
-| token indexes | **added**, in the database and not as settled files: see "Tokens" under the steps | haskoin-indexer has nothing about tokens. |
-
-## Starting again
-
-A bootstrap can stop at any point: a crash, a loss of power, a stop by its
-user. A start looks at the folders and goes on.
-
-| What it finds | What it does |
-| --- | --- |
-| `handover` | nothing |
-| no stamp | keeps the stamp of the node's block index |
-| the files | maps them, and goes on with the first step of the settled files that has no marker; a step that stopped inside starts again from nothing |
-| the manifest, and no marker of the coins | reads the coins again |
-| no manifest, and a marker of the coins of the same end block | goes on with the settled files, and takes the coins of the marker: the coins ran beside the addresses and were complete |
-| the marker of the coins | the flush if it has no marker; then checks, then loads; a load that stopped is run again over what it wrote, which changes nothing |
-
-The chain is the chain of the first start. A build that starts again never
-takes the best chain of the moment.
-
-How this is known: tested. A build of the settled files stopped at the
-start, in the middle and at the end of each step gives the same bytes. A
-bootstrap stopped at eleven places (the end of each step, and inside the
-coins and the load) and started again gives the same hand-over, the same
-settled files byte for byte, and the same coins in the database, on the
-regtest chain of the tests. A stop is an exception thrown from the
-progress report: a process killed between two writes of one file is
-**not tested**, and rests on each marker being written last, under another
-name, and renamed.
-
-## Using it
-
-```
-NODE_RPC=http://user:password@127.0.0.1:8332 \
-haskoin-store-bootstrap \
-  --net btc \
-  --node-blocks /srv/bitcoin/blocks \
-  --dir /srv/haskoin \
-  --build-dir /srv/scratch/bootstrap \
-  --bench
-```
-
-| Option | Variable | Meaning |
-| --- | --- | --- |
-| `--net` | `NET` | the network of the node |
-| `--node-blocks DIR` | `NODE_BLOCKS` | the `blocks` folder of the node of `--node-rpc`, on this machine, read in place: nothing is copied or written, and the store that follows the node reads the same files. Without it, the folder beside the node's log (`getrpcinfo`) |
-| `--node-rpc URL` | `NODE_RPC` | the RPC of the node, needed: its best block, asked first, where its files are, the flush of its files, and the count and amount of its coins, asked at the check |
-| `--node-rpc-socket PATH` | `NODE_RPC_SOCKET` | a Unix socket of that RPC |
-| `--dir DIR` | `DIR` | the data directory of the store, as `--dir` of `haskoin-store` |
-| `--build-dir DIR` | `BUILD_DIR` | the folder of the temporary files (`DIR/NET/bootstrap`), removed at the end |
-| `--cores N` | `CORES` | the cores to use (all) |
-| `--memory SIZE` | `MEMORY` | the memory to use, such as `24G` (half of what the system has available) |
-| `--margin BLOCKS` | `MARGIN` | how far below the best block of the files the bootstrap ends (100) |
-| `--keep` | `KEEP` | keep the temporary files, those of the steps of the settled files too, so that a step can be run again alone |
-| `--bench` | `BENCH` | print, for each step, its seconds on the clock and of processor, the bytes read and written, the most memory and the heap allocated; and where the threads of the scan, the join, the ids and the addresses spent their time |
-
-Each option has an environment variable, named as those of
-`haskoin-store`: the long name in capitals, dashes as underscores. The
-command line wins. A switch is turned on by `true`, `yes`, `on` or `1`
-(and off by `false`, `no`, `off` or `0`); on the command line it can only
-be turned on. An empty variable counts as unset, and one that does not
-parse stops the program with its name. Give the RPC as `NODE_RPC` rather
-than `--node-rpc`: the password in its URL then stays out of the list of
-processes.
-
-The progress goes to the standard error: for each step, a line at each
-twentieth of its parts and at its end (`Progress`), and when it is done,
-its seconds (`StepDone`). The program also says the end height and its
-block (`EndHeight`), the count and the amount of the coins (`Counted`) and
-who confirmed them (`Checked`). With `--bench`, the cost of each step goes
-to the standard output at the end. A failure goes to the standard error as
-one message (`describeFailure`), and the program exits with status 1.
-
-Its steps take and free buffers of tens of megabytes from every core, and
-with an arena of `malloc` for each thread a process keeps a gigabyte of
-them. So the program gives the whole process one arena, and the store,
-which runs the same code when it starts on an empty database
-([In the store](#in-the-store)), limits the arenas to one for the length
-of the bootstrap and gives them back after (`withOneArena`): the server is
-faster with the arenas of the C library.
-
-### In the store
-
-A store started on an empty database (no best block) runs the bootstrap
-itself before it follows its node (`Haskoin.Store.Prepare`), with the
-settings of this program (`Haskoin.Store.Bootstrap.FromNode`): the same
-files read, the same check of the coins against the node, the same
-folders in `DIR/NET`, and the defaults of the options above. The decision
-is a table (`prepareStep`, tested whole in `PrepareSpec`):
-
-| The database | The node | The store |
-| --- | --- | --- |
-| has data | anything | follows the node from its database, block by block, however far behind |
-| empty | in its initial block download | waits, and asks again at each block that the node publishes (`hashblock`) |
-| empty | out of it, the chain no longer than the margin | follows it from the genesis block: nothing to settle |
-| empty | out of it, the chain longer than the margin | builds the database by the bootstrap, then follows |
-
-Meanwhile `/health` answers 503 and says what the store is doing, and
-every other route answers 503. A node without `-coinstatsindex=1` is
-refused before the bootstrap starts; the store's own node runs with it. A
-bootstrap that stops, or a store killed during one, goes on from its last
-step at the next start ([Starting again](#starting-again)). Measured on
-regtest, 130 blocks: well under a second for the bootstrap
-(`StartSpec`).
-
-The program stays for an operator who wants to run the bootstrap apart:
-with its own cores, memory and temporary folder, and in less memory than
-the store, whose runtime keeps a larger area for new objects (`-A64m`
-against `-A16m`).
-
-### Tuning
-
-- **The temporary files are most of the writes.** On a main network of
-  Bitcoin: about 257 GB of them, against 95 GB of settled files
-  (measured by haskoin-indexer). `--build-dir` on a second drive takes
-  them off the drive of the blocks.
-- **Memory.** Every step plans its buckets from `--memory`. A smaller
-  budget means more buckets, not a failure.
-- **Share the blocks.** Put the store's `blocks` folder on the file system
-  of the node's, when it is btrfs or XFS.
-- **The node.** Start it with `-coinstatsindex=1` some hours before: its
-  index must have reached the end height when the check asks. The store's
-  own node always runs with it.
-
 ## Measured
+
+These runs measured the program of before, whose steps wrote the settled
+files; the program is deleted, and the figures are kept for the steps
+that stay.
 
 On the development machine: an AMD Ryzen 9 3900X (12 cores, 24 threads),
 31 GB of memory, one encrypted NVMe drive. Release build. The chain is
@@ -933,8 +729,8 @@ taken as a dependency.
 
 | Part | State |
 | --- | --- |
-| The kernels in C (`cbits/haskoin_store_scan`, `route`, `sort`, `spend`, `ids`, `mark`, `sha256`, `room`, `memory`) | as they were, renamed; the address key now reads the token prefix of Bitcoin Cash; the one arena of `malloc` moved to a file that only the bootstrap program links |
-| `Settled.Build`, `Settled.Files`, `Settled.Kernel`, `Settled.Scan` | as they were, renamed, on the readers of `Haskoin.Store.NodeFiles` |
+| The kernels in C (`cbits/haskoin_store_scan`, `route`, `sort`, `spend`, `ids`, `mark`, `sha256`, `room`, `memory`) | as they were, renamed; the address key now reads the token prefix of Bitcoin Cash; the one arena of `malloc`, in a file that only the bootstrap program linked, went with the program |
+| `Settled.Build`, `Settled.Files`, `Settled.Kernel`, `Settled.Scan` | as they were, renamed, on the readers of `Haskoin.Store.NodeFiles`; the formats of the settled files, the markers and the address and id steps deleted on 2026-12-05 |
 | `Settled.Node.BlocksFolder` | adapted: the walks, the map and the undo data are those of `Haskoin.Store.NodeFiles`, and a folder has the disk magic of its network, so that the files of Bitcoin Cash Node are read |
 | The readers of the node's files, the map of the chain (`Haskoin.Store.NodeFiles`) | ported, adapted to both chains |
 | `Haskoin.Store.Bootstrap` and its modules | new |

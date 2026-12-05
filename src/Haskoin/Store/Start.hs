@@ -355,8 +355,7 @@ searchOf cfg = Search {given = cfg.given, environment = cfg.environment, rpcWait
 -- | The node that a store follows, as its start decides it, without
 -- starting any: the node given, asked what it is, or the user's node,
 -- looked for and asked; or the plan to run the store's own. A refusal is
--- a t'StartupError' that says what to do. @haskoin-store-bootstrap@
--- finds its node with it, as the store does.
+-- a t'StartupError' that says what to do.
 findNode :: Search -> IO (NodeNetwork, NodePlan)
 findNode cfg = do
   decision <- case firstStep cfg.given of

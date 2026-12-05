@@ -43,8 +43,6 @@ slow-specs = [
   # the containers of a store: each node and Valkey is a group, whose
   # Podman commands wait on those of every other test of a run
   "Haskoin.Store.Container",
-  # the bootstrap on each node, with a pod each, 15 to 20 s
-  "Haskoin.Store.Bootstrap.Node",
   # the decisions in the model of Redis, of the monad, and in a Valkey
   "Haskoin.Store.Fleet.Atomic",
 ]

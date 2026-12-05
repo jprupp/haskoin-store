@@ -19,11 +19,6 @@
 -- under it for hours. So the store waits for the download to end, then
 -- follows.
 --
--- The bootstrap ("Haskoin.Store.Bootstrap") once built an empty database
--- here from the node's block files. It wrote files that the store no
--- longer reads, and the store does not call it: a store whose folder holds
--- them is refused, with what to do ('prepare').
---
 -- = The decision ('prepareStep')
 --
 -- Pure, and tested whole:
@@ -74,7 +69,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Exception (Exception (..), throwIO)
-import Control.Monad (forever, void, when)
+import Control.Monad (forever, void)
 import Data.Foldable (find)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
@@ -144,7 +139,7 @@ data Preparing = Preparing
   deriving (Eq, Show)
 
 -- | Why the store does not start, in a sentence for the operator: its
--- folder holds the files of a bootstrap, or its node publishes no block.
+-- node publishes no block.
 newtype PrepareFailed = PrepareFailed Text
   deriving (Eq, Show)
 
@@ -179,19 +174,9 @@ databaseState net folder = do
         maybe EmptyDatabase (const HasData) <$> (chainRead reader).getBestBlock
 
 -- | Make the database of the store ready to follow its node: nothing when
--- it has data; otherwise wait for the node's download to end. Throws
--- t'PrepareFailed', with what to do, for a folder that holds the files of
--- a bootstrap: the database that a bootstrap leaves holds the coins of its
--- end block and no best block, and a store that followed from the genesis
--- block on top of it would count those coins twice.
+-- it has data; otherwise wait for the node's download to end.
 prepare :: PrepareConfig -> IO ()
 prepare cfg = do
-  bootstrapped <- doesDirectoryExist (cfg.folder </> "settled")
-  when bootstrapped . throwIO . PrepareFailed . T.unwords $
-    [ "The folder of the store holds the files of a bootstrap (" <> T.pack (cfg.folder </> "settled") <> "),",
-      "which this store no longer reads: it keeps every index in its database, from the genesis block.",
-      "Build it again: stop it, delete the folders db and settled of its network, and start it."
-    ]
   databaseState cfg.net cfg.folder >>= \case
     HasData -> logInfo cfg.logger "The database has data: the store follows its node from its best block"
     EmptyDatabase -> do

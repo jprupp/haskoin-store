@@ -51,12 +51,18 @@ module Haskoin.Store.Settled.Build.Twins
   )
 where
 
+import Data.ByteString qualified as BS
+import Data.ByteString.Short (toShort)
+import Data.Serialize (encode)
 import Data.Word (Word32)
 import Haskoin.Store.Settled.Build.SpendJoin (SpendRefusal (..))
 import Haskoin.Block.Common (Block (..))
-import Haskoin.Store.Settled.Files.Txids (idPrefix)
-import Haskoin.Store.Settled.Scan.BuildRecord (SpendRecord (..))
-import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), txHash)
+import Haskoin.Store.Settled.Scan.BuildRecord (IdPrefix (..), SpendRecord (..), idPrefixSize)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxHash, TxIn (..), txHash)
+
+-- | The first 8 bytes of an id, which a spend record keeps of it.
+idPrefix :: TxHash -> IdPrefix
+idPrefix = IdPrefix . toShort . BS.take idPrefixSize . encode
 
 -- | A transaction of a block, as far as a spend record needs it.
 data Twin = Twin

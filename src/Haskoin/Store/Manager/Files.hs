@@ -119,7 +119,7 @@ startShared :: Network -> SharedFolder -> DatabaseReader -> IO Shared
 startShared net shared db = do
   folder <- openWatchFolder net shared.blocks shared.index >>= either (refuse . describeWatchFailure) return
   reader <- maybe (refuse "The database was opened without the node's block files") return db.blockFiles
-  openShared folder reader (storeSpends db) [] >>= either (refuse . describeWatchFailure) return
+  openShared folder reader (storeSpends db) >>= either (refuse . describeWatchFailure) return
   where
     refuse :: String -> IO a
     refuse = throwIO . StartupError . T.pack

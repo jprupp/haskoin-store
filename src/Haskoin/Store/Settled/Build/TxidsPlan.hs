@@ -36,8 +36,8 @@
 -- A bucket is about 'bucketTarget' bytes, whatever the machine: the sort
 -- kernel sorts a bucket of 8 MB as fast as one of 64 MB, so the size of a
 -- bucket costs nothing, and a count that does not depend on the machine
--- makes a table of first keys that does not depend on it either
--- ("Haskoin.Store.Settled.Files.Sorted": each bucket starts a block).
+-- makes a table of first keys that does not depend on it either (each
+-- bucket starts a block of the sorted file).
 --
 -- A group holds two such buckets at least, whatever the memory: 128 MiB.
 -- A machine whose budget is smaller than that and the chunks still runs
@@ -72,7 +72,9 @@
 -- buckets ('txidBuckets') and the first id of each ('bucketStart') from
 -- here.
 --
--- Everything here is pure. "Haskoin.Store.Settled.Build.Txids" runs the plan.
+-- Everything here is pure. The step that ran the plan, and the file of
+-- ids that it wrote, were deleted with the settled files: the plan stays
+-- for a later bootstrap.
 module Haskoin.Store.Settled.Build.TxidsPlan
   ( Plan (..),
     planTxids,

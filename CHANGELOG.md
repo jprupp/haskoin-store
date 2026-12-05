@@ -782,6 +782,28 @@ that the node's `-rpcwhitelist` refused one of them.
   The bootstrap itself stays, with its program and its tests, unused by
   the store until it writes the database itself. No field of `/health` or
   `/dbstats` changes.
+- **The program `haskoin-store-bootstrap` and the settled files**
+  (2026-12-05), added earlier in 3.0.0 (Added). Gone: the program and its
+  settings (`Haskoin.Store.Bootstrap.FromNode`); the run of the steps one
+  after the other, their markers and resumption, and the hand-over
+  (`Settled.Build.FirstBuild`, `.Marker`, `.Tip`, the markers of the scan
+  and of the join); the steps that wrote only settled files, the ids and
+  the addresses (`Settled.Build.Txids`, `.TxidsFiles`, `.Addresses`,
+  `.AddressesFiles`); the formats of those files (`Settled.Files.Sorted`,
+  `.Manifest`, `.Txs`, `.Txids`, `.Vlq`, `.Address.*`); the scan of a
+  chain alone (`Settled.Scan.Chain`); the one arena of `malloc` of the
+  program and the count of arenas (`cbits/haskoin_store_one_arena.c`,
+  `haskoin_store_arenas.c`); the bench `bootstrap-chain`; the blocks of a
+  generation shared with the one below (`blocksOnTop`); the settled part
+  of the watch of the node's files (`SettledMoved`); `getSpender` of
+  `Haskoin.Store.Database.Query`; the RPC user `haskoin-bootstrap` of the
+  README and its list of methods (`bootstrapMethods`); and the refusal of
+  a data directory that holds a `settled` folder, which the store now
+  leaves alone. What a later bootstrap that writes the database needs
+  stays, compiling and tested: the map, the scan and the join with their
+  kernels in C, the memory plans, the coins, the tokens, the flush, the
+  check against `gettxoutsetinfo` and the load (`Haskoin.Store.Bootstrap`).
+  No field of `/health` or `/dbstats` changes.
 - **The column families `mempool` and `mempool-addr`**, which held the
   mempool of Store 2 and which nothing has written since 1.16.0: version
   27 of the database has neither. Its empty guard family is called

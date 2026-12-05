@@ -20,7 +20,8 @@
 -- plain records, with no value on the Haskell heap for a transaction. This
 -- module gives that array a type, so that the kernel
 -- ("Haskoin.Store.Settled.Kernel.Scan") and the slow function that says what is
--- right ("Haskoin.Store.Settled.Scan.Reference") answer with the same type, and
+-- right (@Haskoin.Store.Settled.Scan.Reference@ of the tests) answer with the
+-- same type, and
 -- a test compares them with @==@.
 --
 -- == The design
