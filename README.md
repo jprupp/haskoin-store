@@ -1564,6 +1564,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Fleet.Pool.Decide` | Every change to the shared mempool, as such decisions |
 | `Haskoin.Store.Fleet.XPub.Decide` | Every change to the cache of extended public keys, the same way |
 | `Haskoin.Store.Web`, `Haskoin.Store.Web.Events` | The web server, made of the endpoints of haskoin-core |
+| `Haskoin.Store.Web.State`, `...Web.Blocks`, `...Web.Binfo` and the others | Its handlers, by area |
 | `Haskoin.Store.Web.Paging` | The limit and offset of a page, from the request and the server's limits, with their proof |
 | `Haskoin.Store.Web.Pieces` | Answers that are sent while they are read |
 | `Haskoin.Store.Web.Listen` | A Unix socket to listen on, made by the store or passed by systemd |

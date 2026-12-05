@@ -237,14 +237,22 @@ library
       Haskoin.Store.TipLayer.Rules
       Haskoin.Store.TipLayer.Start
       Haskoin.Store.Web
+      Haskoin.Store.Web.Addresses
       Haskoin.Store.Web.Admission
+      Haskoin.Store.Web.Binfo
+      Haskoin.Store.Web.Blocks
       Haskoin.Store.Web.Congestion
       Haskoin.Store.Web.Events
+      Haskoin.Store.Web.Health
       Haskoin.Store.Web.Listen
+      Haskoin.Store.Web.Mempool
       Haskoin.Store.Web.Paging
       Haskoin.Store.Web.Pieces
       Haskoin.Store.Web.Preparing
       Haskoin.Store.Web.Publish
+      Haskoin.Store.Web.State
+      Haskoin.Store.Web.Transactions
+      Haskoin.Store.Web.XPubs
       Haskoin.Store.XPub
       Haskoin.Store.XPub.Indexer
       Haskoin.Store.XPub.Lock
