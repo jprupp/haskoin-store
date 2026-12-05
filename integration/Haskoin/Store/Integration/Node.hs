@@ -230,6 +230,14 @@ nodeContainerAt i kind =
           "-fallbackfee=0.0002",
           "-dbcache=16",
           "-maxmempool=16",
+          -- no check of its own mempool after each transaction, nor of
+          -- its block index after each block: both nodes make them by
+          -- default on regtest only, and they assert, changing nothing
+          -- that the node does. Bitcoin Core's check of the whole mempool
+          -- made a test that gives it 4,800 transactions wait 70 seconds
+          -- for it to take them, 12 a second at the end
+          "-checkmempool=0",
+          "-checkblockindex=0",
           -- the ids of the transactions that it takes and the hashes of
           -- the blocks that become its tip, published over ZeroMQ on a
           -- Unix socket that the node makes itself
