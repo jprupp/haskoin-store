@@ -297,7 +297,6 @@ webConfig store port =
       tickerURL = "",
       priceHistoryURL = "",
       noBlockchainInfo = False,
-      healthCheckInterval = 30,
       accessLog = False,
       tls = Nothing,
       nodeRpc = Nothing,

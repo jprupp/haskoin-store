@@ -800,12 +800,31 @@ that the node's `-rpcwhitelist` refused one of them.
     the database at each try: a store that ends a move, or takes its marks
     out of the pool, announces it on the channel `fleet:cleared` of Redis
     (`Haskoin.Store.Fleet.Redis.Cleared`), and both wait for that, within
-    the same bounds.
+    the same bounds;
   - the gauges of the long requests (`web.requests_running`,
     `web.requests_waiting`, `web.cap.<route>.running`) were sent every
     second with StatsD on: they are sent when they change, at most once a
     second, the period at which the StatsD client flushes; a gauge keeps
     its value in StatsD until it is set again.
+- **`/health` is worked out when it is asked, and the health check of the
+  web server runs only when something it depends on changes.** The check
+  ran every second, and ten times a second at most, asked Redis each time
+  for the time of the newest transaction of the pool, and `/health`
+  answered from its last result, up to a second old. A request now works
+  out every check itself, ages included, from what the store keeps. The
+  check that the web server runs by itself, which logs a change of health
+  and tells the fleet whether the store may take its turns, waits in STM
+  for a new block, a change of the node's state or of its best block or
+  of whether the mirror says the mempool is in sync, or the moment the
+  best block becomes older than `--block-timeout`
+  (`rerunOn`, `ageDeadline`). The time of the newest transaction, for
+  `last-tx`, is that of the last event of the fleet that told one entering
+  the pool (`memberEvents` now gives the time of each event);
+  `memberNewest` is gone. Whether Redis answers is the one thing still
+  asked on a clock, every five seconds, as before (`redisLoop`): Redis
+  sends no signal when it comes back. **`--health-check-interval` and
+  `HEALTH_CHECK_INTERVAL` are gone**, and `WebConfig` lost
+  `healthCheckInterval`. `HealthReads` reads `node` and `nodeBest` in STM.
 - **A restoring of the node's mempool that a block put off is made.** The
   first reading of the mirror after a subscription sends back to the node
   what the store keeps and the node lacks; one made while the node had a

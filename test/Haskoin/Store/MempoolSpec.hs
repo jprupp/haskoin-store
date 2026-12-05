@@ -54,7 +54,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently_, link, poll, withAsync)
-import Control.Concurrent.STM (STM, atomically, newTVarIO, readTVarIO, writeTVar)
+import Control.Concurrent.STM (STM, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket_, finally, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
@@ -389,7 +389,7 @@ unheard bed = withRamDir $ \dir -> do
     (field "blocks" health >>= field "ok") `shouldBe` Just (Bool True)
   where
     gated gate given =
-      given {nodeBest = readTVarIO gate >>= \open -> if open then given.nodeBest else return Nothing} :: HealthReads
+      given {nodeBest = readTVar gate >>= \open -> if open then given.nodeBest else return Nothing} :: HealthReads
     within n check = do
       done <- check
       if done || n <= (0 :: Int) then return done else threadDelay 50000 >> within (n - 1) check

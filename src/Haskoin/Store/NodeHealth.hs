@@ -44,12 +44,14 @@ import Haskoin.Store.Data (MempoolHealth, NodeHealth)
 
 -- | What the health of a store says of the parts that take its blocks and
 -- its transactions from its node, read when a check runs or a request
--- comes.
+-- comes. The reads are transactions of STM, so that the health check of
+-- the web server can wait for what it depends on to change, rather than
+-- look again on a clock ("Haskoin.Store.Web", @healthCheckLoop@).
 data HealthReads = HealthReads
   { -- | how the store stands with its node, the @node@ section of
     -- @\/health@: the link's two connections, the node's download, and the
     -- follower's stop in its own words
-    node :: !(IO NodeHealth),
+    node :: !(STM NodeHealth),
     -- | how the mempool stands with the node's (@mempool@ of @\/health@)
     mempool :: !(STM MempoolHealth),
     -- | the transactions of the node's mempool that the mirror asked for
@@ -66,7 +68,7 @@ data HealthReads = HealthReads
     -- heard one since it started: until then the store cannot tell how
     -- far behind its node it is, and is not well enough to take turns in
     -- its fleet ('Haskoin.Store.Fleet.memberWell')
-    nodeBest :: !(IO (Maybe (ChainHeader, Int64)))
+    nodeBest :: !(STM (Maybe (ChainHeader, Int64)))
   }
 
 -- | The time from which the age of a best block counts, for the checks

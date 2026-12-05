@@ -5,8 +5,9 @@ module Haskoin.Store.WebSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
+import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isLeft)
@@ -47,7 +48,8 @@ import Haskoin.Store.Data
     isOK,
   )
 import Haskoin.Store.Web
-  ( ailments,
+  ( ageDeadline,
+    ailments,
     dateNow,
     decodeTxBody,
     logIt,
@@ -55,16 +57,20 @@ import Haskoin.Store.Web
     onChange,
     readBounded,
     readNat,
+    rerunOn,
     shortBalNetwork,
   )
 import Haskoin.Store.Web.Docs (swaggerYaml)
 import Data.Aeson (Value (..), toJSON)
+import Data.Int (Int64)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status200, status404, status500, status503)
 import Network.Wai (Request (..), defaultRequest, responseLBS)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (choose, forAll)
 
 -- | A transaction written by hand, in the format without witness. It has
 -- version 1, one input that spends output 0 of transaction aa..aa with an
@@ -195,6 +201,65 @@ bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
 
 spec :: Spec
 spec = do
+  describe "the deadline of an age" $ do
+    -- the health check wakes when an age passes its maximum, and not
+    -- before: a second after the deadline the age fails, and not at it.
+    -- Ages and maximums are seconds, up to a hundred years here
+    let seconds = choose (0, 100 * 365 * 86400 :: Int64)
+    prop "is when an age that passes will be over its maximum" $
+      forAll ((,) <$> seconds <*> seconds) $ \(age, extra) -> do
+        let t = TimeHealth {age, max = age + extra}
+            later s = t {age = t.age + s} :: TimeHealth
+        case ageDeadline t of
+          Just us -> do
+            us `shouldBe` fromIntegral (extra + 1) * 1000000
+            isOK (later (fromIntegral (us `div` 1000000))) `shouldBe` False
+            isOK (later (fromIntegral (us `div` 1000000) - 1)) `shouldBe` True
+          Nothing -> expectationFailure "no deadline for an age that passes"
+    prop "is none for an age that fails already" $ forAll ((,) <$> seconds <*> seconds) $ \(most, over) ->
+      ageDeadline TimeHealth {age = most + over + 1, max = most} `shouldBe` Nothing
+    it "is as far as it can be for a maximum beyond what a wait can hold" $
+      ageDeadline TimeHealth {age = 0, max = maxBound} `shouldBe` Just maxBound
+  describe "the health check of the web server" $ do
+    -- it runs at a change of what it depends on and at its deadline, and
+    -- not otherwise
+    it "runs once, then at each change, and not while nothing changes" $ do
+      v <- newTVarIO (0 :: Int)
+      runs <- newTVarIO (0 :: Int)
+      withAsync (rerunOn (readTVar v) (atomically (modifyTVar' runs (+ 1)) >> return Nothing)) $ \_ -> do
+        atomically (readTVar runs >>= check . (== 1))
+        threadDelay 300000
+        first <- readTVarIO runs
+        atomically (writeTVar v 1)
+        atomically (readTVar runs >>= check . (== 2))
+        -- and nothing more while it stays
+        threadDelay 300000
+        second <- readTVarIO runs
+        (first, second) `shouldBe` (1, 2)
+    it "runs again for a change that came while it ran" $ do
+      v <- newTVarIO (0 :: Int)
+      runs <- newTVarIO (0 :: Int)
+      let run = do
+            n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
+            -- the first run sees the state change under it
+            when (n == 1) (atomically (writeTVar v 1))
+            return Nothing
+      withAsync (rerunOn (readTVar v) run) $ \_ -> do
+        atomically (readTVar runs >>= check . (== 2))
+        threadDelay 300000
+        readTVarIO runs `shouldReturn` 2
+    it "runs at the deadline that it gave, with nothing changed" $ do
+      runs <- newTVarIO (0 :: Int)
+      let run = do
+            n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
+            return (if n == 1 then Just 200000 else Nothing)
+      withAsync (rerunOn (return ()) run) $ \_ -> do
+        threadDelay 50000
+        early <- readTVarIO runs
+        atomically (readTVar runs >>= check . (== 2))
+        threadDelay 300000
+        late <- readTVarIO runs
+        (early, late) `shouldBe` (1, 2)
   describe "the reports of the gauges" $
     -- sent when they change, at most once a gap, and never while they stay
     it "gives the first value at once, a change after the gap, and nothing while it stays" $ do

@@ -139,7 +139,7 @@ withFleetEvents _ _ (Just member) action =
   withPublisher $ \shared ->
     withAsync (memberEvents member False (tell shared)) $ \a -> link a >> action shared
   where
-    tell shared event = forM_ (told event) (`publish` shared)
+    tell shared _ event = forM_ (told event) (`publish` shared)
     told = \case
       FleetBlock h -> StoreBestBlock <$> hash h
       FleetEntered h -> StoreMempoolNew <$> hash h

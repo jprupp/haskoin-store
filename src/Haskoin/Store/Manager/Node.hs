@@ -46,7 +46,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, race_, withAsync)
-import Control.Concurrent.STM (atomically, orElse, readTVarIO, retry)
+import Control.Concurrent.STM (atomically, orElse, readTVar, readTVarIO, retry)
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM_, unless, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -377,15 +377,15 @@ followHealth :: Bool -> Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
 followHealth embedded lk mirror follower =
   HealthReads
     { node = do
-        rpc <- readTVarIO lk.rpcUp
-        zmq <- readTVarIO lk.zmqUp
-        synced <- readTVarIO lk.synced
-        stop <- fmap (.reason) <$> readTVarIO follower.stopped
+        rpc <- readTVar lk.rpcUp
+        zmq <- readTVar lk.zmqUp
+        synced <- readTVar lk.synced
+        stop <- fmap (.reason) <$> readTVar follower.stopped
         return NodeHealth {rpc, zmq, synced, stop, embedded},
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk,
-      nodeBest = atomically (followerNodeBest follower)
+      nodeBest = followerNodeBest follower
     }
   where
     unmirrored =

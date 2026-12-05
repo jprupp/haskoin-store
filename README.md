@@ -706,8 +706,8 @@ of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
 Each request of `/health` makes the store ask the node how it stands
 (`getblockchaininfo`), and is answered at once from what the store knew
 before: the answer of a request shows in the next one. The checks that
-the store runs by itself, as it starts, at each new block and every
-`--health-check-interval` seconds, ask the node nothing.
+the store runs by itself, as it starts and when something they depend on
+changes, ask the node nothing.
 
 Nothing of the mempool decides the health. A store that is at the head of
 the chain answers every request rightly from what it has. `/health` still
@@ -734,7 +734,6 @@ be, wait for `synced` to be `true`.
 | `--max-pending-txs` | `MAX_PENDING_TXS` | `10000` | Most transactions of the node's mempool asked for and not taken in yet, past which `pending-txs` is not ok; it does not decide the health of the store |
 | `--block-timeout` | `BLOCK_TIMEOUT` | `14400` | Most seconds since the node's best block was made, or since the store heard of it if that is earlier ([Health](#health)) |
 | `--tx-timeout` | `TX_TIMEOUT` | `1800` | Most seconds since the last transaction, for the check `last-tx`, which does not decide the health of the store |
-| `--health-check-interval` | `HEALTH_CHECK_INTERVAL` | `1` | Seconds between checks; there is one at the start and at each new block too |
 
 ### Metrics and logging
 
@@ -1541,9 +1540,17 @@ balancer at it.
 | 200 | Every check passes |
 | 503 | A check fails, Redis included; the body says which |
 
-The check runs every second, and at once when a block arrives, so what
-`/health` answers is at most a second old. Redis is asked every five
-seconds.
+Each request works out the checks when it comes, the ages included,
+from what the store keeps: nothing in the answer is older than the
+request, but whether Redis answers, which the store finds out from the
+requests that use Redis and from a ping every five seconds (Redis sends
+no signal when it comes back), and the database, which the store reads
+every five seconds. The store also runs the checks by itself, to log a
+change of health and to tell its fleet whether it may take its turns:
+as it starts, at each new block, at each change of its node's state or
+best block or of the state of its mirror of the mempool, and when the
+best block becomes older than `--block-timeout`; never on a clock.
+`--health-check-interval`, which set a period for that check, is gone.
 
 The checks are: the node (`"node"`), how far the database is behind the
 node's best block, the age of that block and of the last transaction,

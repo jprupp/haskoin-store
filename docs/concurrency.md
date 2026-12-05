@@ -672,7 +672,9 @@ threads share:
 | The xpub indexer: jobs, queue, waiters | `Haskoin.Store.XPub.Indexer`, one `queue` TVar | one STM transaction per change; a reservation is undone if its request is interrupted. The sweeper waits in STM for a waiter, then sleeps to the earliest deadline on an alarm that a request with an earlier one rings, before or during the sleep: no wake is lost (`Haskoin.Store.Alarm`). The renewer waits in STM for a held lock |
 | Admission: slots and line | `Haskoin.Store.Web.Admission` | one STM transaction per change, masked |
 | Events: the log and each client's place | `Haskoin.Store.Web.Events` | append-only log; a client's start is taken before its filters |
-| Whether Redis answers (`cacheUp`) | `reach` | three slow answers in a row clear it, any quick one sets it |
+| Whether Redis answers (`cacheUp`) | `reach`, and the ping of `redisLoop` | three slow answers in a row clear it, any quick one sets it. Redis sends no signal: a ping every five seconds (`redisPing`) is the one wait of the web server on a clock, how it hears that Redis is back |
+| The health check that the web server runs by itself (`healthCheckLoop`) | `rerunOn` | reads what health depends on, but the clock, in one STM transaction before each check (the count of best blocks published, the node's state, its best block, whether the mirror says the mempool is in sync), and waits after it for that to differ, or for the deadline at which the best block's age passes `--block-timeout` (`ageDeadline`): a change during a check runs it again, none is lost, and nothing else wakes it. `/health` works out its own answer when asked |
+| When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer: the reader of the fleet's events, at the time Redis gave the event; `/health` reads it for `last-tx` |
 | Background loops | `supervised` | a loop that fails is logged and started again |
 
 ## What the audit found, and what changed
@@ -703,9 +705,11 @@ that the rule prevents.
    answer 503.** One made every store answer 503 for up to five
    seconds.
 7. **Every background loop of the web server is supervised, and the
-   read of the newest transaction has a timeout.** Loops could die in
-   silence, and the health check could hang on a connection to Redis
-   that hung.
+   health check asks Redis nothing.** Loops could die in silence, and
+   the health check could hang on a connection to Redis that hung. The
+   read of the newest transaction had a timeout; since 2026-12-05 its
+   time comes from the events of the fleet (`newestTx`), and the check
+   waits on Redis for nothing.
 8. **The member waits on all its signals in one STM transaction
    (`Fleet.turn`), and takes a whole turn when the store is well again.**
    A store that a block made well took no turn for up to two seconds: the

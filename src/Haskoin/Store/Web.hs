@@ -103,6 +103,10 @@ module Haskoin.Store.Web
     -- * Reports
     onChange,
 
+    -- * Health
+    ageDeadline,
+    rerunOn,
+
     -- * Logging
     logIt,
     ailments,
@@ -147,7 +151,6 @@ import Control.Concurrent.STM
     readTQueue,
     readTVar,
     readTVarIO,
-    registerDelay,
     retry,
     stateTVar,
     writeTQueue,
@@ -253,7 +256,6 @@ import Haskoin.Store.Fleet.Member
     answeringCached,
     memberAlive,
     memberEvents,
-    memberNewest,
     memberPoolBody,
     memberProof,
     memberProofIds,
@@ -481,9 +483,6 @@ data WebConfig = WebConfig
     priceHistoryURL :: !String,
     -- | disable the Blockchain.info compatible endpoints
     noBlockchainInfo :: !Bool,
-    -- | seconds between health checks; there is one at each new block
-    -- too
-    healthCheckInterval :: !Int,
     -- | log every request, at the level of information ('logIt')
     accessLog :: !Bool,
     -- | the JSON-RPC of the node that the store follows, with its
@@ -511,8 +510,10 @@ data WebState = WebState
     session :: !Wreq.Session,
     -- | the RPC of the node ('nodeRpc'), to publish through
     nodeRpcConfig :: !(Maybe RpcConfig),
-    -- | result of the latest health check
-    health :: !(TVar HealthCheck),
+    -- | when the newest transaction entered the pool, in seconds since
+    -- 1970, as the events of the fleet tell it ('feedEvents'), for
+    -- @last-tx@ of @\/health@; 'Nothing' until one is told
+    newestTx :: !(TVar (Maybe Int64)),
     -- | the queries to answer with, the cache included ('xpubQuery'): those
     -- of one view of the database, taken for the request
     query :: !StoreRead,
@@ -791,8 +792,10 @@ serveWeb config serve = do
   metrics <- mapM createMetrics config.stats
   session <- Wreq.Session.newAPISession
   let nodeRpcConfig = config.nodeRpc
-  first <- runHealthCheck
-  health <- newTVarIO first
+  -- when the newest transaction entered the pool, in seconds, as the
+  -- events of the fleet tell it ('feedEvents'), for @last-tx@
+  newestTx <- newTVarIO Nothing
+  first <- healthCheck config newestTx
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,
   -- which it must have heard, and no more than 'F.farthest' behind it
@@ -933,18 +936,17 @@ serveWeb config serve = do
           "Unknown parameter: " <> T.unpack (T.intercalate ", " ks)
   saidWell <- newIORef Nothing
   saidRedis <- newIORef True
-  pinged <- newIORef 0
-  -- set when the store has a new best block, for the health check to run
-  -- at once
-  newBlock <- newTVarIO False
+  -- how many new best blocks the store published, for the health check to
+  -- run at each
+  newBlock <- newTVarIO (0 :: Int)
   date <- newDated
   -- every loop runs under 'supervised', which logs a failure and starts the
   -- loop again: one that died once did so in silence, and the store went on
   -- without its health checks, its prices or its line of requests
   let supervise = supervised config.logger
   withAsync (supervise "Prices" (priceUpdater session ticker)) $ \_a1 ->
-      withAsync (supervise "Health" (healthCheckLoop health cacheUp cacheMisses saidWell saidRedis pinged newBlock)) $
-        \_a2 ->
+      withAsync (supervise "Health" (healthCheckLoop newestTx saidWell newBlock)) $ \_a2 ->
+        withAsync (supervise "Redis" (redisLoop cacheUp cacheMisses saidRedis)) $ \_a4 ->
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
             withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
               withAsync (feedEvents st) $ \a3 ->
@@ -962,71 +964,69 @@ serveWeb config serve = do
           session
           config.tickerURL
           config.tickerRefresh
-    runHealthCheck = healthCheck config
     cacheCheck = maybe (return False) memberAlive config.store.fleet
     -- what is wrong with Redis, if anything, for the log
     redisCheck = maybe (return (Just "the store has no Redis")) (redisProblem . (.redis)) config.store.fleet
-    -- The check is run every second by default, and at once when the
-    -- store has a new best block, which is when its answer changes most:
-    -- /health answers from the last result, and a load balancer or a
-    -- fleet that acts on a result of half a minute ago sends requests to
-    -- a server that fell behind. A check reads a handful of keys, so it
-    -- costs little to run often; but a store that is catching up imports
-    -- thousands of small blocks a second, and a check for each would be
-    -- work for nothing, so there is a tenth of a second between two.
+    -- The check that the web server runs by itself, for what it says
+    -- without a request: the log of its changes of health ('tellHealth'),
+    -- and whether the member of the fleet may take its turns
+    -- ('setHealthy'). A request of /health works out its own answer, ages
+    -- included, when it comes ('handleHealth').
     --
-    -- It is run at once too when the mirror says otherwise of the
-    -- mempool: after a long move of the chain it says @syncing@ as soon
-    -- as the store knows of the move ("Haskoin.Store.Mirror.Run"), and
-    -- the blocks of the check, which the store does not have yet, are to
-    -- say the same at the same moment, not up to a second later.
-    healthCheckLoop v up misses saidWell saidRedis pinged newBlock =
-      bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ -> do
-        said <- (.synced) <$> atomically config.store.nodeHealth.mempool
-        lastSaid <- newIORef said
-        -- the first check is not owed to the clock: a store that starts at
-        -- its node's tip has no new block to wake it, and took no turn in
-        -- its fleet for a whole interval
-        checked <- newIORef False
-        loopForever $ do
-          threadDelay 100000
-          before' <- readIORef checked
-          due <-
-            if before'
-              then registerDelay (config.healthCheckInterval * 1000 * 1000)
-              else newTVarIO True
-          writeIORef checked True
-          before <- readIORef lastSaid
-          saidNow <- atomically $ do
-            block <- readTVar newBlock
-            time <- readTVar due
-            path <- (.synced) <$> config.store.nodeHealth.mempool
-            check (block || time || path /= before)
-            writeTVar newBlock False
-            return path
-          writeIORef lastSaid saidNow
-          h <- runHealthCheck
-          atomically (writeTVar v h)
+    -- __It runs when what it depends on changes, and at the deadline of an
+    -- age.__ Whether the store is healthy depends on the node (its link and
+    -- the follower's stop), on the node's best block and the store's, and on
+    -- the age of the best block. The first three are state that the store
+    -- keeps in STM, and so is whether the mirror says that the mempool is
+    -- in sync: after a long move of the chain it says @syncing@ as soon as
+    -- the store knows of the move ("Haskoin.Store.Mirror.Run"), and the
+    -- log of the check is to say the same at the same moment. The check
+    -- reads them in one transaction before it runs,
+    -- and waits after it for one to differ ('inputs'), so a change that comes
+    -- during the check runs it again at once, and none is lost. The store's
+    -- best block is told by the follower ('StoreBestBlock'), which counts it
+    -- in the same transaction. The age is the clock alone: the check wakes
+    -- when the best block will be older than @--block-timeout@
+    -- ('ageDeadline'), and not before. The member's wellness depends on the
+    -- blocks alone ('memberWellBy'), so it never waits for the deadline.
+    -- Until 2026-12-05 the check ran every second
+    -- (@--health-check-interval@), a tenth of a second at least after the
+    -- one before, and /health answered from its last result, up to a
+    -- second old.
+    healthCheckLoop newest saidWell newBlock =
+      bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ ->
+        rerunOn (inputs newBlock) $ do
+          h <- healthCheck config newest
           tellHealth saidWell h
           -- a store whose checks fail stops taking its turns as a member
           -- of its fleet, so that it does not hold the others back
           let well = memberWellBy h
           forM_ config.store.fleet $ \member -> atomically (setHealthy member well)
-          -- Redis is asked less often, every five seconds: it is the one
-          -- part of the check that leaves the program, and waits up to
-          -- two seconds for a Redis that is away. Requests find out by
-          -- themselves that Redis is away; this is how the store finds
-          -- out that it is back.
-          now <- getPOSIXTime
-          last' <- readIORef pinged
-          when (now - last' >= 5) $ do
-            writeIORef pinged now
-            problem <- redisCheck
-            atomically (writeTVar misses 0 >> writeTVar up (isNothing problem))
-            tellRedis saidRedis problem
+          return (ageDeadline h.lastBlock)
+    -- what the check depends on, but the clock: the best blocks that the
+    -- store published, how it stands with its node, the node's best block
+    -- with when the store heard of it, and whether the mempool is in sync
+    inputs newBlock = do
+      published <- readTVar newBlock
+      node <- config.store.nodeHealth.node
+      best <- config.store.nodeHealth.nodeBest
+      synced <- (.synced) <$> config.store.nodeHealth.mempool
+      return (published, node, (\(c, seen) -> (c.height, c.header.timestamp, seen)) <$> best, synced)
     heard newBlock = \case
-      StoreBestBlock _ -> writeTVar newBlock True
+      StoreBestBlock _ -> modifyTVar' newBlock (+ 1)
       _ -> return ()
+    -- Redis sends no signal when it comes back, nor when it goes away
+    -- while no request asks it: whether it answers is the one thing that
+    -- the store asks on a clock, every 'redisPing'. Requests find out by
+    -- themselves that Redis is away ('reach'); this is how the store finds
+    -- out that it is back, and how /health, which reads 'cacheUp', says
+    -- within that time that it went away while no request came. The ping
+    -- waits up to two seconds for a Redis that is away.
+    redisLoop up misses saidRedis = loopForever $ do
+      problem <- redisCheck
+      atomically (writeTVar misses 0 >> writeTVar up (isNothing problem))
+      tellRedis saidRedis problem
+      threadDelay redisPing
     -- A change of health is logged, and nothing while it stays as it was:
     -- what /health answers is otherwise only known to whoever asks it. A
     -- store is not healthy while it syncs, which is no cause for alarm,
@@ -1234,6 +1234,26 @@ admissionLoop (Just m) capStats admission = onChange gaugeGap now send
       setGauge m.running busy
       setGauge m.waiting waiting
       forM_ (HashMap.intersectionWith (,) capStats slots) $ \(c, n) -> setGauge c.running n
+
+-- | Run an action at once, and again each time a state differs from what
+-- it was when the action began, or when the microseconds that the action
+-- gives are up, forever: the health check of the web server.
+--
+-- It reads the state in one STM transaction before each run, and waits
+-- after it, in another, for the state to differ from that reading: a
+-- change that comes during a run, or between the run and the wait, makes
+-- the wait return at once, so none is lost, and changes during one run
+-- are one. With no time given, nothing but a change wakes it. The time is
+-- a wait of GHC's timer manager: a check that comes late under load is
+-- harmless, as it decides nothing that a request does not work out again.
+rerunOn :: (Eq s) => STM s -> IO (Maybe Int) -> IO a
+rerunOn state run = loopForever $ do
+  before <- atomically state
+  due <- run
+  let changed = atomically (state >>= check . (/= before))
+  case due of
+    Nothing -> changed
+    Just us -> race_ (threadDelay us) changed
 
 -- | Give a value to an action when it differs from the one given last, and
 -- the first at once, forever, with at least so many microseconds between
@@ -2454,12 +2474,23 @@ eventsStart st = \case
 -- what the block store publishes.
 feedEvents :: WebState -> IO ()
 feedEvents st = case own.fleet of
-  Just member -> memberEvents member True (mapM_ happened . fleet)
+  Just member -> memberEvents member True $ \ms event -> do
+    case event of
+      FleetEntered _ -> atomically (writeTVar st.newestTx (Just (ms `div` 1000)))
+      _ -> return ()
+    mapM_ happened (fleet event)
   Nothing -> do
     queue <- newTQueueIO
     let listen = mapM_ (writeTQueue queue) . local
     bracket (subscribe own.pub listen) (unsubscribe own.pub) $ \_ ->
-      forever (atomically (readTQueue queue) >>= happened)
+      forever $ do
+        e <- atomically (readTQueue queue)
+        -- without a fleet the store's own clock says when a transaction
+        -- entered
+        case e of
+          Right (_, True) -> getPOSIXTime >>= \t -> atomically (writeTVar st.newestTx (Just (round t)))
+          _ -> return ()
+        happened e
   where
     own = st.config.store
     local = \case
@@ -4018,27 +4049,19 @@ handleHealth st _ =
     -- a store that follows a node looks at it, without waiting: what the
     -- look finds is in the answers of the next requests
     st.config.store.nodeHealth.asked
-    h <- readTVarIO st.health
+    -- The checks are worked out now, ages included, from what the store
+    -- keeps: they ask neither the node nor Redis. Whether Redis answers is
+    -- what the last request or ping found ('reach'), and the database is
+    -- read every five seconds by a thread of its own
+    -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
+    -- How the store stands with its node and with the mempool of its node
+    -- are what the parts that take them from the node say now
+    -- (t'HealthReads'): a stop of the follower fails the health at once.
+    h <- healthCheck st.config st.newestTx
     up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
     mempool <- atomically st.config.store.nodeHealth.mempool
-    node <- st.config.store.nodeHealth.node
-    -- Redis is mandatory: the answer always says whether it answers. The
-    -- database is read every five seconds by a thread of its own
-    -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
-    -- How the store stands with its node and with the mempool of its
-    -- node are what the parts that take them from the node say now
-    -- (t'HealthReads'): a stop of the follower fails the health at once,
-    -- not at the next check by the clock.
-    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, network, version, time} = h
-    return
-      HealthCheck
-        { redis = Just up,
-          database = Just database,
-          mempool = Just mempool,
-          node = Just node,
-          ..
-        }
+    return h {redis = Just up, database = Just database, mempool = Just mempool}
 
 -- | Heights of the node's best block and of the store's, and the maximum
 -- lag allowed. The node's is 'Nothing' until the store has heard it since
@@ -4047,7 +4070,7 @@ handleHealth st _ =
 blockHealthCheck :: WebConfig -> IO BlockHealth
 blockHealthCheck cfg = do
   let db = cfg.store.db
-  headers <- fmap ((.height) . fst) <$> cfg.store.nodeHealth.nodeBest
+  headers <- fmap ((.height) . fst) <$> atomically cfg.store.nodeHealth.nodeBest
   blocks <-
     Q.getBestBlock db >>= \case
       Nothing -> return 0
@@ -4074,7 +4097,7 @@ memberWellBy h = F.memberWell behind (isOK h.blocks)
 -- store has heard its node's best block, its own best block, by its time.
 bestSince :: WebConfig -> Int64 -> IO Int64
 bestSince cfg now =
-  cfg.store.nodeHealth.nodeBest >>= \case
+  atomically cfg.store.nodeHealth.nodeBest >>= \case
     Just (h, seen) -> return (headerSince now h.header.timestamp (Just seen))
     Nothing -> (\h -> headerSince now h.header.timestamp Nothing) <$> cfg.store.chainView.best
 
@@ -4089,20 +4112,40 @@ lastBlockHealthCheck cfg = do
         max = fromIntegral cfg.limits.blockTimeout
       }
 
--- | Age of the newest mempool transaction or best header, and the maximum allowed.
-lastTxHealthCheck :: WebConfig -> IO TimeHealth
-lastTxHealthCheck cfg = do
+-- | Age of the newest transaction of the pool or of the best header,
+-- whichever is newer, and the maximum allowed. The newest transaction is
+-- the last that the events of the fleet said entered the pool, at the
+-- time that Redis added that event ('feedEvents'). Until 2026-12-05 the
+-- health check asked Redis for the newest transaction of the pool every
+-- second.
+lastTxHealthCheck :: WebConfig -> TVar (Maybe Int64) -> IO TimeHealth
+lastTxHealthCheck cfg entered = do
   n <- round <$> getPOSIXTime
   b <- bestSince cfg n
-  t <-
-    maybe (return Nothing) memberNewest cfg.store.fleet >>= \case
-      Just x -> return (max (fromIntegral x) b)
-      Nothing -> return b
+  t <- maybe b (max b) <$> readTVarIO entered
   return
     TimeHealth
       { age = ageSince n t,
         max = fromIntegral cfg.limits.txTimeout
       }
+
+-- | Microseconds until an age that passes now will be over its maximum,
+-- for the health check to wake then: 'Nothing' for one that fails already,
+-- which only an event makes pass again. A deadline further than an 'Int'
+-- of microseconds holds (about 290,000 years) is that far: the check
+-- wakes then, finds the age passing still, and waits again.
+ageDeadline :: TimeHealth -> Maybe Int
+ageDeadline t
+  | isOK t = Just (fromInteger (min (toInteger (maxBound :: Int)) us))
+  | otherwise = Nothing
+  where
+    us = (toInteger t.max - toInteger t.age + 1) * 1000000
+
+-- | Microseconds between two pings of Redis by the web server: five
+-- seconds, how late @\/health@ may say that Redis went away while no
+-- request came, or that it is back.
+redisPing :: Int
+redisPing = 5000000
 
 -- | Transactions of the node's mempool that the mirror asked for and has
 -- not taken in yet, and the most allowed.
@@ -4115,16 +4158,18 @@ pendingTxsHealthCheck cfg = do
         count = fromIntegral n
       }
 
--- | Run every health check.
-healthCheck :: WebConfig -> IO HealthCheck
-healthCheck cfg = do
+-- | Run every health check, now, from what the store keeps, with when the
+-- newest transaction entered the pool: what a request of @\/health@ answers
+-- ('handleHealth'), and what the health check of the web server logs.
+healthCheck :: WebConfig -> TVar (Maybe Int64) -> IO HealthCheck
+healthCheck cfg entered = do
   blocks <- blockHealthCheck cfg
   lastBlock <- lastBlockHealthCheck cfg
-  lastTx <- lastTxHealthCheck cfg
+  lastTx <- lastTxHealthCheck cfg entered
   pendingTxs <- pendingTxsHealthCheck cfg
   -- what the store last heard of its node: the state of its link and of
   -- its follower, with no call to the node
-  node <- cfg.store.nodeHealth.node
+  node <- atomically cfg.store.nodeHealth.node
   time <- round <$> getPOSIXTime
   return
     HealthCheck

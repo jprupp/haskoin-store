@@ -523,7 +523,6 @@ webConfig logger store =
       tickerURL = "http://ticker.invalid/",
       priceHistoryURL = "http://ticker.invalid/",
       noBlockchainInfo = False,
-      healthCheckInterval = 5,
       accessLog = False,
       nodeRpc = Nothing,
       tls = Nothing,
@@ -2681,8 +2680,8 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   (confirmed ! "block") `shouldSatisfy` \case
     Object o -> KeyMap.member "height" o
     _ -> False
-  -- the health check runs every few seconds, and first ran before the
-  -- store had synced
+  -- /health is worked out when it is asked, and passes once the store
+  -- has synced
   waitFor "the health check of a member to pass" ((== 200) . fst <$> getJSON urlA "/health")
   (_, health) <- getJSON urlA "/health"
   ((health ! "redis") ! "ok") `shouldBe` Bool True

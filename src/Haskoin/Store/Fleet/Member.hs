@@ -99,7 +99,6 @@ module Haskoin.Store.Fleet.Member
     OfferResult (..),
     memberOffer,
     memberPoolBody,
-    memberNewest,
     poolTx,
   )
 where
@@ -122,7 +121,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (Exception, handle, throwIO, try)
-import Control.Monad (filterM, forM, forM_, join, unless, void, when)
+import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -131,6 +130,7 @@ import Data.Functor ((<&>))
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
@@ -597,9 +597,10 @@ memberLoop m = registerDelay 2000000 >>= go
 
 -- | Hear what happens to the fleet, for as long as the store runs: each
 -- move of the tip and each transaction that enters or leaves the pool is
--- told to a function, in the order in which Redis has them. Every store of
--- the fleet hears the same, which is what its clients are told
--- ('FleetEvent').
+-- told to a function, in the order in which Redis has them, with when it
+-- was added to the stream, in milliseconds of the clock of Redis (the
+-- first part of its place). Every store of the fleet hears the same, which
+-- is what its clients are told ('FleetEvent').
 --
 -- The telling starts from now, or from the oldest event that Redis keeps:
 -- the second is for a listener that wants to hold the same history as the
@@ -607,7 +608,7 @@ memberLoop m = registerDelay 2000000 >>= go
 -- does. When Redis cannot be read, that is logged as an outage is
 -- ('attempt'), and listening goes on a second later from the last event
 -- heard, so nothing is left out unless Redis dropped it meanwhile.
-memberEvents :: Member -> Bool -> (FleetEvent -> IO ()) -> IO a
+memberEvents :: Member -> Bool -> (Int64 -> FleetEvent -> IO ()) -> IO a
 memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>= go
   where
     go at = do
@@ -619,7 +620,9 @@ memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>=
       from <- readIORef at >>= maybe (fleetEventsEnd m.redis m.keys) return
       writeIORef at (Just from)
       events <- fleetEventsAfter m.redis m.keys from 1000
-      mapM_ (tell . snd) events
+      forM_ events $ \(place, event) -> case C.readInt (C.takeWhile (/= '-') place) of
+        Just (ms, _) -> tell (fromIntegral ms) event
+        Nothing -> fail ("Unexpected place in the stream of events of the fleet: " <> C.unpack place)
       writeIORef at (Just (foldl (\_ (place, _) -> place) from events))
 
 -- | Report the blocks of the main chain that the store has views of, newest
@@ -1281,21 +1284,6 @@ memberPoolBody m h =
       (redisPool m.db.net m.redis m.keys tip (return ())).bodies [h] <&> \case
         [(td, _)] -> td
         _ -> Nothing
-
--- | The time at which the newest transaction of the pool entered it, if the
--- pool has any and the member can read it at the tip that it knows: what
--- tells the health check that transactions still come in. 'Nothing' too if
--- Redis does not answer within two seconds: the health check, which asks
--- this, must not hang with a connection that does.
-memberNewest :: Member -> IO (Maybe UnixTime)
-memberNewest m =
-  readTVarIO m.tip >>= \case
-    Nothing -> return Nothing
-    Just tip ->
-      handleAny (\_ -> return Nothing) . fmap join . timeout 2000000 $
-        (redisPool m.db.net m.redis m.keys (encode tip) (return ())).page 0 1 <&> \case
-          (t, _) : _ -> Just t
-          [] -> Nothing
 
 -- | Where a store stands when a request comes.
 data Standing a

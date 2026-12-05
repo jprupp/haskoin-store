@@ -143,7 +143,6 @@ data Config = Config
     tickerURL :: !String,
     priceHistoryURL :: !String,
     noBlockchainInfo :: !Bool,
-    healthCheckInterval :: !Int,
     accessLog :: !Bool,
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
@@ -228,8 +227,6 @@ defConfig = do
     env "PRICE_HISTORY_URL" priceHistoryString pure
   noBlockchainInfo <-
     env "NO_BLOCKCHAIN_INFO" False parseBool
-  healthCheckInterval <-
-    env "HEALTH_CHECK_INTERVAL" 1 readMaybe
   accessLog <-
     env "ACCESS_LOG" False parseBool
   nodeRpc <-
@@ -650,15 +647,6 @@ config c = do
     flag c.noBlockchainInfo True $
       long "no-blockchain-info"
         <> helpEnv "NO_BLOCKCHAIN_INFO" "Disable Blockchain.info-style API endpoints"
-  healthCheckInterval <-
-    option auto $
-      metavar "SECONDS"
-        <> long "health-check-interval"
-        <> helpEnv
-          "HEALTH_CHECK_INTERVAL"
-          "Seconds between health checks; there is one at the start and at each new block too"
-        <> showDefault
-        <> value c.healthCheckInterval
   accessLog <-
     flag c.accessLog True $
       long "access-log"
@@ -986,7 +974,6 @@ run cfg =
               tickerURL = cfg.tickerURL,
               priceHistoryURL = cfg.priceHistoryURL,
               noBlockchainInfo = cfg.noBlockchainInfo,
-              healthCheckInterval = cfg.healthCheckInterval,
               accessLog = cfg.accessLog,
               nodeRpc = Just started.follow.rpc,
               -- both or neither, which 'main' checked
