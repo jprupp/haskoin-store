@@ -426,6 +426,51 @@ that the node's `-rpcwhitelist` refused one of them.
   answered on the exact path from the start: its balance and its count
   are exact too. A store refuses a generation of version 1 at its start
   and says to bootstrap again.
+- **The web server is made of the endpoint values of haskoin-core**, on
+  [warpy-server](https://github.com/jprupp/warpy-server): each route is an
+  endpoint of `Haskoin.Store.Api` (73 over HTTP and the WebSocket of
+  `/events`) with a handler that gets its input parsed and returns its
+  output typed, the same values that the Haskell client renders its
+  requests from. The store writes no path, parameter name or parser any
+  more; its router (`Haskoin.Store.Web.Router`) and the reading of
+  parameters in each handler are gone. What wraps a request, its admission
+  by cost, the view of the fleet tip, the metrics of each route under the
+  names they had, the log and the warning of a slow request, is
+  warpy-server's `around`, which runs once the route is found and before
+  the parameters are read. Errors are the API's (`storeErrors` of
+  haskoin-core), with the bodies and statuses that they had. Over 2,600
+  requests on each chain, those that the client renders for every
+  endpoint and each of them wrong in every way (each parameter missing,
+  malformed, repeated or unknown, wrong path pieces, slashes, other
+  methods, forms, bodies too large or not JSON), were sent to the router
+  and to the new routes side by side in one process, and answered alike
+  but for these:
+  - **A wrong method answers 405 with `Allow`**, the methods of the path,
+    where it answered 404.
+  - A form (`application/x-www-form-urlencoded`) is read in the body of a
+    `POST` of the endpoints that take lists, whatever its content type, and
+    in no `GET`; posted to `/transactions` it is read as a transaction
+    ("Failed to parse request body"), where its fields were named as
+    unknown parameters.
+  - `nocache` of the `/xpub/` endpoints is read as a boolean, and `derive`
+    of `/blockchain/rawaddr` with an address, where they were ignored.
+  - An unknown parameter is named alone, where the router also named the
+    parameters of the route that it took; a path whose capture does not
+    parse answers 404, where a parameter of it was named unknown first.
+  - The double-spend proofs answer `application/json` without
+    `; charset=utf-8`, and `POST /events` answers 405.
+
+  The refusals of that corpus are kept in `test/data/wire/` and checked by
+  the integration specs on each run. Measured with `scripts/bench-web.sh`
+  on the release build (1,000 blocks, two runs of each), the processor time
+  per request is the router's for a block, a raw block, a raw transaction,
+  an xpub and `multiaddr`, and 3% more for the balance and the
+  transactions of an address (0.157 ms and 0.333 ms).
+- **The API reference is generated** from the endpoint values, with their
+  documentation, and always says what the server answers: the page at `/`,
+  the file at `/swagger.yaml` as before, and **`/openapi.json`**, the same
+  file as JSON. The hand-written `swagger.yaml` of the package and the
+  module that served it (`Haskoin.Store.Web.Docs`) are gone.
 - **A store that is stopped gives up the keeping of the pool**
   (`releaseLease` of `Haskoin.Store.Fleet.Lease`): the next store of the
   fleet takes it at its next turn, and the pool no longer stands still

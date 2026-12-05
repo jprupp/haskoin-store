@@ -40,7 +40,9 @@ The shared words, such as store and xpub, are in [README.md](README.md).
 
 ## What is limited
 
-Each route has a cost (`Haskoin.Store.Web.Router.Cost`):
+Each route has a cost (`Haskoin.Store.Web.Cost`), and warpy-server's
+`around` admits a request by it, once its route is found and before its
+parameters are read:
 
 | Cost | Routes | Held? |
 | --- | --- | --- |

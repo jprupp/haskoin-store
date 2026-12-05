@@ -18,7 +18,8 @@ takes its network from what the node says it runs. On a machine with no
 node, it runs its own, and a Valkey, in rootless Podman containers that
 live as long as it does ([Quick start](#quick-start)).
 
-- [API reference](https://github.com/jprupp/haskoin-store/blob/master/swagger.yaml)
+- API reference: served by every server at `/`, with the file behind it at
+  `/swagger.yaml` and `/openapi.json` ([API](#api))
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
   and [client documentation](https://hackage.haskell.org/package/haskoin-core)
   (`Haskoin.Store.Data` and `Haskoin.Store.WebClient` of haskoin-core)
@@ -207,7 +208,12 @@ sudo apt install git pkg-config zlib1g-dev libsecp256k1-dev librocksdb-dev haske
 sudo dnf install git pkgconf zlib-devel libsecp256k1-devel rocksdb-devel stack
 ```
 
-Then build and install the `haskoin-store` binary to `~/.local/bin`:
+Stack fetches the Haskell packages itself, among them
+[warpy](https://github.com/jprupp/warpy) and
+[warpy-server](https://github.com/jprupp/warpy-server), the web framework
+of the server, from GitHub at the commits that `stack.yaml` names until
+they are on Hackage. Then build and install the `haskoin-store` binary to
+`~/.local/bin`:
 
 ```sh
 git clone https://github.com/jprupp/haskoin-store.git
@@ -588,8 +594,8 @@ curl -N "localhost:3000/events?xpub=xpub6C…&derive=legacy,segwit"
 
 `quiet=true` sends blocks alone until the client watches something; a
 WebSocket client with a long list connects with it and sends the list in
-messages. The [API reference](swagger.yaml) has every message and
-parameter.
+messages. The API reference (`/` of a server, [API](#api)) has every
+message and parameter.
 
 ### 7. Make big wallets fast
 
@@ -893,10 +899,11 @@ output or a balance would otherwise read.
 
 ## API
 
-Full reference: [`swagger.yaml`](swagger.yaml), also served by every
-server about itself (below). It explains the conventions of
-the API (amounts, ordering, paging, formats, errors, unconfirmed transactions
-and reorganisations) and the reasons for them, as well as every endpoint.
+Full reference: served by every server about itself (below), generated
+from the endpoint values of haskoin-core that the server's routes and the
+Haskell client are made of. It explains the conventions of the API
+(amounts, ordering, paging, formats, errors, unconfirmed transactions and
+reorganisations) and the reasons for them, as well as every endpoint.
 
 ```sh
 curl localhost:3000/address/bc1q…/balance
@@ -906,10 +913,12 @@ curl -N localhost:3000/events              # stream of new blocks and txs
 ```
 
 - The root of the server, `/`, is the reference of its API as a page that
-  can try requests, and `/swagger.yaml` the file behind it. The file names
-  one server, `./`, so requests tried from the page go to the server that
+  can try requests, and `/swagger.yaml` the OpenAPI file behind it, as
+  YAML; `/openapi.json` is the same file as JSON. The file names one
+  server, `./`, so requests tried from the page go to the server that
   served it, also behind a proxy that mounts it under a path such as
-  `/btc/`. The reference always matches the version that is running.
+  `/btc/`. The reference always matches the version that is running, and
+  the limits that it was started with.
 - Answers are JSON, without spaces. Pipe them through `jq` to read them
   indented.
 - Lists are paged with `limit` and `offset`, newest first. `height` begins
@@ -919,8 +928,10 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   a value it cannot read, gives 400 with a message that names it, instead of
   being ignored. The Blockchain.info endpoints accept `format=json`, which
   clients written for them often send.
-- Errors come back as JSON with an HTTP status: 400 for bad input, 404 for unknown things, 409 when a short transaction
-  number is ambiguous, 413 for requests that ask for too much.
+- Errors come back as JSON with an HTTP status: 400 for bad input, 404 for
+  unknown things, 405 with `Allow` for a method that the path does not
+  take, 409 when a short transaction number is ambiguous, 413 for requests
+  that ask for too much.
 
 ### HTTP and HTTPS
 
@@ -1107,8 +1118,8 @@ has them too. The Haskell client of
 [haskoin-core](https://github.com/jprupp/haskoin-core) has a
 request for each endpoint (`GetAddrTokens`, `GetTokenHolders`,
 `GetTokenUnspent` and `GetTokenTxs`), and `scriptTokens` reads the tokens of
-a script. `swagger.yaml` describes every field, with an example of each
-answer.
+a script. The API reference describes every field, with an example of
+each answer.
 
 ## How it works
 
@@ -1552,10 +1563,8 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Fleet.Atomic.Keys` | The questions and writes of a decision, with the kind of each key in its type |
 | `Haskoin.Store.Fleet.Pool.Decide` | Every change to the shared mempool, as such decisions |
 | `Haskoin.Store.Fleet.XPub.Decide` | Every change to the cache of extended public keys, the same way |
-| `Haskoin.Store.Web`, `Haskoin.Store.Web.Events` | The web server, and `/events` |
-| `Haskoin.Store.Web.Router` | Routing of requests to handlers, directly over WAI |
+| `Haskoin.Store.Web`, `Haskoin.Store.Web.Events` | The web server, made of the endpoints of haskoin-core |
 | `Haskoin.Store.Web.Paging` | The limit and offset of a page, from the request and the server's limits, with their proof |
-| `Haskoin.Store.Web.Docs` | The API reference that the server serves at its root |
 | `Haskoin.Store.Web.Pieces` | Answers that are sent while they are read |
 | `Haskoin.Store.Web.Listen` | A Unix socket to listen on, made by the store or passed by systemd |
 | `Haskoin.Store.Web.Admission` | The limit on long requests answered at once, and the line in front of it (CoDel) |
@@ -2205,7 +2214,13 @@ Haskoin Store is two Haskell packages, each in its own repository:
   same module names, which were a package of their own before.
 
 A change to the wire format is made in haskoin-core, released, and then
-picked up here; `swagger.yaml` stays here and describes the server.
+picked up here. haskoin-core also holds every endpoint of the API as a
+value of [warpy](https://github.com/jprupp/warpy) (`Haskoin.Store.Api`):
+its path, its parameters, its body, its answer and their documentation.
+The client renders its requests from those values, the server of this
+package makes its routes of them with
+[warpy-server](https://github.com/jprupp/warpy-server), and the API
+reference is generated from them, so the three cannot disagree.
 
 ## Development
 
@@ -2477,7 +2492,9 @@ Pull requests are welcome.
 - Add tests for the behaviour you change.
 - Describe the change under a new version in `CHANGELOG.md`, which follows
   [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
-- Update `swagger.yaml` when you change the API.
+- A change of the API is a change of its endpoint values in haskoin-core
+  (`Haskoin.Store.Api`), which carry its documentation too; the store
+  serves what they say.
 
 ## Related projects
 

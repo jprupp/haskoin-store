@@ -57,7 +57,7 @@ against a node runs.
 | A limit without a maximum is other than what was asked, when 32 bits hold it | property | `PagingSpec` |
 | A count of Blockchain.info is above what was asked or above the maximum | property | `PagingSpec` |
 | An offset past the maximum is taken, or one taken differs from the one asked | property | `PagingSpec`, and examples at each bound |
-| A parameter that an endpoint does not know, or cannot read, is ignored | tested | `strictTest`, `RouterSpec` |
+| A parameter that an endpoint does not know, or cannot read, is ignored | tested | `strictTest`, `wireTest` |
 | More long requests run at once than the limit, or the line in front of them grows without bound | tested | `AdmissionSpec` |
 | A slow client of `/events` makes the server keep events without bound | tested | `EventsSpec` |
 | **The views of the database** | | |

@@ -387,11 +387,12 @@ of each.
 | `/dsproof`, `/dsproof/{id}` | the double-spend proofs of the pool, in Redis, as the node shows them (`Haskoin.Store.Fleet.Proofs`) |
 | `/health` | memory |
 | `/dbstats` | RocksDB only: it says nothing of the settled files |
-| `/`, `/swagger.yaml` | the files of the package |
+| `/`, `/swagger.yaml`, `/openapi.json` | the endpoint values of haskoin-core, from which warpy-server generates them |
 
 ### The counts
 
-Of the 70 paths of `swagger.yaml` (counted from the file as it stands):
+Of the 70 paths of the API reference (counted from the hand-written
+`swagger.yaml` that the package had until the reference was generated):
 
 | Source | Paths |
 | --- | --- |

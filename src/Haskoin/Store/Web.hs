@@ -777,7 +777,7 @@ runWebSocket config sock = serveWeb config $ case config.tls of
 
 -- | Run the web server with a function of Warp that serves an application.
 -- The application is made by warpy-server of the endpoint values of
--- haskoin-core ('webRoutes'), behind the middleware for logs, the date,
+-- haskoin-core (@webRoutes@), behind the middleware for logs, the date,
 -- compression, the header that lets any origin make requests, and the
 -- counts of answers.
 serveWeb :: WebConfig -> (Application -> IO ()) -> IO ()
@@ -1830,7 +1830,7 @@ dsProof st asked =
 
 -- | Serve the events over a WebSocket that a client asks to open, from
 -- where in the log and with the choice that opening it gives
--- ('eventsOpen'): refused before it opens if that fails.
+-- ('eventsOpenWith'): refused before it opens if that fails.
 serveEventsSocket :: WebState -> IO (Either Except (Word64, TVar Watch)) -> PendingConnection -> IO ()
 serveEventsSocket s open pending =
           try open >>= \case
@@ -1991,9 +1991,9 @@ handleAddrsTxs st (GetAddrsTxs addrs pLimits) =
   withMetrics st (.addressTx) $
     st.query.getAddressesTxs addrs =<< paramToLimits st False pLimits
 
--- | Handler for @GET \/address\/:address\/transactions\/full@: full transactions of an address, in the pieces
--- of 'pathPieces'. Which transactions they are is read at once; their
--- bodies are read piece by piece.
+-- | Handler for @GET \/address\/:address\/transactions\/full@: full
+-- transactions of an address, in pieces. Which transactions they are is
+-- read at once; their bodies are read piece by piece.
 handleAddrTxsFull ::
   WebState ->
   GetAddrTxsFull ->
@@ -2002,8 +2002,8 @@ handleAddrTxsFull st (GetAddrTxsFull addr pLimits) = do
   txs <- st.query.getAddressTxs addr =<< paramToLimits st True pLimits
   return (transactionPieces st.query (map (.txid) txs))
 
--- | Handler for @GET \/address\/transactions\/full?addresses=…@: full transactions of several addresses, in
--- the pieces of 'pathPieces'.
+-- | Handler for @GET \/address\/transactions\/full?addresses=…@: full
+-- transactions of several addresses, in pieces.
 handleAddrsTxsFull ::
   WebState ->
   GetAddrsTxsFull ->
@@ -2125,7 +2125,7 @@ xPubBalsChecked st xs = do
 -- public key, at depth 254 or 255 ('xPubDerivable'), before anything asks
 -- the cache or the indexer for it. Every request that reads the balances
 -- of an xpub checks it: those of @\/xpub@ ('xPubBalsChecked'), those of
--- Blockchain.info ('getXBals', 'handleShortBal'), and the filters of
+-- Blockchain.info ('getXBals', 'binfoBalances'), and the filters of
 -- @\/events@ ('command').
 derivableOr400 :: WebState -> XPubSpec -> IO ()
 derivableOr400 st xs = either (raise st . UserError) return (xPubDerivable xs.key)
@@ -2565,7 +2565,7 @@ binfoHistory st r =
       where
         t = floor (utcTimeToPOSIXSeconds (UTCTime d 0)) :: Integer
 
--- | 'getPrice', of the currency asked for, if one is.
+-- | The price of the currency asked for, if one is, or of the default one.
 priceOf :: WebState -> Maybe Text -> IO (Text, BinfoTicker)
 priceOf st asked = do
   prices <- readTVarIO st.ticker
@@ -2770,7 +2770,8 @@ binfoMultiAddr st r =
       let f = map (.balance.address)
        in HashSet.fromList . concatMap f . HashMap.elems
 
--- | 'getBinfoCount' of the number asked for, if one is.
+-- | The count of items asked for of Blockchain.info, if one is, within the
+-- limits of the server.
 binfoCount :: WebState -> Maybe Natural -> Int
 binfoCount st i =
   let limits = st.config.limits
@@ -3683,7 +3684,7 @@ data Cost
     Long
   deriving stock (Eq, Show)
 
--- | What 'withWebApplication' needs to know of a route of warpy, beside
+-- | What @withWebApplication@ needs to know of a route of warpy, beside
 -- what warpy-server knows of it ('W.RouteInfo'): its cost, which decides
 -- how it is admitted, the timing of an answer in pieces, which lasts until
 -- its last piece is sent, and whether it is a stream of events, which the
@@ -3709,7 +3710,7 @@ data Ctx = Ctx
 -- | The errors of the API ('Api.storeErrors'), with those of the handlers
 -- of the store beside 'Except': a wallet that is not in the cache yet or
 -- whose reading failed ('Unindexed'), and a transaction that another
--- replaced ('Gone'). A tip that moved under a request is thrown on, to
+-- replaced (@Gone@). A tip that moved under a request is thrown on, to
 -- 'W.around', which answers the request again.
 webErrors :: Warpy.Errors Api.ApiError
 webErrors =
@@ -3729,15 +3730,14 @@ caughtError e
   | otherwise = Nothing
 
 -- | Whether an exception says that the tip moved under a request, which is
--- then answered again ('shared').
+-- then answered again (@sharedW@ of @withWebApplication@).
 movedError :: SomeException -> Bool
 movedError e =
   isJust (fromException e :: Maybe TipMoved) || isJust (fromException e :: Maybe EntryMoved)
 
--- | Count the errors that the routes of warpy answer as the router counts
--- them ('errorResponse', 'busyResponse', 'unindexedResponse',
--- 'goneResponse'): a 429 is refused, another 4xx a client error, a 5xx a
--- server error. The 503 of @\/health@ is an answer, not an error.
+-- | Count the errors that the routes of warpy answer, as the router of the
+-- store counted them: a 429 is refused, another 4xx a client error, a 5xx
+-- a server error. The 503 of @\/health@ is an answer, not an error.
 counted :: Maybe WebMetrics -> Middleware
 counted Nothing app req respond = app req respond
 counted (Just m) app req respond = app req $ \res -> do
@@ -3750,8 +3750,8 @@ counted (Just m) app req respond = app req $ \res -> do
       | otherwise -> return ()
   respond res
 
--- | Run the handler of a route of warpy as the router runs its handlers
--- ('guarded', 'settled', and the mark of a request of a fleet): the reads
+-- | Run the handler of a route of warpy as the router of the store ran its
+-- handlers: the reads
 -- settled after it, an error of the store thrown on to be answered, any
 -- other logged with the request and answered as a 'ServerError'; and once
 -- it has answered, the tip confirmed and the request marked as answered.
@@ -3995,7 +3995,9 @@ data FellBehind = FellBehind
 
 instance Exception FellBehind
 
--- | 'eventsOpen', of a request that warpy parsed.
+-- | Open the events of a client from what its request asks, parsed by
+-- warpy: where in the log to begin, and what the client hears about from
+-- the start (its addresses, xpub, filter and whether it is quiet).
 eventsOpenWith :: WebState -> Api.EventsRequest -> IO (Either Except (Word64, TVar Watch))
 eventsOpenWith st r =
   eventsStart st r.after >>= \case

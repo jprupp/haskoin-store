@@ -101,6 +101,20 @@
   in `ScanPlanSpec`, `PlanSpec`, `AddressesPlanSpec`, `ScanSpec`,
   `ScanFilesSpec`, `AddressesSpec`, `ScanRecordsSpec` and the static
   asserts of `cbits/`: run `haskell-dev test Settled` and recompute each.
+- The web server's routes are the endpoint values of haskoin-core
+  (`Haskoin.Store.Api`), each a line of `webRoutes` of `Web.hs` with its
+  cost and typed handler: a path, a parameter, an answer or its
+  documentation changes in haskoin-core, never here. warpy-server parses
+  every parameter before the handler runs, so a 404 that a handler finds
+  comes after any 400 of the request.
+- The refusals of the web server (answers of 300 and more) are kept in
+  `test/data/wire/` and checked by "refuses every request of the corpus"
+  of `IntegrationSpec` (`Haskoin.Store.Wire`). A change of an error answer
+  fails it: run that test with `HASKOIN_WIRE_RECORD=1` and read the diff
+  of the files before committing them.
+- `Node.RpcSpec` finds the node's methods that the code calls by their
+  names, unqualified: an endpoint of the API is used qualified
+  (`Api.getBlockCount`), or it counts as a call of the node.
 
 ## The files of a node
 

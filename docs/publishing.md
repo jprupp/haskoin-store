@@ -104,8 +104,10 @@ asked again, and says that it has it.
 
 - **Nothing a client wrote is in the pool** before the node took it and
   said so.
-- **The body is bounded** before the router reads it whole, so that no
-  one can have the server hold a body of any size.
+- **The body is bounded** before warpy-server reads it whole, so that no
+  one can have the server hold a body of any size: the limit of the
+  endpoint of haskoin-core (`postTx`), twice the largest transaction of
+  the network and 4 kB more.
 - **A transaction that the store has in a block** is answered without
   asking the node.
 - **There is no breaker.** A node that does not answer makes that request

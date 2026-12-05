@@ -146,7 +146,7 @@ pieced size fetch = map (\ks -> (length ks, fetch ks)) . cut
 -- the list of all the items encoded at once. A piece may have no items.
 -- The items of each piece are encoded where it is read; whether a comma
 -- comes before them, which depends on whether an item came in the pieces
--- before, is settled in order, as 'piecesResponse' runs the pieces.
+-- before, is settled in order, as 'toPieces' hands the pieces over.
 listPieces :: (b -> Encoding) -> [(Int, IO [b])] -> IO [Piece]
 listPieces enc pieces = do
   begun <- newIORef False
