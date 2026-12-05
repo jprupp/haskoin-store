@@ -236,6 +236,17 @@ Both are bucket sorts of hashes, so the buckets are even. The address file
 is written last: it needs the bits of step 4. The coins (step 7) run
 beside it when the memory holds both: see there.
 
+The address step also lists the keys of the exact path, which the
+manifest names (`exact-keys`; [settled-api.md](settled-api.md), "Two
+scripts with one key"). Each funding record of the scan holds, beside
+the key of its script (the first 12 bytes of its SHA-256), the next 20
+bytes of the hash: 48 bytes a record, where they were 28. The records of
+one key are sorted together, so a key whose records do not all hold the
+same 20 bytes is of two scripts. A key is listed too when its record
+holds a transaction whose id another transaction has, which step 5
+finds already for the outputs that such a transaction replaced
+(`twinTxs` of `Settled.Build.Replaced`).
+
 ### 7. Coins
 
 The bits of step 4 say which outputs are unspent. This step needs them,
@@ -427,7 +438,7 @@ its most significant byte first, so that bytes sort as keys.
 | `spenders.dat` | output, by its number | 4 bytes: the number of the transaction that spends it, or none |
 | `txids`, `txids.keys` | transaction, sorted by id | 12 bytes: the first 8 of the id, and its number; the second file is the first key of each 4 kB |
 | `addresses`, `addresses.keys` | address, sorted by key | the key (the first 12 bytes of the SHA-256 of its script), its counts, what it received, its balance, its unspent outputs newest first, its history newest first |
-| `manifest` | | the names of the files, the end height, the counts, as text |
+| `manifest` | | the names of the files, the end height, the counts, the keys of the exact path, as text; version 2 (a store refuses a generation of version 1 and says to bootstrap again) |
 | `handover` | | see above |
 
 A transaction is a number of 4 bytes: its rank in the chain. A lookup in a
@@ -691,6 +702,11 @@ bootstrap ran at a low weight. It took 1.74 cores on average.
 | Load | 218 | 13 GB | 10 GB |
 | Block index | 12 | | |
 | **Whole** | **10,110 (2 h 48 min)** | 1,915 GB | 349 GB |
+
+The scan wrote funding records of 28 bytes then. They hold 20 bytes more
+since (step 5 and 6): with the 3.7 billion funding records of the chain,
+some 74 GB more written by the scan and read by the addresses, an
+estimate that no run has measured yet.
 
 The end was block 978,277 with 162,320,628 coins, and their hash was the
 one that the node gave for that block (the check then compared a hash;

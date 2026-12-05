@@ -93,6 +93,14 @@
   exception of the HTTP client, and passed when run again with the same
   seed. Its cause is not known. Run it again before taking such a failure
   for a fault of the change.
+- A change to a header of `cbits/` alone recompiles no `.c` that
+  includes it: a build kept a `haskoin_store_mark.c` of the old record
+  size, and its bootstrap failed with funding records that name no
+  transaction. Touch each `.c` that includes the header.
+- A change to the size of a record of the scan changes literal figures
+  in `ScanPlanSpec`, `PlanSpec`, `AddressesPlanSpec`, `ScanSpec`,
+  `ScanFilesSpec`, `AddressesSpec`, `ScanRecordsSpec` and the static
+  asserts of `cbits/`: run `haskell-dev test Settled` and recompute each.
 
 ## The files of a node
 

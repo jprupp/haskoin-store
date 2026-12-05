@@ -64,6 +64,9 @@ container, with a Valkey of its own when no Redis answers on port 6379
   Bitcoin, `docs/bootstrap.md`) before it follows the node; the program
   `haskoin-store-bootstrap` does the same apart. The node needs
   `coinstatsindex=1`, which the bootstrap checks its coins against.
+- **Bootstrap again a store made by an earlier build of 3.0.0**: its
+  settled files are of version 1, which a store refuses, with the advice
+  to delete its folders `db` and `settled` and start it (Changed).
 - **A node of yours needs `coinstatsindex=1`** for a store that starts
   with an empty database: the store refuses it otherwise, with the line to
   add. A store that has data does not ask it.
@@ -398,6 +401,31 @@ that the node's `-rpcwhitelist` refused one of them.
   block of a full block from the files and from the database.
 
 ### Changed
+- **A page of the history of addresses reads only its own transactions**
+  from the settled files (`addressTxs` of `Haskoin.Store.Settled.Read`,
+  `docs/settled-api.md`, "The history of an address"). The histories of
+  several addresses are joined on their transaction numbers, which are
+  in the order of the chain, a piece at a time; the offset is skipped on
+  the numbers; only the page is read for its ids. The count of
+  transactions (`multiaddr`'s `n_tx`, the count of an xpub) reads none:
+  the count of the record for one address, the distinct numbers for
+  several. On a made-up chain of 1.55 million transactions of one
+  address, a page at offset 50,000 took 2.1 ms in place of 1,021, for
+  ten addresses 25 ms in place of 16,004, and the count of one address
+  no time in place of 39 seconds. The answers are the same, byte for
+  byte; the reader of the store asks the settled files for the rest of
+  a page only (`settledRest` of `Haskoin.Store.Database.Query.Settled`).
+- **The settled files are at version 2, and list the keys of the exact
+  path** (`exact-keys` of the manifest, `docs/settled-api.md`, "Two
+  scripts with one key"): the keys that two scripts share, which the
+  address step finds by the 20 bytes of the hash of each script that a
+  funding record of the scan now holds (48 bytes in place of 28, some
+  74 GB more of temporary files on Bitcoin, an estimate), and the keys
+  of the records that hold two transactions of one id. A fold adds the
+  keys that its blocks share, and a join keeps them. A listed key is
+  answered on the exact path from the start: its balance and its count
+  are exact too. A store refuses a generation of version 1 at its start
+  and says to bootstrap again.
 - **A store that is stopped gives up the keeping of the pool**
   (`releaseLease` of `Haskoin.Store.Fleet.Lease`): the next store of the
   fleet takes it at its next turn, and the pool no longer stands still

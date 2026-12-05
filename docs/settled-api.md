@@ -52,13 +52,17 @@ not written".
 | Who spends its outputs | `SpenderKey` first, then `spenders.dat` (rule 2) | `SpenderKey` | the pool, after the chain |
 | A balance | the start of the record | plus the delta of `BalKey` (rule 3) | the summary of the pool |
 | Unspent outputs | the record, without those spent at the tip (rule 4) | `AddrOutKey`, first | first |
-| History | the record (rule 5) | `AddrTxKey`, first | first |
+| History | the numbers of the record; ids for the page only | `AddrTxKey`, first | first |
+| A count of transactions | the count of the record, or of the distinct numbers of several | `AddrTxKey` | |
 
 A list is newest first. The pool comes first, then the tip layer, then
 the settled files. Every tip entry is above every settled one, so a page
-that starts in the tip layer goes on in the settled files with the same
-offset and limit: the settled files are asked for as many entries as the
-offset and the limit together, and the page is cut once, after the join.
+of a history that starts in the tip layer goes on in the settled files:
+they are asked for what is left of the page, after the part of the
+offset that the newer layers did not hold (`settledRest` of
+`Haskoin.Store.Database.Query.Settled`). A list of unspent outputs asks
+the settled files for as many entries as the offset and the limit
+together, and is cut once, after the join.
 
 ## The routes
 
@@ -259,6 +263,61 @@ by its id answers. `Haskoin.Store.Settled.Files.TxidsSpec` holds the
 search of a range to a filter of every record, over random files whose
 ids share their first bytes, with one read at most.
 
+### The history of an address
+
+A history in the settled files is a list of transaction numbers in the
+record of the address, newest first. A number is the rank of its
+transaction in the chain, so the order of the numbers is the order of
+the store: by height, newest first, and by place in the block, last
+first. The reader skips the offset on the numbers and reads only the
+transactions of the page, for their ids
+(`Haskoin.Store.Settled.Read.addressTxs`). One address skips by rank,
+with the table of the blocks of its record. Several addresses join
+their histories on the numbers, a piece of 4,096 numbers of each at a
+time, and give each number once
+(`Haskoin.Store.Settled.Read.History`): what the join holds is a piece
+of each history, not the histories. The count of the transactions of
+one address is the count in its record, with nothing read; of several,
+the count of the distinct numbers of the join, with no transaction read
+(`addressTxCount`). The tip layer adds its part to both, as before.
+
+The reader used to give an id to every transaction of the offset, of
+each address, then sort them all: a page at offset 50,000 read 50,100
+transactions, and a count read every transaction of every address. A
+key of the exact path ("Two scripts with one key") still reads its whole
+record.
+
+Measured with `bootstrap-chain address-read STORE 3`
+(`bench-bootstrap/`), release build, on a made-up chain of regtest
+(`bootstrap-chain busy FOLDER 310 5000`, bootstrapped with a margin of 1
+block): one address has a transaction of every one of the chain, 1.55
+million, and ten addresses share them, each paid by about a fifth. The
+mean of three rounds, the files in the memory of the system, through
+the queries of a request; the read calls are those of the process for
+one round (`syscr` of `/proc/self/io`). The answers of both are the
+same, compared by a digest of each.
+
+| Question | One address, before | One address, now | Ten addresses, before | Ten addresses, now |
+| --- | --- | --- | --- | --- |
+| 100 at offset 0 | 2.0 ms, 205 | 2.1 ms, 207 | 30.1 ms, 2,026 | 6.2 ms, 244 |
+| 100 at offset 1,000 | 21.8 ms, 2,206 | 2.0 ms, 208 | 408 ms, 22,055 | 7.1 ms, 242 |
+| 100 at offset 10,000 | 199 ms, 20,230 | 2.1 ms, 208 | 4,826 ms, 202,459 | 7.4 ms, 243 |
+| 100 at offset 50,000 | 1,021 ms, 100,354 | 2.1 ms, 208 | 16,004 ms, 1,003,050 | 24.8 ms, 285 |
+| the count | 38,684 ms, 2,094,051 | 0.0 ms, 5 | 65,599 ms, 4,186,584 | 353 ms, 1,099 |
+
+The whole run held 438 MB at most before.
+
+How it is known: tested. `Haskoin.Store.Settled.ReadSpec` holds the
+pages and the counts to a model of the history (every transaction of
+the chain, its outputs and what it spends), on random chains whose
+addresses share transactions, with keys listed for the exact path at
+random, every offset and limit, zero and past the end included, starts
+at and between transactions, one and several addresses with repeats,
+and pieces of the join of 1 to 7 numbers so that short histories end
+pieces. `Haskoin.Store.Settled.Read.HistorySpec` holds the join to a
+sort, and `Haskoin.Store.Database.Query.SettledSpec` the cut of a page
+between the layers to the cut of the joined list.
+
 ### Transactions
 
 | Route | Source | Through |
@@ -363,32 +422,63 @@ attempts. But anyone can make two scripts of his own that share a key:
 2^48 attempts, a birthday search. Such two scripts share a record, whose
 totals and lists are those of both.
 
-The rule (`Haskoin.Store.Settled.Read`, "Two scripts with one key"):
+**The keys of the exact path.** Every generation lists, in its manifest,
+the keys whose record is not the history of one script (`exact-keys`,
+`Haskoin.Store.Settled.Files.Manifest`):
 
-1. Every output that a list reads is compared with the address asked by
-   its address, as the store indexes it, not by its key. The
-   transactions of a history are read anyway, to give their ids: their
-   outputs are compared too.
-2. An output with the key that pays another address shows that the
-   record is shared. The answer is then made again on the exact path:
-   every transaction of the record, with what it spends, and only what
-   pays or spends the address asked.
-3. A balance alone reads only the start of the record and is not
-   checked: for a shared record it is the sum of both addresses.
+- the keys that two scripts of the settled blocks share. The scan keeps
+  the rest of the SHA-256 of each script, 20 bytes, beside its key in
+  each funding record, and the address step compares them within each
+  key (`Haskoin.Store.Settled.Files.Address.Pack`);
+- the keys whose record holds a transaction whose id another
+  transaction has (BIP 30, two pairs on Bitcoin): the history of an
+  address gives an id once, and the count of the record counts both.
 
-How this is known: tested. The test joins the records of two addresses
-of the regtest chain under one key, with a key function in which their
-scripts collide: the unspent outputs and the history of each, and of
-both together, are those of the naive index; the balance of each is the
-sum of both.
+Every producer of a generation keeps the list. The bootstrap writes it
+(above). A fold adds the keys that its blocks make shared: for each key
+that its new outputs pay, it compares the hashes of the scripts of its
+blocks with each other, and with the script of one output of the record
+that the key already has, read in the files of the generation before it
+(`sharedBy` of `Haskoin.Store.Settled.Read`; one transaction read for
+each such key). A join keeps the list of the generation that it joins. A
+key, once listed, stays listed.
 
-What is left: a page that holds only transactions that spend from the
-other address and pay neither has no output with the key, and is not
-caught; and a balance alone is never caught. Both need the build to know
-which keys are shared: the scan would keep the whole hash of each script
-beside its key, the address step would compare them, and the manifest
-would list the shared keys. The readers would then take the exact path
-for those keys from the start.
+**The rule** (`Haskoin.Store.Settled.Read`, "Two scripts with one key"):
+
+1. A listed key is answered on the exact path from the start: every
+   transaction of the record, with what it spends, and only what pays or
+   spends the address asked. Its history, its count, its balance and its
+   unspent outputs are counted from what is kept.
+2. The record of any other key is the history of one script. Its history
+   and its count are those of the record, once one of its outputs shows
+   that the script is the address asked (`recordWitness`): an address
+   that no settled block pays can have the key of one that a block pays,
+   and then has no history.
+3. A list of unspent outputs compares each output with the address asked,
+   by its address and not by its key, and an output that pays another
+   address sends the answer to the exact path.
+4. The balance of a key that is not listed is the start of the record,
+   with no transaction read.
+
+How this is known: tested. A test joins the records of two addresses of
+the regtest chain under one key, with a key function in which their
+scripts collide, and lists the key: the history, the count, the balance
+and the unspent outputs of each, and of both together, are those of the
+naive index. The random chains of "The history of an address" list keys
+at random, so every path meets every kind of history. The build lists a
+key of two scripts and a key of two transactions of one id
+(`PackSpec`, `AddressesSpec`), and `sharedBy` lists a key that new
+outputs share, and one whose record is of another script.
+
+What is left:
+
+- The balance of an address that no settled block pays, with the key of
+  one that a block pays, is the balance of the other, as before: rule 4
+  reads no transaction.
+- A fold lists no key for a transaction of its blocks that has the id of
+  a settled one. Since BIP 34 no chain makes one: a coinbase holds its
+  height, and BIP 30 refuses an id whose outputs are not all spent. A
+  chain without BIP 34, such as a regtest that turned it off, could.
 
 ## What comes from haskoin-indexer
 
@@ -417,6 +507,7 @@ haskoin-indexer opens a node's.
 | Every route of a bootstrapped store answers as a store that imported every block from the genesis block | tested against both nodes, with three blocks in the tip layer (`Haskoin.Store.SettledApiSpec`). `expectedDifference` of the spec still excuses the routes `/token/{category}/...` and `/address/{address}/tokens` on Bitcoin Cash Node, a rule of a time when the bootstrap wrote no tokens: the bootstrap fills the token indexes now, and the excuse has not been tested to be needless |
 | A store that took over from a bootstrap, then followed a spend of a settled output and a reorganisation, answers as a store that imported every block | tested against both nodes (`Haskoin.Store.EndToEndSpec`) |
 | A shared record is answered as the rule says | tested, see "Two scripts with one key" |
+| A page of a history and a count of transactions are what the store gave when it read every transaction | tested, see "The history of an address" |
 
 The routes compared are those of the blocks, transactions and addresses
 of the chain of the node (every one of each), with pages that cross the
