@@ -1,5 +1,5 @@
 -- Note the recent blocks of a store under a lease, if the store may report:
--- reportScript in Haskoin.Store.Fleet.Redis, and mayReport and report in
+-- reportScript in Haskoin.Store.Fleet.Redis, by the rules of
 -- Haskoin.Store.Fleet.
 --
 -- KEYS: the tip, the leases, the recent blocks.

@@ -83,7 +83,6 @@ module Haskoin.Store.Node.Link
     -- * Calls
     rpcBatch,
     rpcCall,
-    chainInfo,
     bestSeen,
     seenOf,
     headerAt,
@@ -95,8 +94,6 @@ module Haskoin.Store.Node.Link
 
     -- * What the node publishes
     Heard (..),
-    hearNode,
-    ZmqEnded (..),
 
     -- * Sessions
     keepLinked,

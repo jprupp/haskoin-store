@@ -102,11 +102,8 @@ module Haskoin.Store.Follower
     followerAccept,
     followerSynced,
     followerNodeBest,
-    followerBehind,
-    followerReverted,
     followerChainView,
     storeChainView,
-    headerChainView,
   )
 where
 
@@ -116,7 +113,6 @@ import Control.Concurrent.STM
     TVar,
     atomically,
     check,
-    modifyTVar',
     newTVarIO,
     readTVar,
     readTVarIO,
@@ -126,7 +122,6 @@ import Control.Concurrent.STM
 import Control.Exception (Exception (..), SomeException, fromException, onException, throwIO)
 import Control.Monad (forM_, forever, unless, when)
 import Data.Functor ((<&>))
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe (listToMaybe)
@@ -263,12 +258,7 @@ data Follower = Follower
     recheck :: !(TVar Bool),
     -- | whether a new session of the link began since the last walk: a
     -- stop of kind 'Walked' is walked again then, whatever changed
-    relinked :: !(TVar Bool),
-    -- | how many blocks it took back since it was last in sync
-    reverts :: !(TVar Int),
-    -- | the best block of the database when 'followerReverted' was last
-    -- asked
-    lastBest :: !(IORef (Maybe BlockHash))
+    relinked :: !(TVar Bool)
   }
 
 -- | An import that failed: the walk stops, for good.
@@ -296,9 +286,7 @@ withFollower config action = do
   stopped <- newTVarIO Nothing
   recheck <- newTVarIO True
   relinked <- newTVarIO False
-  reverts <- newTVarIO 0
-  lastBest <- newIORef Nothing
-  let self = Follower {config, importer, wake, nodeBest, nodeBestSeen, stopped, recheck, relinked, reverts, lastBest}
+  let self = Follower {config, importer, wake, nodeBest, nodeBestSeen, stopped, recheck, relinked}
   startImporter importer
   withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
@@ -374,7 +362,6 @@ follow self = do
     walkFrom now =
       tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self) >>= \case
         Right (Followed back on) -> do
-          atomically (writeTVar self.reverts 0)
           clear
           when (back > 0 || on > 1) . say self LevelInfo . cs . unwords $
             ["Following the node: took", show back, "blocks back and", show on, "in"]
@@ -592,31 +579,6 @@ followerNodeBest self = do
   seen <- readTVar self.nodeBestSeen
   return ((,) <$> best <*> seen)
 
--- | How many blocks the store has to take back and in to have the node's
--- best block: those that it took back since it was last in sync, and
--- those that it lacks up to the height of the node's best block.
-followerBehind :: Follower -> IO Int
-followerBehind self = do
-  back <- readTVarIO self.reverts
-  tip <- storeTip self
-  node <- readTVarIO self.nodeBest
-  let ahead = maybe 0 (\n -> max 0 (fromIntegral n.height - fromIntegral tip.height)) node
-  return (back + ahead)
-
--- | Whether the store took back a block since this was last asked: the
--- best block of the database then is no block of its chain now. A block
--- taken back is kept, and marked as off the chain ('main').
-followerReverted :: Follower -> IO Bool
-followerReverted self = do
-  let db = self.importer.config.db
-  best <- Q.getBestBlock db
-  was <- readIORef self.lastBest
-  writeIORef self.lastBest best
-  case (was, best) of
-    (Just old, Just new)
-      | old /= new -> maybe True (not . (.main)) <$> Q.getBlock db old
-    _ -> return False
-
 -- | The tip of the store.
 storeTip :: Follower -> IO Tip
 storeTip self = do
@@ -659,7 +621,6 @@ walking self since =
         runImport self.importer net (`revertBlock` h) >>= \case
           Left e -> throwIO (ImportFailed e)
           Right () -> do
-            atomically (modifyTVar' self.reverts (+ 1))
             -- as after an import: the member first, then whoever listens
             Q.getBestBlock db >>= mapM_ (\b -> cfg.onBest b >> publish (StoreBestBlock b) cfg.pub),
       import' = \t (blk, places) -> do

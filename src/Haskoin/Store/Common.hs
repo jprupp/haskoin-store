@@ -30,12 +30,10 @@
 module Haskoin.Store.Common
   ( Limits (..),
     Limit,
-    DeriveAddr,
     Start (..),
     StoreRead (..),
     StoreEvent (..),
     Replaced (..),
-    replacedKept,
     getActiveBlock,
     getActiveTxData,
     notDeleted,
@@ -60,10 +58,8 @@ module Haskoin.Store.Common
     txRefKey,
     unspentKey,
     deOffset,
-    applyLimits,
     applyLimitsC,
     applyLimit,
-    applyLimitC,
     sortTxs,
     sortTxsWith,
     nub',
@@ -278,7 +274,7 @@ data StoreRead = StoreRead
     -- | unspent outputs that hold tokens of a category, newest first
     getTokenUnspents :: TxHash -> Limits -> IO [Unspent],
     -- | what is kept of a transaction that a block of the main chain
-    -- replaced, if it did in the last 'replacedKept' blocks
+    -- replaced, if it did in the last 2016 blocks
     getReplaced :: TxHash -> IO (Maybe Replaced)
   }
 
@@ -293,7 +289,7 @@ data StoreRead = StoreRead
 -- transaction won, and in which block.
 --
 -- The pool that the stores of a fleet share keeps it as the tip moves past
--- the block, for 'replacedKept' blocks, the same for all of them
+-- the block, for 2016 blocks, the same for all of them
 -- ('Haskoin.Store.Fleet.Pool.Decide.advance').
 -- Stores before version 1.16.0 kept it with the chain, from their own
 -- mempools: nothing writes those records any more, and the import and the
@@ -310,13 +306,6 @@ data Replaced = Replaced
 instance Serialize Replaced where
   put r = put r.by >> put r.height
   get = Replaced <$> get <*> get
-
--- | Blocks for which a t'Replaced' is kept: 2016, two weeks of blocks of ten
--- minutes, as long as the nodes keep a transaction in their mempool by
--- default (@-mempoolexpiry@, 336 hours). A wallet that has not looked for
--- two weeks finds the transaction unknown.
-replacedKept :: BlockHeight
-replacedKept = 2016
 
 -- | Data of a block, or 'Nothing' if it is unknown or not in the main chain.
 getActiveBlock :: StoreRead -> BlockHash -> IO (Maybe BlockData)
@@ -606,14 +595,6 @@ data StoreEvent
     -- because it was replaced or a conflicting transaction was confirmed
     StoreMempoolDelete !TxHash
 
--- | Apply the offset and limit of t'Limits' to a list. The start is ignored.
-applyLimits :: Limits -> [a] -> [a]
-applyLimits Limits {..} = applyLimit limit . applyOffset offset
-
--- | Drop the first items of a list.
-applyOffset :: Offset -> [a] -> [a]
-applyOffset = drop . fromIntegral
-
 -- | Keep the first items of a list; @0@ keeps them all.
 applyLimit :: Limit -> [a] -> [a]
 applyLimit 0 = id
@@ -635,7 +616,7 @@ deOffset l = case l.limit of
 applyLimitsC :: (Monad m) => Limits -> ConduitT i i m ()
 applyLimitsC Limits {..} = applyOffsetC offset >> applyLimitC limit
 
--- | Conduit version of 'applyOffset'.
+-- | Drop the offset of t'Limits' from a stream.
 applyOffsetC :: (Monad m) => Offset -> ConduitT i i m ()
 applyOffsetC = dropC . fromIntegral
 

@@ -40,7 +40,6 @@ module Haskoin.Store.Fleet.Lease
   ( Lease (..),
     holdLease,
     releaseLease,
-    keeperKey,
   )
 where
 

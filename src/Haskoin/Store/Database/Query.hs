@@ -48,11 +48,8 @@ module Haskoin.Store.Database.Query
     getTokBal,
     getAddressTokens,
     getCategoryHolders,
-    getCategoryTxs,
-    getCategoryUnspents,
     getBalances,
     getUnspent,
-    getUnspents,
     getAddressTxs,
     getAddressesTxs,
     getAddressUnspents,
@@ -133,8 +130,6 @@ import Haskoin
     OutPoint (..),
     Tx (..),
     TxHash,
-    eitherToMaybe,
-    scriptToAddressBS,
   )
 import Haskoin.Store.Common
   ( Limits (..),
@@ -353,15 +348,6 @@ getUnspent r p =
       count r $ \s -> incrementCounter s.dataUnspentCount 1
       return (Just (valToUnspent r.net p val))
 
--- | Unspent outputs, in the order of the outpoints, read with one
--- multi-get: 'getUnspent' for each.
-getUnspents :: DatabaseReader -> [OutPoint] -> IO [Maybe Unspent]
-getUnspents _ [] = return []
-getUnspents r ps = do
-  vals <- retrieveManyCF r (unspentCF r.db) (map UnspentKey ps)
-  count r $ \s -> incrementCounter s.dataUnspentCount (length (catMaybes vals))
-  return (zipWith (\p -> fmap (valToUnspent r.net p)) ps vals)
-
 -- | Transactions of an address, newest first.
 getAddressTxs :: DatabaseReader -> Address -> Limits -> IO [TxRef]
 getAddressTxs r a limits = do
@@ -483,40 +469,6 @@ getCategoryHolders r c limits =
         .| concatMapC (\case (HolderKey _ a, v) -> [(a, v)]; _ -> [])
         .| applyLimitsC limits
         .| sinkList
-
--- | Transactions that moved tokens of a category, in the chain, newest
--- first, from a block or a transaction as for an address.
-getCategoryTxs :: DatabaseReader -> TxHash -> Limits -> IO [TxRef]
-getCategoryTxs r c limits =
-  withIterCFStat r (catTxCF r.db) (CatTxKeyC c) $ \it ->
-    runConduit $
-      from it .| concatMapC (\case (CatTxKey _ t, ()) -> [t]; _ -> []) .| applyLimitsC limits .| sinkList
-  where
-    from it = case limits.start of
-      Nothing -> scan it (CatTxKeyC c)
-      Just (AtBlock bh) -> scanFrom it (CatTxKeyC c) (CatTxKeyB c (BlockRef bh maxBound))
-      Just (AtTx txh) ->
-        lift (getTxRecord r txh) >>= \case
-          Just TxData {block = b@BlockRef {}} -> scanFrom it (CatTxKeyC c) (CatTxKeyB c b)
-          _ -> return ()
-
--- | Unspent outputs that hold tokens of a category, in the chain, newest
--- first, from a block or a transaction as for an address.
-getCategoryUnspents :: DatabaseReader -> TxHash -> Limits -> IO [Unspent]
-getCategoryUnspents r c limits =
-  withIterCFStat r (catOutCF r.db) (CatOutKeyC c) $ \it ->
-    runConduit $
-      from it .| concatMapC (\case (CatOutKey _ b p, v) -> [unspent b p v]; _ -> []) .| applyLimitsC limits .| sinkList
-  where
-    unspent block outpoint (OutVal value script) =
-      Unspent {block, outpoint, value, script, address = eitherToMaybe (scriptToAddressBS r.net script)}
-    from it = case limits.start of
-      Nothing -> scan it (CatOutKeyC c)
-      Just (AtBlock bh) -> scanFrom it (CatOutKeyC c) (CatOutKeyB c (BlockRef bh maxBound))
-      Just (AtTx txh) ->
-        lift (getTxRecord r txh) >>= \case
-          Just TxData {block = b@BlockRef {}} -> scanFrom it (CatOutKeyC c) (CatOutKeyB c b)
-          _ -> return ()
 
 -------------------------------------------------------------------------------
 -- Extended public keys

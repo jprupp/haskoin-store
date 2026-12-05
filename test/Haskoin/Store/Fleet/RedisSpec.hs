@@ -14,6 +14,7 @@ module Haskoin.Store.Fleet.RedisSpec
     address,
     timeOf,
     poolSpends,
+    fleetCommit,
   )
 where
 
@@ -30,13 +31,13 @@ import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (sort, sortOn)
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
-import Haskoin.Store.Fleet (Time, empty, live, mayReport, move, report)
+import Haskoin.Store.Fleet (Fleet (..), Time, live)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Lease (Lease (..), holdLease, releaseLease)
 import Haskoin.Store.Fleet.PoolSums qualified as P
@@ -49,6 +50,59 @@ import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.Podman (ContainerSpec (..), containerName, podman, withContainer)
 import Test.QuickCheck
 import System.Timeout (timeout)
+
+-- | 'fleetCommitTelling' that tells nothing.
+fleetCommit ::
+  Redis.Connection ->
+  FleetKeys ->
+  Int ->
+  Maybe Time ->
+  ByteString ->
+  Maybe ByteString ->
+  ByteString ->
+  Maybe PoolChange ->
+  [ByteString] ->
+  ByteString ->
+  IO Moved
+fleetCommit = fleetCommitTelling (\_ -> return ())
+
+-- | Of these transactions, which the pool has.
+fleetSettled :: Redis.Connection -> FleetKeys -> [ByteString] -> IO [Bool]
+fleetSettled _ _ [] = return []
+fleetSettled conn keys ts =
+  either (error . show) (map isJust) <$> Redis.runRedis conn held
+  where
+    held :: Redis.Redis (Either Redis.Reply [Maybe ByteString])
+    held = Redis.sendRequest ("ZMSCORE" : keys.prefix <> "pool:time" : ts)
+
+-- | The rules of the fleet tip that @report.lua@ and the move of
+-- @fleetCommit@ carry out, as the model that the property \"does what the
+-- rules say\" compares them with. A fleet that no store has joined:
+empty :: Fleet s b
+empty = Fleet {tip = Nothing, reports = Map.empty}
+
+-- | Whether a store may report: it has a view of the tip, there is no tip
+-- yet, or no other store is live.
+mayReport :: (Ord s) => Time -> s -> (b -> Bool) -> Fleet s b -> Bool
+mayReport now store has fleet =
+  maybe True has fleet.tip || Map.null (Map.delete store (live now fleet))
+
+-- | Note the recent blocks of a store, newest first, under a lease.
+report :: (Ord s) => Time -> Time -> s -> [b] -> Fleet s b -> Fleet s b
+report now lease store blocks fleet =
+  Fleet {tip = fleet.tip, reports = Map.insert store F.Report {recent = blocks, expires = now + lease} fleet.reports}
+
+-- | What became of an attempt to move the tip.
+data Move s b = Moves !(Fleet s b) | Keeps | Beaten
+
+-- | Move the tip to the block that the live stores agree on, given the tip
+-- that the caller saw.
+move :: (Eq b) => Time -> Maybe b -> Fleet s b -> Move s b
+move now seen fleet
+  | seen /= fleet.tip = Beaten
+  | otherwise = case F.agreed now fleet of
+      Just b | Just b /= fleet.tip -> Moves Fleet {tip = Just b, reports = fleet.reports}
+      _ -> Keeps
 
 -- | A step of a fleet of three stores with blocks numbered from 0 to 9.
 data Step
@@ -370,11 +424,11 @@ spec = do
         let seen = maybe model.tip (Just . block) wrong
             agreed = F.agreed now model
             (expected, model') = case move now seen model of
-              F.Moved next -> (maybe Stays MovedTo next.tip, next)
-              F.Stays
+              Moves next -> (maybe Stays MovedTo next.tip, next)
+              Keeps
                 | Just _ <- agreed -> (Stays, model)
                 | otherwise -> (Raced, model)
-              F.Raced -> (Raced, model)
+              Beaten -> (Raced, model)
         fleetCommit conn keys 4 (Just now) "a" seen (fromMaybe (block 99) agreed) (Just nothing) [] ""
           `shouldReturn` expected
         same conn keys now model'

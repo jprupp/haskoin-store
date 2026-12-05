@@ -527,7 +527,7 @@ Not known:
 | I1 | The tip, the pool and the cache's tip change only together | one decision, `advance`, carried out in one step |
 | I2 | Each input of a transaction of the pool spends an output of the pool, or one unspent at the tip. An output has one spender. Every unconfirmed parent of a transaction of the pool is in the pool | the offer reads the tip that it was judged at, in the same step |
 | I3 | The tip moves only to a block that every live store has a view of | `report.lua` takes a report only from a store with a view of the tip, or alone; `advance` reads the agreed block |
-| I4 | The pool is emptied only when no live store could say the way | `advance` empties it for a way that the caller does not know only if the caller is the one live store (`mayEmptyAlone`), and only a store whose report was taken moves the tip |
+| I4 | The pool is emptied only when no live store could say the way | `advance` empties it for a way that the caller does not know only if the caller is the one live store, and only a store whose report was taken moves the tip |
 | I5 | A store keeps a view of the tip while it is live | `prune` decides what to keep in the STM transaction that lets views go, and a block joins the recent ones before its view is taken |
 
 ### The member's own state
@@ -694,7 +694,7 @@ timing, with its values, or the bound of something that sends no signal.
 | GHC's figures for StatsD | `Runtime` | 1 s, only with StatsD | the period at which the client flushes |
 | Prices | `price` | 90 s (`--ticker-refresh`) | the ticker sends nothing |
 | A failed connection | the subscriber of Redis, `memberEvents`, `supervised` | 1 to 5 s after a failure | how soon to try again |
-| One call of Redis | pings, `memberTip`, `memberSettled`, startup | 2 to 6 s | a bound on one call, never a period |
+| One call of Redis | pings, `memberTip`, startup | 2 to 6 s | a bound on one call, never a period |
 
 The read of the fleet's events (`memberEvents`) and the subscriber of
 Redis's announcements wait in Redis without end. What ends them when

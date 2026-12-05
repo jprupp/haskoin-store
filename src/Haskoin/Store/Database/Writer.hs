@@ -95,8 +95,6 @@ module Haskoin.Store.Database.Writer
     -- * Reading ahead
     readsAhead,
     readAheadUnspents,
-    readAheadBalances,
-    readAheadSpenders,
 
     -- * Timing the import of a block
     BlockTimes (..),
@@ -927,31 +925,6 @@ readAheadUnspents w ps = readAhead w (.unspents) ps $ \new -> do
   return found
   where
     db = w.reader.db
-
--- | Read balances ahead of the reads of the batch. The import of a block
--- does not need it any more, as it changes balances without reading them
--- ('mergeBalance'): it is for rules that read them.
-readAheadBalances :: Writer -> [Address] -> IO ()
-readAheadBalances w as = readAhead w (.balances) as $ \new -> do
-  Q.count w.reader $ \s -> incrementCounter s.dataBalanceCount (length new)
-  readMany db (balanceCF db) BalKey (\a -> fmap (valToBalance a . decoded)) new
-  where
-    db = w.reader.db
-
--- | Read ahead the spenders in the chain of the groups of outputs that
--- these outputs are in: what 'getChainSpender' and 'insertSpender' read
--- for each of them. The import of a block does not need it: it adds
--- spenders without reading them ('mergeSpender'), and does not ask who
--- spends an output in the chain, as a mined block is not validated
--- ('Haskoin.Store.Logic.importBlock'). It is for rules that read
--- them.
-readAheadSpenders :: Writer -> [OutPoint] -> IO ()
-readAheadSpenders w ps =
-  readAhead w (.spenders) [(p.hash, p.index `div` spenderGroup) | p <- ps] $
-    readMany db (spenderCF db) (uncurry SpenderKey) (\_ -> maybe IntMap.empty (group . decoded))
-  where
-    db = w.reader.db
-    group (SpenderVal m) = m
 
 -------------------------------------------------------------------------------
 -- Timing the import of a block

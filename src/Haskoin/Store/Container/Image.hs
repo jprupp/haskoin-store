@@ -88,7 +88,6 @@ module Haskoin.Store.Container.Image
     base,
     nodeRecipe,
     valkeyRecipe,
-    recipeImage,
     entrypoint,
 
     -- * Building

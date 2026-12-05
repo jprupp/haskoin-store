@@ -13,7 +13,6 @@ import Haskoin (Address (..), OutPoint (..), TxHash (..), ripemd160, sha256)
 import Haskoin.Store.Common
   ( Limits (..),
     applyLimit,
-    applyLimits,
     applyLimitsC,
     deOffset,
     joinDescStreams,
@@ -191,6 +190,11 @@ instance Arbitrary TxStreams where
       ref i = do
         b <- oneof [MemRef <$> choose (1, 3), BlockRef <$> choose (1, 3) <*> pure (fromIntegral i)]
         return TxRef {block = b, txid = TxHash (sha256 (encode i))}
+
+-- | Apply the offset and limit of t'Limits' to a list, as the store did
+-- before it paged with conduits. The start is ignored.
+applyLimits :: Limits -> [a] -> [a]
+applyLimits l = applyLimit l.limit . drop (fromIntegral l.offset)
 
 -- | The paging of xpub unspent outputs before 'mergeDescGroups': the first
 -- offset plus limit items of each stream, all sorted, then the page.

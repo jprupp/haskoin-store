@@ -169,10 +169,8 @@ module Haskoin.Store.Mirror
     defaultRoom,
     defaultBatch,
     chainOf,
-    roomOf,
     batchOf,
     limit,
-    namedRoom,
 
     -- * The machine
     Mirror,
@@ -287,10 +285,6 @@ defaultBatch = 1000
 -- | The node of a configuration.
 chainOf :: Config -> Chain
 chainOf c = c.chain
-
--- | The room of a configuration.
-roomOf :: Config -> Int
-roomOf c = c.room
 
 -- | The most ids in one fetch of a configuration.
 batchOf :: Config -> Int

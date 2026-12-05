@@ -91,7 +91,6 @@ module Haskoin.Store.Fleet.Atomic
     area,
     areaPrefix,
     areaIndex,
-    queryKey,
     opKey,
 
     -- * Decisions

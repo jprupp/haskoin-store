@@ -36,7 +36,6 @@ module Haskoin.Store.Mirror.Capped
     empty,
     capacity,
     size,
-    isFull,
     member,
     lookup,
     insert,

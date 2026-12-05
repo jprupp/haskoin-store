@@ -73,7 +73,6 @@ module Haskoin.Store.Exception
     catchAny,
     handleAny,
     tryAny,
-    isSyncException,
 
     -- * Cleanups that run to their end
     bracket,

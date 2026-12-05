@@ -50,7 +50,7 @@
 -- four more bytes. An offer says which tip the store checked the
 -- transaction against, and is turned away if the tip has moved since: what
 -- was unspent at one block may be spent at the next. Moving the tip and
--- changing the pool for the blocks in between is one step ('fleetCommit'),
+-- changing the pool for the blocks in between is one step ('fleetCommitTelling'),
 -- so that no request finds a block without what it did to the pool.
 --
 -- A transaction comes with what it does at each address, a t'PoolEntry'
@@ -89,7 +89,6 @@ module Haskoin.Store.Fleet.Redis
     poolWithdrawGone,
     poolLeaving,
     poolTakeOut,
-    fleetCommit,
     fleetCommitTelling,
     Attempt (..),
     fleetRestart,
@@ -100,8 +99,6 @@ module Haskoin.Store.Fleet.Redis
     poolRead,
     TipMoved (..),
 
-    -- * What is settled
-    fleetSettled,
 
     -- * The end of a move
     Cleared,
@@ -126,7 +123,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.FileEmbed (embedFile, makeRelativeToProject)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
@@ -170,7 +167,7 @@ fleetKeys prefix size =
 -- | Report the recent blocks of a store, newest first, under a lease of so
 -- many milliseconds, given the blocks that the store has views of. Says
 -- whether the report was taken: it is not when the store has no view of the
--- tip and another store is live ('Haskoin.Store.Fleet.mayReport').
+-- tip and another store is live (@report.lua@).
 fleetReport :: Connection -> FleetKeys -> Maybe Time -> Time -> ByteString -> [ByteString] -> [ByteString] -> IO Bool
 fleetReport conn keys clock term store blocks views =
   (== 1) <$> run conn (evalScript reportScript (scriptKeys keys) args :: Redis (Either Reply Integer))
@@ -230,28 +227,6 @@ poolTakeOut conn keys tsize ts = do
   when (n > 0) (announceCleared conn keys)
   return n
 
--- | Of these transactions, which are settled: those that the pool has.
---
--- A node names a transaction because it has it, and the pool is to have
--- what the nodes of its stores have. So a transaction that a node names
--- and that the pool has not is fetched and offered, whatever became of it
--- before: the pool, with the chain as the store has it, then says what it
--- is ('Haskoin.Store.Fleet.Member.memberOffer').
---
--- The fleet kept a set of what its pool had decided on, once, the newest
--- hundred thousand (@fleet:seen@), and what was in it counted as settled
--- too, so that no store fetched it again. A transaction that was
--- remembered and that the pool did not have was then never fetched,
--- whichever way it had come to that: a server did not take a transaction
--- that its own node held for hours, and read the whole mempool of the
--- node again without taking it. The set is no longer kept.
-fleetSettled :: Connection -> FleetKeys -> [ByteString] -> IO [Bool]
-fleetSettled _ _ [] = return []
-fleetSettled conn keys ts = map isJust <$> run conn held
-  where
-    held :: Redis (Either Reply [Maybe ByteString])
-    held = R.sendRequest ("ZMSCORE" : keys.prefix <> "pool:time" : ts)
-
 -- | Move the tip to a block and bring the pool and the cache of extended
 -- public keys there, in one step: the commit of a move of the tip. Given
 -- the tip that the caller saw, the block, which must be the one that the
@@ -276,23 +251,8 @@ fleetSettled conn keys ts = map isJust <$> run conn held
 -- a new version and the cache is at the new tip, in the same script. The
 -- answer is 'Raced' if another move of the cache is under way, or if the
 -- store's was aborted.
-fleetCommit ::
-  Connection ->
-  FleetKeys ->
-  Int ->
-  Maybe Time ->
-  -- | the name of the store that moves the tip: without a change of the
-  -- pool, it empties the pool only if it is the one store that is live
-  ByteString ->
-  Maybe ByteString ->
-  ByteString ->
-  Maybe PoolChange ->
-  [ByteString] ->
-  ByteString ->
-  IO Moved
-fleetCommit = fleetCommitTelling (\_ -> return ())
-
--- | 'fleetCommit', telling of each time that the move was decided what
+--
+-- The first argument is told of each time that the move was decided what
 -- that cost and, if it was not carried out, which question had another
 -- answer by then ('transactTelling'): what a store says of a tip that
 -- does not move, or moves slowly.
@@ -538,8 +498,8 @@ run conn f =
     Right x -> return x
     Left e -> fail ("Redis error: " <> show e)
 
--- | 'Haskoin.Store.Fleet.mayReport' and 'Haskoin.Store.Fleet.report' in one
--- step.
+-- | Whether a store may report, and its report, in one step: the rules of
+-- "Haskoin.Store.Fleet".
 reportScript :: Script
 reportScript = script $(makeRelativeToProject "src/Haskoin/Store/Fleet/lua/report.lua" >>= embedFile)
 {-# NOINLINE reportScript #-}

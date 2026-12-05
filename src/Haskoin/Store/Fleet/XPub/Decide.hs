@@ -45,7 +45,6 @@ module Haskoin.Store.Fleet.XPub.Decide
     cacheKeys,
     Addition (..),
     Piece (..),
-    Row,
     Began (..),
     Step (..),
     build,

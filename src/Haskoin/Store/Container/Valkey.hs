@@ -43,8 +43,6 @@
 module Haskoin.Store.Container.Valkey
   ( ValkeyConfig (..),
     Valkey (..),
-    startValkey,
-    stopValkey,
     withValkey,
   )
 where

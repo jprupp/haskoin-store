@@ -19,7 +19,7 @@ import Haskoin.Store.Fleet.DecideSpec (Dump, everything, indexKeys, indexed)
 import Haskoin.Store.Fleet.Oracle
 import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis
-import Haskoin.Store.Fleet.RedisSpec (address, block, inPart, out, parts, txOf, wipedAfter, withRedis)
+import Haskoin.Store.Fleet.RedisSpec (address, block, fleetCommit, inPart, out, parts, txOf, wipedAfter, withRedis)
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.Integration.Image (podmanReady)
 import Test.Hspec

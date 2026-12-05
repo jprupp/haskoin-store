@@ -41,14 +41,12 @@ module Haskoin.Store.Web.Publish
     Direct (..),
     Held (..),
     publish,
-    maxTxSize,
   )
 where
 
 import Data.Text (Text)
 import Haskoin (Tx, TxHash, txHash, txHashToHex)
 import Haskoin.Store.Log (LogLevel (..))
-import Haskoin.Transaction.Judge (maxTxSize)
 
 -- | Whether the store has a transaction, and where.
 data Held

@@ -28,7 +28,6 @@
 module Haskoin.Store.Web.Preparing
   ( PreparingWeb (..),
     preparingHealth,
-    preparingApp,
     servePreparing,
   )
 where

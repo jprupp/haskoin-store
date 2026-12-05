@@ -37,13 +37,9 @@ module Haskoin.Store.XPub
     noBudget,
 
     -- * Prices
-    addressPrice,
-    entryPrice,
-    bodyPrice,
     indexCost,
 
     -- * Keeping up with the store
-    txAddresses,
 
     -- * Eviction in Redis
     greedyLua,
@@ -52,23 +48,14 @@ where
 
 import Control.Exception (Exception)
 import Data.ByteString (ByteString)
-import Data.Either (rights)
 import Data.FileEmbed (embedFile, makeRelativeToProject)
-import Data.IntMap.Strict qualified as IntMap
-import Data.List (nub)
 import Data.Word (Word32)
 import Haskoin
-  ( Address,
-    Network,
-    Tx (..),
-    TxHash,
-    TxOut (..),
-    scriptToAddressBS,
+  ( TxHash,
   )
 import Haskoin.Store.Common (Limits (..))
 import Haskoin.Store.Data
-  ( Prev (..),
-    TxData (..),
+  ( TxData (..),
     TxRef (..),
     XPubBal (..),
     XPubSpec,
@@ -167,14 +154,6 @@ indexCost ::
   Int
 indexCost addrs txs utxos bods =
   addressPrice * addrs + entryPrice * (txs + utxos) + bodyPrice * bods
-
--- | Addresses that a transaction spends from or pays to: those whose cached
--- xpubs it changes.
-txAddresses :: Network -> TxData -> [Address]
-txAddresses net td =
-  nub . rights $
-    map (scriptToAddressBS net . (.script)) (IntMap.elems td.prevs)
-      <> map (scriptToAddressBS net . (.script)) td.tx.outputs
 
 -- | GreedyDual for the caches of xpubs in Redis, as Lua functions that the
 -- scripts which evict or mark a use start with: @greedy_use@, which gives

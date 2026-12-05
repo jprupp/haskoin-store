@@ -81,7 +81,7 @@ The store that moves the fleet tip brings the cache along:
 1. It writes the cache's part first, in pieces (`cacheBegin`, then
    `cachePieces`). Each piece marks the entries that it touches.
 2. One step moves the pool, the fleet tip and the cache's tip together
-   (`fleetCommit`, the decision `advance`). It gives every marked entry
+   (`fleetCommitTelling`, the decision `advance`). It gives every marked entry
    a new version and clears the marks. When the move only adds blocks,
    the pool's part of the step is to say which transactions are leaving.
 

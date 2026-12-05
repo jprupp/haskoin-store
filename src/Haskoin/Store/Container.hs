@@ -112,7 +112,6 @@ module Haskoin.Store.Container
     Protections (..),
     NoPidsLimit (..),
     pidsLimit,
-    securityOptions,
 
     -- * Owned containers
     Launch (..),
@@ -120,13 +119,11 @@ module Haskoin.Store.Container
     launch,
     release,
     awaitExit,
-    lastLines,
 
     -- * Directories
     Lock,
     lockDirectory,
     unlockDirectory,
-    lockFile,
     removeStale,
     label,
     containerName,
@@ -1051,10 +1048,6 @@ awaitExit r = do
   void (waitCatch r.reader)
   close r.held
   return code
-
--- | The last lines that the container printed, up to forty.
-lastLines :: Running -> IO [Text]
-lastLines r = toList <$> readIORef r.tail
 
 -- | The lock of a run directory, held by the store that owns its
 -- containers.

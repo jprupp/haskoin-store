@@ -54,7 +54,6 @@ spec = describe "a batch of writes" $ do
         batch db $ \w -> do
           -- one that the database has, one that it has not
           readAheadUnspents w [(coin 1).outpoint, (coin 2).outpoint]
-          readAheadBalances w [address 1, address 2]
           getUnspent w (coin 1).outpoint `shouldReturn` Just (coin 1)
           getUnspent w (coin 2).outpoint `shouldReturn` Nothing
           getBalance w (address 1) `shouldReturn` Just (balanceOf 1 10)
@@ -65,7 +64,6 @@ spec = describe "a batch of writes" $ do
           setBalance w (balanceOf 2 30)
           -- reading ahead again changes nothing either
           readAheadUnspents w [(coin 1).outpoint, (coin 2).outpoint]
-          readAheadBalances w [address 1, address 2]
           getUnspent w (coin 1).outpoint `shouldReturn` Nothing
           getUnspent w (coin 2).outpoint `shouldReturn` Just (coin 2)
           getBalance w (address 1) `shouldReturn` Just (balanceOf 1 20)
@@ -78,19 +76,6 @@ spec = describe "a batch of writes" $ do
         Q.getUnspent db (coin 2).outpoint `shouldReturn` Just (coin 2)
         Q.getUnspent db (coin 3).outpoint `shouldReturn` Just (coin 3)
         Q.getBalance db (address 1) `shouldReturn` Just (balanceOf 1 20)
-
-    it "reads the groups of spenders ahead, and adds to them" $
-      withDB $ \db -> do
-        let made = TxHash (sha256 ("made" :: ByteString))
-            spender i = Spender (TxHash (sha256 (encode i))) i
-        batch db $ \w -> insertSpender w (OutPoint made 1) (spender 1)
-        batch db $ \w -> do
-          readAheadSpenders w [OutPoint made 2, OutPoint made 40]
-          insertSpender w (OutPoint made 2) (spender 2)
-          insertSpender w (OutPoint made 40) (spender 40)
-          getChainSpender w (OutPoint made 1) `shouldReturn` Just (spender 1)
-        Q.getChainSpenders db made
-          `shouldReturn` IntMap.fromList [(1, spender 1), (2, spender 2), (40, spender 40)]
 
     it "gives the same answers without the cache" $
       withDB $ \db -> do

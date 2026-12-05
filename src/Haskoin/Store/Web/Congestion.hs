@@ -136,7 +136,6 @@ module Haskoin.Store.Web.Congestion
     -- * The probes
     Probe,
     withProbes,
-    nap,
     Delays (..),
     delays,
     lateness,

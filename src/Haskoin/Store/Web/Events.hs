@@ -70,7 +70,6 @@
 module Haskoin.Store.Web.Events
   ( -- * Log
     EventLog,
-    Happened (..),
     Entry (..),
     Seen (..),
     seenOf,
@@ -79,6 +78,7 @@ module Haskoin.Store.Web.Events
     eventsEnd,
     eventsAfter,
     readEvents,
+    Happened (..),
     logLength,
     logWeight,
 
@@ -89,7 +89,6 @@ module Haskoin.Store.Web.Events
     relevant,
     command,
     maxWatchAddresses,
-    maxWatchXPubs,
   )
 where
 

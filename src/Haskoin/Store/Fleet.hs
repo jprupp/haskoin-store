@@ -33,7 +33,7 @@
 -- = The rules
 --
 -- * __A store reports its recent blocks__, newest first, under a lease that
---   it has to renew ('report'). A store that dies or hangs stops counting
+--   it has to renew (@fleetReport@ of "Haskoin.Store.Fleet.Redis"). A store that dies or hangs stops counting
 --   when its lease runs out, and holds nobody up. It reports only the blocks
 --   that it still has a view of: a view that was let go cannot be had again,
 --   and the model test found at once what happens when the tip moves to such
@@ -41,12 +41,13 @@
 --   tip back for as long as it renews its lease, so a store stops reporting
 --   when its own health checks fail.
 --
--- * __A store reports only if it has a view of the fleet tip__ ('mayReport').
+-- * __A store reports only if it has a view of the fleet tip__ (the same
+--   @fleetReport@).
 --   One that is catching up, or that just started, would otherwise pull the
 --   tip back to an older block, or to one that it alone has.
 --
 -- * __The tip moves to the newest block that every live store reported__
---   ('agreed', 'move'). Any store may move it. The move is a compare and
+--   ('agreed', @fleetCommitTelling@). Any store may move it. The move is a compare and
 --   set, so two stores that try at once do the same thing once. The store
 --   that moves it also says what the blocks in between did to the shared
 --   mempool; what happens when it cannot is with the mempool, in
@@ -58,7 +59,7 @@
 --   view that it is asked for.
 --
 -- * __A store that does not have a view of the tip does not answer from
---   another block__ ('answer'). It was away for longer than its lease, and
+--   another block__. It was away for longer than its lease, and
 --   says that it is behind until it has caught up.
 --
 -- A reorganisation needs no rule of its own. The tip is a block, not a
@@ -72,23 +73,13 @@ module Haskoin.Store.Fleet
     Fleet (..),
     Report (..),
     Time,
-    empty,
-
-    -- * Reporting
-    mayReport,
-    report,
     live,
-    mayEmptyAlone,
 
     -- * Moving the tip
     agreed,
-    Move (..),
-    move,
 
     -- * In a store
     keep,
-    Answer (..),
-    answer,
 
     -- * When a store takes a turn
     Wake (..),
@@ -126,43 +117,9 @@ data Fleet s b = Fleet
   }
   deriving (Eq, Show)
 
--- | A fleet that no store has joined.
-empty :: Fleet s b
-empty = Fleet {tip = Nothing, reports = Map.empty}
-
 -- | The reports whose lease has not run out.
 live :: Time -> Fleet s b -> Map s (Report b)
 live now fleet = Map.filter ((> now) . (.expires)) fleet.reports
-
--- | Whether a store may report, given a test for the blocks that it has a
--- view of. It may when it has a view of the tip. It also may when there is
--- no tip yet, or when no other store is live: then there is nobody to
--- disagree with, and a fleet whose stores were all away has to be able to
--- start again.
-mayReport :: (Ord s) => Time -> s -> (b -> Bool) -> Fleet s b -> Bool
-mayReport now store has fleet =
-  maybe True has fleet.tip || Map.null (Map.delete store (live now fleet))
-
--- | Whether a store that cannot say what the blocks between the tip and
--- the block that the stores agree on did, because it does not have the
--- tip, may empty the pool to move there: only if it is the one store that
--- is live. Another that is live may know the way; and a store that is not
--- live, whose report was refused, is behind the others and knows least.
--- 'Haskoin.Store.Fleet.Pool.Decide.advance' checks the same in the step
--- that empties the pool.
---
--- One store live was the rule once, whichever store it was: a store that
--- came back behind the tip, with its report refused, emptied the pool of
--- the one other store, which knew the way.
-mayEmptyAlone :: (Eq s) => Time -> s -> Fleet s b -> Bool
-mayEmptyAlone now store fleet = Map.keys (live now fleet) == [store]
-
--- | Note the recent blocks of a store, newest first, under a lease of some
--- length. The store must have checked 'mayReport' against the same state:
--- in Redis the two are one script.
-report :: (Ord s) => Time -> Time -> s -> [b] -> Fleet s b -> Fleet s b
-report now lease store blocks fleet =
-  fleet {reports = Map.insert store Report {recent = blocks, expires = now + lease} fleet.reports}
 
 -- | The newest block that every live store reported, if there is one, and
 -- if any store is live. Stores report their blocks newest first, so it is
@@ -172,29 +129,6 @@ agreed now fleet = case Map.elems (live now fleet) of
   [] -> Nothing
   first : others -> find (\b -> all (elem b . (.recent)) others) first.recent
 
--- | What became of an attempt to move the tip.
-data Move s b
-  = -- | the tip is now this block
-    Moved !(Fleet s b)
-  | -- | the tip is already where the live stores agree, or they agree on
-    -- nothing
-    Stays
-  | -- | the tip was not the one that the store expected: another store moved
-    -- it first
-    Raced
-  deriving (Eq, Show)
-
--- | Move the tip to the block that the live stores agree on, given the tip
--- that the caller saw. The caller says what it saw because it also changes
--- the shared mempool for the blocks between the two tips, and that change
--- is right for one starting point only.
-move :: (Eq b) => Time -> Maybe b -> Fleet s b -> Move s b
-move now seen fleet
-  | seen /= fleet.tip = Raced
-  | otherwise = case agreed now fleet of
-      Just b | Just b /= fleet.tip -> Moved fleet {tip = Just b}
-      _ -> Stays
-
 -- | The blocks whose views a store must keep: those of its last report,
 -- and the tip that it read after that report was made. It may let go of
 -- every other view.
@@ -203,26 +137,6 @@ move now seen fleet
 -- between, to a block that only the earlier report had.
 keep :: [b] -> Maybe b -> [b]
 keep reported seen = maybe reported (: reported) seen
-
--- | What a store answers a request from.
-data Answer b
-  = -- | the view at this block, as every other store does
-    At !b
-  | -- | its own best block: there is no fleet tip yet
-    Alone
-  | -- | nothing: it has no view of the fleet tip, so any answer would differ
-    -- from those of the other stores
-    Behind
-  deriving (Eq, Show)
-
--- | What a store answers a request from, given a test for the blocks that
--- it has a view of and the fleet as the request found it.
-answer :: (b -> Bool) -> Fleet s b -> Answer b
-answer has fleet = case fleet.tip of
-  Nothing -> Alone
-  Just b
-    | has b -> At b
-    | otherwise -> Behind
 
 -- | What a store's member knows when it decides whether to take a turn:
 -- whether the store is well, and what happened since its last turn.

@@ -40,7 +40,6 @@ module Haskoin.Store.Fleet.Atomic.Redis
     Attempt (..),
     insist,
     Failure (..),
-    atomicScript,
 
     -- * In two steps
     Planned (..),
@@ -51,8 +50,6 @@ module Haskoin.Store.Fleet.Atomic.Redis
     -- * How questions, answers and writes are put
     asked,
     command,
-    readAnswer,
-    Told (..),
     told,
   )
 where

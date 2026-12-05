@@ -46,6 +46,7 @@ import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.RedisSpec
   ( PoolStep (..),
     address,
+    fleetCommit,
     block,
     inPart,
     number,

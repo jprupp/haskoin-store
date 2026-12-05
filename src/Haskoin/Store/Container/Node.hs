@@ -87,7 +87,6 @@ module Haskoin.Store.Container.Node
     RpcPublished (..),
     openRpcPort,
     checkNodeArguments,
-    zmqTopics,
 
     -- * The node
     Node (..),

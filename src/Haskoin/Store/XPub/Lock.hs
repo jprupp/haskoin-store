@@ -59,7 +59,6 @@ module Haskoin.Store.XPub.Lock
     LockConfig (..),
     defaultLockConfig,
     redisLock,
-    lockKey,
   )
 where
 

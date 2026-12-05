@@ -105,7 +105,6 @@ module Haskoin.Store.Mirror.Run
     runnerHealth,
     runnerPending,
     runnerKeeps,
-    runnerSynced,
 
     -- * For the tests
     Rest (..),
@@ -369,10 +368,6 @@ runnerPending r = readTVar r.pending
 -- | Whether this store keeps the pool now.
 runnerKeeps :: Runner -> STM Bool
 runnerKeeps r = readTVar r.keeping
-
--- | Whether the mempool is in sync now, as @\/health@ says.
-runnerSynced :: Runner -> STM Bool
-runnerSynced r = (.synced) <$> readTVar r.health
 
 -- | How the mirror stands between two events: what a test reads to know,
 -- without a clock, that the store will not change its pool any more while

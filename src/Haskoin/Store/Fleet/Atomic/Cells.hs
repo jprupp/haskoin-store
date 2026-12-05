@@ -59,7 +59,6 @@ module Haskoin.Store.Fleet.Atomic.Cells
     CellOp (..),
     Add,
     cellAfter,
-    thereAfter,
     RankOp (..),
     rankAfter,
 

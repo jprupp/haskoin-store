@@ -67,32 +67,25 @@ module Haskoin.Store.Fleet.Member
     memberProof,
     memberAlive,
     memberEvents,
-    noteEpoch,
 
     -- * Answering
     Standing (..),
     answering,
     memberTip,
-    answeringAt,
     answeringCached,
     TipMoved (..),
     redisPool,
 
     -- * The cache of extended public keys
-    CacheMetrics (..),
     memberCacheLoop,
-    fleetSession,
-    cacheGauges,
 
     -- * The parts of a tick
     report,
     moveTip,
-    clearLeaving,
     Between (..),
     wayBetween,
     Way (..),
     farthest,
-    memberSettled,
     OfferResult (..),
     memberOffer,
     memberPoolBody,
@@ -651,7 +644,7 @@ report m = do
 -- The move begins under a token ('cacheBegin'), which has builds wait;
 -- what the blocks did at the addresses that entries have, a reorganisation
 -- undone address by address, is written in pieces ('tipMoves',
--- 'cachePieces'); then 'fleetCommit' moves the pool, the tip and the cache
+-- 'cachePieces'); then 'fleetCommitTelling' moves the pool, the tip and the cache
 -- together. A move that is refused is aborted, and the entries that it
 -- wrote are dropped ('cacheAbort').
 --
@@ -1090,25 +1083,6 @@ poolTx net td =
       nub $
         mapMaybe (address . (.script)) (IntMap.elems td.prevs)
           <> mapMaybe (address . (.script)) td.tx.outputs
-
--- | Of these transactions, which are settled: the pool has them
--- ('fleetSettled'). 'Nothing' if Redis does not answer in five seconds.
---
--- The ids go to Redis a thousand at a time, so that no call is long
--- enough to hold up the others.
---
--- A block of the store may confirm a transaction that the pool never had.
--- That is not looked up here, one read of the database for each of tens
--- of thousands of ids: 'memberOffer' finds it for the few that are
--- fetched.
-memberSettled :: Member -> [TxHash] -> IO (Maybe [Bool])
-memberSettled _ [] = return (Just [])
-memberSettled m hs =
-  handleAny (\_ -> return Nothing) . timeout 5000000 $
-    concat <$> mapM (fleetSettled m.redis m.keys . map encode) (thousands hs)
-  where
-    thousands [] = []
-    thousands xs = let (a, b) = splitAt 1000 xs in a : thousands b
 
 -- | What became of a transaction of the node's mempool that the mirror
 -- offered to the pool ('memberOffer').

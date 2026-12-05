@@ -33,7 +33,6 @@ module Haskoin.Store.BlockStore.Import
     setStoreHeight,
 
     -- * Metrics
-    StoreMetrics (..),
 
     -- * Logs
     blockText,

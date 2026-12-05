@@ -101,7 +101,6 @@ module Haskoin.Store.Follow
 
     -- * The walk
     Walk (..),
-    reorgWindow,
     floorHeight,
     Outcome (..),
     Problem (..),

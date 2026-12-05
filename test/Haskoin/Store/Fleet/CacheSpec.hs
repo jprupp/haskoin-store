@@ -35,7 +35,6 @@ import Haskoin
     TokenCapability (..),
     TokenData (..),
     Tx (..),
-    TxHash (..),
     TxIn (..),
     TxOut (..),
     addressToScriptBS,
@@ -43,7 +42,6 @@ import Haskoin
     btcRegTest,
     buildMerkleRoot,
     deriveXPubKey,
-    doubleSHA256,
     encodeTokenPrefix,
     makeXPrvKey,
     maxTokenAmount,
@@ -120,7 +118,6 @@ spec = do
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
-      it "counts as settled, for every member, what the pool has decided on" (`withBed` seenTest)
       it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
       it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
       it "answers the tokens of the chain with what the pool does to them" (\r -> withBedOn bchRegTest r tokenTest)
@@ -240,23 +237,6 @@ markedTest bed = do
   (woke - ended) `shouldSatisfy` (< 1500000000)
   xpubAsk bed.a.door x `shouldReturn` Indexed
   sameAsChain bed bed.a x
-
--- | What the pool has decided on is settled for every store of the fleet,
--- which then does not fetch it when a peer names it: both ask the same
--- sets in Redis. What no store offered is not.
-seenTest :: Bed -> IO ()
-seenTest bed = do
-  coin : _ <- coins bed
-  let tx = spend [coin] [(script, 100000)]
-      other = TxHash (doubleSHA256 ("never sent" :: ByteString))
-      asked = [txHash tx, other]
-  settle bed
-  memberSettled bed.a asked `shouldReturn` Just [False, False]
-  memberSettled bed.b asked `shouldReturn` Just [False, False]
-  offer bed tx
-  inPool bed tx `shouldReturn` True
-  memberSettled bed.a asked `shouldReturn` Just [True, False]
-  memberSettled bed.b asked `shouldReturn` Just [True, False]
 
 -- | A transaction that a replacement pushed out of the pool, and that a
 -- peer sends again, takes its place back: a member that kept a set of what
