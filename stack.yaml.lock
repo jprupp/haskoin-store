@@ -67,35 +67,35 @@ packages:
 - completed:
     name: haskoin-core
     pantry-tree:
-      sha256: 291ace110e793c1708f39daf97b8678fdacd62882174a241bf26ee5822d41a98
-      size: 16790
-    sha256: 8d7d97f78299dc230dea478f69fa57c144a1412407f4c7d3a4ad7a7992b4bddb
-    size: 1356331
-    url: https://github.com/jprupp/haskoin-core/archive/a3a0537b8a8a0eb79b0ae1f746c1dea1970083a5.tar.gz
+      sha256: 3659502bb43fbbd5d7b8009e8110ee34e15aa41e6c2d2753db9501de95e921e0
+      size: 16774
+    sha256: 94945169e49df14e172c3619571bd67aae202d3aeff2da69420a26ffc63e4add
+    size: 1358192
+    url: https://github.com/jprupp/haskoin-core/archive/af9a254da11c734a238124f15094c8b0217313a2.tar.gz
     version: 4.0.0
   original:
-    url: https://github.com/jprupp/haskoin-core/archive/a3a0537b8a8a0eb79b0ae1f746c1dea1970083a5.tar.gz
+    url: https://github.com/jprupp/haskoin-core/archive/af9a254da11c734a238124f15094c8b0217313a2.tar.gz
 - completed:
-    commit: 24e30b42ed1bbe1101ad9939d87cf68815e78c2b
+    commit: c69f21c96e9b22eca83916dc00dba2ef33b7335b
     git: https://github.com/jprupp/warpy.git
     name: warpy
     pantry-tree:
-      sha256: 1ba1b539d947428a47d02967e2fc2a8b615a280eabf6fc6fb9d1a8f55f401de4
+      sha256: 13dcda6705562181eda5d16cacb5589115ece1320192140efa862a257b12b00b
       size: 2367
     version: 0.1.0
   original:
-    commit: 24e30b42ed1bbe1101ad9939d87cf68815e78c2b
+    commit: c69f21c96e9b22eca83916dc00dba2ef33b7335b
     git: https://github.com/jprupp/warpy.git
 - completed:
-    commit: 7c8dfedd2cfc6549c9ea2bf1c4bf42936be25e82
+    commit: 5b471bce8658bda57c12ac0218c981178c298970
     git: https://github.com/jprupp/warpy-server.git
     name: warpy-server
     pantry-tree:
-      sha256: a87fade3d00cc9d4615224e791d52163d9962d1e9bdcd912b0521cc247b2f740
-      size: 1569
+      sha256: d99176e7c07e26aff9025d2303705fcdbc930d635bb016c46696a4590a4b7354
+      size: 1841
     version: 0.1.0
   original:
-    commit: 7c8dfedd2cfc6549c9ea2bf1c4bf42936be25e82
+    commit: 5b471bce8658bda57c12ac0218c981178c298970
     git: https://github.com/jprupp/warpy-server.git
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550

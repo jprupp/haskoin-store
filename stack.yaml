@@ -42,16 +42,16 @@ extra-deps:
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - github: jprupp/haskoin-core
-    commit: a3a0537b8a8a0eb79b0ae1f746c1dea1970083a5
+    commit: af9a254da11c734a238124f15094c8b0217313a2
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases
   # (warpy-0.1.0, warpy-server-0.1.0) must replace them before this package
   # is released.
   - git: https://github.com/jprupp/warpy.git
-    commit: 24e30b42ed1bbe1101ad9939d87cf68815e78c2b
+    commit: c69f21c96e9b22eca83916dc00dba2ef33b7335b
   - git: https://github.com/jprupp/warpy-server.git
-    commit: 7c8dfedd2cfc6549c9ea2bf1c4bf42936be25e82
+    commit: 5b471bce8658bda57c12ac0218c981178c298970
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every
