@@ -19,18 +19,26 @@
   again, and `stack bench` compiles with optimisation.
 - `haskell-dev` builds without optimisation. Never time the store with it:
   the benchmarks run with `stack bench`, as the README says.
-- `haskell-dev test --release` takes 110 to 120 seconds with 20
-  processes on a quiet machine (12 cores): the sum of its shares, about
-  2,200 to 2,350 seconds, over 20, and not its longest share (45 to 52 s, the
-  mirror's flat heap in `MirrorNodeSpec`). More processes made each
-  share slower and the run no shorter (32 tried); the run doubles when
-  another suite runs at once. A share of a node test is mostly waiting:
-  the two seconds that each `converges` of `MempoolSpec` waits to see
-  that nothing changes, the pod's start and removal, the store's start.
+- `haskell-dev test --release` takes about 110 seconds with 20 processes
+  (12 cores): the sum of its shares, 2,250 to 2,350 seconds, over 20; the
+  longest share is about 33 s. More processes made each share slower and
+  the run no shorter (32 tried); the run doubles when another suite runs
+  at once. The largest sums: `MempoolSpec` 550 s, `MirrorNodeSpec` 300 s,
+  `Fleet.DecideSpec` 185 s (CPU and Valkey), `PoolKeptSpec` 150 s.
   `Haskoin.Store.IntegrationSpec` has its environments as groups at the
-  top of the module, so that each runs in its own process; keep a new
-  environment at the top too. Eight processes at once use about 1.2 GB
-  more than one, with the containers.
+  top of the module, each chain in two, so that each runs in its own
+  process; keep a new environment at the top too. Eight processes at once
+  use about 1.2 GB more than one, with the containers.
+- To know that a store's pool will not change while its node stays as it
+  is, read `runnerRest` of `Mirror.Run` (`converges` and `atRest` of
+  `MempoolSpec`), never a timer: it cannot see a message still inside the
+  ZeroMQ socket, so `settles` keeps the old two-second look once for each
+  kind of event. A test that reads it registers its store in `bed.mirrors`.
+- A pod with a node: `nodePod` of `Integration.Node`, ready when the node's
+  RPC answers. podman-test's own readiness runs a `podman exec` per bridged
+  socket at each poll, and Podman serialises the calls of the whole run
+  (about 0.35 s for a pod's life). Tried and no help: `events_logger =
+  "none"`, `--log-driver none`, cgroupfs, `--cgroups disabled`.
 - Tests name no address or port of the machine, but those whose subject is
   a port (`ContainerSpec`, `Container.RedisChoiceSpec`, `StartSpec`): they
   take a free port of `127.0.0.1` from the kernel. Otherwise a node, Valkey
