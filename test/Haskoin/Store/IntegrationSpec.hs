@@ -236,11 +236,21 @@ spec = do
       aroundAll (withEnvAt (Just (30 * 24 * 3600)) BitcoinCore) $
         describe "Regtest Bitcoin Core with blocks of a month ago" $
           it "keeps what a reorganisation of an old block put back in the mempool" oldBlockTest
-      aroundAll (withEnv BitcoinCore) $
-        describe "Regtest Bitcoin Core" (chainSpec BitcoinCore)
-      aroundAll (withEnv BitcoinCashNode) $
-        describe "Regtest Bitcoin Cash Node" (chainSpec BitcoinCashNode)
+      -- each chain in two environments, so that its examples run in two
+      -- processes: the examples of one environment take 20 s, and the
+      -- start of an environment 10 s
+      forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
+        aroundAll (withEnv kind) $
+          describe ("Regtest " <> chainName kind) (chainSpec kind)
+        aroundAll (withEnv kind) $
+          describe ("Regtest " <> chainName kind <> ", the web server and the files") (serverSpec kind)
+  where
+    chainName BitcoinCore = "Bitcoin Core"
+    chainName BitcoinCashNode = "Bitcoin Cash Node"
 
+-- | What a store answers of addresses, wallets, transactions and errors,
+-- and what it publishes. Each example makes its own wallet and keys, and
+-- needs nothing of another.
 chainSpec :: NodeKind -> SpecWith Env
 chainSpec kind = do
   it "sees payments up to exactly the gap, and those the gap reaches later" gapTest
@@ -263,6 +273,12 @@ chainSpec kind = do
   when (kind == BitcoinCashNode) $
     it "publishes transactions that make and spend tokens" tokenTest
   it "publishes spends of a multisig, signed the old way and with Schnorr signatures" multisigTest
+
+-- | How the web server speaks, what it tells clients, and what the store
+-- does with reorganisations, forgotten payments, a fleet and the node's
+-- files: in an environment of its own beside 'chainSpec'.
+serverSpec :: NodeKind -> SpecWith Env
+serverSpec _ = do
   it "speaks HTTP as browsers, proxies and long requests need it" httpTest
   it "answers in pieces what the database names, with what it would answer at once" piecesTest
   it "serves HTTPS, and nothing else, when given a certificate" tlsTest
