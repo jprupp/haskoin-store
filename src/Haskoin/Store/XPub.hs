@@ -81,13 +81,16 @@ import Haskoin.Store.Data
 data XPubReads = XPubReads
   { -- | balances of the addresses up to the gap
     balances :: XPubSpec -> IO (Maybe [XPubBal]),
+    -- | whether an address up to the gap has a transaction: what a page of
+    -- the lists of a key checks first, much cheaper than the balances for
+    -- a key of many addresses
+    had :: XPubSpec -> IO (Maybe Bool),
     -- | a page of transactions, newest first, as the database gives it
     transactions :: XPubSpec -> Limits -> IO (Maybe [TxRef]),
     -- | number of transactions
     count :: XPubSpec -> IO (Maybe Word32),
-    -- | a page of unspent outputs, newest first, given the balances, which
-    -- the Redis cache needs for the paths of the addresses
-    unspents :: XPubSpec -> [XPubBal] -> Limits -> IO (Maybe [XPubUnspent]),
+    -- | a page of unspent outputs, newest first
+    unspents :: XPubSpec -> Limits -> IO (Maybe [XPubUnspent]),
     -- | bodies of transactions, with their spenders, in the order of the
     -- hashes; 'Nothing' for those the cache does not have
     bodies :: [TxHash] -> IO [Maybe TxData],

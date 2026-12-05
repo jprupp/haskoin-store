@@ -802,7 +802,7 @@ binfoRawAddr st r =
       let xspec = XPubSpec xpub r.derive
       off <- fromIntegral <$> checkOffset st r.offset
       xbals <- getXBals st (HashSet.singleton xspec)
-      checkDerive st xspec (xBals xspec xbals)
+      checkDerive st xspec (any (\b -> b.balance.txs > 0) (xBals xspec xbals))
       let summary = xPubSummary xspec (xBals xspec xbals)
           abook = compute_abook xpub (xBals xspec xbals)
           xspecs = HashSet.singleton xspec

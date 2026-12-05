@@ -83,9 +83,10 @@ unpinned =
     { reads =
         XPubReads
           { balances = \_ -> return Nothing,
+            had = \_ -> return Nothing,
             transactions = \_ _ -> return Nothing,
             count = \_ -> return Nothing,
-            unspents = \_ _ _ -> return Nothing,
+            unspents = \_ _ -> return Nothing,
             bodies = return . map (const Nothing),
             wallet = return
           },

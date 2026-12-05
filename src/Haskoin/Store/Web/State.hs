@@ -51,6 +51,7 @@ module Haskoin.Store.Web.State
     validateLimit,
     Unindexed (..),
     xpubQuery,
+    xpubHad,
     askXPubs,
     watching,
     unindexedResponseOf,
@@ -635,9 +636,13 @@ derivableOr400 st xs = either (raise st . UserError) return (xPubDerivable xs.ke
 -- kind, as many as the store reads to decide that an xpub is unused, in one
 -- read per kind. A wallet unused with every kind is a new wallet, and gets its
 -- empty answer. Networks without SegWit have one kind only, and no check.
-checkDerive :: WebState -> XPubSpec -> [XPubBal] -> IO ()
-checkDerive st xs bals =
-  when (net.segWit && all (\b -> b.balance.txs == 0) bals) $ do
+--
+-- It takes whether an address that a scan of the key reads has a
+-- transaction: from its balances, or from 'xpubHad' for a page of its
+-- lists, which reads no balances.
+checkDerive :: WebState -> XPubSpec -> Bool -> IO ()
+checkDerive st xs had =
+  when (net.segWit && not had) $ do
     used <- filterM usedAs others
     forM_ (take 1 used) $ \d ->
       raise st . UserError $
@@ -750,8 +755,9 @@ instance Exception Unindexed
 --   with 503. An xpub evicted before the request read it is asked for once
 --   more, and then the request has 503.
 -- * __Its transactions, outputs and count__ come from the cache too, of
---   the version of the balances. One that is not there, because the entry
---   was evicted since, has the request answered again: v'EntryMoved'.
+--   the version of the balances, or of 'xpubHad' for a page, which reads
+--   no balances. One that is not there, because the entry was evicted
+--   since, has the request answered again: v'EntryMoved'.
 -- * __Bodies of transactions__ come from Redis when it has them, and from
 --   the database otherwise.
 --
@@ -765,7 +771,7 @@ xpubQuery gate out sess base =
     { getTxData = fmap listToMaybe' . txData . pure,
       getManyTxData = txData,
       xPubBals = balances,
-      xPubUnspents = \x bals l -> cached (r.unspents x bals l),
+      xPubUnspents = \x _ l -> cached (r.unspents x l),
       xPubTxs = \x _ l -> cached (r.transactions x l),
       xPubTxCount = \x _ -> cached (r.count x)
     }
@@ -773,19 +779,7 @@ xpubQuery gate out sess base =
     r = sess.reads
     cached :: IO (Maybe a) -> IO a
     cached ask = ask >>= maybe (throwIO EntryMoved) return
-    balances x = r.balances x >>= maybe (asked x (2 :: Int)) return
-    -- once indexed, the cache, read at one version as every read of the
-    -- request ('Haskoin.Store.Fleet.Member.fleetSession'); an xpub evicted at once is asked for again
-    asked x tries = case gate of
-      Nothing -> throwIO JobBroke
-      Just xs -> do
-        a <- aside out (xpubAsk xs x)
-        unindexed [a]
-        r.balances x >>= \case
-          Just bals -> return bals
-          Nothing
-            | tries > 1 -> asked x (tries - 1)
-            | otherwise -> throwIO JobBroke
+    balances = cacheOrAsk gate out r.balances
     txData [] = return []
     txData ths = do
       fromCache <- r.bodies ths
@@ -798,6 +792,31 @@ xpubQuery gate out sess base =
           (\h m -> maybe (fromMaybe Nothing (HashMap.lookup h fromDB)) Just m)
           ths
           fromCache
+
+-- | A read of the cache about an xpub, with the indexer asked for it on a
+-- miss as 'xpubQuery' says; once indexed, the cache, read at one version
+-- as every read of the request ('Haskoin.Store.Fleet.Member.fleetSession').
+-- An xpub evicted at once is asked for again.
+cacheOrAsk :: Maybe XPubs -> Aside -> (XPubSpec -> IO (Maybe a)) -> XPubSpec -> IO a
+cacheOrAsk gate out read' x = read' x >>= maybe (asked (2 :: Int)) return
+  where
+    asked tries = case gate of
+      Nothing -> throwIO JobBroke
+      Just xs -> do
+        a <- aside out (xpubAsk xs x)
+        unindexed [a]
+        read' x >>= \case
+          Just found -> return found
+          Nothing
+            | tries > 1 -> asked (tries - 1)
+            | otherwise -> throwIO JobBroke
+
+-- | Whether an address of an xpub up to the gap has a transaction, from the
+-- cache as 'xpubQuery' reads its balances, but without reading them: what
+-- a page of its transactions or unspent outputs checks first, and the
+-- page is then of the same version of the entry.
+xpubHad :: Maybe XPubs -> Aside -> XPubReads -> XPubSpec -> IO Bool
+xpubHad gate out r = cacheOrAsk gate out r.had
 
 -- | Throw what the answers of the indexer about the xpubs of a request say,
 -- if they do not all say that the cache has them now: the latest

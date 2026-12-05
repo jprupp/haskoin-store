@@ -48,8 +48,9 @@ import Haskoin.Store.Fleet.Pool.Types (Offered (..), PoolEntry (..), PoolTx (..)
 import Haskoin.Store.Fleet.Redis (Cleared, FleetKeys (..), fleetKeys, newCleared, poolOffer)
 import Haskoin.Store.Fleet.XPub
   ( Cached (..),
-    Entry (..),
+    Outline (..),
     cachedEntry,
+    cachedOutline,
     cachedTxs,
     cachedUnspents,
     score,
@@ -167,16 +168,19 @@ measured conn keys cleared rounds w state = do
       txCount = 2 * (u0 + u1)
       outCount = u0 + u1
       entry = cachedEntry conn keys cleared tip initGap gap True w.spec >>= hit
+      -- what a page reads first
+      outline = cachedOutline conn keys cleared tip initGap gap True w.spec >>= hit
       page o = def {offset = fromIntegral o, limit = 100} :: Limits
       txsAt o = do
-        e <- entry
+        e <- outline
         void (cachedTxs conn keys cleared tip w.spec e.sizes Top (page o) >>= hit)
       outsAt o = do
-        e <- entry
-        void (cachedUnspents conn keys cleared tip w.spec e Top (page o) >>= hit)
+        e <- outline
+        void (cachedUnspents conn keys cleared tip w.spec e.sizes Top (page o) >>= hit)
   printf "  %s:\n" state
   printf "    %-40s %11s %10s  %s\n" ("read" :: String) ("median" :: String) ("bytes" :: String) ("ran" :: String)
   timed conn rounds "the balances alone" (void entry)
+  timed conn rounds "what a page reads first, alone" (void outline)
   timed conn rounds "transactions, offset 0" (txsAt (0 :: Int))
   timed conn rounds ("transactions, offset " <> show (txCount - 100)) (txsAt (txCount - 100))
   timed conn rounds "unspent outputs, offset 0" (outsAt (0 :: Int))

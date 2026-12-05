@@ -34,12 +34,24 @@
 -- more addresses than a scan of the key reads: those after them are its
 -- lookahead, which Haskoin.Store.Fleet.XPub.window accepts when unused.
 --
+-- 'page': the tip, the id, '1' or '' as for 'bals', the initial gap and
+-- the gap. What a page of the lists of the key checks first, worked out
+-- here from the addresses of the entry as Haskoin.Store.Fleet.XPub.window
+-- works it out from what 'bals' gives, so that a few numbers cross rather
+-- than every address: {'ok', version, n0, n1, short, had}, short '1' if
+-- the lookahead of a chain is less than half the gap, had '1' if an
+-- address that the scan reads has a transaction; {'miss'} where window
+-- gives Nothing. An address has a transaction if the entry keeps a
+-- balance in the chain for it, which it does only for one that is not
+-- null, or if the pool has one at it.
+--
 -- 'txs', 'outs': the tip, the id, the two numbers, where to start, an
 -- offset and how many, 0 for all. Where to start is 'top' and two '';
 -- 'score' with a score and ''; or 'at' with a score and the bytes that the
 -- members of that score are to be no smaller than. 'txs' gives a
--- transaction and a score for each; 'outs' an output, a score and what is
--- kept for it, leaving out the outputs that the pool spends.
+-- transaction and a score for each; 'outs' an output, a score, what is
+-- kept for it and the path of its address, leaving out the outputs that
+-- the pool spends.
 --
 -- 'count': the tip, the id and the two numbers. The number of transactions.
 --
@@ -224,6 +236,90 @@ if what == 'bals' then
   return answer
 end
 
+if what == 'page' then
+  local addrs = redis.call('HGETALL', e .. 'addrs')
+  if #addrs == 0 then
+    return {'miss'}
+  end
+  if ARGV[6] ~= '' then
+    greedy_use(key.prio, key.level, id, redis.call('HGET', e .. 'meta', 'cost'), false)
+  end
+  local igap, gap = tonumber(ARGV[7]), tonumber(ARGV[8])
+  local touched = redis.call('ZCOUNT', e .. 'txs', '-inf', '(0') > 0
+  -- whether each address of each chain has a transaction, by its number;
+  -- an address of no chain may be there only if it has none
+  local used, held = {[0] = {}, [1] = {}}, {[0] = 0, [1] = 0}
+  for i = 1, #addrs, 2 do
+    local kept = addrs[i + 1]
+    if #kept >= 5 then
+      local m, a, b, c, d = string.byte(kept, 1, 5)
+      local n = ((a * 256 + b) * 256 + c) * 256 + d
+      local u = #kept > 5 or (touched and tonumber(redis.call('HGET', key.asum .. addrs[i], 'txs') or '0') > 0)
+      if m > 1 then
+        if u then
+          return {'miss'}
+        end
+      elseif used[m][n] ~= nil then
+        return {'miss'}
+      else
+        used[m][n], held[m] = u, held[m] + 1
+      end
+    end
+  end
+  for m = 0, 1 do
+    for n = 0, held[m] - 1 do
+      if used[m][n] == nil then
+        return {'miss'}
+      end
+    end
+  end
+  -- the scan: from an address, with so many unused before it, to the gap
+  -- after the last used one, which it gives; nil if it reads past the end
+  local function scan(m, n, last)
+    while n - 1 - last < gap do
+      if n >= held[m] then
+        return nil
+      end
+      if used[m][n] then
+        last = n
+      end
+      n = n + 1
+    end
+    return last
+  end
+  if igap > held[0] then
+    return {'miss'}
+  end
+  local last0 = -1
+  for n = 0, igap - 1 do
+    if used[0][n] then
+      last0 = n
+    end
+  end
+  local s0, s1 = igap, 0
+  if last0 >= 0 then
+    last0 = scan(0, igap, last0)
+    local last1 = scan(1, 0, -1)
+    if not last0 or not last1 then
+      return {'miss'}
+    end
+    s0, s1 = math.max(igap, last0 + 1 + gap), last1 + 1 + gap
+  end
+  -- every address that the scan does not read is unused
+  for m, s in pairs({[0] = s0, [1] = s1}) do
+    for n = s, held[m] - 1 do
+      if used[m][n] then
+        return {'miss'}
+      end
+    end
+  end
+  local short = held[0] - s0 < math.floor(gap / 2) or held[1] - s1 < math.floor(gap / 2)
+  for _, v in ipairs({held[0], held[1], short and 1 or 0, last0 >= 0 and 1 or 0}) do
+    answer[#answer + 1] = tostring(v)
+  end
+  return answer
+end
+
 local n0, n1 = numbers(e)
 if n0 + n1 == 0 or n0 ~= tonumber(ARGV[6]) or n1 ~= tonumber(ARGV[7]) then
   return {'miss'}
@@ -278,7 +374,13 @@ while many == 0 or found < many do
         found = found + 1
         answer[#answer + 1] = o
         answer[#answer + 1] = rows[j + 1]
-        answer[#answer + 1] = redis.call('HGET', e .. 'oval', o)
+        local kept = redis.call('HGET', e .. 'oval', o)
+        answer[#answer + 1] = kept
+        -- what is kept: an amount, a space, the length of the address, a
+        -- space, the address and the script
+        local size, rest = string.match(kept or '', '^%d+ (%d+) (.*)$')
+        local at = rest and redis.call('HGET', e .. 'addrs', string.sub(rest, 1, tonumber(size)))
+        answer[#answer + 1] = string.sub(at or '', 1, 5)
       end
     end
   end

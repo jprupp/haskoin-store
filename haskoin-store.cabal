@@ -672,6 +672,7 @@ test-suite spec
       Haskoin.Store.Fleet.RecordsSpec
       Haskoin.Store.Fleet.RedisSpec
       Haskoin.Store.Fleet.XPubDecideSpec
+      Haskoin.Store.Fleet.XPubPageSpec
       Haskoin.Store.Fleet.XPubSpec
       Haskoin.Store.FleetSpec
       Haskoin.Store.FollowSpec

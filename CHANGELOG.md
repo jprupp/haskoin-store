@@ -418,6 +418,19 @@ that the node's `-rpcwhitelist` refused one of them.
   `--max-item-count` ids (200,000), not the whole pool: page with
   `offset`. No new setting; 0 still means no limit. The production
   servers saw lists of 210 addresses at most in a day.
+- **A page of the transactions or unspent outputs of a cached xpub no
+  longer reads the balances of all its addresses** from Redis. The page
+  needs only to know that the entry still fits the key and whether the
+  key has any transaction, and the script of the cache now works that out
+  next to the data (the mode `page` of `xpub.lua`, `cachedOutline` of
+  `Haskoin.Store.Fleet.XPub`), and returns those few numbers. An unspent
+  output gets the path of its address from the script too. For a key of
+  5,000 used addresses a page took 4.7 to 5.7 ms in place of 30 to 34,
+  and Redis sent 7 KB in place of 548 KB; with a payment in the pool, Redis
+  asks the pool about the 128 unused addresses only, not about all 5,128,
+  and runs the script for 4.1 ms in place of 10.5. The balance endpoints
+  read the balances as before. Measured with `haskoin-store-bench
+  xpub-page` (README, "Measurements of the cache of xpubs").
 - **A page of the history of addresses reads only its own transactions**
   from the settled files (`addressTxs` of `Haskoin.Store.Settled.Read`,
   `docs/settled-api.md`, "The history of an address"). The histories of

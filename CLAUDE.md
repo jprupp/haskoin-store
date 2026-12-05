@@ -253,6 +253,12 @@ scripts that they replaced (`pool.lua` and `xpub.lua` in
 `test/Haskoin/Store/Fleet`); a change to a decision makes one fail, and
 has to say there what differs and why.
 
+The mode `page` of `xpub.lua` works out `window` of
+`Haskoin.Store.Fleet.XPub` again in Lua; a change to either must change
+the other (`XPubPageSpec` compares them). Random entries are nearly all
+misses unless the gap is 2 or more and the used addresses are dense, as
+the generator of that spec makes them: watch its `cover` figures.
+
 A test of what a member does as its store starts behind its node: a
 regtest store catches up 60 blocks in less than a lease, so the warnings
 of `TooFar` and `LeaseOver` that a slow catch-up gives do not show there.

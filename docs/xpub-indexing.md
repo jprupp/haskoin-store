@@ -150,6 +150,28 @@ puts it in front of the queries.
 | The holder dies | Its lock expires within 30 s. The next store that asks takes the lock and builds. |
 | A request says `nocache` | The parameter is ignored. An entry is never stale, so there is nothing to read again. |
 
+**A page reads no balances.** A page of the transactions or unspent
+outputs of a key needs only three things from its entry: that the entry
+still has exactly the addresses that a scan of the key reads (a payment
+in the pool may have moved the end of the scan), whether any of those
+addresses has a transaction (with none, the store checks whether the key
+was used with another kind of address, `checkDerive`), and the version.
+The script of the cache works these out in Redis, next to the addresses
+(mode `page` of `xpub.lua`, `cachedOutline`), with the same rule as
+`window` in Haskell, and sends only them. For a key of 5,000 used
+addresses that is about 50 bytes in place of 541 KB, and a page takes
+about 5 ms in place of 30. The balance endpoints still read every
+address, and so does the Blockchain.info API.
+
+The script decides whether an address is used without decoding its
+balance: an address is used if the entry keeps a balance for it, which
+the indexer writes only when the balance is not null, or if the pool has
+a transaction at it. That gives the same answer as `window`, because a
+balance that is not null always has a transaction, in the chain and in
+the pool alike. The same rule spares the pool: the script asks the pool
+only about addresses with no balance kept. `XPubPageSpec` checks the two
+reads against each other, over random entries and pools in a Valkey.
+
 **Every store makes the same decision**, from the one estimate in the
 lock.
 

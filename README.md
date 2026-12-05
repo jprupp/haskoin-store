@@ -2443,6 +2443,26 @@ the spenders of a transaction, for keys with no merge record, one, three
 and six, each in a table file of its own, and then the same keys once
 compacted.
 
+### Measurements of the cache of xpubs
+
+`haskoin-store-bench xpub-page [ROUNDS [SIZES]]` (`bench/XPubPage.hs`)
+starts a Valkey in Podman, writes into it the entries of keys of 100,
+1,000 and 5,000 used addresses as the indexer does, and reads them as a
+request does: the balances alone, what a page reads first alone, and pages
+of 100 transactions and of 100 unspent outputs at offset 0 and at the last
+page. It does this with the pool empty, and again after a payment in the
+pool to the key. It prints the median time of each read, the bytes that
+Redis sent for it and the commands that Redis ran, with the time of the
+scripts in Redis (`INFO commandstats`). Build it as the release build
+(`stack build --bench --no-run-benchmarks`).
+
+On a desktop of 2026, for the key of 5,000 used addresses, the balances
+take 26 to 32 ms and 541 KB, of which the script runs for 6 ms in Redis
+(11 ms with a payment in the pool). A page of transactions takes about
+5 ms and 7 KB, nearly all of it the script, and a page of unspent outputs
+at the last page about 10 ms, because the script skips the offset one
+output at a time to leave out those that the pool spends.
+
 ### Measurements of the web server
 
 `scripts/bench-web.sh [BLOCKS] [DURATION] [CONNECTIONS]` runs the load-test

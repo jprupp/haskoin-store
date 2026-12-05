@@ -1392,12 +1392,12 @@ fleetSession m tip r pool found = do
       entryOf x = HashMap.lookup (xpubId x) <$> readIORef seen
       -- a list of the version of the entry that the request read, or the
       -- request is answered again
-      same :: Entry -> Maybe (ByteString, b) -> IO (Maybe b)
+      same :: Outline -> Maybe (ByteString, b) -> IO (Maybe b)
       same e = \case
         Just (v, a) | v == e.version -> return (Just a)
         Just _ -> throwIO EntryMoved
         Nothing -> return Nothing
-      paged :: XPubSpec -> Limits -> (Entry -> From -> IO (Cached (ByteString, [a]))) -> IO (Maybe [a])
+      paged :: XPubSpec -> Limits -> (Outline -> From -> IO (Cached (ByteString, [a]))) -> IO (Maybe [a])
       paged x limits cached =
         entryOf x >>= \case
           Nothing -> throwIO EntryMoved
@@ -1405,25 +1405,31 @@ fleetSession m tip r pool found = do
             pageStart r pool limits.start >>= \case
               Nothing -> return (Just [])
               Just from -> cached e from >>= hit >>= same e
+      -- a hit: of the version read first, if the request read the key
+      -- before, and kept for the other reads of the request
+      noted x e = do
+        entryOf x >>= mapM_ (\old -> when (old.version /= e.version) (throwIO EntryMoved))
+        tally m (.hits) 1
+        -- payments used up most of the lookahead: the indexer extends it,
+        -- and the entry answers meanwhile
+        when e.short (void (prefetch m.indexer x ()))
+        modifyIORef' seen (HashMap.insert (xpubId x) e)
   return
     Session
       { reads =
           XPubReads
             { balances = \x ->
                 cachedEntry m.redis m.keys m.cleared tip r.initGap r.maxGap True x >>= hit >>= \case
-                  Just e -> do
-                    -- read again, as after a miss: of the version read first
-                    entryOf x >>= mapM_ (\old -> when (old.version /= e.version) (throwIO EntryMoved))
-                    tally m (.hits) 1
-                    -- payments used up most of the lookahead: the indexer
-                    -- extends it, and the entry answers meanwhile
-                    when e.short (void (prefetch m.indexer x ()))
-                    Just e.balances <$ modifyIORef' seen (HashMap.insert (xpubId x) e)
+                  Just e -> Just e.balances <$ noted x e.outline
+                  Nothing -> Nothing <$ tally m (.misses) 1,
+              had = \x ->
+                cachedOutline m.redis m.keys m.cleared tip r.initGap r.maxGap True x >>= hit >>= \case
+                  Just e -> Just e.had <$ noted x e
                   Nothing -> Nothing <$ tally m (.misses) 1,
               transactions = \x limits ->
                 paged x limits $ \e from -> cachedTxs m.redis m.keys m.cleared tip x e.sizes from limits,
-              unspents = \x _ limits ->
-                paged x limits $ \e from -> cachedUnspents m.redis m.keys m.cleared tip x e from limits,
+              unspents = \x limits ->
+                paged x limits $ \e from -> cachedUnspents m.redis m.keys m.cleared tip x e.sizes from limits,
               count = \x ->
                 entryOf x >>= \case
                   Nothing -> throwIO EntryMoved

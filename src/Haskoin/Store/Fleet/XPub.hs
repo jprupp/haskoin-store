@@ -96,6 +96,8 @@ module Haskoin.Store.Fleet.XPub
     Cached (..),
     Entry (..),
     cachedEntry,
+    Outline (..),
+    cachedOutline,
     cachedTxs,
     cachedUnspents,
     cachedCount,
@@ -254,16 +256,24 @@ data Cached a
 data Entry = Entry
   { -- | the balances, as 'Haskoin.Store.Common.StoreRead' gives them
     balances :: ![XPubBal],
-    -- | the number of addresses in each of the two chains of the key
+    outline :: !Outline
+  }
+  deriving (Eq, Show)
+
+-- | What the reads of the lists of a cached key need of its entry, without
+-- the balances ('cachedOutline').
+data Outline = Outline
+  { -- | the number of addresses in each of the two chains of the key
     sizes :: !(Int, Int),
-    -- | where each address is in the key. It is worked out when it is
-    -- asked for, which only a list of unspent outputs does.
-    paths :: HashMap Address [Word32],
     -- | the version of the entry: every change of it stamps a new one
     version :: !ByteString,
     -- | whether the lookahead of the entry is less than half the gap in a
     -- chain: payments used it up, and the indexer is to extend it
-    short :: !Bool
+    short :: !Bool,
+    -- | whether an address that a scan of the key reads has a transaction,
+    -- which the check of the kind of its addresses needs (@checkDerive@ of
+    -- "Haskoin.Store.Web.State")
+    had :: !Bool
   }
   deriving (Eq, Show)
 
@@ -311,11 +321,42 @@ cachedEntry conn keys cleared tip igap gap used spec =
       return
         Entry
           { balances,
-            sizes = (held 0, held 1),
-            paths = HashMap.fromList [(b.balance.address, b.path) | b <- balances],
-            version,
-            short = any (\m -> ahead m < fromIntegral gap `div` 2) [0, 1]
+            outline =
+              Outline
+                { sizes = (held 0, held 1),
+                  version,
+                  short = any (\m -> ahead m < fromIntegral gap `div` 2) [0, 1],
+                  had = any (\b -> b.balance.txs > 0) balances
+                }
           }
+
+-- | What 'cachedEntry' says of a key but its balances, worked out in Redis
+-- (the mode @page@ of @xpub.lua@), so that a page of the lists of a key
+-- of 5,000 used addresses moves a few bytes rather than half a megabyte.
+-- It takes the arguments of 'cachedEntry', and a page needs no more. The
+-- script works out 'window' again: whether an address is used, from
+-- whether the entry keeps a balance for it and whether the pool has a
+-- transaction at it. That is what 'window' sees as long as every balance
+-- in the chain that is not null has a transaction, and every summary of
+-- the pool that is not null too, which is how both are made; the specs
+-- compare the two reads.
+cachedOutline ::
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  ByteString ->
+  Word32 ->
+  Word32 ->
+  Bool ->
+  XPubSpec ->
+  IO (Cached Outline)
+cachedOutline conn keys cleared tip igap gap used spec =
+  ask conn keys cleared "page" [tip, xpubId spec, if used then "1" else "", num igap, num gap] <&> \case
+    Hit [version, n0, n1, short, had] ->
+      Hit Outline {sizes = (number n0, number n1), version, short = short == "1", had = had == "1"}
+    Hit _ -> Miss
+    Miss -> Miss
+    Moved -> Moved
 
 -- | The balances of a key as a scan of it gives them, from the balances of
 -- the addresses that an entry has, each with the chain that it is in and
@@ -384,37 +425,39 @@ cachedTxs conn keys cleared tip spec (n0, n1) from limits =
       ]
 
 -- | A page of the unspent outputs of a cached key, newest first, each with
--- where its address is in the key ('paths').
+-- where its address is in the key, given the numbers of addresses that the
+-- caller has for the key ('sizes').
 cachedUnspents ::
   Connection ->
   FleetKeys ->
   Cleared ->
   ByteString ->
   XPubSpec ->
-  Entry ->
+  (Int, Int) ->
   From ->
   Limits ->
   IO (Cached (ByteString, [XPubUnspent]))
-cachedUnspents conn keys cleared tip spec e from limits =
+cachedUnspents conn keys cleared tip spec (n0, n1) from limits =
   ask conn keys cleared "outs" (who <> place from first <> [num limits.offset, num limits.limit]) <&> \case
-    Hit (v : rows) -> maybe Miss (Hit . (v,)) (mapM output (groups 3 rows))
+    Hit (v : rows) -> maybe Miss (Hit . (v,)) (mapM output (groups 4 rows))
     Hit [] -> Miss
     Miss -> Miss
     Moved -> Moved
   where
-    (n0, n1) = e.sizes
     who = [tip, xpubId spec, num n0, num n1]
     -- the outputs of the transaction that a page starts at come first
     -- among those of its second
     first h = encode (OutPoint h 0)
-    output [o, sc, kept] = do
+    output [o, sc, kept, at] = do
       outpoint <- either (const Nothing) Just (decode o)
       s <- integer sc
       let (value, more) = C.break (== ' ') kept
           (size, rest) = C.break (== ' ') (B.drop 1 more)
           (a, pk) = B.splitAt (number size) (B.drop 1 rest)
       address <- either (const Nothing) Just (decode a)
-      path <- HashMap.lookup address e.paths
+      path <- case B.unpack at of
+        m : n@[_, _, _, _] -> Just [fromIntegral m, foldl (\x y -> x * 256 + fromIntegral y) 0 n]
+        _ -> Nothing
       return
         XPubUnspent
           { path,

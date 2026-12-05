@@ -881,7 +881,7 @@ seenIn sess x =
     Nothing -> return Nothing
     Just bals -> do
       txs <- sess.reads.transactions x def
-      outs <- sess.reads.unspents x bals def
+      outs <- sess.reads.unspents x def
       n <- sess.reads.count x
       return (Seen bals <$> txs <*> outs <*> n)
 
