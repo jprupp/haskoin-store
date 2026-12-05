@@ -94,8 +94,8 @@ preparingHealth web now p =
               stop = Just ("The store is not following its node yet: it is " <> p.doing),
               embedded = web.embedded
             },
-      -- not asked: the store does not use its Redis before it follows
-      redis = Nothing,
+      -- it follows nothing yet, so it reorganises nothing
+      reorganising = False,
       database = Nothing,
       mempool = Nothing,
       -- the prices are not fetched yet

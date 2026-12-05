@@ -68,7 +68,12 @@ data HealthReads = HealthReads
     -- heard one since it started: until then the store cannot tell how
     -- far behind its node it is, and is not well enough to take turns in
     -- its fleet ('Haskoin.Store.Fleet.memberWell')
-    nodeBest :: !(STM (Maybe (ChainHeader, Int64)))
+    nodeBest :: !(STM (Maybe (ChainHeader, Int64))),
+    -- | whether the follower is reorganising the store's chain
+    -- ('Haskoin.Store.Follower.followerReorganising'): the web server
+    -- closes the gate of its admission control meanwhile, and @\/health@
+    -- says so
+    reorganising :: !(STM Bool)
   }
 
 -- | The time from which the age of a best block counts, for the checks

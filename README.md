@@ -545,6 +545,12 @@ curl -N "localhost:3000/events?after=9a5c…"
 The server keeps its last 10,000 events. It answers 404 when it no longer
 has the one you name: read your wallets again, and listen without `after`.
 
+A block whose parent is not the last block you heard is a
+reorganisation: the node replaced its newest blocks. The fleet then
+empties its pool, and fills it again from the node's mempool; the stream
+does not tell each transaction that left. Read `/mempool` again, and the
+wallets that the old blocks touched.
+
 Over a WebSocket at the same path, a client can ask for only the
 transactions it cares about. It sends one or more of these, as text:
 
@@ -1147,7 +1153,12 @@ full node ─────────────► follower ──► RocksDB 
 - **The database holds the chain alone.** The mempool is the pool in
   Redis; RocksDB has no mempool of its own.
 - **Reorganisations** are the node's: the follower takes back blocks until
-  its tip is on the node's chain, then imports the node's blocks. It
+  its tip is on the node's chain, then imports the node's blocks.
+  Meanwhile the web server holds the requests that read the database in
+  its line, or refuses them with 429 past the room of the line, and
+  `/health` passes and says `"reorganising": true`
+  ([docs/congestion-control.md](docs/congestion-control.md), "The gate of
+  a reorganisation"). It
   follows a reorganisation of six blocks at most: when the node's best
   chain leaves the store's block six below its tip, the store takes
   nothing back, stops, and says that it must be built again (stop it,
@@ -1550,7 +1561,10 @@ Each request works out the checks when it comes, the ages included,
 from what the store keeps: nothing in the answer is older than the
 request, but the database, which the store reads every five seconds.
 Redis is not a check: a store runs only while it has Redis, and stops
-when it loses it. The store also runs the checks by itself, to log a
+when it loses it. `"reorganising": true` says that the store is taking
+the node's reorganisation in: it holds the requests that read the
+database in line until it is done, and passes all the same. The store
+also runs the checks by itself, to log a
 change of health and to tell its fleet whether it may take its turns:
 as it starts, at each new block, at each change of its node's state or
 best block or of the state of its mirror of the mempool, and when the
@@ -1684,7 +1698,12 @@ design.
     for each request makes the slowest requests much slower under load.
   - **Keep clients apart in the proxy.** The store does not tell clients
     apart. `limit_conn` per client address and `limit_req` do.
-- **Off:** `--max-requests 0` answers every request as it comes.
+- **During a reorganisation** no slot is given: short requests join the
+  line too, the wait does not count against `--request-wait`, CoDel
+  refuses nobody, and a full line answers 429. `/health` and `/events`
+  answer at once.
+- **Off:** `--max-requests 0` answers every request as it comes, during a
+  reorganisation too.
 - **Watch** `web.cap.limit`, `web.cap.delay_us` and the refusals in
   StatsD ([StatsD](#statsd)). A limit stuck at the ceiling with long waits
   points at the disk; one stuck at the floor with a high delay points at

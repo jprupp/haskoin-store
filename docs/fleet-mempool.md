@@ -169,6 +169,10 @@ moves the tip there (`moveTip`).
      fills the pool again from its node's mempool. The pool once took the
      transactions of the abandoned blocks back from the store's own data;
      the node already does that, and the mirror reads what it took.
+     The web server of a store that reorganises holds its requests in
+     line until its turn has reported the new block
+     ([congestion-control.md](congestion-control.md), "The gate of a
+     reorganisation").
 2. **It hands all of it to one decision** (`advance`), in one call, with
    the xpub entries ([xpub-indexing.md](xpub-indexing.md)).
 3. **The decision checks** that the tip is still the one that the store

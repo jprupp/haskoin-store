@@ -60,6 +60,7 @@ module Haskoin.Store.Fleet.Member
     MemberConfig (..),
     newMember,
     noteBest,
+    memberReported,
     setHealthy,
     memberTick,
     memberLoop,
@@ -316,6 +317,9 @@ data Member = Member
     -- lease at each ("Haskoin.Store.Mirror.Run"), on the clock that the
     -- reports of the fleet already have
     turns :: !(TVar Word64),
+    -- | how many turns the member began: 'turns' and the one that runs,
+    -- if one does ('memberReported')
+    begun :: !(TVar Word64),
     -- | the indexer that builds the entries of the xpubs that requests
     -- miss, one store of the fleet for each, holding its dibs in Redis
     indexer :: !(Indexer XPubSpec ()),
@@ -371,6 +375,7 @@ newMember config redis db = do
   owed <- newTVarIO True
   newBest <- newTVarIO False
   turns <- newTVarIO 0
+  begun <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
   built <- newTVarIO HashMap.empty
   cleared <- newCleared
@@ -410,6 +415,28 @@ noteBest m block = do
   prune m
   -- last, so that the turn that this wakes finds the view
   atomically (writeTVar m.newBest True)
+
+-- | Wait until a turn that began after the last 'noteBest' has ended: the
+-- store's best block is reported to the fleet, and the fleet tip moved
+-- to it if the live stores agree, the pool emptied if the move abandoned
+-- blocks. The follower waits for it before it opens the gate of a
+-- reorganisation ("Haskoin.Store.Follower"). It does not wait while the
+-- store is unwell, which takes no turns: an unwell store holds nothing
+-- back.
+--
+-- A best block noted and not yet seen by a turn is the next turn's to
+-- report; otherwise the turn that saw it is the last that began, which
+-- may still run.
+memberReported :: Member -> IO ()
+memberReported m = do
+  due <- atomically $ do
+    pending <- readTVar m.newBest
+    started <- readTVar m.begun
+    return (if pending then started + 1 else started)
+  atomically $ do
+    ended <- readTVar m.turns
+    well <- readTVar m.healthy
+    when (well && ended < due) retry
 
 -- | Say whether the store's own health checks pass. A store found unwell
 -- owes a whole turn, which its member takes as soon as it is well again
@@ -531,6 +558,7 @@ memberLoop m = registerDelay 2000000 >>= go
         unless (F.turn wake) retry
         writeTVar m.owed False
         writeTVar m.newBest False
+        modifyTVar' m.begun (+ 1)
       memberTick m
       atomically (modifyTVar' m.turns (+ 1))
       registerDelay 2000000 >>= go

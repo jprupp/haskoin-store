@@ -62,7 +62,7 @@ import Haskoin.Store.Data (MempoolHealth (..), NodeHealth (..), TxData (..), con
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Exception (bracket_)
-import Haskoin.Store.Fleet.Member (Member (..), noteBest)
+import Haskoin.Store.Fleet.Member (Member (..), memberReported, noteBest)
 import Haskoin.Store.Follower
   ( Follower (..),
     FollowerConfig (..),
@@ -70,6 +70,7 @@ import Haskoin.Store.Follower
     followerAccept,
     followerChainView,
     followerNodeBest,
+    followerReorganising,
     followerRefuse,
     followerRelinkedSTM,
     followerRelocate,
@@ -277,6 +278,7 @@ withStoreNode cfg node lc files redis db pub action = do
                 logger = withSource "Follower" cfg.logger
               },
           link = lk,
+          reported = mapM_ memberReported member,
           shared,
           batch = 100,
           logger = withSource "Follower" cfg.logger
@@ -373,7 +375,8 @@ followHealth embedded lk mirror follower =
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk,
-      nodeBest = followerNodeBest follower
+      nodeBest = followerNodeBest follower,
+      reorganising = followerReorganising follower
     }
   where
     unmirrored =

@@ -10,6 +10,7 @@ module Haskoin.Store.Web.AdmissionSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel, forConcurrently, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.STM (atomically, check)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM, replicateM)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
@@ -152,6 +153,7 @@ spec = describe "the limit on the requests answered at once" $ do
     mapM_ end (drop 2 (zip gates held))
     wait behind `shouldReturn` True
 
+  gateSpec
   describe "the controller" $
     -- it steps only while long requests run or wait, and wakes at the
     -- event of the next one, with no timer while the store is idle
@@ -293,6 +295,38 @@ spec = describe "the limit on the requests answered at once" $ do
     mapM wait [stepping, other] `shouldReturn` [True, True]
     l <- load a
     (l.busy, l.waiting, l.refused) `shouldBe` (0, 0, Refusals 0 0 0)
+
+-- | The gate that the follower closes while it reorganises the chain.
+gateSpec :: Spec
+gateSpec = describe "the gate of a reorganisation" $
+  it "gives no slot while closed, refuses past the line, holds the line past patience and CoDel" $ do
+    (clock, move) <- handClock
+    a <- newAdmissionWith clock (fixed 2 2) {patience = 1000000}
+    gate <- newEmptyMVar
+    running <- async (admitted a (return . Left) (Right () <$ takeMVar gate))
+    lined a 1 0
+    setClosed a True
+    isClosed a `shouldReturn` True
+    -- a free slot is not given while the gate is closed
+    held <- replicateM 2 (async (admitted a (return . Left) (return (Right ()))))
+    lined a 1 2
+    putMVar gate ()
+    wait running `shouldReturn` Right ()
+    lined a 0 2
+    -- past the room of the line: refused at once
+    admitted a (return . Left) (return (Right ())) `shouldReturn` Left LineFull
+    -- far longer than a request may wait, or than CoDel lets a line stand
+    move 5000 >> sweep a
+    move 5000 >> sweep a
+    l <- load a
+    (l.busy, l.waiting, l.overloaded) `shouldBe` (0, 2, False)
+    setClosed a False
+    mapM wait held `shouldReturn` [Right (), Right ()]
+    (.refused) <$> load a `shouldReturn` Refusals {full = 1, waited = 0, shed = 0}
+
+-- | Wait for the event of so many requests running and so many waiting.
+lined :: Admission -> Int -> Int -> IO ()
+lined a busy waiting = atomically (loadNow a >>= \l -> check (l.busy == busy && l.waiting == waiting))
 
 -- | A fixed limit of so many slots, with room for so many in line, who may
 -- wait ten seconds.

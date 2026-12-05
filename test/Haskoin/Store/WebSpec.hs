@@ -50,9 +50,11 @@ import Haskoin.Store.Data
     isOK,
   )
 import Haskoin.Store.Web
-  ( ageDeadline,
+  ( Cost (..),
+    ageDeadline,
     ailments,
     dateNow,
+    inLine,
     logIt,
     newDated,
     onChange,
@@ -139,7 +141,7 @@ well =
       version = "0",
       time = 0,
       node = Just up,
-      redis = Nothing,
+      reorganising = False,
       database = Nothing,
       mempool = Nothing,
       prices = Nothing
@@ -226,6 +228,16 @@ spec = do
       ageDeadline TimeHealth {age = most + over + 1, max = most} `shouldBe` Nothing
     it "is as far as it can be for a maximum beyond what a wait can hold" $
       ageDeadline TimeHealth {age = 0, max = maxBound} `shouldBe` Just maxBound
+  describe "the line of the admission controller" $
+    it "takes long routes always, short ones while the gate is closed, light ones never" $
+      [(c, inLine c shut) | c <- [Light, Short, Long], shut <- [False, True]]
+        `shouldBe` [ (Light, False),
+                     (Light, False),
+                     (Short, False),
+                     (Short, True),
+                     (Long, True),
+                     (Long, True)
+                   ]
   describe "the health check of the web server" $ do
     -- it runs at a change of what it depends on and at its deadline, and
     -- not otherwise
@@ -381,6 +393,11 @@ spec = do
       fmap (const ()) (field "node" body) `shouldBe` Just ()
       mapM_ (\k -> field k body `shouldBe` Nothing) ["peers", "consensus", "warnings", "validation"]
       field "ok" body `shouldBe` Just (Bool True)
+    it "says that the store reorganises, and stays healthy" $ do
+      let body = toJSON well {reorganising = True}
+      field "reorganising" body `shouldBe` Just (Bool True)
+      field "ok" body `shouldBe` Just (Bool True)
+      ailments well {reorganising = True} `shouldBe` ""
     it "says how the store stands with its node, and why it stopped following it" $ do
       let node = field "node" (toJSON well)
       (node >>= field "following") `shouldBe` Just (Bool True)

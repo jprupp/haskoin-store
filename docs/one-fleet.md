@@ -81,6 +81,8 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
   transactions of the abandoned blocks back into its mempool. Until the tip
   moves, they are confirmed at the tip and not in the pool. No answer has
   a transaction both confirmed and unconfirmed.
+  The store that reorganises holds its requests in line meanwhile, and
+  `/health` says `"reorganising": true` ([congestion-control.md](congestion-control.md)).
 - **A store that is reverting blocks** may find that its chain moved
   between its report and its move of the tip. It leaves the tip for its
   next turn. Moving it then would empty the pool, and lose what no node has

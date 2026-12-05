@@ -99,6 +99,7 @@ module Haskoin.Store.Web
     Except (..),
     WebLimits (..),
     Cost (..),
+    inLine,
     runWeb,
     runWebSocket,
     serveWeb,
@@ -225,6 +226,8 @@ import Haskoin.Store.Web.Admission
     admittedAside,
     loadNow,
     newAdmission,
+    isClosed,
+    setClosed,
     regulate,
   )
 import Haskoin.Store.Web.Events
@@ -439,31 +442,36 @@ withWebApplication config serve = do
       -- stream of events, which never ends, would hold one for as long as
       -- its client listens. A short one is answered from a view of the
       -- fleet tip, and a long one in a slot of the admission controller,
-      -- or told that the server is full.
+      -- or told that the server is full. While the store reorganises its
+      -- chain, the gate of the controller is closed, and a short one
+      -- waits in its line too ('setClosed').
       aroundWeb :: W.Around Ctx Meta
       aroundWeb meta info req respond next0 =
         case meta.cost of
           Light -> do
             handled <- newIORef False
             next (Ctx st (return ()) handled req)
-          Short -> scopedW (Aside id)
-          Long -> case (metrics, HashMap.lookup info.name capStats) of
-            (Just w, Just m) -> do
-              asked <- millis
-              let refused why = do
-                    incrementCounter m.refused 1
-                    incrementCounter (refusedBy w why) 1
-                    respond fullW
-              admittedAside admission refused $ \out -> do
-                entered <- millis
-                addTiming m.waited (entered - asked)
-                addTiming w.capSojourn (entered - asked)
-                bracket_
-                  (atomically (modifyTVar' m.inSlot (+ 1)))
-                  (atomically (modifyTVar' m.inSlot (subtract 1)))
-                  (scopedW out)
-                  `finally` (millis >>= \left -> addTiming m.held (left - entered))
-            _ -> admittedAside admission (const (respond fullW)) scopedW
+          cost -> do
+            shut <- isClosed admission
+            if not (inLine cost shut)
+              then scopedW (Aside id)
+              else case (metrics, HashMap.lookup info.name capStats) of
+                (Just w, Just m) -> do
+                  asked <- millis
+                  let refused why = do
+                        incrementCounter m.refused 1
+                        incrementCounter (refusedBy w why) 1
+                        respond fullW
+                  admittedAside admission refused $ \out -> do
+                    entered <- millis
+                    addTiming m.waited (entered - asked)
+                    addTiming w.capSojourn (entered - asked)
+                    bracket_
+                      (atomically (modifyTVar' m.inSlot (+ 1)))
+                      (atomically (modifyTVar' m.inSlot (subtract 1)))
+                      (scopedW out)
+                      `finally` (millis >>= \left -> addTiming m.held (left - entered))
+                _ -> admittedAside admission (const (respond fullW)) scopedW
         where
           -- the handler, timed until its answer is sent, for an answer in
           -- pieces, and counted among the streams of events for one
@@ -541,6 +549,12 @@ withWebApplication config serve = do
               }
             warpyRoutes
   saidWell <- newIORef Nothing
+  -- the gate of the controller follows the follower's reorganisations
+  let gate shut = do
+        now <- atomically $ do
+          r <- config.store.nodeHealth.reorganising
+          if r == shut then retry else return r
+        setClosed admission now >> gate now
   -- how many new best blocks the store published, for the health check to
   -- run at each
   newBlock <- newTVarIO (0 :: Int)
@@ -553,6 +567,7 @@ withWebApplication config serve = do
       withAsync (supervise "Health" (healthCheckLoop newestTx saidWell newBlock)) $ \_a2 ->
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
             withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
+             withAsync (supervise "Gate" (isClosed admission >>= gate)) $ \_a7 ->
               withAsync (feedEvents st) $ \a3 ->
                 link a3 >> do
                   let logged = logIt config.logger config.accessLog config.limits.slowRequest
@@ -1092,6 +1107,17 @@ data Cost
     -- block, the addresses of an extended public key
     Long
   deriving stock (Eq, Show)
+
+-- | Whether a request to a route of this cost waits in the line of the
+-- admission controller for a slot, with its gate closed or open
+-- ('setClosed'): a 'Long' one always; a 'Short' one only while the gate
+-- is closed, as the store reorganises its chain; a 'Light' one never, so
+-- that @\/health@ and the stream of events answer at once even then.
+inLine :: Cost -> Bool -> Bool
+inLine cost shut = case cost of
+  Light -> False
+  Short -> shut
+  Long -> True
 
 -- | What @withWebApplication@ needs to know of a route of warpy, beside
 -- what warpy-server knows of it ('W.RouteInfo'): its cost, which decides

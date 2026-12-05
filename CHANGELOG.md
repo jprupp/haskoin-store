@@ -98,6 +98,19 @@ request with HTTP 403, and the store says which methods it asked for and
 that the node's `-rpcwhitelist` refused one of them.
 
 ### Added
+- **A store holds its requests while it reorganises** (2026-12-05). From
+  before the follower takes back its first block until its member has
+  reported the new best block to the fleet (which empties the pool and
+  the xpub cache), the admission control gives no slot: long and short
+  requests wait in its line, bounded by `--request-queue`, and the next
+  get the usual 429 `server-busy`. The wait does not count against
+  `--request-wait` and CoDel refuses nobody; `/health` and `/events`
+  answer at once. `/health` gains `reorganising` (haskoin-core
+  789b4834), true meanwhile, which never fails the check
+  (`docs/congestion-control.md`, "The gate of a reorganisation";
+  `setClosed`, `inLine`, `followerReorganising`, `memberReported`). A
+  client of `/events` that hears a block whose parent is not the last
+  block it heard reads `/mempool` again.
 - **`/health` reports the price service** (`prices`): for the ticker and
   the history of prices, whether the store asked, whether the last request
   succeeded, and the seconds since the last success. Each request records

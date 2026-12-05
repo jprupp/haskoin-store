@@ -158,13 +158,14 @@ healthCheck cfg entered = do
   -- what the store last heard of its node: the state of its link and of
   -- its follower, with no call to the node
   node <- atomically cfg.store.nodeHealth.node
+  -- said, and never a failure: a store that reorganises is well, and
+  -- holds its requests in line until it is done
+  reorganising <- atomically cfg.store.nodeHealth.reorganising
   time <- round <$> getPOSIXTime
   return
     HealthCheck
       { network = cfg.store.net.name,
         version = cfg.version,
-        -- never reported: a store runs only while it has Redis
-        redis = Nothing,
         -- filled in when the check is served, from the last poll of the
         -- database
         database = Nothing,

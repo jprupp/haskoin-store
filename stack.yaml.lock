@@ -67,14 +67,14 @@ packages:
 - completed:
     name: haskoin-core
     pantry-tree:
-      sha256: 5c00f7a17559adf1c018dc38df808e66725916d999e03033b2622f82c2e5c205
+      sha256: a90f904460611425d8773609617ce8d56dc82cbbdb4c82191aca00acdcca25ab
       size: 16775
-    sha256: 56f20b866974b28eacee7b547a7eaff5bd9fd02886c190a41bf0b22c9b5a7cde
-    size: 1372795
-    url: https://github.com/jprupp/haskoin-core/archive/c7c9aa11342c92c577a71c0e57fda6372e5f3c0a.tar.gz
+    sha256: 3d300101ae31d4fcc5a6fb3325fc80096bae1270266ba42cb3d58f0d77185c6f
+    size: 1372751
+    url: https://github.com/jprupp/haskoin-core/archive/789b4834d4a27b4b4cc9c70979f5ea6d39d306da.tar.gz
     version: 4.0.0
   original:
-    url: https://github.com/jprupp/haskoin-core/archive/c7c9aa11342c92c577a71c0e57fda6372e5f3c0a.tar.gz
+    url: https://github.com/jprupp/haskoin-core/archive/789b4834d4a27b4b4cc9c70979f5ea6d39d306da.tar.gz
 - completed:
     commit: b73f6a2f0d3c69c4b263d5a9edc827d39f1d82c1
     git: https://github.com/jprupp/warpy.git

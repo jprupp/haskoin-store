@@ -100,6 +100,16 @@
 -- slots are all held by requests of many seconds stands as surely as one
 -- that moves slowly.
 --
+-- = The gate of a reorganisation
+--
+-- While the store reorganises its chain, its follower has the gate closed
+-- ('setClosed'): no slot is given, and the requests wait in the same
+-- line, bounded by 'room' as ever. The wait is the store's doing, not the
+-- line's, so 'patience' and CoDel hold their fire until the gate opens,
+-- and then count the requests in line as having come at that moment. One
+-- flag on the line that exists, and no second mechanism: the owner's rule
+-- is that a reorganisation blocks the store and nothing more elaborate.
+--
 -- = Alternatives
 --
 -- * /Priorities/ would let the short requests pass the long ones. GHC's
@@ -160,6 +170,10 @@ module Haskoin.Store.Web.Admission
     aside,
     Refusal (..),
 
+    -- * The gate of a reorganisation
+    setClosed,
+    isClosed,
+
     -- * The controller
     regulate,
     awaitLong,
@@ -190,6 +204,7 @@ import Control.Concurrent.STM
     newTVar,
     newTVarIO,
     readTVar,
+    readTVarIO,
     retry,
     writeTVar,
   )
@@ -255,7 +270,11 @@ data Admission = Admission
     refusals :: !(TVar Refusals),
     -- | nanoseconds that the slots given back since the last step of the
     -- controller were held, in all, and how many
-    held :: !(TVar (Int, Int))
+    held :: !(TVar (Int, Int)),
+    -- | whether the gate is closed, while the store reorganises its chain
+    -- ('setClosed'): no slot is given, and the line neither expires nor
+    -- sheds
+    closed :: !(TVar Bool)
   }
 
 -- | A request in line: when it came, and where it is told what became of
@@ -334,6 +353,7 @@ newAdmissionWith clock given = do
     <*> newTVarIO False
     <*> newTVarIO (Refusals 0 0 0)
     <*> newTVarIO (0, 0)
+    <*> newTVarIO False
   where
     s =
       given
@@ -401,9 +421,10 @@ entry a t = do
   tick a t
   n <- readTVar a.limit
   busy <- readTVar a.running
-  -- nobody waits unless every slot is taken: 'release' and 'setLimit'
-  -- see to it
-  if busy < n
+  shut <- readTVar a.closed
+  -- nobody waits unless every slot is taken or the gate is closed:
+  -- 'release', 'setLimit' and 'setClosed' see to it
+  if busy < n && not shut
     then do
       writeTVar a.running (busy + 1)
       when (busy + 1 >= n) (saturate a)
@@ -452,13 +473,15 @@ release a t = do
 
 -- | The slot of a request that ends, or a new one, goes to the first in
 -- line, who alone is woken; while the line is overloaded, to the first who
--- has not waited too long, the others being refused; or it comes free.
+-- has not waited too long, the others being refused; or it comes free, as
+-- it does while the gate is closed ('setClosed').
 handOff :: Admission -> Int -> STM ()
 handOff a t = do
   c <- readTVar a.codel
+  shut <- readTVar a.closed
+  -- behind the closed gate, the slot comes free
   (Seq.viewl <$> readTVar a.line) >>= \case
-    EmptyL -> modifyTVar' a.running (subtract 1)
-    w :< rest -> do
+    w :< rest | not shut -> do
       writeTVar a.line rest
       -- the clock of another thread may have been read a moment after
       -- this one
@@ -467,6 +490,7 @@ handOff a t = do
       if c.overloaded && sojourn > 2 * sojournTarget
         then writeTVar w.verdict Shed >> refuse a Overloaded >> handOff a t
         else writeTVar w.verdict Given
+    _ -> modifyTVar' a.running (subtract 1)
 
 -- | A request was let in after waiting so many nanoseconds.
 seen :: Admission -> Int -> STM ()
@@ -480,6 +504,7 @@ seen a sojourn = do
 tick :: Admission -> Int -> STM ()
 tick a t = do
   c <- readTVar a.codel
+  shut <- readTVar a.closed
   when (t >= c.ends) $ do
     shortest <-
       if c.least < maxBound
@@ -491,8 +516,10 @@ tick a t = do
             w :< _ -> max 0 (t - w.arrived)
             EmptyL -> 0
     up <- readTVar a.climbing
-    writeTVar a.codel Codel {ends = t + interval, least = maxBound, overloaded = shortest > sojournTarget && not up}
-  readTVar a.codel >>= front . (.overloaded)
+    let stood = shortest > sojournTarget && not up && not shut
+    writeTVar a.codel Codel {ends = t + interval, least = maxBound, overloaded = stood}
+  -- a wait behind the closed gate is no fault of the line
+  unless shut (readTVar a.codel >>= front . (.overloaded))
   where
     -- the line is in the order of arrival, so those who waited longest
     -- are at its front
@@ -552,11 +579,39 @@ resize a n t = do
   fill
   where
     m = max a.settings.floor (min a.settings.ceiling n)
-    fill = do
-      busy <- readTVar a.running
-      waiting <- readTVar a.line
-      when (busy < m && not (Seq.null waiting)) $
-        modifyTVar' a.running (+ 1) >> handOff a t >> fill
+    fill = fillLine a t
+-- | Give the free slots to those in line, in order.
+fillLine :: Admission -> Int -> STM ()
+fillLine a t = do
+  m <- readTVar a.limit
+  busy <- readTVar a.running
+  shut <- readTVar a.closed
+  waiting <- readTVar a.line
+  when (busy < m && not shut && not (Seq.null waiting)) $
+    modifyTVar' a.running (+ 1) >> handOff a t >> fillLine a t
+
+-- | Close the gate, or open it, as the follower of the store does while
+-- it reorganises its chain (@docs\/congestion-control.md@). While it is
+-- closed no slot is given: the long requests, and the short ones, which
+-- the web server sends to the line meanwhile, wait in the line, bounded
+-- by 'room', and the next are refused with 'LineFull'. The wait does not
+-- count against 'patience', and CoDel refuses nobody: when the gate
+-- opens, the requests in line count as having come then, and the free
+-- slots go to them in order. It does nothing when admission control is
+-- off.
+setClosed :: Admission -> Bool -> IO ()
+setClosed a shut = do
+  t <- a.clock
+  atomically $ do
+    writeTVar a.closed shut
+    writeTVar a.codel Codel {ends = t + interval, least = maxBound, overloaded = False}
+    unless shut $ do
+      modifyTVar' a.line (fmap (\w -> w {arrived = t}))
+      fillLine a t
+
+-- | Whether the gate is closed ('setClosed').
+isClosed :: Admission -> IO Bool
+isClosed a = readTVarIO a.closed
 
 -- | What a step of the controller did.
 data Report = Report

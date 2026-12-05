@@ -59,6 +59,14 @@
 -- needs nothing of the node, nor of its files
 -- ('Haskoin.Store.Logic.revertBlock').
 --
+-- = While it reorganises
+--
+-- From before the first block that a walk takes back until the walk has
+-- ended and the fleet heard of the store's best block, the follower says
+-- that it reorganises ('followerReorganising'): the web server holds its
+-- requests in line meanwhile
+-- ('Haskoin.Store.Web.Admission.setClosed'), and @\/health@ says so.
+--
 -- = What stops it
 --
 -- These stop the following, log an error, and fail @\/health@: its @node@
@@ -102,6 +110,7 @@ module Haskoin.Store.Follower
     followerAccept,
     followerSynced,
     followerNodeBest,
+    followerReorganising,
     followerChainView,
     storeChainView,
   )
@@ -190,6 +199,10 @@ import NQE (publish)
 data FollowerConfig = FollowerConfig
   { importer :: !ImporterConfig,
     link :: !NodeLink,
+    -- | wait until the store's best block is reported to its fleet
+    -- ('Haskoin.Store.Fleet.Member.memberReported'), before the end of a
+    -- reorganisation
+    reported :: !(IO ()),
     -- | the watch of the node's block files, where the blocks come from
     shared :: !Shared,
     -- | the most blocks taken in to a round of the walk
@@ -258,7 +271,10 @@ data Follower = Follower
     recheck :: !(TVar Bool),
     -- | whether a new session of the link began since the last walk: a
     -- stop of kind 'Walked' is walked again then, whatever changed
-    relinked :: !(TVar Bool)
+    relinked :: !(TVar Bool),
+    -- | whether a walk is reorganising the store's chain
+    -- ('followerReorganising')
+    reorganising :: !(TVar Bool)
   }
 
 -- | An import that failed: the walk stops, for good.
@@ -286,7 +302,8 @@ withFollower config action = do
   stopped <- newTVarIO Nothing
   recheck <- newTVarIO True
   relinked <- newTVarIO False
-  let self = Follower {config, importer, wake, nodeBest, nodeBestSeen, stopped, recheck, relinked}
+  reorganising <- newTVarIO False
+  let self = Follower {config, importer, wake, nodeBest, nodeBestSeen, stopped, recheck, relinked, reorganising}
   startImporter importer
   withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
@@ -360,7 +377,8 @@ follow self = do
       when (walkDue relinked (stop >>= (.waits)) now) (walkFrom now)
   where
     walkFrom now =
-      tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self) >>= \case
+      tryAny (prepareFiles self >> startsSeen self.config.shared >>= walk self.config.batch . walking self)
+        >>= \r -> reopen >> case r of
         Right (Followed back on) -> do
           clear
           when (back > 0 || on > 1) . say self LevelInfo . cs . unwords $
@@ -374,6 +392,13 @@ follow self = do
           | otherwise ->
               say self LevelWarn $
                 "Could not follow the node, and will at the next event: " <> cs (show (e :: SomeException))
+    -- the end of a reorganisation: once the fleet heard of the new best
+    -- block, the gate opens
+    reopen =
+      readTVarIO self.reorganising >>= \shut -> when shut $ do
+        self.config.reported
+        atomically (writeTVar self.reorganising False)
+        say self LevelInfo "Reorganisation done: answering requests again"
     clear =
       readTVarIO self.stopped >>= \case
         Just s | s.kind == Walked -> do
@@ -579,6 +604,16 @@ followerNodeBest self = do
   seen <- readTVar self.nodeBestSeen
   return ((,) <$> best <*> seen)
 
+-- | Whether the follower is reorganising the store's chain: from before
+-- it takes back the first block of a walk until the walk has ended and
+-- the fleet heard of the store's best block (@reported@ of its
+-- configuration). The web server closes the gate of its admission control
+-- meanwhile ("Haskoin.Store.Web.Admission"), and @\/health@ says so. A walk that
+-- stops or fails opens it too: the store then answers from its own chain,
+-- as the stop says.
+followerReorganising :: Follower -> STM Bool
+followerReorganising self = readTVar self.reorganising
+
 -- | The tip of the store.
 storeTip :: Follower -> IO Tip
 storeTip self = do
@@ -617,6 +652,8 @@ walking self since =
           other -> return (Left (describeFetched h other)),
       headerOf = (.header) . fst,
       revert = \h -> do
+        -- a reorganisation: the web server closes its gate until it ends
+        atomically (writeTVar self.reorganising True)
         say self LevelWarn ("Taking back block " <> blockHashToHex h <> ": the node left it")
         runImport self.importer net (`revertBlock` h) >>= \case
           Left e -> throwIO (ImportFailed e)

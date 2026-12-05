@@ -62,7 +62,9 @@ module Haskoin.Store.IntegrationSpec
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel, link, withAsync)
+import Control.Concurrent.Async (async, cancel, link, wait, withAsync)
+import Control.Concurrent.STM (atomically)
+import Control.Concurrent.STM qualified as STM
 import Control.Exception (throwIO, try)
 import Control.Lens ((&), (.~), (?~), (^.))
 import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
@@ -138,6 +140,7 @@ import Haskoin.Store
   ( defaultClocks,
     StoreClocks (..),
     DeriveType (..),
+    HealthReads (..),
     Store (..),
     StoreConfig (..),
     WebConfig (..),
@@ -211,6 +214,7 @@ import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
 import Haskoin.Util.Arbitrary.Keys (arbitraryKeyPair, arbitraryXPubKey)
 import Haskoin.Util.Arbitrary.Transaction (arbitraryTx, arbitraryTxHash)
 import System.FilePath (takeDirectory, (</>))
+import System.Timeout (timeout)
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
 import Test.Hspec
@@ -291,11 +295,13 @@ chainSpec kind = do
 -- does with reorganisations, forgotten payments, a fleet and the node's
 -- files: in an environment of its own beside 'chainSpec'.
 serverSpec :: NodeKind -> SpecWith Env
-serverSpec _ = do
+serverSpec kind = do
   it "speaks HTTP as browsers, proxies and long requests need it" httpTest
   it "answers in pieces what the database names, with what it would answer at once" piecesTest
   it "serves HTTPS, and nothing else, when given a certificate" tlsTest
   it "tells each client of the transactions it chose, and takes up where it left" eventsTest
+  when (kind == BitcoinCore) $
+    it "drops a payment double-spent in a reorganisation, and says that it reorganised meanwhile" reorgTest
   it "lets go of a payment that its node forgot, and has it again once it is posted again" resendTest
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
   it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
@@ -1609,6 +1615,59 @@ blockFilesTest env = do
   where
     shouldReturnM (h, act) expected = act >>= \r -> (h, r) `shouldBe` expected
 
+-- | A payment confirmed in a block that a reorganisation takes back, and
+-- double-spent in the new chain, leaves the index and the cache of xpubs;
+-- the payment that won is in both. The follower says that it reorganises
+-- from its first block taken back until the fleet heard of its new best
+-- block: the web server closes its gate meanwhile, and @\/health@ says so.
+-- An answer of @\/health@ in that window would race the follower, so the
+-- test waits for the follower's own flag to rise and to fall.
+--
+-- Bitcoin Cash Node cannot mine a chosen transaction (@generateblock@), so
+-- the double spend is set up with coinbase maturity ('youngCoinbase').
+reorgTest :: Env -> IO ()
+reorgTest env = do
+  let x = newXPub env "reorg" DeriveNormal
+      reorganising = env.store.nodeHealth.reorganising
+  ref <- newLedger
+  (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "coinbase" DeriveNormal)
+  txA <- coinbaseSpend (at env x [0, 0]) (cbValue - 100000)
+  record env x ref txA
+  [blockX] <- mine env 1
+  checkXPub env x ref
+  atomically reorganising `shouldReturn` False
+  raised <- async (atomically (reorganising >>= STM.check))
+  header <- rpc env.node "getblockheader" [String blockX]
+  parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
+  void $ rpc env.node "invalidateblock" [String parent]
+  (txA `elem`) <$> rawMempool env.node `shouldReturn` False
+  -- not to the address of the invalidated parent, which the node refuses
+  -- as known to be invalid when it is mined in the same second
+  other <- getNewAddress env.node
+  void $ generateTo env.node 1 other
+  txB <- coinbaseSpend (at env x [0, 1]) (cbValue - 200000)
+  void $ mine env 2
+  timeout 60000000 (wait raised) `shouldReturn` Just ()
+  timeout 60000000 (atomically (reorganising >>= STM.check . not)) `shouldReturn` Just ()
+  forget ref txA
+  record env x ref txB
+  (.txids) . expect <$> readIORef ref `shouldReturn` [txB]
+  checkXPub env x ref
+  -- the cache of xpubs, which the other server answers from, alike
+  forM_ [env.plain, env.cached] $ \url -> do
+    (_, txs) <- getJSON url ("/xpub/" <> x.text <> "/transactions?derive=" <> deriveParam x)
+    mapMaybe (textField "txid") (arr txs) `shouldBe` [txB]
+    fst <$> getJSON url ("/transaction/" <> cs txA) `shouldReturn` 404
+
+-- | Remove a transaction from a ledger, as if it never happened.
+forget :: IORef Ledger -> Text -> IO ()
+forget ref txid = modifyIORef' ref $ \l ->
+  Ledger
+    { coins = [c | c <- l.coins, c.txid /= txid],
+      spent = [s | s@(_, t) <- l.spent, t /= txid],
+      touched = [t | t@(h, _) <- l.touched, h /= txid]
+    }
+
 -- | A coinbase that may be spent in the next block and not before, and a
 -- way to spend it to an address. A spend in that block is dropped by the
 -- node when the parent of the block is invalidated, as the coinbase is
@@ -2661,6 +2720,29 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
     ((health ! check) ! "text") `shouldSatisfy` \case
       String t -> not (T.null t)
       _ -> False
+  -- after a reorganisation with a double spend, both stores answer alike,
+  -- with the payment that won and without the one that lost; on one node
+  -- kind, since what the fleet does with it does not depend on the node
+  when (env.kind == BitcoinCashNode) $ do
+    let y = newXPub env "fleet-replaced" DeriveNormal
+        aboutY = ["/xpub/" <> y.text <> p <> "?derive=" <> deriveParam y | p <- ["", "/transactions", "/unspent"]]
+    (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "fleet-coinbase" DeriveNormal)
+    txA <- coinbaseSpend (at env y [0, 0]) (cbValue - 100000)
+    [blockX] <- mine env 1
+    header <- rpc env.node "getblockheader" [String blockX]
+    parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
+    void $ rpc env.node "invalidateblock" [String parent]
+    other <- getNewAddress env.node
+    void $ generateTo env.node 1 other
+    txB <- coinbaseSpend (at env y [0, 1]) (cbValue - 200000)
+    void $ mine env 2
+    waitStore env a
+    waitStore env b
+    atTip
+    alike "the two stores to answer alike after the reorganisation" (aboutY <> ["/transaction/" <> T.unpack txB])
+    (_, txs) <- getJSON urlA (aboutY !! 1)
+    mapMaybe (textField "txid") (arr txs) `shouldBe` [txB]
+    forM_ [urlA, urlB] $ \url -> fst <$> getJSON url ("/transaction/" <> T.unpack txA) `shouldReturn` 404
   where
     -- Both members and their web servers log through the logger of the
     -- tests, each with its name in front of its lines. A logger of their

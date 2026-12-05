@@ -37,6 +37,7 @@ The shared words, such as store and xpub, are in [README.md](README.md).
 | **CUBIC** | The rule by which TCP sets how much it sends. After a loss it sends less, climbs fast back toward the old rate, slows down near it, then tries more. |
 | **CoDel** | A rule for queues. A queue that does not empty in a while is a bad one, and what waits in it is turned away. |
 | **overloaded** | What the line is when CoDel finds that it does not empty. |
+| **the gate** | What the store closes while it reorganises its chain: no slot is given, and the requests wait in the line. |
 
 ## What is limited
 
@@ -47,7 +48,7 @@ parameters are read:
 | Cost | Routes | Held? |
 | --- | --- | --- |
 | **Light** | Answer from memory, like `/health`. | Never. |
-| **Short** | Look up one thing by its key: a transaction, a balance. | No. They are what most clients ask for, and they are quick. |
+| **Short** | Look up one thing by its key: a transaction, a balance. | No. They are what most clients ask for, and they are quick. While the gate is closed they wait in the line too. |
 | **Long** | Answer lists, whole blocks and xpubs. | Each takes a slot while it runs, until its last byte is sent. |
 
 ## Why a fixed number is wrong
@@ -190,6 +191,39 @@ second.
 for seconds under load. So a sweep enforces the waits, ten times a
 second. A slot that comes free goes straight to the first in line.
 
+## The gate of a reorganisation
+
+A reorganisation is the node replacing the newest blocks of its chain
+with others. The store follows it: it takes its newest blocks back, takes
+the node's new ones in, and reports its new best block to its fleet. When
+the fleet's tip moves, the pool and the xpub cache are emptied, and the
+pool fills again from the node's mempool ([fleet-mempool.md](fleet-mempool.md)).
+The owner's rule is that the store does not answer meanwhile, and stays
+simple about it.
+
+So the follower closes **the gate** before it takes back the first
+block, and opens it once its walk is over and its member has taken a turn
+that reported the new best block (`memberReported`). While it is closed:
+
+- **No slot is given.** Long and short requests wait in the line, first
+  come first. The line holds `--request-queue` requests; the next ones get
+  the usual 429 `server-busy`.
+- **The wait is not held against them.** `--request-wait` does not run,
+  and CoDel refuses nobody. When the gate opens, the requests in line
+  count as having come then, and get the free slots in order.
+- **Light routes are answered at once**: `/health` and the stream of
+  events. `/health` passes, and says `"reorganising": true`.
+
+Nothing else changes: no second line, no timer. A store that is unwell
+takes no turns, and the follower then does not wait for one. A walk that
+stops (a reorganisation deeper than six blocks) opens the gate too: the
+store answers from its own chain, as its stop says. The gate does nothing
+when `--max-requests` is 0.
+
+The code is `setClosed` in `Haskoin.Store.Web.Admission`, `inLine` in
+`Haskoin.Store.Web`, and `followerReorganising` in
+`Haskoin.Store.Follower`.
+
 ## Configuration
 
 | Option | Variable | Default | Meaning |
@@ -225,8 +259,8 @@ StatsD gauges and counters under `web.cap.`:
 
 ## What it does not do
 
-- **Short requests are not limited.** A flood of balances is answered as it
-  comes.
+- **Short requests are not limited**, but while the gate is closed. A
+  flood of balances is answered as it comes.
 - **A full disk is not seen** by the signal. The ceiling bounds it.
 - **It does not keep clients apart.** Limits per client belong in the proxy
   in front, such as nginx.

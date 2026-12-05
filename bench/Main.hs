@@ -217,7 +217,8 @@ alwaysWell heard =
       mempool = return MempoolHealth {dirty = False, known = 0, held = 0, synced = True, primed = True},
       pending = return 0,
       asked = return (),
-      nodeBest = Just <$> readTVar heard
+      nodeBest = Just <$> readTVar heard,
+      reorganising = return False
     }
 
 -- | Mine the blocks that the commands on the standard input ask for, on top
