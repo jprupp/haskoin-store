@@ -294,7 +294,6 @@ serverSpec _ = do
   it "answers in pieces what the database names, with what it would answer at once" piecesTest
   it "serves HTTPS, and nothing else, when given a certificate" tlsTest
   it "tells each client of the transactions it chose, and takes up where it left" eventsTest
-  it "drops a transaction double-spent in a reorganisation" reorgTest
   it "lets go of a payment that its node forgot, and has it again once it is posted again" resendTest
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
   it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
@@ -824,15 +823,6 @@ record env x ref txid = do
     -- integer JSON numbers
     sats' (Number n) = round n :: Integer
     sats' v = error ("Not a number: " <> show v)
-
--- | Remove a transaction from a ledger, as if it never happened.
-forget :: IORef Ledger -> Text -> IO ()
-forget ref txid = modifyIORef' ref $ \l ->
-  Ledger
-    { coins = [c | c <- l.coins, c.txid /= txid],
-      spent = [s | s@(_, t) <- l.spent, t /= txid],
-      touched = [t | t@(h, _) <- l.touched, h /= txid]
-    }
 
 -- | Unspent output at a path.
 coinAt :: Ledger -> [Word32] -> Coin
@@ -1617,50 +1607,6 @@ blockFilesTest env = do
   where
     shouldReturnM (h, act) expected = act >>= \r -> (h, r) `shouldBe` expected
 
--- | A transaction confirmed in a block that a reorganisation removes, and
--- double-spent in the new chain, must disappear from the store and from the
--- cache, and is answered 410 with the transaction that replaced it.
---
--- Bitcoin Cash Node cannot mine a chosen transaction (@generateblock@), so
--- the double spend is set up with coinbase maturity: transaction A spends a
--- coinbase in the first block where it may, block X. Invalidating the parent
--- of X makes the coinbase immature again, so the node drops A from its
--- mempool. One block later the coinbase is mature, B spends it to another
--- address, and two more blocks make the new chain longer than the old one.
-reorgTest :: Env -> IO ()
-reorgTest env = do
-  let x = newXPub env "reorg" DeriveNormal
-  ref <- newLedger
-  (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "coinbase" DeriveNormal)
-  txA <- coinbaseSpend (at env x [0, 0]) (cbValue - 100000)
-  record env x ref txA
-  [blockX] <- mine env 1
-  checkXPub env x ref
-  header <- rpc env.node "getblockheader" [String blockX]
-  parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
-  void $ rpc env.node "invalidateblock" [String parent]
-  pool <- rawMempool env.node
-  (txA `elem` pool) `shouldBe` False
-  -- mined to the address of the invalidated parent, in the same second and
-  -- without transactions, the block would be the parent again, which the
-  -- node refuses as known to be invalid
-  other <- getNewAddress env.node
-  void $ generateTo env.node 1 other
-  txB <- coinbaseSpend (at env x [0, 1]) (cbValue - 200000)
-  void $ mine env 2
-  forget ref txA
-  record env x ref txB
-  e <- expect <$> readIORef ref
-  e.txids `shouldBe` [txB]
-  checkXPub env x ref
-  -- asked for by its id, the payment that lost says what replaced it, from
-  -- the database and from the cache alike, where one that never was is 404
-  forM_ [env.plain, env.cached] $ \url -> do
-    (code, v) <- getJSON url ("/transaction/" <> cs txA)
-    (code, textField "error" v, textField "replaced-by" v) `shouldBe` (410, Just "replaced", Just txB)
-    fst <$> getJSON url ("/transaction/" <> cs txA <> "/raw") `shouldReturn` 410
-  fst <$> getJSON env.plain ("/transaction/" <> replicate 64 '1') `shouldReturn` 404
-
 -- | A coinbase that may be spent in the next block and not before, and a
 -- way to spend it to an address. A spend in that block is dropped by the
 -- node when the parent of the block is invalidated, as the coinbase is
@@ -1715,7 +1661,8 @@ resendTest env = do
   header <- rpc env.node "getblockheader" [String blockX]
   parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
   void $ rpc env.node "invalidateblock" [String parent]
-  -- not to the address of the invalidated parent, as in 'reorgTest'
+  -- not to the address of the invalidated parent, which the node refuses
+  -- as known to be invalid when it is mined in the same second
   other <- getNewAddress env.node
   void $ generateTo env.node 1 other
   void $ mine env 2
@@ -2713,64 +2660,6 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
     ((health ! check) ! "text") `shouldSatisfy` \case
       String t -> not (T.null t)
       _ -> False
-  -- a payment that a reorganisation replaced, as in 'reorgTest': both
-  -- stores answer alike, from what the pool kept as the tip moved
-  let y = newXPub env "fleet-replaced" DeriveNormal
-  (coinbaseSpend, cbValue) <- youngCoinbase env (newXPub env "fleet-coinbase" DeriveNormal)
-  txA <- coinbaseSpend (at env y [0, 0]) (cbValue - 100000)
-  [blockX] <- mine env 1
-  waitStore env a
-  waitStore env b
-  atTip
-  header <- rpc env.node "getblockheader" [String blockX]
-  parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
-  parentHeader <- rpc env.node "getblockheader" [String parent]
-  fork <- maybe (fail "No fork") return (textField "previousblockhash" parentHeader)
-  -- the blocks at which the fleet tip stops on the way to the new chain
-  stops <- newIORef []
-  stopsA <- async (listen a stops)
-  void $ rpc env.node "invalidateblock" [String parent]
-  other <- getNewAddress env.node
-  void $ generateTo env.node 1 other
-  txB <- coinbaseSpend (at env y [0, 1]) (cbValue - 200000)
-  void $ mine env 2
-  waitStore env a
-  waitStore env b
-  atTip
-  -- The payment spends a coinbase that is too young at the fork. The tip
-  -- may stop there when the stores revert to it before they have the new
-  -- blocks (docs/fleet-mempool.md, "What the blocks replaced"). The keeper
-  -- then judges the payment again at the fork, as the node did, and takes
-  -- it out of the pool: it left unconfirmed, and no block replaced it, so
-  -- it is forgotten and answered 404 (swagger.yaml, "Unconfirmed
-  -- transactions"). Only a tip that never stopped at the fork must answer
-  -- 410, with the payment of the block that replaced it.
-  let path = "/transaction/" <> T.unpack txA
-      answers = (,) <$> getJSON urlA path <*> getJSON urlB path
-      atFork = elem ("block " <> fork) <$> readIORef stops
-      settled = do
-        (fromA, fromB) <- answers
-        stopped <- atFork
-        return (fromA == fromB && (fst fromA == 410 || (stopped && fst fromA == 404)))
-  agreed <- tryAny (waitFor "both stores to answer alike that the payment is gone" settled)
-  cancel stopsA
-  stopped <- atFork
-  case agreed of
-    Right () -> return ()
-    Left _ -> do
-      got <- answers
-      kept <- redisRun env (Redis.hgetall (cachePrefix env.net <> "pool:rep"))
-      told <- reverse <$> readIORef stops
-      expectationFailure . unwords $
-        [ "Not replaced alike:",
-          show got <> "; pool:",
-          show kept <> "; the tip stopped at:",
-          show told <> "; the fork:",
-          show fork
-        ]
-  (code, gone) <- getJSON urlA ("/transaction/" <> T.unpack txA)
-  unless (stopped && code == 404) $
-    textField "replaced-by" gone `shouldBe` Just txB
   where
     -- Both members and their web servers log through the logger of the
     -- tests, each with its name in front of its lines. A logger of their

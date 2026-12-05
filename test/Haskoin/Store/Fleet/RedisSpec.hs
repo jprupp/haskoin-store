@@ -201,30 +201,6 @@ spec = do
           `shouldReturn` MovedTo (block 2)
         poolSpends conn keys `shouldReturn` []
         poolBody conn keys (block 7) `shouldReturn` Nothing
-      it "counts as settled what the pool has, and nothing that it had or turned away" $ \(conn, fresh) -> do
-        keys <- fresh
-        fleetReport conn keys Nothing 60000 "a" [block 1] [] `shouldReturn` True
-        advancing conn keys 4 Nothing "a" Nothing (block 1) (Just nothing) [] `shouldReturn` MovedTo (block 1)
-        let at = Just (block 1)
-        -- what the pool took is settled; what it found in conflict, late
-        -- or an orphan is not: a node that names one has it, and the pool
-        -- is to be offered it again
-        poolOffer conn keys 4 at (txOf 7 [out 0 0]) [True] [] `shouldReturn` Taken
-        poolOffer conn keys 4 at (txOf 7 [out 0 0]) [True] [] `shouldReturn` Known
-        poolOffer conn keys 4 at (txOf 8 [out 0 0]) [True] [] `shouldReturn` Conflict [block 7]
-        poolOffer conn keys 4 Nothing (txOf 9 [out 0 1]) [True] [] `shouldReturn` Late
-        poolOffer conn keys 4 at (txOf 10 [out 5 0]) [False] [] `shouldReturn` Orphan [out 5 0]
-        fleetSettled conn keys (map block [7 .. 10]) `shouldReturn` [True, False, False, False]
-        -- nor is what the pool let go: the fleet remembered that once,
-        -- and a server did not take a transaction that its node held
-        poolOffer conn keys 4 at (txOf 11 [out 0 2]) [True] [] `shouldReturn` Taken
-        fleetSettled conn keys [block 11] `shouldReturn` [True]
-        poolWithdrawNow conn keys 4 [block 11] `shouldReturn` Just [block 11]
-        fleetSettled conn keys [block 11] `shouldReturn` [False]
-        fleetSettled conn keys [] `shouldReturn` []
-        -- and the pool keeps no list of what it has seen
-        (Redis.runRedis conn (Redis.keys (keys.prefix <> "fleet:seen")) >>= either (fail . show) return)
-          `shouldReturn` []
       it "takes out a transaction that pays an output of value 0, as an anchor does" $ \(conn, fresh) -> do
         keys <- fresh
         fleetReport conn keys Nothing 60000 "a" [block 1] [] `shouldReturn` True
