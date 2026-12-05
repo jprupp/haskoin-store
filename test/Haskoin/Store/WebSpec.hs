@@ -7,7 +7,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as BL
@@ -44,6 +44,8 @@ import Haskoin.Store.Data
     MaxHealth (..),
     MempoolHealth (..),
     NodeHealth (..),
+    PriceHealth (..),
+    PriceService (..),
     TimeHealth (..),
     isOK,
   )
@@ -57,6 +59,7 @@ import Haskoin.Store.Web
     rerunOn,
     shortBalNetwork,
   )
+import Haskoin.Store.Web.State (priceAges, priceOutcome)
 import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
 import Haskoin.Store.WebCommon (PostTx (..))
@@ -412,6 +415,20 @@ spec = do
         `shouldBe` Just [Bool False, toJSON (2 :: Int), toJSON (1 :: Int), Bool True, Bool True]
       -- it decides nothing of the health
       isOK well {mempool = Just (pool False)} `shouldBe` True
+  describe "the price service in /health" $ do
+    it "is not asked, up, or down since its last success, if any" $ do
+      priceOutcome 100 True PriceNotAsked `shouldBe` PriceUp 100
+      priceOutcome 100 False PriceNotAsked `shouldBe` PriceDown Nothing
+      priceOutcome 160 False (PriceUp 100) `shouldBe` PriceDown (Just 100)
+      priceOutcome 200 False (PriceDown (Just 100)) `shouldBe` PriceDown (Just 100)
+      priceOutcome 200 False (PriceDown Nothing) `shouldBe` PriceDown Nothing
+      priceOutcome 200 True (PriceDown (Just 100)) `shouldBe` PriceUp 200
+    it "writes ages, from the times that the store keeps" $
+      priceAges 250 PriceHealth {ticker = PriceUp 200, history = PriceDown (Just 100)}
+        `shouldBe` PriceHealth {ticker = PriceUp 50, history = PriceDown (Just 150)}
+    it "never fails the health, whatever its state" $
+      forM_ [PriceNotAsked, PriceUp 5, PriceDown Nothing, PriceDown (Just 600)] $ \st ->
+        isOK well {prices = Just PriceHealth {ticker = st, history = PriceDown Nothing}} `shouldBe` True
   -- the body of POST /transactions, as the endpoint of haskoin-core reads it
   describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It

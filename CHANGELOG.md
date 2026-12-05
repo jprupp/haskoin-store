@@ -102,6 +102,11 @@ request with HTTP 403, and the store says which methods it asked for and
 that the node's `-rpcwhitelist` refused one of them.
 
 ### Added
+- **`/health` reports the price service** (`prices`): for the ticker and
+  the history of prices, whether the store asked, whether the last request
+  succeeded, and the seconds since the last success. Each request records
+  its outcome where it is made; nothing more is asked for it, and it never
+  fails the health.
 - **The start of a store** (`Haskoin.Store.Start`, its decisions pure in
   `Haskoin.Store.Resolve`): the node to follow is the one of `--node-rpc`,
   else the user's node, as `bitcoin-cli` with no argument finds it

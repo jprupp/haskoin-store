@@ -66,7 +66,9 @@ handleHealth st _ =
     up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
     mempool <- atomically st.config.store.nodeHealth.mempool
-    return h {redis = Just up, database = Just database, mempool = Just mempool}
+    -- the price service is reported, and never fails the check
+    prices <- traverse (fmap (priceAges (fromIntegral h.time)) . readTVarIO) st.prices
+    return h {redis = Just up, database = Just database, mempool = Just mempool, prices}
 
 -- | Heights of the node's best block and of the store's, and the maximum
 -- lag allowed. The node's is 'Nothing' until the store has heard it since

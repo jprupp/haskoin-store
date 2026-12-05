@@ -382,6 +382,10 @@ withWebApplication config serve = do
   -- when the newest transaction entered the pool, in seconds, as the
   -- events of the fleet tell it ('feedEvents'), for @last-tx@
   newestTx <- newTVarIO Nothing
+  prices <-
+    if config.noBlockchainInfo
+      then return Nothing
+      else Just <$> newTVarIO PriceHealth {ticker = PriceNotAsked, history = PriceNotAsked}
   first <- healthCheck config newestTx
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,
@@ -556,7 +560,7 @@ withWebApplication config serve = do
   -- loop again: one that died once did so in silence, and the store went on
   -- without its health checks, its prices or its line of requests
   let supervise = supervised config.logger
-  withAsync (supervise "Prices" (priceUpdater session ticker)) $ \_a1 ->
+  withAsync (supervise "Prices" (priceUpdater session prices ticker)) $ \_a1 ->
       withAsync (supervise "Health" (healthCheckLoop newestTx saidWell newBlock)) $ \_a2 ->
         withAsync (supervise "Redis" (redisLoop cacheUp cacheMisses saidRedis)) $ \_a4 ->
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
@@ -574,12 +578,13 @@ withWebApplication config serve = do
                               req
                   serve app
   where
-    priceUpdater session =
+    priceUpdater session prices =
       unless config.noBlockchainInfo
         . price
           (withSource "Price" config.logger)
           config.store.net
           session
+          prices
           config.tickerURL
           config.tickerRefresh
     cacheCheck = maybe (return False) memberAlive config.store.fleet

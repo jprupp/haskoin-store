@@ -69,7 +69,7 @@ import Conduit
     (.|),
   )
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.STM (TVar, atomically, readTVarIO, writeTVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVarIO, writeTVar)
 import Control.Lens ((&), (.~), (^.))
 import Control.Monad (forM, forM_, unless)
 import Data.Aeson (ToJSON (..))
@@ -92,7 +92,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Calendar (Day)
 import Data.Time.Clock (UTCTime (..))
-import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
+import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Address
@@ -135,23 +135,28 @@ import Numeric.Natural (Natural)
 import Haskoin.Store.Web.State
 
 -- | Historical prices of the coin of the network in a currency at several times. Returns an empty list on failure.
+--
+-- The outcome is recorded in the history of @prices@ of t'WebState', for @\/health@.
 getRates ::
   Logger ->
   Network ->
   Wreq.Session ->
+  Maybe (TVar PriceHealth) ->
   String ->
   Text ->
   [Word64] ->
   IO [BinfoRate]
-getRates logger net session url currency times = do
+getRates logger net session seen url currency times = do
   handleAny err $ do
     r <-
       Wreq.asJSON
         =<< Wreq.Session.postWith opts session url body
+    notePrice seen (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) True
     return $ r ^. Wreq.responseBody
   where
     err _ = do
       logWarn logger "Could not get historic prices"
+      notePrice seen (\f p -> PriceHealth {ticker = p.ticker, history = f p.history}) False
       return []
     body = toJSON times
     base =
@@ -159,22 +164,29 @@ getRates logger net session url currency times = do
         & Wreq.param "base" .~ [T.toUpper $ T.pack net.name]
     opts = base & Wreq.param "quote" .~ [currency]
 
--- | Update the prices of the coin of the network periodically, for BTC and BCH only.
+-- | Update the prices of the coin of the network periodically, for BTC and
+-- BCH only, and record the outcome of each request in the ticker of
+-- @prices@ of t'WebState', for @\/health@.
 price ::
   Logger ->
   Network ->
   Wreq.Session ->
+  Maybe (TVar PriceHealth) ->
   String ->
   Int ->
   TVar (HashMap Text BinfoTicker) ->
   IO ()
-price logger net session url pget v = forM_ purl $ \u -> loopForever $ do
-  let err e = logWarn logger $ "Could not get prices: " <> cs (show e)
+price logger net session seen url pget v = forM_ purl $ \u -> loopForever $ do
+  let err e = do
+        logWarn logger $ "Could not get prices: " <> cs (show e)
+        noted False
   handleAny err $ do
     r <- Wreq.asJSON =<< Wreq.Session.get session u
     atomically . writeTVar v $ r ^. Wreq.responseBody
+    noted True
   threadDelay pget
   where
+    noted = notePrice seen (\f p -> PriceHealth {ticker = f p.ticker, history = p.history})
     purl = case code of
       Nothing -> Nothing
       Just x -> Just (url <> "?base=" <> x)
@@ -183,6 +195,18 @@ price logger net session url pget v = forM_ purl $ \u -> loopForever $ do
           | net == btc = Just "btc"
           | net == bch = Just "bch"
           | otherwise = Nothing
+
+-- | Record the outcome of a request to a part of the price service, now
+-- ('priceOutcome'), if the store keeps them.
+notePrice ::
+  Maybe (TVar PriceHealth) ->
+  ((PriceService -> PriceService) -> PriceHealth -> PriceHealth) ->
+  Bool ->
+  IO ()
+notePrice Nothing _ _ = return ()
+notePrice (Just v) part ok = do
+  now <- round <$> getPOSIXTime
+  atomically (modifyTVar' v (part (priceOutcome now ok)))
 
 -- | Currency symbol of the coin of a network, in the Blockchain.info format.
 netBinfoSymbol :: Network -> BinfoSymbol
@@ -469,7 +493,7 @@ binfoHistory st r =
     let url = st.config.priceHistoryURL
     let session = st.session
     let logger = st.config.logger
-    rates <- map (.price) <$> (getRates logger net session url code times)
+    rates <- map (.price) <$> getRates logger net session st.prices url code times
     return (zipWith (convert cur aaddrs) txs (rates <> repeat 0.0))
   where
     is_newer

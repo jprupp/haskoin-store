@@ -38,6 +38,8 @@ module Haskoin.Store.Web.State
     rawResult,
     rawResultList,
     transactionPieces,
+    priceOutcome,
+    priceAges,
     pieceSize,
     derivableOr400,
     checkDerive,
@@ -249,6 +251,11 @@ data WebState = WebState
     -- 1970, as the events of the fleet tell it (@feedEvents@ of "Haskoin.Store.Web"), for
     -- @last-tx@ of @\/health@; 'Nothing' until one is told
     newestTx :: !(TVar (Maybe Int64)),
+    -- | what the last request to each part of the price service gave, with
+    -- the times (seconds since 1970) where @\/health@ writes ages
+    -- ('priceOutcome', 'priceAges'); 'Nothing' on a store that serves no
+    -- endpoint of Blockchain.info, and so asks for no price
+    prices :: !(Maybe (TVar PriceHealth)),
     -- | the queries to answer with, the cache included ('xpubQuery'): those
     -- of one view of the database, taken for the request
     query :: !StoreRead,
@@ -268,6 +275,26 @@ data WebState = WebState
     -- request, reads of no request
     reading :: !Door.Session
   }
+
+-- | A part of the price service after a request to it at a time: up at
+-- that time if it succeeded, or down since its last success, if any.
+priceOutcome :: Int64 -> Bool -> PriceService -> PriceService
+priceOutcome now ok seen
+  | ok = PriceUp now
+  | otherwise = PriceDown $ case seen of
+      PriceUp t -> Just t
+      PriceDown t -> t
+      PriceNotAsked -> Nothing
+
+-- | The price service as @\/health@ writes it, at a time: the times of
+-- @prices@ of t'WebState' made ages.
+priceAges :: Int64 -> PriceHealth -> PriceHealth
+priceAges now p = PriceHealth {ticker = age p.ticker, history = age p.history}
+  where
+    age = \case
+      PriceUp t -> PriceUp (now - t)
+      PriceDown t -> PriceDown ((now -) <$> t)
+      PriceNotAsked -> PriceNotAsked
 
 -- | StatsD metrics of the web server: a timing for each kind of request,
 -- under @web.\<name\>@, error counters, a gauge of connected event

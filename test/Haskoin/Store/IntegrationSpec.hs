@@ -298,6 +298,7 @@ serverSpec _ = do
   it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
     blockFilesTest
   it "refuses every request of the corpus as it was recorded" wireTest
+  it "reports a price service that does not answer, and stays healthy" pricesTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -2810,6 +2811,26 @@ wireTest env = do
   -- a wrong method: 405 with the methods of the path
   seen <- Map.fromList <$> readIORef env.wire.refusals
   fmap (T.take 33) (Map.lookup "DELETE /block/best" seen) `shouldBe` Just "405 Allow: GET, HEAD, OPTIONS Con"
+
+-- | The price service of the tests does not answer (@ticker.invalid@):
+-- @\/health@ says so of the history once a request needs it (one may
+-- have, before this test), and the store stays healthy. The ticker is not asked on a test network, which has no
+-- price.
+pricesTest :: Env -> IO ()
+pricesTest env = do
+  let part k = do
+        (_, h) <- getJSON env.plain "/health"
+        return (key "prices" h >>= key k, key "ok" h)
+      notAsked = Just (object ["asked" .= False])
+      down = Just (object ["asked" .= True, "up" .= False, "success-age" .= Null])
+  waitFor "the store to be healthy" ((== 200) . fst <$> getJSON env.plain "/health")
+  part "ticker" >>= (`shouldBe` (notAsked, Just (Bool True)))
+  void (getJSON env.plain ("/blockchain/export-history?active=" <> cs env.miner <> "&start=01-12-2026&end=01-12-2026"))
+  part "history" >>= (`shouldBe` (down, Just (Bool True)))
+  where
+    key k = \case
+      Object o -> KeyMap.lookup (Key.fromText k) o
+      _ -> Nothing
 
 -- | The refusals of the corpus, against those recorded in
 -- @test\/data\/wire\/@ for the chain of the test. The corpus draws some

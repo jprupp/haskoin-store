@@ -793,6 +793,16 @@ keeper's node, as the keeper reports it to the whole fleet
 To give a new store traffic only once its mempool is as full as it can
 be, wait for `synced` to be `true`.
 
+The `prices` object says how the price service of the Blockchain.info
+endpoints answered: `ticker`, the latest prices asked on a period, and
+`history`, the past prices asked when a request needs them. Each has
+`asked`, false until the store has asked since it started, and then `up`,
+whether the last request succeeded, and `success-age`, the seconds since
+the last success (`null` for none). The prices never decide the health: a
+price service that does not answer leaves the store healthy, with the
+prices of its answers stale or missing. A store run with
+`--no-blockchain-info` asks for no price, and has no `prices`.
+
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--max-lagging-blocks` | `MAX_LAGGING_BLOCKS` | `3` | Most blocks the database may lag behind the node's best block |
