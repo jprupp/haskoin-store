@@ -44,15 +44,30 @@
 -- It then times @\/transactions?txids=@ ('Haskoin.Store.Common.getTransactions')
 -- for 1,000 and for 6,000 transactions of the settled block, whose JSON
 -- must be that of the same transactions read once.
+--
+-- The histories of busy addresses (@docs\/settled-api.md@, "The history of
+-- an address"): @busy@ writes a chain as the first command does, but for
+-- the outputs of its transactions. The third output of every transaction
+-- pays one address, so that address has a transaction for each of the
+-- chain; the first two pay two of ten other addresses, which then share
+-- most of their transactions. @bootstrap@ bootstraps a store from such a
+-- folder without a node, as a test does, and @address-read@ times the
+-- history of the busy address and of the ten, at offsets of 0 to 50,000,
+-- and the count of their transactions
+-- ('Haskoin.Store.Common.getAddressesTxs',
+-- 'Haskoin.Store.Common.getAddressesTxCount'), through the queries of a
+-- request, with the read calls of the process. It prints a digest of each
+-- answer: the answers of two builds of the store are compared by them.
 module Main (main) where
 
 import Control.Exception (bracket, evaluate)
-import Control.Monad (foldM, foldM_, forM, forM_, when)
+import Control.Monad (foldM, foldM_, forM, forM_, unless, when)
 import Data.Aeson.Encoding (encodingToLazyByteString, list)
 import Data.List (isPrefixOf, sort)
 import Data.Maybe (catMaybes)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as B8
 import Data.ByteString.Builder (toLazyByteString, word64LE)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -73,6 +88,7 @@ import Haskoin
     buildMerkleRoot,
     decodeCompact,
     headerHash,
+    scriptToAddressBS,
     sha256,
     txHash,
   )
@@ -80,7 +96,9 @@ import GHC.Clock (getMonotonicTime)
 import Haskoin.Store.BlockNode qualified as Store
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
-import Haskoin.Store.Common (StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
+import Haskoin.Store.Bootstrap qualified as Bootstrap
+import Haskoin.Store.Common (Limits (..), StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Data (BlockData (..))
 import Database.RocksDB.Query (retrieve)
 import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..), BlockModeKey (..))
@@ -111,7 +129,7 @@ import Haskoin.Util.Marshal (MarshalJSON (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
 import Haskoin.Store.NodeFiles (Place (..), blockRecordBytes, readBlock, undoRecordBytes)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.Environment (getArgs)
 import System.Exit (die)
 import System.FilePath ((</>))
@@ -151,7 +169,11 @@ data Files = Files
 main :: IO ()
 main =
   getArgs >>= \case
-    [path, blockCount, perBlock] | Just n <- readMaybe blockCount, Just t <- readMaybe perBlock -> run path n t
+    [path, blockCount, perBlock] | Just n <- readMaybe blockCount, Just t <- readMaybe perBlock -> run Spread path n t
+    ["busy", path, blockCount, perBlock]
+      | Just n <- readMaybe blockCount, Just t <- readMaybe perBlock -> run Busy path n t
+    ["bootstrap", store, node, margin] | Just m <- readMaybe margin -> bootstrapStore store node m
+    ["address-read", store, rounds] | Just n <- readMaybe rounds -> addressRead store n
     ["fold-prepare", store, node] -> foldPrepare store node
     ["fold", store, blockCount] | Just n <- readMaybe blockCount -> foldMeasure store n
     ["join", store] -> joinMeasure store
@@ -159,6 +181,9 @@ main =
     _ ->
       die . unlines $
         [ "usage: bootstrap-chain FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
+          "       bootstrap-chain busy FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
+          "       bootstrap-chain bootstrap STORE-FOLDER NODE-BLOCKS-FOLDER MARGIN",
+          "       bootstrap-chain address-read STORE-FOLDER ROUNDS",
           "       bootstrap-chain fold-prepare STORE-FOLDER NODE-BLOCKS-FOLDER",
           "       bootstrap-chain fold STORE-FOLDER BLOCKS",
           "       bootstrap-chain join STORE-FOLDER",
@@ -271,13 +296,90 @@ blockRead store rounds = withStore store $ \db blocks -> do
         done <- getMonotonicTime
         pure ((done - started) * 1000)
       pure (first', after - before, times :: [Double])
-    median xs = case drop (length xs `div` 2) (sort xs) of
-      x : _ -> x
-      [] -> 0
-    readCalls :: IO Int
-    readCalls = do
-      io <- readFile "/proc/self/io"
-      length io `seq` pure (sum [read n | l <- lines io, ["syscr:", n] <- [words l]])
+
+-- | The median of times.
+median :: [Double] -> Double
+median xs = case drop (length xs `div` 2) (sort xs) of
+  x : _ -> x
+  [] -> 0
+
+-- | The read calls of the process so far (@syscr@ of @\/proc\/self\/io@).
+readCalls :: IO Int
+readCalls = do
+  io <- readFile "/proc/self/io"
+  length io `seq` pure (sum [read n | l <- lines io, ["syscr:", n] <- [words l]])
+
+-- | Bootstraps a store in a folder (@db@ and @settled@, as 'withStore'
+-- reads them) from a folder of block files, without a node: the coins are
+-- not compared with anyone's, as in a test.
+bootstrapStore :: FilePath -> FilePath -> Int -> IO ()
+bootstrapStore store node margin = do
+  -- the block index of a node that does not run: the bootstrap reads only
+  -- the names of its files
+  let index = node </> "index"
+  there <- doesDirectoryExist index
+  unless there $ do
+    createDirectoryIfMissing True index
+    B.writeFile (index </> "MANIFEST-000002") "manifest"
+    B.writeFile (index </> "000003.log") "log"
+  started <- getMonotonicTime
+  result <-
+    Bootstrap.bootstrap
+      Bootstrap.Settings
+        { net = btcRegTest,
+          source = Bootstrap.StillFolder SharedFolder {blocks = node, index},
+          indexDir = store </> "settled",
+          buildDir = store </> "build",
+          dbDir = store </> "db",
+          processors = Nothing,
+          memory = Nothing,
+          margin,
+          bestBlock = Nothing,
+          nodeCoins = Nothing,
+          keepTemporary = False
+        }
+      (\_ -> pure ())
+  handOver <- either (die . Bootstrap.describeFailure) pure result
+  done <- getMonotonicTime
+  hPutStrLn stderr (printf "bootstrapped to height %d in %.1f s" handOver.height (done - started))
+
+-- | Times the history and the count of transactions of the busy address
+-- and of the ten shared ones of a chain of @busy@, through the queries of
+-- a request: see the head of the module. A store that the bootstrap left
+-- takes over first, with nothing in its tip layer.
+addressRead :: FilePath -> Int -> IO ()
+addressRead store rounds = withStore store $ \db blocks -> do
+  _ <- runWriter btcRegTest db quiet (`takeOver` (store </> "settled"))
+  now <- Q.getSettled db >>= maybe (die "no settled files") pure
+  gens <- newGenerations btcRegTest (store </> "settled") blocks
+  generation <- generationAt gens now.generation
+  busy <- addressOf busyScript
+  shared <- mapM (addressOf . sharedScript) [0 .. 9]
+  let q = settledRead generation now.height db emptyPool
+      page offset = Limits {limit = 100, offset, start = Nothing}
+  forM_ [("1 address", [busy]), ("10 addresses", shared)] $ \(name, as) -> do
+    hPutStrLn stderr (name <> ":")
+    forM_ [0, 1000, 10000, 50000] $ \offset ->
+      measure (printf "page at offset %d" offset) (show <$> q.getAddressesTxs as (page offset))
+    measure "count of transactions" (show <$> q.getAddressesTxCount as)
+  closeGenerations gens
+  where
+    addressOf script = either (die . ("no address: " <>)) pure (scriptToAddressBS btcRegTest script)
+    measure :: String -> IO String -> IO ()
+    measure what act = do
+      before <- readCalls
+      first' <- act >>= \x -> evaluate (length x) >> pure x
+      after <- readCalls
+      times <- forM [1 .. rounds] $ \_ -> do
+        started <- getMonotonicTime
+        x <- act
+        _ <- evaluate (length x)
+        done <- getMonotonicTime
+        pure ((done - started) * 1000)
+      let digest = B.take 6 (S.encode (sha256 (B8.pack first')))
+      hPutStrLn stderr $
+        printf "  %-26s %10.1f ms %8d read calls  answer %s" what (median times) (after - before)
+          (concatMap (printf "%02x") (B.unpack digest) :: String)
 
 -- | The peak of the resident set of the process, as the system says it.
 peakMemory :: IO String
@@ -318,8 +420,16 @@ foldMeasure store count = withStore store $ \db _ -> do
     printf "folded %d blocks, from %d to %d (generation %d), in %.1f s; %s" count now.height new.height new.generation
       (done - started) peak
 
-run :: FilePath -> Int -> Int -> IO ()
-run path count perBlock = do
+-- | Whom the outputs of the transactions pay.
+data Payees
+  = -- | each output an address of its own
+    Spread
+  | -- | the third output the busy address, the first two two of the ten
+    -- others ('busyScripts')
+    Busy
+
+run :: Payees -> FilePath -> Int -> Int -> IO ()
+run payees path count perBlock = do
   createDirectoryIfMissing True path
   -- a key of zeros masks nothing: the writers of haskoin-core do not mask
   B.writeFile (path </> "xor.dat") (B.replicate 8 0)
@@ -328,15 +438,15 @@ run path count perBlock = do
       first = Block net.genesisHeader [net.genesisTx]
   append files (blockRecordBytes net.magic first) Nothing
   let start = Chain {free = Seq.empty, young = Seq.empty, previous = headerHash net.genesisHeader, counter = 0}
-  _ <- foldM (step net files perBlock) start [1 .. fromIntegral count]
+  _ <- foldM (step payees net files perBlock) start [1 .. fromIntegral count]
   readIORef files.blocks >>= hClose
   readIORef files.undo >>= hClose
   where
     open kind n = openBinaryFile (path </> printf "%s%05d.dat" (kind :: String) (n :: Int)) WriteMode
 
 -- | Writes one block and its undo record.
-step :: Network -> Files -> Int -> Chain -> Word32 -> IO Chain
-step net files perBlock chain height = do
+step :: Payees -> Network -> Files -> Int -> Chain -> Word32 -> IO Chain
+step payees net files perBlock chain height = do
   let reward = 5000000000
       -- the coinbases of 100 blocks ago become free
       (matured, young) = Seq.spanl (\c -> c.height + 100 <= height) chain.young
@@ -354,7 +464,7 @@ step net files perBlock chain height = do
           [ Coin (OutPoint (txHash coinbaseTx) i) out.value out.script height True
           | (i, out) <- zip [0 ..] coinbaseTx.outputs
           ]
-      (txs, spent, free, counter) = transactions perBlock height pool (chain.counter + 200)
+      (txs, spent, free, counter) = transactions payees perBlock height pool (chain.counter + 200)
       block = Block (mined net chain.previous height (coinbaseTx : txs)) (coinbaseTx : txs)
       undoData = [[Utxo (TxOut c.value c.script) c.height c.coinbase | c <- pair] | pair <- spent]
   append files (blockRecordBytes net.magic block) (Just (undoRecordBytes net.magic chain.previous undoData))
@@ -366,8 +476,8 @@ step net files perBlock chain height = do
 -- | So many transactions of a block: each spends the two oldest free
 -- outputs, when there are two, and makes three. Gives them, what each
 -- spends, the outputs that are free after them, and the counter.
-transactions :: Int -> Word32 -> Seq Coin -> Word64 -> ([Tx], [[Coin]], Seq Coin, Word64)
-transactions perBlock height = go perBlock [] []
+transactions :: Payees -> Int -> Word32 -> Seq Coin -> Word64 -> ([Tx], [[Coin]], Seq Coin, Word64)
+transactions payees perBlock height = go perBlock [] []
   where
     go 0 txs spent pool counter = (reverse txs, reverse spent, pool, counter)
     go n txs spent pool counter = case Seq.viewl pool of
@@ -376,7 +486,9 @@ transactions perBlock height = go perBlock [] []
             -- the third output keeps 546 satoshis for ever, and 1,000 are
             -- the fee
             share = (total - 1546) `div` 2
-            scripts = [payTo (bytes (counter + i)) | i <- [0, 1, 2]]
+            scripts = case payees of
+              Spread -> [payTo (bytes (counter + i)) | i <- [0, 1, 2]]
+              Busy -> busyScripts counter
             tx =
               Tx
                 { version = 2,
@@ -408,6 +520,22 @@ mined net previous height txs = go 0
        in if hashValue (headerHash header) <= target then header else go (nonce + 1)
     hashValue :: BlockHash -> Integer
     hashValue = B.foldr' (\byte n -> n * 256 + fromIntegral byte) 0 . S.encode
+
+-- | The scripts of the three outputs of the transaction of a counter, for
+-- a chain of busy addresses: the first two pay two of the ten shared
+-- addresses, the third the busy one.
+busyScripts :: Word64 -> [ByteString]
+busyScripts counter = [sharedScript (n `mod` 10), sharedScript ((n + 3) `mod` 10), busyScript]
+  where
+    n = counter `div` 5
+
+-- | The script of the busy address.
+busyScript :: ByteString
+busyScript = payTo (bytes maxBound)
+
+-- | The script of one of the ten shared addresses.
+sharedScript :: Word64 -> ByteString
+sharedScript i = payTo (bytes (maxBound - 1 - i))
 
 -- | 32 bytes made from a counter.
 bytes :: Word64 -> ByteString
