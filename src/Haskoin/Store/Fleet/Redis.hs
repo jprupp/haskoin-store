@@ -407,7 +407,7 @@ advance tell conn keys tsize clock seen target how (path, token) = do
 
 -- | How many times a store heard that a move of the tip ended, or that
 -- marks of a move were taken out of the pool: the two things that hold
--- back a build of the cache (v'Haskoin.Store.Fleet.XPub.Busy') and a read
+-- back a build of the cache (@Busy@) and a read
 -- of an entry that a move is writing (@marked@ of @xpub.lua@).
 --
 -- = Why an announcement
@@ -415,7 +415,7 @@ advance tell conn keys tsize clock seen target how (path, token) = do
 -- What ends either is a write to Redis by any store of the fleet, and
 -- Redis says nothing of a write to whoever waits for it. A builder or a
 -- reader polled every 25 or 5 ms instead, for up to five or two seconds.
--- Each store that ends a move ('advance', which carries out a commit and
+-- Each store that ends a move (@advance@, which carries out a commit and
 -- a start of the pool again, and 'Haskoin.Store.Fleet.XPub.cacheAbort'),
 -- or that takes marks out ('poolTakeOut'), publishes on 'clearedChannel'.
 -- It costs one @PUBLISH@ to the end of a move and to each taking out of up

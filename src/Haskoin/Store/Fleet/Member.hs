@@ -337,7 +337,7 @@ data Member = Member
     -- keys than there are waiting requests
     built :: !(TVar (HashMap ByteString (Int, Int))),
     -- | the ends of moves of the tip, and the takings out of their marks,
-    -- that Redis announced ('Haskoin.Store.Fleet.Redis.Cleared'): what a
+    -- that Redis announced ("Haskoin.Store.Fleet.Redis", @Cleared@): what a
     -- build that a move held back, and a read of an entry that a move
     -- writes, wait for
     cleared :: !Cleared,
@@ -1434,8 +1434,8 @@ milliseconds :: IO Word64
 milliseconds = round . (* 1000) <$> getPOSIXTime
 
 -- | Run the indexer of the fleet's cache of xpubs, and hear the builds that
--- Redis announces, and the ends of moves ('Cleared'), for as long as the
--- store runs. The indexer is apart from
+-- Redis announces, and the ends of moves (@Cleared@ of
+-- "Haskoin.Store.Fleet.Redis"), for as long as the store runs. The indexer is apart from
 -- the turns of the member because an entry of a wallet with a long history
 -- takes seconds to read, and a member that does not report for that long
 -- loses its lease.

@@ -1257,7 +1257,7 @@ rerunOn state run = loopForever $ do
 
 -- | Give a value to an action when it differs from the one given last, and
 -- the first at once, forever, with at least so many microseconds between
--- two: the reports of 'admissionLoop'.
+-- two: the reports of @admissionLoop@.
 --
 -- It waits in one STM transaction for the value to differ, so a change
 -- that came before the wait began is seen at once, and nothing wakes
@@ -1276,7 +1276,7 @@ onChange gap read' act = go Nothing
       go (Just v)
 
 -- | Microseconds between two reports of the gauges of the web server
--- ('admissionLoop'): the period at which the StatsD client flushes what it
+-- (@admissionLoop@): the period at which the StatsD client flushes what it
 -- aggregates (@flushInterval@ of statsd-rupp, which the store does not
 -- change), one second.
 gaugeGap :: Int
@@ -1322,7 +1322,7 @@ data CapStats = CapStats
     held :: !StatTiming,
     -- | slots held now
     running :: !StatGauge,
-    -- | slots held now, which 'admissionLoop' reports when it changes: a
+    -- | slots held now, which @admissionLoop@ reports when it changes: a
     -- gauge that each request moved up and down would drift with every
     -- datagram lost
     inSlot :: !(TVar Int)

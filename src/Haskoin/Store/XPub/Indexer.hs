@@ -500,7 +500,7 @@ withIndexer s lock runner action = do
 -- in the system until the earliest deadline ("Haskoin.Store.Alarm"), and
 -- refuses those that are due ('sweep'). What wakes it: the first waiter,
 -- in STM; the earliest deadline; and the ring of a request whose deadline
--- is earlier than the one it sleeps to ('ask'). No wake is lost: a request
+-- is earlier than the one it sleeps to (@ask@). No wake is lost: a request
 -- that comes after the sweeper read the deadlines rings the alarm, and the
 -- ring of a request that comes before the sleep ends the sleep at once. A
 -- deadline that is not the earliest needs no ring: the sweeper wakes
