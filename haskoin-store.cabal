@@ -327,6 +327,8 @@ library
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -402,6 +404,8 @@ library integration
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -470,6 +474,8 @@ executable haskoin-node-files
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -537,6 +543,8 @@ executable haskoin-store
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -607,6 +615,8 @@ executable haskoin-store-bootstrap
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -844,6 +854,8 @@ test-suite spec
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -912,6 +924,8 @@ benchmark bootstrap-chain
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024
@@ -986,6 +1000,8 @@ benchmark haskoin-store-bench
     , wai-websockets >=3.0.1.2 && <3.1
     , warp >=3.4.17 && <3.5
     , warp-tls >=3.4.14 && <3.5
+    , warpy >=0.1.0 && <0.2
+    , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
   default-language: GHC2024

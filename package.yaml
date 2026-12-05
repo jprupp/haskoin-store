@@ -93,6 +93,11 @@ dependencies:
   - wai-websockets ^>= 3.0.1.2
   - warp ^>= 3.4.17
   - streaming-commons ^>= 0.2.3
+  # the endpoints of the API as values, which haskoin-core holds, and the
+  # server that makes routes of them (Haskoin.Store.Web); taken by commit
+  # until their release (stack.yaml)
+  - warpy ^>= 0.1.0
+  - warpy-server ^>= 0.1.0
   # not imported: a bound on the time-manager that Warp uses. Before 0.4,
   # every fragment of a streaming answer edits GHC's one timer queue, and
   # under load requests queue up behind each other there (stack.yaml)
