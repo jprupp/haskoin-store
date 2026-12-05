@@ -752,6 +752,7 @@ test-suite spec
       Haskoin.Store.Settled.Scan.ReferenceSpec
       Haskoin.Store.Settled.Scan.TotalsSpec
       Haskoin.Store.SettledApiSpec
+      Haskoin.Store.SettledReadsSpec
       Haskoin.Store.SharedNodeSpec
       Haskoin.Store.StartSpec
       Haskoin.Store.StartupSpec

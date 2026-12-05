@@ -73,12 +73,38 @@ The source of each route, with the function of `StoreRead` that it calls.
 | `/block/{block}`, `/block/{block}/raw` | merged: settled files below the fold, tip layer above | `getBlock`, `getBlockBytes` |
 | `/blocks`, `/block/heights`, `/block/height/{height}`, `.../raw` | merged | `getBlocksAtHeight`, `getBlock` |
 | `/block/latest` | merged | `getBestBlock`, `getBlock` |
-| `/block/time/{time}`, `/block/mtp/{time}`, `.../raw` | merged: a search over the headers of both | `getBlocksAtHeight`, `getBlock` |
+| `/block/time/{time}`, `/block/mtp/{time}`, `.../raw` | merged: a search over the headers of both, then the block found (below) | `layeredHeader`, then `getBlock` |
 | `/transactions/block/{block}`, `.../raw` | merged: the block, then its transactions, each block read once (below) | `getBlock`, `getBlockTransactions`, `getBlockTxBytes` |
 
 A block of another branch at a height (`main = false`) is known only if
 the tip layer has it: the settled files hold the main chain only. See
 "What the settled files cannot answer".
+
+### The searches by time
+
+`/block/time`, `/block/mtp`, the `start=<time>` of the lists of an
+address, `/blockchain/blocks/{milliseconds}` and the bounds of
+`/blockchain/export-history` find a block by its time: a search by
+halves on the heights of the chain (`storeChainView` of
+`Haskoin.Store.Follower`). Each step of a search by time reads the
+headers of three heights; each step of a search by median time past
+reads the eleven headers up to each of them.
+
+A header comes from the table of blocks, in memory, below the fold
+height, and from `BlockKey` from the fold height up
+(`layeredHeader` of `Haskoin.Store.Database.Query.Settled`). Only the
+block found is read whole, once, for the answer. Each step used to read
+its blocks whole: below the fold height, each block from the node's
+files, with its merkle root checked, some 660 blocks for one search by
+median time past.
+
+How it is known: tested. `Haskoin.Store.SettledReadsSpec` holds the
+searches to the old ones, which it keeps: on 300 made-up chains whose
+times are in no order, some with heights missing, where a search by
+median time past fails, for times around those of every block and any
+height; and on a bootstrapped store with a tip layer, for every time of
+its chain and the seconds around it. There the searches answer the same
+with the node's files moved away, where the old ones fail.
 
 ### The transactions of a block
 

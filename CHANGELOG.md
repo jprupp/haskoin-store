@@ -549,6 +549,15 @@ that the node's `-rpcwhitelist` refused one of them.
   id, balances, unspent outputs and short ids. `haskoin-store-bench`
   compiles again: its health of a node read the best header in STM, from
   the database.
+- **The searches of a block by time read headers, in memory below the
+  fold height** (`layeredHeader` of `Haskoin.Store.Database.Query.Settled`,
+  `headerChainView` of `Haskoin.Store.Follower`): `/block/time`,
+  `/block/mtp`, every `start=<time>`, `/blockchain/blocks/{milliseconds}`,
+  the bounds of `/blockchain/export-history` and the `ancestor` of
+  `addressfirstseen`. Each step of a search read its blocks whole, below
+  the fold height from the node's files with their merkle roots checked:
+  some 660 blocks for a search by median time past. The answers are the
+  same (`docs/settled-api.md`, "The searches by time").
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or

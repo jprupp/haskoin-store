@@ -53,6 +53,7 @@
 -- @docs\/settled-api.md@, "What the settled files cannot answer".
 module Haskoin.Store.Database.Query.Settled
   ( layeredRead,
+    layeredHeader,
     settledRead,
     SettledFailure (..),
   )
@@ -65,10 +66,11 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortBy)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Set qualified as Set
 import Data.Word (Word32)
 import Haskoin (Address, BlockHeight, headerHash)
+import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Common
   ( Limits (..),
     Start (..),
@@ -97,6 +99,7 @@ import Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
     applySummary,
     chunksOf,
+    emptyPool,
     poolSpenders,
     pooledRead,
     tipBlockTransactions,
@@ -146,6 +149,33 @@ layeredRead r pool =
       Just gens -> do
         generation <- generationAt gens named.generation
         pure (settledRead generation named.height r pool)
+
+-- | The header of the main chain at a height, with its height, as a view
+-- of the database has it: from the table of blocks of its generation of
+-- settled files below its fold height, which is in memory, and from the
+-- database from the fold height up, as 'layeredRead' reads a block there.
+-- 'Nothing' above the best block.
+--
+-- This is what the searches of a block by time halve on
+-- ('Haskoin.Store.Follower.storeChainView'). A block read whole below the
+-- fold height ('getBlock') is a read of the node's block files and a
+-- check of its merkle root, for its ids: a search by median time past
+-- read some 660 blocks so for the eleven times of each of its tests,
+-- where the headers were in memory all along.
+layeredHeader :: DatabaseReader -> BlockHeight -> IO (Maybe ChainHeader)
+layeredHeader r height =
+  Q.getSettled r >>= \case
+    Just named | height < named.height -> case r.settled of
+      Nothing -> throwIO NoSettledFiles
+      Just gens -> do
+        generation <- generationAt gens named.generation
+        pure ((\header -> ChainHeader {header, height}) <$> S.settledHeader generation height)
+    -- the tip layer, as 'settledRead' reads a block there
+    _ -> do
+      q <- layeredRead r emptyPool
+      hs <- q.getBlocksAtHeight height
+      bds <- mapM q.getBlock hs
+      pure (listToMaybe [ChainHeader {header = bd.header, height = bd.height} | Just bd <- bds, bd.main])
 
 -- | The queries of a view whose history up to a fold height is in a
 -- generation of settled files, with a pool on top.

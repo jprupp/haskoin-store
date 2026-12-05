@@ -110,6 +110,7 @@ module Haskoin.Store.Follower
     followerReverted,
     followerChainView,
     storeChainView,
+    headerChainView,
   )
 where
 
@@ -165,11 +166,10 @@ import Haskoin.Store.BlockStore.Import
     withBlockTiming,
   )
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
-import Haskoin.Store.Common (StoreEvent (..), StoreRead (..))
+import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..), UnixTime)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (emptyPool)
-import Haskoin.Store.Database.Query.Settled (layeredRead)
+import Haskoin.Store.Database.Query.Settled (layeredHeader)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -783,61 +783,70 @@ followerChainView db self = storeChainView db (readTVarIO self.nodeBest)
 -- node and no follower, through the very readers of the chain that a
 -- store runs in production.
 storeChainView :: DatabaseReader -> IO (Maybe ChainHeader) -> ChainView
-storeChainView db sourceBest =
+storeChainView db sourceBest = headerChainView best ownBest (layeredHeader db)
+  where
+    best =
+      sourceBest >>= \case
+        Just n -> return n
+        Nothing -> ownBest
+    ownBest =
+      Q.getBestBlock db >>= \case
+        Just h ->
+          Q.getBlock db h
+            >>= maybe (throwIO (userError "The store lacks its best block")) (\bd -> return (ChainHeader bd.header bd.height))
+        Nothing -> throwIO (userError "The database of the store has no best block")
+
+-- | A chain view from its best header, the best header of the store's own
+-- chain, where the searches end, and the header of that chain at a
+-- height ('Haskoin.Store.Database.Query.Settled.layeredHeader' in a
+-- store). The searches halve on heights and read nothing but headers:
+-- each step of a search by median time past reads the eleven headers up
+-- to each of three heights, which are in memory below the fold height.
+--
+-- It is apart from 'storeChainView' so that a test holds the searches to
+-- what they gave when each step read whole blocks, on chains of any
+-- times that it makes up.
+headerChainView :: IO ChainHeader -> IO ChainHeader -> (BlockHeight -> IO (Maybe ChainHeader)) -> ChainView
+headerChainView best top heightHeader =
   ChainView
-    { best =
-        sourceBest >>= \case
-          Just n -> return n
-          Nothing -> headerOf <$> ownBest,
+    { best,
       ancestor = \height tip ->
         if height > tip.height
           then return (Right Nothing)
           else
-            mainAt height >>= \case
-              Just bd -> return (Right (Just (headerOf bd)))
+            heightHeader height >>= \case
+              Just found -> return (Right (Just found))
               Nothing -> return (Left ("the store does not have a block at height " <> show height <> " yet")),
       firstAtOrAfter = \q -> fmap hashOf <$> search False (byTime q),
       lastAtOrBefore = \q -> fmap hashOf <$> search True (byTime q),
       firstMtpAtOrAfter = \q -> fmap (fmap hashOf) <$> searchEither False (byMtp q)
     }
   where
-    headerOf bd = ChainHeader {header = bd.header, height = bd.height}
-    hashOf bd = headerHash bd.header
-    ownBest =
-      Q.getBestBlock db >>= \case
-        Just h -> Q.getBlock db h >>= maybe (throwIO (userError "The store lacks its best block")) return
-        Nothing -> throwIO (userError "The database of the store has no best block")
-    -- through the settled files too: below the fold height the database
-    -- holds no block, and the searches start at the genesis block
-    mainAt height = do
-      q <- layeredRead db emptyPool
-      hs <- q.getBlocksAtHeight height
-      bds <- mapM q.getBlock hs
-      return (listToMaybe [bd | Just bd <- bds, bd.main])
-    byTime :: UnixTime -> BlockData -> IO (Either () Ordering)
-    byTime q bd = return (Right (fromIntegral bd.header.timestamp `compare` q))
-    byMtp :: UnixTime -> BlockData -> IO (Either String Ordering)
-    byMtp q bd = do
-      parents <- mapM mainAt [bd.height - min bd.height 10 .. bd.height]
+    hashOf found = headerHash found.header
+    byTime :: UnixTime -> ChainHeader -> IO (Either () Ordering)
+    byTime q found = return (Right (fromIntegral found.header.timestamp `compare` q))
+    byMtp :: UnixTime -> ChainHeader -> IO (Either String Ordering)
+    byMtp q found = do
+      parents <- mapM heightHeader [found.height - min found.height 10 .. found.height]
       case sequence parents of
         Just (p : ps) -> return (Right (fromIntegral (medianOf (fmap (.header.timestamp) (p :| ps))) `compare` q))
-        _ -> return (Left ("the store lacks a block of the eleven up to height " <> show bd.height))
+        _ -> return (Left ("the store lacks a block of the eleven up to height " <> show found.height))
     -- the median time past as the nodes take it (@GetMedianTimePast@ of
     -- Bitcoin Core): the middle one of the sorted times, the later of the
     -- two middle ones for an even count; half the count is below it
     medianOf :: NonEmpty Word32 -> Word32
     medianOf ts = NE.sort ts NE.!! (length ts `div` 2)
-    search top f = either (\() -> Nothing) id <$> searchEither top f
-    searchEither :: Bool -> (BlockData -> IO (Either e Ordering)) -> IO (Either e (Maybe BlockData))
-    searchEither top f = do
-      a <- mainAt 0
-      b <- ownBest
+    search up f = either (\() -> Nothing) id <$> searchEither up f
+    searchEither :: Bool -> (ChainHeader -> IO (Either e Ordering)) -> IO (Either e (Maybe ChainHeader))
+    searchEither up f = do
+      a <- heightHeader 0
+      b <- top
       case a of
         Nothing -> return (Right Nothing)
         Just a' -> go a' b
       where
         go a b = do
-          m <- mainAt (a.height + (b.height - a.height) `div` 2)
+          m <- heightHeader (a.height + (b.height - a.height) `div` 2)
           case m of
             Nothing -> return (Right Nothing)
             Just m' ->
@@ -845,10 +854,10 @@ storeChainView db sourceBest =
                 f b >>= either (return . Left) (\b' ->
                   f m' >>= either (return . Left) (\mo -> r (a, a') (b, b') (m', mo))))
         r (a, a') (b, b') (m, m')
-          | if top then a' == GT else b' == LT = return (Right Nothing)
-          | not top && a' /= LT = return (Right (Just a))
-          | top && b' /= GT = return (Right (Just b))
-          | b.height - a.height <= 1 = return (Right (Just (if top then a else b)))
+          | if up then a' == GT else b' == LT = return (Right Nothing)
+          | not up && a' /= LT = return (Right (Just a))
+          | up && b' /= GT = return (Right (Just b))
+          | b.height - a.height <= 1 = return (Right (Just (if up then a else b)))
           | a' /= GT && m' /= LT = go a m
           | m' /= GT && b' /= LT = go m b
           | otherwise = return (Right Nothing)

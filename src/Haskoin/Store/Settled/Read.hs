@@ -85,6 +85,7 @@ module Haskoin.Store.Settled.Read
     TxList (..),
     blockAtHeight,
     settledHash,
+    settledHeader,
     blockByHash,
     blockTransactions,
     blockTxBytes,
@@ -129,7 +130,7 @@ import Data.Ord (Down (..), comparing)
 import Data.Serialize (encode)
 import Data.Word (Word32, Word64, byteSwap32)
 import Haskoin.Address (Address, addressToScriptBS, scriptToAddressBS)
-import Haskoin.Block.Common (BlockHash, BlockHeight, headerHash)
+import Haskoin.Block.Common (BlockHash, BlockHeader, BlockHeight, headerHash)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData,
@@ -249,6 +250,14 @@ blockAtHeight generation list height = runLookup (blockData generation.chain lis
 -- memory, with no read.
 settledHash :: Generation -> BlockHeight -> Maybe BlockHash
 settledHash generation height = headerHash . (\entry -> entry.header) <$> generation.chain.entryAt height
+
+-- | The header of the settled block at a height, from the table of blocks
+-- in memory, with no read: what a search by time needs of a block. A
+-- block read whole ('blockAtHeight') reads it from the node's files and
+-- checks its merkle root, for its ids; a search that halves on a hundred
+-- thousand blocks needs none of that. 'Nothing' above the last one.
+settledHeader :: Generation -> BlockHeight -> Maybe BlockHeader
+settledHeader generation height = (\entry -> entry.header) <$> generation.chain.entryAt height
 
 -- | The settled block of a hash, or 'Nothing' for a block that is not a
 -- settled block of the main chain.
