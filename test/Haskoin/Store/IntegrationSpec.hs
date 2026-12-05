@@ -200,7 +200,7 @@ import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
 import Haskoin.Store.Wire
-import Test.QuickCheck (generate)
+import Test.QuickCheck (generate, suchThat)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
@@ -1473,11 +1473,9 @@ strictTest env = do
       (code, v) <- getJSON base p
       (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
       fmap (T.isInfixOf "too deep to derive addresses") (textField "message" v) `shouldBe` Just True
-  -- a form is not a transaction: warpy-server reads a form only for the
-  -- endpoints that are also posted, and this body as what the endpoint
-  -- takes (the router named the fields of the form as unknown parameters)
+  -- refused before anything is done: the body is not even read
   (code, v) <- postForm env.plain "/transactions" [("hex", "00")]
-  (code, textField "message" v) `shouldBe` (400, Just "Failed to parse request body")
+  (code, textField "message" v) `shouldBe` (400, Just "Unknown parameter: hex")
   forM_
     [ "/block/best?notx=true",
       "/blockchain/latestblock?format=json&txidindex=true",
@@ -2870,7 +2868,9 @@ samplesOf env = do
   randomBlock <- generate arbitraryBlockHash
   randomTx <- generate arbitraryTxHash
   randomAddr <- generate (arbitraryAddress env.net)
-  randomKey <- generate arbitraryXPubKey
+  -- one that can derive its addresses: one at depth 254 or 255 is refused
+  -- by every request, and the refusals recorded would depend on the draw
+  randomKey <- generate (arbitraryXPubKey `suchThat` \k -> k.depth < 254)
   pubs <- map snd <$> mapM (const (generate arbitraryKeyPair)) [1 :: Int, 2]
   h160 <- generate arbitraryHash160
   -- without witnesses, which Bitcoin Cash has none of

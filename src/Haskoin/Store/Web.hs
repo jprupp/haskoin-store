@@ -160,7 +160,6 @@ import Data.Aeson qualified as A
 import Data.Aeson.Encoding (fromEncoding)
 import Data.Aeson.Types (parseMaybe)
 import Data.Functor ((<&>))
-import Data.ByteString.Builder (lazyByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.ByteString.Lazy qualified as L
 import Data.HashMap.Strict (HashMap)
@@ -468,7 +467,7 @@ withWebApplication config serve = do
         where
           -- the handler, timed until its answer is sent, for an answer in
           -- pieces, and counted among the streams of events for one
-          next ctx = gauged (timed (next0 ctx))
+          next ctx = gauged (timed (next0 ctx respond))
           timed act = case (metrics, meta.timing) of
             (Just m, Just df) -> do
               began <- millis
@@ -530,6 +529,12 @@ withWebApplication config serve = do
               { W.around = aroundWeb,
                 -- the router of the store read forms whole, of any length
                 W.maxFormBytes = maxBound,
+                -- and read a body as a form when its type said so, in any
+                -- method
+                W.readsForm = \_ ct -> ct == Just "application/x-www-form-urlencoded",
+                -- a capture that does not parse is the route's parameter,
+                -- after its unknown parameters, and answered 404
+                W.badCapture = W.RefusedByRoute,
                 W.docs =
                   Just
                     W.DocsPaths
@@ -1239,21 +1244,6 @@ guardPieces ctx make =
       [] -> guardW ctx (return p)
       first : rest -> return p {W.actions = guardW ctx first : rest}
 
--- | 'guardPieces' for bytes with nothing between their pieces
--- ('toPieces'): the first piece is read here, in the handler, as the router
--- read it, and not in a thread of its own. Most of these answers are of one
--- piece, a transaction or a small block, and a thread for it cost a tenth
--- more of the processor's time per request than the router took.
-guardRaw :: Ctx -> IO (W.Pieces o) -> IO (W.Pieces o)
-guardRaw ctx make =
-  tryAny make >>= \case
-    Left e -> guardW ctx (throwIO e)
-    Right p -> case p.actions of
-      [] -> guardW ctx (return p)
-      first : rest -> do
-        bytes <- guardW ctx (first >>= \b -> evaluate (L.length b) >> return b)
-        return p {W.before = p.before <> lazyByteString bytes, W.actions = rest}
-
 -- | Give a route another action, for a route whose answer the forms of
 -- warpy-server do not make: its headers chosen by the request, or a
 -- WebSocket refused before it opens.
@@ -1359,7 +1349,7 @@ webRoutes st n =
       Cost -> (WebMetrics -> StatTiming) -> Warpy.Endpoint i o -> (WebState -> i -> IO [Piece]) -> W.Route Ctx Meta
     pieces c df e h =
       W.withMeta (Meta c (Just df) False) $
-        W.servePiecesWith e (\ctx i -> guardRaw ctx (toPieces n =<< h ctx.state i))
+        W.servePiecesWith e (\ctx i -> guardPieces ctx (toPieces n =<< h ctx.state i))
     -- routes of lists of transactions read a part at a time
     listed ::
       (WebMetrics -> StatTiming) ->
@@ -1376,19 +1366,13 @@ webRoutes st n =
       let e = Api.getBinfoBlock net
           answer ctx r =
             W.Streamed status200 (binfoBlockType r.hex)
-              <$> guardRaw ctx (toPieces n =<< binfoBlockOf ctx.state r)
-       in W.withMeta (Meta Long (Just (.binfoBlockRaw)) False) $
-            withAction
-              (W.Http (\ctx inc -> answer ctx <$> Warpy.parseRequest e.request inc))
-              (W.serveWith e (\_ _ -> throwIO ServerError))
+              <$> guardPieces ctx (toPieces n =<< binfoBlockOf ctx.state r)
+       in W.withMeta (Meta Long (Just (.binfoBlockRaw)) False) (W.serveReplyWith e answer)
     -- the line stream of events, which a client may hold for days: its
     -- headers are sent at once, and then each event as it comes
     eventsRoute =
       let e = Api.getEvents net
-       in W.withMeta (Meta Light Nothing True) $
-            withAction
-              (W.Http (\ctx inc -> eventLines ctx <$> Warpy.parseRequest e.request inc))
-              (W.serveWith e (\_ _ -> throwIO ServerError))
+       in W.withMeta (Meta Light Nothing True) (W.serveReplyWith e eventLines)
     -- the events over a WebSocket, refused before it opens as the router
     -- refused it ('serveEventsSocket')
     eventsSocketRoute =
@@ -1396,24 +1380,21 @@ webRoutes st n =
        in W.withMeta (Meta Light Nothing True) $
             withAction
               ( W.Socket $ \ctx inc ->
-                  (\r -> serveEventsSocket ctx.state (eventsOpenWith ctx.state r)) <$> Warpy.parseRequest e.request inc
+                  (\r -> return (serveEventsSocket ctx.state (eventsOpenWith ctx.state r)))
+                    <$> Warpy.parseRequest e.request inc
               )
-              (W.serveSocketWith e (\_ _ _ -> return ()))
+              (W.serveSocketWith e (\_ _ -> return (\_ -> return ())))
 
 -- | @\/blockchain\/rawaddr\/:addr@ under another name of the path, as the
 -- store answers it at @\/blockchain\/address\/:addr@ and
 -- @\/blockchain\/xpub\/:addr@.
 rawAddrAt :: Text -> Warpy.Endpoint i o -> Warpy.Endpoint i o
 rawAddrAt name e =
-  e
-    { Warpy.request = e.request {Warpy.pieces = map rename e.request.pieces},
-      Warpy.operationId = Just ("getBinfoRawAddr_" <> name),
-      Warpy.summary = e.summary <> ", at /blockchain/" <> name
-    }
+  Warpy.summarised
+    (e.summary <> ", at /blockchain/" <> name)
+    (Warpy.aliasAt ("getBinfoRawAddr_" <> name) rename e)
   where
-    rename = \case
-      Warpy.PSegment "rawaddr" -> Warpy.PSegment name
-      other -> other
+    rename s = if s == "rawaddr" then name else s
 
 -- | The limits of the server, as the endpoint values document them.
 apiLimits :: WebLimits -> Api.ApiLimits

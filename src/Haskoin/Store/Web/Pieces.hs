@@ -177,10 +177,9 @@ around open close = \case
 hexOf :: (Serial a) => a -> Builder
 hexOf = hexBuilder . runPutL . serialize
 
--- | Pieces of the store as the pieces of warpy-server: each read in a
--- thread of its own, as many ahead as asked, and handed over in order
--- (the first piece of an answer of the store is read in its handler,
--- @guardRaw@ of "Haskoin.Store.Web"). The order matters: a piece of
+-- | Pieces of the store as the pieces of warpy-server: the first read in
+-- the request's thread, the others each in a thread of its own, as many
+-- ahead as asked, and handed over in order. The order matters: a piece of
 -- 'listPieces' knows whether it needs a comma only once those before it
 -- are handed over. The list of actions is made as it is read, so that an
 -- answer of many pieces takes no more memory than one of a few.

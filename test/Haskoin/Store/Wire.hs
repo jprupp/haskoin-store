@@ -11,26 +11,17 @@
 -- changed in every way that a request can be wrong ('mutations'). It was
 -- made to compare the router that the store had before warpy-server with
 -- the routes that warpy-server makes of the endpoint values, side by side
--- in one process: the answers kept are those on which both agreed, and a
--- wrong method, which the router answered 404, answers 405 with @Allow@.
--- Where they could not agree without a change of a library:
+-- in one process. The answers kept are the router's, but where the change
+-- was meant:
 --
--- * the router read a form in the body of any method whose content type is
---   @application\/x-www-form-urlencoded@; warpy-server reads one in the
---   body of a @POST@ of an endpoint that is also posted, whatever its
---   content type, and in no @GET@, and reads the body of @POST
---   \/transactions@ as a transaction;
--- * @\/blockchain\/rawaddr@ read @derive@ only for an extended key, and
---   the endpoint value reads it for an address too;
--- * the router never read @nocache@; the endpoint values read it as a
---   boolean;
--- * the router named the unknown parameters of the first route whose path
---   matched, even one whose capture does not parse (which warpy-server
---   answers 404), and so named some that the route takes;
--- * the router answered the double-spend proofs as
---   @application\/json; charset=utf-8@, the endpoint values as
---   @application\/json@;
--- * the router also answered @\/events@ under @POST@.
+-- * a wrong method, which the router answered 404, @POST \/events@
+--   included, answers 405 with @Allow@;
+-- * @nocache@ and @derive@, which the router ignored where they did not
+--   apply or did not parse, are read as booleans and refused with 400 when
+--   malformed;
+-- * the router named the unknown parameters of the first route of its list
+--   whose path matched, and so named some that the answering route takes
+--   (@heights@ of @\/block\/heights@): only the unknown ones are named.
 module Haskoin.Store.Wire
   ( -- * Recording
     Wire (..),

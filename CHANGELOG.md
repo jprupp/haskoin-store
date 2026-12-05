@@ -446,19 +446,12 @@ that the node's `-rpcwhitelist` refused one of them.
   and to the new routes side by side in one process, and answered alike
   but for these:
   - **A wrong method answers 405 with `Allow`**, the methods of the path,
-    where it answered 404.
-  - A form (`application/x-www-form-urlencoded`) is read in the body of a
-    `POST` of the endpoints that take lists, whatever its content type, and
-    in no `GET`; posted to `/transactions` it is read as a transaction
-    ("Failed to parse request body"), where its fields were named as
-    unknown parameters.
-  - `nocache` of the `/xpub/` endpoints is read as a boolean, and `derive`
-    of `/blockchain/rawaddr` with an address, where they were ignored.
-  - An unknown parameter is named alone, where the router also named the
-    parameters of the route that it took; a path whose capture does not
-    parse answers 404, where a parameter of it was named unknown first.
-  - The double-spend proofs answer `application/json` without
-    `; charset=utf-8`, and `POST /events` answers 405.
+    where it answered 404; `POST /events` too.
+  - `nocache` of the `/xpub/` endpoints and `derive` of
+    `/blockchain/rawaddr` are read as booleans, and a malformed value is
+    refused with 400, where it was ignored.
+  - An unknown parameter is named alone, where the router also named
+    parameters that the route takes (`heights` of `/block/heights`).
 
   The refusals of that corpus are kept in `test/data/wire/` and checked by
   the integration specs on each run. Measured with `scripts/bench-web.sh`
