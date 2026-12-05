@@ -207,10 +207,6 @@ import Data.Time.Clock (getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
-import Database.RocksDB
-  ( Property (..),
-    getProperty,
-  )
 import Haskoin.Address
 import Haskoin.Bitcoind.Rpc (RpcConfig, RpcError (..), call, sendRawTransaction)
 import Haskoin.Block qualified as H
@@ -4005,14 +4001,16 @@ healthCheck cfg = do
         ..
       }
 
--- | Handler for @GET \/dbstats@: RocksDB memory use and statistics, as text.
+-- | Handler for @GET \/dbstats@: the state of the RocksDB database, as
+-- the JSON of a t'Haskoin.Store.Data.DbStats' ('readDbStats'), each part
+-- with a text for people. Before 3.0.0 it was text: RocksDB's own
+-- report (@rocksdb.stats@) after a table of memory, which only eyes could
+-- read. The numbers that an operator read in it are fields now, and the
+-- report is gone: its format changes with RocksDB.
 handleDbStats :: WebState -> Req -> IO Response
 handleDbStats st _ =
-  withMetrics st (.db) $ do
-    let db = st.config.store.db.db
-    memory <- (memoryReport db)
-    statsM <- (getProperty db Stats)
-    textResponse . cs $ memory <> maybe "Could not get stats" cs statsM
+  withMetrics st (.db) $
+    responseLBS status200 jsonType . A.encode <$> readDbStats st.config.store.db
 
 -----------------------
 -- Parameter Parsing --

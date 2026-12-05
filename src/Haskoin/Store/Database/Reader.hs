@@ -59,7 +59,7 @@ module Haskoin.Store.Database.Reader
     layeredFamilyConfig,
     tokenFamilyConfig,
     mergeGuardFamily,
-    memoryReport,
+    readDbStats,
     addrTxCF,
     addrOutCF,
     txCF,
@@ -88,10 +88,10 @@ import Data.Default (def)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Database.RocksDB hiding (withDB)
 import Haskoin
 import Haskoin.Store.BlockFiles (BlockReader)
@@ -135,7 +135,17 @@ data DatabaseReader = DatabaseReader
     -- "Haskoin.Store.Database.Query.Settled" read the generation that a
     -- snapshot names from here. 'Nothing' for a store that holds the whole
     -- chain in the database
-    settled :: !(Maybe Generations)
+    settled :: !(Maybe Generations),
+    -- | the names of the column families after @default@, in the order of
+    -- 'columnFamilies' of 'db', for 'readDbStats'
+    familyNames :: ![Text],
+    -- | the most files that RocksDB keeps open, as the store set it;
+    -- 'Nothing' for no limit, RocksDB's default
+    maxOpenFiles :: !(Maybe Int),
+    -- | the bytes of the block cache that every column family shares;
+    -- 'Nothing' when the store set none, and each column family has a
+    -- cache of RocksDB's default size of its own
+    blockCacheSize :: !(Maybe Int)
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -303,7 +313,10 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
               derived = derived,
               blockFiles = Nothing,
               relocate,
-              settled = Nothing
+              settled = Nothing,
+              familyNames = map (T.pack . fst) (families bloom False),
+              maxOpenFiles,
+              blockCacheSize = blockCache
             }
     check bdb
     m bdb
@@ -324,41 +337,103 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
           partitionIndexAndFilters = False
         }
 
--- | Memory that RocksDB uses outside the GHC heap, per column family:
--- memtables and table readers (index and filter blocks of open files),
--- then the block cache shared by all of them. Values are in bytes.
-memoryReport :: DB -> IO Text
-memoryReport db = do
-  rows <- forM cfs $ \(name, cf) -> do
-    mem <- prop cf CurSizeAllMemTables
-    readers <- prop cf EstimateTableReadersMem
-    return (name, mem, readers)
-  cache <- prop Nothing BlockCacheUsage
-  let total f = sum (mapMaybe f rows)
-      line (name, mem, readers) =
-        T.justifyLeft 10 ' ' name
-          <> T.justifyRight 16 ' ' (num mem)
-          <> T.justifyRight 16 ' ' (num readers)
-  return . T.unlines $
-    [ "** RocksDB memory (bytes) **",
-      T.justifyLeft 10 ' ' "family"
-        <> T.justifyRight 16 ' ' "memtables"
-        <> T.justifyRight 16 ' ' "table readers"
-    ]
-      <> map line rows
-      <> [ line ("total", Just (total (\(_, m, _) -> m)), Just (total (\(_, _, r) -> r))),
-           "block cache: " <> num cache,
-           ""
-         ]
+-- | The state of the database, for @\/dbstats@, as a t'DbStats': its
+-- memory, its size on disk, the work that it waits for, and its limit of
+-- open files, read from RocksDB's properties.
+--
+-- = What a call costs
+--
+-- The endpoint is polled by monitoring, so every property read here is
+-- one that RocksDB answers from what it keeps up to date, or by a walk of
+-- the list of the table files that the database reads now, in memory.
+-- The documentation of the properties (@rocksdb\/db.h@ of RocksDB 11)
+-- warns of the cost of one only, which is left out; the rest is how
+-- RocksDB computes them (its @db\/internal_stats.cc@), not measured here:
+--
+-- * __At once,__ from counters: the sizes and counts of the memtables, the
+--   bytes to compact, the estimated keys, the files at a level, the
+--   compactions and flushes running, the state of writes, the background
+--   errors, and the capacity, use and pinned bytes of the block cache
+--   (summed over the shards of the cache).
+-- * __By a walk of the table files of the present version__, with no read
+--   of a file: the memory of the table readers
+--   (@rocksdb.estimate-table-readers-mem@), the live data
+--   (@rocksdb.estimate-live-data-size@) and the bytes of the files
+--   (@rocksdb.live-sst-files-size@). On a database of thousands of files,
+--   that is thousands of steps in memory for each column family.
+--
+-- Left out: @rocksdb.total-sst-files-size@, which walks the files of every
+-- version that an iterator or a compaction still holds, and which RocksDB
+-- warns may slow queries down when there are many files (the live size is
+-- the same while no old version is held), and @rocksdb.stats@ and the
+-- other reports in text, which format tables and histograms.
+--
+-- A property that RocksDB does not give, or gives as something other than
+-- a whole number, is 'Nothing': not known, never 0.
+--
+-- The block cache is read from the @default@ column family when the store
+-- set one that every column family shares (@blockCacheSize@ of the
+-- reader). Without one, each column family has its own, and the caches
+-- are added up.
+readDbStats :: DatabaseReader -> IO DbStats
+readDbStats r = do
+  families <- forM cfs $ \(name, cf) -> do
+    memtableBytes <- number cf "rocksdb.size-all-mem-tables"
+    tableReaderBytes <- number cf "rocksdb.estimate-table-readers-mem"
+    immutableMemtables <- number cf "rocksdb.num-immutable-mem-table"
+    pendingCompactionBytes <- number cf "rocksdb.estimate-pending-compaction-bytes"
+    liveDataBytes <- number cf "rocksdb.estimate-live-data-size"
+    sstFileBytes <- number cf "rocksdb.live-sst-files-size"
+    filesPerLevel <- levels cf
+    estimatedKeys <- number cf "rocksdb.estimate-num-keys"
+    return DbFamilyStats {..}
+  capacityBytes <- cache "rocksdb.block-cache-capacity"
+  usageBytes <- cache "rocksdb.block-cache-usage"
+  pinnedBytes <- cache "rocksdb.block-cache-pinned-usage"
+  runningCompactions <- number Nothing "rocksdb.num-running-compactions"
+  runningFlushes <- number Nothing "rocksdb.num-running-flushes"
+  writeStopped <- fmap (/= 0) <$> number Nothing "rocksdb.is-write-stopped"
+  delayedWriteRate <- number Nothing "rocksdb.actual-delayed-write-rate"
+  backgroundErrors <- number Nothing "rocksdb.background-errors"
+  return
+    DbStats
+      { blockCache = DbBlockCache {..},
+        openFilesLimit = maybe OpenFilesUnlimited (OpenFilesAtMost . fromIntegral) limit,
+        ..
+      }
   where
-    cfs =
-      ("default", Nothing)
-        : zip (map (T.pack . fst) (columnFamilyConfig False False)) (map Just (columnFamilies db))
-    prop cf p = do
-      v <- maybe (getProperty db p) (\c -> getPropertyCF db c p) cf
+    cfs = ("default", Nothing) : zip r.familyNames (map Just (columnFamilies r.db))
+    -- the store sets a limit only when it is above 0 ("app/Main.hs"); a
+    -- negative one would mean no limit to RocksDB, as -1 does
+    limit = case r.maxOpenFiles of
+      Just n | n > 0 -> Just n
+      _ -> Nothing
+    cache name = case r.blockCacheSize of
+      Just _ -> number Nothing name
+      Nothing -> fmap sum . sequence <$> mapM (\(_, cf) -> number cf name) cfs
+    number :: Maybe ColumnFamily -> String -> IO (Maybe Word64)
+    number cf name = do
+      let p = PropertyName name
+      v <- maybe (getProperty r.db p) (\c -> getPropertyCF r.db c p) cf
       return (v >>= readMaybe . BS8.unpack)
-    num :: Maybe Integer -> Text
-    num = maybe "?" (T.pack . show)
+    -- the files at each level, from level 0 to the last that RocksDB
+    -- answers for: it refuses a level past its @num_levels@ (7 unless set,
+    -- and the store does not set it). 'Nothing' when it does not answer
+    -- for level 0. At most 'maxLevels', so that the walk ends whatever
+    -- RocksDB answers
+    levels cf = do
+      counts <- walk 0
+      return (if null counts then Nothing else Just counts)
+      where
+        walk n
+          | n >= maxLevels = return []
+          | otherwise = do
+              let p = NumFilesAtLevel n
+              v <- maybe (getProperty r.db p) (\c -> getPropertyCF r.db c p) cf
+              case v >>= readMaybe . BS8.unpack of
+                Nothing -> return []
+                Just k -> (k :) <$> walk (n + 1)
+    maxLevels = 100 :: Int
 
 -- | Column families, with Bloom filters or not, and with their index and
 -- filter blocks in the block cache or not.

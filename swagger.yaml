@@ -6124,17 +6124,25 @@ paths:
       summary: Database Statistics
       operationId: getDbStats
       description: |
-        How the database of this server uses memory, by column family, and the
-        statistics that RocksDB keeps, as plain text for the operator to read. The
-        format is that of RocksDB and may change between versions, so do not parse
-        it.
+        The state of the RocksDB database of this server, for its operator and
+        for monitoring: where its memory goes, how big it is on disk, whether
+        it keeps up with the writes, and the limit of open files it runs
+        under. Each number is an integer, in bytes or a count, with its unit
+        in its name; a number that RocksDB does not give is `null`, never 0.
+        Each part has a `text` that says what its numbers mean, for people;
+        programs should read the numbers, as the wording may change.
+
+        The call is cheap enough to poll: it reads counters that RocksDB keeps
+        up to date, and walks the list of the table files in memory for three
+        of them. Before version 3.0.0 this answered RocksDB's own report as
+        plain text.
       responses:
         '200':
-          description: Memory use and statistics of RocksDB.
+          description: The state of the database.
           content:
-            text/plain:
+            application/json:
               schema:
-                type: string
+                $ref: '#/components/schemas/DbStats'
 
 components:
   schemas:
@@ -6888,6 +6896,310 @@ components:
             What the check found, in a sentence or two for people, and if it
             fails, what that may mean. Programs should read `ok` and the
             numbers: the wording may change.
+
+    DbStats:
+      type: object
+      description: |
+        The state of the RocksDB database of the server, as `/dbstats` answers
+        it. The totals (`total`) are the sums of the column families, and a
+        client may refuse an answer whose totals are not.
+      required:
+        - text
+        - families
+        - total
+        - block-cache
+        - running-compactions
+        - running-flushes
+        - write-stopped
+        - delayed-write-rate-bytes-per-second
+        - background-errors
+        - open-files-limit
+      properties:
+        text:
+          type: string
+          description: |
+            Whether the database keeps up with the writes of the server, or
+            what needs attention: writes stopped or slowed down, compaction
+            far behind (64 GiB or more to rewrite), flushes behind, more table
+            files than open files allowed, errors in the background.
+        families:
+          type: array
+          description: |
+            Each column family, `default` first, in the order in which the
+            server opens them.
+          items:
+            $ref: '#/components/schemas/DbFamilyStats'
+        total:
+          $ref: '#/components/schemas/DbTotals'
+        block-cache:
+          $ref: '#/components/schemas/DbBlockCache'
+        running-compactions:
+          type: integer
+          nullable: true
+          description: |
+            Compactions running now.
+        running-flushes:
+          type: integer
+          nullable: true
+          description: |
+            Flushes of memtables to table files running now.
+        write-stopped:
+          type: boolean
+          nullable: true
+          description: |
+            Whether RocksDB has stopped every write until compactions or
+            flushes catch up. A server whose writes are stopped imports
+            nothing.
+        delayed-write-rate-bytes-per-second:
+          type: integer
+          nullable: true
+          description: |
+            Bytes a second that writes are slowed down to, to let compactions
+            catch up; 0 when they are not slowed.
+        background-errors:
+          type: integer
+          nullable: true
+          description: |
+            Errors of the work in the background since the database opened;
+            after one, RocksDB may refuse writes.
+        open-files-limit:
+          description: |
+            How many files RocksDB keeps open at most, as the server set it,
+            or `unlimited`. With fewer allowed than there are table files
+            (`total.table-files`), RocksDB closes some and opens them again.
+          oneOf:
+            - type: integer
+            - type: string
+              enum:
+                - unlimited
+      example:
+        text: >-
+          The database keeps up with the writes of the store. Writes go through
+          at full speed. Compaction has 1.1 GiB to rewrite. Running now: 1
+          compaction and 0 flushes.
+        families:
+          - name: tx
+            memtable-bytes: 67108864
+            table-reader-bytes: 5100000000
+            immutable-memtables: 0
+            pending-compaction-bytes: 0
+            live-data-bytes: 540000000000
+            sst-file-bytes: 552000000000
+            files-per-level: [1, 5, 52, 512, 7630]
+            estimated-keys: 1180000000
+            text: >-
+              Column family tx: memtables 64.0 MiB, table readers (indexes and
+              filters) 4.7 GiB. On disk, 514.0 GiB of table files in 8,200 files
+              (1, 5, 52, 512, 7,630 by level), live data 502.9 GiB. About
+              1,180,000,000 keys. Nothing to compact. No full memtable waits to
+              be flushed.
+          - name: addr-tx
+            memtable-bytes: 33554432
+            table-reader-bytes: 2400000000
+            immutable-memtables: 1
+            pending-compaction-bytes: 1200000000
+            live-data-bytes: 300000000000
+            sst-file-bytes: 310000000000
+            files-per-level: [3, 6, 48, 470, 4100]
+            estimated-keys: 2900000000
+            text: >-
+              Column family addr-tx: memtables 32.0 MiB, table readers (indexes
+              and filters) 2.2 GiB. On disk, 288.7 GiB of table files in 4,627
+              files (3, 6, 48, 470, 4,100 by level), live data 279.3 GiB. About
+              2,900,000,000 keys. 1.1 GiB to compact. 1 full memtable waits to
+              be flushed.
+        total:
+          memtable-bytes: 100663296
+          table-reader-bytes: 7500000000
+          immutable-memtables: 1
+          pending-compaction-bytes: 1200000000
+          live-data-bytes: 840000000000
+          sst-file-bytes: 862000000000
+          table-files: 12827
+          estimated-keys: 4080000000
+          memory-bytes: 8671663296
+          text: >-
+            Memory of RocksDB outside the GHC heap: 8.0 GiB, of which memtables
+            96.0 MiB, table readers 6.9 GiB and block cache 1,021.3 MiB. Table
+            files: 802.8 GiB, live data 782.3 GiB. 12,827 table files, with no
+            limit of open files: all stay open.
+        block-cache:
+          capacity-bytes: 1073741824
+          usage-bytes: 1071000000
+          pinned-bytes: 2097152
+          text: >-
+            Block cache: used 1,021.3 MiB of 1.0 GiB (99.7%), pinned by reads in
+            progress 2.0 MiB.
+        running-compactions: 1
+        running-flushes: 0
+        write-stopped: false
+        delayed-write-rate-bytes-per-second: 0
+        background-errors: 0
+        open-files-limit: unlimited
+
+    DbFamilyStats:
+      type: object
+      description: |
+        One column family of the database.
+      required:
+        - name
+        - memtable-bytes
+        - table-reader-bytes
+        - immutable-memtables
+        - pending-compaction-bytes
+        - live-data-bytes
+        - sst-file-bytes
+        - files-per-level
+        - estimated-keys
+        - text
+      properties:
+        name:
+          type: string
+          description: |
+            Its name: `default`, `tx`, `addr-tx`...
+        memtable-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes of its memtables: the one being written, the full ones not
+            flushed yet, and the flushed ones that a read still holds.
+        table-reader-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes that its open table files hold outside the block cache: their
+            indexes and Bloom filters, about 0.9% of their data.
+        immutable-memtables:
+          type: integer
+          nullable: true
+          description: |
+            Full memtables that wait to be flushed; two or more and the flushes
+            are behind the writes.
+        pending-compaction-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes that compaction has to rewrite to bring every level under its
+            target size, as RocksDB estimates them. RocksDB slows writes down
+            from 64 GiB in a column family, and stops them at 256 GiB.
+        live-data-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes of live data in its table files, as RocksDB estimates them.
+        sst-file-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes of the table files that the database reads now. What is above
+            `live-data-bytes` is data deleted or written over that compaction
+            has not dropped yet.
+        files-per-level:
+          type: array
+          nullable: true
+          description: |
+            Table files at each level, level 0 first.
+          items:
+            type: integer
+        estimated-keys:
+          type: integer
+          nullable: true
+          description: |
+            Keys in it, as RocksDB estimates them; a key written over may count
+            more than once until compaction drops its old versions.
+        text:
+          type: string
+          description: |
+            What it holds, for people.
+
+    DbTotals:
+      type: object
+      description: |
+        The sums of the column families, and the memory of RocksDB. A total is
+        `null` when a column family lacks what it adds up.
+      required:
+        - memtable-bytes
+        - table-reader-bytes
+        - immutable-memtables
+        - pending-compaction-bytes
+        - live-data-bytes
+        - sst-file-bytes
+        - table-files
+        - estimated-keys
+        - memory-bytes
+        - text
+      properties:
+        memtable-bytes:
+          type: integer
+          nullable: true
+        table-reader-bytes:
+          type: integer
+          nullable: true
+        immutable-memtables:
+          type: integer
+          nullable: true
+        pending-compaction-bytes:
+          type: integer
+          nullable: true
+        live-data-bytes:
+          type: integer
+          nullable: true
+        sst-file-bytes:
+          type: integer
+          nullable: true
+        table-files:
+          type: integer
+          nullable: true
+          description: |
+            Table files at every level of every column family: what
+            `open-files-limit` is for.
+        estimated-keys:
+          type: integer
+          nullable: true
+        memory-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes of memory that RocksDB uses outside the heap of the server:
+            the memtables, the table readers and what the block cache holds.
+        text:
+          type: string
+          description: |
+            The memory and where it goes, the size on disk, and the table files
+            against the open files allowed, for people.
+
+    DbBlockCache:
+      type: object
+      description: |
+        The block cache, where RocksDB keeps the blocks of table files that it
+        read, shared by every column family (or, when the operator sets none,
+        the caches of the column families added up).
+      required:
+        - capacity-bytes
+        - usage-bytes
+        - pinned-bytes
+        - text
+      properties:
+        capacity-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes that it may hold.
+        usage-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes that it holds; close to `capacity-bytes` once the server has
+            run a while.
+        pinned-bytes:
+          type: integer
+          nullable: true
+          description: |
+            Bytes of those that reads in progress use, which it cannot drop.
+        text:
+          type: string
+          description: |
+            How full it is, as a share of its capacity, for people.
 
     HealthCheck:
       type: object

@@ -61,6 +61,7 @@ container, with a Valkey of its own when no Redis answers on port 6379
 - **A client of `/health`** reads the new `node` section, and the
   booleans of `mempool` in place of its `sync` (Changed); `peers` and
   `warnings` are gone (Removed).
+- **A reader of `/dbstats`** reads JSON now, not text (Changed).
 
 It needs haskoin-core 4.0, which now holds the data types and the client
 of the API (`Haskoin.Store.Data`, `Haskoin.Store.WebClient`, the module
@@ -375,6 +376,24 @@ that the node's `-rpcwhitelist` refused one of them.
   (`docs/concurrency.md`, "The index of an area"). A Redis that holds keys
   of an earlier version of the store is not migrated: those keys are in
   no index, and a wipe leaves them.
+- **`/dbstats` answers JSON, typed, in place of text** (`DbStats` of
+  `Haskoin.Store.Data`, which the client reads with `GetDbStats`;
+  `readDbStats` of `Haskoin.Store.Database.Reader`, in place of
+  `memoryReport`). It was a table of the memory of each column family
+  and RocksDB's own report, `rocksdb.stats`, which only eyes could read
+  and whose format changes with RocksDB. It is now, per column family,
+  the bytes of the memtables and the table readers, the full memtables,
+  the bytes to compact, the live data and the table files, the files per
+  level and the estimated keys; the block cache's capacity, use and
+  pinned bytes; the compactions and flushes running, whether writes are
+  stopped or slowed, the background errors; the limit of open files; and
+  `total`, the sums, with the memory of RocksDB outside the heap. A
+  number that RocksDB does not give is `null`, never 0. Each part has a
+  `text` for an operator, as `/health` has. RocksDB's report is gone.
+  The README ("Database statistics") says what to read and has a sample.
+  A call reads only properties that RocksDB keeps up to date or finds by
+  a walk of the table files in memory; it no longer reads
+  `rocksdb.stats`.
 - **`POST /transactions` gives every transaction to the node**
   (`sendrawtransaction`, `Haskoin.Store.Web.Publish`), and answers what it
   said: 202 when it took it, 400 with its reason when it refused it, 500

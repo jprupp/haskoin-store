@@ -153,6 +153,8 @@ import Haskoin.Store.Data
     BlockHealth (..),
     BlockRef (..),
     DatabaseHealth (..),
+    DbFamilyStats (..),
+    DbStats (..),
     Event (..),
     EventCommand (..),
     Except (..),
@@ -1801,6 +1803,11 @@ clientTest env = do
   fmap (.primed) health.mempool `shouldSatisfy` isJust
   -- the database is in the check, with what RocksDB said at its last poll
   fmap (.errors) health.database `shouldBe` Just 0
+  -- the state of the database, typed: the client refuses totals that are
+  -- not the sums of the column families
+  stats <- call Client.GetDbStats
+  map (.name) stats.families `shouldSatisfy` elem "tx"
+  (stats.writeStopped, stats.backgroundErrors) `shouldBe` (Just False, Just 0)
   -- an error comes back as the error that it is
   unknown <- Client.apiCall conf (Client.GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
   either Just (const Nothing) unknown `shouldBe` Just ThingNotFound

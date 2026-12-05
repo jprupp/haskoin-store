@@ -759,7 +759,7 @@ be, wait for `synced` to be `true`.
 | `--block-cache-mb` | `BLOCK_CACHE_MB` | `1024` | Shared block cache for data blocks; indexes and filters stay in memory outside it (0 = RocksDB default) |
 
 Memory used by RocksDB is roughly the block cache plus the memtables, on top of
-the Haskell heap. `/dbstats` shows where it goes.
+the Haskell heap. `/dbstats` shows where it goes (`total.memory-bytes`).
 
 Every table file stays open by default, and keeps its index and its
 filter in memory while it is open.
@@ -770,15 +770,16 @@ filter in memory while it is open.
   to send one block of 166,739 transactions. An open file costs a file
   descriptor and a few kilobytes, so raise the limit on open files of the
   process (`LimitNOFILE` in systemd) above the number of table files:
-  about one for each 64 MiB of database.
+  about one for each 64 MiB of database, and `total.table-files` of
+  `/dbstats`.
 - **Indexes and filters stay in memory**, with their open files and
   outside the block cache, so that data blocks cannot push them out: when
   they were in the cache and a busy store evicted them, nearly every
   lookup read megabytes back, 0.8 ms of processor time each and 18 seconds
   to import a block of Bitcoin. They come to about 0.9% of the database:
   16 GB for Bitcoin (a database of 1.7 TB) and 4 GB for Bitcoin Cash
-  (461 GB) on api.haskoin.com, on Thu 19 Nov 2026 (`/dbstats`, table
-  readers). Keep all files open
+  (461 GB) on api.haskoin.com, on Thu 19 Nov 2026 (`/dbstats`,
+  `total.table-reader-bytes`). Keep all files open
   (above) so that they are read once, when the store starts, which takes
   longer on a large database. The block cache (`--block-cache-mb`) holds
   data blocks only.
@@ -1798,8 +1799,100 @@ statistics when Telegraf sums them up a second time.
 
 ### Database statistics
 
-`/dbstats` returns the memory that RocksDB uses for each column family, and
-RocksDB's own statistics, as text.
+`/dbstats` answers the state of the RocksDB database in JSON: where its
+memory goes, how big it is on disk, whether it keeps up with the writes,
+and the limit of open files it runs under. Each number is an integer, in
+bytes or a count, with its unit in its name. A number that RocksDB does
+not give is `null`, never 0. Each part has a `text`, which says what its
+numbers mean for an operator. A program reads the numbers: the texts may
+change between versions. The client of haskoin-core reads it with
+`GetDbStats` (a `DbStats`).
+
+Read it in this order:
+
+1. **Memory.** `total.memory-bytes` is what RocksDB uses outside the GHC
+   heap: `total.memtable-bytes`, `total.table-reader-bytes` (the indexes
+   and filters of the open table files) and `block-cache.usage-bytes`.
+   The block cache fills up to `block-cache.capacity-bytes` and stays
+   there. `families` says which column family holds what.
+2. **Disk.** `sst-file-bytes` and `live-data-bytes` of each column family
+   and of `total`: what is above the live data is data deleted or written
+   over that compaction has not dropped yet. `files-per-level` counts the
+   table files, level 0 first.
+3. **Keeping up.** `total.pending-compaction-bytes`, `immutable-memtables`
+   (more than one in a column family: flushes are behind),
+   `running-compactions` and `running-flushes`, `write-stopped` and
+   `delayed-write-rate-bytes-per-second` (0 when writes are not slowed
+   down). The top `text` says whether anything needs attention.
+4. **Limits.** `total.table-files` against `open-files-limit`, a number or
+   `"unlimited"` (see [RocksDB](#rocksdb)).
+
+A call reads some fifteen properties of each column family, and eight of
+the whole database. All but three answer at once from what RocksDB keeps up to date; the table
+readers, the live data and the size of the files walk the list of the
+table files in memory, with no read of a file. The endpoint is cheap
+enough to poll. It leaves out RocksDB's own report (`rocksdb.stats`),
+which is text with tables and histograms whose format changes with
+RocksDB. Before 3.0.0, `/dbstats` was that report in text.
+
+A store of Bitcoin answers this, with two of its column families shown.
+The texts are each on one line, as JSON has no way to continue a string:
+
+```json
+{
+  "text": "The database keeps up with the writes of the store. Writes go through at full speed. Compaction has 1.1 GiB to rewrite. Running now: 1 compaction and 0 flushes.",
+  "families": [
+    {
+      "name": "tx",
+      "memtable-bytes": 67108864,
+      "table-reader-bytes": 5100000000,
+      "immutable-memtables": 0,
+      "pending-compaction-bytes": 0,
+      "live-data-bytes": 540000000000,
+      "sst-file-bytes": 552000000000,
+      "files-per-level": [1, 5, 52, 512, 7630],
+      "estimated-keys": 1180000000,
+      "text": "Column family tx: memtables 64.0 MiB, table readers (indexes and filters) 4.7 GiB. On disk, 514.0 GiB of table files in 8,200 files (1, 5, 52, 512, 7,630 by level), live data 502.9 GiB. About 1,180,000,000 keys. Nothing to compact. No full memtable waits to be flushed."
+    },
+    {
+      "name": "addr-tx",
+      "memtable-bytes": 33554432,
+      "table-reader-bytes": 2400000000,
+      "immutable-memtables": 1,
+      "pending-compaction-bytes": 1200000000,
+      "live-data-bytes": 300000000000,
+      "sst-file-bytes": 310000000000,
+      "files-per-level": [3, 6, 48, 470, 4100],
+      "estimated-keys": 2900000000,
+      "text": "Column family addr-tx: memtables 32.0 MiB, table readers (indexes and filters) 2.2 GiB. On disk, 288.7 GiB of table files in 4,627 files (3, 6, 48, 470, 4,100 by level), live data 279.3 GiB. About 2,900,000,000 keys. 1.1 GiB to compact. 1 full memtable waits to be flushed."
+    }
+  ],
+  "total": {
+    "memtable-bytes": 100663296,
+    "table-reader-bytes": 7500000000,
+    "immutable-memtables": 1,
+    "pending-compaction-bytes": 1200000000,
+    "live-data-bytes": 840000000000,
+    "sst-file-bytes": 862000000000,
+    "table-files": 12827,
+    "estimated-keys": 4080000000,
+    "memory-bytes": 8671663296,
+    "text": "Memory of RocksDB outside the GHC heap: 8.0 GiB, of which memtables 96.0 MiB, table readers 6.9 GiB and block cache 1,021.3 MiB. Table files: 802.8 GiB, live data 782.3 GiB. 12,827 table files, with no limit of open files: all stay open."
+  },
+  "block-cache": {
+    "capacity-bytes": 1073741824,
+    "usage-bytes": 1071000000,
+    "pinned-bytes": 2097152,
+    "text": "Block cache: used 1,021.3 MiB of 1.0 GiB (99.7%), pinned by reads in progress 2.0 MiB."
+  },
+  "running-compactions": 1,
+  "running-flushes": 0,
+  "write-stopped": false,
+  "delayed-write-rate-bytes-per-second": 0,
+  "background-errors": 0,
+  "open-files-limit": "unlimited"
+}
+```
 
 ### Memory
 
@@ -1808,7 +1901,8 @@ The resident memory of the store is its GHC heap plus RocksDB.
 - **RocksDB:** the block cache and memtables fill up to `--block-cache-mb`
   and `--write-buffer-mb`, then stay there. The indexes and filters of the
   open table files come on top, about 0.9% of the database (see
-  [RocksDB](#rocksdb)).
+  [RocksDB](#rocksdb)). `/dbstats` gives the three and their sum
+  (`total.memory-bytes`, [Database statistics](#database-statistics)).
 - **The heap** gives memory back to the system as soon as it no longer
   needs it. The executable is built with
   `--disable-delayed-os-memory-return` for that. Without the flag, Linux
