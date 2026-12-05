@@ -784,6 +784,7 @@ test-suite spec
       Haskoin.Store.Web.PublishSpec
       Haskoin.Store.Web.RouterSpec
       Haskoin.Store.WebSpec
+      Haskoin.Store.Wire
       Haskoin.Store.XPub.IndexerSpec
       Haskoin.Store.XPub.ServiceSpec
       NodeFilesTool
@@ -858,6 +859,7 @@ test-suite spec
     , warpy-server >=0.1.0 && <0.2
     , websockets >=0.13.0.0 && <0.14
     , wreq >=0.5.4.5 && <0.6
+    , zlib >=0.7.1 && <0.8
   default-language: GHC2024
   build-tool-depends: hspec-discover:hspec-discover
 

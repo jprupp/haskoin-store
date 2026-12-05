@@ -77,7 +77,7 @@ import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
 import Data.Default (def)
 import Data.Foldable (toList)
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
@@ -139,6 +139,7 @@ import Haskoin.Store
     StoreConfig (..),
     WebConfig (..),
     XPubSpec (..),
+    apiLimits,
     cachePrefix,
     decodeTxBody,
     defaultXPubConfig,
@@ -197,6 +198,13 @@ import Network.WebSockets qualified as WS
 import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
+import Haskoin.Store.Wire
+import Test.QuickCheck (generate)
+import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
+import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
+import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
+import Haskoin.Util.Arbitrary.Keys (arbitraryKeyPair, arbitraryXPubKey)
+import Haskoin.Util.Arbitrary.Transaction (arbitraryTx, arbitraryTxHash)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
@@ -288,6 +296,7 @@ serverSpec _ = do
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
   it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
     blockFilesTest
+  it "answers every request of the corpus as the router of the store did" wireTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -317,7 +326,10 @@ data Env = Env
     -- | the last lines of the log of the store ('withTestLog')
     logTail :: IO [String],
     -- | the pod of the node and Valkey
-    envPod :: !Pod
+    envPod :: !Pod,
+    -- | the comparison of the router of the web servers and the routes of
+    -- warpy ("Haskoin.Store.Wire")
+    wire :: !Wire
   }
 
 -- | Initial gap and gap of the store under test, the defaults.
@@ -356,7 +368,11 @@ withEnvAt ago kind go = do
           cfg = storeConfig net logger dir redisURL node
       withStore cfg $ \store -> do
         listening $ \(cachedSock, cachedServer) -> listening $ \(plainSock, plainServer) -> do
-          let web s = runWebSocket (nodeWeb node (webConfig logger s))
+          wire <- newWire
+          -- with HASKOIN_WIRE_ALL set, every request of the specs is also
+          -- compared, and the comparison's test lists what differed
+          lookupEnv "HASKOIN_WIRE_ALL" >>= mapM_ (\_ -> writeIORef wire.on True)
+          let web s = runWebShadow wire (nodeWeb node (webConfig logger s))
           conn <- Redis.checkedConnect (either error id (redisConnectInfo redisURL))
           withAsync (web store cachedSock) $ \a1 ->
             -- a second server of the same store: the cache cannot be
@@ -377,7 +393,8 @@ withEnvAt ago kind go = do
                         configIn = \d -> storeConfig net logger d redisURL node,
                         memberIn = \d -> storeConfig net logger d redisURL node,
                         logTail,
-                        envPod = p
+                        envPod = p,
+                        wire
                       }
               waitSynced env
               go env
@@ -2773,3 +2790,89 @@ waitStore env st =
     best <- bestBlockHash env.node
     ours <- Q.getBestBlock st.db
     return (fmap blockHashToHex ours == Just best)
+
+-------------------------------------------------------------------------------
+-- The comparison of the router and the routes of warpy
+-------------------------------------------------------------------------------
+
+-- | Send every request of the corpus ("Haskoin.Store.Wire") to a web
+-- server of the store, which answers with the router and compares what the
+-- routes of warpy answer: they must answer alike, but for a wrong method,
+-- which the router answered 404 and warpy answers 405 with @Allow@. With
+-- @HASKOIN_WIRE_LOG@ set, what was compared is written to that file.
+wireTest :: Env -> IO ()
+wireTest env = do
+  samples <- samplesOf env
+  let lims = apiLimits def
+      groups = probesOf env.net lims samples
+      asks = concat [concatMap mutations (take 1 g) <> concatMap (take 1 . mutations) (drop 1 g) | g <- groups]
+  everything <- isJust <$> lookupEnv "HASKOIN_WIRE_ALL"
+  writeIORef env.wire.on True
+  mapM_ (sendAsk env.plain.manager (env.plain.url <> "/")) asks
+  unless everything (writeIORef env.wire.on False)
+  n <- readIORef env.wire.compared
+  approved <- readIORef env.wire.approved
+  known <- readIORef env.wire.known
+  diffs <- reverse <$> readIORef env.wire.differences
+  lookupEnv "HASKOIN_WIRE_LOG" >>= mapM_ (\file ->
+    writeFile (file <> "." <> show env.kind) . unlines $
+      [show (length asks) <> " requests, " <> show n <> " compared, " <> show (length approved) <> " 405"]
+        <> map T.unpack diffs
+        <> [T.unpack ("known " <> k <> ": " <> e) | (k, e) <- reverse known]
+        <> map (("405: " <>) . T.unpack) approved)
+  length asks `shouldSatisfy` (> 1000)
+  -- a wrong method: 405 with the methods of the path, where the router
+  -- answered 404
+  approved `shouldSatisfy` elem "DELETE /block/best -> GET, HEAD, OPTIONS"
+  let putTx e = "PUT /transactions " `T.isPrefixOf` e && "-> POST, GET, HEAD, OPTIONS" `T.isSuffixOf` e
+  approved `shouldSatisfy` any putTx
+  take 20 diffs `shouldBe` []
+
+-- | What the store has to ask about, and what it does not have.
+samplesOf :: Env -> IO Samples
+samplesOf env = do
+  (_, best) <- getJSON env.plain "/block/best"
+  (_, first) <- getJSON env.plain "/block/height/1"
+  let key k = \case
+        Object o -> KeyMap.lookup (Key.fromText k) o
+        _ -> Nothing
+      partsOf v = (key "hash" v, key "height" v, key "time" v, key "tx" v)
+      one = case first of
+        Array a | b : _ <- toList a -> b
+        v -> v
+      text = \case
+        Just (String t) -> Just t
+        _ -> Nothing
+      number :: (Integral n) => Maybe Value -> Maybe n
+      number = \case
+        Just (Number x) -> Just (truncate x)
+        _ -> Nothing
+      hashes = \case
+        Just (Array a) -> [t | String t <- toList a]
+        _ -> []
+      (bh, bt, btime, btx) = partsOf best
+      (oh, _, _, otx) = partsOf one
+  randomBlock <- generate arbitraryBlockHash
+  randomTx <- generate arbitraryTxHash
+  randomAddr <- generate (arbitraryAddress env.net)
+  randomKey <- generate arbitraryXPubKey
+  pubs <- map snd <$> mapM (const (generate arbitraryKeyPair)) [1 :: Int, 2]
+  h160 <- generate arbitraryHash160
+  -- without witnesses, which Bitcoin Cash has none of
+  refused <- (\t -> t {witness = []}) <$> generate (arbitraryTx env.net)
+  let blocks = mapMaybe (>>= H.hexToBlockHash) [text bh, text oh] <> [randomBlock]
+      txids = take 3 (mapMaybe hexToTxHash (hashes btx <> hashes otx)) <> [randomTx]
+      height = fromMaybe 0 (number bt)
+  return
+    Samples
+      { blocks,
+        heights = [1, height, height + 1000],
+        times = maybe [] (\t -> [t, t - 600, 1231006505]) (number btime :: Maybe Word64),
+        txids,
+        addresses = mapMaybe (textToAddr env.net) [cs env.miner] <> [randomAddr],
+        xpubs = [(newXPub env "gap" DeriveNormal).spec.key, randomKey],
+        categories = take 1 txids <> [randomTx],
+        pubKeys = pubs,
+        hashes = [h160],
+        refused
+      }

@@ -258,6 +258,9 @@ tests:
       - integration
       - podman-test
       - process ^>= 1.6.26.1
+      # the comparison of the router and the routes of warpy reads answers
+      # compressed with gzip (Haskoin.Store.Wire)
+      - zlib ^>= 0.7.1
       # the SHA-256 of haskoin-core, which the kernel in C is compared with
       - crypton ^>= 1.1.5
       - temporary ^>= 1.3
