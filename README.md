@@ -2384,6 +2384,14 @@ imports a full block with the block files and without them, and times
 the raw block of `/block/:hash/raw` from the files and from the database
 (`docs/block-files.md`).
 
+`haskoin-store-bench settled-reads bootstrap NODE STORE MARGIN` and
+`haskoin-store-bench settled-reads measure STORE ROUNDS`
+(`bench/SettledReads.hs`) bootstrap a store from the block files that
+`bootstrap-chain` writes, and time the reads of a request below the fold
+height, with their read calls and their questions to the pool: the
+searches by time, transactions by id, balances, unspent outputs and
+short ids (`docs/settled-api.md`).
+
 `haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]`
 (`bench/Merge.hs`) times what the merge records of blocks cost the readers
 of the database: the balance of an address, the spender of an output and

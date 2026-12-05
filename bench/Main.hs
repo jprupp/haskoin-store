@@ -22,16 +22,17 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Six other things are measured without a server: @haskoin-store-bench
+-- Seven other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench import@ the import of full blocks ("Import"),
 -- @haskoin-store-bench merge@ what the merge records of those blocks cost
 -- the readers of the database ("Merge"), @haskoin-store-bench
 -- admission@ how the limit on long requests behaves under load
 -- ("Admission"), @haskoin-store-bench decide@ what the move of the
--- fleet tip over a block costs to decide ("Decide"), and
--- and @haskoin-store-bench rawblock@ a raw block from the block files and
--- from the database ("RawBlock").
+-- fleet tip over a block costs to decide ("Decide"),
+-- @haskoin-store-bench rawblock@ a raw block from the block files and
+-- from the database ("RawBlock"), and @haskoin-store-bench settled-reads@
+-- the reads of a request below the fold height ("SettledReads").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
@@ -61,6 +62,7 @@ module Main (main) where
 
 import Admission (admissionBench)
 import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
 import Control.Monad (forM_, unless)
@@ -70,6 +72,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Serialize (decode, encode)
@@ -94,13 +97,13 @@ import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
-import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Database.Writer (runWriter)
 import Haskoin.Store.Startup (connectRedis)
 import Import (importBench)
 import Merge (mergeBench)
 import NQE (publish, withPublisher)
 import RawBlock (rawBlockBench)
+import SettledReads (settledReadsBench)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
@@ -115,6 +118,7 @@ main = do
     "admission" : more -> admissionBench more
     "decide" : more -> decideBench more
     "rawblock" : more -> rawBlockBench more
+    "settled-reads" : more -> settledReadsBench more
     _ -> server args
 
 server :: [String] -> IO ()
@@ -171,6 +175,8 @@ benchStore folder cfg action = do
       withPublisher $ \pub -> do
         member <- storeMember cfg redis db
         runWriter cfg.net db cfg.logger initBest
+        own <- (storeChainView db (return Nothing)).best
+        heard <- newTVarIO (own, fromIntegral own.header.timestamp)
         let add b = do
               best <-
                 Q.getBestBlock db
@@ -180,6 +186,7 @@ benchStore folder cfg action = do
                   h = headerHash b.header
               places <- writeChainBlock writer node.height b
               _ <- runWriter cfg.net db cfg.logger (\w -> importBlockAt w b node places)
+              atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
               forM_ member (`noteBest` h)
               publish (StoreBestBlock h) pub
         withStoreFleet member . withFleetEvents cfg pub member $ \events ->
@@ -192,7 +199,7 @@ benchStore folder cfg action = do
                 net = cfg.net,
                 writes,
                 chainView = storeChainView db (return Nothing),
-                nodeHealth = alwaysWell db,
+                nodeHealth = alwaysWell heard,
                 mirror = Nothing
               }
             add
@@ -200,17 +207,17 @@ benchStore folder cfg action = do
 -- | The health of a node that is always up, which the store follows, and
 -- whose mempool the store has.
 --
--- Its best block is the store's own, heard when it was made: the
--- benchmark's member takes its turns, and the age of the best block is
--- that of its time.
-alwaysWell :: DatabaseReader -> HealthReads
-alwaysWell db =
+-- Its best block is the store's own, heard as each block is imported:
+-- the benchmark's member takes its turns, and the age of the best block
+-- is that of its time.
+alwaysWell :: TVar (ChainHeader, Int64) -> HealthReads
+alwaysWell heard =
   HealthReads
     { node = return NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False},
       mempool = return MempoolHealth {dirty = False, known = 0, held = 0, synced = True, primed = True},
       pending = return 0,
       asked = return (),
-      nodeBest = (\h -> Just (h, fromIntegral h.header.timestamp)) <$> (storeChainView db (return Nothing)).best
+      nodeBest = Just <$> readTVar heard
     }
 
 -- | Mine the blocks that the commands on the standard input ask for, on top

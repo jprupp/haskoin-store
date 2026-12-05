@@ -919,6 +919,7 @@ benchmark haskoin-store-bench
       Import
       Merge
       RawBlock
+      SettledReads
       Paths_haskoin_store
   autogen-modules:
       Paths_haskoin_store

@@ -543,6 +543,12 @@ that the node's `-rpcwhitelist` refused one of them.
 - The load-test server of `haskoin-store-bench` imports its made-up chain
   itself and serves it through the store's own web server and readers,
   where it synced from a peer in memory.
+- `haskoin-store-bench settled-reads` (`bench/SettledReads.hs`) bootstraps
+  a store from the files of `bootstrap-chain` and measures the reads of a
+  request below the fold height: the searches by time, transactions by
+  id, balances, unspent outputs and short ids. `haskoin-store-bench`
+  compiles again: its health of a node read the best header in STM, from
+  the database.
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or
