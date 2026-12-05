@@ -1,8 +1,9 @@
--- | What a page of an extended public key reads of its entry
--- ('cachedOutline', worked out by the script) against what the balances of
--- the whole entry say ('cachedEntry', worked out by 'window'), over random
--- entries and pools in a Valkey; and the paths of the unspent outputs of a
--- page, which the script gives now, against those of the balances.
+-- | The scan of an entry that the script of the cache runs in Redis, for
+-- both reads of an entry ('cachedEntry' and 'cachedOutline'), against
+-- 'window', the scan in Haskell that it replaced, run over the addresses
+-- of the entry and what the pool has at them; over random entries and
+-- pools in a Valkey. And the paths of the unspent outputs of a page, which
+-- the script gives now, against those of the balances.
 module Haskoin.Store.Fleet.XPubPageSpec (spec) where
 
 import Control.Monad (forM_, unless, void)
@@ -22,14 +23,16 @@ import Haskoin.Store.Data
     XPubSpec (..),
     Unspent (..),
     XPubUnspent (..),
+    zeroBalance,
   )
 import Haskoin.Store.Database.Query.Pooled (From (..))
 import Haskoin.Store.Fleet.Atomic.Redis (transact)
-import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..), PoolTx (..))
+import Haskoin.Store.Fleet.Pool.Types (Offered (..), PoolEntry (..), PoolTx (..))
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, newCleared, poolOffer, poolWithdraw)
 import Haskoin.Store.Fleet.RedisSpec (inPart, parts, wipedAfter, withRedis)
 import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
+import Haskoin.Store.Fleet.XPubSpec (window)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Database.Redis qualified as Redis
 import Test.Hspec
@@ -80,14 +83,15 @@ instance Arbitrary Case where
     -- rest anyhow
     let shaped least = do
           used <- choose (0, 8) >>= (`vectorOf` frequency [(1, pure False), (4, pure True)])
-          more <- frequency [(4, choose (fromIntegral gap, 2 * fromIntegral gap + 1)), (1, choose (0, fromIntegral gap))]
+          let g = fromIntegral gap
+          more <- frequency [(4, choose (g, 2 * g + 1)), (1, choose (0, g))]
           let f = used <> replicate more False
           return (f <> replicate (least - length f) False)
     chains <-
       frequency
         [ (6, (,) <$> shaped (fromIntegral igap) <*> shaped 0),
           -- a key without a transaction
-          (1, (,) <$> ((`replicate` False) <$> choose (fromIntegral igap, 8)) <*> ((`replicate` False) <$> choose (0, 8))),
+          (1, (,) <$> unused (fromIntegral igap) <*> unused 0),
           (1, (,) <$> flags <*> flags)
         ]
     hole <- frequency [(6, pure Nothing), (1, Just <$> ((,) <$> choose (0, 1) <*> choose (0, 12)))]
@@ -97,6 +101,7 @@ instance Arbitrary Case where
     return Case {gaps, chains, hole, pool, withdrawn}
     where
       flags = choose (0, 12) >>= (`vectorOf` frequency [(2, pure False), (1, pure True)])
+      unused least = (`replicate` False) <$> choose (least, 8)
   shrink c =
     [c {chains = (a, snd c.chains)} | a <- shrink (fst c.chains)]
       <> [c {chains = (fst c.chains, b)} | b <- shrink (snd c.chains)]
@@ -147,11 +152,24 @@ agree conn keys c = do
                 map PoolTouches as
                   <> [PoolPays a (t <> encode j) 500 "script" | (j, a) <- zip [0 :: Word32 ..] as]
             }
-    void (poolOffer conn keys 32 (Just tip) tx [] [])
+    poolOffer conn keys 32 (Just tip) tx [] [] `shouldReturn` Taken
   forM_ c.withdrawn $ \i -> poolWithdraw conn keys 32 [encode (9000 + fromIntegral i :: Word32) <> B.replicate 28 1]
   whole <- cachedEntry conn keys cleared tip igap gap False x
   outline <- cachedOutline conn keys cleared tip igap gap False x
   outline `shouldBe` fmap (.outline) whole
+  -- what window says of the same addresses, each used if the chain or a
+  -- transaction that stayed in the pool has it
+  let live = [t | (i, t) <- zip [0 ..] c.pool, i `notElem` c.withdrawn]
+      usedNow (m, n, u) = (m, n, u || (m, n) `elem` concat live)
+      balanceOf (m, n, u) = (fromIntegral m, n, if u then usedBalance (addressOf m n) else zeroBalance (addressOf m n))
+      -- an entry with no address is none
+      expected = if null rows then Nothing else window igap gap (map (balanceOf . usedNow) rows)
+      held m = length [() | (m', _, _) <- rows, m' == m]
+      scanned bals m = length [() | XPubBal {path = m' : _} <- bals, m' == fromIntegral m]
+      short bals = any (\m -> held m - scanned bals m < fromIntegral gap `div` 2) [0, 1 :: Word8]
+      seen = (\e -> (map (.path) e.balances, e.outline.sizes, e.outline.short, e.outline.had)) <$> whole
+      had bals = any (\b -> b.balance.txs > 0) bals
+  seen `shouldBe` maybe Miss (\bals -> Hit (map (.path) bals, (held 0, held 1), short bals, had bals)) expected
   case whole of
     Hit e -> do
       let paths = Map.fromList [(b.balance.address, b.path) | b <- e.balances]

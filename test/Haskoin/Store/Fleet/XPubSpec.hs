@@ -1,8 +1,12 @@
-module Haskoin.Store.Fleet.XPubSpec (spec) where
+-- | The scores of the lists of the cache of extended public keys, and
+-- 'window', the scan of an entry as Haskell ran it before the script of
+-- the cache did: "Haskoin.Store.Fleet.XPubPageSpec" holds the script to it.
+module Haskoin.Store.Fleet.XPubSpec (spec, window) where
 
 import Data.Functor.Identity (Identity (..))
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
+import Data.List (sortOn)
 import Data.Serialize (encode)
 import Data.Word (Word32)
 import Haskoin (Address (..), addressHash)
@@ -81,3 +85,30 @@ spec = describe "cache of extended public keys of a fleet" $ do
         let found = scan k
             holed = [r | r@(m, n, _) <- rows found, (m, n) /= (0, 0)]
          in length found > 1 ==> window igap gap holed === Nothing
+
+-- | The balances of a key as a scan of it gives them, from the balances of
+-- the addresses that an entry has, each with the chain that it is in and
+-- its number there, if the scan reads none that the entry lacks and every
+-- address that it does not read is unused: the scan of a read of an entry
+-- as it was in Haskell, before the script of the cache ran it.
+window :: Word32 -> Word32 -> [(Word32, Word32, Balance)] -> Maybe [XPubBal]
+window igap gap rows
+  | not (contiguous ext && contiguous chg) = Nothing
+  | otherwise = do
+      found <- scanXPubBals (traverse (`HashMap.lookup` known)) igap gap (ext <> [beyond]) (chg <> [beyond])
+      let read' = HashMap.fromList [(b.balance.address, ()) | b <- found]
+          unread = [b | (_, _, b) <- rows, not (HashMap.member b.address read')]
+      if all ((== 0) . (.txs)) unread then Just found else Nothing
+  where
+    chain m = sortOn fst [(n, b.address) | (m', n, b) <- rows, m' == m]
+    ext = chain 0
+    chg = chain 1
+    contiguous as = map fst as == take (length as) [0 ..]
+    known = HashMap.fromList [(b.address, b) | (_, _, b) <- rows]
+    -- an address that the entry does not have, after the last of each
+    -- chain: a scan that wants more than the entry has asks for it
+    beyond = (maxBound, other 0)
+    other :: Word32 -> Address
+    other i =
+      let a = PubKeyAddress (addressHash (encode i))
+       in if HashMap.member a known then other (i + 1) else a

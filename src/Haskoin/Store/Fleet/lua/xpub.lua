@@ -25,25 +25,18 @@
 -- otherwise. A reader that gets 'marked' waits a moment and asks again: it
 -- never sees an entry half moved.
 --
--- 'bals': the tip, the id, and '1' to note that the key was used, or ''
--- not to. The numbers of addresses are not given, and not
--- checked. For each address of the entry: the address, its path followed
--- by its balance in the chain if it has one, and its seven sums in the
--- pool separated by spaces or ''. A path is five bytes: the chain of the
--- key that the address is in, and its number there. The entry may have
--- more addresses than a scan of the key reads: those after them are its
--- lookahead, which Haskoin.Store.Fleet.XPub.window accepts when unused.
---
--- 'page': the tip, the id, '1' or '' as for 'bals', the initial gap and
--- the gap. What a page of the lists of the key checks first, worked out
--- here from the addresses of the entry as Haskoin.Store.Fleet.XPub.window
--- works it out from what 'bals' gives, so that a few numbers cross rather
--- than every address: {'ok', version, n0, n1, short, had}, short '1' if
--- the lookahead of a chain is less than half the gap, had '1' if an
--- address that the scan reads has a transaction; {'miss'} where window
--- gives Nothing. An address has a transaction if the entry keeps a
--- balance in the chain for it, which it does only for one that is not
--- null, or if the pool has one at it.
+-- 'bals', 'page': the tip, the id, '1' to note that the key was used or
+-- '' not to, the initial gap and the gap. The numbers of addresses are not
+-- given: the answer has them. Both work out what a scan of the key reads of
+-- the entry (below), and answer {'ok', version, n0, n1, short, had}: the
+-- numbers of addresses of the entry in each chain, its lookahead included,
+-- short '1' if the lookahead of a chain is less than half the gap, and
+-- had '1' if an address that the scan reads has a transaction. 'page',
+-- for a page of the lists of the key, ends there. 'bals' adds, for each
+-- address that the scan reads, the address, its path followed by its
+-- balance in the chain if it has one, and its seven sums in the pool
+-- separated by spaces or ''. A path is five bytes: the chain of the key
+-- that the address is in, and its number there.
 --
 -- 'txs', 'outs': the tip, the id, the two numbers, where to start, an
 -- offset and how many, 0 for all. Where to start is 'top' and two '';
@@ -203,40 +196,19 @@ end
 -- every read gives the version of the entry, which each change stamps
 local answer = {'ok', redis.call('HGET', e .. 'meta', 'ver') or '0'}
 
-if what == 'bals' then
-  local addrs = redis.call('HGETALL', e .. 'addrs')
-  if #addrs == 0 then
-    return {'miss'}
-  end
-  if ARGV[6] ~= '' then
-    greedy_use(key.prio, key.level, id, redis.call('HGET', e .. 'meta', 'cost'), false)
-  end
-  -- the pool has a summary for an address when one of its transactions
-  -- touches it, and those transactions are in the entry, with scores
-  -- below zero: most keys have none, and are spared a read for each
-  -- address
-  local touched = redis.call('ZCOUNT', e .. 'txs', '-inf', '(0') > 0
-  for i = 1, #addrs, 2 do
-    local a = addrs[i]
-    answer[#answer + 1] = a
-    answer[#answer + 1] = addrs[i + 1]
-    local sums = ''
-    if touched then
-      local s = redis.call('HMGET', key.asum .. a,
-        'txs', 'paid', 'paidCount', 'spent', 'spentCount', 'both', 'bothCount')
-      if s[1] then
-        for j = 1, 7 do
-          s[j] = s[j] or '0'
-        end
-        sums = table.concat(s, ' ')
-      end
-    end
-    answer[#answer + 1] = sums
-  end
-  return answer
-end
-
-if what == 'page' then
+-- 'bals' and 'page': what a scan of the key reads of the entry, worked
+-- out from its addresses as Haskoin.Store.Common.scanXPubBals reads a key;
+-- {'miss'} if the scan reads an address that the entry lacks, or if an
+-- address that it does not read is used. Otherwise the numbers of
+-- addresses in each chain, the lookahead (the addresses after the scan)
+-- less than half the gap in a chain ('1' or ''), and an address that the
+-- scan reads used ('1' or ''). An address is used if the entry keeps a
+-- balance for it, which it does only for a balance that is not null, or
+-- if the pool has a transaction at it. That is whether its balance with
+-- the pool is null, because a balance that is not null always has a
+-- transaction, in the chain and in the pool alike; so the pool is asked
+-- only about the addresses with no balance kept.
+if what == 'bals' or what == 'page' then
   local addrs = redis.call('HGETALL', e .. 'addrs')
   if #addrs == 0 then
     return {'miss'}
@@ -245,15 +217,23 @@ if what == 'page' then
     greedy_use(key.prio, key.level, id, redis.call('HGET', e .. 'meta', 'cost'), false)
   end
   local igap, gap = tonumber(ARGV[7]), tonumber(ARGV[8])
+  -- the pool has a summary for an address when one of its transactions
+  -- touches it, and those transactions are in the entry, with scores
+  -- below zero: most keys have none, and are spared a read for each
+  -- address
   local touched = redis.call('ZCOUNT', e .. 'txs', '-inf', '(0') > 0
-  -- whether each address of each chain has a transaction, by its number;
-  -- an address of no chain may be there only if it has none
+  -- the chain and the number of an address, from what the entry keeps
+  local function place(kept)
+    local m, a, b, c, d = string.byte(kept, 1, 5)
+    return m, ((a * 256 + b) * 256 + c) * 256 + d
+  end
+  -- whether each address of each chain is used, by its number; an
+  -- address of no chain may be there only if it is unused
   local used, held = {[0] = {}, [1] = {}}, {[0] = 0, [1] = 0}
   for i = 1, #addrs, 2 do
     local kept = addrs[i + 1]
     if #kept >= 5 then
-      local m, a, b, c, d = string.byte(kept, 1, 5)
-      local n = ((a * 256 + b) * 256 + c) * 256 + d
+      local m, n = place(kept)
       local u = #kept > 5 or (touched and tonumber(redis.call('HGET', key.asum .. addrs[i], 'txs') or '0') > 0)
       if m > 1 then
         if u then
@@ -273,8 +253,9 @@ if what == 'page' then
       end
     end
   end
-  -- the scan: from an address, with so many unused before it, to the gap
-  -- after the last used one, which it gives; nil if it reads past the end
+  -- the scan of a chain: from an address, with the last used before it,
+  -- to the gap after the last used one, which it gives; nil if it reads
+  -- past the end of the chain
   local function scan(m, n, last)
     while n - 1 - last < gap do
       if n >= held[m] then
@@ -287,6 +268,8 @@ if what == 'page' then
     end
     return last
   end
+  -- the first addresses of the first chain are read whole; if none is
+  -- used, nothing more
   if igap > held[0] then
     return {'miss'}
   end
@@ -296,26 +279,54 @@ if what == 'page' then
       last0 = n
     end
   end
-  local s0, s1 = igap, 0
+  -- how many addresses of each chain the scan gives
+  local s = {[0] = igap, [1] = 0}
   if last0 >= 0 then
     last0 = scan(0, igap, last0)
     local last1 = scan(1, 0, -1)
     if not last0 or not last1 then
       return {'miss'}
     end
-    s0, s1 = math.max(igap, last0 + 1 + gap), last1 + 1 + gap
+    s = {[0] = math.max(igap, last0 + 1 + gap), [1] = last1 + 1 + gap}
   end
-  -- every address that the scan does not read is unused
-  for m, s in pairs({[0] = s0, [1] = s1}) do
-    for n = s, held[m] - 1 do
+  for m = 0, 1 do
+    for n = s[m], held[m] - 1 do
       if used[m][n] then
         return {'miss'}
       end
     end
   end
-  local short = held[0] - s0 < math.floor(gap / 2) or held[1] - s1 < math.floor(gap / 2)
-  for _, v in ipairs({held[0], held[1], short and 1 or 0, last0 >= 0 and 1 or 0}) do
+  local short = held[0] - s[0] < math.floor(gap / 2) or held[1] - s[1] < math.floor(gap / 2)
+  for _, v in ipairs({held[0], held[1], short and '1' or '', last0 >= 0 and '1' or ''}) do
     answer[#answer + 1] = tostring(v)
+  end
+  if what == 'page' then
+    return answer
+  end
+  -- 'bals': each address that the scan gives, with what the entry keeps
+  -- for it and its sums in the pool
+  for i = 1, #addrs, 2 do
+    local a, kept = addrs[i], addrs[i + 1]
+    local m, n = 2, 0
+    if #kept >= 5 then
+      m, n = place(kept)
+    end
+    if m <= 1 and n < s[m] then
+      local sums = ''
+      if touched then
+        local p = redis.call('HMGET', key.asum .. a,
+          'txs', 'paid', 'paidCount', 'spent', 'spentCount', 'both', 'bothCount')
+        if p[1] then
+          for j = 1, 7 do
+            p[j] = p[j] or '0'
+          end
+          sums = table.concat(p, ' ')
+        end
+      end
+      answer[#answer + 1] = a
+      answer[#answer + 1] = kept
+      answer[#answer + 1] = sums
+    end
   end
   return answer
 end

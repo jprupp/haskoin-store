@@ -64,10 +64,12 @@ import Haskoin.Store.Data
     TxData (..),
     TxRef (..),
     Unspent (..),
-    XPubBal,
+    Balance (..),
+    XPubBal (..),
     XPubSpec (..),
     XPubUnspent (..),
     confirmed,
+    nullBalance,
   )
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (pooledRead)
@@ -880,6 +882,9 @@ seenIn sess x =
   sess.reads.balances x >>= \case
     Nothing -> return Nothing
     Just bals -> do
+      -- what the script of the cache relies on to tell a used address
+      -- (@xpub.lua@, 'bals'): a balance that is not null has a transaction
+      bals `shouldSatisfy` all (\b -> nullBalance b.balance || b.balance.txs > 0)
       txs <- sess.reads.transactions x def
       outs <- sess.reads.unspents x def
       n <- sess.reads.count x

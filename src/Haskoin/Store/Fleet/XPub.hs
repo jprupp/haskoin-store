@@ -65,8 +65,8 @@
 --   store cannot say what the abandoned blocks held, empties it too.
 --
 -- * __The addresses of a key depend on which are used__, and the pool
---   counts. So every read of balances runs the scan again over what the
---   entry has ('window'). An entry also has its lookahead, the next gap's
+--   counts. So every read of an entry runs the scan again over what the
+--   entry has, in the script that reads it (@xpub.lua@). An entry also has its lookahead, the next gap's
 --   worth of addresses, indexed at build time ('lookahead'), so that a
 --   payment that moves the gap is in the entry at once, through the pool,
 --   and the entry still answers. A read misses only when the scan needs an
@@ -101,7 +101,6 @@ module Haskoin.Store.Fleet.XPub
     cachedTxs,
     cachedUnspents,
     cachedCount,
-    window,
 
     -- * Writing
     Built (..),
@@ -144,7 +143,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Serialize (decode, encode, runPut)
 import Data.Serialize.Put (putWord32be, putWord8)
 import Data.Text.Encoding (encodeUtf8)
@@ -160,14 +159,13 @@ import Haskoin
     TxHash,
     TxIn (..),
     TxOut (..),
-    addressHash,
     encodeHex,
     nullOutPoint,
     scriptToAddressBS,
     sha256,
     txHash,
   )
-import Haskoin.Store.Common (Limits (..), StoreRead (..), nub', scanXPubBals)
+import Haskoin.Store.Common (Limits (..), StoreRead (..), nub')
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),
@@ -293,9 +291,14 @@ cachedEntry ::
   XPubSpec ->
   IO (Cached Entry)
 cachedEntry conn keys cleared tip igap gap used spec =
-  ask conn keys cleared "bals" [tip, xpubId spec, if used then "1" else ""] <&> \case
-    Hit (ver : rows) -> maybe Miss Hit (entry ver (mapMaybe row (groups 3 rows)))
-    Hit [] -> Miss
+  ask conn keys cleared "bals" (reading igap gap used spec tip) <&> \case
+    -- the script ran the scan, and gives the addresses that it reads; it
+    -- takes an address for used if the entry keeps a balance for it, which
+    -- relies on a balance that is not null having a transaction
+    Hit (ver : n0 : n1 : short : had : rows) ->
+      maybe Miss (\balances -> Hit Entry {balances, outline = outlineOf ver n0 n1 short had}) $
+        sortOn (.path) <$> mapM row (groups 3 rows)
+    Hit _ -> Miss
     Miss -> Miss
     Moved -> Moved
   where
@@ -306,40 +309,28 @@ cachedEntry conn keys cleared tip igap gap used spec =
       n <- either (const Nothing) Just (decode (B.drop 1 path)) :: Maybe Word32
       let stored = if B.null bal then Nothing else either (const Nothing) Just (decode bal)
           chain = fromMaybe (zeroBalance address) stored
-      return (fromIntegral m, n, maybe chain (applySummary chain) (summary sums))
+      return XPubBal {path = [fromIntegral m, n], balance = maybe chain (applySummary chain) (summary sums)}
     row _ = Nothing
     summary sums = case map number (C.words sums) of
       [txs, paid, paidCount, spent, spentCount, both, bothCount] -> Just MemSummary {..}
       _ -> Nothing
-    entry version rows = do
-      balances <- window igap gap rows
-      -- the numbers of the entry, its lookahead included, which the other
-      -- reads check
-      let held m = length [() | (m', _, _) <- rows, m' == m]
-          scanned m = length [() | XPubBal {path = m' : _} <- balances, m' == m]
-          ahead m = held m - scanned m
-      return
-        Entry
-          { balances,
-            outline =
-              Outline
-                { sizes = (held 0, held 1),
-                  version,
-                  short = any (\m -> ahead m < fromIntegral gap `div` 2) [0, 1],
-                  had = any (\b -> b.balance.txs > 0) balances
-                }
-          }
 
--- | What 'cachedEntry' says of a key but its balances, worked out in Redis
--- (the mode @page@ of @xpub.lua@), so that a page of the lists of a key
--- of 5,000 used addresses moves a few bytes rather than half a megabyte.
--- It takes the arguments of 'cachedEntry', and a page needs no more. The
--- script works out 'window' again: whether an address is used, from
--- whether the entry keeps a balance for it and whether the pool has a
--- transaction at it. That is what 'window' sees as long as every balance
--- in the chain that is not null has a transaction, and every summary of
--- the pool that is not null too, which is how both are made; the specs
--- compare the two reads.
+-- | What the two reads of an entry give for 'cachedEntry' and
+-- 'cachedOutline': the tip, the key, whether it is a use of the key, and
+-- the gaps with which the script scans the key.
+reading :: Word32 -> Word32 -> Bool -> XPubSpec -> ByteString -> [ByteString]
+reading igap gap used spec tip = [tip, xpubId spec, if used then "1" else "", num igap, num gap]
+
+-- | The outline of an entry as the script gives it: its version, its two
+-- numbers of addresses, and the flags short and had.
+outlineOf :: ByteString -> ByteString -> ByteString -> ByteString -> ByteString -> Outline
+outlineOf version n0 n1 short had =
+  Outline {sizes = (number n0, number n1), version, short = short == "1", had = had == "1"}
+
+-- | What 'cachedEntry' says of a key but its balances (the mode @page@ of
+-- @xpub.lua@), so that a page of the lists of a key of 5,000 used
+-- addresses moves a few bytes rather than half a megabyte. It takes the
+-- arguments of 'cachedEntry', and a page needs no more.
 cachedOutline ::
   Connection ->
   FleetKeys ->
@@ -351,50 +342,11 @@ cachedOutline ::
   XPubSpec ->
   IO (Cached Outline)
 cachedOutline conn keys cleared tip igap gap used spec =
-  ask conn keys cleared "page" [tip, xpubId spec, if used then "1" else "", num igap, num gap] <&> \case
-    Hit [version, n0, n1, short, had] ->
-      Hit Outline {sizes = (number n0, number n1), version, short = short == "1", had = had == "1"}
+  ask conn keys cleared "page" (reading igap gap used spec tip) <&> \case
+    Hit [version, n0, n1, short, had] -> Hit (outlineOf version n0 n1 short had)
     Hit _ -> Miss
     Miss -> Miss
     Moved -> Moved
-
--- | The balances of a key as a scan of it gives them, from the balances of
--- the addresses that an entry has, each with the chain that it is in and
--- its number there: if the scan, run over them, reads none that the entry
--- lacks, and every address of the entry that it does not read is unused.
--- 'Nothing' otherwise.
---
--- This is what makes an entry safe against the gap. The addresses of a key
--- are those up to the last one that is used and so many more, and a
--- payment in the pool counts as use. An entry is built with the addresses
--- of one moment and its lookahead, the next gap's worth after them in each
--- chain ('lookahead'), indexed as the others are, so that the pool puts a
--- payment to one of them in the entry at once. After such a payment the
--- key has more addresses, and the entry still has them; after a payment
--- is dropped it has fewer, and the rest are unused. Only a key that needs
--- more than the entry has, or an entry with a used address past what the
--- scan reads, gives 'Nothing', and the entry is built again.
-window :: Word32 -> Word32 -> [(Word32, Word32, Balance)] -> Maybe [XPubBal]
-window igap gap rows
-  | not (contiguous ext && contiguous chg) = Nothing
-  | otherwise = do
-      found <- scanXPubBals (traverse (`HashMap.lookup` known)) igap gap (ext <> [beyond]) (chg <> [beyond])
-      let read' = HashMap.fromList [(b.balance.address, ()) | b <- found]
-          unread = [b | (_, _, b) <- rows, not (HashMap.member b.address read')]
-      if all ((== 0) . (.txs)) unread then Just found else Nothing
-  where
-    chain m = sortOn fst [(n, b.address) | (m', n, b) <- rows, m' == m]
-    ext = chain 0
-    chg = chain 1
-    contiguous as = map fst as == take (length as) [0 ..]
-    known = HashMap.fromList [(b.address, b) | (_, _, b) <- rows]
-    -- an address that the entry does not have, after the last of each
-    -- chain: a scan that wants more than the entry has asks for it
-    beyond = (maxBound, other 0)
-    other :: Word32 -> Address
-    other i =
-      let a = PubKeyAddress (addressHash (encode i))
-       in if HashMap.member a known then other (i + 1) else a
 
 -- | A page of the transactions of a cached key, newest first, from where
 -- the page starts, given the numbers of addresses that the caller has for
@@ -639,8 +591,9 @@ cacheBuild conn keys tip r pool spec = do
 -- each chain, the next gap's worth of addresses after them, up to the first
 -- that is used. Those are indexed with the others, so that a payment in the
 -- pool to one of them is in the entry at once, and the entry still answers
--- when the payment moves the gap ('window'). A used address past the gap
--- is not one that the key has, and stops the lookahead.
+-- when the payment moves the gap (the scan of a read, in @xpub.lua@). A
+-- used address past the gap is not one that the key has, and stops the
+-- lookahead.
 lookahead :: DatabaseReader -> PoolReads -> XPubSpec -> [XPubBal] -> IO [XPubBal]
 lookahead r pool spec bals = do
   Derived ext chg <- derivedAddrs r spec
