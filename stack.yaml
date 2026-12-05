@@ -42,7 +42,7 @@ extra-deps:
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - github: jprupp/haskoin-core
-    commit: af9a254da11c734a238124f15094c8b0217313a2
+    commit: 7331163e3e00da22bf6a2025ef2b46c518a97389
   # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
   # API (which haskoin-core holds) and the server that serves them, are not
   # on Hackage yet: these commits stand in for them. Their Hackage releases

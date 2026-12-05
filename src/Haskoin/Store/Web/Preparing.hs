@@ -97,7 +97,9 @@ preparingHealth web now p =
       -- not asked: the store does not use its Redis before it follows
       redis = Nothing,
       database = Nothing,
-      mempool = Nothing
+      mempool = Nothing,
+      -- the prices are not fetched yet
+      prices = Nothing
     }
   where
     since = ageSince now (fromIntegral web.net.genesisHeader.timestamp)

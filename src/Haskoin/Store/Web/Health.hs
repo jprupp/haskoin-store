@@ -167,6 +167,8 @@ healthCheck cfg entered = do
         redis = Nothing,
         database = Nothing,
         mempool = Nothing,
+        -- not reported yet
+        prices = Nothing,
         node = Just node,
         ..
       }

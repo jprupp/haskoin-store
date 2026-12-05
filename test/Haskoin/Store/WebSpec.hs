@@ -138,7 +138,8 @@ well =
       node = Just up,
       redis = Nothing,
       database = Nothing,
-      mempool = Nothing
+      mempool = Nothing,
+      prices = Nothing
     }
 
 -- | The node section of a store: whether its RPC answers, its ZeroMQ
