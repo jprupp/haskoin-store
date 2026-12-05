@@ -52,6 +52,7 @@
 -- never half of each.
 module Haskoin.Store.Fleet.Proofs
   ( ProofEntry (..),
+    ProofFailure (..),
     proofEntry,
     writeProofSet,
     readProofIds,

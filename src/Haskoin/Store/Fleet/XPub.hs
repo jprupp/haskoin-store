@@ -115,6 +115,7 @@ module Haskoin.Store.Fleet.XPub
     Begun (..),
     cacheBegin,
     cacheBeat,
+    AddressMove (..),
     tipMoves,
     cachePieces,
     cacheAbort,

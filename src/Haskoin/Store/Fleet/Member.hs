@@ -67,17 +67,21 @@ module Haskoin.Store.Fleet.Member
     memberProof,
     memberAlive,
     memberEvents,
+    noteEpoch,
 
     -- * Answering
     Standing (..),
     answering,
     memberTip,
+    answeringAt,
     answeringCached,
     TipMoved (..),
     redisPool,
 
     -- * The cache of extended public keys
+    CacheMetrics (..),
     memberCacheLoop,
+    fleetSession,
 
     -- * The parts of a tick
     report,

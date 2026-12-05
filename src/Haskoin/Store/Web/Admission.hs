@@ -162,6 +162,7 @@ module Haskoin.Store.Web.Admission
 
     -- * The controller
     regulate,
+    awaitLong,
     Report (..),
     setLimit,
     setClimbing,
@@ -176,6 +177,7 @@ module Haskoin.Store.Web.Admission
     newAdmissionWith,
     sweep,
     interval,
+    sojournTarget,
   )
 where
 

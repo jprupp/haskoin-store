@@ -25,8 +25,7 @@ where
 import Data.ByteString (ByteString)
 import Data.Word (Word32, Word64)
 
--- | What became of an attempt to move the tip; see
--- t'Haskoin.Store.Fleet.Move'.
+-- | What became of an attempt to move the tip.
 data Moved
   = -- | the tip is now this block
     MovedTo !ByteString

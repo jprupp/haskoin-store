@@ -171,6 +171,7 @@ module Haskoin.Store.Mirror
     chainOf,
     batchOf,
     limit,
+    namedRoom,
 
     -- * The machine
     Mirror,

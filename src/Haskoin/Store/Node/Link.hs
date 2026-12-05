@@ -94,6 +94,8 @@ module Haskoin.Store.Node.Link
 
     -- * What the node publishes
     Heard (..),
+    hearNode,
+    ZmqEnded (..),
 
     -- * Sessions
     keepLinked,

@@ -124,6 +124,8 @@ module Haskoin.Store.XPub.Indexer
     sweep,
     renewHeld,
     runNext,
+    awaitWaiter,
+    awaitHeld,
   )
 where
 

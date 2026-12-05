@@ -40,6 +40,7 @@ module Haskoin.Store.Manager.Node
     withStoreNode,
 
     -- * The seams
+    followHealth,
   )
 where
 

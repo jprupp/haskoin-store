@@ -112,6 +112,7 @@ module Haskoin.Store.Container
     Protections (..),
     NoPidsLimit (..),
     pidsLimit,
+    securityOptions,
 
     -- * Owned containers
     Launch (..),
@@ -124,6 +125,7 @@ module Haskoin.Store.Container
     Lock,
     lockDirectory,
     unlockDirectory,
+    lockFile,
     removeStale,
     label,
     containerName,

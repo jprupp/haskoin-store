@@ -50,6 +50,7 @@ module Haskoin.Store.Fleet.Atomic.Redis
     -- * How questions, answers and writes are put
     asked,
     command,
+    Told (..),
     told,
   )
 where

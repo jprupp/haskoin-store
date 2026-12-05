@@ -47,6 +47,7 @@ module Haskoin.Store.Container.RedisChoice
     RedisProblem (..),
     chooseRedis,
     redisPort,
+    probeWait,
   )
 where
 

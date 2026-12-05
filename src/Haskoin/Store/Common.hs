@@ -30,6 +30,7 @@
 module Haskoin.Store.Common
   ( Limits (..),
     Limit,
+    DeriveAddr,
     Start (..),
     StoreRead (..),
     StoreEvent (..),
@@ -612,7 +613,7 @@ deOffset l = case l.limit of
   0 -> l {offset = 0}
   _ -> l {limit = l.limit + l.offset, offset = 0}
 
--- | Conduit version of 'applyLimits'.
+-- | Apply the offset and limit of t'Limits' to a stream. The start is ignored.
 applyLimitsC :: (Monad m) => Limits -> ConduitT i i m ()
 applyLimitsC Limits {..} = applyOffsetC offset >> applyLimitC limit
 

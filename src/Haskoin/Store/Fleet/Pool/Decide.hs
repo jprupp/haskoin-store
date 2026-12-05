@@ -51,6 +51,7 @@ module Haskoin.Store.Fleet.Pool.Decide
     offer,
     withdrawNow,
     withdrawGone,
+    goneMost,
     How (..),
     advance,
   )
