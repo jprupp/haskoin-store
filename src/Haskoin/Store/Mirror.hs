@@ -397,6 +397,12 @@ data Sent
 data Verdict
   = -- | it is in the pool, now or already
     Taken
+  | -- | a block of the store's view at the fleet tip has it: nothing
+    -- enters the pool, and nothing is owed. The store took the block after
+    -- the node answered for the transaction, or still holds a block that
+    -- the node took back; then its own take-back of that block, a move of
+    -- the tip, owes the reading that offers the transaction again
+    InBlock
   | -- | the pool did not take it: it spends what another of the pool
     -- spends, or what neither the pool nor the store's tip has, or a move
     -- of the tip held the pool. Tried again at the next move of the tip,
@@ -690,6 +696,8 @@ react input m = case input of
   -- the offer spends, which no move gives back.
   Offered i verdict -> case verdict of
     Taken -> (retry m, [])
+    -- nothing entered the pool, so nothing refused fits better now
+    InBlock -> (m, [])
     NotTaken -> case Capped.insert i () m.refused of
       Just r -> (m {refused = r, owed = needAtMove Mirroring m.owed}, [])
       Nothing -> (m {owed = needAtMove Mirroring m.owed}, [])

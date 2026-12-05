@@ -778,7 +778,7 @@ carry r st = \case
           Pooled -> M.Taken <$ RocksDB.write m.db.db (changeOps [(got.tx, fromIntegral got.time)] [])
           -- a block of the store's view has it: nothing enters the pool,
           -- and nothing is recorded, but nothing is owed either
-          InBlock -> return M.Taken
+          InBlock -> return M.InBlock
           Orphaned _ -> return M.NotTaken
           Coinbase -> return M.NotTaken
           Again -> return M.NotTaken

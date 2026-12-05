@@ -501,7 +501,7 @@ confirmedS s = Set.fromList (concat s.taken)
 -- | An offer to the pool, as the fleet's pool judges it.
 offerS :: Scenario -> H -> Store -> (Store, M.Verdict)
 offerS sc h s
-  | Set.member h conf = (s, M.NotTaken)
+  | Set.member h conf = (s, M.InBlock)
   | maybe False (.pooled) (Map.lookup h s.kept) = (s, M.Taken)
   | otherwise =
       let inPool = Map.keysSet (Map.filter (.pooled) s.kept)
@@ -1037,6 +1037,16 @@ scenarios =
       -- larger worlds of 'apart'
       byChain "a block taken back" pair [Accept 1, Mine [1], Accept 2, Reorg Nothing] [(Cut, 1)],
       byChain "a block replaced by one that conflicts" pair [Accept 1, Accept 2, Mine [1], Reorg (Just [3])] [],
+      -- a payment and its child around the block that confirms the
+      -- payment: offered after the store took that block (the store
+      -- lags the node's mempool), and offered again by the node once it
+      -- took the block back while the store still holds it (the store
+      -- leads the node's chain)
+      byChain
+        "a payment and its child around the block of the payment"
+        pair
+        [Accept 1, Accept 2, Mine [1], Reorg Nothing]
+        [],
       [ (world ("a payment that the node does not take back, " <> label c) c pair [Accept 1, Mine [1], Reorg (Just [])] [])
           {stuck = Set.singleton 1}
       | c <- [M.BitcoinCore, M.BitcoinCashNode]

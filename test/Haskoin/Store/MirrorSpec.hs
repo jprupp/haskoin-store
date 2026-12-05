@@ -171,6 +171,11 @@ spec = do
       -- and reads again, to offer what the removals dragged along and the
       -- node still has
       isJust (reading m3) `shouldBe` True
+    it "owes nothing for an offer that a block of the store's view already holds" $ do
+      let (m1, _) = step Linked (start core)
+          (m2, o2) = step (Offered 1 InBlock) m1
+      o2 `shouldBe` []
+      m2 `shouldBe` m1
     it "neither removes nor reads again for what it could not send, whose body the store no longer has" $ do
       let (m1, _) = step Linked (start core)
           r = readingOf m1
@@ -443,7 +448,7 @@ input =
       Failed <$> req,
       Unread <$> req,
       NotRemoved <$> small,
-      Offered <$> small <*> elements [Taken, NotTaken]
+      Offered <$> small <*> elements [Taken, InBlock, NotTaken]
     ]
   where
     small = chooseInt (0, 6)

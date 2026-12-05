@@ -153,7 +153,13 @@ input.
 - `Failed`: A question got no answer.
 - `Unread n`: The node answered reading `n`, and the store could not read
   its own side of it, what it keeps, because its tip moved meanwhile.
-- `Offered id Taken` or `NotTaken`: What the pool did with an `Add`.
+- `Offered id Taken`, `InBlock` or `NotTaken`: What the pool did with an
+  `Add`. `InBlock` is an offer that a block of the store's view already
+  holds: the store took that block after the node answered for the
+  transaction (it lags the node's mempool), or still holds a block that
+  the node took back (it leads the node's chain), whose take-back, a move
+  of the tip, owes the reading that offers the transaction again. It
+  changes nothing in the machine.
 - `NotRemoved id`: The pool could not carry a `Remove` out now, because a
   move of the tip held it. Nothing changed.
 
@@ -592,9 +598,11 @@ move of the tip would fetch it all again.
   with the time at which the node took it into its mempool (below, "The
   time of a transaction of the pool").
   The offer says what became of the transaction (`OfferResult`): `Pooled`,
-  and a record is written; `InBlock`, which the machine hears as taken,
-  since a block of the store has the transaction and nothing is owed; and
-  `Orphaned`, `Coinbase` and `Again`, which it hears as refused.
+  and a record is written, which the machine hears as `Taken`; `InBlock`,
+  which it hears as `InBlock`: a block of the store's view has the
+  transaction, nothing enters the pool, nothing is recorded and nothing
+  is owed; and `Orphaned`, `Coinbase` and `Again`, which it hears as
+  refused (`NotTaken`).
 - `Remove`: a withdrawal from the pool with what spends from it, and the
   record deleted. If a move of the tip holds the pool, nothing is changed,
   and the machine hears `NotRemoved`.
@@ -788,7 +796,12 @@ next message. The owner accepted that: no clock looks for it.
   store has not taken: the answer carries the node's chain, set against
   the store's tip when the answer comes, as the runner does;
 - a reading whose side of the store cannot be read, because the store's
-  tip moves meanwhile, when a move is due.
+  tip moves meanwhile, when a move is due;
+- an offer of a transaction that a block of the store's view holds,
+  answered `InBlock` as the fleet's pool answers it, around the block of
+  a payment with a child: offered after the store took the block, and
+  offered again by the node after it took the block back, while the
+  store still holds it.
 
 It goes through every order of events. In every state it checks M1,
 that no transaction is taken out as lacking in the node when the node
@@ -800,7 +813,7 @@ machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 33 small | 326 to 316,634 | 47 s |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 35 small | 326 to 316,634 | 47 s |
 | `scripts/check-mirror.sh longer` | 6 of five transactions | 56,892 to 2,633,639 | 5 min |
 
 The script builds the machine and its model with GHC alone, without the
