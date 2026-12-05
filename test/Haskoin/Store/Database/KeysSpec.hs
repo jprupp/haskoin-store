@@ -37,7 +37,6 @@ spec = describe "the keys of the database" $ do
         back (HolderKey <$> arbitraryTxHash <*> address),
         back (CatTxKey <$> arbitraryTxHash <*> (TxRef <$> block <*> arbitraryTxHash)),
         back (CatOutKey <$> arbitraryTxHash <*> block <*> arbitraryOutPoint),
-        back (pure SettledKey),
         back (SpentKey <$> arbitraryOutPoint),
         back (pure BestKey),
         back (pure VersionKey)

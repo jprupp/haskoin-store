@@ -66,7 +66,7 @@
 -- An address record is named by 12 bytes of the SHA-256 of a script
 -- ("Haskoin.Store.Settled.Scan.AddressKey"). Two scripts can share them,
 -- and their record then holds the transactions of both
--- (@docs\/settled-api.md@, "Two scripts with one key"). A record can also
+-- (once in @docs\/settled-api.md@, removed on 2026-12-05). A record can also
 -- hold two transactions with one id, which only two coinbases of the
 -- days before BIP 34 have ("Haskoin.Store.Settled.Build.Replaced"). The
 -- readers answer for such a record only on the exact path, which reads

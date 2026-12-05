@@ -73,12 +73,10 @@ module Haskoin.Store.Database.Reader
 
     -- * Snapshots
     snapshotReader,
-    withGenerations,
     withSnapshotReader,
   )
 where
 
-import Haskoin.Store.Settled.Generations (Generations)
 import Control.Monad (forM)
 import Data.Default (def)
 import Data.HashMap.Strict (HashMap)
@@ -122,16 +120,10 @@ data DatabaseReader = DatabaseReader
     -- have changed under a store that shares them (@docs\/shared-files.md@).
     -- A store that follows its node puts the question to the follower
     -- here ("Haskoin.Store.Follower.followerRelocate"), which also checks
-    -- its tip layer at once; until then, and for block files of the
+    -- its chain at once; until then, and for block files of the
     -- store's own, which nothing moves, the answer is that the block is
     -- not in the files
     relocate :: !(IORef (BlockHash -> IO (Maybe BlockFileVal))),
-    -- | the settled files, for a store that has them
-    -- ("Haskoin.Store.Settled.Generations"): the queries of
-    -- "Haskoin.Store.Database.Query.Settled" read the generation that a
-    -- snapshot names from here. 'Nothing' for a store that holds the whole
-    -- chain in the database
-    settled :: !(Maybe Generations),
     -- | the names of the column families after @default@, in the order of
     -- 'columnFamilies' of 'db', for 'readDbStats'
     familyNames :: ![Text],
@@ -309,7 +301,6 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
               derived = derived,
               blockFiles = Nothing,
               relocate,
-              settled = Nothing,
               familyNames = map (T.pack . fst) (families bloom False),
               maxOpenFiles,
               blockCacheSize = blockCache
@@ -605,11 +596,6 @@ catTxCF db = columnFamilies db !! 11
 -- t'Haskoin.Store.Database.Types.CatOutKey'.
 catOutCF :: DB -> ColumnFamily
 catOutCF db = columnFamilies db !! 12
-
--- | A reader that reads the settled files of these generations where a
--- snapshot names them ("Haskoin.Store.Database.Query.Settled").
-withGenerations :: Generations -> DatabaseReader -> DatabaseReader
-withGenerations gens r = r {settled = Just gens}
 
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.

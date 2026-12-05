@@ -103,7 +103,6 @@ library
       Haskoin.Store.Database.Properties
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
-      Haskoin.Store.Database.Query.Settled
       Haskoin.Store.Database.Reader
       Haskoin.Store.Database.Slices
       Haskoin.Store.Database.Stalls
@@ -188,8 +187,6 @@ library
       Haskoin.Store.Settled.Build.UnspentBits
       Haskoin.Store.Settled.Build.UnspentMark
       Haskoin.Store.Settled.Files.Address.Build
-      Haskoin.Store.Settled.Files.Address.Fold
-      Haskoin.Store.Settled.Files.Address.Join
       Haskoin.Store.Settled.Files.Address.Lookup
       Haskoin.Store.Settled.Files.Address.Pack
       Haskoin.Store.Settled.Files.Address.Record
@@ -200,9 +197,6 @@ library
       Haskoin.Store.Settled.Files.Txids
       Haskoin.Store.Settled.Files.Txs
       Haskoin.Store.Settled.Files.Vlq
-      Haskoin.Store.Settled.Fold
-      Haskoin.Store.Settled.Generations
-      Haskoin.Store.Settled.Join
       Haskoin.Store.Settled.Kernel.Coins
       Haskoin.Store.Settled.Kernel.Digest
       Haskoin.Store.Settled.Kernel.Ids
@@ -214,13 +208,6 @@ library
       Haskoin.Store.Settled.Kernel.Sort
       Haskoin.Store.Settled.Kernel.Spend
       Haskoin.Store.Settled.Node.BlocksFolder
-      Haskoin.Store.Settled.Read
-      Haskoin.Store.Settled.Read.Addresses
-      Haskoin.Store.Settled.Read.Blocks
-      Haskoin.Store.Settled.Read.Confirmed
-      Haskoin.Store.Settled.Read.History
-      Haskoin.Store.Settled.Read.Index
-      Haskoin.Store.Settled.Read.Txs
       Haskoin.Store.Settled.Scan.AddressKey
       Haskoin.Store.Settled.Scan.BuildRecord
       Haskoin.Store.Settled.Scan.Chain
@@ -230,9 +217,6 @@ library
       Haskoin.Store.Settled.Scan.Totals
       Haskoin.Store.Start
       Haskoin.Store.Startup
-      Haskoin.Store.TipLayer.Fold
-      Haskoin.Store.TipLayer.Rules
-      Haskoin.Store.TipLayer.Start
       Haskoin.Store.Web
       Haskoin.Store.Web.Addresses
       Haskoin.Store.Web.Admission
@@ -647,14 +631,12 @@ test-suite spec
       Haskoin.Store.Database.DbStatsSpec
       Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
-      Haskoin.Store.Database.Query.SettledSpec
       Haskoin.Store.Database.SlicesSpec
       Haskoin.Store.Database.StallsSpec
       Haskoin.Store.Database.VersionSpec
       Haskoin.Store.Database.Views.ReadersSpec
       Haskoin.Store.Database.ViewsSpec
       Haskoin.Store.Database.WriterSpec
-      Haskoin.Store.EndToEndSpec
       Haskoin.Store.ExceptionSpec
       Haskoin.Store.Explicit
       Haskoin.Store.Fleet.Atomic.CellsSpec
@@ -733,8 +715,6 @@ test-suite spec
       Haskoin.Store.Settled.CountedFile
       Haskoin.Store.Settled.Files.Address.BuildSpec
       Haskoin.Store.Settled.Files.Address.Cases
-      Haskoin.Store.Settled.Files.Address.FoldSpec
-      Haskoin.Store.Settled.Files.Address.JoinSpec
       Haskoin.Store.Settled.Files.Address.LookupSpec
       Haskoin.Store.Settled.Files.Address.PackSpec
       Haskoin.Store.Settled.Files.Address.RecordSpec
@@ -755,9 +735,6 @@ test-suite spec
       Haskoin.Store.Settled.Kernel.Sha256Spec
       Haskoin.Store.Settled.Kernel.SortSpec
       Haskoin.Store.Settled.Kernel.SpendSpec
-      Haskoin.Store.Settled.Read.HistorySpec
-      Haskoin.Store.Settled.ReadModel
-      Haskoin.Store.Settled.ReadSpec
       Haskoin.Store.Settled.RegtestAddresses
       Haskoin.Store.Settled.RegtestData
       Haskoin.Store.Settled.RegtestReads
@@ -770,16 +747,10 @@ test-suite spec
       Haskoin.Store.Settled.Scan.RecordCases
       Haskoin.Store.Settled.Scan.ReferenceSpec
       Haskoin.Store.Settled.Scan.TotalsSpec
-      Haskoin.Store.SettledApiSpec
-      Haskoin.Store.SettledReadsSpec
       Haskoin.Store.SharedNodeSpec
       Haskoin.Store.StartSpec
       Haskoin.Store.StartupSpec
       Haskoin.Store.TestBlocks
-      Haskoin.Store.TipLayer.FoldSpec
-      Haskoin.Store.TipLayer.LogicSpec
-      Haskoin.Store.TipLayer.RulesSpec
-      Haskoin.Store.TipLayer.StartSpec
       Haskoin.Store.Web.AdmissionSpec
       Haskoin.Store.Web.CongestionSpec
       Haskoin.Store.Web.EventsSpec
@@ -944,7 +915,6 @@ benchmark haskoin-store-bench
       Import
       Merge
       RawBlock
-      SettledReads
       XPubPage
       Paths_haskoin_store
   autogen-modules:

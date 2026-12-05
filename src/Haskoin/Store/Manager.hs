@@ -33,10 +33,6 @@ module Haskoin.Store.Manager
     FollowNode (..),
     StoreClocks (..),
     defaultClocks,
-    SettledConfig (..),
-    settledConfig,
-    defaultJoinAt,
-    minimumFoldDepth,
     cachePrefix,
     Store (..),
     withStore,
@@ -58,12 +54,6 @@ import Haskoin.Store.Mirror.Run (Runner)
 import Haskoin.Store.Manager.Node (Started (..), nodeMode, withStoreNode)
 import Haskoin.Store.NodeHealth (HealthReads)
 import Haskoin.Store.Startup (connectRedis, explainDatabase)
-import Haskoin.Store.TipLayer.Fold
-  ( SettledConfig (..),
-    defaultJoinAt,
-    minimumFoldDepth,
-    settledConfig,
-  )
 import NQE (Publisher, withPublisher)
 
 -- | Store mailboxes. Handles to the running components of a store, given by

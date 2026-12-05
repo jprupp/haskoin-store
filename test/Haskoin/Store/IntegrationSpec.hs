@@ -495,7 +495,6 @@ baseConfig :: Network -> Logger -> FilePath -> String -> StoreConfig
 baseConfig net logger dir redisURL =
   StoreConfig
     { db = dir,
-      settled = Nothing,
       net = net,
       redis = Just redisURL,
       initGap = initGap,

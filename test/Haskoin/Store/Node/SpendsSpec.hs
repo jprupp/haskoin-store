@@ -49,7 +49,7 @@ spec = describe "storeSpends" $
         revert db
         asked parent [one, two, madeStale] `shouldReturn` Just [coin 1000 2, coin 2000 2, Nothing]
         _ <- mine db [ownTx]
-        -- at a start of the store, the block is in the tip layer: the
+        -- at a start of the store, the block is in the store's chain: the
         -- output that it spent is found in its transaction, the one that
         -- the stale block made is gone, and the one that it made itself is
         -- above the parent

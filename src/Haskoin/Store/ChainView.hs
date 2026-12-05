@@ -16,7 +16,7 @@
 -- "Haskoin.Store.Common") need a little of the chain: how high it is, the
 -- time of its best header, the header at a height, the block of a time.
 -- The best header is the node's, as the follower last heard it; the rest
--- is of the store's own chain, its settled files and its database
+-- is of the store's own chain, in its database
 -- ('Haskoin.Store.Follower.followerChainView'). A record of functions
 -- keeps the readers apart from where each answer comes from, and lets a
 -- test or a benchmark build one of its own

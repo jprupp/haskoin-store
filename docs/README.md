@@ -34,8 +34,6 @@ Read these four, in this order. Together they are the whole design.
 | [block-files.md](block-files.md) | How does the store read its blocks in the node's block files, why does it never write one, and what does the database say of them? |
 | [shared-files.md](shared-files.md) | How does a store find the block files of its node, on the node's machine, when does it refuse to start, and why can a crash of the node not make it read the wrong bytes? |
 | [bootstrap.md](bootstrap.md) | How does a new store get the whole chain from a node in an hour, and how does it know that it is right? |
-| [tip-layer.md](tip-layer.md) | What does the database hold once the history is in flat files, and how is an answer made from both? |
-| [settled-api.md](settled-api.md) | Where does each answer of the API come from once the history is in flat files, and what can they not answer yet? |
 | [publishing.md](publishing.md) | What does `POST /transactions` do with a transaction? |
 | [containers.md](containers.md) | When and how will a store run its own node and Valkey, and which Redis will it use? (a later stage: today the operator runs the node) |
 | [congestion-control.md](congestion-control.md) | How many heavy requests does a store answer at once? |

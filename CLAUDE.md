@@ -127,10 +127,7 @@
   made-up chain writes them with `Haskoin.Store.Integration.BlockWriter`
   and imports with their places (`startChainIn`, `mineIn` of `Histories`).
 - A node of the tests keeps its data directory in the folder of its pod,
-  and a store reads it at `Node.blocks`. Such a store folds only blocks
-  whose places it saw before a flush, and sees the flush at the next
-  block: a test that waits for a fold flushes the node once the store has
-  the blocks, then mines one (`generateFlushed` of `TipLayer.StartSpec`).
+  and a store reads it at `Node.blocks`.
 - A test that drives `Node.Watch` itself must look for a block as
   `Shared.placeOf` does (an update, then `deepen` and an update): after a
   restart of the node, a block written over leftovers that a walk read is
@@ -163,13 +160,6 @@
 - The map costs about 260 bytes a block, a peak of 472 MB for a million
   blocks, measured on the release build with `+RTS -s` (with `-T` too,
   the report is silent).
-- A bootstrapped store with a tip layer and no node: in a test, `withStore`
-  of `SettledReadsSpec` (the regtest data, margin 125, then `follow`); to
-  measure, `haskoin-store-bench settled-reads bootstrap` on the files of
-  `bootstrap-chain`, then `bootstrap-chain fold-prepare`.
-- A store started on a bootstrap has no settled block in its database
-  (`getSettled`) until `takeOver`, which runs after `startShared`: code
-  of the start that needs it reads the hand-over (`startShared`).
 - In `test/data/regtest`, the main block 210 and a stale sibling have
   undo records of the same bytes, and the watch may give either: compare
   undo records by their bytes (`undoBytesAt` of `WatchSpec`), not places.

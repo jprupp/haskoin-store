@@ -662,8 +662,8 @@ startNodeChecked cfg = do
                     "-disablewallet=1",
                     "-prune=0",
                     -- the count of the coins at a height of the past, which
-                    -- the bootstrap of an empty store checks its own against
-                    -- ("Haskoin.Store.Prepare")
+                    -- the bootstrap checks its own against
+                    -- ("Haskoin.Store.Bootstrap.FromNode")
                     "-coinstatsindex=1",
                     "-rpcport=" <> show cfg.chain.rpcPort,
                     "-rpcbind=127.0.0.1",

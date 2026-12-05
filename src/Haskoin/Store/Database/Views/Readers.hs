@@ -45,30 +45,6 @@
 -- since each function here gives the map and what to release together,
 -- in one transaction.
 --
--- = Generations of the settled files
---
--- A view also names one generation of the settled files: the one that
--- its snapshot holds under 'Haskoin.Store.Database.Types.SettledKey'
--- (@docs\/tip-layer.md@). The files of a generation that a fold replaced
--- are deleted from the drive, and a request that reads through a view
--- reads the files of its generation. So the files of a generation must
--- stay for as long as a view names it, live or doomed: a doomed view is
--- being read.
---
--- * __The count of the views that name a generation__ is 'named': the
---   reference count of its files. It is worked out from the views, and
---   not kept beside them, so it cannot disagree with them.
--- * __A generation is retired only when no view names it and it is not
---   the current one__: 'retire', by construction, since it takes both out
---   of what it gives. A property of the same spec, over random runs with
---   folds: no generation that a request reads is ever retired, none is
---   retired twice, and once every view is gone only the current one is
---   left.
---
--- A view is always taken of the current generation: the one thread that
--- writes to the database takes the views and names the generations, so no
--- view can come to name a generation after 'retire' gave it.
---
 -- 'leave' of a view with no reader leaves it as it is. Through
 -- 'Haskoin.Store.Database.Views.withViewAt', which enters before it
 -- leaves, that does not happen; the code before this module would have
@@ -85,17 +61,11 @@ module Haskoin.Store.Database.Views.Readers
     enter,
     leave,
     held,
-
-    -- * Generations of the settled files
-    named,
-    retire,
   )
 where
 
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Set (Set)
-import Data.Set qualified as Set
 import Numeric.Natural (Natural)
 
 -- | A snapshot of any type, with the requests that read through it.
@@ -182,18 +152,3 @@ part (Doomed s others) = Right (Doomed s (others - 1))
 -- | The blocks that there is a view of and that are not doomed.
 held :: Views b s -> [b]
 held views = Map.keys (Map.filter (not . isDoomed) views)
-
--- | How many views name each generation of the settled files, given the
--- generation that a snapshot names: live views and doomed ones, since a
--- doomed view is read. A generation that no view names is not in the map.
-named :: (Ord g) => (s -> g) -> Views b s -> Map g Natural
-named generation views = Map.fromListWith (+) [(generation (snapshotOf v), 1) | v <- Map.elems views]
-
--- | The generations whose files can be deleted, and those that stay, of
--- the generations that have files: all go but the current one and those
--- that a view names.
-retire :: (Ord g) => (s -> g) -> g -> Set g -> Views b s -> (Set g, Set g)
-retire generation current files views = Set.partition gone files
-  where
-    pinned = Map.keysSet (named generation views)
-    gone g = g /= current && not (Set.member g pinned)

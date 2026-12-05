@@ -9,39 +9,28 @@
 -- Portability : POSIX
 --
 -- The part of the store that writes blocks to the database: an import or
--- a revert in one batch, the event of the new best block after it, the
--- metrics of the import, and the folds of the tip layer into the settled
--- files.
+-- a revert in one batch, the event of the new best block after it, and
+-- the metrics of the import.
 --
 -- = Why apart
 --
 -- The follower of the node ("Haskoin.Store.Follower") decides which
 -- blocks to take and where they are in the node's files; what is done
 -- with a block once it is there is here. Every write of a block goes
--- through an t'Importer', so that the member of the fleet, the
--- subscribers of the events and the tip layer see each block the same
--- way, and the folds run beside the follower without racing its batches.
+-- through an t'Importer', so that the member of the fleet and the
+-- subscribers of the events see each block the same way.
 module Haskoin.Store.BlockStore.Import
   ( -- * The importer
     Importer (..),
     ImporterConfig (..),
-    FleetTip (..),
     newImporter,
     startImporter,
-    stopImporter,
 
     -- * Writing
     runImport,
     runImportNotify,
     withBlockTiming,
     setStoreHeight,
-
-    -- * The tip layer
-    Pending (..),
-    pendingThread,
-    settleFiles,
-    foldIfDue,
-    pendingDoneSTM,
 
     -- * Metrics
     StoreMetrics (..),
@@ -51,23 +40,18 @@ module Haskoin.Store.BlockStore.Import
   )
 where
 
-import Control.Concurrent.Async (Async, async, cancel, poll, pollSTM)
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (SomeException, throwIO, try)
-import Control.Monad (forM, forM_, void, (>=>))
+import Control.Exception (throwIO, try)
+import Control.Monad (forM, forM_, (>=>))
 import Data.ByteString qualified as B
 import Data.Serialize (encode)
-import Data.Set qualified as Set
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Data.Word (Word64)
 import Haskoin
   ( Block (..),
     BlockHash (..),
     BlockHeader (..),
-    BlockHeight,
     Network (..),
     blockHashToHex,
     headerHash,
@@ -77,43 +61,13 @@ import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Types (SettledVal (..))
 import Haskoin.Store.Database.Writer (BatchReport (..), BlockTimes (..), ReadTimes (..), Writer, runWriterReport)
 import Haskoin.Store.Logic (ImportException (..), initBest)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Settled.Build.Drive (readDecoded)
-import Haskoin.Store.Settled.Files.Manifest (decodeManifest)
-import Haskoin.Store.Settled.Fold (generationsOnDrive, manifestOf, removeGeneration, settleStart)
-import Haskoin.Store.Settled.Generations (forgetGeneration, generationAt)
-import Haskoin.Store.Settled.Read (Generation (..))
-import Haskoin.Store.TipLayer.Fold
-  ( FoldFailed (..),
-    FoldPlan (..),
-    SettledConfig (..),
-    finishFold,
-    finishJoin,
-    foldDue,
-    joinDue,
-    prepareFold,
-    prepareJoin,
-  )
-import Haskoin.Store.TipLayer.Start (takeOver)
 import NQE (Publisher, publish)
 import System.Metrics.StatsD
 
 
--- | The tip of the store's fleet, as a fold needs it.
-data FleetTip
-  = -- | the store is alone, or its fleet has no tip yet
-    NoFleetTip
-  | -- | the height of the fleet's tip
-    FleetAt !BlockHeight
-  | -- | The fleet has a tip whose height the store cannot tell, and why:
-    -- its record cannot be read, or the store does not have its block. No
-    -- fold runs then: a fold could move a block that a view of the fleet
-    -- is of.
-    FleetUnknown !Text
-  deriving (Eq, Show)
 -- | What the importer needs of the store.
 data ImporterConfig = ImporterConfig
   { -- | where the events of the store go: the new best block
@@ -129,26 +83,6 @@ data ImporterConfig = ImporterConfig
     onBest :: !(BlockHash -> IO ()),
     -- | StatsD client, if metrics are enabled
     stats :: !(Maybe Stats),
-    -- | the settled files, for a store that has them: a database that a
-    -- bootstrap filled is taken over from its hand-over in their folder
-    -- ("Haskoin.Store.TipLayer.Start"), and the tip layer is folded into
-    -- them by the depth and the interval of the configuration
-    settled :: !(Maybe SettledConfig),
-    -- | the tip of the fleet, for a fold, which moves no block that a
-    -- view of the fleet can be of ("Haskoin.Store.TipLayer.Fold")
-    fleetHeight :: !(IO FleetTip),
-    -- | of the generations of the settled files that have files, given
-    -- the current one, those that no view names any more
-    -- ('Haskoin.Store.Database.Views.retiredGenerations'): their files
-    -- are deleted
-    retired :: !(Word64 -> Set.Set Word64 -> IO (Set.Set Word64)),
-    -- | whether the blocks of the store's chain above the first height, up
-    -- to the second, may be folded into the settled files now, or why they
-    -- wait: blocks in the node's files wait until the node has flushed
-    -- their places (@docs\/shared-files.md@)
-    foldable :: !(BlockHeight -> BlockHeight -> IO (Maybe Text)),
-    -- | told of each fold written, with the fold height before and after
-    folded :: !(BlockHeight -> BlockHeight -> IO ()),
     -- | log messages here
     logger :: !Logger
   }
@@ -157,67 +91,30 @@ data ImporterConfig = ImporterConfig
 data Importer = Importer
   { config :: !ImporterConfig,
     -- | StatsD metrics, if enabled
-    metrics :: !(Maybe StoreMetrics),
-    -- | tip layer: the part of a fold or of a join that runs beside the
-    -- block store, if one runs ('foldIfDue')
-    folding :: !(TVar (Maybe Pending))
+    metrics :: !(Maybe StoreMetrics)
   }
 
 -- | An importer, with its metrics if StatsD is configured.
 newImporter :: ImporterConfig -> IO Importer
 newImporter config = do
   metrics <- newStoreMetrics config
-  folding <- newTVarIO Nothing
-  return Importer {config, metrics, folding}
+  return Importer {config, metrics}
 
--- | Make the database ready, before any block is imported: a database
--- that a bootstrap filled is taken over at its end height, in place of
--- the import of the genesis block ("Haskoin.Store.TipLayer.Start"); the
--- settled files of a fold that stopped are undone ('settleFiles'); and
--- the best block is given to 'onBest'.
+-- | Make the database ready, before any block is imported: an empty
+-- database gets the genesis block ('initBest'), and the best block is
+-- given to 'onBest'.
 startImporter :: Importer -> IO ()
 startImporter self = do
   let cfg = self.config
-  runImport self cfg.net (\wr -> forM_ cfg.settled (takeOver wr . (.folder)) >> initBest wr) >>= \case
+  runImport self cfg.net initBest >>= \case
     Left e -> do
       logError self ("Could not initialize: " <> cs (show e))
       throwIO e
-    Right () -> do
-      settleFiles self
-      getBestBlock self >>= mapM_ cfg.onBest
-
--- | Stop what runs beside the importer: a fold stops with the store, and
--- the next start undoes what its files got.
-stopImporter :: Importer -> IO ()
-stopImporter self = readTVarIO self.folding >>= mapM_ (cancel . pendingThread)
+    Right () -> getBestBlock self >>= mapM_ cfg.onBest
 
 -- | Log a message with the logger of the importer.
-logInfo, logError :: Importer -> Text -> IO ()
-logInfo self = logAt LevelInfo self.config.logger
+logError :: Importer -> Text -> IO ()
 logError self = logAt LevelError self.config.logger
-
--- | Tip layer: what runs beside the block store and makes the next
--- generation of the settled files: the files and the plan of a fold, or
--- the new base of a join. One at a time: both make the next generation.
-data Pending
-  = Folding !(Async FoldPlan)
-  | Joining !(Async (SettledVal, SettledVal))
-
--- | Whether a fold or a join runs beside the block store and has ended:
--- 'foldIfDue' then finishes it, and starts the next if one is due. A
--- caller that has no other event to call 'foldIfDue' at waits for this
--- one, so that a fold is finished when it ends and not at the next block.
-pendingDoneSTM :: Importer -> STM Bool
-pendingDoneSTM self =
-  readTVar self.folding >>= \case
-    Nothing -> return False
-    Just p -> maybe False (const True) <$> pollSTM (pendingThread p)
-
--- | The thread of what runs beside the block store.
-pendingThread :: Pending -> Async ()
-pendingThread = \case
-  Folding a -> void a
-  Joining a -> void a
 
 -- | StatsD metrics of the block store.
 data StoreMetrics = StoreMetrics
@@ -364,108 +261,6 @@ getBlock self = Q.getBlock self.config.db
 -- | Network of the block store.
 getNetwork :: Importer -> IO Network
 getNetwork self = return self.config.net
-
--- | Tip layer: the settled files of a start, for a store that has them:
--- a fold that stopped before the database named its generation is
--- undone, and the files of every other generation are deleted
--- ('settleStart'). No view is taken yet.
-settleFiles :: Importer -> IO ()
-settleFiles self =
-  forM_ ((.folder) <$> self.config.settled) $ \folder ->
-    Q.getSettled self.config.db >>= mapM_ (\now ->
-      settleStart folder now.generation >>= \case
-        Right _ -> return ()
-        Left why -> do
-          logError self $ "The settled files cannot be used: " <> cs why
-          throwIO (FilesFailed why))
-
--- | Tip layer: fold the oldest blocks of the tip layer into the settled
--- files when a fold is due ('foldDue'), checked after each block that the
--- block store connects. Then delete the files of the generations that no
--- view names any more.
---
--- A fold takes minutes on a main network, so the block store does not
--- wait for it. The files of the next generation and the plan of the
--- batch are made in a thread of their own ('prepareFold'): they read only
--- blocks a fold depth below the tip, which no import or revert changes.
--- The block store goes on importing and answering. After a later block,
--- when that thread is done, the block store writes the batch, which reads
--- the balances as they are then ('finishFold'): it is the one that writes
--- to the database. A fold that fails is logged, and tried again after the
--- next block: the database is on the generation of before.
-foldIfDue :: Importer -> IO ()
-foldIfDue self =
-  forM_ self.config.settled $ \settled -> do
-    let folder = settled.folder
-        cfg = self.config
-    Q.getSettled cfg.db >>= mapM_ (\now -> do
-      current <-
-        readTVarIO self.folding >>= \case
-          Just (Folding running) ->
-            poll running >>= \case
-              Nothing -> return now
-              Just done -> do
-                atomically (writeTVar self.folding Nothing)
-                finished now done $ \plan -> do
-                  new <- finishFold cfg.net cfg.db cfg.logger folder plan
-                  logInfo self $ "Folded the blocks up to height " <> cs (show new.height)
-                  cfg.folded now.height new.height
-                  return new
-          Just (Joining running) ->
-            poll running >>= \case
-              Nothing -> return now
-              Just done -> do
-                atomically (writeTVar self.folding Nothing)
-                finished now done $ \names -> do
-                  new <- finishJoin cfg.net cfg.db cfg.logger names
-                  logInfo self $
-                    "Joined the recent settled files into a new base, generation " <> cs (show new.generation)
-                  return new
-          Nothing -> do
-            manifest <- readDecoded decodeManifest (manifestOf folder now.generation)
-            own <- getBestBlock self >>= maybe (return Nothing) (getBlock self)
-            fleet <- cfg.fleetHeight
-            let ownHeight = maybe 0 (.height) own
-            case (manifest, cfg.db.settled) of
-              -- the join first: it makes the next fold small
-              (Just m, Just gens) | joinDue settled m -> do
-                logInfo self "Joining the recent settled files into a new base"
-                running <- async (generationAt gens now.generation >>= prepareJoin folder now . (.index))
-                atomically (writeTVar self.folding (Just (Joining running)))
-              _ -> case boundOf ownHeight fleet of
-                Left why -> logInfo self ("No fold while the tip of the fleet is not known: " <> why)
-                Right bound ->
-                  forM_ (foldDue settled.depth settled.every now.height ownHeight bound) $ \newFold ->
-                    cfg.foldable now.height newFold >>= \case
-                      Just why -> logInfo self $ "The fold up to height " <> cs (show newFold) <> " waits: " <> why
-                      Nothing -> do
-                        logInfo self $
-                          "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
-                        running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
-                        atomically (writeTVar self.folding (Just (Folding running)))
-            return now
-      -- a generation above the current one is that of a fold or a join
-      -- whose files are being made: it is not retired, it is not named yet
-      onDrive <- Set.fromList . filter (<= current.generation) <$> generationsOnDrive folder
-      gone <- cfg.retired current.generation onDrive
-      -- the generations that requests opened are closed first: no view
-      -- names them, so no request reads them
-      forM_ (Set.toList gone) $ \g -> do
-        forM_ cfg.db.settled (`forgetGeneration` g)
-        removeGeneration folder g)
-  where
-    -- the height that a fold may not pass: the fleet's tip, or the store's
-    -- own best block when it is alone or its fleet has no tip yet
-    boundOf own = \case
-      NoFleetTip -> Right own
-      FleetAt h -> Right h
-      FleetUnknown why -> Left why
-    -- the end of what ran beside the block store, in its batch
-    finished :: SettledVal -> Either SomeException x -> (x -> IO SettledVal) -> IO SettledVal
-    finished now done finish = case done of
-      Left e -> failed e >> return now
-      Right x -> try (finish x) >>= either (\e -> failed e >> return now) return
-    failed (e :: SomeException) = logError self $ "The fold or the join failed: " <> cs (show e)
 
 -- | Describe a block for logs: height, time, hash and, if the block is given, size.
 blockText :: BlockNode -> Maybe Block -> Text

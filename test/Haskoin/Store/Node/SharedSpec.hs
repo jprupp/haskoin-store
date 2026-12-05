@@ -4,13 +4,13 @@
 -- "Haskoin.Store.Node.WatchSpec": a block read where the node wrote it,
 -- the bytes that are not the block, an undo record whose checksum fails,
 -- what a recorded place is to the watch before and after a start of the
--- node, durability for the fold, and what stops the follower. The store
+-- node, when the places count as checked, and what stops the follower. The store
 -- following real nodes is in "Haskoin.Store.SharedNodeSpec".
 module Haskoin.Store.Node.SharedSpec (spec) where
 
 import Control.Concurrent.MVar (readMVar)
 import Control.Exception (Exception (..), finally, try)
-import Control.Monad (filterM, forM, forM_)
+import Control.Monad (forM, forM_)
 import Data.ByteString qualified as B
 import Data.Either (isLeft)
 import Data.List (sort)
@@ -19,10 +19,8 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (Block (..), BlockHash, Network (..), btcRegTest, headerHash, hexToBlockHash)
+import Haskoin (Block (..), BlockHash, btcRegTest, headerHash, hexToBlockHash)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes)
-import Haskoin.Store.Bootstrap (Confirmed (..), HandOver (..), encodeHandOver, handOverPath)
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getRawBlock)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Reader qualified as Reader
@@ -92,39 +90,15 @@ spec = describe "The node's files shared by a store" $ do
             NotInFiles (NoUndoYet _) -> return ()
             other -> expectationFailure ("a broken undo record was taken: " <> T.unpack (describeFetched h other))
   describe "startShared" $
-    it "starts at the end block of a bootstrap not taken over yet, and keeps no record below it" $
+    it "keeps every record of every file, from the first block" $
       withFolder $ \dir -> do
-        let end = chain !! 120
-            below = take 121 chain
-        val <- withSharedIn dir (`valIn` end)
         reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
         flip finally (closeBlockReader reader) . withSystemTempDirectory "haskoin-store-start-" $ \out -> do
-          let settledDir = out </> "settled"
-              files = SharedFolder {blocks = dir, index = dir </> "index"}
-              handOver =
-                HandOver
-                  { network = btcRegTest.name,
-                    height = 120,
-                    hash = end,
-                    confirmed = Unconfirmed,
-                    coins = 0,
-                    amount = 0,
-                    txCount = 0,
-                    outputCount = 0
-                  }
-          createDirectory settledDir
-          B.writeFile (handOverPath settledDir) (encodeHandOver handOver)
+          let files = SharedFolder {blocks = dir, index = dir </> "index"}
           openLayered btcRegTest (out </> "db") $ \db0 -> do
             let db = db0 {Reader.blockFiles = Just reader}
-            -- what the bootstrap leaves: the places of its blocks, and no
-            -- settled block until the store takes over
-            writeBatch db.db [blockFileOps db.db end val]
-            Q.getSettled db `shouldReturn` Nothing
-            -- without the hand-over, every record of every file
-            fromStart <- heldBy =<< startShared btcRegTest files Nothing db
-            length (filter (`elem` fromStart) below) `shouldBe` 121
-            handed <- heldBy =<< startShared btcRegTest files (Just settledDir) db
-            filter (`elem` handed) below `shouldBe` []
+            held <- heldBy =<< startShared btcRegTest files db
+            filter (`notElem` held) chain `shouldBe` []
   describe "a raw block read through the database" $
     it "is never other bytes: a place that holds another block asks where the block is, or gives nothing" $
       withShared $ \_ shared -> do
@@ -218,8 +192,8 @@ spec = describe "The node's files shared by a store" $ do
       compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Left NotWritten)
         `shouldBe` Lost NotWritten
   describe "checkRecorded after a reorganisation between blocks of one parent of the same shape" $ do
-    -- at a start of the store, nothing is vouched, and each block of the
-    -- tip layer is looked for again
+    -- at a start of the store, nothing is vouched, and each block of its
+    -- chain is looked for again
     let checkedIn spent action =
           withSystemTempDirectory "haskoin-store-shared-siblings-" $ \dir -> do
             made <- writeSiblings dir spent
@@ -245,49 +219,22 @@ spec = describe "The node's files shared by a store" $ do
             Moved was located -> (was, located.block, located.undo) `shouldBe` (gone, own.block, own.undo)
             other -> expectationFailure ("a lost undo record was not seen: " <> show other)
         _ -> fail "not two siblings"
-  describe "isDurable and settleWhere" $ do
-    it "make a block foldable once an update followed it, the node flushed and the places were checked" $
+  describe "markChecked and isChecked" $
+    it "count a check of the places only if no start of the node was seen during it" $
       withShared $ \dir shared -> do
-        vals <- mapM (valIn shared) chain
-        durables shared vals `shouldReturn` 0
-        -- an update; no flush yet
-        refresh shared `shouldReturn` Unchanged
-        durables shared vals `shouldReturn` 0
-        flush dir
-        refresh shared `shouldReturn` Flushed
-        -- none until the places of the tip layer are checked
-        durables shared vals `shouldReturn` 0
+        isChecked shared `shouldReturn` False
         since <- startsSeen shared
         markChecked shared since
-        durables shared vals `shouldReturn` length chain
-        -- a start of the node seen during a check: the check does not count
+        isChecked shared `shouldReturn` True
+        -- a start of the node: the places are to be checked again
         reopen dir
         refresh shared `shouldReturn` Reopened
+        isChecked shared `shouldReturn` False
+        -- a check that began before that start does not count
         markChecked shared since
         isChecked shared `shouldReturn` False
-    it "forget the blocks that the walks saw and the settled files hold" $
-      withShared $ \_ shared -> do
-        _ <- refresh shared
-        let seenCount = Map.size . (.seen) <$> readMVar shared.watch
-        walked <- seenCount
-        settleWhere shared (return . (`elem` take 100 chain))
-        seenCount `shouldReturn` (walked - 100)
-    it "never makes durable a block of an instance of the node that stopped, until it is read again" $
-      withShared $ \dir shared -> do
-        vals <- mapM (valIn shared) chain
-        _ <- refresh shared
-        reopen dir
-        refresh shared `shouldReturn` Reopened
-        flush dir
-        refresh shared `shouldReturn` Flushed
         markChecked shared =<< startsSeen shared
-        durables shared vals `shouldReturn` 0
-        again <- mapM (valIn shared) chain
-        again `shouldBe` vals
-        _ <- refresh shared
-        flush dir
-        _ <- refresh shared
-        durables shared again `shouldReturn` length chain
+        isChecked shared `shouldReturn` True
   describe "filesWitness" $
     it "changes with a record written, a flush, a start of the node and a file written over, and only then" $
       withShared $ \dir shared -> do
@@ -351,7 +298,7 @@ withFolder action =
 heldBy :: Shared -> IO [BlockHash]
 heldBy shared = Map.keys . (.seen) <$> readMVar shared.watch
 
--- | The shared files of a folder, from no settled block.
+-- | The shared files of a folder.
 withSharedIn :: FilePath -> (Shared -> IO a) -> IO a
 withSharedIn dir action = do
   folder <- either (fail . describeWatchFailure) return =<< openWatchFolder btcRegTest dir (dir </> "index")
@@ -380,10 +327,6 @@ reopen :: FilePath -> IO ()
 reopen dir = do
   renameFile (dir </> "index" </> "MANIFEST-000002") (dir </> "index" </> "MANIFEST-000004")
   flush dir
-
--- | How many of the places recorded are durable.
-durables :: Shared -> [BlockFileVal] -> IO Int
-durables shared vals = length <$> filterM (isDurable shared) vals
 
 -- | The names and the bytes of the files of a folder, its block index
 -- apart.

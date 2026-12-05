@@ -117,8 +117,6 @@ module Haskoin.Store.Database.Writer
     insertSpent,
     deleteSpent,
     getSpent,
-    foldHeightOf,
-    tipMade,
     getBalance,
 
     -- * Writes
@@ -136,7 +134,6 @@ module Haskoin.Store.Database.Writer
     insertUnspent,
     deleteUnspent,
     deleteTxData,
-    deleteBlock,
     deleteBalance,
 
     -- * Tokens of Bitcoin Cash
@@ -218,7 +215,6 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Table (Table, TableKey)
-import Haskoin.Store.TipLayer.Rules (Layer (..), layerOf)
 import Haskoin.Store.Database.Table qualified as T
 import Haskoin.Store.Database.Types
 import System.Metrics.StatsD (incrementCounter)
@@ -310,7 +306,7 @@ type CatOutTable = Table (TxHash, BlockRef, OutPoint) (Maybe OutVal)
 -- | Changed groups of spenders of outputs in the chain.
 type SpenderTable = Table (TxHash, Word32) (IntMap Spender)
 
--- | Changed places of the outputs that tip blocks spend, the values of
+-- | Changed places of the outputs that blocks spend, the values of
 -- t'SpentKey': 'Nothing' for a deletion.
 type SpentTable = Table OutPoint (Maybe BlockRef)
 
@@ -368,11 +364,8 @@ data Memory = Memory
     -- | spenders to add to the groups that are not in 'spenderTable', which
     -- the batch has not read: a group is in one of the two at most
     spenderMerges :: !SpenderTable,
-    -- | where the outputs that tip blocks spend were made
+    -- | where the outputs that blocks spend were made
     spentTable :: !SpentTable,
-    -- | the fold height that the database had when the batch first asked
-    -- ('foldHeightOf')
-    foldHeight :: !(IORef (Maybe (Maybe BlockHeight))),
     -- | writes of keys that no table has, in the order given ('writeRaw')
     raw :: !(IORef [BatchOp]),
     -- | values read from the database
@@ -505,9 +498,8 @@ setTokBal w a c v = do
 
 -- | Write a key that no table of the batch has, with the rest of the batch,
 -- in the same atomic write: the places of a block's bytes in the node's
--- files, the settled height and generation of the tip layer, the heights
--- that a fold removes. Each is then never written without the batch that
--- it belongs with, nor the batch without it.
+-- files. Each is then never written without the batch that it belongs
+-- with, nor the batch without it.
 writeRaw :: Writer -> BatchOp -> IO ()
 writeRaw w o = modifyIORef' w.memory.raw (o :)
 
@@ -519,50 +511,22 @@ insertUnspent w u = T.insert w.memory.unspentTable (fst (unspentToVal u)) (Just 
 deleteUnspent :: Writer -> OutPoint -> IO ()
 deleteUnspent w p = T.insert w.memory.unspentTable p Nothing
 
--- | Keep where an output that a tip block spends was made, under its
+-- | Keep where an output that a block spends was made, under its
 -- t'SpentKey'.
 insertSpent :: Writer -> OutPoint -> BlockRef -> IO ()
 insertSpent w p made = T.insert w.memory.spentTable p (Just made)
 
--- | Forget where a spent output was made: its spender is reverted or
--- folded.
+-- | Forget where a spent output was made: its spender is reverted.
 deleteSpent :: Writer -> OutPoint -> IO ()
 deleteSpent w p = T.insert w.memory.spentTable p Nothing
 
--- | Where an output that a tip block spends was made, with the changes of
--- the batch applied.
+-- | Where an output that a block spends was made, with the changes of the
+-- batch applied.
 getSpent :: Writer -> OutPoint -> IO (Maybe BlockRef)
 getSpent w p =
   T.lookup w.memory.spentTable p >>= \case
     Just changed -> return changed
     Nothing -> retrieve w.reader.db (SpentKey p)
-
--- | The fold height of the database: the height of the last block that
--- the settled files hold, or 'Nothing' for a database that holds the whole
--- chain, as t'SettledKey' says. It is read once for a batch. A batch that writes
--- the key, a take-over or a fold, imports and reverts no block.
-foldHeightOf :: Writer -> IO (Maybe BlockHeight)
-foldHeightOf w =
-  readIORef w.memory.foldHeight >>= \case
-    Just known -> return known
-    Nothing -> do
-      found <- fmap (.height) <$> Q.getSettled w.reader
-      writeIORef w.memory.foldHeight (Just found)
-      return found
-
--- | Whether a block of the tip layer made what is at this place in the
--- chain: its height is above the fold height, or the database holds the
--- whole chain ('Haskoin.Store.TipLayer.Rules.layerOf').
-tipMade :: Maybe BlockHeight -> BlockRef -> Bool
-tipMade Nothing _ = True
-tipMade (Just fold) made = case made of
-  BlockRef {height} -> layerOf fold height == TipLayer
-  MemRef {} -> True
-
--- | Remove the record of a block: of one that a fold moved into the
--- settled files.
-deleteBlock :: Writer -> BlockHash -> IO ()
-deleteBlock w h = T.insert w.memory.blockTable h Nothing
 
 -- | Remove the data of a transaction.
 deleteTxData :: Writer -> TxHash -> IO ()
@@ -1401,7 +1365,6 @@ newMemory net = do
   spenderTable <- T.new
   spenderMerges <- T.new
   spentTable <- T.new
-  foldHeight <- newIORef Nothing
   raw <- newIORef []
   cache <- newReadCache
   times <- newIORef Nothing

@@ -114,24 +114,20 @@ getTxsBlock st h = st.query.getBlock h >>= maybe (raise st ThingNotFound) return
 
 -- | Handler for @GET \/transactions\/block\/:block@: the transactions of a block, in pieces.
 --
--- = One read of a settled block
+-- = One read of a block
 --
--- The transactions of a settled block are read with one read of the
--- whole block, which gives them with the outputs that they spend and the
--- spenders of their outputs ('getBlockTransactions'), and are then
+-- The transactions of a block are read with one read of the whole block
+-- in the node's files, which gives them with the outputs that they spend
+-- and the spenders of their outputs ('getBlockTransactions'), and are then
 -- encoded a piece at a time, so that the first bytes still leave early.
--- Read one at a time, each transaction cost a lookup of its id, a read of
--- its own, a read of the undo data of the block and one of the spenders,
--- and a read of the database and of the pool. The price is memory: the
--- whole block is held until its last piece is written, up to 32 MB of
--- block on Bitcoin Cash, and several times that decoded. A block of the
--- tip layer, or any block of a store without settled files, is read by
--- key a piece at a time, as before.
+-- The price is memory: the whole block is held until its last piece is
+-- written, up to 32 MB of block on Bitcoin Cash, and several times that
+-- decoded.
 handleTxsBlock :: WebState -> GetTxsBlock -> IO [(Int, IO [Transaction])]
 handleTxsBlock st (GetTxsBlock h) = st.query.getBlockTransactions pieceSize =<< getTxsBlock st h
 
 -- | Handler for @GET \/transactions\/block\/:block\/raw@: the transactions of a block, serialized, in pieces.
--- A settled block is read once, and its transactions are cut out of it
+-- A block is read once, and its transactions are cut out of it
 -- ('getBlockTxBytes'), with the memory that 'handleTxsBlock' says.
 handleTxsBlockRaw :: WebState -> GetTxsBlockRaw -> IO [Piece]
 handleTxsBlockRaw st (GetTxsBlockRaw h) =

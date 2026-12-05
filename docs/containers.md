@@ -816,7 +816,7 @@ takes them as they are. For a data folder `DIR` (`--dir`) and a network
 
 ```
 DIR/NET/store.lock               the lock of the store: one store a folder
-DIR/NET/db/  DIR/NET/settled/    the store's database, and the settled files of a bootstrap
+DIR/NET/db/                      the store's database
 DIR/NET/work/                    the folders of the image builds
 DIR/NET/node/                    the node's data directory (mounted at /data)
 DIR/NET/node/haskoin-store-node.version

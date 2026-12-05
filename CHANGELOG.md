@@ -55,21 +55,17 @@ container, with a Valkey of its own when no Redis answers on port 6379
   gone (Removed, below): the command line refuses one that is still
   given, and their environment variables are no longer read.
 - **Make the database again**: there is no migration. The database is at
-  version 27, and a store refuses a database of any other version, the
+  version 28, and a store refuses a database of any other version, the
   version 24 of 2.2.0 included, at its start: it changes nothing in it,
   and says what to do (`checkVersion`, `VersionRefused`). Remove the
   database folder, or give the store a new data directory (`--dir`), and
-  make the store again: started on an empty folder, the store builds its
-  database by the bootstrap from the node's files (about an hour on
-  Bitcoin, `docs/bootstrap.md`) before it follows the node; the program
-  `haskoin-store-bootstrap` does the same apart. The node needs
-  `coinstatsindex=1`, which the bootstrap checks its coins against.
-- **Bootstrap again a store made by an earlier build of 3.0.0**: its
-  settled files are of version 1, which a store refuses, with the advice
-  to delete its folders `db` and `settled` and start it (Changed).
-- **A node of yours needs `coinstatsindex=1`** for a store that starts
-  with an empty database: the store refuses it otherwise, with the line to
-  add. A store that has data does not ask it.
+  make the store again: started on an empty folder, the store follows
+  its node from the genesis block into its database, which keeps every
+  index of the chain (days on Bitcoin; Removed, "The settled files").
+- **Build again a store made by an earlier build of 3.0.0**: a data
+  directory that holds the folder `settled` of a bootstrap is refused at
+  the start, with the advice to delete its folders `db` and `settled` and
+  start it, and a database of version 27 is refused as any other.
 - **Invalid environment variables stop the store**: `PORT=abc` used to
   give the default, 3000, without a word; now the store does not start,
   and names the variable and its value (but not the value of
@@ -323,8 +319,8 @@ that the node's `-rpcwhitelist` refused one of them.
   Library: `Haskoin.Store.Bootstrap` with `.Coins`, `.Node`, `.Spent` and
   `.Tokens`, and `Haskoin.Store.Settled.*`, the first build of
   haskoin-indexer (MIT).
-- **The settled files and the tip layer** (`docs/tip-layer.md`,
-  `docs/settled-api.md`). A store starts from a bootstrap at its end
+- **The settled files and the tip layer**, removed again before the
+  release (Removed). A store started from a bootstrap at its end
   height (`Haskoin.Store.TipLayer.Start`). Every 6 blocks (`--fold-every`,
   `FOLD_EVERY`) it folds the blocks more than 144 (`--fold-depth`,
   `FOLD_DEPTH`, 100 at least) below its best block and the tip of its
@@ -760,6 +756,28 @@ that the node's `-rpcwhitelist` refused one of them.
   a process of its own. No test is changed in what it checks.
 
 ### Removed
+- **The settled files, the tip layer and the fold** (2026-12-05), added
+  earlier in 3.0.0 (Added). A store keeps every index of the whole chain
+  in RocksDB, and follows its node from the genesis block: it no longer
+  starts from a bootstrap, reads no flat files, and moves nothing between
+  two layers. Gone with them: the fold, its trigger and its waits on the
+  node's flush and on the fleet's tip; the join of the recent files; the
+  generations of the files and their count by the views; the hand-over
+  of a bootstrap to a store (`takeOver`); the options `--fold-depth`
+  (`FOLD_DEPTH`) and `--fold-every` (`FOLD_EVERY`), and the settled
+  folder of `StoreConfig`; the readers of the settled files and the
+  queries that joined them with the database (`Haskoin.Store.Settled.Read`
+  and its modules, `Settled.Fold`, `Settled.Join`, `Settled.Generations`,
+  `Settled.Files.Address.Fold` and `.Join`, `Database.Query.Settled`,
+  `TipLayer.Fold`, `TipLayer.Rules`, `TipLayer.Start`); the key `0x45`
+  (`SettledKey`) of the database, which is version 28 for that; the
+  bootstrap branch of the start (`Haskoin.Store.Prepare`), and its
+  margin; the bench `haskoin-store-bench settled-reads`, and the commands
+  `fold-prepare`, `fold`, `join`, `address-read` and `block-read` of
+  `bootstrap-chain`; and `docs/tip-layer.md` and `docs/settled-api.md`.
+  The bootstrap itself stays, with its program and its tests, unused by
+  the store until it writes the database itself. No field of `/health` or
+  `/dbstats` changes.
 - **The column families `mempool` and `mempool-addr`**, which held the
   mempool of Store 2 and which nothing has written since 1.16.0: version
   27 of the database has neither. Its empty guard family is called

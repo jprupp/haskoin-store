@@ -33,7 +33,7 @@
 --   parent's height or below, are those of the parent's chain, and every
 --   output that the block spends is among them: one multi-get, which
 --   gives the output, its height and whether a coinbase made it.
--- * __Checking a block of the tip layer__, at a start of the store, or to
+-- * __Checking a block of the store's chain__, at a start of the store, or to
 --   find a block that moved: the store took the block in, and the outputs
 --   that it spends are spent. The store kept, with each transaction of the
 --   block, the outputs that its inputs spent (@prevs@), read from the
@@ -46,8 +46,7 @@
 --
 -- An output found by neither is unknown: the record is not told, and the
 -- look says so ('Haskoin.Store.Node.Watch.SpendsUnknown'), as for an undo
--- record that is not written yet. A settled block is never asked for: the
--- watch keeps no record below the settled block.
+-- record that is not written yet.
 --
 -- = The cost
 --
@@ -55,7 +54,7 @@
 -- spend an output of another transaction (425 kB), on a loaded machine:
 -- the look of the block, its coins given at no cost, took 95 to 128 ms;
 -- with this read when the block is taken in, 24 to 29 ms more; in the
--- check of the tip layer, 70 to 170 ms more. The import of the block
+-- check of the store's chain, 70 to 170 ms more. The import of the block
 -- itself took 140 to 255 ms. The import reads the same unspent coins
 -- again, with its own read-ahead into the batch: the two are not shared,
 -- since the watch's interface is also fed from block files by the tests,
@@ -74,8 +73,7 @@ import Haskoin (OutPoint (..), TxOut (..))
 import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), Spender (..), TxData (..))
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (emptyPool)
-import Haskoin.Store.Database.Query.Settled (layeredRead)
+import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), spenderCF, txCF, unspentCF)
 import Haskoin.Store.Database.Types (SpenderVal (..), TxKey (..), UnspentKey (..), UnspentVal (..), spenderKey)
 import Haskoin.Store.Node.Watch (Coin (..), Spends, Spent (..))
@@ -84,8 +82,7 @@ import Haskoin.Store.Node.Watch (Coin (..), Spends, Spent (..))
 -- head of the module.
 storeSpends :: DatabaseReader -> Spends
 storeSpends db parent ops = do
-  q <- layeredRead db emptyPool
-  q.getBlock parent >>= \case
+  (chainRead db).getBlock parent >>= \case
     Just bd | bd.main -> Just . Spent bd.height <$> coinsAt bd.height
     _ -> pure Nothing
   where

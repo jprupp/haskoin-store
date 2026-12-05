@@ -389,7 +389,7 @@ spec = do
         `shouldBe` Just (map Bool [True, True, True, False])
       -- the store always reads its node's block files: no field says so
       (node >>= field "shared") `shouldBe` Nothing
-      let why = "the node's chain no longer holds block 100 of the settled files."
+      let why = "the node's chain left block 100 of the store's chain."
           off = field "node" (toJSON (withNode (stoppedBy why)))
       (off >>= field "following") `shouldBe` Just (Bool False)
       (off >>= field "stop") `shouldBe` Just (String why)

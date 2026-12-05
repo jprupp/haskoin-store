@@ -12,7 +12,6 @@ import Data.Char (toLower)
 import Data.Maybe (isJust)
 import Data.Default (Default (..))
 import Data.List (intercalate)
-import Data.Word (Word32)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -30,8 +29,6 @@ import Haskoin.Store
     StoreClocks (..),
     StoreConfig (..),
     defaultClocks,
-    SettledConfig (..),
-    defaultJoinAt,
     WebConfig (..),
     WebLimits (..),
     XPubConfig (..),
@@ -47,7 +44,6 @@ import Haskoin.Store.Container.RedisChoice (redisPort)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
 import Haskoin.Store.Start (ContainerStopped, StartConfig (..), Started (..), StoreLocked, withStart)
-import Haskoin.Store.Bootstrap.FromNode (defaultMargin)
 import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, Preparing (..), prepare)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
@@ -137,8 +133,6 @@ data Config = Config
     xpubWait :: !Int,
     xpubHorizon :: !Int,
     xpubQueue :: !Int,
-    foldDepth :: !Word32,
-    foldEvery :: !Word32,
     statsd :: !Bool,
     statsdHost :: !String,
     statsdPort :: !Int,
@@ -235,10 +229,6 @@ defConfig = do
     env "XPUB_HORIZON" 30 readMaybe
   xpubQueue <-
     env "XPUB_QUEUE" 1000 readMaybe
-  foldDepth <-
-    env "FOLD_DEPTH" 144 readMaybe
-  foldEvery <-
-    env "FOLD_EVERY" 6 readMaybe
   statsd <-
     env "STATSD" False parseBool
   statsdHost <-
@@ -607,20 +597,6 @@ config c = do
         <> helpEnv "XPUB_QUEUE" "Most xpubs that requests wait for in the queue of the indexer"
         <> showDefault
         <> value c.xpubQueue
-  foldDepth <-
-    option auto $
-      metavar "BLOCKS"
-        <> long "fold-depth"
-        <> helpEnv "FOLD_DEPTH" "Blocks the tip layer keeps above the settled files, 100 at least"
-        <> showDefault
-        <> value c.foldDepth
-  foldEvery <-
-    option auto $
-      metavar "BLOCKS"
-        <> long "fold-every"
-        <> helpEnv "FOLD_EVERY" "Blocks that each fold moves into the settled files"
-        <> showDefault
-        <> value c.foldEvery
   statsd <-
     flag c.statsd True $
       long "statsd"
@@ -927,8 +903,9 @@ run cfg =
     withStart start $ \started ->
       with_stats logger started.network $ \stats ->
         listening logger $ \listener -> do
-          -- an empty database built by the bootstrap first, while the
-          -- socket of the web server answers that the store is not ready
+          -- with an empty database, the node's initial download first,
+          -- while the socket of the web server answers that the store is
+          -- not ready
           preparing started listener logger
           run_store logger started stats $ \store -> case listener of
             Nothing -> withSubscription store.pub $ \sub -> loopForever (receive sub)
@@ -987,7 +964,6 @@ run cfg =
             { net = started.network,
               folder = started.folder,
               node = started.follow,
-              margin = defaultMargin,
               rpcWait = defaultClocks.rpcWait,
               logger = prepLogger,
               report = said
@@ -996,15 +972,6 @@ run cfg =
       withStore
         StoreConfig
           { db = started.folder </> "db",
-            -- where haskoin-store-bootstrap leaves the settled files
-            settled =
-              Just
-                SettledConfig
-                  { folder = started.folder </> "settled",
-                    depth = cfg.foldDepth,
-                    every = cfg.foldEvery,
-                    joinAt = defaultJoinAt
-                  },
             net = started.network,
             redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,

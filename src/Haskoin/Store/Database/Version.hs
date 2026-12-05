@@ -12,10 +12,9 @@
 --
 -- The owner's decision of 4 December 2026: this store converts no database
 -- of an earlier version. Its data model is going to change a lot, and a
--- new store is made in about an hour by a bootstrap
--- (@docs\/bootstrap.md@), or by a sync. A conversion would be code that
--- runs once, on the one database of each user, tested on databases made
--- for its test, for a saving of that hour; and each change of the layout
+-- new store is made by a sync from its node. A conversion would be code
+-- that runs once, on the one database of each user, tested on databases
+-- made for its test, for a saving of that sync; and each change of the layout
 -- would need one more. So a store gives a new database the current
 -- version, accepts one of that version, and refuses every other, older or
 -- newer, with what to do: remove the database, or point the store at a
@@ -26,7 +25,7 @@
 -- "Haskoin.Store.Bootstrap"). A store of the version that wrote it can
 -- still open it.
 --
--- = Version 27
+-- = Version 28
 --
 -- The layout of version 24 (the chain alone, merge records, the tokens of
 -- Bitcoin Cash), the places of the blocks in block files (25), and where
@@ -35,7 +34,10 @@
 -- (@docs\/shared-files.md@, 26). Version 27 drops the two column families
 -- of the old mempool, which nothing wrote, and renames the empty one that
 -- keeps older stores out
--- ('Haskoin.Store.Database.Reader.mergeGuardFamily').
+-- ('Haskoin.Store.Database.Reader.mergeGuardFamily'). Version 28 drops
+-- the key that named the settled files of a bootstrap (prefix @0x45@):
+-- every index of the whole chain is in the database, and a database that
+-- relied on settled files would answer without the history below them.
 module Haskoin.Store.Database.Version
   ( checkVersion,
     currentVersion,
@@ -52,7 +54,7 @@ import Haskoin.Store.Database.Types (VersionKey (..))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 27
+currentVersion = 28
 
 -- | A database of another version than 'currentVersion': its version.
 newtype VersionRefused = VersionRefused Word32

@@ -34,8 +34,6 @@ slow-specs = [
   "Haskoin.Store.Fleet.Redis",
   # each world of the checker of the pool after a move is a group
   "Haskoin.Store.Fleet.Leaving",
-  # the end-to-end test on each node: a pod each
-  "Haskoin.Store.EndToEnd",
   # the watch of a node's files on each chain, and each test of a store
   # that shares them: a pod each, a node killed and started again in some
   "Haskoin.Store.Node.WatchNode",
@@ -47,11 +45,8 @@ slow-specs = [
   # the containers of a store: each node and Valkey is a group, whose
   # Podman commands wait on those of every other test of a run
   "Haskoin.Store.Container",
-  # a group on each node, with a pod each: the start from a bootstrap, the
-  # bootstrap itself, the API of a bootstrapped store, 15 to 20 s each
-  "Haskoin.Store.TipLayer.Start",
+  # the bootstrap on each node, with a pod each, 15 to 20 s
   "Haskoin.Store.Bootstrap.Node",
-  "Haskoin.Store.SettledApi",
   # the decisions in the model of Redis, of the monad, and in a Valkey
   "Haskoin.Store.Fleet.Atomic",
 ]

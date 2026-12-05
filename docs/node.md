@@ -60,7 +60,7 @@ The shared words (store, node, the pool) are in
 | **the tip** | The best block of the store's database. |
 | **the link** | The RPC and the subscription together. It is up while the last call of the RPC answered and the subscription is made. |
 | **a session** | The time from the link coming up to its going down. |
-| **the settled block** | The last block of the settled files, which the store cannot take back ([tip-layer.md](tip-layer.md)). |
+| **the floor** | The store's block six below its tip: the deepest block that a reorganisation may take back. |
 
 ## What a node publishes
 
@@ -152,8 +152,8 @@ Each step is decided from fresh answers of the node (`next` of
 
 1. The node does not have the tip on its best chain (`getblockheader`
    says `confirmations` -1, or does not know the block): take the tip
-   back, unless it is the settled block or below it, which stops the
-   store (below).
+   back, unless the node's best chain no longer holds the floor, which
+   stops the store before it takes anything back (below).
 2. The tip is the node's best block (`getbestblockhash`): nothing to do.
 3. Otherwise take in the blocks at the next heights, up to a hundred in
    a round: their hashes come in one batch of `getblockhash`, and each
@@ -170,14 +170,14 @@ nothing ([block-files.md](block-files.md)). No rule of the chain is
 checked.
 
 The store also updates its watch of the node's files before each walk,
-and checks the places of its tip layer at its first walk, after each new
+and checks the places of its chain at its first walk, after each new
 session of the link and after the node started again
 ([shared-files.md](shared-files.md)).
 
 The walk is tested against a model of a node whose best chain moves at
 any moment, the walk included (`Haskoin.Store.FollowSpec`): it ends on
-the node's best chain, takes every block in on its tip, never takes back
-its settled block, and takes nothing of bytes that are not the block
+the node's best chain, takes every block in on its tip, takes back no
+block when the node's best chain leaves the floor, and takes nothing of bytes that are not the block
 asked for.
 
 ## The two waits, and where they come from
@@ -263,11 +263,11 @@ stop lasts meanwhile, and `/health` says why.
 
 | Cause | Kind | What ends it |
 | --- | --- | --- |
-| The node's best chain leaves the settled block (`LeavesSettled`) | `Walked` | The node's next best block, or a new session of the link: a walk then finds whether the node's best chain holds the settled block again. Otherwise only a new bootstrap follows the new chain |
+| The node's best chain leaves the floor: a reorganisation of more than six blocks (`TooDeep`) | `Walked` | The node's next best block, or a new session of the link: a walk then finds whether the node's best chain holds the floor again. Otherwise the store must be built again: stop it, delete its database, and start it |
 | The node gives bytes that do not hash to the block asked for (`WrongBytes`) | `Walked` | A change of the node's files or of its best block, or a new session of the link |
-| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record of the block is there (none whose checksum fits it, or the store does not know an output that the block spends), or a block of the tip layer that the node has is not in them | `Walked` | A change of the node's files: a record written, a flush, a start of the node, a file written over in place; or the node's next best block, or a new session of the link. The walk then looks again, and the check of the tip layer is made again until it passes |
+| The node's files do not give a block that the node has (`FilesWrong`, `FilesBroken`): its bytes are not the block, or no undo record of the block is there (none whose checksum fits it, or the store does not know an output that the block spends), or a block of the store's chain that the node has is not in them | `Walked` | A change of the node's files: a record written, a flush, a start of the node, a file written over in place; or the node's next best block, or a new session of the link. The walk then looks again, and the check of the tip layer is made again until it passes |
 | The node's files or its block index cannot be read (`NodeUnreadable`, `IndexUnreadable`) | `Walked` | The node's next best block, or a new session of the link: nothing that the store can see marks a change of the rights on a folder, and a look then costs one read |
-| The node's files were replaced or cut: a settled or durable block moved, a file shrank, or the first block is another network's (`SettledMoved`, `DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Nothing: it lasts until the store is started again, and only a new bootstrap mends what the store recorded of the files |
+| The node's files were replaced or cut: a durable block moved, a file shrank, or the first block is another network's (`DurableMoved`, `FileShrank`, `GenesisDiffers`; [shared-files.md](shared-files.md)) | `Lasting` | Nothing: it lasts until the store is started again, and only a new database mends what the store recorded of the files |
 | The node is on another network, is not the kind of node that the network needs, or is pruned (`checkNode` of `Haskoin.Store.Node.Link`, found by a session of the link, `followerRefuse`) | `Unfollowable` | The next session of the link that finds the node right (`followerAccept`). The follower walks not at all until then. A request of `/health` makes the link look at the node again, which ends the session and starts another one second later; no clock does it |
 | An import or a revert fails (`ImportFailed`), as when the store lacks a coin that a block spends: its coins are not the node's chain | `Lasting` | Nothing: it lasts until the store is started again, and only a new bootstrap mends the coins |
 

@@ -180,8 +180,7 @@ import Haskoin.Store.Data
     zeroBalance,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (From (..), PoolReads (..), applySummary, emptyPool)
-import Haskoin.Store.Database.Query.Settled (layeredRead)
+import Haskoin.Store.Database.Query.Pooled (From (..), PoolReads (..), applySummary, emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
 import Haskoin.Store.Database.Types (MemSummary (..))
 import Haskoin.Store.Fleet.Atomic (Atomic)
@@ -522,9 +521,8 @@ cacheDrop conn keys spec = insist conn (X.drop (X.cacheKeys keys.prefix) (xpubId
 -- and the addresses of the entry are what this store found.
 cacheBuild :: Connection -> FleetKeys -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO Built
 cacheBuild conn keys tip r pool spec = do
-  -- settled-api: the settled files under the view, when it names them
-  pooled <- layeredRead r pool
-  chain <- layeredRead r emptyPool
+  let pooled = pooledRead r pool
+      chain = pooledRead r emptyPool
   bals <- pooled.xPubBals spec >>= lookahead r pool spec
   let wanted m = [b | b@XPubBal {path = m' : _} <- bals, m' == m]
       (w0, w1) = (length (wanted 0), length (wanted 1))
@@ -600,7 +598,7 @@ lookahead r pool spec bals = do
   more <- forM [(0, ext), (1, chg)] $ \(m, derived) -> do
     let have = length [() | XPubBal {path = m' : _} <- bals, m' == m]
         next = take (fromIntegral r.maxGap) (drop have derived)
-    found <- (\q -> q.getBalances (map snd next)) =<< layeredRead r pool
+    found <- (pooledRead r pool).getBalances (map snd next)
     return
       . takeWhile ((== 0) . (.balance.txs))
       $ zipWith (\(n, _) b -> XPubBal {path = [m, n], balance = b}) next found

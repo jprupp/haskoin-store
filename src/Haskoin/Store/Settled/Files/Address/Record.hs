@@ -112,7 +112,7 @@
 -- what they paid to the address, and the outputs that they made and that
 -- are still unspent. The two starts then give the balance of the address
 -- with no read of a list
--- ('Haskoin.Store.Settled.Files.Address.Join.joinTotals'). The two kinds are
+-- (@joinTotals@ of the join, removed). The two kinds are
 -- not told apart by a byte of the record, which would cost 1.6 GB in the
 -- base: the manifest says which file is which.
 --

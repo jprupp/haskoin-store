@@ -38,17 +38,10 @@ module Haskoin.Store.Database.Query.Pooled
     chainRead,
     pageStart,
     From (..),
-    withSpenders,
-    summaryBalance,
     applySummary,
 
     -- * The transactions of a block
     tipBlockTransactions,
-    tipBlockTxBytes,
-    txSlices,
-    poolSpenders,
-    knownAndSpent,
-    poolBatch,
     chunksOf,
   )
 where
@@ -376,7 +369,7 @@ getManyTxData r pool hs = do
 -- two reads of the files, its bytes and its undo data, and its ids come
 -- from its record, with no hash computed. The spenders are read for the
 -- whole block at once: one multi-get of the database
--- ('Haskoin.Store.Database.Query.chainSpendersOf'), and the pool in questions of 'poolBatch'
+-- ('Haskoin.Store.Database.Query.chainSpendersOf'), and the pool in questions of @poolBatch@
 -- hashes. Read by key, a hundred transactions at a time, each piece was
 -- a read of the pool, a multi-get of the records and one of the spenders.
 --
@@ -416,7 +409,7 @@ tipBlockTransactions r pool byKey size b =
             ]
 
 -- | The spenders that the pool has for the outputs of each transaction,
--- asked in questions of 'poolBatch' hashes, or 'Nothing' if the pool has
+-- asked in questions of @poolBatch@ hashes, or 'Nothing' if the pool has
 -- the body of any of them.
 poolSpenders :: PoolReads -> [TxHash] -> IO (Maybe [IntMap.IntMap Spender])
 poolSpenders pool hs = do
@@ -535,18 +528,8 @@ getManyTxBytes r pool hs = do
 -- and the pool give to its outputs. One read of the pool, and one of the
 -- chain for what the pool does not have.
 known :: DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData)
-known r pool hs = fst <$> knownAndSpent r pool hs
-
--- | @known@, with what the one read of the pool said of the spenders of
--- the outputs of each transaction asked, by its hash, whether the pool or
--- the database has it or not: those that neither has may be settled
--- ("Haskoin.Store.Database.Query.Settled"), and their spenders in the
--- pool are then at hand, with no second question to the pool for each.
--- A transaction whose outputs the pool does not spend is not in the map.
-knownAndSpent ::
-  DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData, HashMap TxHash (IntMap.IntMap Spender))
-knownAndSpent _ _ [] = return (Map.empty, HashMap.empty)
-knownAndSpent r pool hs = do
+known _ _ [] = return Map.empty
+known r pool hs = do
   inPool <- zip hs <$> pool.bodies hs
   let unconfirmed = Map.fromList [(h, td) | (h, (Just td, _)) <- inPool]
       spent = HashMap.fromList [(h, spenders) | (h, (_, spenders)) <- inPool, not (IntMap.null spenders)]
@@ -557,7 +540,7 @@ knownAndSpent r pool hs = do
       found <- catMaybes . zipWith (fmap . (,)) rest <$> Q.retrieveManyCF r (txCF r.db) (map TxKey rest)
       -- with the spenders that blocks give to their outputs
       Map.fromList . zip (map fst found) <$> Q.withChainSpenders r found
-  return (Map.mapWithKey (withSpenders spent) (unconfirmed <> Map.mapMaybe notDeleted' chain), spent)
+  return (Map.mapWithKey (withSpenders spent) (unconfirmed <> Map.mapMaybe notDeleted' chain))
   where
     notDeleted' = notDeleted . Just
 

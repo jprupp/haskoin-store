@@ -105,7 +105,7 @@
 -- records of its blocks to the end of the file, and the next generation
 -- counts them. A store has several generations open at once, as long as
 -- views of the database name the older ones
--- ("Haskoin.Store.Settled.Generations"). A table read whole for each would
+-- (@Haskoin.Store.Settled.Generations@, removed). A table read whole for each would
 -- hold the whole chain once for each: 0.22 GB on mainnet each time. So a
 -- later table is laid on the table of an earlier generation of the same
 -- file ('blocksOnTop'): it shares that table's base, the part read whole,
@@ -121,8 +121,8 @@
 -- memory, was weighed: it saves the base's bytes from the heap but needs
 -- a binding of @mmap@, bytes over memory that the program does not own
 -- and care for a file cut under the map, and the pages that requests
--- read are in the memory of the process all the same. @docs\/tip-layer.md@
--- ("What a generation holds in memory") has the counts.
+-- read are in the memory of the process all the same. The counts were
+-- in @docs\/tip-layer.md@, removed with the readers on 2026-12-05.
 module Haskoin.Store.Settled.Files.Blocks
   ( -- * The record of a block
     BlockEntry (..),
@@ -396,7 +396,7 @@ sharedCount blocks = if blocks.own == 0 then blocks.count else blocks.own
 -- records above it, given as the bytes of the file from 'sharedCount' of
 -- the earlier table on. A fold only appends to the file, and a fold that
 -- stopped is cut back to the last settled block of its generation
--- (@undoStoppedFold@ of "Haskoin.Store.Settled.Fold"), so the records of the
+-- (@undoStoppedFold@ of @Haskoin.Store.Settled.Fold@, removed), so the records of the
 -- base are those of the file. The first record above the base must follow
 -- the last record of the base; a table of fewer blocks than the base, or
 -- bytes for fewer records than the count asks, are refused.

@@ -26,7 +26,8 @@ extra-source-files:
   # them
   - cbits/*.h
   # the block and undo files of a regtest node of Bitcoin Core, which the
-  # tests of the settled files read: test/data/regtest/README.md
+  # tests of the node's files and of the bootstrap read:
+  # test/data/regtest/README.md
   - test/data/regtest/README.md
   - test/data/regtest/generate.py
   - test/data/regtest/*.json

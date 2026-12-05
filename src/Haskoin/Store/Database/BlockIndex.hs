@@ -23,7 +23,7 @@
 --
 -- = The folder
 --
--- Every place in the database and in the settled files is in one folder
+-- Every place in the database is in one folder
 -- of the node (@docs\/shared-files.md@). 'settleBlockMode' writes it in a
 -- new database, and refuses a start that would read another folder.
 module Haskoin.Store.Database.BlockIndex
@@ -77,7 +77,7 @@ instance Exception ModeChanged where
         place m.recorded <> ",",
         "and this start would read them",
         place m.wanted <> ".",
-        "The places, and those of the settled files, are of the first folder, so the store does not start.",
+        "The places are of the first folder, so the store does not start.",
         "Nothing was changed."
       ]
         <> advice m.recorded m.wanted
@@ -119,10 +119,10 @@ getBlockFileVal r h = retrieveCF r.db (blockCF r.db) (BlockFileKey h)
 -- The bytes leave only if their header hashes to the block asked for. A
 -- store that shares its node's files records places that the node may
 -- write other blocks over after a crash (@docs\/shared-files.md@): the
--- blocks of the tip layer until the follower checks them, and for ever
+-- blocks of its chain until the follower checks them, and for ever
 -- the blocks that it took back, which no check looks at. Bytes that are
 -- not the block make the store ask where the block is now ('relocate'),
--- which starts the check of the tip layer at once, and read it there; a
+-- which starts the check of the store's chain at once, and read it there; a
 -- block that the files no longer hold is 'Nothing', as for a store without
 -- files. The check costs a double SHA-256 of 80 bytes a read, and is made
 -- for every place, durable or not, since the reader does not know which

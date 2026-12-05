@@ -3,10 +3,10 @@
 -- Podman, whose data directory is in the folder of the pod
 -- ("Haskoin.Store.Integration.Node", "Haskoin.Store.Node.WatchNodeSpec.sharedNode"):
 --
--- * a store bootstrapped in place from the folder of the running node
---   follows blocks and a reorganisation, folds only after the node's
---   flush, and serves the spent outputs of settled transactions, which
---   come from the undo records of the node's files;
+-- * a store that shares the folder of the running node follows its
+--   blocks and a reorganisation from the genesis block, and serves the
+--   spent outputs of its transactions, which come from the undo records of
+--   the node's files;
 -- * a store that follows the node from the genesis block, when the node is
 --   killed with @SIGKILL@ and makes other blocks over those that it
 --   forgot, ends as a store that never saw them;
@@ -45,23 +45,18 @@ import Haskoin
     txHash,
     txHashToHex,
   )
-import Haskoin.Store (SettledConfig (..), Store (..), StoreConfig (..), settledConfig, withStore)
-import Haskoin.Store.Bootstrap (HandOver (..), Settings (..), Source (..), bootstrap, describeFailure)
-import Haskoin.Store.Bootstrap qualified as Bootstrap
-import Haskoin.Store.Bootstrap.Node (nodeFlush)
-import Haskoin.Store.Bootstrap.NodeSpec (asked, settingsIn, varied)
+import Haskoin.Store (Store (..), StoreConfig (..), withStore)
+import Haskoin.Store.Bootstrap.NodeSpec (varied)
 import Haskoin.Store.CommandLineSpec (programPath)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Database.Types (SettledVal (..))
-import Haskoin.Store.EndToEndSpec (valkey, valkeyURL)
+import Haskoin.Store.Integration.Valkey (redisContainer)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.IntegrationSpec (Server, difference, getJSON, listening, storeConfig, webConfig)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.WatchNodeSpec (sharedNode)
 import Haskoin.Store.Web (runWebSocket)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
@@ -89,8 +84,8 @@ spec = do
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
     let on what = describe (what <> ", on " <> name kind)
         run test = either pendingWith (const (test kind)) usable
-    on "A store bootstrapped in place from the folder of a running node" $
-      it "follows blocks and a reorganisation, folds after the node's flush, serves spent outputs of its undo files" $
+    on "A store that shares the folder of a running node" $
+      it "follows blocks and a reorganisation, serves spent outputs of its undo files" $
         run inPlace
     on "A store that shares the files of a node killed with SIGKILL" $
       it "ends as a store that never saw the blocks that the node forgot" $
@@ -102,38 +97,24 @@ spec = do
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
 
--- | The fold depth and the interval of the folds of the stores of these
--- tests: the least depth, so that a hundred blocks make a fold.
-depth, every :: BlockHeight
-depth = 100
-every = 10
-
 -------------------------------------------------------------------------------
--- A bootstrap in place, then the tip
+-- The folder of a running node
 -------------------------------------------------------------------------------
 
 inPlace :: NodeKind -> IO ()
-inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis"] $ \p node dir blocks -> do
+inPlace kind = withChain "shared-boot" kind [] [valkey "redis"] $ \p node dir blocks -> do
   ensureWallet node
   let net = nodeNetwork kind
   void (varied kind node)
   miner <- getNewAddress node
   void (generateTo node 8 miner)
-  let flush = nodeFlush node.rpcConfig
-      folder = SharedFolder {blocks, index = blocks </> "index"}
-      out = dir </> "store"
-      settings = (settingsIn net blocks out (asked net node)) {Bootstrap.source = NodeFolder folder flush}
-  handOver <- either (fail . describeFailure) pure =<< bootstrap settings (\_ -> pure ())
   (logger, logged) <- keeping
   let cfg =
-        (storeConfig net logger out (valkeyURL p "redis") node)
-          { db = settings.dbDir,
-            settled = Just (settledConfig settings.indexDir) {depth, every},
-            follow = Just (followReading blocks node)
+        (storeConfig net logger (dir </> "store") (valkeyURL p "redis") node)
+          { follow = Just (followReading blocks node)
           }
   showingLog logged $ served logger cfg $ \store server -> do
     waitBest store =<< bestOf node
-    fmap (.height) <$> Q.getSettled store.db `shouldReturn` Just handOver.height
     -- a payment, and a branch of two blocks that the node leaves for four
     to <- getNewAddress node
     void (sendTo node to 350000)
@@ -143,23 +124,9 @@ inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis
     void (sendTo node to 450000)
     right <- generateTo node 4 miner
     waitBest store =<< hashOf (last right)
-    -- the blocks of a fold: it waits for the node to flush the places of
-    -- the blocks that it would take. A fold is weighed after each block
-    -- against the tip of the fleet too, which can be a block behind: one
-    -- block at a time, until the store says so
+    -- every transaction of the chain, with the outputs that it spends
     top <- heightOf node =<< bestOf node
-    more <- generateTo node (fromIntegral (handOver.height + depth + every - top)) miner
-    waitBest store =<< hashOf (last more)
-    let waiting = any ("the fold goes on after the node's next flush" `C.isInfixOf`) <$> logged
-    blocksUntil node store miner waiting
-    fmap (.height) <$> Q.getSettled store.db `shouldReturn` Just handOver.height
-    -- the node flushes; at its next block the fold goes on
-    flush `shouldReturn` Right ()
-    blocksUntil node store miner (maybe False ((> handOver.height) . (.height)) <$> Q.getSettled store.db)
-    settled <- waitSettledAbove store handOver.height
-    -- every transaction of the settled blocks, those of the bootstrap and
-    -- those of the fold, with the outputs that it spends
-    spentServed node server settled.height
+    spentServed node server top
 
 -- | Every transaction of the blocks up to a height but the coinbases is
 -- served with the amount and the script of each output that it spends,
@@ -226,8 +193,10 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
   ensureWallet node
   let net = nodeNetwork kind
       -- Bitcoin Core leaves a file of 64 KiB (-fastprune) after about 255
-      -- blocks: the blocks that it forgets cross into the next file
-      (early, late) = (150, 60)
+      -- blocks: the blocks that it forgets cross into the next file. It
+      -- forgets six, the deepest reorganisation that a store follows
+      -- ('Haskoin.Store.Follow.reorgWindow')
+      (early, late) = (151, 6)
   miner <- getNewAddress node
   void (generateTo node 101 miner)
   (logger, logged) <- keeping
@@ -268,7 +237,7 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
     top <- hashOf (last new)
     -- the new blocks are where the forgotten ones were, the same size: a
     -- forgotten block asked for at once, maybe before the store has
-    -- checked its tip layer, and after, when it is off the chain and no
+    -- checked its chain, and after, when it is off the chain and no
     -- check looks at it, is the block or an error, never other bytes
     neverOther server lostBlocks
     waitBest store top
@@ -472,19 +441,6 @@ neverOther server blocks = do
       Object o -> concatMap strings (toList o)
       _ -> []
 
--- | Makes blocks one at a time, each taken in by the store, until a test
--- holds a second after one: ten blocks at most.
-blocksUntil :: Node -> Store -> Text -> IO Bool -> IO ()
-blocksUntil node store to holds = go (10 :: Int)
-  where
-    go n = do
-      threadDelay 1000000
-      done <- holds
-      unless done $ do
-        when (n <= 0) $ expectationFailure "Ten blocks did not make the store do what the test waits for"
-        mapM_ (waitBest store <=< hashOf) . take 1 . reverse =<< generateTo node 1 to
-        go (n - 1)
-
 -- | Waits until the store has a block as its best.
 waitBest :: Store -> BlockHash -> IO ()
 waitBest store h = go (960 :: Int)
@@ -495,19 +451,6 @@ waitBest store h = go (960 :: Int)
         when (n <= 0) $ expectationFailure ("The store did not reach block " <> T.unpack (blockHashToHex h))
         threadDelay 250000
         go (n - 1)
-
--- | Waits until the store has folded above a height, and gives its
--- settled block.
-waitSettledAbove :: Store -> BlockHeight -> IO SettledVal
-waitSettledAbove store height = go (480 :: Int)
-  where
-    go n =
-      Q.getSettled store.db >>= \case
-        Just s | s.height > height -> return s
-        _ -> do
-          when (n <= 0) $ expectationFailure ("The store did not fold above height " <> show height)
-          threadDelay 250000
-          go (n - 1)
 
 bestOf :: Node -> IO BlockHash
 bestOf node = hashOf =<< bestBlockHash node
@@ -543,3 +486,19 @@ chunksOf :: Int -> [a] -> [[a]]
 chunksOf n = \case
   [] -> []
   xs -> take n xs : chunksOf n (drop n xs)
+
+-- | A Valkey of the pod under a name of its own: 'redisContainer' on
+-- another socket.
+valkey :: String -> ContainerSpec
+valkey name =
+  redisContainer
+    { name,
+      command = [if arg == socketInside "redis" then socketInside name else arg | arg <- redisContainer.command],
+      endpoints = [Native name]
+    }
+
+-- | The URL of a Valkey of the pod, as the store reads it.
+valkeyURL :: Pod -> String -> String
+valkeyURL p name = case address p name of
+  UnixSocket path -> "unix:" <> path
+  TcpPort host port -> "redis://" <> host <> ":" <> show port

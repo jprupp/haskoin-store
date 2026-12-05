@@ -108,7 +108,6 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
 | Formats         | JSON                                                                                         |
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
-| Bootstrap       | A new store built from the node's block files in about an hour, its coins checked against the node ([The bootstrap build](#the-bootstrap-build)) |
 | Operations      | Health check, StatsD metrics, RocksDB memory limits, its own node and Valkey in rootless Podman |
 
 ### What is not included
@@ -288,7 +287,7 @@ node still takes RPC connections from its own loopback only, and the
 published port reaches it through a relay of the container's entry
 point. The two variables are an error with a node of yours, as `--peer`
 is. It keeps an index of coin statistics (`-coinstatsindex=1`), for the
-bootstrap of an empty database.
+bootstrap ([The bootstrap build](#the-bootstrap-build)).
 
 **A node loaded from a snapshot.** A Bitcoin Core that runs from an
 assumeutxo snapshot (`loadtxoutset`) that it has not checked yet does not
@@ -297,11 +296,10 @@ refuses to follow it, and says to start once `getchainstates` shows one
 chain state, validated.
 
 **The data** goes in a directory named after the network inside `--dir`:
-the database in `db`, the settled files of a bootstrap in `settled`, and
-the data and sockets of the store's containers (`node`, `valkey`, `run`,
-`work`). So the stores of two networks share nothing, and two stores on
-one network's folder are refused: the second stops before it starts
-anything. The node must run on this machine: the store reads its block
+the database in `db`, and the data and sockets of the store's containers
+(`node`, `valkey`, `run`, `work`). So the stores of two networks share
+nothing, and two stores on one network's folder are refused: the second
+stops before it starts anything. The node must run on this machine: the store reads its block
 files where they are, keeps none of its own, and does not start if it
 cannot read them ([Shared block files](#shared-block-files)).
 
@@ -309,29 +307,17 @@ cannot read them ([Shared block files](#shared-block-files)).
 answers on port 6379 of this machine, and anything else on that port is
 an error; else the store's own Valkey ([Redis: the fleet](#redis-the-fleet)).
 
-**An empty database** (no best block) is built by the bootstrap
-([The bootstrap build](#the-bootstrap-build)), in the store's own
-process, before the store follows its node: an hour on the main network,
-where following from the genesis block takes days. The node must be out
-of its initial block download, so the store waits for that first, which
-for its own node is the whole first sync; meanwhile, and during the
-bootstrap, `/health` answers 503 and says what the store is doing, and
-every other route answers 503 (`behind-fleet`). A chain no longer than
-the bootstrap's margin, 100 blocks, has nothing to settle: the store
-follows it from the genesis block. A database that has data is never
-built again by itself, however far behind: the store catches up block by
-block. The bootstrap checks its coins against the node's index of coin
-statistics, which the store's own node keeps (`-coinstatsindex=1`); a
-node of yours without it is refused, with the line to add to its
-`bitcoin.conf`. A bootstrap that stops, or a store killed during one,
-goes on from its last step at the next start (`Haskoin.Store.Prepare`).
-
-The program `haskoin-store-bootstrap` runs the same code, with the same
-checks and the same files, for an operator who wants to run it apart:
-with options of its own (cores, memory, a folder for its temporary
-files), and with less memory than in the store, whose runtime keeps more
-for new objects. It finds its node as the store does, and needs a node
-that runs.
+**An empty database** (no best block) is filled by following the node
+from the genesis block, one block after the other: a few minutes on a
+test network, days on the main network. The node must be out of its
+initial block download, so the store waits for that first, which for its
+own node is the whole first sync; meanwhile `/health` answers 503 and
+says what the store is doing, and every other route answers 503
+(`behind-fleet`). The store keeps every index of the whole chain in its
+database. A data directory that holds a `settled` folder was made by a
+bootstrap for an older store, which read the flat files of that folder:
+this store refuses it at the start, and says to delete the folders `db`
+and `settled` of the network and start again (`Haskoin.Store.Prepare`).
 
 For a big public deployment, also set `MALLOC_ARENA_MAX=2` to keep glibc
 from fragmenting RocksDB's memory.
@@ -635,8 +621,6 @@ values.
 | `--own-node` | `OWN_NODE` | off | Run the store's own node, and look for no node of the user's: for another network than the node of the machine. Refused with `--node-rpc` |
 | `--peer` | `PEERS` | none | `HOST`, `HOST:PORT`, `[IPV6]` or `[IPV6]:PORT`: a peer of the store's own node, which then connects to its peers alone and publishes no port. Repeat it for more; the variable takes several, apart by commas. Refused with a node of the user's, whose peers are its own ([docs/containers.md](docs/containers.md#peers-the-users-own-nodes-only)) |
 | | `NODE_RPC_USER`, `NODE_RPC_PASSWORD` | none | Both, or neither: publish the RPC of the store's own node on `127.0.0.1`, at the network's RPC port, for these credentials, for your own tools. An error with a node of yours, whose RPC is its own |
-| `--fold-depth` | `FOLD_DEPTH` | `144` | For a store started from a bootstrap: blocks the tip layer keeps above the settled files, the deepest reorganisation it follows; 100 at least ([docs/tip-layer.md](docs/tip-layer.md)) |
-| `--fold-every` | `FOLD_EVERY` | `6` | For a store started from a bootstrap: blocks that each fold moves into the settled files |
 
 ### Web server and limits
 
@@ -764,7 +748,7 @@ of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
 | `ok` | Every check passes |
 
 Before the store follows its node, while it waits for the node's initial
-block download or builds an empty database by the bootstrap, `/health`
+block download, `/health`
 answers 503 with `zmq` false, `synced` as the node last said, and `stop`
 saying what the store is doing ([Running](#running), the empty database).
 
@@ -878,7 +862,7 @@ and the rest for compactions. `--background-jobs` sets another number, and
   each compaction has one thread.
 
 - **When it helps:** a backlog of compactions on a machine whose disk and
-  cores have room: the first sync, or the hours after a bootstrap. One
+  cores have room: the first sync. One
   thread compacts about 90 MiB a second if the disk keeps up.
 - **When it does not:** on a disk that is already the limit. Measured on a
   store of Bitcoin on a SATA SSD, the one compaction thread was on a core a
@@ -975,10 +959,9 @@ curl -N localhost:3000/events              # stream of new blocks and txs
   API (`/blockchain/rawblock/:block`, `/blockchain/block-height/:height`).
   The first byte leaves sooner and the server holds two hundred
   transactions, not the whole answer. A block is the exception: its
-  transactions are read with one read of the block, from the settled
-  files or from the block files, and then sent a hundred at a time, so
-  the server holds the block (`docs/settled-api.md`, "The transactions
-  of a block"). These answers have no
+  transactions are read with one read of the block, from the node's
+  block files, and then sent a hundred at a time, so the server holds
+  the block. These answers have no
   `Content-Length`. What can refuse a request is checked before the first
   byte; a failure after it ends the answer before it is complete. Lists
   that the client names, such as `/transactions?txids=`, are read whole
@@ -1177,10 +1160,13 @@ full node ─────────────► follower ──► RocksDB 
   Redis; RocksDB has no mempool of its own.
 - **Reorganisations** are the node's: the follower takes back blocks until
   its tip is on the node's chain, then imports the node's blocks. It
-  stops, and fails `/health`, if the node is on another network or
-  pruned, if the node's chain leaves the settled block (which the store
-  cannot take back), or if the node gives bytes that are not the block
-  asked for ([docs/node.md](docs/node.md), "What stops the store").
+  follows a reorganisation of six blocks at most: when the node's best
+  chain leaves the store's block six below its tip, the store takes
+  nothing back, stops, and says that it must be built again (stop it,
+  delete its database, start it). It also stops, and fails `/health`, if
+  the node is on another network or pruned, or if the node gives bytes
+  that are not the block asked for ([docs/node.md](docs/node.md), "What
+  stops the store").
 - The **web server** answers from the view of RocksDB at the fleet tip,
   with the fleet's pool in Redis on top, and xpubs from their cache in
   Redis.
@@ -1356,22 +1342,16 @@ holds the node's best block, and its block index is beside it).
   [The node](#the-node). A node on another machine meets the same
   refusal: the store does not ask where the node is, only whether its
   files are found and can be read.
-- **The bootstrap reads the same files**: `haskoin-store-bootstrap
-  --node-blocks` builds the store from the node's folder in place, and the
-  store then follows the node from the same files (below).
 - **The folder is kept**: the database records it at the first start,
   and a start that would read another folder is refused with what to do
   (name the recorded folder with `--node-blocks` if it is still the
-  node's, or bootstrap a new database).
+  node's, or build a new database).
 - **What can move**: a node that is killed writes again, after it starts,
-  the blocks that it had not flushed, at other places. The store folds a
-  block into its settled files only once the node has flushed its places
-  (Bitcoin Core and Bitcoin Cash Node flush about once an hour); until
-  then the block is served from the tip layer, and when the node starts
-  again the store checks where its files hold each block of the tip layer,
-  and records the new places. A settled block that moved, or a file
-  shorter than what the node had flushed, stops the store for good: the
-  node's files were replaced, and only a new bootstrap mends that.
+  the blocks that it had not flushed, at other places. When the node
+  starts again the store checks where its files hold each block of its
+  chain, and records the new places. A file shorter than what the node
+  had flushed stops the store for good: the node's files were replaced,
+  and only a new database mends that.
 
 `docs/shared-files.md` has the design, what was observed of both nodes
 after a crash, and every case that stops the store.
@@ -1392,9 +1372,15 @@ the peak memory.
 
 ### The bootstrap build
 
-A new store does not have to download the chain. `haskoin-store-bootstrap`
-builds one from the `blocks` folder of a node on the same machine, while
-the node runs:
+**The store does not use the bootstrap at the moment.** A new store
+follows its node from the genesis block ([Running](#running)). The
+program `haskoin-store-bootstrap` and its code stay, tested, for a later
+version, in which the bootstrap will write the store's database itself;
+the store of this version refuses a data directory that a bootstrap made.
+What follows describes the program as it is.
+
+`haskoin-store-bootstrap` builds the indexes of a chain from the `blocks`
+folder of a node on the same machine, while the node runs:
 
 ```
 NODE_RPC=http://user:password@127.0.0.1:8332 \
@@ -1403,8 +1389,7 @@ NODE_RPC=http://user:password@127.0.0.1:8332 \
 ```
 
 It reads the node's block and undo files where they are, and copies
-nothing: the store that follows the node then reads the same files
-([Shared block files](#shared-block-files)). It reads every block on
+nothing. It reads every block on
 every core, in no order, and writes the *settled files*: flat files with
 the place of every transaction, the spender of every output, the
 transaction ids and the record of every address. Then it reads the blocks
@@ -1413,11 +1398,6 @@ their amounts, compares both with what the node says of its own coins at
 that height (`gettxoutsetinfo none HEIGHT`), and only then writes them to
 the database, with the place of every block.
 
-- **What it gives**: a store that answers from the settled files for the
-  history, and from its database for the blocks above them (the tip
-  layer). Start `haskoin-store` on the same `--dir`, following the same
-  node ([docs/settled-api.md](docs/settled-api.md) says what the settled
-  files cannot answer yet).
 - **What it checks**: the merkle root of every block, that every input
   spends an output that exists and is spent once, that each undo record
   is that of its block and agrees with the outputs, and the count and the
@@ -1433,7 +1413,7 @@ the database, with the place of every block.
 - **What it writes**: the settled files and the database, in `--dir`,
   and temporary files in `--build-dir`. Nothing in the node's folder, and
   no block file: the database names the places of the blocks in the
-  node's files, so the store that follows must read the same folder.
+  node's files.
 
 Without `--node-rpc` the program does not start: it needs the node to
 find and check its folder, to flush it, and to check the coins.
@@ -1462,14 +1442,13 @@ is trusted, what was measured, and what is not written yet.
 
 ### A database of another version
 
-This is version 27 of the database, which records the node's folder
-whose block files the store reads (`docs/shared-files.md`), without the
-two column families of the mempool of Store 2. **The
+This is version 28 of the database, which records the node's folder
+whose block files the store reads (`docs/shared-files.md`), and keeps
+every index of the chain: no flat files of a bootstrap beside it. **The
 store converts no database of another version**: it refuses one when it
 starts, says so, and leaves it as it was. Remove the database folder, or
 point the store at a new data directory (`--dir`), and make the store
-again with `haskoin-store-bootstrap` or by letting it sync. The data model
-is going to change a lot, and a store is made again in about an hour.
+again by letting it sync. The data model is going to change a lot.
 
 ### Tokens
 
@@ -1539,7 +1518,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 
 | Module | What it does |
 | --- | --- |
-| `Haskoin.Store.BlockStore.Import` | The importer that the follower writes blocks with: the import, its metrics, the fold of the settled files |
+| `Haskoin.Store.BlockStore.Import` | The importer that the follower writes blocks with: the import and its metrics |
 | `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
 | `Haskoin.Store.Follower` | The follower: the walk on events, its stops, and the chain that the web server reads |
 | `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
@@ -1548,7 +1527,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Node.Rpc` | Where the node's RPC is, the store's words for a call that failed, the methods that haskoin-core's client lacks, and the lists of the methods that the store and the bootstrap call; the clients themselves are haskoin-core's (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`) |
 | `Haskoin.Store.Node.Locate` | Where the block files of the store's node are, and whether the store can read them: the rule, pure, and the check of a folder |
 | `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
-| `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved, what may be folded |
+| `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved |
 | `Haskoin.Store.Node.Spends` | The coins that a block spends, as the store's database holds them as of the block's parent: what tells the block's undo record in the node's files from a sibling's |
 | `Haskoin.Store.Manager.Files` | Where a store reads its blocks, decided at its start, and the start of the watch |
 | `Haskoin.Store.Logic` | The rules that import and revert blocks, which check nothing of the chain |
@@ -2074,12 +2053,12 @@ The resident memory of the store is its GHC heap plus RocksDB.
   the copying one did a little better. `GHCRTS=--nonmoving-gc` selects it.
 - If you build the store some other way, pass
   `+RTS -A64m --disable-delayed-os-memory-return -RTS` yourself.
-- **The watch of the node's files** holds the blocks and the undo records
-  that the node wrote after the settled block and that the store has not
-  taken in, and nothing below it (`docs/shared-files.md`). Its first walk
-  reads the settled block's file from its first byte, which on a chain of
-  small blocks is hundreds of thousands of records: 95 MB at the start
-  for 301,000 records, given back at the next major collection.
+- **The watch of the node's files** holds the records of the node's
+  files that the store has not taken in or checked yet
+  (`docs/shared-files.md`). Its first walk reads every file from its
+  first byte, which on a chain of small blocks is hundreds of thousands
+  of records: 95 MB at the start for 301,000 records, given back at the
+  next major collection.
 - **`rts.live_bytes`** is the live heap after the major collections of
   the second, and `rts.heap_bytes` what the heap holds from the system.
 - **A quiet store collects as an idle program.** GHC collects the whole
@@ -2427,14 +2406,6 @@ allocation area of the store with `-A64m`.
 imports a full block with the block files and without them, and times
 the raw block of `/block/:hash/raw` from the files and from the database
 (`docs/block-files.md`).
-
-`haskoin-store-bench settled-reads bootstrap NODE STORE MARGIN` and
-`haskoin-store-bench settled-reads measure STORE ROUNDS`
-(`bench/SettledReads.hs`) bootstrap a store from the block files that
-`bootstrap-chain` writes, and time the reads of a request below the fold
-height, with their read calls and their questions to the pool: the
-searches by time, transactions by id, balances, unspent outputs and
-short ids (`docs/settled-api.md`).
 
 `haskoin-store-bench merge [KEYS [READS [CACHE_MIB [DIR]]]]`
 (`bench/Merge.hs`) times what the merge records of blocks cost the readers

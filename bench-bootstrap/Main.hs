@@ -27,47 +27,17 @@
 -- them are. The signatures are random bytes of the size of a real one: the
 -- bootstrap runs no script. Files roll at 128 MiB, as the node's.
 --
--- Two more commands measure a fold of the tip layer (@docs\/tip-layer.md@,
--- "The fold") on such a chain, once it is bootstrapped: @fold-prepare@
--- takes over and imports the blocks above the end height, without
--- validation; @fold@ folds so many of them, in a process of its own, and
--- prints its seconds and the most memory of the process.
---
--- @block-read@ times the transactions of a block, as the routes
--- @\/transactions\/block\/:hash@ and its raw form read them
--- ('Haskoin.Store.Common.getBlockTransactions',
--- 'Haskoin.Store.Common.getBlockTxBytes'), against the reads by key of
--- before, for the largest settled block and the largest block of the tip
--- layer of a store that @fold-prepare@ left: the median of so many rounds,
--- and the read calls of the process for one (@syscr@ of
--- @\/proc\/self\/io@). The JSON and the bytes of both must be the same.
--- It then times @\/transactions?txids=@ ('Haskoin.Store.Common.getTransactions')
--- for 1,000 and for 6,000 transactions of the settled block, whose JSON
--- must be that of the same transactions read once.
---
--- The histories of busy addresses (@docs\/settled-api.md@, "The history of
--- an address"): @busy@ writes a chain as the first command does, but for
--- the outputs of its transactions. The third output of every transaction
--- pays one address, so that address has a transaction for each of the
--- chain; the first two pay two of ten other addresses, which then share
--- most of their transactions. @bootstrap@ bootstraps a store from such a
--- folder without a node, as a test does, and @address-read@ times the
--- history of the busy address and of the ten, at offsets of 0 to 50,000,
--- and the count of their transactions
--- ('Haskoin.Store.Common.getAddressesTxs',
--- 'Haskoin.Store.Common.getAddressesTxCount'), through the queries of a
--- request, with the read calls of the process. It prints a digest of each
--- answer: the answers of two builds of the store are compared by them.
+-- @busy@ writes a chain as the first command does, but for the outputs of
+-- its transactions. The third output of every transaction pays one
+-- address, so that address has a transaction for each of the chain; the
+-- first two pay two of ten other addresses, which then share most of their
+-- transactions. @bootstrap@ bootstraps a store folder from such a folder
+-- without a node, as a test does, and prints its seconds.
 module Main (main) where
 
-import Control.Exception (bracket, evaluate)
-import Control.Monad (foldM, foldM_, forM, forM_, unless, when)
-import Data.Aeson.Encoding (encodingToLazyByteString, list)
-import Data.List (isPrefixOf, sort)
-import Data.Maybe (catMaybes)
+import Control.Monad (foldM, forM_, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.ByteString.Char8 qualified as B8
 import Data.ByteString.Builder (toLazyByteString, word64LE)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -88,47 +58,14 @@ import Haskoin
     buildMerkleRoot,
     decodeCompact,
     headerHash,
-    scriptToAddressBS,
     sha256,
     txHash,
   )
 import GHC.Clock (getMonotonicTime)
-import Haskoin.Store.BlockNode qualified as Store
-import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.Bootstrap qualified as Bootstrap
-import Haskoin.Store.Common (Limits (..), StoreRead (..), blockBytePieces, blockTxPieces, getTransactions)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
-import Haskoin.Store.Data (BlockData (..))
-import Database.RocksDB.Query (retrieve)
-import Haskoin.Store.Database.Types (BlockFileVal (..), BlockMode (..), BlockModeKey (..))
-import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (emptyPool)
-import Haskoin.Store.Database.Query.Settled (settledRead)
-import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
-import Haskoin.Store.Database.Types (SettledVal (..))
-import Haskoin.Store.Database.Writer (runWriter)
-import Haskoin.Store.Logic (importBlockAt)
-import Haskoin.Store.Settled.Node.BlocksFolder
-  ( BlocksFolder (..),
-    Kind (..),
-    Survey (..),
-    openBlocksFolder,
-    surveyFolder,
-    withNodeFile,
-  )
-import Haskoin.Store.Settled.Generations (closeGenerations, generationAt, newGenerations)
-import Haskoin.Store.Settled.Files.Blocks (BlockEntry (..))
-import Haskoin.Store.Settled.Join (baseBytes, recentBytes)
-import Haskoin.Store.Settled.Read (Generation (..))
-import Haskoin.Store.Settled.Read.Confirmed (Confirmed (..))
-import Haskoin.Store.Settled.Read.Index (Index (..))
-import Haskoin.Store.TipLayer.Fold (finishJoin, foldStore, prepareJoin)
-import Haskoin.Store.TipLayer.Start (takeOver)
-import Haskoin.Util.Marshal (MarshalJSON (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
-import Haskoin.Store.NodeFiles.ChainMap (ChainBlock (..), LinkedBlock (..), bestChain, chainBlocks)
-import Haskoin.Store.NodeFiles (Place (..), blockRecordBytes, readBlock, undoRecordBytes)
+import Haskoin.Store.NodeFiles (blockRecordBytes, undoRecordBytes)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.Environment (getArgs)
 import System.Exit (die)
@@ -173,144 +110,15 @@ main =
     ["busy", path, blockCount, perBlock]
       | Just n <- readMaybe blockCount, Just t <- readMaybe perBlock -> run Busy path n t
     ["bootstrap", store, node, margin] | Just m <- readMaybe margin -> bootstrapStore store node m
-    ["address-read", store, rounds] | Just n <- readMaybe rounds -> addressRead store n
-    ["fold-prepare", store, node] -> foldPrepare store node
-    ["fold", store, blockCount] | Just n <- readMaybe blockCount -> foldMeasure store n
-    ["join", store] -> joinMeasure store
-    ["block-read", store, rounds] | Just n <- readMaybe rounds -> blockRead store n
     _ ->
       die . unlines $
         [ "usage: bootstrap-chain FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
           "       bootstrap-chain busy FOLDER BLOCKS TRANSACTIONS-A-BLOCK",
-          "       bootstrap-chain bootstrap STORE-FOLDER NODE-BLOCKS-FOLDER MARGIN",
-          "       bootstrap-chain address-read STORE-FOLDER ROUNDS",
-          "       bootstrap-chain fold-prepare STORE-FOLDER NODE-BLOCKS-FOLDER",
-          "       bootstrap-chain fold STORE-FOLDER BLOCKS",
-          "       bootstrap-chain join STORE-FOLDER",
-          "       bootstrap-chain block-read STORE-FOLDER ROUNDS"
+          "       bootstrap-chain bootstrap STORE-FOLDER NODE-BLOCKS-FOLDER MARGIN"
         ]
 
--- | The database of a bootstrapped store (the folder of its network, with
--- @db@ and @settled@), which reads the blocks in the node's folder that
--- it records, and that folder.
-withStore :: FilePath -> (DatabaseReader -> FilePath -> IO a) -> IO a
-withStore store go =
-  withLayeredReader btcRegTest 20 20 (store </> "db") True none none none none none none $ \reader -> do
-    blocks <-
-      retrieve reader.db BlockModeKey >>= \case
-        Just (SharedFilesMode blocks _) -> pure blocks
-        Nothing -> die "the database records no folder of block files: no bootstrap made it"
-    bracket (openNodeReader btcRegTest blocks >>= either (die . show) pure) closeBlockReader $ \files ->
-      go reader {blockFiles = Just files} blocks
-  where
-    none = Nothing
-
-quiet :: Logger
-quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
-
--- | Takes over from the bootstrap, and imports the blocks of the node's
--- folder above its end height, without validation, with the places of
--- their records, as the follower of a store imports them.
-foldPrepare :: FilePath -> FilePath -> IO ()
-foldPrepare store node = do
-  folder <- openBlocksFolder btcRegTest node
-  survey <- either (die . show) pure =<< surveyFolder 2 folder
-  let chain = chainBlocks (bestChain survey.tree survey.pairing)
-  withStore store $ \db _ -> do
-    taken <-
-      runWriter btcRegTest db quiet (`takeOver` (store </> "settled")) >>= maybe (die "nothing to take over") pure
-    top <- Q.getBlock db taken.hash >>= maybe (die "no block of the end height") pure
-    started <- getMonotonicTime
-    let next work b = do
-          raw <- withNodeFile folder BlockFile b.block.place.file $ \file ->
-            readBlock folder.key file b.block.place b.block.hash
-          block <- either die pure raw
-          let work' = work + Store.headerWork block.header
-              n = Store.BlockNode block.header b.block.height work'
-              places = BlockFileVal {block = b.block.place, undo = b.undo}
-          _ <- runWriter btcRegTest db quiet (\w -> importBlockAt w block n places)
-          pure work'
-    foldM_ next top.work [b | b <- chain, b.block.height > taken.height]
-    done <- getMonotonicTime
-    hPutStrLn stderr (printf "imported the blocks above %d in %.1f s" taken.height (done - started))
-
--- | Times the transactions of the largest settled block and of the
--- largest block of the tip layer, read once and read by key: see the head
--- of the module.
-blockRead :: FilePath -> Int -> IO ()
-blockRead store rounds = withStore store $ \db blocks -> do
-  now <- Q.getSettled db >>= maybe (die "no settled files") pure
-  gens <- newGenerations btcRegTest (store </> "settled") blocks
-  generation <- generationAt gens now.generation
-  best <- Q.getBestBlock db >>= maybe (die "no best block") pure
-  top <- Q.getBlock db best >>= maybe (die "no best block data") pure
-  let q = settledRead generation now.height db emptyPool
-      count h = maybe 0 (\e -> e.txCount) (generation.chain.entryAt h)
-      settledTop = snd (maximum [(count h, h) | h <- [1 .. now.height]])
-  settledBlock <- blockAt q settledTop
-  tips <- mapM (blockAt q) [now.height + 1 .. top.height]
-  let tipBlock = snd (maximum [(length b.txs, b) | b <- tips])
-  forM_ [("settled", settledBlock), ("tip layer", tipBlock)] $ \(name, b) -> do
-    let byKey = concat <$> mapM snd (blockTxPieces q 100 b)
-        once = concat <$> (mapM snd =<< q.getBlockTransactions 100 b)
-        rawByKey = concat <$> mapM snd (blockBytePieces q 100 b)
-        rawOnce = concat <$> (mapM snd =<< q.getBlockTxBytes 100 b)
-    hPutStrLn stderr (printf "%s block at %d: %d transactions" name b.height (length b.txs))
-    bOnce <- measure "JSON, read once" (json <$> once)
-    dOnce <- measure "raw, read once" (B.concat <$> rawOnce)
-    aByKey <- measure "JSON, by key" (json <$> byKey)
-    cByKey <- measure "raw, by key" (B.concat <$> rawByKey)
-    hPutStrLn stderr (printf "  %d bytes of JSON, %d raw" (B.length aByKey) (B.length cByKey))
-    when (aByKey /= bOnce || cByKey /= dOnce) (die ("the reads differ for the " <> name <> " block"))
-  -- the route /transactions?txids= on the settled block: one request for
-  -- so many of its transactions, read by key; the JSON must be that of
-  -- the same transactions read once
-  hPutStrLn stderr "settled block, /transactions?txids= (getTransactions):"
-  whole <- concat <$> (mapM snd =<< q.getBlockTransactions 100 settledBlock)
-  forM_ [1000, 6000] $ \n -> do
-    found <- measure (printf "%d txids" n) (json . catMaybes <$> getTransactions q (take n settledBlock.txs))
-    when (found /= json (take n whole)) (die (printf "the transactions of %d ids differ" n))
-  closeGenerations gens
-  where
-    json = BL.toStrict . encodingToLazyByteString . list (marshalEncoding btcRegTest)
-    line what (reads', times) = printf "  %-22s %10.1f ms %8d read calls" (what :: String) (median times) reads'
-    measure what act = do
-      (x, reads', times) <- timed rounds act
-      hPutStrLn stderr (line what (reads', times))
-      pure x
-    blockAt q h = do
-      hashes <- q.getBlocksAtHeight h
-      case hashes of
-        hash : _ -> q.getBlock hash >>= maybe (die ("no block at " <> show h)) pure
-        [] -> die ("no block at " <> show h)
-    -- the result of an action, the read calls of its first run, and the
-    -- milliseconds of each run
-    timed n act = do
-      before <- readCalls
-      first' <- act >>= \x -> B.length x `seq` pure x
-      after <- readCalls
-      times <- forM [1 .. n] $ \_ -> do
-        started <- getMonotonicTime
-        x <- act
-        _ <- evaluate (B.length x)
-        done <- getMonotonicTime
-        pure ((done - started) * 1000)
-      pure (first', after - before, times :: [Double])
-
--- | The median of times.
-median :: [Double] -> Double
-median xs = case drop (length xs `div` 2) (sort xs) of
-  x : _ -> x
-  [] -> 0
-
--- | The read calls of the process so far (@syscr@ of @\/proc\/self\/io@).
-readCalls :: IO Int
-readCalls = do
-  io <- readFile "/proc/self/io"
-  length io `seq` pure (sum [read n | l <- lines io, ["syscr:", n] <- [words l]])
-
--- | Bootstraps a store in a folder (@db@ and @settled@, as 'withStore'
--- reads them) from a folder of block files, without a node: the coins are
+-- | Bootstraps a store in a folder (@db@ and @settled@)
+-- from a folder of block files, without a node: the coins are
 -- not compared with anyone's, as in a test.
 bootstrapStore :: FilePath -> FilePath -> Int -> IO ()
 bootstrapStore store node margin = do
@@ -342,83 +150,6 @@ bootstrapStore store node margin = do
   handOver <- either (die . Bootstrap.describeFailure) pure result
   done <- getMonotonicTime
   hPutStrLn stderr (printf "bootstrapped to height %d in %.1f s" handOver.height (done - started))
-
--- | Times the history and the count of transactions of the busy address
--- and of the ten shared ones of a chain of @busy@, through the queries of
--- a request: see the head of the module. A store that the bootstrap left
--- takes over first, with nothing in its tip layer.
-addressRead :: FilePath -> Int -> IO ()
-addressRead store rounds = withStore store $ \db blocks -> do
-  _ <- runWriter btcRegTest db quiet (`takeOver` (store </> "settled"))
-  now <- Q.getSettled db >>= maybe (die "no settled files") pure
-  gens <- newGenerations btcRegTest (store </> "settled") blocks
-  generation <- generationAt gens now.generation
-  busy <- addressOf busyScript
-  shared <- mapM (addressOf . sharedScript) [0 .. 9]
-  let q = settledRead generation now.height db emptyPool
-      page offset = Limits {limit = 100, offset, start = Nothing}
-  forM_ [("1 address", [busy]), ("10 addresses", shared)] $ \(name, as) -> do
-    hPutStrLn stderr (name <> ":")
-    forM_ [0, 1000, 10000, 50000] $ \offset ->
-      measure (printf "page at offset %d" offset) (show <$> q.getAddressesTxs as (page offset))
-    measure "count of transactions" (show <$> q.getAddressesTxCount as)
-  closeGenerations gens
-  where
-    addressOf script = either (die . ("no address: " <>)) pure (scriptToAddressBS btcRegTest script)
-    measure :: String -> IO String -> IO ()
-    measure what act = do
-      before <- readCalls
-      first' <- act >>= \x -> evaluate (length x) >> pure x
-      after <- readCalls
-      times <- forM [1 .. rounds] $ \_ -> do
-        started <- getMonotonicTime
-        x <- act
-        _ <- evaluate (length x)
-        done <- getMonotonicTime
-        pure ((done - started) * 1000)
-      let digest = B.take 6 (S.encode (sha256 (B8.pack first')))
-      hPutStrLn stderr $
-        printf "  %-26s %10.1f ms %8d read calls  answer %s" what (median times) (after - before)
-          (concatMap (printf "%02x") (B.unpack digest) :: String)
-
--- | The peak of the resident set of the process, as the system says it.
-peakMemory :: IO String
-peakMemory = do
-  status <- readFile "/proc/self/status"
-  pure (unwords [line | line <- lines status, "VmHWM" `isPrefixOf` line])
-
--- | Joins the recent settled files into a new base, and prints the
--- seconds of the join, the bytes joined and the most memory of the
--- process.
-joinMeasure :: FilePath -> IO ()
-joinMeasure store = withStore store $ \db blocks -> do
-  now <- Q.getSettled db >>= maybe (die "no settled files") pure
-  gens <- newGenerations btcRegTest (store </> "settled") blocks
-  generation <- generationAt gens now.generation
-  let manifest = generation.index.manifest
-  started <- getMonotonicTime
-  names <- prepareJoin (store </> "settled") now generation.index
-  new <- finishJoin btcRegTest db quiet names
-  done <- getMonotonicTime
-  closeGenerations gens
-  peak <- peakMemory
-  hPutStrLn stderr $
-    printf "joined %d bytes of base and %d of recent (generation %d) in %.1f s; %s"
-      (baseBytes manifest) (recentBytes manifest) new.generation (done - started) peak
-
--- | Folds so many blocks of the tip layer, and prints the seconds of the
--- fold and the most memory of the process (its resident set, which
--- counts RocksDB too).
-foldMeasure :: FilePath -> Word32 -> IO ()
-foldMeasure store count = withStore store $ \db _ -> do
-  now <- Q.getSettled db >>= maybe (die "no settled files") pure
-  started <- getMonotonicTime
-  new <- foldStore btcRegTest db quiet (store </> "settled") (now.height + count) (\_ -> pure ())
-  done <- getMonotonicTime
-  peak <- peakMemory
-  hPutStrLn stderr $
-    printf "folded %d blocks, from %d to %d (generation %d), in %.1f s; %s" count now.height new.height new.generation
-      (done - started) peak
 
 -- | Whom the outputs of the transactions pay.
 data Payees

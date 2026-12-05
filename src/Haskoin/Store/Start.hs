@@ -21,8 +21,8 @@
 --    "Haskoin.Store.Resolve" says.
 -- 2. The network's folder in @--dir@, and its lock: a second store on the
 --    same folder stops here, before it starts anything, with t'StoreLocked'.
---    Everything that a store keeps is in that folder: its database, its
---    settled files, and its containers' data and sockets (@node\/@,
+--    Everything that a store keeps is in that folder: its database, and
+--    its containers' data and sockets (@node\/@,
 --    @valkey\/@, @run\/@, @work\/@), so that stores of two networks share
 --    nothing, and nothing of one network is read by a store of another.
 -- 3. Redis: the one given, or the one on the default port, or none

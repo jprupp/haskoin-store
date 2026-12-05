@@ -50,13 +50,10 @@
 -- it updates its watch of the node's files, and at the first walk, after
 -- each new session of the link, after the node started again, and when
 -- the update found an answer that no longer holds, it checks the place
--- recorded of every block of its tip layer (@checkTipLayer@): a block
--- that moved is read at its new place and its places are mended, logged
--- as a warning; a block that the node no longer has is taken back by the
--- walk; a block that the node has and its files do not stops the store.
--- Settled blocks are never mended: their places are checked by the watch,
--- which fails for good if one moved. The fold takes only blocks whose
--- places the node flushed ('filesFoldable').
+-- recorded of every block of its chain (@checkChain@): a block that
+-- moved is read at its new place and its places are mended, logged as a
+-- warning; a block that the node no longer has is taken back by the walk;
+-- a block that the node has and its files do not stops the store.
 --
 -- A block is not validated: the node is its judge. A block taken back
 -- needs nothing of the node, nor of its files
@@ -68,14 +65,15 @@
 -- section says @following@ false, and why in @stop@
 -- ('Haskoin.Store.Data.NodeHealth'):
 --
--- * the node's best chain leaves the settled block;
+-- * the node's best chain leaves a block more than six below the store's
+--   best block ('Haskoin.Store.Follow.reorgWindow');
 -- * the node gives bytes that do not hash to the block asked for, or its
 --   files do not give a block that it has (a store that shares them);
--- * a block of the tip layer that the node has is not in its files;
+-- * a block of the store's chain that the node has is not in its files;
 -- * the node's files cannot be read (until a walk can read them), or
---   were replaced or cut under the store: a settled or durable block
---   moved, a file shrank, or the first block is another network's. These
---   are for good, until the store is started again with a new bootstrap;
+--   were replaced or cut under the store: a durable block moved, a file
+--   shrank, or the first block is another network's. These are for good,
+--   until the store is built again;
 -- * the node is on another network, or pruned (found by the session of
 --   the link, 'followerRefuse');
 -- * an import fails, as when the store lacks a coin that the block spends:
@@ -100,8 +98,6 @@ module Haskoin.Store.Follower
     followerRelinkedSTM,
     followerRelocate,
     filesStopKind,
-    filesFoldable,
-    filesFolded,
     followerRefuse,
     followerAccept,
     followerSynced,
@@ -122,7 +118,6 @@ import Control.Concurrent.STM
     check,
     modifyTVar',
     newTVarIO,
-    orElse,
     readTVar,
     readTVarIO,
     stateTVar,
@@ -137,7 +132,6 @@ import Data.List.NonEmpty qualified as NE
 import Data.Maybe (listToMaybe)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
-import Data.Text qualified as T
 import Data.Int (Int64)
 import Data.Time.Clock (UTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -155,25 +149,21 @@ import Haskoin.Store.BlockStore.Import
   ( Importer (..),
     ImporterConfig (..),
     blockText,
-    foldIfDue,
-    pendingDoneSTM,
     newImporter,
     runImport,
     runImportNotify,
     setStoreHeight,
     startImporter,
-    stopImporter,
     withBlockTiming,
   )
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data (BlockData (..), UnixTime)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Settled (layeredHeader)
 import Haskoin.Store.BlockFiles (readBlockBytes)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Types (BlockFileVal (..), SettledVal (..))
+import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Database.Writer (writeRaw)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Follow (Outcome (..), Problem, Seen (..), Tip (..), Walk (..), describeProblem, walk)
@@ -192,9 +182,7 @@ import Haskoin.Store.Node.Shared
     fetchBlock,
     FilesWitness,
     filesWitness,
-    isDurable,
     refresh,
-    settleWhere,
     checkRecorded,
     isChecked,
     markChecked,
@@ -269,9 +257,9 @@ data Follower = Follower
     nodeBestSeen :: !(TVar (Maybe Int64)),
     -- | why it stopped, if it did
     stopped :: !(TVar (Maybe Stopped)),
-    -- | whether the next walk checks the places of the tip layer in the
+    -- | whether the next walk checks the places of the store's chain in the
     -- node's files first: at the start, and after each new session of the
-    -- link (@checkTipLayer@)
+    -- link (@checkChain@)
     recheck :: !(TVar Bool),
     -- | whether a new session of the link began since the last walk: a
     -- stop of kind 'Walked' is walked again then, whatever changed
@@ -289,7 +277,7 @@ newtype ImportFailed = ImportFailed ImportException
 
 instance Exception ImportFailed
 
--- | A block of the tip layer, at this height, that the node's files do
+-- | A block of the store's chain, at this height, that the node's files do
 -- not give right: why. The walk stops until a walk finds them right.
 data FilesBroken = FilesBroken !BlockHash !BlockHeight !Text
   deriving (Show)
@@ -312,13 +300,7 @@ withFollower config action = do
   lastBest <- newIORef Nothing
   let self = Follower {config, importer, wake, nodeBest, nodeBestSeen, stopped, recheck, relinked, reverts, lastBest}
   startImporter importer
-  withAsync (forever (awaitWork self)) $ \a ->
-    link a >> action self `finallyIO` stopImporter importer
-  where
-    finallyIO act after = do
-      r <- tryAny act
-      _ <- after
-      either throwIO return r
+  withAsync (forever (awaitWork self)) $ \a -> link a >> action self
 
 -- | Wake the follower: the node may have moved.
 followerWakeSTM :: Follower -> STM ()
@@ -326,7 +308,7 @@ followerWakeSTM self = writeTVar self.wake True
 
 -- | Wake the follower for a new session of the link: the node may have
 -- started again, and a store that shares its files checks the places of
--- its tip layer at the walk (@checkTipLayer@).
+-- its chain at the walk (@checkChain@).
 followerRelinkedSTM :: Follower -> STM ()
 followerRelinkedSTM self = writeTVar self.recheck True >> writeTVar self.relinked True >> followerWakeSTM self
 
@@ -334,7 +316,7 @@ followerRelinkedSTM self = writeTVar self.recheck True >> writeTVar self.relinke
 -- other bytes at the places that the database recorded for it
 -- ('Haskoin.Store.Database.Reader.relocate'): the block read and checked
 -- where the watch finds it, or 'Nothing' if the files do not hold it, or
--- the watch failed. It wakes the follower to check its tip layer at once,
+-- the watch failed. It wakes the follower to check its chain at once,
 -- which writes the new places, so that the next read finds them; the
 -- reader does not wait for that.
 --
@@ -367,16 +349,11 @@ followerRelocate self shared h =
         _ -> return Nothing
     _ -> return Nothing
 
--- | Wait for what there is to do, and do it: a walk when the follower was
--- woken, or the end of a fold or a join that ran beside it, which is
--- finished at once ('pendingDoneSTM'), and not at the next block.
+-- | Wait until the follower is woken, and walk.
 awaitWork :: Follower -> IO ()
 awaitWork self = do
-  woken <-
-    atomically $
-      (readTVar self.wake >>= check >> writeTVar self.wake False >> return True)
-        `orElse` (pendingDoneSTM self.importer >>= check >> return False)
-  if woken then follow self else foldIfDue self.importer
+  atomically (readTVar self.wake >>= check >> writeTVar self.wake False)
+  follow self
 
 say :: Follower -> LogLevel -> Text -> IO ()
 say self level = logAt level self.config.logger
@@ -433,7 +410,7 @@ follow self = do
       stopWith self Lasting Nothing tip.hash tip.height . cs . unwords $
         [ "An import failed:",
           show why <> ".",
-          "The coins of the store are not those of the node's chain, and only a new bootstrap mends them.",
+          "The coins of the store are not those of the node's chain, and only a new database mends them.",
           "The store follows the node no more, and goes on answering from its own chain."
         ]
 
@@ -453,13 +430,13 @@ witness self = do
 -- | The block that a problem is about, for @\/health@.
 problemBlock :: Problem -> (BlockHash, BlockHeight)
 problemBlock = \case
-  Follow.LeavesSettled _ best height -> (best, height)
+  Follow.TooDeep _ best height -> (best, height)
   Follow.WrongBytes asked height _ -> (asked, height)
   Follow.FilesWrong asked height _ -> (asked, height)
 
 -- | What it takes to go on after the watch of the node's files failed: a
--- folder that was replaced or cut is for good, since only a new bootstrap
--- mends what the store recorded of it (a settled or durable block that
+-- folder that was replaced or cut is for good, since only a new build of
+-- the database mends what the store recorded of it (a durable block that
 -- moved, a file shorter than its durable records, another first block); a
 -- read that the system refused is looked at again at the next walk.
 filesStopKind :: WatchFailure -> StopKind
@@ -472,7 +449,7 @@ filesStopKind = \case
   FileShrank {} -> Lasting
 
 -- | Before a walk: the update of the watch of the node's files, and the
--- check of the tip layer when it is due. A check that fails is due again
+-- check of the store's chain when it is due. A check that fails is due again
 -- at the next walk.
 prepareFiles :: Follower -> IO ()
 prepareFiles self = do
@@ -482,10 +459,10 @@ prepareFiles self = do
   checked <- isChecked shared
   when (again || not checked) $ do
     when (change == Reopened) $
-      say self LevelWarn "The node started again: checking where its files hold the blocks of the tip layer"
-    checkTipLayer self shared `onException` atomically (writeTVar self.recheck True)
+      say self LevelWarn "The node started again: checking where its files hold the blocks of the store's chain"
+    checkChain self shared `onException` atomically (writeTVar self.recheck True)
 
--- | The places recorded for each block of the tip layer, against where the
+-- | The places recorded for each block of the store's chain, against where the
 -- node's files hold it now. The watch holds no answer for a block that a
 -- past run of the store took in, nor for one of a past instance of the
 -- node, so this also gives each its answer of this instance, which a
@@ -507,15 +484,15 @@ prepareFiles self = do
 -- found it would tell the watch nothing true of where the node writes
 -- next ('Haskoin.Store.Node.Watch.locate').
 --
--- A settled block is not looked at: the watch checks those, and fails
--- for good if one moved.
-checkTipLayer :: Follower -> Shared -> IO ()
-checkTipLayer self shared = do
+-- It looks at every block from the genesis block: on a main network, a
+-- question to the node for the hashes of the whole chain and a check of
+-- each block's places, at each start and each new session of the link.
+checkChain :: Follower -> Shared -> IO ()
+checkChain self shared = do
   since <- startsSeen shared
   tip <- storeTip self
-  from <- maybe 0 ((+ 1) . (.height)) <$> Q.getSettled db
-  held <- hashesAt self.config.link [from .. tip.height]
-  forM_ (zip [from .. tip.height] (map Just held <> repeat Nothing)) $ \(height, nodes) ->
+  held <- hashesAt self.config.link [0 .. tip.height]
+  forM_ (zip [0 .. tip.height] (map Just held <> repeat Nothing)) $ \(height, nodes) ->
     mainAt height >>= \case
       Nothing -> throwIO (FilesBroken tip.hash tip.height (lacks height))
       Just h | nodes /= Just h -> return ()
@@ -566,47 +543,6 @@ checkTipLayer self shared = do
       runImport self.importer net (\wr -> writeRaw wr (blockFileOps db.db h val)) >>= \case
         Left e -> throwIO (ImportFailed e)
         Right () -> tell (describePlaces located.block located.undo)
-
--- | Whether the blocks of the store's chain above a fold height, up to
--- another, may be folded, for a store that shares its node's files: only
--- when the node flushed the places of each, and never writes over them
--- (@docs\/shared-files.md@). The reason of the wait otherwise.
-filesFoldable :: DatabaseReader -> Shared -> BlockHeight -> BlockHeight -> IO (Maybe Text)
-filesFoldable db shared from to =
-  isChecked shared >>= \case
-    False -> return (Just "the places of the tip layer are not checked yet since the node or the store started")
-    True -> go (from + 1)
-  where
-    -- the first block that waits: the next ones wait too, and are not read
-    go height
-      | height > to = return Nothing
-      | otherwise =
-          main' height >>= \case
-            Nothing -> return (Just "the database lacks a block of its chain below that height")
-            Just h ->
-              getBlockFileVal db h >>= \case
-                Nothing -> return (Just ("the database has no places for block " <> blockHashToHex h))
-                Just val ->
-                  isDurable shared val >>= \case
-                    True -> go (height + 1)
-                    False ->
-                      return . Just . T.unwords $
-                        [ "block",
-                          blockHashToHex h,
-                          "is at places of the node's files that the node has not flushed yet;",
-                          "the fold goes on after the node's next flush"
-                        ]
-    main' height = do
-      hs <- Q.getBlocksAtHeight db height
-      bds <- mapM (\h -> fmap (h,) <$> Q.getBlock db h) hs
-      return (listToMaybe [h | Just (h, bd) <- bds, bd.main])
-
--- | After a fold up to a height, for a store that shares its node's
--- files: the watch forgets the blocks at or below it, which the settled
--- files now hold, and those that left the chain below it.
-filesFolded :: DatabaseReader -> Shared -> BlockHeight -> BlockHeight -> IO ()
-filesFolded db shared _ to =
-  settleWhere shared (fmap (maybe False ((<= to) . (.height))) . Q.getBlock db)
 
 -- | Stop following, and say why, once for each new reason; for a stop of
 -- kind 'Walked', with what the walk that stopped saw when it began.
@@ -701,7 +637,10 @@ walking :: Follower -> Int -> Walk IO (Block, BlockFileVal)
 walking self since =
   Walk
     { tip = storeTip self,
-      settled = fmap (\s -> Tip {hash = s.hash, height = s.height}) <$> Q.getSettled db,
+      chainAt = \height ->
+        chainHeader db height >>= \case
+          Just c -> return Tip {hash = headerHash c.header, height}
+          Nothing -> throwIO (userError ("The database of the store lacks its block at height " <> show height)),
       best = do
         seen <- bestSeen lk
         known <- readTVarIO self.nodeBest
@@ -743,7 +682,6 @@ walking self since =
           Left e -> throwIO (ImportFailed e)
           Right _ -> do
             say self LevelInfo ("Best block: " <> blockText node (Just blk))
-            foldIfDue self.importer
     }
   where
     lk = self.config.link
@@ -760,8 +698,7 @@ walking self since =
 -- | The chain as its readers see it, in this mode: the best block is the
 -- node's, as the follower last heard it, or the store's own before it
 -- first asked; a header at a height and the searches by time are of the
--- store's own chain: its settled files up to the fold height, and its
--- database above ("Haskoin.Store.Database.Query.Settled").
+-- store's own chain, in its database (@chainHeader@).
 --
 -- The searches halve on the heights of the store's chain, as those of
 -- haskoin-core 3 halved on its header chain (@binSearch@ of
@@ -774,7 +711,7 @@ followerChainView db self = storeChainView db (readTVarIO self.nodeBest)
 -- | A chain view over a database and whatever tells the node's best
 -- header: the best header is what that action says, or the store's own
 -- best block while it says nothing; a header at a height and the searches
--- by time are of the database and its settled files, as in
+-- by time are of the database, as in
 -- 'followerChainView', which is this with the follower's own variable of
 -- the node's best header.
 --
@@ -783,7 +720,7 @@ followerChainView db self = storeChainView db (readTVarIO self.nodeBest)
 -- node and no follower, through the very readers of the chain that a
 -- store runs in production.
 storeChainView :: DatabaseReader -> IO (Maybe ChainHeader) -> ChainView
-storeChainView db sourceBest = headerChainView best ownBest (layeredHeader db)
+storeChainView db sourceBest = headerChainView best ownBest (chainHeader db)
   where
     best =
       sourceBest >>= \case
@@ -797,12 +734,20 @@ storeChainView db sourceBest = headerChainView best ownBest (layeredHeader db)
             Nothing -> throwIO (userError "The store lacks its best block")
         Nothing -> throwIO (userError "The database of the store has no best block")
 
+-- | The header of the store's chain at a height, with its height, from the
+-- records of the blocks at that height in the database: 'Nothing' above
+-- the best block.
+chainHeader :: DatabaseReader -> BlockHeight -> IO (Maybe ChainHeader)
+chainHeader db height = do
+  hs <- Q.getBlocksAtHeight db height
+  bds <- mapM (Q.getBlock db) hs
+  pure (listToMaybe [ChainHeader {header = bd.header, height = bd.height} | Just bd <- bds, bd.main])
+
 -- | A chain view from its best header, the best header of the store's own
 -- chain, where the searches end, and the header of that chain at a
--- height ('Haskoin.Store.Database.Query.Settled.layeredHeader' in a
--- store). The searches halve on heights and read nothing but headers:
--- each step of a search by median time past reads the eleven headers up
--- to each of three heights, which are in memory below the fold height.
+-- height (@chainHeader@ in a store). The searches halve on heights and
+-- read nothing but headers: each step of a search by median time past
+-- reads the eleven headers up to each of three heights.
 --
 -- It is apart from 'storeChainView' so that a test holds the searches to
 -- what they gave when each step read whole blocks, on chains of any

@@ -22,7 +22,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Eight other things are measured without a server: @haskoin-store-bench
+-- Seven other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench import@ the import of full blocks ("Import"),
 -- @haskoin-store-bench merge@ what the merge records of those blocks cost
@@ -31,10 +31,8 @@
 -- ("Admission"), @haskoin-store-bench decide@ what the move of the
 -- fleet tip over a block costs to decide ("Decide"),
 -- @haskoin-store-bench rawblock@ a raw block from the block files and
--- from the database ("RawBlock"), @haskoin-store-bench settled-reads@
--- the reads of a request below the fold height ("SettledReads"), and
--- @haskoin-store-bench xpub-page@ what a page of a cached xpub costs
--- Redis ("XPubPage").
+-- from the database ("RawBlock"), and @haskoin-store-bench xpub-page@
+-- what a page of a cached xpub costs Redis ("XPubPage").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
@@ -105,7 +103,6 @@ import Import (importBench)
 import Merge (mergeBench)
 import NQE (publish, withPublisher)
 import RawBlock (rawBlockBench)
-import SettledReads (settledReadsBench)
 import XPubPage (xpubPageBench)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -121,7 +118,6 @@ main = do
     "admission" : more -> admissionBench more
     "decide" : more -> decideBench more
     "rawblock" : more -> rawBlockBench more
-    "settled-reads" : more -> settledReadsBench more
     "xpub-page" : more -> xpubPageBench more
     _ -> server args
 
@@ -269,7 +265,6 @@ storeConfig :: Network -> FilePath -> Maybe String -> Logger -> Int -> Maybe Int
 storeConfig net dir redis logger cache buffer =
   StoreConfig
     { db = dir,
-      settled = Nothing,
       net = net,
       redis = redis,
       gap = 32,

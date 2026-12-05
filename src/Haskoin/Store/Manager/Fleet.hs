@@ -44,7 +44,6 @@ import Haskoin.Store.Database.Version (VersionRefused, checkVersion)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
     createDataMetrics,
-    withGenerations,
     withLayeredReader,
   )
 import Haskoin.Store.Database.Stalls (noStall, watchStalls)
@@ -62,8 +61,6 @@ import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (blockModeOf)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
-import Haskoin.Store.Settled.Generations (closeGenerations, newGenerations)
-import Haskoin.Store.TipLayer.Fold (FoldFailed (..), SettledConfig (..), checkSettledConfig)
 import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (Publisher, publish, withPublisher)
 import System.Random (randomIO)
@@ -159,8 +156,6 @@ connectDB ::
   (DatabaseReader -> IO a) ->
   IO a
 connectDB cfg files f = do
-  -- tip layer: a fold depth below the least is refused before anything
-  forM_ cfg.settled (either (throwIO . SettledConfigWrong) (\_ -> pure ()) . checkSettledConfig)
   stats <- mapM createDataMetrics cfg.stats
   withLayeredReader
     cfg.net
@@ -179,17 +174,8 @@ connectDB cfg files f = do
       -- program reports in words
       handle (\(v :: VersionRefused) -> throwIO (StartupError (T.pack (displayException v)))) $
         checkVersion (logAt LevelInfo (withSource "Database" cfg.logger)) db
-      withBlockFiles db (withSettled f)
+      withBlockFiles db f
   where
-    -- settled-api: the generations of the settled files, opened when a
-    -- request first names one ("Haskoin.Store.Settled.Generations")
-    withSettled g db = case cfg.settled of
-      Nothing -> g db
-      Just settled ->
-        bracket
-          (newGenerations cfg.net settled.folder files.blocks)
-          closeGenerations
-          (\gens -> g (withGenerations gens db))
     -- the mode first: a database whose places are of another folder is
     -- refused before any folder is opened, as a fault of the start that
     -- the program reports in words

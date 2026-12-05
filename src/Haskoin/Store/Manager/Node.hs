@@ -52,28 +52,21 @@ import Control.Monad (forM_, unless, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe (isJust)
-import Data.Serialize (decode)
-import Data.Set qualified as Set
-import Data.Functor ((<&>))
 import Data.Text qualified as T
-import Data.Word (Word64)
 import Database.Redis qualified as Redis
-import Haskoin (Network (..), TxHash, blockHashToHex, headerHash)
-import Haskoin.Store.BlockStore.Import (FleetTip (..), ImporterConfig (..))
+import Haskoin (Network (..), TxHash, headerHash)
+import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView)
 import Haskoin.Store.Common (StoreEvent)
-import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), NodeHealth (..), TxData (..), confirmed)
+import Haskoin.Store.Data (MempoolHealth (..), NodeHealth (..), TxData (..), confirmed)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Views (retiredGenerations)
 import Haskoin.Store.Exception (bracket_)
-import Haskoin.Store.Fleet.Member (Member (..), memberTip, noteBest)
+import Haskoin.Store.Fleet.Member (Member (..), noteBest)
 import Haskoin.Store.Follower
   ( Follower (..),
     FollowerConfig (..),
     Stopped (..),
-    filesFoldable,
-    filesFolded,
     followerAccept,
     followerChainView,
     followerNodeBest,
@@ -121,7 +114,6 @@ import Haskoin.Store.Node.Locate (SharedFolder)
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Startup (StartupError (..))
-import Haskoin.Store.TipLayer.Fold (SettledConfig (..))
 import NQE (Publisher)
 
 -- | What 'withStoreNode' started, for "Haskoin.Store.Manager" to start
@@ -241,7 +233,7 @@ withStoreNode cfg node lc files redis db pub action = do
       Mirror.config chain cfg.mirrorRoom (min Mirror.defaultBatch cfg.mirrorRoom)
   lk <- newNodeLink lc
   -- the node's files, watched from the start
-  shared <- startShared cfg.net files ((.folder) <$> cfg.settled) db
+  shared <- startShared cfg.net files db
   -- nothing is judged: the node is the judge of what it takes
   member <- storeMember cfg redis db
   withFollower (followerCfg lk member shared) $ \follower -> relocating follower shared $
@@ -282,11 +274,6 @@ withStoreNode cfg node lc files redis db pub action = do
                 net = cfg.net,
                 onBest = \h -> mapM_ (`noteBest` h) member,
                 stats = cfg.stats,
-                settled = cfg.settled,
-                fleetHeight = fleetHeightOf db member,
-                retired = retiredOf member,
-                foldable = filesFoldable db shared,
-                folded = filesFolded db shared,
                 logger = withSource "Follower" cfg.logger
               },
           link = lk,
@@ -311,7 +298,7 @@ withStoreNode cfg node lc files redis db pub action = do
     heard mirror follower first h = case h of
       -- the first loss of a session is the subscription made: the node
       -- may have started again, so the follower checks the places of its
-      -- tip layer as it walks; the mirror hears its new subscription
+      -- chain as it walks; the mirror hears its new subscription
       Missed -> do
         new <- readIORef first
         writeIORef first False
@@ -397,26 +384,3 @@ followHealth embedded lk mirror follower =
           synced = False,
           primed = False
         }
-
--- | The tip of the fleet, with its height from the database: unknown when
--- its record cannot be read or the store does not have its block, which
--- holds a fold ('FleetUnknown').
-fleetHeightOf :: DatabaseReader -> Maybe Member -> IO FleetTip
-fleetHeightOf db = \case
-  Nothing -> return NoFleetTip
-  Just m ->
-    memberTip m >>= \case
-      Nothing -> return NoFleetTip
-      Just tip -> case decode tip of
-        Left e -> return (FleetUnknown ("its record cannot be read: " <> T.pack e))
-        Right h ->
-          Q.getBlock db h <&> \case
-            Just b -> FleetAt b.height
-            Nothing -> FleetUnknown ("the store does not have its block " <> blockHashToHex h)
-
--- | Of the generations of the settled files, those that no view of the
--- fleet names any more.
-retiredOf :: Maybe Member -> Word64 -> Set.Set Word64 -> IO (Set.Set Word64)
-retiredOf member current files = case member of
-  Nothing -> return (Set.delete current files)
-  Just m -> retiredGenerations m.views current files

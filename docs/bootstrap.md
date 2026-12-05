@@ -13,8 +13,7 @@ to get a whole chain.
 The bootstrap build takes the blocks from a node that already has them,
 and never works block by block:
 
-- the block files of the node are read where they are, and never copied:
-  the store that follows the node then reads the same files
+- the block files of the node are read where they are, and never copied
   ([shared-files.md](shared-files.md));
 - every block is read twice, on every core, in no order: once for what it
   says, which goes to flat files that are sorted afterwards, and once more
@@ -27,7 +26,16 @@ and never works block by block:
 
 The node keeps running the whole time.
 
-**Status.** The bootstrap runs for both chains, from the folder of a node
+**Status.** The store does not use the bootstrap at the moment. Since
+2026-12-05 the store keeps every index of the chain in its database and
+follows its node from the genesis block; it no longer reads the settled
+files, and refuses a data directory that holds them. The bootstrap stays,
+with its program `haskoin-store-bootstrap` and its tests, for a later
+version, in which it will write the store's database itself. This page
+describes it as it is: what it says of the store taking over from it is
+the design of before, kept for that later version.
+
+The bootstrap runs for both chains, from the folder of a node
 on the same machine, and is tested against both nodes. The store
 trusts the node for the rules of the chain: the bootstrap checks that the
 files are whole and agree with each other, and that the coins are the
@@ -46,7 +54,7 @@ node's by count and amount, not that the chain obeys the rules.
 | **marker** | A small file that a step writes last, when its files are on the drive. A step with a marker is not run again. |
 | **bucket** | One of a few hundred temporary files that records are thrown into by the first bits of a key, so that each can be sorted in memory. |
 | **kernel** | A small part written in C, because it does most of the processor work. |
-| **tip layer** | The part of the store that follows the node's chain from the end height. It is not part of the bootstrap. |
+| **tip layer** | Until 2026-12-05, the part of the store that followed the node's chain from the end height, in the database. It is not part of the bootstrap. |
 
 ## Why nothing here needs the order of the blocks
 
@@ -139,8 +147,8 @@ this step.
 
 The load then names, for the store, the places of the blocks of the
 chain up to the end height, in the node's files. The blocks above it,
-those of the margin, are not named: the store takes them from the node
-into its tip layer, and folds them once the node flushed their places.
+those of the margin, are not named: the store of before took them from
+the node into its tip layer.
 
 ### 2. Map, and the end height
 
@@ -237,8 +245,7 @@ is written last: it needs the bits of step 4. The coins (step 7) run
 beside it when the memory holds both: see there.
 
 The address step also lists the keys of the exact path, which the
-manifest names (`exact-keys`; [settled-api.md](settled-api.md), "Two
-scripts with one key"). Each funding record of the scan holds, beside
+manifest names (`exact-keys`). Each funding record of the scan holds, beside
 the key of its script (the first 12 bytes of its SHA-256), the next 20
 bytes of the hash: 48 bytes a record, where they were 28. The records of
 one key are sorted together, so a key whose records do not all hold the
@@ -376,26 +383,16 @@ With it, a start does nothing. It holds:
 | `coins`, `amount` | the count of the coins and the sum of their amounts |
 | `transactions`, `outputs` | the counts of the settled files |
 
-## What the tip layer starts from
+## What the tip layer started from
 
-The tip layer is the next phase: the store imports the blocks that its
-node has above the end height, as it imports every block
-([block-import.md](block-import.md)). It receives:
-
-1. **The end height and its block.** The first start of the store writes
-   it as the best block of the database (`takeOver` of
-   `Haskoin.Store.TipLayer.Start`), and the follower walks the node's
-   best chain from it ([node.md](node.md)). A node whose best chain does
-   not hold that block is a reorganisation below the settled files: see
-   "Reorganisations" in [tip-layer.md](tip-layer.md).
-2. **The settled files**, named by the manifest: all history up to the end
-   height.
-3. **The coins after that block**, in the database, with their count, their
-   amount and who confirmed them.
-4. **The blocks in the block index**: the places, in the node's files,
-   of the blocks up to the end height. The store takes the others into
-   its tip layer as it follows the node, and folds them once the node
-   flushed their places.
+Until 2026-12-05 the store took over from the bootstrap: it imported the
+blocks that its node had above the end height, as it imports every block
+([block-import.md](block-import.md)), in its *tip layer*, and answered
+for the history below from the settled files. It received the end height
+and its block, written as the best block of the database at its first
+start; the settled files, named by the manifest; the coins after that
+block, in the database; and the places of the blocks up to the end
+height, in the block index. The store of today does none of this.
 
 The store checks none of the rules of the chain, and neither does the
 bootstrap: the node judged every block, those above the end height
@@ -451,31 +448,11 @@ flat file is arithmetic. A lookup in a sorted file is one read.
 | `blocks.dat` | kept; the places are in the node's files | The store reads its blocks where the node keeps them, as haskoin-indexer does. Two bootstraps of one chain from files laid out differently give the same bytes but for these two fields. |
 | `txs.dat`, `spenders.dat`, `txids` | kept as they are | |
 | `addresses` | kept, with one change: on Bitcoin Cash an output that holds tokens has the address of its script after the token prefix | haskoin-indexer left these outputs out. An index without them is wrong the day one is spent. |
-| base and recent parts, the manifest | kept | A fold writes recent files; the bootstrap writes the base. |
+| base and recent parts, the manifest | kept | The bootstrap writes the base; the store of before wrote recent files. |
 | the coins in the database | added | The import of a block spends from them. haskoin-indexer imports no blocks and has none. |
 | the block index in the database | added | From the storage module of the store. |
 | `handover` | added | |
 | token indexes | **added**, in the database and not as settled files: see "Tokens" under the steps | haskoin-indexer has nothing about tokens. |
-
-### What each route reads
-
-| Routes | Answered from | State |
-| --- | --- | --- |
-| `/block/…`, `/blocks`, `/block/height/…`, `/block/heights` | `blocks.dat`, held in memory | the data is there |
-| `/block/…/raw`, `/transactions/block/…` | the block files, one read | the data is there |
-| `/block/time/…`, `/block/mtp/…` | `blocks.dat`: a search by time over the headers | the data is there |
-| `/transaction/…`, `/transactions`, `…/raw`, `…/after/…` | `txids`, `txs.dat`, the block and undo files, `spenders.dat` | the data is there |
-| `/address/…/balance`, `/address/balances` | the start of the address record | the data is there |
-| `/address/…/unspent`, `/address/unspent` | the address record: unspent outputs, newest first | the data is there; the order within one transaction is by rising index, where the store today sorts by the bytes of the index |
-| `/address/…/transactions`, `…/full`, paging by height or by id | the address record: history newest first, in blocks of 1,024 | the data is there |
-| `/xpub/…` | the same, for each derived address | the data is there |
-| `/blockchain/…` | the same files | the data is there; `addressfirstseen` reads the last entry of a history |
-| `/address/…/tokens`, `/token/…/holders`, `/token/…/unspent`, `/token/…/transactions` | the token indexes of the database (`tok-bal`, `holder`, `cat-out`, `cat-tx`), which the bootstrap fills | the data is there, and the routes read it today |
-| `/mempool`, `/events`, `/health` | Redis and memory | not a matter of the bootstrap |
-
-"The data is there" means that the bootstrap writes what the route needs.
-How the readers of the settled files and the tip layer answer each route
-is in [settled-api.md](settled-api.md).
 
 ## Starting again
 

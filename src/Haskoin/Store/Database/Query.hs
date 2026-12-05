@@ -43,7 +43,6 @@ module Haskoin.Store.Database.Query
     withChainSpenders,
     getNumTxData,
     getSpender,
-    getSettled,
 
     -- * Addresses
     getBalance,
@@ -323,14 +322,7 @@ getNumTxData r i = do
 -- knows it: by its key, or, in a database older than version 22, from the
 -- record of the transaction that made the output.
 --
--- With settled files this is the tip layer only: the spender of an output
--- that a settled block spends is in @spenders.dat@, which this does not
--- read, and a settled transaction has no record here, so the fallback
--- finds nothing for it rather than something wrong. A request asks
--- 'Haskoin.Store.Database.Query.Settled.layeredRead', which follows rule
--- 2 of @docs\/tip-layer.md@: the pool, then 'getChainSpender', then the
--- settled files of the generation of its view. Nothing in the store calls
--- this one any more.
+-- Nothing in the store calls this one any more.
 getSpender :: DatabaseReader -> OutPoint -> IO (Maybe Spender)
 getSpender r op =
   getChainSpender r op >>= \case
@@ -366,13 +358,6 @@ getBalances r as = do
   where
     f a Nothing = zeroBalance a
     f a (Just v) = valToBalance a v
-
--- | The generation and the fold height of the settled files that go with
--- this database, or 'Nothing' for a database that holds the whole chain
--- (under t'SettledKey'). A request reads it through its view, and reads the
--- files of that generation (@docs\/tip-layer.md@, rule 1).
-getSettled :: DatabaseReader -> IO (Maybe SettledVal)
-getSettled r = retrieve r.db SettledKey
 
 -- | Unspent output, if it exists and is unspent.
 getUnspent :: DatabaseReader -> OutPoint -> IO (Maybe Unspent)

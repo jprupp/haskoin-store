@@ -30,23 +30,25 @@
 --   says of a block whether it is on it: @confirmations@ of 1 or more in
 --   the answer to @getblockheader@, and -1 for a block that it has off
 --   that chain. A t'Seen' holds that word.
--- * __The settled block__: the last block of the settled files, which the
---   store cannot take back (@docs\/tip-layer.md@).
+-- * __The floor__: the block of the store's chain six blocks below the
+--   tip ('reorgWindow'), or the genesis block on a shorter chain. The
+--   store takes back no block at or below it.
 --
 -- = The steps
 --
--- 'next' decides one step, from the settled block, whether the node has
--- it on its best chain, the tip, what the node says of the tip, and the
--- node's best block:
+-- 'next' decides one step, from the floor, whether the node has it on its
+-- best chain, the tip, what the node says of the tip, and the node's best
+-- block:
 --
 -- 1. The node does not have the tip on its best chain: take the tip back
---    ('Revert'), unless it is the settled block or below it, or the node
---    does not have the settled block on its best chain either ('Stop').
---    The second is checked before anything is taken back: a node whose
---    best chain leaves the settled block, for a moment or for good, would
---    otherwise have the store take back its tip layer down to the settled
---    block, and then stop there, with a chain that is neither its own nor
---    the node's.
+--    ('Revert'), unless the node does not have the floor on its best chain
+--    either ('Stop'). That is checked before anything is taken back: a
+--    node whose best chain leaves the floor, for a moment or for good,
+--    would otherwise have the store take back six blocks and then stop,
+--    with a chain that is neither its own nor the node's. Once the first
+--    block is taken back, the floor of the next step is one block lower,
+--    and the node has it on its best chain too: a reorganisation of six
+--    blocks or fewer is followed to its end.
 -- 2. The tip is the node's best block: nothing to do ('InSync').
 -- 3. The tip is on the best chain, below the best block: take in the
 --    blocks at the next heights ('Import'), at most so many at once.
@@ -74,6 +76,14 @@
 -- question to the node for each block taken back, and none for a block
 -- taken in: the hashes of the next heights come in one batch.
 --
+-- = Why six
+--
+-- The owner's rule (5 December 2026): a reorganisation of more than six
+-- blocks, an hour of Bitcoin, warrants stopping the store and building it
+-- again. The pool, the fleet and the clients of the events all have to
+-- follow a reorganisation too, and the rule keeps what they must handle
+-- small.
+--
 -- = What is not checked
 --
 -- Nothing of the rules of the chain: the node is the judge of its blocks.
@@ -91,6 +101,8 @@ module Haskoin.Store.Follow
 
     -- * The walk
     Walk (..),
+    reorgWindow,
+    floorHeight,
     Outcome (..),
     Problem (..),
     describeProblem,
@@ -103,7 +115,7 @@ import Data.Text qualified as T
 import Haskoin (BlockHash, BlockHeader (..), BlockHeight, blockHashToHex, headerHash)
 
 -- | A block of the store's chain: its hash and its height. The tip, and
--- the settled block.
+-- the floor.
 data Tip = Tip
   { hash :: !BlockHash,
     height :: !BlockHeight
@@ -131,23 +143,32 @@ data Step
   | -- | the node's answers do not agree with each other: its chain moved
     -- between them, and the store asks again
     Again
-  | -- | following would take the settled block back
+  | -- | following would take back the floor: a reorganisation deeper than
+    -- 'reorgWindow'
     Stop !Problem
   deriving (Eq, Show)
 
--- | The next step, from the settled block (if the store has settled
--- files), whether the node has it on its best chain (asked only when the
--- tip is not on it: 'True' otherwise, and without settled files), the
+-- | The deepest reorganisation that a store follows: six blocks. See the
+-- head of the module.
+reorgWindow :: BlockHeight
+reorgWindow = 6
+
+-- | The height of the floor of a tip: 'reorgWindow' blocks below it, or
+-- the genesis block.
+floorHeight :: Tip -> BlockHeight
+floorHeight tip = tip.height - min tip.height reorgWindow
+
+-- | The next step, from the floor, whether the node has it on its best
+-- chain (asked only when the tip is not on it: 'True' otherwise), the
 -- tip, what the node says of the tip ('Nothing' for a block that it does
 -- not have), and the node's best block. At most so many blocks are taken
 -- in at once.
-next :: Int -> Maybe Tip -> Bool -> Tip -> Maybe Seen -> Seen -> Step
-next batch settled settledOnBest tip ours best = case ours of
+next :: Int -> Tip -> Bool -> Tip -> Maybe Seen -> Seen -> Step
+next batch low lowOnBest tip ours best = case ours of
   Just seen | seen.onBest -> forward
   _
-    | Just s <- settled,
-      tip.height <= s.height || not settledOnBest ->
-        Stop (LeavesSettled s best.hash best.height)
+    | tip.height <= low.height || not lowOnBest ->
+        Stop (TooDeep low best.hash best.height)
     | otherwise -> Revert tip.hash
   where
     forward
@@ -176,9 +197,9 @@ fits tip asked header
 -- followed without losing what the store must keep, or cannot be
 -- believed.
 data Problem
-  = -- | the node's best chain leaves the settled block: the settled block,
-    -- then the node's best block and its height
-    LeavesSettled !Tip !BlockHash !BlockHeight
+  = -- | the node's best chain leaves the floor: the floor, then the node's
+    -- best block and its height
+    TooDeep !Tip !BlockHash !BlockHeight
   | -- | the node gave, for the block asked for at this height, bytes that
     -- hash to another block
     WrongBytes !BlockHash !BlockHeight !BlockHash
@@ -191,19 +212,22 @@ data Problem
 -- | What an operator reads of a problem, with what to do.
 describeProblem :: Problem -> Text
 describeProblem = \case
-  LeavesSettled s best height ->
+  TooDeep low best height ->
     T.unwords
       [ "The best chain of the node, at block",
         blockHashToHex best,
         "of height",
         T.pack (show height) <> ",",
-        "leaves the settled block",
-        blockHashToHex s.hash,
+        "leaves block",
+        blockHashToHex low.hash,
         "of height",
-        T.pack (show s.height) <> ":",
-        "the settled files cannot follow a reorganisation that deep.",
+        T.pack (show low.height) <> ",",
+        "which the store keeps: a reorganisation of more than",
+        T.pack (show reorgWindow),
+        "blocks, which the store does not follow.",
         "The store follows no block and goes on answering from its own chain.",
-        "To follow the new chain, make a new bootstrap from a node on that chain."
+        "To follow the new chain, the store must be built again:",
+        "stop it, delete its database, and start it."
       ]
   WrongBytes asked height got ->
     T.unwords
@@ -223,8 +247,9 @@ describeProblem = \case
 data Walk m block = Walk
   { -- | the tip of the store, now
     tip :: !(m Tip),
-    -- | the settled block, if the store has settled files
-    settled :: !(m (Maybe Tip)),
+    -- | the block of the store's chain at a height, which it has: the
+    -- floor
+    chainAt :: !(BlockHeight -> m Tip),
     -- | the node's best block (@getbestblockhash@, then @getblockheader@)
     best :: !(m Seen),
     -- | what the node says of a block (@getblockheader@): 'Nothing' if it
@@ -261,16 +286,16 @@ walk batch w = go 0 0
   where
     go reverted imported = do
       t <- w.tip
-      s <- w.settled
+      f <- w.chainAt (floorHeight t)
       b <- w.best
       ours <- if t.hash == b.hash then return (Just b) else w.seen t.hash
-      -- whether the settled block is on the node's best chain, asked only
-      -- before a block would be taken back
-      settledOn <- case (ours, s) of
-        (Just o, _) | o.onBest -> return True
-        (_, Just st) | st.hash /= t.hash -> maybe False (.onBest) <$> w.seen st.hash
+      -- whether the floor is on the node's best chain, asked only before a
+      -- block would be taken back
+      floorOn <- case ours of
+        Just o | o.onBest -> return True
+        _ | f.hash /= t.hash -> maybe False (.onBest) <$> w.seen f.hash
         _ -> return True
-      case next batch s settledOn t ours b of
+      case next batch f floorOn t ours b of
         InSync -> return (Followed reverted imported)
         Again -> go reverted imported
         Stop p -> return (Refused p)

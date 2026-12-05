@@ -134,9 +134,7 @@ reorganisation nothing changes: the records of a reverted block stay in
 the node's files, and its places in the database; a block imported again
 is given its places again, as the node has them.
 
-A bootstrap writes the places of the blocks up to its end height in the
-same index, and those of the settled files (`blocks.dat`) name the same
-folder ([bootstrap.md](bootstrap.md)). The database records that folder
+The database records the folder
 (`settleBlockMode`): a start that would read another is refused, and
 nothing is changed (`ModeChanged`), since every place is of the first
 folder. Name the recorded folder with `--node-blocks` if it is still the

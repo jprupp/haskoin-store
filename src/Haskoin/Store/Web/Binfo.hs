@@ -1009,8 +1009,8 @@ binfoBlocksAt st r = do
       concat [around comma mempty block | (comma, block) <- zip ("" : repeat ",") blocks]
 
 -- | The pieces of a block as Blockchain.info, with its transactions as
--- they are read: of a settled block, from one read of the whole block,
--- as 'Haskoin.Store.Web.Transactions.handleTxsBlock' says.
+-- they are read: from one read of the whole block, as
+-- 'Haskoin.Store.Web.Transactions.handleTxsBlock' says.
 --
 -- The block is encoded without its transactions, which are the last thing
 -- in it, and they are put where the empty list was. Should the encoding of

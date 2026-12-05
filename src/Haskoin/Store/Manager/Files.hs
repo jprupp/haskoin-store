@@ -38,11 +38,8 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text qualified as T
 import Haskoin (Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
-import Haskoin.Store.Bootstrap (HandOver (..), readHandOver)
-import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
-import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Database.Types (BlockMode (..), SettledVal (..))
+import Haskoin.Store.Database.Types (BlockMode (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink, rpcBatch)
@@ -53,7 +50,7 @@ import Haskoin.Store.Node.Locate
     describeDecision,
     locateFiles,
   )
-import Haskoin.Store.Node.Shared (Shared, openShared, settledOf)
+import Haskoin.Store.Node.Shared (Shared, openShared)
 import Haskoin.Store.Node.Spends (storeSpends)
 import Haskoin.Store.Node.Watch (describeWatchFailure, openWatchFolder)
 import Haskoin.Store.Startup (StartupError (..))
@@ -110,32 +107,19 @@ decideFiles net logger blocksFolder lc = do
       Left _ -> Nothing
     unexpected e = "The node's answer to getbestblockhash cannot be read: " <> T.pack (take 300 (show e))
 
--- | The watch of the node's files for the follower, from the settled
--- block ("Haskoin.Store.Node.Shared"): the one that the database names,
--- or else, at the first start on a bootstrap, the end block of the
--- bootstrap, which its hand-over in the folder of the settled files names
--- and which the store takes over at its end height right after
--- ("Haskoin.Store.TipLayer.Start"). The watch keeps records only above
--- that block. Without it, the watch walked and kept every record of every
--- file of the node: on the testnet4 of Bitcoin Cash, 335,000 blocks, and
--- with them 1.2 GB of the heap after a catch-up of 100 blocks. A folder
--- that was reindexed, replaced or cut, or of another network, is a
--- t'StartupError' that says to bootstrap again.
-startShared :: Network -> SharedFolder -> Maybe FilePath -> DatabaseReader -> IO Shared
-startShared net shared settledFolder db = do
+-- | The watch of the node's files for the follower
+-- ("Haskoin.Store.Node.Shared"). The store keeps every block of its chain
+-- in its database, from the genesis block, so the watch has no settled
+-- block to start above, and walks and keeps every record of every file of
+-- the node: on the testnet4 of Bitcoin Cash, 335,000 blocks, with 1.2 GB
+-- of the heap after a catch-up of 100 blocks. A folder that was
+-- reindexed, replaced or cut, or of another network, is a
+-- t'StartupError' that says to build the store again.
+startShared :: Network -> SharedFolder -> DatabaseReader -> IO Shared
+startShared net shared db = do
   folder <- openWatchFolder net shared.blocks shared.index >>= either (refuse . describeWatchFailure) return
   reader <- maybe (refuse "The database was opened without the node's block files") return db.blockFiles
-  hash <-
-    Q.getSettled db >>= \case
-      Just s -> return (Just s.hash)
-      Nothing -> maybe (return Nothing) (fmap (fmap (.hash)) . readHandOver) settledFolder
-  settled <- case hash of
-    Nothing -> return []
-    Just h ->
-      getBlockFileVal db h
-        >>= maybe (refuse "The database lacks the places of its settled block in the node's files") (return . pure)
-        . fmap (settledOf h)
-  openShared folder reader (storeSpends db) settled >>= either (refuse . describeWatchFailure) return
+  openShared folder reader (storeSpends db) [] >>= either (refuse . describeWatchFailure) return
   where
     refuse :: String -> IO a
     refuse = throwIO . StartupError . T.pack

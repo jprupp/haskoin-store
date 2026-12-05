@@ -180,10 +180,10 @@
 --    update. A block that is
 --    not there yet is 'NotYet', and the next event tries again. Nothing
 --    here waits on a clock.
--- 3. Fold into the settled files only blocks whose places are 'durable',
---    and then 'settleWatch' them.
+-- 3. The places that the store recorded become 'durable' at the node's
+--    next flush of the same instance.
 -- 4. At every start of the store and of the node, and at a reconnection,
---    check each place that the store recorded above the settled files:
+--    check each place that the store recorded above the settled blocks:
 --    where the node vouches for it, at its place ('checkBlockAt',
 --    'checkUndoAt'); elsewhere, with 'locate', for the blocks that the
 --    node has: the others are the store's to take back.
@@ -229,11 +229,10 @@ module Haskoin.Store.Node.Watch
     locate,
     sameUndo,
 
-    -- * What may be folded
+    -- * What is durable
     leftForGood,
     durable,
     vouched,
-    settleWatch,
 
     -- * Checking a recorded place
     PlaceProblem (..),
@@ -855,7 +854,7 @@ data Asked
 -- leftover would hide from every later walk the blocks that the node
 -- writes below it, since walks start at the cursors, and would make
 -- durable at the next flush bytes that the node writes over: a reader's
--- request for a forgotten block, or the check of the tip layer after a
+-- request for a forgotten block, or the check of the store's chain after a
 -- start of the node, did that before 2026-12-04.
 --
 -- A place above the cursors is walked again first, from the cursors: the
@@ -1097,7 +1096,7 @@ readWhole folder hash place =
         | otherwise -> pure (Left "its transactions do not hash to the merkle root of its header")
 
 -------------------------------------------------------------------------------
--- What may be folded
+-- What is durable
 -------------------------------------------------------------------------------
 
 -- | Every block file numbered below this one is left for good: the node
@@ -1130,11 +1129,6 @@ vouchedBlock watch place = place.file < watch.low || end place <= cursorOf watch
 
 vouchedUndo :: Watch -> Place -> Bool
 vouchedUndo watch place = end place + checksumSize <= undoCursorOf watch place.file
-
--- | The watch without the records of these blocks, once the settled files
--- hold them.
-settleWatch :: [BlockHash] -> Watch -> Watch
-settleWatch hashes watch = watch {seen = Map.withoutKeys watch.seen (Set.fromList hashes)}
 
 -------------------------------------------------------------------------------
 -- Checking a recorded place
@@ -1169,7 +1163,7 @@ describePlaceProblem = \case
 
 -- | Whether a block is at a place: the frame before it, and its header,
 -- which hashes to it. Gives its header. Reads 88 bytes: cheap enough to
--- check every place of the tip layer at each start and reconnection.
+-- check every place of the store's chain at each start and reconnection.
 checkBlockAt :: WatchFolder -> BlockHash -> Place -> IO (Either PlaceProblem BlockHeader)
 checkBlockAt folder hash place =
   readFramed folder BlockFile place 80 >>= \case
