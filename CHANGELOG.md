@@ -806,6 +806,13 @@ that the node's `-rpcwhitelist` refused one of them.
     second with StatsD on: they are sent when they change, at most once a
     second, the period at which the StatsD client flushes; a gauge keeps
     its value in StatsD until it is set again.
+
+  An idle store on regtest, with its web server, measured side by side
+  with the one before: 280 thread switches a second against 320, and
+  182 MB resident ten minutes after its start against 210 MB. Most of
+  what remains is GHC's idle collection, which every wake after 0.3 s of
+  quiet runs again on every core (71 switches a second with `+RTS -I0`);
+  what wakes the store is listed in the README (Memory).
 - **`/health` is worked out when it is asked, and the health check of the
   web server runs only when something it depends on changes.** The check
   ran every second, and ten times a second at most, asked Redis each time

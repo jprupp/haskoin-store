@@ -1998,6 +1998,18 @@ The resident memory of the store is its GHC heap plus RocksDB.
   at 357 MB ten minutes after its start (349 MB with `--noweb`, 372 MB
   before). What remains is mostly the space for new objects (`-A64m`
   for each core, above) and RocksDB.
+- **What still wakes an idle store.** Each wake that follows 0.3 s of
+  quiet runs that collection again, on every core, and that is most of
+  what an idle store costs: one on regtest, on 24 cores, switched
+  threads 280 to 335 times a second, and 71 times with `+RTS -I0`, which
+  turns the idle collection off (227 MB resident then, against 183 MB).
+  What wakes it: the read of the events of the fleet, a blocking read of
+  Redis that returns every second when nothing happens, in two threads;
+  the member's turn every two seconds and the renewal of the lease of
+  the mirror, which keep its place in the fleet; the ping of Redis, and
+  the poll of RocksDB's stalls, every five seconds. Nothing else wakes
+  on a clock: the indexer of xpubs, the health check, the link to the
+  node and the gauges wait for their events (`docs/concurrency.md`).
 - **A store that is never idle** for 0.3 s collects its old generation
   only when that has doubled since the last collection. The garbage of
   its start may then stay until its requests make enough new objects;
