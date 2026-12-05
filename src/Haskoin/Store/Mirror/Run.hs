@@ -703,7 +703,7 @@ fleetMoved r st old new = do
     (_, Nothing) -> return st
     (Nothing, Just _) -> feed r st (StoreMoved M.Forward)
     (Just o, Just n) ->
-      tryAny (wayBetween m.views m.db (Just o) n) >>= \case
+      tryAny (wayBetween m.db (Just o) n) >>= \case
         Right (Way b) -> feed r st (StoreMoved (if b.reorganised then M.Back else M.Forward))
         Right _ -> feed r st (StoreMoved M.Back)
         Left e -> do

@@ -58,9 +58,9 @@ data CacheStep
   | -- | a move of the tip begins, under one of two tokens
     Begin !Bool
   | -- | a piece of a move, under one of two tokens: for each address the
-    -- transactions of the abandoned blocks, those of the new ones, the
-    -- outputs that are gone and those that are unspent
-    Move !Bool ![(Word32, [Word32], [(Word32, Word32)], [(Word32, Word32)], [(Word32, Word32, Word32)])]
+    -- transactions of the new blocks, the outputs that are gone and those
+    -- that are unspent
+    Move !Bool ![(Word32, [(Word32, Word32)], [(Word32, Word32)], [(Word32, Word32, Word32)])]
   | -- | a move is given up
     Abort !Bool
   | -- | the move under way went quiet long ago
@@ -100,7 +100,7 @@ instance Arbitrary CacheStep where
       place = choose (1, 5)
       output = (,) <$> tx <*> choose (0, 1)
       added = (,,,) <$> choose (0, 3) <*> arbitrary <*> few ((,) <$> tx <*> place) <*> few row
-      moved = (,,,,) <$> choose (0, 3) <*> few tx <*> few ((,) <$> tx <*> place) <*> few output <*> few row
+      moved = (,,,) <$> choose (0, 3) <*> few ((,) <$> tx <*> place) <*> few output <*> few row
       row = (,,) <$> tx <*> choose (0, 1) <*> place
       few :: Gen a -> Gen [a]
       few one = choose (0, 3) >>= (`vectorOf` one)
@@ -149,12 +149,11 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
             [ X.Piece
                 { address = address a,
                   balance = if odd a then "moved" else "",
-                  abandoned = map block (nubOrd old),
                   added = [(block t, fromIntegral s) | (t, s) <- nubOrdOn fst new],
                   gone = [out t i | (t, i) <- nubOrd gone],
                   unspent = map row (nubOrdOn (\(t, o, _) -> (t, o)) unspent)
                 }
-            | (a, old, new, gone, unspent) <- nubOrdOn (\(a, _, _, _, _) -> a) as
+            | (a, new, gone, unspent) <- nubOrdOn (\(a, _, _, _) -> a) as
             ]
       written <- luaPiece conn lua (token b) seen pieces
       transact conn 1 (X.piece k (token b) seen pieces) `shouldReturn` Just written
@@ -204,7 +203,7 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
     Commit mine -> do
       let target = block (1000 + n)
           with = if mine then maybe "" id under else ""
-          change = PoolChange [] [] [] [] (Just (700 * (n + 1)))
+          change = PoolChange [] [] (Just (700 * (n + 1)))
       onBoth $ \keys -> fleetReport conn keys (Just 0) 10 "a" [target] (maybe [] pure tip)
       moved <- mapM (\keys -> fleetCommit conn keys 4 (Just 0) "a" tip target (Just change) [] with) [lua, ours]
       case moved of

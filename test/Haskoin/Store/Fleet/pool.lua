@@ -40,12 +40,13 @@
 -- 'advance': the tip that the store saw or '', the block to move to, the
 -- time in milliseconds or '' for the clock of Redis, the size of a block in
 -- bytes, '1' to empty the pool instead of changing it or '0', the height of
--- the block to move to or '', the transactions that are gone, those that
--- are confirmed, the outputs that are spent, each followed by the
--- transaction of the block that spends it and the height of that block in
--- four bytes, big-endian, '' (once the transactions of the abandoned blocks
--- that the store had as replaced, which no store names any more), the number of
--- transactions that come back, those transactions, and the blocks that the
+-- the block to move to or '', '' (once the transactions that are gone),
+-- the transactions that are confirmed, the outputs that are spent, each
+-- followed by the transaction of the block that spends it and the height
+-- of that block in four bytes, big-endian, '' (once the transactions of the
+-- abandoned blocks that the store had as replaced), '0' (once the number of
+-- transactions that come back: a move over a way that abandons blocks
+-- empties the pool, with '2'), and the blocks that the
 -- tip moves through, oldest first, or '', the token of the move of the
 -- cache that the store began (xpub.lua) or ''. Returns {'moved'}, {'stays'} or {'raced'}, also when the token is
 -- not that of the move of the cache under way.
@@ -55,26 +56,22 @@
 -- move (xpub.lua) wrote the chain's layer of the entries and marked them;
 -- here the pool's layer changes with the pool, every marked entry gets a
 -- new version, the marks go, and the cache is put at the new place of the
--- tip. The cache is emptied only when the pool is, when the store cannot
--- say what the abandoned blocks held, or when it was not at the tip.
+-- tip. The cache is emptied only when the pool is, or when it was not at
+-- the tip.
 --
 -- What the new blocks replaced is kept: each transaction of the pool that
 -- leaves because it, or an ancestor, spent an output that a transaction of
 -- the blocks spends, with that transaction and the height of its block.
--- A transaction of the abandoned blocks that the store names as replaced
--- waits until a move confirms the transaction that replaced it, and is
--- kept then. What is kept is forgotten when the transaction that replaced
--- it comes back from an abandoned block; it, and what waits, are forgotten
--- 2016 blocks after their height, by the height of the block that the tip
--- moves to. Haskoin.Store.Fleet.Pool.advanceReplacing says the same.
+-- What is kept is forgotten 2016 blocks after its height, by the height of
+-- the block that the tip moves to.
 --
 -- The pool is emptied instead of changed in two cases. With '1|NAME' the
 -- store of that name cannot say what the blocks between the two tips did,
 -- because it does not have the old tip: only when it is the one store that
 -- is live, and {'raced'} otherwise, since another store may know. With '2' the store has both
--- tips and the way between them is longer than a store goes through: that
--- is so for every store, so any of them may, or the tip would never move
--- again. Each time the pool is emptied, what the fleet has seen is
+-- tips and the way between them is longer than a store goes through, or
+-- abandons blocks: that is so for every store, so any of them may, or the
+-- tip would never move again. Each time the pool is emptied, what the fleet has seen is
 -- forgotten, since what it decided on is gone, and a counter goes up,
 -- next to the tip, which tells the stores to fill the pool again.
 --
@@ -727,44 +724,11 @@ end
 -- the move of the cache must be the one that the store began, and nobody
 -- aborted it; with none begun, none may be under way
 local at = 15
-for _ = 1, tonumber(ARGV[14]) do
-  local _, next = read(at)
-  at = next
-end
 local mine = token(at)
 local current = redis.call('GET', key.moving)
 if (current and current ~= mine) or (not current and mine ~= '') then
   return {'raced'}
 end
-
--- the abandoned blocks: what can come back does, and what spends the rest
--- leaves. What a transaction that comes back replaced is not replaced any
--- more.
-at = 15
-for _ = 1, tonumber(ARGV[14]) do
-  local tx
-  tx, at = read(at)
-  unreplaced(redis.call('SMEMBERS', key.repby .. tx.id))
-  if not member(tx.id) then
-    -- it was confirmed: what spends the same in the pool gives way
-    local rivals = {}
-    for _, o in ipairs(split(tx.inputs, osize)) do
-      local s = redis.call('HGET', key.spender, o)
-      if s then
-        rivals[#rivals + 1] = s
-      end
-    end
-    withdraw(rivals)
-    insert(tx)
-  end
-end
-local orphaned = {}
-for _, t in ipairs(split(ARGV[10], tsize)) do
-  for _, kid in ipairs(redis.call('SMEMBERS', key.kids .. t)) do
-    orphaned[#orphaned + 1] = kid
-  end
-end
-withdraw(orphaned)
 
 -- the new blocks: what they confirm leaves alone, and what spends what they
 -- spend leaves with all that spends it, and is kept as replaced

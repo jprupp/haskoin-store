@@ -132,10 +132,8 @@ lists every transaction at its addresses.
 
 ## What does not use marks
 
-A block that undoes another (a reorganisation). Transactions of the
-abandoned block come back into the pool, and they must find the new
-blocks' effects already applied. So that move still does everything in one
-step, as all moves did.
+A block that undoes another (a reorganisation). That move empties the pool
+and the cache, and the keeper fills the pool again from its node.
 
 ## What it costs now
 

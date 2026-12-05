@@ -23,12 +23,11 @@
 --
 -- * __It reports those blocks under a lease, and moves the fleet tip__
 --   ('memberTick') to the newest block that every live store reported,
---   telling the pool what the blocks in between did ('changeBetween'):
---   which transactions they confirmed and which outputs they spent, and
---   across a reorganisation which transactions come back. Across more
---   blocks than a store goes through ('farthest'), it moves the tip and
---   starts the pool again ('wayBetween'), which every store then fills
---   again (@noteRestarts@).
+--   telling the pool what the blocks in between did ('wayBetween'):
+--   which transactions they confirmed and which outputs they spent.
+--   Across a reorganisation, or more blocks than a store goes through
+--   ('farthest'), it moves the tip and starts the pool and the cache
+--   again, which the keeper then fills again (@noteRestarts@).
 --
 -- * __It offers a transaction to the shared pool__ ('memberOffer') when
 --   the mirror of the node's mempool says ("Haskoin.Store.Mirror.Run"),
@@ -90,11 +89,9 @@ module Haskoin.Store.Fleet.Member
     moveTip,
     clearLeaving,
     Between (..),
-    blocksBetween,
     wayBetween,
     Way (..),
     farthest,
-    changeBetween,
     memberSettled,
     OfferResult (..),
     memberOffer,
@@ -722,7 +719,7 @@ moveTip m = do
       tried <- newIORef []
       cacheAt <- newIORef Nothing
       way <- case (traverse decode seen, decode target) of
-        (Right from, Right to) -> wayBetween m.views m.db from to
+        (Right from, Right to) -> wayBetween m.db from to
         _ -> return NoWay
       found <- getMonotonicTimeNSec
       let between = case way of
@@ -732,8 +729,10 @@ moveTip m = do
       -- what the blocks did at the addresses of the entries, read at the
       -- new tip: without a view of it, this store does not move the tip
       written <- case (way, decode target) of
+        -- a way that abandons blocks empties the pool and the cache
+        (Way b, _) | b.reorganised -> return True
         (Way b, Right to) ->
-          withViewAt m.views to (\r -> tipMoves m.redis m.keys r b.abandoned b.added) >>= \case
+          withViewAt m.views to (\r -> tipMoves m.redis m.keys r b.added) >>= \case
             Just moves -> do
               getMonotonicTimeNSec >>= writeIORef cacheAt . Just
               cachePieces m.redis m.keys token (fromMaybe "" seen) moves
@@ -741,14 +740,18 @@ moveTip m = do
         (Way _, _) -> return False
         -- the store's chain moved since its report: not this turn
         (Unsettled, _) -> return False
-        -- what the abandoned blocks held cannot be read: not this turn
-        (Unreadable, _) -> return False
         _ -> return True
       pieced <- getMonotonicTimeNSec
       moved <-
         if not written
           then return Raced
           else case way of
+            Way b | b.reorganised -> do
+              m.config.note LevelInfo $
+                "The fleet tip moves to "
+                  <> blockName target
+                  <> " over a reorganisation: starting the shared mempool and the cache of xpubs again there"
+              fleetRestart m.redis m.keys 32 Nothing seen target
             TooFar -> do
               m.config.note LevelWarn $
                 "The fleet tip is more than "
@@ -846,13 +849,12 @@ moveTip m = do
             Way _ -> ""
             NoWay -> " (this store does not know the way)"
             Unsettled -> " (the chain of this store moved since its report)"
-            Unreadable -> " (this store cannot read what the abandoned blocks held)"
             TooFar -> " (the way is too long)"
         ]
       case moved of
         MovedTo _ -> do
           let restarted = case way of
-                Way _ -> False
+                Way b -> b.reorganised
                 _ -> True
           when restarted $ wasEmptied m target "the shared mempool started again"
           -- transactions wait for as long as a move takes, so one that
@@ -932,20 +934,6 @@ clearLeaving m = do
       (a, []) -> [a]
       (a, rest) -> a : pieces rest
 
--- | What the blocks between two tips did, as far as the pool is concerned,
--- read from the database as it is now: the transactions of the blocks that
--- lead from the first tip, or from the genesis block, to where the main
--- chain forked from it, which come back or are gone, and those of the
--- blocks of the main chain from there to the second tip, which are
--- confirmed, with the outputs that they spend.
---
--- Without a first tip there was no pool, and the blocks did nothing to it.
--- 'Nothing' if the database does not have one of the tips, if the second
--- is not on its main chain, or if the way is longer than 'farthest'
--- blocks on either side.
-changeBetween :: Views BlockHash -> DatabaseReader -> Maybe BlockHash -> BlockHash -> IO (Maybe PoolChange)
-changeBetween views db from to = fmap (.pool) <$> blocksBetween views db from to
-
 -- | What the blocks between two tips did.
 data Between = Between
   { -- | what they did to the pool
@@ -953,24 +941,14 @@ data Between = Between
     -- | the transactions of the blocks of the main chain from where it
     -- left the way to the first tip, up to the second, in their order
     added :: ![TxData],
-    -- | whether blocks of the way to the first tip were abandoned
+    -- | whether blocks of the way to the first tip were abandoned: the
+    -- move then empties the pool and the cache ('fleetRestart'), and the
+    -- mirror fills the pool again from the node
     reorganised :: !Bool,
-    -- | the transactions of those abandoned blocks, in their order, as the
-    -- view of the database at the first tip has them
-    abandoned :: ![TxData],
     -- | those blocks of the main chain, oldest first, the second tip last:
     -- what the fleet tells its clients that the tip moved through
     path :: ![BlockHash]
   }
-
--- | 'changeBetween', with the transactions that the new blocks confirm and
--- those of the abandoned blocks, which is what the cache of extended public
--- keys is brought to the new tip with ('moveTip').
-blocksBetween :: Views BlockHash -> DatabaseReader -> Maybe BlockHash -> BlockHash -> IO (Maybe Between)
-blocksBetween views db from to =
-  wayBetween views db from to <&> \case
-    Way between -> Just between
-    _ -> Nothing
 
 -- | What a store can say of the way between two tips.
 data Way
@@ -980,13 +958,6 @@ data Way
     -- do not connect in its database. Another store may know; a store that
     -- is the one live store empties the pool.
     NoWay
-  | -- | not now: it has the first tip, and a reorganisation abandoned
-    -- blocks whose transactions it cannot read, having no view of the
-    -- database at that tip. The tip waits: another store may read them,
-    -- and once the way is longer than 'farthest' it is v'TooFar' for every
-    -- store. Taken for v'NoWay' once, it emptied the pool of a store that
-    -- was alone, where the documentation said that it waits.
-    Unreadable
   | -- | not yet: the second tip is not on its main chain as the database
     -- has it now. The store reported the tip, and its chain has moved
     -- since, as when it reverts blocks in a reorganisation; its next report
@@ -996,20 +967,17 @@ data Way
     -- side of the fork. That is so for every store.
     TooFar
 
--- | 'blocksBetween', telling a way that is too long from one that the
--- store does not know. The fleet treats them differently: a tip that no
+-- | What the blocks between two tips did, read from the database as it is
+-- now: the transactions of the blocks of the main chain from where it
+-- forked from the first tip to the second, which are confirmed, with the
+-- outputs that they spend, and whether the way abandons blocks, whose
+-- transactions are not read. Without a first tip there was no pool, and
+-- the blocks did nothing to it. It tells a way that is too long from one
+-- that the store does not know. The fleet treats them differently: a tip that no
 -- store will ever say the way from has to be left behind
 -- ('fleetRestart'), and one that another store may know has to wait.
---
--- The transactions of the blocks that a reorganisation abandoned are no
--- longer in the database: reverting a block takes them out
--- ("Haskoin.Store.Logic"). They are read from the store's view of the
--- database at the first tip, which it keeps ('noteBest'). Without that
--- view the store cannot say what they held, and the way is v'Unreadable':
--- it does not move the tip, which keeps the cache of extended public keys
--- whole, since a reorganisation never empties it. Another store may know.
-wayBetween :: Views BlockHash -> DatabaseReader -> Maybe BlockHash -> BlockHash -> IO Way
-wayBetween views db from to = withSnapshotReader db $ \r -> do
+wayBetween :: DatabaseReader -> Maybe BlockHash -> BlockHash -> IO Way
+wayBetween db from to = withSnapshotReader db $ \r -> do
   let -- the blocks from one that is not on the main chain back to it
       back :: Int -> BlockHash -> IO (Either Way ([BlockData], BlockData))
       back n h
@@ -1040,21 +1008,15 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
       | bd.main ->
           down 0 fork bd >>= \case
             Left none -> return none
-            Right added ->
-              maybe (return Unreadable) (wayWith r bd abandoned added) =<< abandonedBodies (reverse abandoned)
+            Right added -> wayWith r bd abandoned added
     -- the store reported the second tip, and has moved on since
     _ -> return Unsettled
   where
-    wayWith r bd abandoned added old = do
+    wayWith r bd abandoned added = do
       new <- concat <$> mapM (confirmedBy r) (reverse added)
-      -- what the abandoned blocks give back enters the pool now, not at
-      -- the time of its block, which the pool would expire at once
-      now <- round <$> getPOSIXTime
       let pool =
             PoolChange
-              { returned = [poolTx r.net (withBlock td (MemRef now)) | (_, Just td) <- old, not (coinbase td)],
-                gone = [encode h | (h, found) <- old, maybe True coinbase found],
-                confirmed = map (encode . txHash . (.tx)) new,
+              { confirmed = map (encode . txHash . (.tx)) new,
                 -- with what spends each output and where, for what
                 -- the blocks replaced
                 spent =
@@ -1067,21 +1029,9 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
                 height = Just bd.height
               }
       let path = map (headerHash . (.header)) (reverse added)
-      let held = [td | (_, Just td) <- old]
-      return (Way Between {pool, added = new, reorganised = not (null abandoned), abandoned = held, path})
-    -- the transactions of the abandoned blocks, each with what the view at
-    -- the first tip has of it; 'Nothing' without that view
-    abandonedBodies [] = return (Just [])
-    abandonedBodies bds = do
-      let hs = concatMap (.txs) bds
-      case from of
-        Nothing -> return Nothing
-        Just tip -> withViewAt views tip (\old -> zip hs . map (>>= live) <$> bodiesIn old hs)
-    bodiesIn old hs = Q.retrieveManyCF old (txCF old.db) (map TxKey hs)
-    live td = if td.deleted then Nothing else Just td
+      return (Way Between {pool, added = new, reorganised = not (null abandoned), path})
     confirmedBy :: DatabaseReader -> BlockData -> IO [TxData]
     confirmedBy r bd = catMaybes <$> Q.retrieveManyCF r (txCF r.db) (map TxKey bd.txs)
-    coinbase td = any ((== nullOutPoint) . (.outpoint)) td.tx.inputs
 
 -- | A transaction as the pool keeps it: its body without spenders, at the
 -- time that it entered the pool, and what it does at each address: the
@@ -1121,8 +1071,7 @@ poolTx net td =
   where
     h = txHash td.tx
     -- never 0, which in an entry is the chain's layer
-    -- ("Haskoin.Store.Fleet.XPub".'score'); what a reorganisation gives
-    -- back comes with the time it is given back ('wayBetween')
+    -- ("Haskoin.Store.Fleet.XPub".'score')
     time = case td.block of
       MemRef t -> max 1 t
       BlockRef {} -> max 1 td.timestamp
@@ -1567,8 +1516,8 @@ microseconds = (`div` 1000) . fromIntegral <$> getMonotonicTimeNSec
 -- | Count and say that this store emptied the cache, at a block and for a
 -- reason. It is information and not a warning: nothing is wrong with what
 -- the fleet answers, and entries are built again on demand. It happens
--- only when the pool starts again, or when a store cannot say what the
--- abandoned blocks of a reorganisation held.
+-- only when the pool starts again: the way is too long, abandons blocks,
+-- or is not known to a store alone.
 wasEmptied :: Member -> ByteString -> Text -> IO ()
 wasEmptied m block why = do
   tally m (.emptied) 1
@@ -1734,8 +1683,3 @@ redisPool net conn keys tip checked =
     spender t i
       | B.null t = Nothing
       | otherwise = either (const Nothing) (\h -> Just Spender {txid = h, index = number i}) (decode t)
-
--- | A transaction with another position. A function, not a record update:
--- the name of the field is also that of other types.
-withBlock :: TxData -> BlockRef -> TxData
-withBlock td ref = TxData ref td.tx td.prevs td.deleted td.rbf td.timestamp td.spenders

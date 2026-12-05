@@ -411,9 +411,7 @@ pair fault w offered confirmed = do
     pool = foldl (\db c -> snd (offering Nothing ofChain c db)) (start w) offered
     change =
       PoolChange
-        { returned = [],
-          gone = [],
-          confirmed = map (idOf . (.number)) confirmed,
+        { confirmed = map (idOf . (.number)) confirmed,
           spent = [i.ref <> idOf c.number <> encode (100 :: Word32) | c <- confirmed, i <- c.uses],
           height = Just 100
         }
@@ -486,4 +484,4 @@ pair fault w offered confirmed = do
        in if moved == reported then db else moved
     child c = cand (90 + c.number) (take 1 c.makes) [(a1, 1, Nothing)]
     added = X.Addition {address = a1, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
-    none = PoolChange [] [] [] [] (Just 101)
+    none = PoolChange [] [] (Just 101)

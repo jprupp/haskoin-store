@@ -84,8 +84,7 @@
 --
 -- 'piece': the token, the tip that the mover saw, the number of addresses,
 -- and for each: the address, its balance in the chain at the new block or
--- '', the number of transactions of the abandoned blocks, those
--- transactions, the number of transactions of the new blocks, a
+-- '', the number of transactions of the new blocks, a
 -- transaction and a score for each, the number of outputs that are no
 -- longer unspent in the chain, those outputs, the number of outputs that
 -- are unspent in the chain at the new block, and an output, a score, an
@@ -262,15 +261,9 @@ elseif what == 'piece' then
   local i = 7
   for _ = 1, tonumber(ARGV[6]) do
     local a, bal = ARGV[i], ARGV[i + 1]
-    local old, new, gone, unspent = {}, {}, {}, {}
+    local new, gone, unspent = {}, {}, {}
     local n = tonumber(ARGV[i + 2])
     i = i + 3
-    for _ = 1, n do
-      old[#old + 1] = ARGV[i]
-      i = i + 1
-    end
-    n = tonumber(ARGV[i])
-    i = i + 1
     for _ = 1, n do
       new[#new + 1] = {ARGV[i], ARGV[i + 1]}
       i = i + 2
@@ -294,11 +287,6 @@ elseif what == 'piece' then
       local row = redis.call('HGET', e .. 'addrs', a)
       if row then
         redis.call('HSET', e .. 'addrs', a, string.sub(row, 1, 5) .. bal)
-      end
-      for _, t in ipairs(old) do
-        if chained(e .. 'txs', t) then
-          redis.call('ZREM', e .. 'txs', t)
-        end
       end
       for _, t in ipairs(new) do
         redis.call('ZADD', e .. 'txs', t[2], t[1])

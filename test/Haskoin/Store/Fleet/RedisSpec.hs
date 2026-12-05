@@ -379,7 +379,7 @@ spec = do
           `shouldReturn` expected
         same conn keys now model'
         return (model', now)
-    nothing = PoolChange {returned = [], gone = [], confirmed = [], spent = [], height = Nothing}
+    nothing = PoolChange {confirmed = [], spent = [], height = Nothing}
     same conn keys now model = do
       fleetTip conn keys `shouldReturn` (model :: F.Fleet ByteString ByteString).tip
       leases <- fleetLive conn keys
@@ -535,9 +535,9 @@ data PoolStep
     Give !Word32 ![(Word32, Word32, Bool)] ![Word32]
   | -- | transactions are withdrawn
     Take ![Word32]
-  | -- | the tip moves: some transactions come back with what they spend,
-    -- some are gone, some are confirmed, and some outputs are spent
-    Go ![(Word32, [(Word32, Word32)])] ![Word32] ![Word32] ![(Word32, Word32)]
+  | -- | the tip moves: some transactions are confirmed, and some outputs
+    -- are spent
+    Go ![Word32] ![(Word32, Word32)]
   deriving (Show)
 
 instance Arbitrary PoolStep where
@@ -545,7 +545,7 @@ instance Arbitrary PoolStep where
     frequency
       [ (8, Give <$> tx <*> few ((,,) <$> tx <*> choose (0, 1) <*> arbitrary) <*> few tx),
         (1, Take <$> few tx),
-        (3, Go <$> few ((,) <$> tx <*> few output) <*> few tx <*> few tx <*> few output)
+        (3, Go <$> few tx <*> few output)
       ]
     where
       tx = choose (0, 11)

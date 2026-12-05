@@ -509,27 +509,23 @@ the same block.
 
 ### After a reorganisation
 
-When the store takes a block back, the move of the fleet's tip puts the
-block's transactions back into the pool from the store's own data, all of
-them, judging none, so that none is missing while the node is asked. The
-node takes them back into its mempool too, but not all: Bitcoin Core
-keeps out a spend of a coinbase that is no longer mature, and both nodes
-keep out one whose input the new branch spends. What the node says of
-them it says when it reorganises, before the store's move: Bitcoin Core
-an `A` and an `R`, Bitcoin Cash Node nothing that says which. At that
-moment those transactions are still confirmed for the store, and taking
-them out does nothing. So the reading that the move back owes, taken once
-the move is complete, is what takes them out, and what takes in whatever
-else the node now holds.
+When the store takes a block back, the move of the fleet's tip empties the
+pool and the xpub cache (`emptied` of `Haskoin.Store.Fleet.Pool.Decide`).
+The node takes the block's transactions back into its mempool, but not
+all: Bitcoin Core keeps out a spend of a coinbase that is no longer
+mature, and both nodes keep out one whose input the new branch spends.
+What the node says of them it says when it reorganises, before the
+store's move: Bitcoin Core an `A` and an `R`, Bitcoin Cash Node nothing
+that says which. At that moment those transactions are still confirmed
+for the store. So the reading that the move back owes, taken once the
+move is complete, is what fills the pool with what the node now holds.
 
-So the pool can hold, for the time of one reading after a
-reorganisation, transactions that the node has already dropped. If that
-reading's removals come while the next move holds the pool, the pool
-refuses them (`NotRemoved`), and the reading at that move takes them
-out. Before that rule, a removal refused so was taken as done, and the
-pool kept for good a payment that the node had dropped: the integration
-test of a payment that its node forgot found it, and the model then
-failed two worlds (below).
+The pool once put the block's transactions back from the store's own data,
+so that none was missing while the node was asked, and the reading took
+out what the node had dropped. That meant reading the abandoned blocks at
+the old tip, a second way for a transaction into the pool, and a decision
+of the pool that undid blocks; the node already does all of it, and the
+pool lacks those transactions for the time of one reading only.
 
 ### What the machine could not apply
 
@@ -663,7 +659,7 @@ out, by a timer of that length, because by then another store may keep.
 | `Linked` | the store keeps, its link has subscribed, and it has had the node's best block once since it started |
 | `Unlinked` | the session ended, or the store no longer keeps |
 | `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken`, the first message of the topic in the session `First` (`HeardFirst` of `Haskoin.Store.Node.Link`) |
-| `StoreMoved` | the fleet tip moved: `Back` if the blocks between abandoned any, or cannot be read |
+| `StoreMoved` | the fleet tip moved: `Back` if the way abandoned blocks, which empties the pool, or is unknown |
 | `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
 | `Listed`, `Fetched`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
 | `Unread` | an answer to a reading whose side of the store the moving fleet tip stopped (`TipMoved`) |
@@ -731,9 +727,9 @@ the node never had in its mempool.
 
 ### The time of a transaction of the pool
 
-The rule: a transaction that the mirror takes from the node carries the
-node's time; a transaction that a move of the tip puts back carries the
-time of that move.
+The rule: a transaction carries the node's time. Only the mirror puts a
+transaction into the pool: a move of the tip that abandons blocks empties
+it, and puts nothing back.
 
 A transaction of the pool has the time at which the node took it into its
 mempool: `time` of `getmempoolentry`, asked in the same batch as the
@@ -747,21 +743,12 @@ follows a node gives the same time, which orders the pool's lists and is
 and two fleets that followed one node, as in `EndToEndSpec`, differed by
 a second.
 
-A transaction that a reorganisation brings back into the pool still has
-the time of the move of the fleet tip, by the clock of the store that
-moved it: the move puts it back from the store's own data, so that the
-pool does not lack it for a moment, before the node is asked anything.
-The node gives it a time of its own (Bitcoin Core the time of its return,
+A transaction that a reorganisation gives back to the node's mempool
+comes into the pool through the reading that the move owes, with the
+time that the node gave it (Bitcoin Core the time of its return,
 `MaybeUpdateMempoolForReorg`; Bitcoin Cash Node the same for the
 transactions of the blocks, and their old time for those of the mempool,
-`updateMempoolForReorg`). That is a clock read at the moment of the
-reorganisation too, and the store's at its own move is the same kind of
-value, a moment apart: re-timing those transactions after the move would
-take a new operation of the pool, rewriting bodies, entries and the index
-of times in the most delicate path of the fleet, for an
-exact second on a rare event. Two fleets that follow one node may differ
-by that moment on such a transaction (`EndToEndSpec` compares two, and
-its abandoned blocks are empty).
+`updateMempoolForReorg`).
 
 The store's clock is still used for that, and for `/health`: the age of the newest
 transaction of the pool and of the best block, against the store's clock.
@@ -864,8 +851,8 @@ next message. The owner accepted that: no clock looks for it.
 - a ZeroMQ connection that can lose a message or break;
 - an RPC whose answers come later, in order;
 - a store that follows the node's chain and whose pool does what the
-  fleet's pool does: a block taken back puts all its transactions back,
-  judging none; it can restart, and Redis can be emptied;
+  fleet's pool does: a block taken back empties it; it can restart, and
+  Redis can be emptied;
 - in every world, a move of the store's tip that holds the pool while up
   to three other steps come, and refuses the machine's changes
   meanwhile; other moves are one step, so that the worlds stay small;

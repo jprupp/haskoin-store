@@ -76,11 +76,11 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
   has. When all live stores have a newer block, one of them moves the tip:
   the pool, the tip and the xpub entries change in one step
   ([tip-first.md](tip-first.md)).
-- **A reorganisation** gives back the transactions of the abandoned blocks
-  in that same step, and not before. Until the tip moves, they are
-  confirmed at the tip and not in the pool. After it, they are in the pool
-  and not confirmed. No answer has a transaction both confirmed and
-  unconfirmed.
+- **A reorganisation** empties the pool and the xpub cache in that same
+  step, and the keeper fills the pool again from its node, which takes the
+  transactions of the abandoned blocks back into its mempool. Until the tip
+  moves, they are confirmed at the tip and not in the pool. No answer has
+  a transaction both confirmed and unconfirmed.
 - **A store that is reverting blocks** may find that its chain moved
   between its report and its move of the tip. It leaves the tip for its
   next turn. Moving it then would empty the pool, and lose what no node has

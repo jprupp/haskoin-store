@@ -452,7 +452,7 @@ heldBy :: [PoolEntry] -> [(ByteString, ByteString)]
 heldBy es = nub [(o.category, a) | o <- tokenOuts es, Just a <- [o.address]]
 
 -- | What taking a transaction out asks about its addresses and tokens
--- ('account', with sign -1), given what it does there: for 'foreseen'.
+-- ('account', with sign -1), given what it does there: for 'foreseen' and 'takeOut'.
 -- What is asked of the cached keys at an address is named once Redis has
 -- said which they are.
 departing :: Keys -> ByteString -> [PoolEntry] -> [Ahead]
@@ -484,9 +484,10 @@ departing k t es =
 -- And of each transaction of the pool that spends what a block spends:
 -- what taking it out asks, and of all that spends from it.
 --
--- These are the questions of a move with no block to undo, which is
--- nearly all of them. One that brings transactions back asks more, and
--- is gone through again for it. Nothing depends on this being right:
+-- These are the questions of a move whose marks are taken out afterwards
+-- ('Changing', @light@). One that takes everything out at once asks more
+-- of each transaction that leaves ('AtOnce'). Nothing depends on this
+-- being right:
 -- @asks Redis no more times@ in @Haskoin.Store.Fleet.DecideSpec@ fails
 -- when a question is missing here.
 foreseen :: Keys -> Maybe ByteString -> ByteString -> Integer -> Bool -> PoolChange -> [Ahead]
@@ -850,19 +851,23 @@ likely k tx =
 
 -- | What a store that moves the tip knows of the way.
 data How
-  = -- | what the blocks between the two tips did to the pool. With no
-    -- block to undo, what leaves the pool is marked and taken out
-    -- afterwards ('takeOut'); otherwise as 'AtOnce'.
+  = -- | what the new blocks between the two tips did to the pool, on a
+    -- way that abandons none: what leaves the pool is marked and taken
+    -- out afterwards ('takeOut')
     Changing !PoolChange
   | -- | the same, with everything that leaves the pool taken out in the
-    -- move itself
+    -- move itself: what the marks and 'takeOut' must come to, for the
+    -- tests and the benchmark
     AtOnce !PoolChange
   | -- | nothing, for it does not have the old tip: the pool is emptied,
     -- and only if this store, by its name, is the one that is live, since
     -- another may know the way
     AloneNotKnowing !ByteString
   | -- | that the way is longer than a store goes through, which is so for
-    -- every store: the pool is emptied, or the tip would never move again
+    -- every store: the pool is emptied, or the tip would never move again.
+    -- And that the way abandons blocks, which is so for every store too:
+    -- the pool is emptied, with the cache, and the mirror fills it again
+    -- from the node, which judged what of those blocks comes back
     TooLong
 
 -- | Four bytes, big-endian, as a number: the height at the end of what is
@@ -914,12 +919,11 @@ pieces n s
 -- move of the cache is not the one that the store began; and it has
 -- changed nothing then.
 --
--- With the way known: the transactions of the abandoned blocks come back,
--- and what spends the same in the pool gives way; what spends from the
--- rest of them leaves; what the new blocks confirm leaves quietly; what
--- spends what they spend leaves with all that spends it, and is kept as
--- replaced, by which transaction and at which height. What is kept of
--- replaced transactions is forgotten 2016 blocks later.
+-- With the way known, which abandons no block: what the new blocks
+-- confirm leaves quietly; what spends what they spend leaves with all that
+-- spends it, and is kept as replaced, by which transaction and at which
+-- height. What leaves is marked, and taken out afterwards ('takeOut').
+-- What is kept of replaced transactions is forgotten 2016 blocks later.
 advance ::
   (Monad m) =>
   Keys ->
@@ -938,7 +942,7 @@ advance k saw target given bsize how path token = do
   ready <- case how of
     Changing change -> do
       now <- maybe clock return given
-      ahead (foreseen k saw target now (plain change) change)
+      ahead (foreseen k saw target now True change)
     AtOnce change -> do
       now <- maybe clock return given
       ahead (foreseen k saw target now False change)
@@ -972,9 +976,7 @@ advance k saw target given bsize how path token = do
                       | live /= [caller] -> return Raced
                       | otherwise -> emptied at after
                     TooLong -> emptied at after
-                    Changing change
-                      | plain change -> floored (marked change before after)
-                      | otherwise -> floored (changed change before after)
+                    Changing change -> floored (marked change before after)
                     AtOnce change -> floored (changed change before after)
     -- A move over blocks is for the store that began the move of the
     -- cache, and waits for what the move before it left in the pool.
@@ -988,9 +990,6 @@ advance k saw target given bsize how path token = do
           if other || (isNothing current && not (B.null token))
             then return Raced
             else go
-    -- no block is undone: nothing comes back, and nothing that was
-    -- replaced is to be kept
-    plain change = null change.returned && null change.gone
     -- the cache of extended public keys at the new place of the tip: its
     -- entries gone if the pool is, or if it was not at the place before;
     -- and otherwise every entry that the move marked with a new version
@@ -1058,20 +1057,6 @@ advance k saw target given bsize how path token = do
       forM_ (if null path then [target] else path) (emit k "b")
       return (MovedTo target)
     changed change before after = do
-      -- the abandoned blocks: what can come back does, and what spends the
-      -- same in the pool gives way. What a transaction that comes back
-      -- replaced is not replaced any more.
-      forM_ change.returned $ \tx -> do
-        won <- smembers (under k.repby tx.txid)
-        unreplaced k (Set.toList won)
-        ours <- member k tx.txid
-        unless ours $ do
-          rivals <- forM tx.inputs (hget k.spender)
-          _ <- withdrawn k [s | Just s <- rivals]
-          insert k tx
-      -- what spends from those that are gone for good leaves
-      orphaned <- concat <$> forM change.gone (fmap Set.toList . smembers . under k.kids)
-      _ <- withdrawn k orphaned
       -- the new blocks: what they confirm leaves alone
       forM_ change.confirmed (remove k True)
       -- what spends what they spend leaves with all that spends it, and is

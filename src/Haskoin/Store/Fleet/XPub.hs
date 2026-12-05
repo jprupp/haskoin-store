@@ -59,10 +59,10 @@
 --   a new version and clears the marks ('Haskoin.Store.Fleet.Redis.fleetCommit').
 --   No request finds the tip without its cache, or an entry half moved.
 --
--- * __A reorganisation is undone address by address__ ('tipMoves'), from
---   the views of the database at the old tip and the new one, and never
---   empties the cache. Only a move that empties the pool, or one whose
---   store cannot say what the abandoned blocks held, empties it too.
+-- * __A reorganisation empties the cache__, with the pool: a move over a
+--   way that abandons blocks starts both again, and entries are built
+--   again on demand. A move over new blocks alone writes them into the
+--   entries ('tipMoves').
 --
 -- * __The addresses of a key depend on which are used__, and the pool
 --   counts. So every read of an entry runs the scan again over what the
@@ -711,13 +711,12 @@ micros = (`div` 1000) . fromIntegral <$> getMonotonicTimeNSec
 
 -- | What a move of the tip does to the chain's layer of an address that
 -- entries have: its balance in the chain at the new tip, the transactions
--- of the abandoned blocks that touch it, those of the new blocks with
--- where they are, and, of the outputs that either touches, those that are
--- not unspent in the chain at the new tip and those that are.
+-- of the new blocks that touch it with where they are, and, of the
+-- outputs that they touch, those that are not unspent in the chain at the
+-- new tip and those that are.
 data AddressMove = AddressMove
   { address :: !Address,
     balance :: !(Maybe Balance),
-    abandoned :: ![TxHash],
     added :: ![(TxHash, BlockRef)],
     gone :: ![OutPoint],
     unspent :: ![Unspent]
@@ -725,37 +724,29 @@ data AddressMove = AddressMove
   deriving (Eq, Show)
 
 -- | What a move of the tip does at the addresses that entries have, worked
--- out from the view of the database at the new tip, the transactions of
--- the abandoned blocks as the view at the old tip had them, and those of
--- the new blocks, both in the order of their blocks.
+-- out from the view of the database at the new tip and the transactions
+-- of the new blocks, in the order of their blocks. A move over a way that
+-- abandons blocks empties the cache instead
+-- ('Haskoin.Store.Fleet.Pool.Decide.TooLong').
 --
--- = Undone address by address
---
--- A reorganisation is undone at each address as it was done: the
--- transactions of the abandoned blocks come out, the new ones go in, and
--- every output that either touches is looked up at the new tip, so that
--- what the abandoned blocks paid goes, what they spent comes back unless
--- the new blocks spend it, and what the new blocks pay and do not spend
--- comes in. The balance is read at the new tip. Nothing else of an entry
--- changes, so no entry has to be emptied or built again.
-tipMoves :: Connection -> FleetKeys -> DatabaseReader -> [TxData] -> [TxData] -> IO [AddressMove]
-tipMoves conn keys r old new = do
-  let undone = blockChanges r.net old
-      done = blockChanges r.net new
-      touched = HashMap.keys (HashMap.union (() <$ undone) (() <$ done))
+-- The new transactions go in, and every output that they touch is looked
+-- up at the new tip, so that what they pay and do not spend comes in, and
+-- what they spend goes. The balance is read at the new tip. Nothing else
+-- of an entry changes, so no entry has to be emptied or built again.
+tipMoves :: Connection -> FleetKeys -> DatabaseReader -> [TxData] -> IO [AddressMove]
+tipMoves conn keys r new = do
+  let done = blockChanges r.net new
+      touched = HashMap.keys done
   flags <- cacheTracked conn keys touched
   forM [a | (a, True) <- zip touched flags] $ \a -> do
-    let none = AddressChange [] [] []
-        u = HashMap.lookupDefault none a undone
-        d = HashMap.lookupDefault none a done
-        outs = nub' ([p | (p, _, _, _) <- u.paid <> d.paid] <> u.spent <> d.spent)
+    let d = HashMap.lookupDefault (AddressChange [] [] []) a done
+        outs = nub' ([p | (p, _, _, _) <- d.paid] <> d.spent)
     bal <- Q.getBalance r a
     found <- forM outs $ \p -> (p,) <$> Q.getUnspent r p
     return
       AddressMove
         { address = a,
           balance = bal,
-          abandoned = map fst u.txs,
           added = d.txs,
           gone = [p | (p, Nothing) <- found],
           unspent = [x | (_, Just x) <- found]
@@ -779,7 +770,7 @@ cachePieces conn keys token seen = go
       transact conn 5 written >>= \case
         Just True -> go later
         _ -> return False
-    weight x = 1 + length x.abandoned + length x.added + length x.gone + length x.unspent
+    weight x = 1 + length x.added + length x.gone + length x.unspent
     batch _ [] = ([], [])
     batch room (x : xs)
       | room <= 0 = ([], x : xs)
@@ -788,7 +779,6 @@ cachePieces conn keys token seen = go
       X.Piece
         { address = encode x.address,
           balance = maybe "" encode (x.balance >>= real),
-          abandoned = map encode x.abandoned,
           added = [(encode h, fromIntegral (score ref)) | (h, ref) <- x.added],
           gone = map encode x.gone,
           unspent = [(encode o.outpoint, fromIntegral (score o.block), num o.value, o.script) | o <- x.unspent]

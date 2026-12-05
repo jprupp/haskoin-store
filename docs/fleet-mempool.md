@@ -164,10 +164,12 @@ moves the tip there (`moveTip`).
      event;
    - the outputs that they spent, whose rivals in the pool leave with
      everything that spends from them;
-   - across a reorganisation, the transactions of the abandoned blocks,
-     read from the view at the old tip. They come back into the pool.
-     Coinbases cannot, and what spends from those leaves. A store without a
-     view of the old tip does not move the tip: another store may have it.
+   - whether the way abandons blocks, a reorganisation. Such a move
+     empties the pool and the xpub cache, as a restart does
+     ([below](#when-nobody-can-say-what-the-blocks-did)), and the keeper
+     fills the pool again from its node's mempool. The pool once took the
+     transactions of the abandoned blocks back from the store's own data;
+     the node already does that, and the mirror reads what it took.
 2. **It hands all of it to one decision** (`advance`), in one call, with
    the xpub entries ([xpub-indexing.md](xpub-indexing.md)).
 3. **The decision checks** that the tip is still the one that the store
@@ -217,9 +219,7 @@ What makes it right is that nobody sees a marked transaction:
    marked is left alone. So two stores, or a store and a request, take
    nothing out twice.
 
-A move that undoes a block still takes everything out in its own step, as
-all moves once did. A transaction that comes back to the pool has to find
-what the new blocks did already done.
+A move that abandons blocks empties the pool instead, and marks nothing.
 
 ### What the blocks replaced
 
@@ -233,9 +233,9 @@ The pool also keeps what the blocks replaced, so that every store answers
   blocks spent (`pool:rep`, with `pool:repby:` by the transaction that
   replaced it and `pool:repat` by height).
 - **A payment of an abandoned block** that a new block replaced is not in
-  the pool, and the store no longer has it: it has imported the new blocks
-  and deleted it. The database keeps no record of what a block replaced,
-  so it is not kept, and such a payment answers 404.
+  the pool, which a reorganisation empties, and the store no longer has
+  it: it has imported the new blocks and deleted it. It is not kept, and
+  such a payment answers 404.
 - **A transaction that the mirror took out** of the pool, because the node
   no longer had it (`withdrawGone`, `Haskoin.Store.Fleet.Pool.Decide`), is
   kept as gone, by the outputs that it spent, with the height of the
@@ -250,9 +250,8 @@ The pool also keeps what the blocks replaced, so that every store answers
   carried. A spender that is only in the pool does not make it replaced
   yet: the 410 names the block that replaced it, and comes with that
   block.
-- **It is forgotten** in these cases: the transaction that replaced it
-  comes back from an abandoned block; the tip is 2,016 blocks past its
-  height; the pool is restarted. What is gone is forgotten 2,016 blocks
+- **It is forgotten** in these cases: the tip is 2,016 blocks past its
+  height; the pool is restarted, or emptied by a reorganisation. What is gone is forgotten 2,016 blocks
   after it left, the two weeks for which both nodes keep a transaction in
   their mempool (`-mempoolexpiry`, 336 hours), and a hundred thousand at
   most are kept, the oldest forgotten first (`goneMost`).
@@ -262,7 +261,8 @@ That answers 404.
 
 ## When nobody can say what the blocks did
 
-A store goes through 50 blocks at most. Two cases are past that:
+A store goes through 50 blocks at most, and none that a reorganisation
+abandons. Three cases are past that:
 
 - **It does not have the old tip** at all. It may then restart the pool and
   move the tip, but only when it is the one store that is live: another
@@ -271,6 +271,8 @@ A store goes through 50 blocks at most. Two cases are past that:
   not this case: it waits.
 - **The way is longer than 50 blocks.** That is true for every store, so
   any of them may restart the pool and move the tip.
+- **The way abandons blocks.** That is true for every store too, and any
+  of them restarts the pool and moves the tip.
 
 Either way the decision also empties the xpub cache, whose pool layer is
 gone, and counts the restart (`fleet:restarts`). Each store sees the count
@@ -314,8 +316,9 @@ the proof that every loss is repaired). It reads it:
 - when a message of the node was lost, which the counter of its topic
   shows;
 - when the pool lost what it had, after a loss of Redis or a restart;
-- when the store takes a block back, since a node does not announce again
-  the transactions that it puts back in its mempool;
+- when the store takes a block back, which empties the pool, and since a
+  node does not announce again the transactions that it puts back in its
+  mempool;
 - on Bitcoin Cash Node, at each block, since it says nothing of the
   transactions that it lets go.
 
@@ -360,10 +363,8 @@ they are all out. The list of the whole pool is read without them.
 RocksDB holds the chain alone. A fleet reads:
 
 - **The blocks between two tips** (`moveTip`): the blocks, and the records
-  of the transactions that they confirmed, with their inputs. Across a
-  reorganisation it also reads the transactions of the abandoned blocks,
-  from the view at the old tip, since a reverted block's transactions leave
-  the database.
+  of the transactions that they confirmed, with their inputs, and whether
+  the way abandons any block.
 - **The chain at the tip**, through a view of the database at that block,
   for the offer and for every request.
 
@@ -379,8 +380,8 @@ These hold after every decision:
 - **Valid at the tip.** Each input of each transaction of the pool spends
   an output made by another transaction of the pool, or an output that is
   unspent at the tip. An offer checks it. A move of the tip removes what
-  the new blocks confirmed or spent, and what depended on what they
-  abandoned.
+  the new blocks confirmed or spent, and one that abandons blocks empties
+  the pool.
 - **No double spends.** At most one transaction of the pool spends each
   output. The decision that puts a transaction in checks the spender of
   each input in the same step.

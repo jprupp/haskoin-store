@@ -247,9 +247,7 @@ decided shape pool db n = do
       confirmed = map txid [1 .. n] <> map fst strangers
       change =
         PoolChange
-          { returned = [],
-            gone = [],
-            confirmed,
+          { confirmed,
             spent =
               [ o <> tx.txid <> encode (978000 :: Word32)
               | c <- [1 .. n],

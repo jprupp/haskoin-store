@@ -177,8 +177,6 @@ data Piece = Piece
   { address :: !ByteString,
     -- | its balance in the chain at the new block, or nothing
     balance :: !ByteString,
-    -- | the transactions of the abandoned blocks
-    abandoned :: ![ByteString],
     -- | those of the new blocks, each with its place in the list
     added :: ![(ByteString, Score)],
     -- | the outputs that are no longer unspent in the chain
@@ -373,9 +371,6 @@ piece k token saw pieces = do
           hsetNumber e.meta "ver" version
           row <- hget e.addrs p.address
           forM_ row $ \r -> hset e.addrs p.address (B.take 5 r <> p.balance)
-          forM_ p.abandoned $ \t -> do
-            ours <- chained e.txs t
-            when ours (zrem e.txs t)
           forM_ p.added $ \(t, s) -> zadd e.txs s t
           forM_ p.gone $ \o -> do
             ours <- chained e.outs o

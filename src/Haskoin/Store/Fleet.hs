@@ -280,7 +280,7 @@ memberWell ::
   Bool
 memberWell behind blocksOk = blocksOk && maybe False (<= toInteger farthest) behind
 
--- | The most blocks that 'Haskoin.Store.Fleet.Member.changeBetween' goes
+-- | The most blocks that 'Haskoin.Store.Fleet.Member.wayBetween' goes
 -- through on either side of a fork. Beyond that, a store that is alone
 -- starts the pool again, which costs the stores an offer of their
 -- mempools; going through a thousand blocks would cost a read of every

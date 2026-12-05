@@ -568,10 +568,9 @@ nextMove w
 
 -- | Carry a move out, as the fleet's pool does it. A block taken takes
 -- out what it confirms and, with what spends from them, what conflicts
--- with it. A block taken back puts all its transactions back, from the
--- store's own data, judging none: what spends the same in the pool gives
--- way to them (@changed@ of "Haskoin.Store.Fleet.Pool.Decide"). Whether
--- the node took them back too is for a reading to say.
+-- with it. A block taken back empties the pool (@emptied@ of
+-- "Haskoin.Store.Fleet.Pool.Decide"): the reading that the move owes fills
+-- it again with what the node has.
 moveS :: Scenario -> Pending -> Store -> (Store, M.Move)
 moveS sc p s = case p of
   PForward b ->
@@ -580,15 +579,8 @@ moveS sc p s = case p of
         rivals = [h | h <- Set.toList s1.pooled, any (`Set.member` coins) (coinsOf sc h)]
      in (removeS sc rivals s1, M.Forward)
   PBack -> case reverse s.taken of
-    b : rest -> (foldl putBack s {taken = reverse rest} b, M.Back)
-    [] -> (s, M.Back)
-  where
-    putBack acc h
-      | Set.member h acc.pooled = acc
-      | otherwise =
-          let rivals = [x | x <- Set.toList acc.pooled, x /= h, any (`elem` coinsOf sc h) (coinsOf sc x)]
-              acc' = removeS sc rivals acc
-           in acc' {pooled = Set.insert h acc'.pooled}
+    _ : rest -> (s {taken = reverse rest, pooled = Set.empty}, M.Back)
+    [] -> (s {pooled = Set.empty}, M.Back)
 
 -- | What the store keeps, as a reading lists it: the pool.
 keptList :: Scenario -> Store -> [M.Kept H]

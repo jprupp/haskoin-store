@@ -96,15 +96,13 @@ Until 2026-12-05 they looked again every 5 and 25 ms.
 that it is at its move (`cacheBeat`). A move whose store said nothing
 for ten seconds is aborted by whoever finds it.
 
-**A reorganisation is undone address by address.** It is read from the
-store's views of its database at recent blocks (`tipMoves`): what the
-abandoned blocks did comes out, the outputs that they spent come back,
-and the new blocks go in. A store without a view of the old tip does not
-move the tip, and waits for a store that has one.
+**New blocks go in address by address.** They are read from the store's
+view of its database at the new tip (`tipMoves`).
 
-**A reorganisation never empties the cache.** Only a restart of the pool
-does: the way between the two tips is too long, or the only live store
-has no view of the old tip.
+**A reorganisation empties the cache**, with the pool, as a restart of
+the pool does when the way between the two tips is too long, or the only
+live store has no view of the old tip. Entries are built again on
+demand.
 
 **Nothing has to catch up.** This upkeep is atomic with the pool, and
 exact by construction. So there is nothing to check afterwards. It

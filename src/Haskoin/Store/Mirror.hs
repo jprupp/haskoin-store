@@ -133,11 +133,9 @@
 --   other side, what the store keeps, cannot be read because the tip
 --   moved meanwhile comes back as 'Unread', and is made again at that
 --   move too: only a failure of the node starts the subscription over. A
---   move back puts
---   the transactions of the blocks it leaves into the pool, and owes a
---   reading of its own ('StoreMoved'): so the pool can hold, for the time
---   of one reading after a reorganisation, transactions that the node
---   did not take back.
+--   move back empties the pool, and owes a reading of its own
+--   ('StoreMoved'): the reading fills the pool again with what the node
+--   has after the reorganisation.
 --
 -- * __In sync once the reading is taken in__ ('isSynced'). The mirror is
 --   in sync once every id that the last reading named, what the node
@@ -425,17 +423,16 @@ data Input i t
     -- is then as the move left it.
     --
     -- A move back owes a reading, on both chains, and this is why. The
-    -- move puts back into the pool, from the store's own data, every
-    -- transaction of the blocks that it leaves, so that none is missing
-    -- for a moment; the node takes them back into its mempool too, but
-    -- not all of them: Bitcoin Core keeps out a spend of a coinbase that
-    -- is no longer mature, and both keep out one whose input the new
-    -- branch spends. The node says so before the store's move, if at
-    -- all: when the node reorganises, those transactions are still
-    -- confirmed for the store, and a removal of them does nothing. Only a
-    -- reading taken after the move sees what the node did not take back,
-    -- and takes it out of the pool. On Bitcoin Cash Node the reading that
-    -- every block owes is that reading: there is one, not two.
+    -- move empties the pool ('Haskoin.Store.Fleet.Pool.Decide.emptied'),
+    -- and the node takes the transactions of the blocks that it leaves
+    -- back into its mempool, but not all of them: Bitcoin Core keeps out a
+    -- spend of a coinbase that is no longer mature, and both keep out one
+    -- whose input the new branch spends. The node says what it took back
+    -- before the store's move, if at all, when those transactions are
+    -- still confirmed for the store. Only a reading taken after the move
+    -- sees what the node has, and fills the pool with it. On Bitcoin Cash
+    -- Node the reading that every block owes is that reading: there is
+    -- one, not two.
     StoreMoved !Move
   | -- | the store's pool was lost, as when Redis is emptied: it is
     -- mirrored again from the node

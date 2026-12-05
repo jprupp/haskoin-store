@@ -270,9 +270,9 @@ fleetSettled conn keys ts = map isJust <$> run conn held
 --
 -- The last is the token of the move of the cache that the store began
 -- ('Haskoin.Store.Fleet.XPub.cacheBegin'), whose pieces marked the
--- entries that it wrote, or none. The cache is never emptied here: a
--- store that cannot say what the abandoned blocks held does not move the
--- tip. The pool, the tip and the cache change together: every marked entry gets
+-- entries that it wrote, or none. The cache is emptied here only with the
+-- pool, by a store alone that does not know the way; a way that abandons
+-- blocks goes to 'fleetRestart'. The pool, the tip and the cache change together: every marked entry gets
 -- a new version and the cache is at the new tip, in the same script. The
 -- answer is 'Raced' if another move of the cache is under way, or if the
 -- store's was aborted.
@@ -314,7 +314,9 @@ fleetCommitTelling tell conn keys tsize clock store seen target known path token
 
 -- | Move the tip to a block and empty the pool, for a store that has both
 -- the tip and the block and finds the way between them longer than it
--- goes through.
+-- goes through, or abandoning blocks: a reorganisation. The keeper's
+-- node takes the transactions of the abandoned blocks back into its
+-- mempool, and the reading that the restart owes brings them to the pool.
 --
 -- Unlike a store that does not have the old tip, it may do this with
 -- other stores live. The length of the way is the same for all of them, so

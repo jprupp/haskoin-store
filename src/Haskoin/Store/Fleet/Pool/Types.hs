@@ -105,14 +105,11 @@ data PoolTx = PoolTx
   }
   deriving (Eq, Show)
 
--- | What the blocks between two tips did, for the move of the tip
--- ('Haskoin.Store.Fleet.Pool.Decide.advance').
+-- | What the new blocks between two tips did, for the move of the tip
+-- ('Haskoin.Store.Fleet.Pool.Decide.advance'). A way that abandons
+-- blocks has none: the pool is emptied, and the mirror fills it again.
 data PoolChange = PoolChange
-  { -- | transactions that come back
-    returned :: ![PoolTx],
-    -- | transactions of abandoned blocks that cannot come back
-    gone :: ![ByteString],
-    -- | transactions that the new blocks confirm
+  { -- | transactions that the new blocks confirm
     confirmed :: ![ByteString],
     -- | outputs that the new blocks spend, each followed by the transaction
     -- of the block that spends it and the height of that block in four

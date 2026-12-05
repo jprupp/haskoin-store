@@ -716,9 +716,10 @@ that the rule prevents.
    report was taken moves the tip.** The old Lua script counted the live
    stores, not which: a store that was not live could empty the pool
    while one other store was live.
-3. **A store that cannot read the blocks of a reorganisation waits**
-   (`Unreadable`), until the way is too long for every store. It emptied
-   the pool, where the documentation said that it waits.
+3. **A store that could not read the blocks of a reorganisation waited**
+   (`Unreadable`), until the way was too long for every store. It emptied
+   the pool, where the documentation said that it waits. A reorganisation
+   now empties the pool, and nothing of the abandoned blocks is read.
 4. **`ask` runs masked and undoes its reservation.** A request that was
    interrupted while it took the lock of an xpub left its job reserved
    for good, and every later request for that xpub waited in vain.

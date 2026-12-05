@@ -10,7 +10,7 @@ import Control.Monad (foldM_, forM, forM_, forever, unless, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
-import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Data.Functor.Identity (runIdentity)
@@ -138,9 +138,7 @@ spec = do
                   winners = [(encode (8000000 + i :: Word32), o) | (i, r) <- zip [1 ..] rivals, o <- r.inputs]
                   change =
                     PoolChange
-                      { returned = [],
-                        gone = [],
-                        confirmed = map (.txid) txs <> map fst winners,
+                      { confirmed = map (.txid) txs <> map fst winners,
                         spent =
                           [o <> tx.txid <> encode (100 :: Word32) | tx <- txs, o <- tx.inputs]
                             <> [o <> t <> encode (100 :: Word32) | (t, o) <- winners],
@@ -276,7 +274,7 @@ longMove saying conn keys = do
         -- that undoes a block still does: the long decision is what
         -- the floor is for. One that only marks what leaves depends on
         -- nothing that these offers change, and is not refused.
-        (D.AtOnce (PoolChange [] [] (map (.txid) txs) [] (Just 100)))
+        (D.AtOnce (PoolChange (map (.txid) txs) [] (Just 100)))
         []
         "token"
 
@@ -373,7 +371,7 @@ undisturbed how earlier during confirmed =
         target
         (Just now)
         4
-        (D.Changing (PoolChange [] [] (map block confirmed) [] (Just 100)))
+        (D.Changing (PoolChange (map block confirmed) [] (Just 100)))
         []
         (if held then "mover" else "")
     -- the other store renews its lease, and the rest decide, each seven
@@ -393,12 +391,12 @@ undisturbed how earlier during confirmed =
         let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
          in decided at (D.offer k Nothing (map snd outs) (map block replaced) (txOf t (map fst outs)))
       Take ts -> decided at (D.withdrawNow k (map block ts))
-      Go back dead done _ ->
+      Go done _ ->
         decided at (X.evict kx (length done))
           . decided at (X.drop kx "x1")
-          . decided at (X.build kx "" "x3" (0, 0) 1 [added (sum dead)])
+          . decided at (X.build kx "" "x3" (0, 0) 1 [added (sum done)])
           . decided at (X.begin kx "other" "")
-          . decided at (X.piece kx "other" "" [X.Piece (address (fromIntegral (length back))) "" [] [] [] []])
+          . decided at (X.piece kx "other" "" [X.Piece (address (fromIntegral (length done))) "" [] [] []])
           . decided at (X.abort kx "other")
     added a = X.Addition {address = address a, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
 
@@ -441,8 +439,6 @@ marking earlier during confirmed used order =
     pool = foldl (flip (others Nothing)) start earlier
     change =
       PoolChange
-        []
-        []
         (map block confirmed)
         [out a i <> block ((a * 7 + i * 3) `mod` 12) <> encode (100 :: Word32) | (a, i) <- used]
         (Just 100)
@@ -478,14 +474,14 @@ marking earlier during confirmed used order =
             let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
              in decided (D.offer k tip (map snd outs) (map block replaced) (txOf t (map fst outs)))
           Take ts -> decided (D.withdrawNow k (map block ts))
-          Go _ dead done _ ->
+          Go done _ ->
             decided (X.evict kx (length done))
               . decided (X.drop kx "x1")
-              . decided (X.build kx seen "x3" (0, 0) 1 [added (sum dead)])
+              . decided (X.build kx seen "x3" (0, 0) 1 [added (sum done)])
               -- a move of the cache that begins, writes a piece and is given
               -- up: nothing of it while a transaction is marked
               . decided (X.abort kx "other")
-              . decided (X.piece kx "other" seen [X.Piece (address (sum dead)) "" [] [] [] []])
+              . decided (X.piece kx "other" seen [X.Piece (address (sum done)) "" [] [] []])
               . decided (X.begin kx "other" seen)
     added a = X.Addition {address = address a, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
     -- Redis with the events in no order, and with the version of an
@@ -549,7 +545,7 @@ crowded conn keys = do
     n = 800 :: Word32
     target = block 77
     txs = map one [1 .. n]
-    change = PoolChange [] [] (map (.txid) txs) [] (Just 100)
+    change = PoolChange (map (.txid) txs) [] (Just 100)
     addr c = C.pack ("addr" <> show c)
     one c =
       PoolTx
@@ -640,15 +636,12 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       return (tip, n)
     -- the tip moves in each of the three ways, and with and without a
     -- move of the cache under way
-    Go back dead done used -> do
+    Go done used -> do
       let target = block (1000 + n)
           height = 700 * (n + 1)
-          returned' = [(block t, [out a i | (a, i) <- nubOrd ins, a < t]) | (t, ins) <- back]
           labelled = [(out a i, block ((a * 7 + i * 3 + n) `mod` 12) <> encode height) | (a, i) <- used]
           sent =
             PoolChange
-              [txOf (number t) os | (t, os) <- returned']
-              (map block dead)
               (map block done)
               [o <> w | (o, w) <- labelled]
               (Just height)
@@ -741,16 +734,12 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
     Take ts -> do
       each $ \_ k -> void (transact conn 1 (D.withdrawNow k (map block ts)))
       return (tip, n)
-    Go back dead done used -> do
+    Go done used -> do
       let target = block (1000 + n)
           height = 700 * (n + 1)
-          -- two moves in three undo no block, and so only mark
-          undo = n `mod` 3 == 2
           labelled = [(out a i, block ((a * 7 + i * 3 + n) `mod` 12) <> encode height) | (a, i) <- used]
           sent =
             PoolChange
-              [txOf (number (block t)) [out a i | (a, i) <- nubOrd ins, a < t] | undo, (t, ins) <- back]
-              [block t | undo, t <- dead]
               (map block done)
               [o <> w | (o, w) <- labelled]
               (Just height)
@@ -887,9 +876,7 @@ leased = foldl (flip perform) emptyDb [HSet "fleet:lease" "a" "900000", HSet "fl
 blockChange :: Word32 -> [ByteString] -> PoolChange
 blockChange t spends =
   PoolChange
-    { returned = [],
-      gone = [],
-      confirmed = [block t],
+    { confirmed = [block t],
       spent = [o <> block t <> encode (100 :: Word32) | o <- spends],
       height = Just 100
     }

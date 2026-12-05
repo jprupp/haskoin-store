@@ -2,8 +2,7 @@
 -- chain in RocksDB and a Redis in Podman: one build for a burst of
 -- requests, the same refusal from every member, a dead holder of the dibs
 -- taken over, exact reads across a change of the pool and a move of the
--- tip, a reorganisation that keeps the cache, the pool filled again after
--- Redis lost its data, and random histories after which every cached entry
+-- tip, the pool filled again after Redis lost its data, and random histories after which every cached entry
 -- is what the chain at the tip and the pool give.
 module Haskoin.Store.Fleet.CacheSpec (spec) where
 
@@ -11,11 +10,10 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, mapConcurrently, poll, wait, withAsync)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (SomeException, try)
-import Control.Monad (forM, forM_, join, replicateM_, unless, void, when)
+import Control.Monad (forM, forM_, join, replicateM_, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
-import Data.Functor ((<&>))
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.IntMap.Strict qualified as IntMap
@@ -84,12 +82,11 @@ import Haskoin.Store.Fleet.XPub
     cacheAbort,
     cacheBegin,
     cachePieces,
-    cacheSize,
     cachedEntry,
     tipMoves,
     xpubId,
   )
-import Haskoin.Store.Histories (openLayered, revert, run, startChain)
+import Haskoin.Store.Histories (openLayered, run, startChain)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Integration.Work (mineHeader)
@@ -120,13 +117,9 @@ spec = do
         (`withBed` leavingTest)
       it "answers a key without what a block made invalid, before the pool has let go of it" $
         (`withBed` conflictTest)
-      it "keeps the cache across a reorganisation, as the chain and the pool give it" (`withBed` reorgTest)
-      it "reads the pool for a member that has not seen a reorganisation yet" (`withBed` staleTest)
       it "fills the pool again after Redis lost its data" (`withBed` refillTest)
       it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
-      it "keeps what an abandoned block gave back when the chain moves under a move of the tip" $
-        (`withBed` unsettledTest)
       it "counts as settled, for every member, what the pool has decided on" (`withBed` seenTest)
       it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
       it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
@@ -228,7 +221,7 @@ markedTest bed = do
   cacheBegin bed.conn bed.a.keys token tip >>= \case
     Begun -> return ()
     _ -> expectationFailure "The move of the cache did not begin"
-  Just moves <- withViewAt bed.a.views h (\r -> tipMoves bed.conn bed.a.keys r [] [td])
+  Just moves <- withViewAt bed.a.views h (\r -> tipMoves bed.conn bed.a.keys r [td])
   cachePieces bed.conn bed.a.keys token tip moves `shouldReturn` True
   -- the entry is marked: it is not answered, half written, and the read
   -- waits for the end of the move; a build of another key waits for it too
@@ -247,61 +240,6 @@ markedTest bed = do
   (woke - ended) `shouldSatisfy` (< 1500000000)
   xpubAsk bed.a.door x `shouldReturn` Indexed
   sameAsChain bed bed.a x
-
-reorgTest :: Bed -> IO ()
-reorgTest bed = do
-  let x = xpub 7
-  payKey bed x [0] True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
-  payKey bed x [1] True
-  payKey bed x [2] True
-  sameAsChain bed bed.a x
-  -- the two blocks with the payments to 1 and 2 are abandoned for three
-  -- empty ones: the payments come back to the pool
-  reorganise bed 2
-  (entries, _) <- cacheSize bed.conn bed.a.keys
-  entries `shouldSatisfy` (> 0)
-  forM_ [bed.a, bed.b] $ \m -> sameAsChain bed m x
-
--- | A reorganisation moves the fleet tip while a member still has the old
--- one, as the store on testnet4 did at a revert of its best block: its reads
--- of the pool throw v'TipMoved'. A read of a body reads again
--- at the new tip, and an offer is told to come again. Neither throws: the
--- relay of the pool to the node let the exception out of its thread, which
--- is linked to the store, and the store stopped.
-staleTest :: Bed -> IO ()
-staleTest bed = do
-  top <- best bed >>= Q.getBlock bed.db >>= maybe (fail "No best block") (return . (.height))
-  -- a coin that the reorganisation keeps, so that the parent stays
-  let kept u = case u.block of
-        BlockRef height _ -> height < top
-        MemRef _ -> False
-  coin : _ <- filter kept <$> coins bed
-  let parent = spend [coin] [(script, 100000)]
-      child = Tx 1 [TxIn (OutPoint (txHash parent) 0) "" maxBound] [TxOut 1000 script] [] 0
-  offer bed parent
-  old <- readTVarIO bed.a.tip
-  -- the best block is abandoned for another; a reports the new chain,
-  -- b reports it too and moves the tip, and a has not seen the move yet
-  revert bed.db >> noted bed
-  mineBlock bed []
-  h <- best bed
-  memberTick bed.a
-  memberTick bed.b
-  memberTip bed.a `shouldReturn` Just (encode h)
-  -- a moved the tip back to the block before the abandoned one, b on to
-  -- the new block: a's tip is behind, at neither
-  stale <- readTVarIO bed.a.tip
-  stale `shouldNotBe` old
-  stale `shouldNotBe` Just h
-  memberPoolBody bed.a (txHash parent) >>= \case
-    Right (Just td) -> txHash td.tx `shouldBe` txHash parent
-    Right Nothing -> expectationFailure "The pool lost the parent at the move"
-    Left TipMoved -> expectationFailure "The read of the body did not follow the tip"
-  now <- round <$> getPOSIXTime
-  memberOffer bed.a now child `shouldReturn` Again
-  settle bed
-  memberOffer bed.a now child `shouldReturn` Pooled
 
 -- | What the pool has decided on is settled for every store of the fleet,
 -- which then does not fetch it when a peer names it: both ask the same
@@ -426,37 +364,6 @@ refillTest bed = do
   xpubAsk bed.a.door x `shouldReturn` Indexed
   sameAsChain bed bed.a x
 
--- | A store alone in its fleet reports a block, and reverts it before it
--- moves the tip there, as a block store does in a reorganisation while the
--- member takes its turn. The tip waits for the next report instead of
--- moving with an emptied pool: a payment of an abandoned block that no
--- node has any more comes back to the pool, and is never in the pool while
--- the tip still has it confirmed.
-unsettledTest :: Bed -> IO ()
-unsettledTest bed = do
-  -- the oldest coin, of a block that is not abandoned
-  coin : _ <- sortOn (.block) <$> coins bed
-  let tx = spend [coin] [(script, 100000)]
-      confirmedAtTip = atTip bed $ \q -> maybe False (confirmed . (.block)) <$> q.getTxData (txHash tx)
-  mineBlock bed [tx]
-  settle bed
-  confirmedAtTip `shouldReturn` True
-  -- the other member stops: this one is alone
-  void . Redis.runRedis bed.conn $ do
-    void $ Redis.hdel bed.a.keys.lease ("b" :| [])
-    Redis.hdel bed.a.keys.recent ("b" :| [])
-  -- the block of the payment is reverted, and the store reports its parent
-  revert bed.db >> noted bed
-  void (report bed.a)
-  -- and reverts the parent too before it moves the tip
-  revert bed.db
-  moveTip bed.a `shouldReturn` False
-  confirmedAtTip `shouldReturn` True
-  noted bed
-  replicateM_ 3 (mineBlock bed [])
-  settle bed
-  inPool bed tx `shouldReturn` True
-
 -------------------------------------------------------------------------------
 -- The model test
 -------------------------------------------------------------------------------
@@ -469,8 +376,6 @@ data Step
     Spend !Int !Bool
   | -- | mine what the pool has
     Mine
-  | -- | abandon so many blocks for one more
-    Reorg !Int
   | -- | ask for the entry of a key
     Build !Int
   deriving (Eq, Show)
@@ -481,7 +386,6 @@ instance Arbitrary Step where
       [ (4, Pay <$> choose (0, 1) <*> choose (0, 27) <*> arbitrary),
         (2, Spend <$> choose (0, 1) <*> arbitrary),
         (2, pure Mine),
-        (1, Reorg <$> choose (1, 4)),
         (3, Build <$> choose (0, 1))
       ]
 
@@ -515,9 +419,6 @@ modelTest bed steps =
             if inBlock then mineBlock bed [tx] else offer bed tx
             settle bed
       Mine -> poolTxs bed >>= mineBlock bed >> settle bed
-      Reorg n -> do
-        height <- best bed >>= Q.getBlock bed.db <&> maybe 0 (.height)
-        when (fromIntegral height > n + 1) (reorganise bed n)
       Build i -> void (xpubAsk bed.a.door (key i))
     cachedSeen m x = do
       tip <- fleetTipOf bed
@@ -790,13 +691,6 @@ mineBlock bed txs = do
   run bed.db (\w -> importBlock w (Block header included) (BlockNode header height 0))
     >>= either (fail . show) (void . return)
   noted bed
-
--- | Abandon so many blocks for one more, empty, and move the tip there.
-reorganise :: Bed -> Int -> IO ()
-reorganise bed n = do
-  replicateM_ n (revert bed.db >> noted bed)
-  replicateM_ (n + 1) (mineBlock bed [])
-  settle bed
 
 -- | Read with the queries of the view at the fleet tip and the pool.
 atTip :: Bed -> (StoreRead -> IO x) -> IO x

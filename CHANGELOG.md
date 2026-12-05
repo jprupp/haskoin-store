@@ -749,6 +749,17 @@ that the node's `-rpcwhitelist` refused one of them.
   a process of its own. No test is changed in what it checks.
 
 ### Removed
+- **The pool's move back** (2026-12-05). A move of the fleet tip whose way
+  abandons blocks empties the shared mempool and the cache of xpubs, as a
+  restart does (`fleet:restarts`, `fleet.cache.emptied`), and the keeper
+  fills the pool again from its node's mempool, which takes the
+  transactions of the abandoned blocks back itself. Gone with it: the
+  transactions of the abandoned blocks read at the old tip
+  (`changeBetween`, `blocksBetween`, the way `Unreadable`), the fields
+  `returned` and `gone` of `PoolChange`, the half of the pool's move that
+  put them back and what gave way to them, the field `abandoned` of the
+  pieces of a move of the cache, and the argument of `tipMoves` that
+  carried them.
 - **The settled files, the tip layer and the fold** (2026-12-05), added
   earlier in 3.0.0 (Added). A store keeps every index of the whole chain
   in RocksDB, and follows its node from the genesis block: it no longer

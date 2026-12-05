@@ -1503,8 +1503,8 @@ has to be claimed or repaired: the server that moves the fleet to a new
 block applies what the block did, in the same Redis commit that moves the
 tip and the pool. A big move is written in pieces under the entries'
 version marks, so a request waits or is answered again and never sees half
-of it. A reorganisation is undone address by address, from the store's
-views of its database at recent blocks: it never empties the cache.
+of it. A reorganisation empties the cache with the pool, and entries are
+built again on demand.
 
 An entry also holds a gap's worth of addresses after the window, derived
 ahead of time, so a payment to the next address of a wallet is in its
@@ -1853,9 +1853,9 @@ The metrics of the fleet's cache:
   addresses than they have now. So the share of hits says how much of the
   load the cache takes, not how well it holds what it has.
 - **`fleet.cache.emptied`** moves only when the pool starts again: the way
-  to the new tip is longer than the stores go through, or a store that is
-  alone does not know it. A reorganisation never empties the cache. The
-  log says why each time.
+  to the new tip is longer than the stores go through, abandons blocks (a
+  reorganisation), or a store that is alone does not know it. The log says
+  why each time.
 - With `--debug` the log also has a line for each entry built and each
   block that the cache was brought to.
 

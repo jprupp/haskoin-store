@@ -71,12 +71,12 @@ luaCommit conn keys tsize clock store seen target known path token =
   advance conn keys tsize clock seen target how (fromMaybe unchanged known) (path, token)
   where
     how = maybe ("1|" <> store) (const "0") known
-    unchanged = PoolChange [] [] [] [] Nothing
+    unchanged = PoolChange [] [] Nothing
 
 -- | A move of the tip that empties the pool, the way being too long.
 luaRestart :: Connection -> FleetKeys -> Int -> Maybe Time -> Maybe ByteString -> ByteString -> IO Moved
 luaRestart conn keys tsize clock seen target =
-  advance conn keys tsize clock seen target "2" (PoolChange [] [] [] [] Nothing) ([], "")
+  advance conn keys tsize clock seen target "2" (PoolChange [] [] Nothing) ([], "")
 
 advance ::
   Connection ->
@@ -99,9 +99,7 @@ advance conn keys tsize clock seen target how change (path, token) =
     args =
       ["advance", keys.prefix, num tsize, fromMaybe "" seen, target, maybe "" num clock, num keys.size, how]
         <> [maybe "" num change.height]
-        <> [B.concat change.gone, B.concat change.confirmed, B.concat change.spent, ""]
-        <> [num (length change.returned)]
-        <> concatMap txArgs change.returned
+        <> ["", B.concat change.confirmed, B.concat change.spent, "", "0"]
         <> [B.concat path, token]
 
 -- | A transaction as the arguments of the pool script.
@@ -185,9 +183,7 @@ luaPiece conn keys token seen pieces =
     other -> fail ("Unexpected answer of the xpub script: " <> show other)
   where
     one (p :: Piece) =
-      [p.address, p.balance, num (length p.abandoned)]
-        <> p.abandoned
-        <> [num (length p.added)]
+      [p.address, p.balance, num (length p.added)]
         <> concat [[t, whole s] | (t, s) <- p.added]
         <> [num (length p.gone)]
         <> p.gone
