@@ -49,7 +49,7 @@ import Codec.Compression.GZip qualified as GZip
 import Data.ByteString.Lazy qualified as L
 import Data.CaseInsensitive qualified as CI
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isDigit)
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -174,24 +174,29 @@ remember w req bytes b
 
 -- | A request and its answer as words, with what changes from one chain of
 -- the tests to the next taken out: a long piece of a path, a query or a
--- body (a hash, an address, an extended key) is written @*@, and the size
--- of a body is not given.
+-- body (a hash, an address, an extended key) is written @*@, and so is a
+-- number of 9 to 13 digits in a path or a query, a time in seconds or
+-- milliseconds (that of a block, which the chain of each run has its own
+-- of; a value out of range, of 20 digits, stays); the size of a body is not
+-- given.
 expectation :: Request -> L.ByteString -> Answer -> (Text, Text)
 expectation req bytes b =
-  ( blur (T.decodeUtf8Lenient (requestMethod req <> " " <> rawPathInfo req <> rawQueryString req))
+  ( blurWith (\t -> T.length t >= 9 && T.length t <= 13 && T.all isDigit t)
+      (T.decodeUtf8Lenient (requestMethod req <> " " <> rawPathInfo req <> rawQueryString req))
       <> (if L.null bytes then "" else " with a body"),
     T.unwords
       ( T.pack (show (statusCode b.status))
           : [T.decodeUtf8Lenient (CI.original k) <> ": " <> T.decodeUtf8Lenient v | (k, v) <- b.headers, k `elem` kept]
       )
       <> " "
-      <> blur (T.decodeUtf8Lenient (L.toStrict b.unpacked))
+      <> blurWith (const False) (T.decodeUtf8Lenient (L.toStrict b.unpacked))
   )
   where
     kept = ["Content-Type", "Allow", "Retry-After"]
-    blur = T.concat . map star . T.groupBy (\x y -> keep x == keep y)
-    star t
+    blurWith also = T.concat . map (star also) . T.groupBy (\x y -> keep x == keep y)
+    star also t
       | T.length t > 20 && T.all keep t = "*"
+      | also t = "*"
       | otherwise = t
     keep c = isAlphaNum c || c == ':'
 

@@ -65,7 +65,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel, link, withAsync)
 import Control.Exception (throwIO, try)
 import Control.Lens ((&), (.~), (?~), (^.))
-import Control.Monad (forM, forM_, forever, replicateM_, unless, void, when)
+import Control.Monad (forM, forM_, forever, replicateM, replicateM_, unless, void, when)
 import Data.Aeson (Value (..), eitherDecode, object, toJSON, (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
@@ -202,7 +202,9 @@ import Network.Wreq qualified as Wreq
 import Network.Wreq.Types (FormParam ((:=)))
 import System.Environment (lookupEnv)
 import Haskoin.Store.Wire
-import Test.QuickCheck (generate, suchThat)
+import Test.QuickCheck (suchThat)
+import Test.QuickCheck.Gen (unGen)
+import Test.QuickCheck.Random (mkQCGen)
 import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
 import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
 import Haskoin.Util.Arbitrary.Crypto (arbitraryHash160)
@@ -2853,10 +2855,10 @@ overCaps = [Ask {verb = "GET", route = ["block", "heights"], params = [("heights
     heights = T.intercalate "," (replicate (fromIntegral (def :: WebLimits).maxFullItemCount + 1) "1")
 
 -- | The refusals of the corpus, against those recorded in
--- @test\/data\/wire\/@ for the chain of the test. The corpus draws some
--- of its values at random and the chain is new each time, so a request
--- recorded is compared only when this run asked it too, and gave it one
--- answer; most of them are asked every time. With HASKOIN_WIRE_RECORD set,
+-- @test\/data\/wire\/@ for the chain of the test. The corpus is the same
+-- in every run ('samplesOf' draws with a seed of its own), so every request
+-- recorded is asked again, and each must be refused as it was recorded; a
+-- request recorded and not asked is named. With HASKOIN_WIRE_RECORD set,
 -- the file is written again from this run instead.
 refusalsTest :: Env -> IO ()
 refusalsTest env = do
@@ -2868,8 +2870,9 @@ refusalsTest env = do
       recorded <- consistent . pairs . T.lines <$> T.readFile file
       let asked = Map.intersectionWith (,) recorded seen
           wrong = [(k, a, b) | (k, (a, b)) <- Map.toList asked, a /= b]
-      -- most of what was recorded is asked again
-      (Map.size asked * 10) `shouldSatisfy` (> Map.size recorded * 8)
+      -- what was recorded is asked again: the corpus is the same in every
+      -- run
+      take 10 (Map.keys (Map.difference recorded seen)) `shouldBe` []
       take 10 wrong `shouldBe` []
   where
     consistent kvs =
@@ -2906,16 +2909,22 @@ samplesOf env = do
         _ -> []
       (bh, bt, btime, btx) = partsOf best
       (oh, _, _, otx) = partsOf one
-  randomBlock <- generate arbitraryBlockHash
-  randomTx <- generate arbitraryTxHash
-  randomAddr <- generate (arbitraryAddress env.net)
-  -- one that can derive its addresses: one at depth 254 or 255 is refused
-  -- by every request, and the refusals recorded would depend on the draw
-  randomKey <- generate (arbitraryXPubKey `suchThat` \k -> k.depth < 254)
-  pubs <- map snd <$> mapM (const (generate arbitraryKeyPair)) [1 :: Int, 2]
-  h160 <- generate arbitraryHash160
-  -- without witnesses, which Bitcoin Cash has none of
-  refused <- (\t -> t {witness = []}) <$> generate (arbitraryTx env.net)
+  -- what the store does not have, drawn with a seed of its own, so that
+  -- every run asks the same requests ('refusalsTest'); the key one that can
+  -- derive its addresses (one at depth 254 or 255 is refused by every
+  -- request), the transaction without witnesses, which Bitcoin Cash has none
+  -- of
+  let drawn g = unGen g (mkQCGen 2026) 30
+      (randomBlock, randomTx, randomAddr, randomKey, pubs, h160, refused) =
+        drawn $
+          (,,,,,,)
+            <$> arbitraryBlockHash
+            <*> arbitraryTxHash
+            <*> arbitraryAddress env.net
+            <*> (arbitraryXPubKey `suchThat` \k -> k.depth < 254)
+            <*> replicateM 2 (snd <$> arbitraryKeyPair)
+            <*> arbitraryHash160
+            <*> ((\t -> t {witness = []}) <$> arbitraryTx env.net)
   let blocks = mapMaybe (>>= H.hexToBlockHash) [text bh, text oh] <> [randomBlock]
       txids = take 3 (mapMaybe hexToTxHash (hashes btx <> hashes otx)) <> [randomTx]
       height = fromMaybe 0 (number bt)

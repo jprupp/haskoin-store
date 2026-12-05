@@ -32,19 +32,19 @@ DELETE /block/heights?heights=1%2C150%2C1150
   405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
 DELETE /block/latest
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-DELETE /block/mtp/1796491435
+DELETE /block/mtp/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-DELETE /block/mtp/1796491435/raw
+DELETE /block/mtp/*/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-DELETE /block/time/1796491435
+DELETE /block/time/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-DELETE /block/time/1796491435/raw
+DELETE /block/time/*/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 DELETE /blockchain/balance?active=bchreg%*%7Cbchreg%*%*%*
   405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
 DELETE /blockchain/block-height/1
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-DELETE /blockchain/blocks/1796491435000
+DELETE /blockchain/blocks/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 DELETE /blockchain/export-history?active=bchreg%*%7Cbchreg%*%*%*&start=01-12-2026&end=01-12-2026
   405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
@@ -138,9 +138,9 @@ DELETE /xpub/*/transactions?limit=2&offset=1
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 DELETE /xpub/*/unspent?limit=2&offset=1
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-GET //block/mtp/1796491435
+GET //block/mtp/*
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET //block/mtp/1796491435/raw
+GET //block/mtp/*/raw
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET //blockchain/q/pubkeyaddr/*
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
@@ -876,56 +876,88 @@ GET /block/latest?notx=zz
   400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: zz"}
 GET /block/mtp/
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/mtp/*
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/mtp/*/
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/mtp/*/raw
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/mtp/*/raw/
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/mtp/*/raw?foo=&bar=2
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
+GET /block/mtp/*/raw?foo=1
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
+GET /block/mtp/*?foo=&bar=2
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
+GET /block/mtp/*?foo=1
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
+GET /block/mtp/*?notx=
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: "}
+GET /block/mtp/*?notx=%201
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx:  1"}
+GET /block/mtp/*?notx=%25
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: %"}
+GET /block/mtp/*?notx=*
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: *"}
+GET /block/mtp/*?notx=-1
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: -1"}
+GET /block/mtp/*?notx=0x10
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 0x10"}
+GET /block/mtp/*?notx=1%2C2
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1,2"}
+GET /block/mtp/*?notx=1.5
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1.5"}
+GET /block/mtp/*?notx=18446744073709551616
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 18446744073709551616"}
+GET /block/mtp/*?notx=true
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/mtp/*?notx=zz
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: zz"}
 GET /block/mtp/-1
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/mtp/-1/raw
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/mtp//raw
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/mtp/1796491435
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/mtp/1796491435/
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/mtp/1796491435/raw
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/mtp/1796491435/raw/
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/mtp/1796491435/raw?foo=&bar=2
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
-GET /block/mtp/1796491435/raw?foo=1
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /block/mtp/1796491435?foo=&bar=2
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
-GET /block/mtp/1796491435?foo=1
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /block/mtp/1796491435?notx=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: "}
-GET /block/mtp/1796491435?notx=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx:  1"}
-GET /block/mtp/1796491435?notx=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: %"}
-GET /block/mtp/1796491435?notx=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: *"}
-GET /block/mtp/1796491435?notx=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: -1"}
-GET /block/mtp/1796491435?notx=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 0x10"}
-GET /block/mtp/1796491435?notx=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1,2"}
-GET /block/mtp/1796491435?notx=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1.5"}
-GET /block/mtp/1796491435?notx=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 18446744073709551616"}
-GET /block/mtp/1796491435?notx=true
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/mtp/1796491435?notx=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: zz"}
 GET /block/mtp/zz
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/mtp/zz/raw
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/time/
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/time/*
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/time/*/raw
+  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /block/time/*/raw?foo=&bar=2
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
+GET /block/time/*/raw?foo=1
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
+GET /block/time/*?foo=&bar=2
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
+GET /block/time/*?foo=1
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
+GET /block/time/*?notx=
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: "}
+GET /block/time/*?notx=%201
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx:  1"}
+GET /block/time/*?notx=%25
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: %"}
+GET /block/time/*?notx=*
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: *"}
+GET /block/time/*?notx=-1
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: -1"}
+GET /block/time/*?notx=0x10
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 0x10"}
+GET /block/time/*?notx=1%2C2
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1,2"}
+GET /block/time/*?notx=1.5
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1.5"}
+GET /block/time/*?notx=18446744073709551616
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 18446744073709551616"}
+GET /block/time/*?notx=zz
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: zz"}
 GET /block/time/-1
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/time/-1/raw
@@ -936,38 +968,6 @@ GET /block/time/0
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/time/0/raw
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/time/1231006505
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/time/1231006505/raw
-  404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /block/time/1796491435/raw?foo=&bar=2
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
-GET /block/time/1796491435/raw?foo=1
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /block/time/1796491435?foo=&bar=2
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
-GET /block/time/1796491435?foo=1
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /block/time/1796491435?notx=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: "}
-GET /block/time/1796491435?notx=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx:  1"}
-GET /block/time/1796491435?notx=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: %"}
-GET /block/time/1796491435?notx=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: *"}
-GET /block/time/1796491435?notx=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: -1"}
-GET /block/time/1796491435?notx=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 0x10"}
-GET /block/time/1796491435?notx=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1,2"}
-GET /block/time/1796491435?notx=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 1.5"}
-GET /block/time/1796491435?notx=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: 18446744073709551616"}
-GET /block/time/1796491435?notx=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter notx: zz"}
 GET /block/time/zz
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /block/time/zz/raw
@@ -1138,34 +1138,34 @@ GET /blockchain/block-height/zz
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /blockchain/blocks/
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
+GET /blockchain/blocks/*?foo=&bar=2
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
+GET /blockchain/blocks/*?foo=1
+  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
+GET /blockchain/blocks/*?format=
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: "}
+GET /blockchain/blocks/*?format=%201
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format:  1"}
+GET /blockchain/blocks/*?format=%25
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: %"}
+GET /blockchain/blocks/*?format=*
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: *"}
+GET /blockchain/blocks/*?format=-1
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: -1"}
+GET /blockchain/blocks/*?format=0x10
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 0x10"}
+GET /blockchain/blocks/*?format=1%2C2
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 1,2"}
+GET /blockchain/blocks/*?format=1.5
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 1.5"}
+GET /blockchain/blocks/*?format=18446744073709551616
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 18446744073709551616"}
+GET /blockchain/blocks/*?format=true
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: true"}
+GET /blockchain/blocks/*?format=zz
+  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: zz"}
 GET /blockchain/blocks/-1
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-GET /blockchain/blocks/1796491435000?foo=&bar=2
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo, bar"}
-GET /blockchain/blocks/1796491435000?foo=1
-  400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
-GET /blockchain/blocks/1796491435000?format=
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: "}
-GET /blockchain/blocks/1796491435000?format=%201
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format:  1"}
-GET /blockchain/blocks/1796491435000?format=%25
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: %"}
-GET /blockchain/blocks/1796491435000?format=*
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: *"}
-GET /blockchain/blocks/1796491435000?format=-1
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: -1"}
-GET /blockchain/blocks/1796491435000?format=0x10
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 0x10"}
-GET /blockchain/blocks/1796491435000?format=1%2C2
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 1,2"}
-GET /blockchain/blocks/1796491435000?format=1.5
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 1.5"}
-GET /blockchain/blocks/1796491435000?format=18446744073709551616
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: 18446744073709551616"}
-GET /blockchain/blocks/1796491435000?format=true
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: true"}
-GET /blockchain/blocks/1796491435000?format=zz
-  400 Content-Type: application/json {"error":"user-error","message":"Invalid value for parameter format: zz"}
 GET /blockchain/blocks/zz
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /blockchain/export-history?active=%201&start=01-12-2026&end=01-12-2026
@@ -3380,9 +3380,9 @@ GET /xpub/zz/transactions?limit=2&offset=1
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
 GET /xpub/zz/unspent?limit=2&offset=1
   404 Content-Type: application/json {"error":"not-found-or-invalid-arg","message":"Item not found or argument invalid"}
-HEAD /block/mtp/1796491435
+HEAD /block/mtp/*
   404 Content-Type: application/json 
-HEAD /block/mtp/1796491435/raw
+HEAD /block/mtp/*/raw
   404 Content-Type: application/json 
 HEAD /blockchain/q/pubkeyaddr/*
   404 Content-Type: application/json 
@@ -3416,19 +3416,19 @@ POST /block/height/1/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 POST /block/latest
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-POST /block/mtp/1796491435
+POST /block/mtp/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-POST /block/mtp/1796491435/raw
+POST /block/mtp/*/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-POST /block/time/1796491435
+POST /block/time/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-POST /block/time/1796491435/raw
+POST /block/time/*/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 POST /blockchain/balance with a body
   400 Content-Type: application/json {"error":"user-error","message":"Unknown parameter: foo"}
 POST /blockchain/block-height/1
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-POST /blockchain/blocks/1796491435000
+POST /blockchain/blocks/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 POST /blockchain/latestblock
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
@@ -3558,19 +3558,19 @@ PUT /block/heights?heights=1%2C150%2C1150
   405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
 PUT /block/latest
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-PUT /block/mtp/1796491435
+PUT /block/mtp/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-PUT /block/mtp/1796491435/raw
+PUT /block/mtp/*/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-PUT /block/time/1796491435
+PUT /block/time/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-PUT /block/time/1796491435/raw
+PUT /block/time/*/raw
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 PUT /blockchain/balance?active=bchreg%*%7Cbchreg%*%*%*
   405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
 PUT /blockchain/block-height/1
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
-PUT /blockchain/blocks/1796491435000
+PUT /blockchain/blocks/*
   405 Allow: GET, HEAD, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, OPTIONS","allow":["GET","HEAD","OPTIONS"]}
 PUT /blockchain/export-history?active=bchreg%*%7Cbchreg%*%*%*&start=01-12-2026&end=01-12-2026
   405 Allow: GET, HEAD, POST, OPTIONS Content-Type: application/json {"error":"method-not-allowed","message":"Method not allowed: the path has GET, HEAD, POST, OPTIONS","allow":["GET","HEAD","POST","OPTIONS"]}
