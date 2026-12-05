@@ -2888,13 +2888,17 @@ txOfHex h = maybe (Left "not hexadecimal") (runGetS deserialize) (decodeHex h)
 -- | What the store has to ask about, and what it does not have.
 samplesOf :: Env -> IO Samples
 samplesOf env = do
-  (_, best) <- getJSON env.plain "/block/best"
+  -- blocks that the chain has whatever the other examples of its
+  -- environment did before, in any order: the first, and one of the 150
+  -- that it starts with, deeper than any reorganisation of the tests (the
+  -- tip and its height would make other requests in each order)
+  (_, deep) <- getJSON env.plain "/block/height/100"
   (_, first) <- getJSON env.plain "/block/height/1"
   let key k = \case
         Object o -> KeyMap.lookup (Key.fromText k) o
         _ -> Nothing
       partsOf v = (key "hash" v, key "height" v, key "time" v, key "tx" v)
-      one = case first of
+      only = \case
         Array a | b : _ <- toList a -> b
         v -> v
       text = \case
@@ -2907,8 +2911,8 @@ samplesOf env = do
       hashes = \case
         Just (Array a) -> [t | String t <- toList a]
         _ -> []
-      (bh, bt, btime, btx) = partsOf best
-      (oh, _, _, otx) = partsOf one
+      (bh, bt, btime, btx) = partsOf (only deep)
+      (oh, _, _, otx) = partsOf (only first)
   -- what the store does not have, drawn with a seed of its own, so that
   -- every run asks the same requests ('refusalsTest'); the key one that can
   -- derive its addresses (one at depth 254 or 255 is refused by every

@@ -357,7 +357,9 @@ probesOf net lims s =
     probe (Api.getHashAddress net) s.hashes,
     probe (Api.getPubKeyAddress net) s.pubKeys,
     probe Api.getPubKeyHash [encodeHex (runPutS (serialize k)) | k <- s.pubKeys],
-    probe (Api.getAddressPubKey net) s.addresses,
+    -- not the miner's address, the first: its key is found only once an
+    -- input spends from it, which the examples before may have done or not
+    probe (Api.getAddressPubKey net) (drop 1 s.addresses),
     probe Api.getBlockCount [()],
     probe Api.getLatestHash [()],
     probe Api.getBlockSubsidy [()],
