@@ -639,9 +639,13 @@ that the node's `-rpcwhitelist` refused one of them.
   (more than 50 blocks), and started the pool again. Its member could
   even take that turn before the web server had checked anything, as a
   member started well. A member now starts unwell, and is well only once
-  its store has heard its node's best block and its blocks pass
+  its store has heard its node's best block, its blocks pass, and it is
+  no more than 50 blocks behind its node (`Haskoin.Store.Fleet.farthest`,
+  the distance at which the fleet starts its pool again), whatever
+  `--max-lagging-blocks` allows for `/health`
   (`Haskoin.Store.Fleet.memberWell`); a store with a fleet and no web
-  server must call `setHealthy` itself. Until the node's best block is
+  server must call `setHealthy` itself. `farthest` moved from
+  `Haskoin.Store.Fleet.Member`, which still exports it. Until the node's best block is
   known, `blocks` in `/health` fails with `"headers": null` and
   `"diff": null` (`BlockHealth.headers` of haskoin-core is a `Maybe`),
   where it said that the database had every block. The warnings of a

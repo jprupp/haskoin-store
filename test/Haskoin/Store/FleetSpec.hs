@@ -4,6 +4,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Haskoin.Store.Data (BlockHealth (..), Healthy (..))
 import Haskoin.Store.Fleet
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
@@ -186,12 +187,21 @@ turns = describe "turns of a member" $ modifyMaxSuccess (const 2000) $ do
   -- the first start of a store on a testnet4 node 100 blocks ahead of it
   -- took a turn before it had heard its node's best block: the check of
   -- its blocks had only its own to measure against, and passed
-  it "deems the store well only when it has heard its node's best block and its blocks pass" $
-    property $
-      \known ok -> memberWell known ok === (known && ok)
+  it "deems the store well only when it has heard its node's best block, its blocks pass, and it is near" $
+    property $ \behind ok ->
+      memberWell behind ok === (ok && maybe False (<= toInteger farthest) behind)
   it "deems a store that has not heard its node's best block unwell, whatever its blocks say" $ do
-    memberWell False True `shouldBe` False
-    memberWell False False `shouldBe` False
+    memberWell Nothing True `shouldBe` False
+    memberWell Nothing False `shouldBe` False
+  -- the turns keep the fleet from a restart, whatever lag the operator
+  -- allows for traffic
+  it "takes no turn more than the restart distance behind, whatever lag the health allows" $ do
+    let health behind = BlockHealth {headers = Just 1000, blocks = 1000 - behind, max = 100}
+        wellAt behind = memberWell (Just (toInteger behind)) (isOK (health behind))
+    (isOK (health 60), wellAt 60) `shouldBe` (True, False)
+    (isOK (health 40), wellAt 40) `shouldBe` (True, True)
+    wellAt (fromIntegral farthest) `shouldBe` True
+    wellAt (fromIntegral farthest + 1) `shouldBe` False
 
 tip :: Spec
 tip = describe "fleet tip" $ do

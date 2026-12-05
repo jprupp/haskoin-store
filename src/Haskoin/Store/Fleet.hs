@@ -94,6 +94,7 @@ module Haskoin.Store.Fleet
     Wake (..),
     turn,
     memberWell,
+    farthest,
   )
 where
 
@@ -251,8 +252,10 @@ turn :: Wake -> Bool
 turn w = w.well && (w.owed || w.block || w.due)
 
 -- | Whether a store is well enough to take its turns: it has heard its
--- node's best block since it started, and its blocks are within the lag
--- allowed of it (@blocks@ of @\/health@). Until the store has heard that
+-- node's best block since it started, its blocks are within the lag
+-- allowed of it (@blocks@ of @\/health@), and it is no more than
+-- 'farthest' blocks behind it, whatever lag the operator allows
+-- (@--max-lagging-blocks@). Until the store has heard that
 -- block it cannot tell how far behind it is: the check of its blocks then
 -- measured the store against its own best block, and passed. A store that
 -- started far behind its node took a turn in that moment, took the
@@ -261,10 +264,27 @@ turn w = w.well && (w.owed || w.block || w.due)
 -- was then too far to follow ('Haskoin.Store.Fleet.Member.TooFar'): the
 -- shared mempool started again. With other stores live, the report of the
 -- blocks of such a store would hold the agreed block back.
+--
+-- The lag allowed is the operator's threshold for traffic: a store within
+-- it answers requests, and @\/health@ passes. The turns have a bound of
+-- their own, the distance at which the fleet starts its pool again: a
+-- store that took a turn further behind than that, with nobody else at
+-- the tip, would set the tip where a move to the head is a restart.
 memberWell ::
-  -- | the store has heard its node's best block since it started
-  Bool ->
+  -- | how many blocks the store is behind its node's best block,
+  -- negative when ahead; 'Nothing' until it has heard that block since
+  -- it started
+  Maybe Integer ->
   -- | the check of its blocks passes
   Bool ->
   Bool
-memberWell nodeBestKnown blocksOk = nodeBestKnown && blocksOk
+memberWell behind blocksOk = blocksOk && maybe False (<= toInteger farthest) behind
+
+-- | The most blocks that 'Haskoin.Store.Fleet.Member.changeBetween' goes
+-- through on either side of a fork. Beyond that, a store that is alone
+-- starts the pool again, which costs the stores an offer of their
+-- mempools; going through a thousand blocks would cost a read of every
+-- transaction in them. A store further than that behind its node takes no
+-- turn ('memberWell').
+farthest :: Int
+farthest = 50

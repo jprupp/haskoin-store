@@ -538,15 +538,17 @@ Not known:
 | --- | --- | --- |
 | `views`, with `recent`, `reported`, `tip` | the member and the follower both prune | one STM transaction per change (`keepViews`) |
 | `built`, announcements of builds | the listener and the requests that wait | one STM transaction per change; an xpub is in it only while a request waits |
-| `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the importer (`noteBest`); cleared by the member. A member starts unwell and owing a turn, and is well only once the web server says so: its store has heard its node's best block, and its blocks pass (`memberWell`) | `memberLoop` reads them and clears what its turn sees to in one STM transaction, so a signal that comes during a turn wakes the next |
+| `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the importer (`noteBest`); cleared by the member. A member starts unwell and owing a turn, and is well only once the web server says so: its store has heard its node's best block, its blocks pass, and it is no more than `farthest` blocks behind (`memberWell`) | `memberLoop` reads them and clears what its turn sees to in one STM transaction, so a signal that comes during a turn wakes the next |
 
 When the member takes a turn is a pure function,
 `Haskoin.Store.Fleet.turn`: none while the store is unwell, one at a new
 block, one every two seconds, and one as soon as the store is well
 again. A store is well when it has heard its node's best block since it
-started and its blocks are within the lag allowed of it
-(`Haskoin.Store.Fleet.memberWell`); a member is unwell until the web
-server's first check says otherwise. `FleetSpec` replays any sequence of blocks, health changes and
+started, its blocks are within the lag allowed of it, and it is no more
+than `farthest` blocks (50) behind it whatever lag is allowed: further
+behind, a turn alone at the tip would make the fleet start its pool
+again (`Haskoin.Store.Fleet.memberWell`). A member is unwell until the
+web server's first check says otherwise. `FleetSpec` replays any sequence of blocks, health changes and
 timers through it, and holds that a well store leaves nothing waiting. A
 turn offers no transaction. The mirror does, each as the node announces
 it (`memberOffer`).

@@ -782,9 +782,10 @@ serveWeb config serve = do
   health <- newTVarIO first
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,
-  -- which it must have heard ('F.memberWell'). It starts unwell, and the
+  -- which it must have heard, and no more than 'F.farthest' behind it
+  -- ('F.memberWell'). It starts unwell, and the
   -- web server is what says when it is well ('setHealthy').
-  firstWell <- memberWellBy config first
+  let firstWell = memberWellBy first
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
   cacheUp <- cacheCheck >>= newTVarIO
   -- requests in a row that found Redis too slow to say the tip; see 'reach'
@@ -988,7 +989,7 @@ serveWeb config serve = do
           tellHealth saidWell h
           -- a store whose checks fail stops taking its turns as a member
           -- of its fleet, so that it does not hold the others back
-          well <- memberWellBy config h
+          let well = memberWellBy h
           forM_ config.store.fleet $ \member -> atomically (setHealthy member well)
           -- Redis is asked less often, every five seconds: it is the one
           -- part of the check that leaves the program, and waits up to
@@ -3946,12 +3947,13 @@ blockHealthCheck cfg = do
       }
 
 -- | Whether the member of the store's fleet may take its turns, by a
--- health check: 'F.memberWell', with whether the store has heard its
--- node's best block.
-memberWellBy :: WebConfig -> HealthCheck -> IO Bool
-memberWellBy cfg h = do
-  known <- isJust <$> cfg.store.nodeHealth.nodeBest
-  return (F.memberWell known (isOK h.blocks))
+-- health check: 'F.memberWell', with how far behind its node's best block
+-- the check found the store, if it has heard that block.
+memberWellBy :: HealthCheck -> Bool
+memberWellBy h = F.memberWell behind (isOK h.blocks)
+  where
+    -- as integers: the difference of two heights does not fit their type
+    behind = (\top -> toInteger top - toInteger h.blocks.blocks) <$> h.blocks.headers
 
 -- | When the best block counts from, for the ages of @\/health@: its time,
 -- or when the store first heard of it if that is earlier ('headerSince':

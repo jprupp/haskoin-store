@@ -182,6 +182,7 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), txCF, withSnapshotRea
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, heldViews, keepViews, newViews, takeView, withViewAt)
 import Haskoin.Store.Exception (bracket, handleAny, tryAny)
+import Haskoin.Store.Fleet (farthest)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.XPub
@@ -914,13 +915,6 @@ clearLeaving m = do
     pieces xs = case splitAt 200 xs of
       (a, []) -> [a]
       (a, rest) -> a : pieces rest
-
--- | The most blocks that 'changeBetween' goes through on either side of a
--- fork. Beyond that, a store that is alone starts the pool again, which
--- costs the stores an offer of their mempools; going through a thousand
--- blocks would cost a read of every transaction in them.
-farthest :: Int
-farthest = 50
 
 -- | What the blocks between two tips did, as far as the pool is concerned,
 -- read from the database as it is now: the transactions of the blocks that

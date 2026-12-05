@@ -1545,7 +1545,10 @@ moment after the store starts, or for as long as its node does not
 answer. A store in a fleet takes no turn in it until then, and none
 while `blocks` fails: a store that started far behind its node once
 measured itself against its own best block, found itself well, and
-moved the fleet back to it.
+moved the fleet back to it. Nor does it take one while it is more than
+50 blocks behind its node, whatever `--max-lagging-blocks` allows: that
+option is the threshold for traffic, and decides `/health`; 50 blocks
+is the distance at which the fleet starts its shared mempool again.
 
 **The ages of the best block and of the last transaction** (`last-block`
 and `last-tx`) count from the block's time, or from when the store first
