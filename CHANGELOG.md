@@ -407,6 +407,22 @@ that the node's `-rpcwhitelist` refused one of them.
   `--health-check-interval` later: a store started at its node's tip has
   no new block to wake the check, and took no turn in its fleet, nor
   kept the pool, until then.
+- **The node's RPC takes connections from its container's loopback
+  only**, published or not: a published RPC (`NODE_RPC_USER`,
+  `NODE_RPC_PASSWORD`) goes to a port of the entry point's `socat`
+  (`openRpcPort`, 9332 in the container), which joins it to the node on
+  127.0.0.1. The node no longer binds `0.0.0.0` with
+  `rpcallowip=0.0.0.0/0`. With pasta, a connection to the published port
+  reaches the container from the host's own network address, which an
+  allowed range of the node would have had to name for each machine.
+- **Each image has only what it runs**: the node images no longer hold
+  `valkey-server` nor `curl` (`curl` is in the download stage only), and
+  Valkey's no node. The base of both is Ubuntu, its certificates and
+  `socat`; it is no longer the first step of the test image. Bitcoin Cash
+  Node's image installs `libatomic1`, which its daemon loads and which the
+  base had only as a dependency of `valkey-server`. `ContainerSpec` checks
+  that each image is Ubuntu 26.04 from the pinned digest, what it holds
+  and lacks, and that `ldd` finds every library of the node's daemon.
 - **The tip of the fleet that cannot be read holds a fold by its type**
   (`FleetTip`, `fleetHeightOf`): it was height 0, which held the fold by
   a coincidence of numbers; the log now says why the fold waits.

@@ -47,6 +47,7 @@ import Haskoin
   ( Address (..),
     Network (..),
     addrToText,
+    allNets,
     bchRegTest,
     btcRegTest,
     doubleSHA256,
@@ -257,6 +258,9 @@ arguments = do
     (parseVersion "29.10.0" > parseVersion "29.2.0") `shouldBe` True
     parseVersion "32.x" `shouldBe` Nothing
     parseVersion "" `shouldBe` Nothing
+  it "publishes the RPC from a port that no chain uses" $
+    forM_ [c | n <- allNets, Right c <- [chainOf n]] $ \c ->
+      openRpcPort `shouldNotSatisfy` (`elem` [c.rpcPort, c.p2pPort])
   it "knows the chains of both nodes" $ do
     ((.folder) <$> chainOf btcRegTest) `shouldBe` Right "regtest"
     ((.kind) <$> chainOf bchRegTest) `shouldBe` Right BitcoinCashNode
@@ -517,6 +521,18 @@ killPause xdg = do
     pid <- readMaybe . C8.unpack . C8.strip <$> B.readFile file
     forM_ pid $ \n -> void (try (signalProcess sigTERM n) :: IO (Either IOException ()))
 
+-- | What an image is and has, one line each: the version of Ubuntu, then
+-- @valkey-server@, @curl@ and the node's daemon, each by its path or as
+-- @no PROGRAM@.
+contents :: String
+contents =
+  unwords
+    [ "grep '^VERSION_ID=' /etc/os-release;",
+      "for c in valkey-server curl",
+      nodeDaemon <> ";",
+      "do command -v \"$c\" || echo \"no $c\"; done"
+    ]
+
 -- | Everything about one node.
 nodeSpec :: NodeKind -> SpecWith Podman
 nodeSpec kind = describe (show kind) $ do
@@ -538,6 +554,17 @@ nodeSpec kind = describe (show kind) $ do
     _ <- ensureImage p workDir log' (nodeRecipe real) >>= orFail
     buildImage p workDir log' (nodeRecipe wrong) `shouldReturn` Left (ReleaseHashMismatch real.url fake pinned)
     imageExists p (nodeRecipe wrong) `shouldReturn` Right False
+  it "is Ubuntu 26.04 from the pinned digest, with the node and its libraries, and neither Valkey nor curl" $ \p -> do
+    log' <- logger
+    let recipe = nodeRecipe (releaseOf kind)
+    lines (C8.unpack recipe.containerfile) `shouldContain` ["FROM " <> base <> " AS base"]
+    base `shouldSatisfy` ("docker.io/library/ubuntu@sha256:" `isPrefixOf`)
+    image <- ensureImage p workDir log' recipe >>= orFail
+    out <- podmanRun p ["run", "--rm", "--entrypoint", "sh", image, "-c", contents] >>= orFail
+    lines out `shouldBe` ["VERSION_ID=\"26.04\"", "no valkey-server", "no curl", nodeDaemon]
+    -- every library that the daemon loads is in the image
+    linked <- podmanRun p ["run", "--rm", "--entrypoint", "ldd", image, nodeDaemon] >>= orFail
+    filter ("not found" `isInfixOf`) (lines linked) `shouldBe` []
   aroundAllWith (withWorld kind) $ do
     it "answers JSON-RPC on its socket, on its chain" $ \w -> do
       info <- nodeRpc w.node "getblockchaininfo" [] >>= orFail
@@ -586,8 +613,23 @@ nodeSpec kind = describe (show kind) $ do
       ports <- podmanRun w.podman ["port", w.node.running.name] >>= orFail
       lines ports
         `shouldMatchList` [ show w.chain.p2pPort <> "/tcp -> 0.0.0.0:" <> show w.p2pPort,
-                            show w.chain.rpcPort <> "/tcp -> 127.0.0.1:" <> show w.rpcPort
+                            show openRpcPort <> "/tcp -> 127.0.0.1:" <> show w.rpcPort
                           ]
+    it "takes RPC connections from its own loopback only, the published port's through the entry point" $ \w -> do
+      let name = w.node.running.name
+          reaches address port = do
+            (code, _, _) <-
+              podmanStatus
+                w.podman
+                ["exec", name, "socat", "-u", "OPEN:/dev/null", "TCP:" <> address <> ":" <> show port]
+            return (code == ExitSuccess)
+      -- the addresses of the container other than its loopback, IPv4
+      others <- filter (notElem ':') . words <$> (podmanRun w.podman ["exec", name, "hostname", "-I"] >>= orFail)
+      others `shouldNotBe` []
+      reaches "127.0.0.1" w.chain.rpcPort `shouldReturn` True
+      forM_ others $ \address -> do
+        reaches address w.chain.rpcPort `shouldReturn` False
+        reaches address openRpcPort `shouldReturn` True
     it "runs as the store's user, with no capability, no gain of privilege, seccomp and a read-only root" $ \w -> do
       let pr = w.node.running.protections
       enforced pr
@@ -848,6 +890,12 @@ listening p name = do
 -- removable by the store.
 valkeySpec :: SpecWith Podman
 valkeySpec = do
+  it "is Ubuntu 26.04 from the pinned digest, with Valkey, and neither a node nor curl" $ \p -> do
+    log' <- logger
+    lines (C8.unpack valkeyRecipe.containerfile) `shouldContain` ["FROM " <> base <> " AS base"]
+    image <- ensureImage p workDir log' valkeyRecipe >>= orFail
+    out <- podmanRun p ["run", "--rm", "--entrypoint", "sh", image, "-c", contents] >>= orFail
+    lines out `shouldBe` ["VERSION_ID=\"26.04\"", "/usr/bin/valkey-server", "no curl", "no " <> nodeDaemon]
   it "answers on its socket, never evicts, and keeps its data between runs" $ \p -> withDir $ \dir -> do
     cfg <- valkeyConfig p dir
     first <- withValkey cfg $ \v -> do

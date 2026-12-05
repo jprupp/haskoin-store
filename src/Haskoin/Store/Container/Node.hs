@@ -41,7 +41,10 @@
 --   discovers nothing, accepts no connection, and Podman publishes no port
 --   ('onlyPeers'). Its RPC is published on 127.0.0.1 only when
 --   the caller gives credentials for it ('rpcPublished'), so that a user's
---   tools reach it as they would a node run on the machine.
+--   tools reach it as they would a node run on the machine. The node
+--   itself takes RPC connections from the container's loopback only: the
+--   published port is the entry point's, which joins it to the node
+--   ('openRpcPort').
 -- * __The configuration is the store's.__ The node reads no
 --   @bitcoin.conf@ (@-conf=\/dev\/null@): what it runs with is what the
 --   store gives it, and the caller's extra arguments, less those that would
@@ -82,6 +85,7 @@ module Haskoin.Store.Container.Node
     onlyPeers,
     RpcCredentials (..),
     RpcPublished (..),
+    openRpcPort,
     checkNodeArguments,
     zmqTopics,
 
@@ -414,6 +418,22 @@ data RpcPublished = RpcPublished
   }
   deriving (Eq, Show)
 
+-- | The port of the container that Podman publishes for a published RPC,
+-- on every address of the container: the entry point's @socat@ joins it to
+-- the node's RPC on the container's 127.0.0.1, so that the node takes
+-- connections from its loopback only (@-rpcallowip=127.0.0.1@), published
+-- or not. It is none of the ports of the chains of 'chainOf'.
+--
+-- The alternative, the node on @0.0.0.0@ with an allowed range, needs the
+-- address that Podman's forwarder connects from, which depends on the
+-- network program and the machine: with pasta, the default of Podman 5
+-- and later, a connection to the published port on the host's 127.0.0.1
+-- reaches the container from the host's own address on its network
+-- (192.168.1.47 on the machine where this was measured), which pasta
+-- copies into the container.
+openRpcPort :: Int
+openRpcPort = 9332
+
 -- | How to run the node.
 data NodeConfig = NodeConfig
   { podman :: !Podman,
@@ -628,11 +648,12 @@ startNodeChecked cfg = do
                 rpcAuths =
                   rpcAuth credentials.user salt password
                     : [rpcAuth p.credentials.user salt p.credentials.password | Just p <- [published]]
-                -- published, the RPC takes connections that Podman's
-                -- forwarder makes from outside the container's loopback
-                (rpcBind, rpcAllow) = case published of
-                  Nothing -> ("127.0.0.1", "127.0.0.1")
-                  Just _ -> ("0.0.0.0", "0.0.0.0/0")
+                -- the RPC takes connections from the container's
+                -- loopback only: those of the entry point's socat, for
+                -- the socket and for the published port (openRpcPort)
+                relay = case published of
+                  Nothing -> show cfg.chain.rpcPort
+                  Just _ -> show cfg.chain.rpcPort <> ":" <> show openRpcPort
                 nodeArgs =
                   [ "-datadir=" <> dataInside,
                     "-conf=/dev/null",
@@ -645,8 +666,8 @@ startNodeChecked cfg = do
                     -- ("Haskoin.Store.Prepare")
                     "-coinstatsindex=1",
                     "-rpcport=" <> show cfg.chain.rpcPort,
-                    "-rpcbind=" <> rpcBind,
-                    "-rpcallowip=" <> rpcAllow
+                    "-rpcbind=127.0.0.1",
+                    "-rpcallowip=127.0.0.1"
                   ]
                     <> cfg.chain.flags
                     <> case cfg.p2p of
@@ -663,7 +684,7 @@ startNodeChecked cfg = do
                       P2pUnpublished -> []
                       P2pOnly _ -> []
                     <> case published of
-                      Just p -> ["--publish", "127.0.0.1:" <> show p.port <> ":" <> show cfg.chain.rpcPort]
+                      Just p -> ["--publish", "127.0.0.1:" <> show p.port <> ":" <> show openRpcPort]
                       Nothing -> []
                 name = containerName "node" dataDir
             launched <-
@@ -679,7 +700,7 @@ startNodeChecked cfg = do
                     identity = ["--userns=keep-id"],
                     options,
                     image,
-                    command = show cfg.chain.rpcPort : nodeDaemon : nodeArgs,
+                    command = relay : nodeDaemon : nodeArgs,
                     ready = ("init message: Done loading" `T.isSuffixOf`),
                     log = cfg.log
                   }

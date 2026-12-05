@@ -13,7 +13,10 @@
 #
 # RELAY is "-", or a TCP port of the container: a JSON-RPC server on
 # 127.0.0.1 that socat joins to the Unix socket rpc.sock next to OWNER,
-# since neither node serves JSON-RPC on a Unix socket.
+# since neither node serves JSON-RPC on a Unix socket. RELAY can also be
+# PORT:OPEN, where OPEN is a second port of the container, on all of its
+# addresses, that socat joins to the same server: the port that Podman
+# publishes. The server then takes connections from 127.0.0.1 only.
 #
 # The container ends with the exit status of the program.
 set -u
@@ -22,6 +25,15 @@ relay=$2
 shift 2
 run=$(dirname "$owner")
 relayer=
+opener=
+case "$relay" in
+  *:*)
+    open=${relay#*:}
+    relay=${relay%%:*}
+    socat TCP-LISTEN:"$open",fork,reuseaddr TCP:127.0.0.1:"$relay" &
+    opener=$!
+    ;;
+esac
 if [ "$relay" != "-" ]; then
   socat UNIX-LISTEN:"$run/rpc.sock",fork,unlink-early,mode=600 \
     TCP:127.0.0.1:"$relay" &
@@ -46,5 +58,5 @@ while kill -0 "$program" 2>/dev/null; do
   wait "$program"
   status=$?
 done
-kill "$watcher" $relayer 2>/dev/null
+kill "$watcher" $relayer $opener 2>/dev/null
 exit "$status"

@@ -277,9 +277,12 @@ alone and publishes no port: `--peer` is for the store's own node only,
 and an error with a node of the user's, whose peers are its own. A port
 that another program holds stops the start with an error that names
 `--peer`. Its RPC is published on `127.0.0.1` for your own tools only when
-`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set. The two variables are an
-error with a node of yours, as `--peer` is. It keeps an index of coin
-statistics (`-coinstatsindex=1`), for the bootstrap of an empty database.
+`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set; inside its container the
+node still takes RPC connections from its own loopback only, and the
+published port reaches it through a relay of the container's entry
+point. The two variables are an error with a node of yours, as `--peer`
+is. It keeps an index of coin statistics (`-coinstatsindex=1`), for the
+bootstrap of an empty database.
 
 **A node loaded from a snapshot.** A Bitcoin Core that runs from an
 assumeutxo snapshot (`loadtxoutset`) that it has not checked yet does not

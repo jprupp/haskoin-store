@@ -154,8 +154,10 @@ under that tag. The price: security fixes of the base come only with a
 new release of the store.
 
 What the node needs beside its binary comes from Ubuntu's own packages:
-`ca-certificates` and `curl` for the download, `sha256sum` (in the base)
-for the check, `socat` for the RPC socket, and `valkey-server` for Valkey.
+`ca-certificates` for the archive's HTTPS, `curl` for the download (in a
+stage that is not part of the image), `sha256sum` (in the base) for the
+check, `socat` for the RPC socket, `libatomic1` for Bitcoin Cash Node's
+daemon, and `valkey-server` for Valkey.
 Nothing comes from a third-party repository, and nothing is built from
 source.
 
@@ -177,25 +179,36 @@ and `haskoin-store-valkey`. Each is tagged by a hash of its recipe, as in
 so a store never runs an image built from another recipe, and two
 releases of the store on one machine each find their own.
 
-All three start with the same steps: the base, then the packages. Podman
-keeps every step it builds, and reuses it when the step and those before
-it are the same. So the base and the packages are fetched once for all
-three.
+All three start with the same steps: Ubuntu, its certificates, and
+`socat`. Podman keeps every step it builds, and reuses it when the step
+and those before it are the same, so these are fetched once for all
+three. After them, each image adds only what it runs: the node's binaries
+in a node image, `valkey-server` in Valkey's. A node image has no
+`valkey-server` and no `curl`, and Valkey's has no node (tested in
+`ContainerSpec`). The base was once the first step of the store's test
+image word for word, with `curl` and `valkey-server` in it, so that a
+machine that ran the tests had it already; that saved one step of apt on a
+developer's machine, and put a Valkey in every node.
 
 A node's image has three stages:
 
-1. **Fetch.** Download the archive. This step does not name the hash.
+1. **Fetch.** Install `curl`, and download the archive. This step does
+   not name the hash.
 2. **Check.** Compare the archive's SHA-256 with the pin. A mismatch stops
    the build with a line that names both hashes; the store reports it as
    `ReleaseHashMismatch`. Then unpack it.
-3. **Final.** The base, with only what was unpacked copied in. The archive
-   is in no layer of the image.
+3. **Final.** The base, with the libraries that the daemon loads and the
+   base lacks (`nodeLibraries`: `libatomic1` for Bitcoin Cash Node, none
+   for Bitcoin Core, checked with `ldd`), and what was unpacked copied in.
+   The archive and `curl` are in no layer of the image. `ContainerSpec`
+   checks that `ldd` finds every library of the daemon in the image: the
+   base once had `libatomic1` only as a dependency of `valkey-server`.
 
 Because the fetch does not name the hash, a recipe that differs only in
 its hash finds the download in Podman's cache. The test of a wrong hash
 uses this: it downloads nothing.
 
-Valkey's image is the base with the entry point. Ubuntu's `valkey-server`
+Valkey's image is the base with `valkey-server` and the entry point. Ubuntu's `valkey-server`
 package is used rather than the Valkey project's image, for two reasons:
 the base has `socat`, which the entry point needs and the upstream image
 does not, and one base to pin and to trust is less than two.
@@ -367,10 +380,21 @@ never dialled.
 - **JSON-RPC:** published on `127.0.0.1` only, and only when the caller
   gives credentials for it (the store reads `NODE_RPC_USER` and
   `NODE_RPC_PASSWORD`). The node is then given a second `-rpcauth` for
-  them, and listens on all its addresses inside the container, since
-  Podman's forwarder does not connect from the container's loopback. The
-  user's tools reach it as they would a node run on the machine (tested,
-  with a wrong password answered 401).
+  them. It still binds and allows its loopback only (`-rpcbind=127.0.0.1`,
+  `-rpcallowip=127.0.0.1`), as when nothing is published: the published
+  port leads to a second port of the entry point's `socat`
+  (`openRpcPort`, 9332), which joins each connection to the node on the
+  container's loopback. Podman's forwarder does not connect from that
+  loopback: with pasta (Podman 6.2.1), a connection to the published port
+  on the host's `127.0.0.1` reaches the container from the host's own
+  network address, which pasta copies into the container (checked:
+  `192.168.1.47` on this machine). An allowed range of the node would have
+  to name that address, which changes with the machine and its network;
+  `rpcallowip=0.0.0.0/0`, which this replaced, let every address that
+  reaches the container's port in. Tested: from each address of the
+  container but its loopback, the node's own port refuses the connection
+  and the entry point's answers. The user's tools reach it as they would a
+  node run on the machine (tested, with a wrong password answered 401).
 
 ### Ready
 

@@ -37,17 +37,25 @@
 -- = Layers, so that a download happens once
 --
 -- Every recipe starts with the same base: Ubuntu 26.04 by the digest of its
--- multi-architecture index, with @ca-certificates@, @curl@ and
--- @valkey-server@ installed from the Ubuntu archive at a fixed snapshot
--- date, then @socat@ the same way. apt checks the signatures of the
--- archive. The first step is word for word the one of the test image of
--- the store, so that a machine that ran the tests has it already. A node
--- image then has three stages: one downloads the archive, one checks it
--- and unpacks it, and the last copies what was unpacked onto the base. The
--- download's step does not name the hash, so a recipe that differs only
--- in its hash finds the download in Podman's cache, and the check alone
--- runs again: the test of a wrong hash downloads nothing. The archive
--- stays in no layer of the image.
+-- multi-architecture index, with @ca-certificates@ and then @socat@, the
+-- entry point's, installed from the Ubuntu archive at a fixed snapshot
+-- date. apt checks the signatures of the archive. A node image then has
+-- three stages: one installs @curl@ the same way and downloads the
+-- archive, one checks it and unpacks it, and the last copies what was
+-- unpacked onto the base, with the libraries that the daemon loads
+-- (@nodeLibraries@). The download's step does not name the hash, so
+-- a recipe that differs only in its hash finds the download in Podman's
+-- cache, and the check alone runs again: the test of a wrong hash
+-- downloads nothing. The archive and @curl@ stay in no layer of the image.
+-- The Valkey image installs @valkey-server@ on the base.
+--
+-- So each image has what it runs and no more: the node image no
+-- @valkey-server@ and no @curl@, the Valkey image no node. The two share
+-- the base, which is built once for both. The base was once the first
+-- step of the test image of the store word for word, with @curl@ and
+-- @valkey-server@ in it, so that a machine that ran the tests had it
+-- already: that saved one step of apt, a minute at most, on a developer's
+-- machine only, and put a Valkey in every node.
 --
 -- Valkey comes from the same base rather than from the Valkey project's
 -- image by digest: the base has the entry point's @socat@, which the
@@ -77,6 +85,7 @@ module Haskoin.Store.Container.Image
 
     -- * Recipes
     Recipe (..),
+    base,
     nodeRecipe,
     valkeyRecipe,
     recipeImage,
@@ -243,9 +252,7 @@ base = "docker.io/library/ubuntu@sha256:6a06111c3b0a8600feadb270aec771dc239bf407
 snapshot :: String
 snapshot = "20261101T000000Z"
 
--- | The base stage of every recipe. Its first step is word for word that
--- of the test image of the store (the integration library's
--- @Haskoin.Store.Integration.Image@), so that Podman reuses it.
+-- | The base stage of every recipe: Ubuntu, its certificates and @socat@.
 baseStage :: [String]
 baseStage =
   [ "FROM " <> base <> " AS base",
@@ -258,7 +265,7 @@ baseStage =
     " && apt-get update --error-on=any --snapshot " <> snapshot <> " \\",
     " && apt-get install -y --no-install-recommends --snapshot "
       <> snapshot
-      <> " ca-certificates curl valkey-server \\",
+      <> " ca-certificates \\",
     " && rm -rf /var/lib/apt/lists/*",
     -- the snapshot service sometimes answers 503: apt tries again
     "RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot " <> snapshot <> " \\",
@@ -295,6 +302,7 @@ nodeRecipe r =
              -- differs only by its hash finds it in the cache
              "FROM base AS fetch",
              "ARG TARGETARCH",
+             aptInstall "curl",
              "RUN set -eu; \\",
              " case \"$TARGETARCH\" in \\",
              "  amd64) a=x86_64;; \\",
@@ -319,15 +327,39 @@ nodeRecipe r =
              " mkdir -p /opt/node; \\",
              " tar -xzf /release.tar.gz -C /opt/node --strip-components=1",
              "",
-             "FROM base",
-             "COPY --from=check /opt/node /opt/node",
+             "FROM base"
+           ]
+        <> map aptInstall (nodeLibraries r.kind)
+        <> [ "COPY --from=check /opt/node /opt/node",
              "COPY entrypoint.sh " <> entrypointPath,
              "RUN chmod 755 " <> entrypointPath,
              "ENTRYPOINT [\"" <> entrypointPath <> "\"]"
            ]
 
--- | The recipe of the Valkey image: the base, which has @valkey-server@,
--- and the entry point.
+-- | The packages of the Ubuntu archive that a node's daemon loads besides
+-- the C library, which the base does not have: Bitcoin Cash Node's needs
+-- @libatomic.so.1@ (checked with @ldd@ on both releases: Bitcoin Core's
+-- needs the C library alone). The base had it once by chance, as a
+-- dependency of @valkey-server@.
+nodeLibraries :: NodeKind -> [String]
+nodeLibraries = \case
+  BitcoinCore -> []
+  BitcoinCashNode -> ["libatomic1"]
+
+-- | One package from the snapshot of the archive, in a step of its own.
+aptInstall :: String -> String
+aptInstall package =
+  unwords
+    [ "RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot",
+      snapshot,
+      "&& apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot",
+      snapshot,
+      package,
+      "&& rm -rf /var/lib/apt/lists/*"
+    ]
+
+-- | The recipe of the Valkey image: the base, @valkey-server@, and the
+-- entry point.
 valkeyRecipe :: Recipe
 valkeyRecipe =
   Recipe
@@ -337,6 +369,7 @@ valkeyRecipe =
           baseStage
             <> [ "",
                  "FROM base",
+                 aptInstall "valkey-server",
                  "COPY entrypoint.sh " <> entrypointPath,
                  "RUN chmod 755 " <> entrypointPath,
                  "ENTRYPOINT [\"" <> entrypointPath <> "\"]"
