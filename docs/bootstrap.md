@@ -174,7 +174,7 @@ proves every byte of the block that an id covers.
 
 **How the files are read.** Threads that do nothing else read the files,
 each whole in one piece of memory outside the heap of the runtime, ahead
-of the tasks, through the descriptor (`readStart` of
+of the tasks, through the descriptor (`readStartWith` of
 `Settled.Build.Drive`). The system is told that the file is read from
 start to end, and, once it is read, that its pages are not needed: 1.6 TB
 pass through a bootstrap of Bitcoin, each byte once in a pass, and the
@@ -729,7 +729,7 @@ taken as a dependency.
 
 | Part | State |
 | --- | --- |
-| The kernels in C (`cbits/haskoin_store_scan`, `route`, `sort`, `spend`, `ids`, `mark`, `sha256`, `room`, `memory`) | as they were, renamed; the address key now reads the token prefix of Bitcoin Cash; the one arena of `malloc`, in a file that only the bootstrap program linked, went with the program |
+| The kernels in C (`cbits/haskoin_store_scan`, `route`, `sort`, `spend`, `ids`, `mark`, `sha256`, `memory`) | as they were, renamed; the address key now reads the token prefix of Bitcoin Cash; the one arena of `malloc`, in a file that only the bootstrap program linked, went with the program |
 | `Settled.Build`, `Settled.Files`, `Settled.Kernel`, `Settled.Scan` | as they were, renamed, on the readers of `Haskoin.Store.NodeFiles`; the formats of the settled files, the markers and the address and id steps deleted on 2026-12-05 |
 | `Settled.Node.BlocksFolder` | adapted: the walks, the map and the undo data are those of `Haskoin.Store.NodeFiles`, and a folder has the disk magic of its network, so that the files of Bitcoin Cash Node are read |
 | The readers of the node's files, the map of the chain (`Haskoin.Store.NodeFiles`) | ported, adapted to both chains |

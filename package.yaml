@@ -143,7 +143,6 @@ library:
     - cbits/haskoin_store_ids.c
     - cbits/haskoin_store_mark.c
     - cbits/haskoin_store_memory.c
-    - cbits/haskoin_store_room.c
     - cbits/haskoin_store_route.c
     - cbits/haskoin_store_scan.c
     - cbits/haskoin_store_sha256.c

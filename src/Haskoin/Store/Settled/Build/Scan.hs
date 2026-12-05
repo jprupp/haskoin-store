@@ -70,13 +70,14 @@ module Haskoin.Store.Settled.Build.Scan
   ( -- * The step
     scanToFiles,
     scanWithPlan,
-    scanPart,
     planOf,
     Scanned (..),
     ScanCost (..),
 
     -- * A build that stops
     ScanFailure (..),
+    FailedBlock (..),
+    Failure (..),
     describeFailure,
 
     -- * The digests of the outputs
@@ -143,7 +144,6 @@ import Haskoin.Store.Settled.Node.BlocksFolder (checksumSize)
 import Haskoin.Store.NodeFiles (decodeUndo)
 import Haskoin.Store.Settled.Scan.BuildRecord (BlockResult (..))
 import Haskoin.Store.Settled.Scan.Plan (chainEnd, FileBlocks (..), fileBlocks, fileJobs, filesOfChain, firstTxNumbers, recordCapacity, recordsEnd, undoEnd)
-import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, openFd)
@@ -209,6 +209,23 @@ instance Semigroup ScanCost where
 instance Monoid ScanCost where
   mempty = ScanCost 0 0 0 0 0 0 0 0 0 0
 
+-- | A block of the main chain whose scan is not right.
+data FailedBlock = FailedBlock
+  { height :: !BlockHeight,
+    hash :: !BlockHash,
+    -- | where the block is in the block files
+    place :: !Place,
+    failure :: !Failure
+  }
+  deriving (Eq, Show)
+
+-- | Why the scan of a block is not right: the kernel refused the bytes.
+-- The kernel compares the merkle root of the ids with the header itself
+-- ('WrongRoot').
+data Failure
+  = Refused !ScanError
+  deriving (Eq, Show)
+
 -- | Why step 2 stopped.
 data ScanFailure
   = -- | the scanner kernel refused a block of the chain
@@ -248,7 +265,6 @@ describeFailure = \case
             failed.place.offset
             (fileName BlockFile failed.place.file)
       | otherwise -> block failed (printf "%s at byte %d of the block" (show refused.refusal) refused.offset)
-    RootDiffers root -> block failed ("its transactions have the merkle root " <> show root)
   DoubtUnsettled height hash file places ->
     printf
       "Block %d (%s) has a rival block with the same parent, and %d undo records of %s fit it. The indexer cannot tell which one is its own."
@@ -292,19 +308,6 @@ scanWithPlan :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> (I
 scanWithPlan plan folders node chain doubts report = try $ do
   startOver folders ScanStep
   (marker, cost) <- scanFromNothing plan folders node chain doubts (filesOfChain chain) report
-  pure (Scanned marker (Just cost))
-
--- | Step 2 for some of the block files of a chain, from nothing: for a
--- measure on a part of a chain, which no later step can use. The files
--- are those of 'Haskoin.Store.Settled.Scan.Plan.filesOfChain' that are
--- wanted. The flat files have the size of the whole chain, and hold
--- zeros for the blocks of the other files.
---
--- Its counts are those of the blocks that were scanned.
-scanPart :: Plan -> ScanFolders -> BlocksFolder -> ChainMap -> [Doubt] -> [FileBlocks] -> (Int -> IO ()) -> IO (Either ScanFailure Scanned)
-scanPart plan folders node chain doubts files report = try $ do
-  startOver folders ScanStep
-  (marker, cost) <- scanFromNothing plan folders node chain doubts files report
   pure (Scanned marker (Just cost))
 
 -- | The bucket files that a plan has for a kind of record.

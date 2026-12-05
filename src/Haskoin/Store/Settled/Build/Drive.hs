@@ -26,9 +26,6 @@
 -- leave the other threads of the program free: a read through a
 -- 'System.IO.Handle' holds one of the few threads of the runtime for as
 -- long as the drive takes.
---
--- The join of the base and recent files, which writes a second copy of
--- them, asks the room on the drive first ('freeBytes').
 module Haskoin.Store.Settled.Build.Drive
   ( -- * Files that are whole after a loss of power
     writeDurably,
@@ -44,7 +41,6 @@ module Haskoin.Store.Settled.Build.Drive
     withFd,
 
     -- * Room
-    freeBytes,
 
     -- * Memory
     withMemory,
@@ -54,7 +50,6 @@ module Haskoin.Store.Settled.Build.Drive
     release,
 
     -- * A file read whole
-    readStart,
     readStartWith,
     pieceSize,
 
@@ -69,13 +64,9 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Set qualified as Set
-import Data.Word (Word64, Word8)
-import Foreign.C.Error (throwErrnoPathIfMinus1_)
-import Foreign.C.String (CString, withCString)
-import Foreign.C.Types (CInt (..))
-import Foreign.Marshal.Alloc (alloca, free, mallocBytes)
+import Data.Word (Word8)
+import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, plusPtr)
-import Foreign.Storable (peek)
 import GHC.Clock (getMonotonicTime)
 import System.Directory (doesFileExist, removeFile, renameFile)
 import System.FilePath (takeDirectory)
@@ -182,19 +173,6 @@ writeAt path descriptor at bytes size = do
 withFd :: FilePath -> Posix.OpenMode -> (Fd -> IO a) -> IO a
 withFd path mode = bracket (openFd path mode defaultFileFlags) closeFd
 
--- | The bytes that the indexer may still take on the drive of a file or
--- a folder: what @statvfs@ gives a program that has not the rights of
--- the administrator of the system. Throws an 'IOError' that names the
--- path when the system cannot say.
-freeBytes :: FilePath -> IO Word64
-freeBytes path = withCString path $ \name -> alloca $ \bytes -> do
-  throwErrnoPathIfMinus1_ "statvfs" path (c_freeBytes name bytes)
-  peek bytes
-
--- | @haskoin_store_free_bytes@ of @cbits\/haskoin_store_room.h@.
-foreign import ccall safe "haskoin_store_free_bytes"
-  c_freeBytes :: CString -> Ptr Word64 -> IO CInt
-
 -- | Memory of the C heap that is freed when the run ends, however it
 -- ends: the files that the readers load pass from thread to thread, and
 -- a run that fails stops its threads wherever they are.
@@ -240,11 +218,9 @@ release (Arena live) memory = mask_ $ do
 -- measured apart from the other changes of the read path. Both are
 -- advice: a file system that takes none answers an error, which is
 -- ignored.
-readStart :: Arena -> FilePath -> Int -> IO (Ptr Word8, Int)
-readStart = readStartWith (\_ _ _ -> pure ())
-
--- | 'readStart', with an action on each piece of the file as soon as it
--- is read: its memory, its offset in the file and its count of bytes.
+--
+-- The action runs on each piece of the file as soon as it is read: its
+-- memory, its offset in the file and its count of bytes.
 -- A piece is what one read gave, 'pieceSize' bytes at most, and the
 -- action sees the pieces in the order of the file.
 --

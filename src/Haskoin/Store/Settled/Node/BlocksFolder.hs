@@ -77,7 +77,6 @@ module Haskoin.Store.Settled.Node.BlocksFolder
     SurveyError (..),
     describeSurveyError,
     surveyFolder,
-    pairAgain,
 
     -- * Actions several at once
     pooled,
@@ -378,31 +377,8 @@ pairWhole folder blocks number records = do
   -- whole file in memory
   evaluate (force pairing)
 
--- | Pairs one file again by the checksums, when
--- 'Haskoin.Store.NodeFiles.checkUndo' has refused an undo record
--- of that file: the pairing by order was wrong for it. The undo file is
--- read whole, as it is now.
-pairAgain ::
-  -- | the number of the file
-  Int ->
-  BlocksFolder ->
-  Survey ->
-  IO (Either SurveyError Survey)
-pairAgain number folder survey = runAttempt $ do
-  walk <- mapFailure Damaged . attempt $ walkFile folder UndoFile undoRecords number
-  new <- io (pairWhole folder (blocksOfFile survey.tree number) number walk.records)
-  pure
-    Survey
-      { tree = survey.tree,
-        pairing = replacePairing number new survey.pairing,
-        undoCount = survey.undoCount,
-        readWhole = number : filter (/= number) survey.readWhole,
-        strangeEnds = survey.strangeEnds
-      }
-
 -- | Runs an action on each item, at most so many at once, and gives the
--- results in the order of the items. The survey walks files this way, and
--- the readers of the settled files will read the disk this way.
+-- results in the order of the items. The survey walks files this way.
 --
 -- So many workers each take the next item until none is left. One thread
 -- for each item, all waiting for their turn, would take 32 kB of stack

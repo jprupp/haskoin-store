@@ -70,7 +70,6 @@ module Haskoin.Store.Settled.Build.ScanFiles
     recordSize,
     kindFolder,
     bucketFile,
-    bucketFileSizes,
 
     -- * The undo records of the doubts
     SettledUndo (..),
@@ -236,11 +235,6 @@ kindFolder folders kind = scanFolder folders </> name
 -- | The file of a bucket of a kind, by the rank of the bucket, from 0.
 bucketFile :: ScanFolders -> RecordKind -> Int -> FilePath
 bucketFile folders kind bucket = kindFolder folders kind </> printf "%05d.dat" bucket
-
--- | The bucket files of a kind, each with its count of bytes, from the
--- count of records of each bucket that the marker gives.
-bucketFileSizes :: ScanFolders -> RecordKind -> VU.Vector Int -> [(FilePath, Int)]
-bucketFileSizes folders kind counts = [(bucketFile folders kind bucket, recordSize kind * count) | (bucket, count) <- zip [0 ..] (VU.toList counts)]
 
 -- | What a complete step 2 leaves for the steps after it.
 data Marker = Marker

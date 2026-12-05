@@ -803,6 +803,10 @@ that the node's `-rpcwhitelist` refused one of them.
   stays, compiling and tested: the map, the scan and the join with their
   kernels in C, the memory plans, the coins, the tokens, the flush, the
   check against `gettxoutsetinfo` and the load (`Haskoin.Store.Bootstrap`).
+  Their helpers that nothing called went too: the room kernel
+  (`cbits/haskoin_store_room.c`, `Drive.freeBytes`), `Drive.readStart`,
+  the totals of a scan (`Settled.Scan.Totals`), `scanPart`,
+  `bucketFileSizes`, `twinTxs`, `twinsAmong` and `pairAgain`.
   No field of `/health` or `/dbstats` changes.
 - **The column families `mempool` and `mempool-addr`**, which held the
   mempool of Store 2 and which nothing has written since 1.16.0: version

@@ -36,7 +36,6 @@ import Haskoin.Store.Settled.RegtestData
 import Haskoin.Store.Settled.Scan.AddressKey (AddressKey)
 import Haskoin.Store.Settled.Scan.BuildRecord
 import Haskoin.Store.Settled.Scan.RecordCases (loadAsked, referenceRecords)
-import Haskoin.Store.Settled.Scan.Totals (FailedBlock (..), Failure (..))
 import Haskoin.Network.Constants (btcRegTest)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
