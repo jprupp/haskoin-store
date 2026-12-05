@@ -24,6 +24,7 @@ module Haskoin.Store.StartSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, withAsync)
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Time.Clock (UTCTime)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryReadMVar)
 import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
 import Data.Aeson qualified as A
@@ -41,7 +42,7 @@ import Network.Wai (responseLBS)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import System.IO (stderr, hPutStrLn)
 import Control.Exception (bracket, finally, try)
-import Control.Monad (forM_, forever, void)
+import Control.Monad (forM, forM_, forever, void)
 import Data.Aeson (Value (..))
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -107,7 +108,14 @@ import Network.Socket
     tupleToHostAddress,
   )
 import Network.Socket.ByteString (recv, sendAll)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory
+  ( createDirectoryIfMissing,
+    doesDirectoryExist,
+    doesFileExist,
+    getFileSize,
+    getModificationTime,
+    listDirectory,
+  )
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hGetLine, hSetBuffering, stdout)
@@ -307,13 +315,17 @@ foreignAndRedis p = withDir $ \dir -> withTestLog $ \logger _ ->
 -- builds its database to block 30, checked by the node; started again, it
 -- does nothing more. The store then follows the node to its tip, and
 -- answers the blocks, the transactions and the address of the miner as a
--- store that followed the same node from the genesis block does.
+-- store that followed the same node from the genesis block does. Neither
+-- the bootstrap nor the store adds a file to the node's folder, or
+-- changes one of its block files.
 bootstrapped :: NodeKind -> Podman -> IO ()
 bootstrapped kind p = withDir $ \dir -> withTestLog $ \logger _ ->
   withUserNodeWith p dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
     withValkeyIn p dir $ \url -> withValkeyIn p (dir </> "genesis") $ \genesisUrl -> do
       let net = regtestOf kind
       tip <- mineMany rpc net 130
+      let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
+      filesBefore <- filesOf nodeFolder
       withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
         let settled = started.folder </> "settled"
         reports <- newIORef []
@@ -344,6 +356,17 @@ bootstrapped kind p = withDir $ \dir -> withTestLog $ \logger _ ->
             b <- getJSON fromGenesis.server path
             (path, a) `shouldBe` (path, b)
             fst a `shouldBe` 200
+        -- the store and its bootstrap wrote nothing in the node's folder
+        filesAfter <- filesOf nodeFolder
+        let new = [f | f@(path, _) <- filesAfter, path `notElem` map fst filesBefore, not (nodeMade path)]
+            changed = [(path, was) | (path, was) <- filesBefore, readOnly path, lookup path filesAfter /= Just was]
+        (new, changed) `shouldBe` ([], [])
+  where
+    -- what the node writes by itself: its databases, its log and its state
+    nodeMade path = any (`isPrefixOf` path) ["blocks/index/", "chainstate/", "indexes/"] || '/' `notElem` path
+    -- the files that the store reads, which nothing writes once the node
+    -- has its blocks
+    readOnly path = any (`isPrefixOf` path) ["blocks/blk", "blocks/rev", "blocks/xor"]
 
 -- | The hashes of the transactions of the block at a height of the node.
 txidsAt :: RpcConfig -> Int -> IO [String]
@@ -352,6 +375,23 @@ txidsAt rpc h = do
   call rpc (rawMethod "getblock" [hash, Number 1]) >>= orFail >>= \case
     Object o | Just (Array ts) <- KeyMap.lookup "tx" o -> return [T.unpack t | String t <- V.toList ts]
     v -> fail ("getblock answered " <> show v)
+
+-- | The files under a folder, with their sizes and times of change, by
+-- their paths in it.
+filesOf :: FilePath -> IO [(FilePath, (Integer, UTCTime))]
+filesOf top = go ""
+  where
+    go rel = do
+      names <- listDirectory (top </> rel)
+      concat <$> forM names (\n -> entry (if null rel then n else rel </> n))
+    entry rel = do
+      isDir <- doesDirectoryExist (top </> rel)
+      if isDir
+        then go rel
+        else do
+          size <- getFileSize (top </> rel)
+          time <- getModificationTime (top </> rel)
+          return [(rel, (size, time))]
 
 -- | A store and its web server on a Unix socket, for an action.
 serving :: Logger -> StoreConfig -> (Serving -> IO a) -> IO a
