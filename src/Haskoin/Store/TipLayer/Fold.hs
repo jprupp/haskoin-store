@@ -184,8 +184,9 @@ data SettledConfig = SettledConfig
 -- recent files as often as blocks come; every 6 blocks, about an hour,
 -- they are written 24 times a day. The recent files are joined into a
 -- new base when they reach 256 MiB, which bounds what a fold writes: on
--- mainnet they grow by about 22 MB a day, so a join comes every week or
--- two, and reads and writes the base files once (67 GB).
+-- mainnet they grow by about 22 MB a day, so a join comes every 12 days
+-- or so (256 MiB is 268 MB, twelve days of 22 MB), and reads and writes
+-- the base files once (67 GB).
 settledConfig :: FilePath -> SettledConfig
 settledConfig folder = SettledConfig {folder, depth = 144, every = 6, joinAt = defaultJoinAt}
 

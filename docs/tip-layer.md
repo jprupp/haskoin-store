@@ -346,8 +346,9 @@ recent files into a new base, and the recent files are empty again
 
 - It is due when the recent files of the current generation hold
   `joinAt` bytes: 256 MiB by default (`SettledConfig.joinAt`). On
-  mainnet they grow by about 22 MB a day, so a join comes every week or
-  two, and a fold writes at most 256 MiB of recent files.
+  mainnet they grow by about 22 MB a day, so a join comes every 12 days
+  or so (256 MiB is 268 MB, and 268 / 22 is about 12), and a fold
+  writes at most 256 MiB of recent files.
 - It runs beside the importer, as the files of a fold do, and never
   at the same time as a fold: both make the next generation.
 - Its files are the base files that a bootstrap to the same height

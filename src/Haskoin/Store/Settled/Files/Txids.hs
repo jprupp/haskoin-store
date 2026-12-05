@@ -146,7 +146,7 @@ sameStarts records = go 1
 -- order of the file: by those bytes falling, and the newest first among
 -- records of the same bytes, as 'candidates' gives them. One read of the
 -- file at most ('blocksOfRange'). This is for the short ids of
--- Blockchain.info, which name 51 bits of an id: the range of 8 bytes
+-- Blockchain.info, which name 53 bits of an id: the range of 8 bytes
 -- that start with them. The caller reads each transaction and compares
 -- its id.
 candidatesIn :: (Monad m) => FirstKeys -> File m -> ByteString -> ByteString -> m (Either String [(IdPrefix, Word32)])

@@ -236,8 +236,8 @@ any count of settled transactions.
 ### Short ids
 
 Blockchain.info names a transaction by a number too (`txidindex`): the
-first 51 bits of its id, 6 bytes and the 5 high bits of the seventh
-(`decodeTxKey`). Several transactions may share one; the routes answer
+first 53 bits of its id, 6 bytes and the 5 high bits of the seventh
+(48 and 5: the low 53 bits of the number, `decodeTxKey`). Several transactions may share one; the routes answer
 with all of them, in the order of their ids.
 
 The file `txids` is sorted by the first 8 bytes of each id, so the

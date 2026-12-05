@@ -578,6 +578,10 @@ that the node's `-rpcwhitelist` refused one of them.
   file of ids, read once (`candidatesIn`, `shortIdTxs`), and it answers
   what the tip layer answered for it before the fold
   (`docs/settled-api.md`, "Short ids").
+- The documents name the 53 bits of a Blockchain.info short id, where
+  they said 51; and a join of the settled files comes every 12 days or so
+  on mainnet (256 MiB of recent files at about 22 MB a day), where one
+  comment said every few months and others every week or two.
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or

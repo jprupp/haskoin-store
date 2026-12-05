@@ -15,9 +15,12 @@
 -- == The problem
 --
 -- The base address file has 49 GB on mainnet and is written again only
--- by a join, every few months. What the blocks after it change goes to a
--- small recent file, which is written again at each fold. So an address can have two records, and an answer must be
--- the one that a single file of the whole chain would give.
+-- by a join, every 12 days or so: the recent files are joined at 256 MiB
+-- (268 MB), and they grow by about 22 MB a day (@docs\/tip-layer.md@,
+-- "The join"). What the blocks after it change goes to a small recent
+-- file, which is written again at each fold. So an address can have two
+-- records, and an answer must be the one that a single file of the whole
+-- chain would give.
 --
 -- == What a recent record says
 --

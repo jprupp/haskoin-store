@@ -325,7 +325,7 @@ txDataMany generation txids = runLookup $ do
   let byId = Map.fromList (zip (map (\tx -> tx.txid) found) datas)
   pure [Map.lookup txid byId | txid <- txids]
 
--- | The settled transactions whose id starts with 51 bits, the short id of
+-- | The settled transactions whose id starts with 53 bits, the short id of
 -- Blockchain.info: its first 6 bytes, and the 5 high bits of the seventh
 -- as a byte whose 3 low bits are clear
 -- ('Haskoin.Store.Database.Types.decodeTxKey'). Each with its id, in no
