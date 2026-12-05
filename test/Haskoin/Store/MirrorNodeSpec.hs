@@ -370,6 +370,10 @@ lagging kind = withTwoNodes kind $ \bed other -> do
           held <- maybe (fail "no fleet") return b.fleet
           Paying.waitUntil 60 "the other store to report in the fleet" (not . null <$> readTVarIO held.reported)
           void (rpc other "setnetworkactive" [Bool False])
+          -- the node closes its connections after it answers: a block
+          -- mined before they are closed reaches it
+          Paying.waitUntil 60 "the other node to be cut off" $
+            (== Number 0) <$> rpc other "getconnectioncount" []
           member <- maybe (fail "no fleet") return a.fleet
           was <- readTVarIO member.tip
           block <- last <$> generateTo bed.node 1 bed.miner
