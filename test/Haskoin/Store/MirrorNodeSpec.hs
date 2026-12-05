@@ -36,6 +36,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.IORef (newIORef)
 import Data.List (sort)
 import Data.Set qualified as Set
 import Data.Serialize (encode)
@@ -399,9 +400,13 @@ lagging kind = withTwoNodes kind $ \bed other -> do
       withMemberIn bed dirA $ \a server -> do
         Paying.waitUntil 60 "the first store to keep the pool" $
           maybe (return False) (atomically . runnerKeeps) a.mirror
-        withMemberIn (onNode other bed) dirB $ \_ _ -> do
+        withMemberIn (onNode other bed) dirB $ \b _ -> do
           send bed t
           converges bed server 60
+          -- the other store is live in the fleet: its report was taken, and
+          -- the fleet tip waits for it
+          held <- maybe (fail "no fleet") return b.fleet
+          Paying.waitUntil 60 "the other store to report in the fleet" (not . null <$> readTVarIO held.reported)
           void (rpc other "setnetworkactive" [Bool False])
           member <- maybe (fail "no fleet") return a.fleet
           was <- readTVarIO member.tip
@@ -610,6 +615,7 @@ withTwoNodes kind go = do
     ensureWallet node
     miner <- getNewAddress node
     void (generateTo node 150 miner)
+    mirrors <- newIORef []
     withTestLog $ \logger logTail ->
       go
         Bed
@@ -619,7 +625,8 @@ withTwoNodes kind go = do
             miner,
             redisURL = Valkey.redisURL p,
             logger,
-            logTail
+            logTail,
+            mirrors
           }
         other
 

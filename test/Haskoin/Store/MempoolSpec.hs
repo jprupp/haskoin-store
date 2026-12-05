@@ -38,6 +38,7 @@ module Haskoin.Store.MempoolSpec
     restartKilled,
     chainOf,
     converges,
+    settles,
     fund,
     flush,
     send,
@@ -53,13 +54,13 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently_, link, poll, withAsync)
 import Control.Concurrent.STM (STM, atomically, newTVarIO, readTVarIO, writeTVar)
-import Control.Exception (finally, throwIO, try)
+import Control.Exception (bracket_, finally, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, transpose)
 import Data.Maybe (fromMaybe)
 import Data.ByteString.Char8 qualified as B8
@@ -68,6 +69,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Unique (Unique, newUnique)
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
 import Haskoin
@@ -101,6 +103,7 @@ import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberTip)
 import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
+import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerRest)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
@@ -311,7 +314,7 @@ farBehind occupied bed = withRamDir $ \dir -> do
               Logger
           strict w = w {maxLaggingBlocks = allowed}
           watched = Bed {pod = bed.pod, node = bed.node, net = bed.net, miner = bed.miner, redisURL = bed.redisURL,
-                         logger = watching, logTail = bed.logTail}
+                         logger = watching, logTail = bed.logTail, mirrors = bed.mirrors}
       withMemberWeb id strict watched dir $ \store _ -> do
         member <- maybe (fail "The store has no fleet") return store.fleet
         start <- storeHeight store
@@ -484,7 +487,7 @@ away block bed = withRamDir $ \dir -> do
   submit bed (map (take 12) chains)
   when block . void $ generateTo bed.node 1 bed.miner
   submit bed (map (drop 12) chains)
-  withMemberIn bed dir $ \_ server -> converges bed server 60
+  withMemberIn bed dir $ \_ server -> settles bed server 60
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
 -- (t'Haskoin.Store.FollowNode'): the node is its one source
@@ -515,12 +518,14 @@ alone bed = withRamDir $ \dir -> do
     field "ok" health `shouldBe` Just (Bool True)
     -- with both, there is nothing to put right
     field "warnings" health `shouldBe` Nothing
+    -- 'settles': the check of the proof of 'converges', after each kind
+    -- of event
     submit bed (map (chainOf 4) later)
-    converges bed server 30
+    settles bed server 30
     void (generateTo bed.node 1 bed.miner)
-    converges bed server 30
+    settles bed server 30
     reorganise bed 1 (converges bed server 60)
-    converges bed server 60
+    settles bed server 60
 
 -- | A node told to forget its last block (@invalidateblock@), a block
 -- that holds only its coinbase, connects no block, and publishes no
@@ -817,7 +822,7 @@ nodeRestarts bed = withRamDir $ \dir -> do
     waitRpc bed.node
     submit bed (map (chainOf 4) later)
     void (generateTo bed.node 1 bed.miner)
-    converges bed server 90
+    settles bed server 90
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
 -- (t'Haskoin.Store.FollowNode'), while the node takes hundreds of
@@ -1033,7 +1038,7 @@ valkeyRestart bed = do
     converges bed server 60
     void (podman ["restart", "--time", "1", containerName bed.pod redisContainer.name])
     submit bed (map (chainOf 24) later)
-    converges bed server 120
+    settles bed server 120
 
 -- | A store whose Valkey is emptied while it runs, as by @FLUSHALL@. Unlike
 -- 'valkeyRestart', Valkey goes on answering and the store keeps its
@@ -1055,7 +1060,7 @@ valkeyFlush bed = do
     submit bed (map (chainOf 24) earlier)
     converges bed server 60
     flush bed
-    converges bed server 15
+    settles bed server 15
     lost <- said "Redis lost its data"
     lost `shouldBe` 1
     submit bed (map (chainOf 24) later)
@@ -1150,8 +1155,27 @@ unceasing bed = do
 -------------------------------------------------------------------------------
 
 -- | Within so many seconds, the store has the best block of its node and
--- its mempool is that of the node, the same transactions and no other; and
--- it is still so two seconds later, the node having taken nothing since.
+-- its mempool is that of the node, the same transactions and no other;
+-- and nothing is on its way that could change that while the node stays
+-- as it is.
+--
+-- The last is a proof, not a wait. The node is first made to hand over
+-- whatever it has to publish (@syncwithvalidationinterfacequeue@), and
+-- then it is read. The pool of the fleet changes only by what the
+-- machine of the store that keeps it says, and by moves of the fleet
+-- tip, and each reaches that store's mirror as an event
+-- ('Haskoin.Store.Mirror.Run.runnerRest'): so a keeper whose mirror takes
+-- no event, has none waiting, waits on no answer of the node, and was last
+-- told of the node's best block, will not change the pool before the node
+-- does something new. The rests of the bed's mirrors are read before and
+-- after the store, and must be the same: then the pool that the store
+-- showed is the pool at rest.
+--
+-- What this cannot see, a message still in the socket of ZeroMQ after the
+-- node handed it over, or a change that a clock of the store makes, the
+-- two seconds that 'converges' once waited caught when they came within
+-- them. 'settles' still waits them, once for each kind of event in the
+-- tests of a store against a node.
 converges :: Bed -> Server -> Int -> IO ()
 converges = convergesWith (return ())
 
@@ -1161,9 +1185,9 @@ convergesWith each bed server seconds = do
   start <- getPOSIXTime
   let go = do
         each
-        (node, ours, same) <- look
+        (node, ours, same, rest) <- lookAt bed server
         now <- getPOSIXTime
-        if same && node == ours
+        if same && node == ours && rest == Nothing
           then return ()
           else
             if now - start > fromIntegral seconds
@@ -1184,31 +1208,66 @@ convergesWith each bed server seconds = do
                     "that the store lacks,",
                     show (Set.size (ours `Set.difference` node)),
                     "that only the store has; same best block:",
-                    show same <> ".",
+                    show same <> ";",
+                    "at rest:",
+                    fromMaybe "yes" rest <> ".",
                     "The store says of its path into the pool:",
                     maybe "nothing" T.unpack (fieldOf "mempool" health >>= textField "text")
                   ]
               else threadDelay 250000 >> go
   go
-  -- and it stays: nothing was on its way out
-  threadDelay 2000000
-  (node, ours, same) <- look
-  unless (same && node == ours) $
-    expectationFailure "The store had the mempool of its node, and no longer has two seconds later"
   where
-    look = do
-      best <- bestBlockHash bed.node
-      node <- Set.fromList <$> rawMempool bed.node
-      (_, b) <- getJSON server "/block/best?notx=true"
-      (_, m) <- getJSON server "/mempool?limit=1000000"
-      let ours = Set.fromList [t | String t <- list m]
-      return (node, ours, textField "hash" b == Just best)
-    list = \case
-      v@(Array _) -> arr v
-      _ -> []
     fieldOf name = \case
       Object o -> KeyMap.lookup name o
       _ -> Nothing
+
+-- | 'converges', and then two seconds in which the store goes on having
+-- the best block and the mempool of its node: the wait that 'converges'
+-- did each time, kept as a check of its proof. It catches what reaches a
+-- store late however it comes: a message that the socket of ZeroMQ held
+-- after the node handed it over, a clock of the store, or a way of
+-- changing the pool that the proof does not know. The tests of a store
+-- against a node use it once for each kind of event that a store takes:
+-- transactions, a block, a reorganisation, a loss of Redis or of Valkey,
+-- a store started again, a node started again.
+settles :: Bed -> Server -> Int -> IO ()
+settles bed server seconds = do
+  converges bed server seconds
+  threadDelay 2000000
+  (node, ours, same, _) <- lookAt bed server
+  unless (same && node == ours) $
+    expectationFailure "The store had the mempool of its node, at rest, and no longer has two seconds later"
+
+-- | One look at the node and at the store: the node's mempool, the
+-- store's, whether the store answers from the node's best block, and why
+-- the store is not at rest, if it is not ('converges').
+lookAt :: Bed -> Server -> IO (Set.Set Text, Set.Set Text, Bool, Maybe String)
+lookAt bed server = do
+  -- what the node did is handed to its socket of ZeroMQ
+  void (rpc bed.node "syncwithvalidationinterfacequeue" [])
+  best <- bestBlockHash bed.node
+  node <- Set.fromList <$> rawMempool bed.node
+  first <- rests
+  (_, b) <- getJSON server "/block/best?notx=true"
+  (_, m) <- getJSON server "/mempool?limit=1000000"
+  second <- rests
+  let ours = Set.fromList [t | String t <- list m]
+  return (node, ours, textField "hash" b == Just best, restOf best first second)
+  where
+    -- all at once
+    rests = readIORef bed.mirrors >>= atomically . mapM (runnerRest . snd)
+    restOf best first second
+      | first /= second = Just "a mirror took an event while the store was read"
+      | otherwise = case filter (.keeps) first of
+          [k]
+            | not k.quiet -> Just "the mirror of the keeper has something on its way"
+            | fmap blockHashToHex k.tip /= Just best -> Just "the mirror of the keeper is not at the node's best block"
+            | otherwise -> Nothing
+          [] -> Just "no store keeps the pool"
+          _ -> Just "more than one store keeps the pool"
+    list = \case
+      v@(Array _) -> arr v
+      _ -> []
 
 -------------------------------------------------------------------------------
 -- Chains of transactions
@@ -1310,7 +1369,10 @@ data Bed = Bed
     redisURL :: !String,
     logger :: !Logger,
     -- | the last lines of the log of the stores of the bed
-    logTail :: !(IO [String])
+    logTail :: !(IO [String]),
+    -- | the mirrors of the stores of the bed that run now, each under a
+    -- key of its own: what 'converges' reads of them
+    mirrors :: !(IORef [(Unique, Runner)])
   }
 
 withBed :: NodeKind -> (Bed -> IO ()) -> IO ()
@@ -1352,6 +1414,7 @@ withBedOf nodeSpec kind go =
     ensureWallet node
     miner <- getNewAddress node
     void $ generateTo node 150 miner
+    mirrors <- newIORef []
     withTestLog $ \logger logTail ->
       go
         Bed
@@ -1361,7 +1424,8 @@ withBedOf nodeSpec kind go =
             miner,
             redisURL = Valkey.redisURL p,
             logger,
-            logTail
+            logTail,
+            mirrors
           }
 
 -- | Kill the node of the bed (@SIGKILL@), and start it again: it writes
@@ -1408,7 +1472,17 @@ withMemberWeb change changeWeb bed dir f =
   withStore (change (storeConfig bed.net bed.logger dir bed.redisURL bed.node)) $ \store ->
     listening $ \(sock, server) ->
       withAsync (runWebSocket (changeWeb (nodeWeb bed.node (webConfig bed.logger store))) sock) $ \running ->
-        link running >> f store server
+        link running >> known store (f store server)
+  where
+    -- the mirror of the store is among those of the bed while it runs
+    known store act = case store.mirror of
+      Nothing -> act
+      Just runner -> do
+        key <- newUnique
+        bracket_
+          (atomicModifyIORef' bed.mirrors (\ms -> ((key, runner) : ms, ())))
+          (atomicModifyIORef' bed.mirrors (\ms -> (filter ((/= key) . fst) ms, ())))
+          act
 
 -- | The connections to the node that the @node@ section of a health check
 -- says, each kind with whether it is connected.

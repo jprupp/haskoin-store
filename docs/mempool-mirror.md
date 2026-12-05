@@ -337,6 +337,18 @@ The cases that the rule has to think about:
 `isSynced` is the latch; `isQuiet` keeps the old predicate, which only
 the model uses, to show that it fails.
 
+A third reading, `isIdle`, is for the tests. It says that the machine
+waits on nothing of its own: it is linked, no request is out, no reading
+is owed at once, and nothing is left to fetch. The machine has no clock,
+so an idle machine changes the pool again only when the node or the
+store's tip gives it a new input. A test against a real node reads it,
+with the queues of the store's thread, through `runnerRest`: a keeper
+whose mirror is at rest at the node's best block, with the same pool as
+the node, has the node's mempool for as long as the node does nothing.
+That is a proof that the test can check at once, where it once waited
+two seconds to see that nothing changed (`converges` of
+`Haskoin.Store.MempoolSpec`).
+
 ## What is guaranteed
 
 - **M1.** The machine never holds more than `limit` ids: five times its

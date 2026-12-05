@@ -212,6 +212,7 @@ module Haskoin.Store.Mirror
     isDirty,
     isSynced,
     isQuiet,
+    isIdle,
     held,
     sendOrder,
 
@@ -1227,6 +1228,31 @@ isQuiet m =
     && Capped.size m.refused == 0
     && isNothing m.asked
     && isNothing m.sending
+
+-- | Whether the machine waits on nothing of its own: it is linked, no
+-- request is out, no reading is owed at once, and nothing is left to
+-- fetch. It is a pure machine, so its only inputs are what the node says,
+-- the answers to its requests and what the store does; with no request
+-- out, nothing it holds can change the store's pool until the node or the
+-- store's tip gives it something new. What it may still hold, the ids
+-- that the pool refused and a reading owed at the next move, waits for
+-- exactly such an input.
+--
+-- Not 'isQuiet', which wants those empty too, and not 'isSynced': a
+-- machine can be idle with a refused id that only the next block can let
+-- in. This is what a test reads to know that a store's pool will not
+-- change any more while its node stays as it is
+-- (@Haskoin.Store.Mirror.Run.runnerRest@), without waiting on a clock
+-- to see that nothing comes.
+isIdle :: Mirror i -> Bool
+isIdle m =
+  m.linked
+    && isNothing m.out
+    && isNothing m.asked
+    && isNothing m.sending
+    && isNothing m.owed.now
+    && not m.owed.drained
+    && Capped.size m.want == 0
 
 -- | How many ids the machine holds: never more than 'limit'.
 held :: Mirror i -> Int

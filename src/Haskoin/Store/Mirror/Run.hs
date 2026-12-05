@@ -101,6 +101,10 @@ module Haskoin.Store.Mirror.Run
     runnerPending,
     runnerKeeps,
     runnerSynced,
+
+    -- * For the tests
+    Rest (..),
+    runnerRest,
   )
 where
 
@@ -112,6 +116,8 @@ import Control.Concurrent.STM
     TVar,
     atomically,
     check,
+    isEmptyTBQueue,
+    isEmptyTQueue,
     modifyTVar',
     newTBQueueIO,
     newTQueueIO,
@@ -224,7 +230,14 @@ data Runner = Runner
     -- | how the mempool stands, as @\/health@ reads it
     health :: !(TVar MempoolHealth),
     -- | the ids of the fetch out
-    pending :: !(TVar Int)
+    pending :: !(TVar Int),
+    -- | the state of the machine's thread as it left its last event,
+    -- once it has one, and whether it is taking an event now: what
+    -- 'runnerRest' reads
+    loopNow :: !(TVar (Maybe Loop)),
+    taking :: !(TVar Bool),
+    -- | how many events the thread has taken
+    steps :: !(TVar Word64)
   }
 
 -- | What the machine's thread keeps between two events.
@@ -287,7 +300,25 @@ withRunner config action = do
   keeping <- newTVarIO False
   health <- newTVarIO unsynced
   pending <- newTVarIO 0
-  let r = Runner {config, heard, answers, jobs, session, sessions, resubscribe, keeping, health, pending}
+  loopNow <- newTVarIO Nothing
+  taking <- newTVarIO False
+  steps <- newTVarIO 0
+  let r =
+        Runner
+          { config,
+            heard,
+            answers,
+            jobs,
+            session,
+            sessions,
+            resubscribe,
+            keeping,
+            health,
+            pending,
+            loopNow,
+            taking,
+            steps
+          }
   withAsync (worker r) $ \w ->
     withAsync (machineThread r) $ \t -> link w >> link t >> action r
 
@@ -337,6 +368,52 @@ runnerKeeps r = readTVar r.keeping
 runnerSynced :: Runner -> STM Bool
 runnerSynced r = (.synced) <$> readTVar r.health
 
+-- | How the mirror stands between two events: what a test reads to know,
+-- without a clock, that the store will not change its pool any more while
+-- its node stays as it is.
+--
+-- The pool of a fleet changes only by what its keeper's machine says and
+-- by moves of the fleet tip, and each of those reaches the keeper's
+-- thread as an event. So a keeper that is 'quiet' (it takes no event, none
+-- waits for it, and its machine waits on no request: 'Haskoin.Store.Mirror.isIdle'), whose
+-- machine was last told of the fleet tip that the node's best block is,
+-- will change nothing until the node publishes something or the tip
+-- moves. Two readings with the same @steps@ and nothing taken between
+-- them are one state, whatever was read in between: so a test reads this,
+-- then the store's pool, then this again.
+--
+-- What it cannot see is a message of the node still on its way in the
+-- socket of ZeroMQ, between the node and the link: a test first makes the
+-- node hand over everything it has to publish
+-- (@syncwithvalidationinterfacequeue@), and the rest is the time that
+-- the socket takes to carry it.
+data Rest = Rest
+  { -- | whether this store keeps the pool
+    keeps :: !Bool,
+    -- | whether the thread takes no event and has none waiting, and the
+    -- machine is linked and waits on no request, and no reading of the
+    -- double-spend proofs is out
+    quiet :: !Bool,
+    -- | the fleet tip that the machine was last told of
+    tip :: !(Maybe BlockHash),
+    -- | how many events the thread has taken
+    steps :: !Word64
+  }
+  deriving (Eq, Show)
+
+-- | How the mirror stands now, as a t'Rest' says it.
+runnerRest :: Runner -> STM Rest
+runnerRest r = do
+  keeps <- readTVar r.keeping
+  steps <- readTVar r.steps
+  busy <- readTVar r.taking
+  readTVar r.loopNow >>= \case
+    Nothing -> return Rest {keeps, quiet = False, tip = Nothing, steps}
+    Just st -> do
+      waiting <- waitingFor r st
+      let quiet = not busy && not waiting && st.up && M.isIdle st.machine && not st.proofsOut
+      return Rest {keeps, quiet, tip = st.atTip, steps}
+
 -------------------------------------------------------------------------------
 -- The worker
 -------------------------------------------------------------------------------
@@ -368,9 +445,8 @@ machineThread r = do
   tip0 <- readTVarIO m.tip
   refills0 <- readTVarIO m.refills
   turns0 <- readTVarIO m.turns
-  ref <-
-    newIORef
-      Loop
+  let loop0 =
+        Loop
         { machine = M.start r.config.bounds,
           up = False,
           caughtUp = False,
@@ -385,13 +461,25 @@ machineThread r = do
           written = Nothing,
           firstNext = False
         }
+  ref <- newIORef loop0
+  atomically (writeTVar r.loopNow (Just loop0))
   forever $ do
     st <- readIORef ref
-    event <- atomically (next st)
+    -- taken with the mark that the thread is busy, in one transaction, so
+    -- that 'runnerRest' never sees an event gone from its queue and not
+    -- yet handled
+    event <- atomically $ do
+      e <- next st
+      writeTVar r.taking True
+      modifyTVar' r.steps (+ 1)
+      return e
     st' <- handleEvent r st event
     writeIORef ref st'
+    atomically (writeTVar r.loopNow (Just st') >> writeTVar r.taking False)
   where
     m = r.config.member
+    -- the next event, in this order; 'waitingFor' reads the same
+    -- conditions without taking anything, and changes with it
     next st =
       sessionChanged st
         `orElse` leaseOver st
@@ -415,6 +503,29 @@ machineThread r = do
     refilled st = do
       n <- readTVar m.refills
       if n /= st.refillCount then return (Refilled n) else retry
+
+-- | Whether an event waits for the machine's thread, as 'machineThread'
+-- would take it from this state: the same conditions, read without
+-- taking anything. A new kind of event is added to both.
+waitingFor :: Runner -> Loop -> STM Bool
+waitingFor r st = do
+  s <- readTVar r.session
+  over <- maybe (return False) readTVar st.deadline
+  t <- readTVar m.turns
+  noAnswer <- isEmptyTQueue r.answers
+  tip <- readTVar m.tip
+  n <- readTVar m.refills
+  noMessage <- isEmptyTBQueue r.heard
+  return $
+    s /= st.seenSession
+      || over
+      || t /= st.turnCount
+      || not noAnswer
+      || tip /= st.atTip
+      || n /= st.refillCount
+      || not noMessage
+  where
+    m = r.config.member
 
 -- | Take one event.
 handleEvent :: Runner -> Loop -> Event -> IO Loop
