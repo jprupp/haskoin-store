@@ -86,7 +86,11 @@ The store that moves the fleet tip brings the cache along:
    the pool's part of the step is to say which transactions are leaving.
 
 **No request sees half a move.** A read of a marked entry waits up to
-two seconds. Then the request is answered again.
+two seconds for the end of the move, and a build waits up to five while a
+move is under way. Then the request is answered again. Each store that
+ends a move, or takes its marks out of the pool, says so on the channel
+`fleet:cleared` of Redis, and what waits looks again when it hears it.
+Until 2026-12-05 they looked again every 5 and 25 ms.
 
 **A move that goes quiet is aborted.** The store says every two seconds
 that it is at its move (`cacheBeat`). A move whose store said nothing

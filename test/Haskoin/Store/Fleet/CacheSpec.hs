@@ -8,7 +8,7 @@
 module Haskoin.Store.Fleet.CacheSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (mapConcurrently, withAsync)
+import Control.Concurrent.Async (async, mapConcurrently, poll, wait, withAsync)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM, forM_, join, replicateM_, unless, void, when)
@@ -24,6 +24,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import GHC.Clock (getMonotonicTimeNSec)
 import Data.Word (Word32, Word64, Word8)
 import Database.Redis qualified as Redis
 import Haskoin
@@ -111,7 +112,8 @@ spec = do
       it "takes over the dibs of a holder that died" (`withBed` deadHolderTest)
       it "has a request answered again when the pool changes the entry it read" (`withBed` poolChangeTest)
       it "has a request answered again when the tip moves" (`withBed` tipMoveTest)
-      it "never answers an entry that a move of the tip is writing" (`withBed` markedTest)
+      it "never answers an entry that a move of the tip is writing, and reads it at the end of the move" $
+        (`withBed` markedTest)
       it "answers a key without what a block took out of the pool, before the pool has let go of it" $
         (`withBed` leavingTest)
       it "answers a key without what a block made invalid, before the pool has let go of it" $
@@ -226,11 +228,21 @@ markedTest bed = do
     _ -> expectationFailure "The move of the cache did not begin"
   Just moves <- withViewAt bed.a.views h (\r -> tipMoves bed.conn bed.a.keys r [] [td])
   cachePieces bed.conn bed.a.keys token tip moves `shouldReturn` True
-  -- the entry is marked: it is not answered, half written
-  cachedEntry bed.conn bed.a.keys tip bed.db.initGap bed.db.maxGap True x >>= \case
+  -- the entry is marked: it is not answered, half written, and the read
+  -- waits for the end of the move; a build of another key waits for it too
+  reading <- async (cachedEntry bed.conn bed.a.keys bed.a.cleared tip bed.db.initGap bed.db.maxGap True x)
+  building <- async (xpubAsk bed.b.door (xpub 16))
+  threadDelay 300000
+  (,) <$> (fmap (const ()) <$> poll reading) <*> (fmap (const ()) <$> poll building) `shouldReturn` (Nothing, Nothing)
+  -- the end of the move is announced, and wakes both
+  ended <- getMonotonicTimeNSec
+  cacheAbort bed.conn bed.a.keys token
+  wait reading >>= \case
     Hit _ -> expectationFailure "A marked entry was answered"
     _ -> return ()
-  cacheAbort bed.conn bed.a.keys token
+  wait building `shouldReturn` Indexed
+  woke <- getMonotonicTimeNSec
+  (woke - ended) `shouldSatisfy` (< 1500000000)
   xpubAsk bed.a.door x `shouldReturn` Indexed
   sameAsChain bed bed.a x
 
@@ -685,7 +697,7 @@ leavingTest bed = do
   poolLeaving bed.conn bed.a.keys `shouldReturn` [encode (txHash tx)]
   -- the entry is read, which takes the transaction out
   tip <- fleetTipOf bed
-  cachedEntry bed.conn bed.a.keys tip bed.db.initGap bed.db.maxGap True x >>= \case
+  cachedEntry bed.conn bed.a.keys bed.a.cleared tip bed.db.initGap bed.db.maxGap True x >>= \case
     Hit _ -> return ()
     _ -> expectationFailure "The entry of the key was not answered"
   poolLeaving bed.conn bed.a.keys `shouldReturn` []
@@ -729,7 +741,7 @@ conflictTest bed = do
   poolLeaving bed.conn bed.a.keys `shouldReturn` [encode (txHash loser)]
   -- the entry is read, which takes the transaction out
   tip <- fleetTipOf bed
-  cachedEntry bed.conn bed.a.keys tip bed.db.initGap bed.db.maxGap True x >>= \case
+  cachedEntry bed.conn bed.a.keys bed.a.cleared tip bed.db.initGap bed.db.maxGap True x >>= \case
     Hit _ -> return ()
     _ -> expectationFailure "The entry of the key was not answered"
   poolLeaving bed.conn bed.a.keys `shouldReturn` []

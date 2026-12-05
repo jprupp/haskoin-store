@@ -110,6 +110,15 @@ module Haskoin.Store.Fleet.Redis
     -- * What is settled
     fleetSettled,
 
+    -- * The end of a move
+    Cleared,
+    newCleared,
+    clearedChannel,
+    heardCleared,
+    announceCleared,
+    clearedCount,
+    awaitCleared,
+
     -- * Scripts
     Script,
     script,
@@ -117,7 +126,9 @@ module Haskoin.Store.Fleet.Redis
   )
 where
 
+import Control.Concurrent.STM (STM, TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (Exception)
+import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -126,12 +137,14 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Word (Word32)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
+import Haskoin.Store.Exception (catchAny)
 import Haskoin.Store.Fleet (Time)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transact, transactTelling)
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
 import Haskoin.Store.Fleet.Pool.Types
 import Haskoin.Store.Fleet.Script (Script, evalScript, script)
+import System.Timeout (timeout)
 
 -- | The keys of a fleet in Redis, and the size of its blocks in bytes.
 data FleetKeys = FleetKeys
@@ -237,8 +250,14 @@ poolLeaving conn keys = run conn (R.hkeys (keys.prefix <> "pool:leaving"))
 
 -- | Take some of them out of the pool: how many of these were marked.
 -- One that another store took out first counts for nothing.
+--
+-- One that took some out announces it ('announceCleared'): a build of the
+-- cache that the marks held back tries again.
 poolTakeOut :: Connection -> FleetKeys -> Int -> [ByteString] -> IO Int
-poolTakeOut conn keys tsize ts = insist conn (D.takeOut (D.poolKeys keys.prefix tsize) ts)
+poolTakeOut conn keys tsize ts = do
+  n <- insist conn (D.takeOut (D.poolKeys keys.prefix tsize) ts)
+  when (n > 0) (announceCleared conn keys)
+  return n
 
 -- | Of these transactions, which are settled: those that the pool has.
 --
@@ -376,11 +395,74 @@ advance ::
   D.How ->
   ([ByteString], ByteString) ->
   IO Moved
-advance tell conn keys tsize clock seen target how (path, token) =
-  fromMaybe Raced <$> transactTelling conn 3 tell decision
+advance tell conn keys tsize clock seen target how (path, token) = do
+  moved <- fromMaybe Raced <$> transactTelling conn 3 tell decision
+  -- carried out or not, the move of this store is over, or never held the
+  -- floor ('announceCleared')
+  announceCleared conn keys
+  return moved
   where
     decision :: (Monad m) => Atomic m Moved
     decision = D.advance (D.poolKeys keys.prefix tsize) seen target (fromIntegral <$> clock) keys.size how path token
+
+-- | How many times a store heard that a move of the tip ended, or that
+-- marks of a move were taken out of the pool: the two things that hold
+-- back a build of the cache (v'Haskoin.Store.Fleet.XPub.Busy') and a read
+-- of an entry that a move is writing (@marked@ of @xpub.lua@).
+--
+-- = Why an announcement
+--
+-- What ends either is a write to Redis by any store of the fleet, and
+-- Redis says nothing of a write to whoever waits for it. A builder or a
+-- reader polled every 25 or 5 ms instead, for up to five or two seconds.
+-- Each store that ends a move ('advance', which carries out a commit and
+-- a start of the pool again, and 'Haskoin.Store.Fleet.XPub.cacheAbort'),
+-- or that takes marks out ('poolTakeOut'), publishes on 'clearedChannel'.
+-- It costs one @PUBLISH@ to the end of a move and to each taking out of up
+-- to two hundred transactions, against two hundred tries of a build that
+-- each read the whole xpub from the database. The member hears it on the
+-- connection on which it hears builds ('heardCleared').
+--
+-- = What it does not promise
+--
+-- An announcement can be lost, while the member's connection is down, and
+-- one is not made when a move ends because its store stopped (its floor is
+-- free ten seconds after its last beat), or when a read took the last
+-- marks out (it takes them out with 'poolTakeOut', which announces, but a
+-- decision of another kind could end them). So whoever waits for one
+-- waits for at most the time that it polled for before, and looks again
+-- then: an announcement makes it look sooner, never later.
+newtype Cleared = Cleared (TVar Int)
+
+-- | Nothing heard yet.
+newCleared :: IO Cleared
+newCleared = Cleared <$> newTVarIO 0
+
+-- | The channel of Redis on which the end of a move is announced.
+clearedChannel :: FleetKeys -> ByteString
+clearedChannel keys = keys.prefix <> "fleet:cleared"
+
+-- | An announcement was heard.
+heardCleared :: Cleared -> STM ()
+heardCleared (Cleared v) = modifyTVar' v (+ 1)
+
+-- | Announce that a move ended, or that marks were taken out. A failure to
+-- announce fails nothing: those that wait look again at the end of their
+-- wait.
+announceCleared :: Connection -> FleetKeys -> IO ()
+announceCleared conn keys = void (R.runRedis conn (R.publish (clearedChannel keys) "")) `catchAny` \_ -> return ()
+
+-- | The announcements heard so far: read before the look that may find the
+-- move under way, and given to 'awaitCleared' after it.
+clearedCount :: Cleared -> IO Int
+clearedCount (Cleared v) = readTVarIO v
+
+-- | Wait, up to so many microseconds, for an announcement after the count
+-- read before the look; whether one came. One that came between the look
+-- and this wait is counted already, and ends it at once: none is lost.
+awaitCleared :: Cleared -> Int -> Int -> IO Bool
+awaitCleared (Cleared v) n us =
+  maybe False (const True) <$> timeout (max 0 us) (atomically (readTVar v >>= check . (> n)))
 
 -- | What a read of the pool throws when the fleet tip is no longer the
 -- block that the read answers from ('poolRead' gave 'Nothing').

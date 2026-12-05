@@ -129,7 +129,6 @@ module Haskoin.Store.Fleet.XPub
   )
 where
 
-import Control.Concurrent (threadDelay)
 import Control.Monad (forM)
 import Data.Bits (shift, (.&.), (.|.))
 import Data.ByteString (ByteString)
@@ -150,6 +149,7 @@ import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64)
 import Database.Redis (Connection, Redis, Reply)
 import Database.Redis qualified as R
+import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
   ( Address (..),
     Network,
@@ -186,8 +186,17 @@ import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derived
 import Haskoin.Store.Database.Types (MemSummary (..))
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (insist, transact)
-import Haskoin.Store.Fleet.Pool.Decide qualified as P
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), Script, evalScript, script)
+import Haskoin.Store.Fleet.Redis
+  ( Cleared,
+    FleetKeys (..),
+    Script,
+    announceCleared,
+    awaitCleared,
+    clearedCount,
+    evalScript,
+    poolTakeOut,
+    script,
+  )
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.XPub (greedyLua, indexCost)
 
@@ -263,9 +272,18 @@ data Entry = Entry
 -- now. Arguments: the tip that the request answers from, the initial gap
 -- and the gap of the store, and whether the read is a use of the key,
 -- which renews its priority in the cache (GreedyDual).
-cachedEntry :: Connection -> FleetKeys -> ByteString -> Word32 -> Word32 -> Bool -> XPubSpec -> IO (Cached Entry)
-cachedEntry conn keys tip igap gap used spec =
-  ask conn keys "bals" [tip, xpubId spec, if used then "1" else ""] <&> \case
+cachedEntry ::
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  ByteString ->
+  Word32 ->
+  Word32 ->
+  Bool ->
+  XPubSpec ->
+  IO (Cached Entry)
+cachedEntry conn keys cleared tip igap gap used spec =
+  ask conn keys cleared "bals" [tip, xpubId spec, if used then "1" else ""] <&> \case
     Hit (ver : rows) -> maybe Miss Hit (entry ver (mapMaybe row (groups 3 rows)))
     Hit [] -> Miss
     Miss -> Miss
@@ -343,14 +361,15 @@ window igap gap rows
 cachedTxs ::
   Connection ->
   FleetKeys ->
+  Cleared ->
   ByteString ->
   XPubSpec ->
   (Int, Int) ->
   From ->
   Limits ->
   IO (Cached (ByteString, [TxRef]))
-cachedTxs conn keys tip spec (n0, n1) from limits =
-  ask conn keys "txs" (who <> place from encode <> [num limits.offset, num limits.limit]) <&> \case
+cachedTxs conn keys cleared tip spec (n0, n1) from limits =
+  ask conn keys cleared "txs" (who <> place from encode <> [num limits.offset, num limits.limit]) <&> \case
     Hit (v : rows) -> Hit (v, refs rows)
     Hit [] -> Miss
     Miss -> Miss
@@ -369,14 +388,15 @@ cachedTxs conn keys tip spec (n0, n1) from limits =
 cachedUnspents ::
   Connection ->
   FleetKeys ->
+  Cleared ->
   ByteString ->
   XPubSpec ->
   Entry ->
   From ->
   Limits ->
   IO (Cached (ByteString, [XPubUnspent]))
-cachedUnspents conn keys tip spec e from limits =
-  ask conn keys "outs" (who <> place from first <> [num limits.offset, num limits.limit]) <&> \case
+cachedUnspents conn keys cleared tip spec e from limits =
+  ask conn keys cleared "outs" (who <> place from first <> [num limits.offset, num limits.limit]) <&> \case
     Hit (v : rows) -> maybe Miss (Hit . (v,)) (mapM output (groups 3 rows))
     Hit [] -> Miss
     Miss -> Miss
@@ -403,9 +423,16 @@ cachedUnspents conn keys tip spec e from limits =
     output _ = Nothing
 
 -- | The number of transactions of a cached key.
-cachedCount :: Connection -> FleetKeys -> ByteString -> XPubSpec -> (Int, Int) -> IO (Cached (ByteString, Word32))
-cachedCount conn keys tip spec (n0, n1) =
-  ask conn keys "count" [tip, xpubId spec, num n0, num n1] <&> \case
+cachedCount ::
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  ByteString ->
+  XPubSpec ->
+  (Int, Int) ->
+  IO (Cached (ByteString, Word32))
+cachedCount conn keys cleared tip spec (n0, n1) =
+  ask conn keys cleared "count" [tip, xpubId spec, num n0, num n1] <&> \case
     Hit [v, n] -> Hit (v, number n)
     Hit _ -> Miss
     Miss -> Miss
@@ -423,24 +450,32 @@ place from bytes = case from of
 -- | Ask the script something that it answers with rows.
 --
 -- An entry that a move of the tip is writing ('cachePieces') is read when
--- the move is done: the read waits a few milliseconds at a time, for two
--- seconds at most, and then says that the tip moved, which has the request
--- answered again.
-ask :: Connection -> FleetKeys -> ByteString -> [ByteString] -> IO (Cached [ByteString])
-ask conn keys what args = go (400 :: Int)
+-- the move is done: the read waits for the end of a move to be announced
+-- ('Haskoin.Store.Fleet.Redis.awaitCleared'), and asks again, for two
+-- seconds at most ('markedWait'), and then says that the tip moved, which
+-- has the request answered again. The count of announcements is read
+-- before each look, so one that comes between the look and the wait ends
+-- the wait at once. Until 2026-12-05 it asked again every 5 ms.
+ask :: Connection -> FleetKeys -> Cleared -> ByteString -> [ByteString] -> IO (Cached [ByteString])
+ask conn keys cleared what args = do
+  deadline <- (+ markedWait) <$> micros
+  go deadline (400 :: Int)
   where
-    go tries =
+    go deadline tries = do
+      heard <- clearedCount cleared
       run conn (evalScript xpubScript [] (what : keys.prefix : "32" : args)) >>= \case
         "ok" : rows -> return (Hit rows)
         ["miss"] -> return Miss
         ["raced"] -> return Moved
-        ["marked"]
-          | tries > 0 -> threadDelay 5000 >> go (tries - 1)
-          | otherwise -> return Moved
+        ["marked"] -> do
+          left <- subtract <$> micros <*> pure deadline
+          if left <= 0
+            then return Moved
+            else awaitCleared cleared heard left >> go deadline tries
         -- the entry has transactions that a move of the tip marked as
         -- leaving the pool: they are taken out, and it is read again
         "leaving" : ts
-          | tries > 0 -> insist conn (P.takeOut (P.poolKeys keys.prefix 32) ts) >> go (tries - 1)
+          | tries > 0 -> poolTakeOut conn keys 32 ts >> go deadline (tries - 1)
           | otherwise -> return Moved
         other -> fail ("Unexpected answer of the xpub script: " <> show (take 1 other))
 
@@ -662,8 +697,23 @@ cacheBeat conn keys token = fromMaybe False <$> transact conn 3 (X.beat (X.cache
 
 -- | End a move of the cache that will not be committed, dropping the
 -- entries that its pieces wrote, to be built again.
+--
+-- The end of the move is announced ('Haskoin.Store.Fleet.Redis.announceCleared').
 cacheAbort :: Connection -> FleetKeys -> ByteString -> IO ()
-cacheAbort conn keys token = insist conn (X.abort (X.cacheKeys keys.prefix) token)
+cacheAbort conn keys token = do
+  insist conn (X.abort (X.cacheKeys keys.prefix) token)
+  announceCleared conn keys
+
+-- | Microseconds that a read of an entry that a move of the tip is writing
+-- waits for the move to end: two seconds, as long as it polled for before
+-- an announcement woke it. A move longer than that has the request
+-- answered again, from the start.
+markedWait :: Int
+markedWait = 2000000
+
+-- | Microseconds of the monotonic clock.
+micros :: IO Int
+micros = (`div` 1000) . fromIntegral <$> getMonotonicTimeNSec
 
 -- | What a move of the tip does to the chain's layer of an address that
 -- entries have: its balance in the chain at the new tip, the transactions

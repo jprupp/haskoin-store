@@ -793,7 +793,14 @@ that the node's `-rpcwhitelist` refused one of them.
   - the link to the node slept 20 ms after the first ZeroMQ message of
     each batch, to gather what came within that time: it takes all that
     is queued at once, and what comes while the store handles one batch
-    is the next (`hearNode`).
+    is the next (`hearNode`);
+  - a read of an entry of the cache that a move of the tip was writing
+    asked again every 5 ms, for two seconds, and a build that a move held
+    back tried again every 25 ms, for five, reading the whole xpub from
+    the database at each try: a store that ends a move, or takes its marks
+    out of the pool, announces it on the channel `fleet:cleared` of Redis
+    (`Haskoin.Store.Fleet.Redis.Cleared`), and both wait for that, within
+    the same bounds.
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

@@ -538,6 +538,7 @@ Not known:
 | --- | --- | --- |
 | `views`, with `recent`, `reported`, `tip` | the member and the follower both prune | one STM transaction per change (`keepViews`) |
 | `built`, announcements of builds | the listener and the requests that wait | one STM transaction per change; an xpub is in it only while a request waits |
+| `cleared`, the count of announcements that a move ended or that marks were taken out (`fleet:cleared`) | the listener, which only adds one | a build held back by a move (`Busy`) and a read of a marked entry read the count before they look, and wait for it to grow after, up to the time that they polled for before (five and two seconds): an announcement that comes between the look and the wait ends the wait at once. One that is lost costs the wait, never the answer: they look again at its end |
 | `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the importer (`noteBest`); cleared by the member. A member starts unwell and owing a turn, and is well only once the web server says so: its store has heard its node's best block, its blocks pass, and it is no more than `farthest` blocks behind (`memberWell`) | `memberLoop` reads them and clears what its turn sees to in one STM transaction, so a signal that comes during a turn wakes the next |
 
 When the member takes a turn is a pure function,

@@ -97,8 +97,9 @@ Finding a Redis on the default port means that the store may share it.
 What the store's code does there (read, not tested against a shared
 server):
 
-- Every key and its one pub/sub channel are under the prefix
-  `hs3:NETWORK:` (`cachePrefix`), and nothing writes outside it.
+- Every key and its two pub/sub channels (`fleet:built` and
+  `fleet:cleared`) are under the prefix `hs3:NETWORK:` (`cachePrefix`),
+  and nothing writes outside it.
 - Nothing calls `FLUSHDB`, `FLUSHALL`, `SCAN`, `CONFIG` or the commands of
   persistence. It uses database 0 unless the address names another.
 - Nothing walks the keyspace. The emptying of the pool and of the cache

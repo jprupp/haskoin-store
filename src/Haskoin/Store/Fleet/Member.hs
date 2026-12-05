@@ -336,6 +336,11 @@ data Member = Member
     -- is there only while a request waits for it, so the map holds no more
     -- keys than there are waiting requests
     built :: !(TVar (HashMap ByteString (Int, Int))),
+    -- | the ends of moves of the tip, and the takings out of their marks,
+    -- that Redis announced ('Haskoin.Store.Fleet.Redis.Cleared'): what a
+    -- build that a move held back, and a read of an entry that a move
+    -- writes, wait for
+    cleared :: !Cleared,
     -- | the door to the cache, for the web server
     door :: !XPubs,
     -- | the metrics of the cache, if the configuration has a StatsD client
@@ -385,6 +390,7 @@ newMember config redis db = do
   metrics <- mapM newCacheMetrics config.stats
   outage <- newOutage
   built <- newTVarIO HashMap.empty
+  cleared <- newCleared
   epoch <- newTVarIO Nothing
   restarts <- newTVarIO Nothing
   refills <- newTVarIO 0
@@ -1411,7 +1417,7 @@ fleetSession m tip r pool found = do
       { reads =
           XPubReads
             { balances = \x ->
-                cachedEntry m.redis m.keys tip r.initGap r.maxGap True x >>= hit >>= \case
+                cachedEntry m.redis m.keys m.cleared tip r.initGap r.maxGap True x >>= hit >>= \case
                   Just e -> do
                     -- read again, as after a miss: of the version read first
                     entryOf x >>= mapM_ (\old -> when (old.version /= e.version) (throwIO EntryMoved))
@@ -1422,12 +1428,13 @@ fleetSession m tip r pool found = do
                     Just e.balances <$ modifyIORef' seen (HashMap.insert (xpubId x) e)
                   Nothing -> Nothing <$ tally m (.misses) 1,
               transactions = \x limits ->
-                paged x limits $ \e from -> cachedTxs m.redis m.keys tip x e.sizes from limits,
-              unspents = \x _ limits -> paged x limits $ \e from -> cachedUnspents m.redis m.keys tip x e from limits,
+                paged x limits $ \e from -> cachedTxs m.redis m.keys m.cleared tip x e.sizes from limits,
+              unspents = \x _ limits ->
+                paged x limits $ \e from -> cachedUnspents m.redis m.keys m.cleared tip x e from limits,
               count = \x ->
                 entryOf x >>= \case
                   Nothing -> throwIO EntryMoved
-                  Just e -> cachedCount m.redis m.keys tip x e.sizes >>= hit >>= same e,
+                  Just e -> cachedCount m.redis m.keys m.cleared tip x e.sizes >>= hit >>= same e,
               bodies = return . map (const Nothing),
               wallet = return
             },
@@ -1439,7 +1446,8 @@ milliseconds :: IO Word64
 milliseconds = round . (* 1000) <$> getPOSIXTime
 
 -- | Run the indexer of the fleet's cache of xpubs, and hear the builds that
--- Redis announces, for as long as the store runs. The indexer is apart from
+-- Redis announces, and the ends of moves ('Cleared'), for as long as the
+-- store runs. The indexer is apart from
 -- the turns of the member because an entry of a wallet with a long history
 -- takes seconds to read, and a member that does not report for that long
 -- loses its lease.
@@ -1452,11 +1460,17 @@ memberCacheLoop m = withAsync hear $ \a -> link a >> runIndexer m.indexer >> loo
     -- connection was down is lost; the requests that wait for it find out
     -- when their wait runs out, and look again, as for any build that
     -- another store did not announce. Waking them all at each reconnection,
-    -- as this once did, told them of builds that never happened
+    -- as this once did, told them of builds that never happened. An end of
+    -- a move lost so is found the same way, at the end of the wait
     hear = go (0 :: Int)
       where
         go failures = do
-          ctl <- R.newPubSubController [(m.config.prefix <> "fleet:built", heard)] []
+          ctl <-
+            R.newPubSubController
+              [ (m.config.prefix <> "fleet:built", heard),
+                (clearedChannel m.keys, \_ -> atomically (heardCleared m.cleared))
+              ]
+              []
           r <- tryAny (R.pubSubForever m.redis ctl (return ()))
           let failures' = either (const (failures + 1)) (const 0) r
           threadDelay (1000000 * min 5 (max 1 failures'))
@@ -1489,13 +1503,20 @@ awaitBuilt m x us = bracket enter leave $ \n0 -> do
 -- | Build the entry of a key at the fleet tip, the job of the indexer, and
 -- announce it; then evict past the size of the cache.
 --
--- A build waits while a move of the tip is under way, a few milliseconds
--- at a time, and is then made at the new tip, which it reads from Redis:
--- the member's own may be a turn old.
+-- A build waits while a move of the tip is under way, or while the pool
+-- has what a move marked as leaving (v'Busy'), and is then made at the new
+-- tip, which it reads from Redis: the member's own may be a turn old. It
+-- waits for the end of the move or of the marks to be announced
+-- ('Haskoin.Store.Fleet.Redis.awaitCleared'), for five seconds in all at
+-- most ('busyWait'), and tries once more at the end of them; the count of
+-- announcements is read before each try, so one that comes between the
+-- try and the wait ends the wait at once. Until 2026-12-05 it tried again
+-- every 25 ms, reading the whole xpub from the database each time.
 buildFor :: Member -> XPubSpec -> IO ()
 buildFor m spec = do
   now <- milliseconds
-  building (200 :: Int) >>= \case
+  deadline <- (+ busyWait) <$> microseconds
+  building deadline >>= \case
     Nothing -> return ()
     Just built -> do
       let name = decodeUtf8 (xpubId spec)
@@ -1520,17 +1541,31 @@ buildFor m spec = do
         Just other -> throwIO (NotBuilt (show other))
         Nothing -> return ()
   where
-    building tries =
+    building deadline = go deadline (3 :: Int)
+    -- a build abandoned at a move of the tip is tried three times more
+    go deadline abandons = do
+      heard <- clearedCount m.cleared
       memberTip m >>= \case
         Nothing -> return Nothing
         Just tip -> do
           built <-
             handle (\TipMoved -> return (Just Abandoned)) $
               answeringAt m tip (\r pool _ -> cacheBuild m.redis m.keys tip r pool spec)
+          left <- subtract <$> microseconds <*> pure deadline
           case built of
-            Just Busy | tries > 0 -> threadDelay 25000 >> building (tries - 1)
-            Just Abandoned | tries > 197 -> building (tries - 1)
+            Just Busy | left > 0 -> awaitCleared m.cleared heard left >> go deadline abandons
+            Just Abandoned | abandons > 0 -> go deadline (abandons - 1)
             _ -> return (Just built)
+
+-- | Microseconds that a build waits in all while a move of the tip holds it
+-- back ('buildFor'): five seconds, as long as it tried for before an
+-- announcement woke it.
+busyWait :: Int
+busyWait = 5000000
+
+-- | Microseconds of the monotonic clock.
+microseconds :: IO Int
+microseconds = (`div` 1000) . fromIntegral <$> getMonotonicTimeNSec
 
 -- | Count and say that this store emptied the cache, at a block and for a
 -- reason. It is information and not a warning: nothing is wrong with what
