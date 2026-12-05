@@ -28,6 +28,7 @@ build-type:     Simple
 tested-with:
     GHC == 9.12.4
 extra-source-files:
+    cbits/haskoin_store_alarm.h
     cbits/haskoin_store_coins.h
     cbits/haskoin_store_ids.h
     cbits/haskoin_store_mark.h
@@ -79,6 +80,7 @@ source-repository head
 library
   exposed-modules:
       Haskoin.Store
+      Haskoin.Store.Alarm
       Haskoin.Store.Attempt
       Haskoin.Store.BlockFiles
       Haskoin.Store.BlockNode
@@ -262,6 +264,7 @@ library
   c-sources:
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
+      cbits/haskoin_store_alarm.c
       cbits/haskoin_store_coins.c
       cbits/haskoin_store_ids.c
       cbits/haskoin_store_mark.c
@@ -602,6 +605,7 @@ test-suite spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      Haskoin.Store.AlarmSpec
       Haskoin.Store.AttemptSpec
       Haskoin.Store.BlockFilesSpec
       Haskoin.Store.BlockReadSpec

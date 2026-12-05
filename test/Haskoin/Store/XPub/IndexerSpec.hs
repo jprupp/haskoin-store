@@ -120,8 +120,58 @@ spec = do
         told <- now
         putMVar gate ()
         a `shouldSatisfy` refusedFor WaitedOut
-        -- the sweeper runs ten times a second
+        -- the sweeper sleeps until the deadline
         (told - asked) `shouldSatisfy` (\d -> d >= 300000 && d < 1500000)
+
+    it "wakes its sweeper for a deadline earlier than the one it sleeps to" $ do
+      gate <- newEmptyMVar
+      let runner = (plainRunner (\_ _ () -> readMVar gate) :: Runner Char ()) {ready = return True}
+      withIndexer settings {wait = 5000000, workers = 1} noLock runner $ \i -> do
+        -- the sweeper sleeps to this one's deadline, five seconds away
+        late <- async (request i 'x' ())
+        waitFor ((== 1) . (.waiting) <$> indexerStats i)
+        asked <- now
+        a <- requestWithin i 300000 'x' ()
+        told <- now
+        putMVar gate ()
+        void (wait late)
+        a `shouldSatisfy` refusedFor WaitedOut
+        (told - asked) `shouldSatisfy` (\d -> d >= 300000 && d < 1500000)
+
+    it "reads no clock while no request waits and it holds no lock" $ do
+      reads' <- newIORef (0 :: Int)
+      let clock = atomicModifyIORef' reads' (\n -> (n + 1, ())) >> now
+          runner = plainRunner (\_ _ () -> return ()) :: Runner Char ()
+      i <- newIndexerWith clock settings noLock runner
+      withAsync (runIndexer i) $ \_ -> do
+        threadDelay 500000
+        readIORef reads' `shouldReturn` 0
+        -- a request that waits wakes it, and it is woken no more after
+        request i 'x' () `shouldReturn` Indexed
+        threadDelay 100000
+        woken <- readIORef reads'
+        threadDelay 500000
+        readIORef reads' `shouldReturn` woken
+
+    it "renews its locks while it holds one, and not otherwise" $ do
+      renewals <- newIORef (0 :: Int)
+      gate <- newEmptyMVar
+      let lock = noLock {renew = \_ -> atomicModifyIORef' renewals (\n -> (n + 1, 0)), every = 100000}
+          runner = (plainRunner (\_ _ () -> readMVar gate) :: Runner Char ()) {ready = return True}
+      withIndexer settings {workers = 1} lock runner $ \i -> do
+        threadDelay 350000
+        idle <- readIORef renewals
+        -- a job that holds its lock while it runs
+        void (prefetch i 'x' ())
+        threadDelay 450000
+        held <- readIORef renewals
+        putMVar gate ()
+        waitFor (indexerIdle i)
+        threadDelay 150000
+        done <- readIORef renewals
+        threadDelay 350000
+        quiet <- readIORef renewals
+        (idle, held >= 3, quiet == done) `shouldBe` (0, True, True)
 
     it "estimates from the median time of recent jobs and the place in the queue" $ do
       t <- testbed settings {workers = 2}

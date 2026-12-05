@@ -124,6 +124,14 @@ xpub is unknown until it is read. It only has to tell soon from later.
 A job is refused at once, and nothing is taken, when the estimate is
 past `--xpub-horizon` (30 s) or the queue is full (`--xpub-queue`).
 
+**Nothing wakes while nothing is due.** A request that waits sets no
+timer. One thread, the sweeper, refuses those whose wait is up: it
+sleeps until the earliest deadline, and not at all while no request
+waits. A request whose deadline comes before all the others wakes it
+(`Haskoin.Store.Alarm`). The locks of the jobs that the store holds are
+renewed every ten seconds, by a thread that sleeps only while the store
+holds one. Until 2026-12-05 both threads woke ten times a second.
+
 ## The door
 
 `Haskoin.Store.XPub.Service` is the door. `xpubQuery` in the web server

@@ -779,6 +779,21 @@ that the node's `-rpcwhitelist` refused one of them.
   major collection when the store first has the node's best block was
   measured too (361 MB): it freed nothing more than the idle collection
   does now, and is not made.
+- **Nothing else wakes an idle store either: events, not timers.** Other
+  loops still woke it, and kept GHC from collecting it as idle. Each now
+  waits for the event that gives it something to do:
+  - the sweeper of the indexer of xpubs, which refused the requests whose
+    wait was up, woke ten times a second: it sleeps until the earliest
+    deadline, and not at all while no request waits, and a request with
+    an earlier deadline wakes it (`Haskoin.Store.Alarm`, a sleep in the
+    system that a ring cuts short);
+  - the renewer of the locks of xpubs woke ten times a second to renew
+    every ten seconds: it renews every ten seconds only while the store
+    holds a lock, and waits for one to be taken otherwise;
+  - the link to the node slept 20 ms after the first ZeroMQ message of
+    each batch, to gather what came within that time: it takes all that
+    is queued at once, and what comes while the store handles one batch
+    is the next (`hearNode`).
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

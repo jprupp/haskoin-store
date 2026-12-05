@@ -120,7 +120,8 @@ library:
   source-dirs: src
   # the merge operators of the database, which RocksDB calls from its own
   # threads: see cbits/haskoin_store_merge.h; and the bell of the probes of
-  # the scheduler's delay (Haskoin.Store.Web.Congestion)
+  # the scheduler's delay (Haskoin.Store.Web.Congestion); the alarm, a
+  # sleep that a ring cuts short (Haskoin.Store.Alarm);
   # and the kernels of the bootstrap build, taken from haskoin-indexer
   # (docs/bootstrap.md): they do almost all the processor work of a
   # bootstrap. -O2 so that the C is always optimised, also when the Haskell
@@ -128,6 +129,7 @@ library:
   c-sources:
     - cbits/haskoin_store_merge.c
     - cbits/haskoin_store_probe.c
+    - cbits/haskoin_store_alarm.c
     - cbits/haskoin_store_coins.c
     - cbits/haskoin_store_ids.c
     - cbits/haskoin_store_mark.c

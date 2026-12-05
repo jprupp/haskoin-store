@@ -55,12 +55,22 @@
 -- = Waiting without timers
 --
 -- A request that waits sets no timer: it waits on a variable of its own,
--- which the job sets when it is done, and a sweeper thread, which sleeps in
--- the system ten times a second, refuses the requests whose time is up
--- ('sweep'). Every timer of a program, @threadDelay@, @registerDelay@ and
--- @timeout@ included, goes through one thread of GHC, its timer manager,
--- which was seen stuck for seconds under load ("Haskoin.Store.Web.Admission"
--- says how). Sleeping in a safe foreign call does not depend on it.
+-- which the job sets when it is done, and a sweeper thread refuses the
+-- requests whose time is up ('sweep'). Every timer of a program,
+-- @threadDelay@, @registerDelay@ and @timeout@ included, goes through one
+-- thread of GHC, its timer manager, which was seen stuck for seconds under
+-- load ("Haskoin.Store.Web.Admission" says how). The sweeper sleeps in the
+-- system instead ("Haskoin.Store.Alarm"), which does not depend on it.
+--
+-- __Nothing wakes while nothing is due.__ The sweeper sleeps until the
+-- earliest deadline of a waiting request, and not at all while none waits:
+-- it waits then for the first to come, in STM. A request whose deadline is
+-- earlier than all the others rings its alarm, and the sweeper looks again.
+-- The renewer of the locks sleeps a renewal's time only while this store
+-- holds a lock, and waits in STM for one to be taken otherwise. Until
+-- 2026-12-05 both woke ten times a second whatever there was to do, which
+-- kept GHC from collecting an idle store as an idle program (README,
+-- Memory).
 --
 -- = What is a parameter
 --
@@ -114,7 +124,8 @@ module Haskoin.Store.XPub.Indexer
     sweep,
     renewHeld,
     runNext,
-    snooze,
+    awaitWaiter,
+    awaitHeld,
   )
 where
 
@@ -132,7 +143,7 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (SomeException, mask)
-import Control.Monad (forM_, replicateM_, unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Hashable (Hashable)
@@ -142,8 +153,8 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, maybeToList)
 import Data.Sequence (Seq, ViewL (..), (|>))
 import Data.Sequence qualified as Seq
-import Foreign.C.Types (CInt (..), CUInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
+import Haskoin.Store.Alarm (Alarm, newAlarm, ring, sleepFor)
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Exception (catchAny, finally, onException, tryAny)
 import Haskoin.Store.XPub (Budget (..), noBudget)
@@ -450,7 +461,10 @@ data Indexer k p = Indexer
     -- | microseconds per thousand transactions of the latest jobs that
     -- told their size
     rates :: !(TVar (Seq Int)),
-    counts :: !(TVar Counts)
+    counts :: !(TVar Counts),
+    -- | what the sweeper sleeps on: a request rings it when its deadline
+    -- is the earliest ('waiter', 'runIndexer')
+    alarm :: !Alarm
   }
 
 -- | An indexer on the monotonic clock of the system. Nothing runs until
@@ -470,6 +484,7 @@ newIndexerWith clock s lock runner = do
     <*> newTVarIO HashMap.empty
     <*> newTVarIO Seq.empty
     <*> newTVarIO (Counts 0 0 0 0 0 (Refusals 0 0 0 0 0 0) 0 0)
+    <*> newAlarm
 
 -- | Run an indexer while an action runs: its threads, its sweeper and the
 -- renewal of its locks.
@@ -480,28 +495,55 @@ withIndexer s lock runner action = do
 
 -- | Run the threads of an indexer, its sweeper and the renewal of its
 -- locks, forever.
+--
+-- __The sweeper__ waits for a request to wait ('awaitWaiter'), then sleeps
+-- in the system until the earliest deadline ("Haskoin.Store.Alarm"), and
+-- refuses those that are due ('sweep'). What wakes it: the first waiter,
+-- in STM; the earliest deadline; and the ring of a request whose deadline
+-- is earlier than the one it sleeps to ('ask'). No wake is lost: a request
+-- that comes after the sweeper read the deadlines rings the alarm, and the
+-- ring of a request that comes before the sleep ends the sleep at once. A
+-- deadline that is not the earliest needs no ring: the sweeper wakes
+-- before it, and looks again.
+--
+-- __The renewer__ waits for this store to hold a lock ('awaitHeld'), then
+-- sleeps a renewal's time ('every' of the lock) and renews what it holds
+-- ('renewHeld'). A lock taken while it sleeps is renewed at the end of
+-- that sleep, sooner than its renewal's time after it was taken.
 runIndexer :: (Hashable k) => Indexer k p -> IO ()
-runIndexer i =
+runIndexer i = do
+  -- the renewer's own alarm, which nothing rings: two threads that slept
+  -- on one alarm would take each other's rings
+  pause <- newAlarm
   withAsync sweeper $ \a1 ->
-    withAsync renewer $ \a2 -> do
+    withAsync (renewer pause) $ \a2 -> do
       link a1
       link a2
       replicateConcurrently_ i.settings.workers (loopForever (next i >>= run i))
   where
-    sweeper = loopForever (snooze 100000 >> sweep i)
-    renewer = loopForever (nap i.lock.every >> renewHeld i)
+    sweeper = loopForever $ do
+      due <- atomically (awaitWaiter i)
+      now <- i.clock
+      if due <= now then sweep i else void (sleepFor i.alarm (due - now))
+    renewer pause = loopForever $ do
+      atomically (awaitHeld i)
+      due <- (+ i.lock.every) <$> i.clock
+      let sleep = do
+            now <- i.clock
+            when (now < due) (sleepFor pause (due - now) >> sleep)
+      sleep
+      renewHeld i
 
--- | Sleep so many microseconds, up to a second, in the system: a safe
--- foreign call, which gives the capability back while it sleeps, and sets
--- no timer of GHC ('Haskoin.Store.Web.Congestion.snooze' is the same).
-snooze :: Int -> IO ()
-snooze us = void (c_usleep (fromIntegral (max 0 (min 999999 us))))
+-- | Wait until a request waits for a job, and give the earliest deadline
+-- of those that wait.
+awaitWaiter :: Indexer k p -> STM Int
+awaitWaiter i = maybe retry (return . fst . fst) . Map.lookupMin =<< readTVar i.deadlines
 
-foreign import ccall safe "usleep" c_usleep :: CUInt -> IO CInt
-
--- | Sleep so many microseconds, a tenth of a second at a time.
-nap :: Int -> IO ()
-nap us = replicateM_ (max 1 (us `div` 100000)) (snooze 100000)
+-- | Wait until this store holds the lock of a job, queued or running.
+awaitHeld :: Indexer k p -> STM ()
+awaitHeld i = do
+  q <- readTVar i.queue
+  unless (any (holding . (.stage)) (HashMap.elems q.jobs)) retry
 
 -------------------------------------------------------------------------------
 -- Asking
@@ -602,6 +644,10 @@ ask decided i wait k p =
                 let job = Job {payload = p, asked = True, waiters = maybeToList (snd <$> w), stage = Pending}
                 writeTVar i.queue q {jobs = HashMap.insert k job q.jobs}
                 return (Take d w est)
+      -- a waiter that is due before all the others wakes the sweeper,
+      -- which may sleep to a later deadline
+      forM_ (case step of Await key _ -> Just key; Take _ w _ -> fst <$> w; Done _ -> Nothing) $ \key ->
+        atomically (firstDue i key) >>= \first -> when first (ring i.alarm)
       case step of
         Done a -> return a
         Await key v -> restore (await i key v)
@@ -762,7 +808,9 @@ expectations i = do
 rateGuess :: Int
 rateGuess = 100000
 
--- | A new waiter, whose time is up at the given time.
+-- | A new waiter, whose time is up at the given time. The serial number
+-- makes the key of each waiter its own, and orders those of one deadline
+-- as they came.
 waiter :: Indexer k p -> k -> Int -> STM ((Int, Int), TVar Verdict)
 waiter i k deadline = do
   n <- readTVar i.serial
@@ -770,6 +818,11 @@ waiter i k deadline = do
   v <- newTVar Waiting
   modifyTVar' i.deadlines (Map.insert (deadline, n) (k, v))
   return ((deadline, n), v)
+
+-- | Whether a waiter is the first due of those that wait: then the sweeper,
+-- which may sleep to a later deadline, has to be woken ('runIndexer').
+firstDue :: Indexer k p -> (Int, Int) -> STM Bool
+firstDue i key = maybe False ((== key) . fst) . Map.lookupMin <$> readTVar i.deadlines
 
 -- | Forget a waiter.
 unwait :: Indexer k p -> (Int, Int) -> IO ()
@@ -935,8 +988,8 @@ finish i k a = do
       forM_ again (void . acquireFor i k)
 
 -- | Refuse the requests whose time is up, with the estimate of their jobs:
--- what the sweeper does ten times a second. Each request counts its own
--- refusal ('request').
+-- what the sweeper does at each deadline ('runIndexer'). Each request
+-- counts its own refusal ('request').
 sweep :: (Hashable k) => Indexer k p -> IO ()
 sweep i = do
   now <- i.clock
@@ -971,7 +1024,7 @@ publish i k = do
 
 -- | Renew the locks of the jobs that this store holds, queued or running,
 -- each with its estimate, and tell the runner which they are: what the
--- indexer does every so often ('every' of the lock).
+-- indexer does every so often ('every' of the lock), while it holds one.
 renewHeld :: (Hashable k) => Indexer k p -> IO ()
 renewHeld i = do
   now <- i.clock
@@ -989,16 +1042,18 @@ renewHeld i = do
       ( [(k, estimateOf k job) | (k, job) <- mine],
         concat [(k, job.payload) : [(k, p) | Running _ (Just p) <- [job.stage]] | (k, job) <- mine]
       )
-  n <- i.lock.renew held `catchAny` \_ -> return 0
+  -- nothing to renew when the job that woke the renewer ended meanwhile
+  n <- if null held then return 0 else i.lock.renew held `catchAny` \_ -> return 0
   when (n > 0) $ atomically (modifyTVar' i.counts (\c -> c {lost = c.lost + n}))
   i.runner.renew payloads `catchAny` \_ -> return ()
-  where
-    -- a pending job has not taken its lock yet, and a finishing one is
-    -- letting go of it
-    holding = \case
-      Pending -> False
-      Finishing {} -> False
-      _ -> True
+
+-- | Whether the store holds the lock of a job at this stage: a pending job
+-- has not taken its lock yet, and a finishing one is letting go of it.
+holding :: Stage p -> Bool
+holding = \case
+  Pending -> False
+  Finishing {} -> False
+  _ -> True
 
 -------------------------------------------------------------------------------
 -- Watching

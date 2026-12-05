@@ -668,7 +668,7 @@ threads share:
 
 | Protocol | Machine | Rule |
 | --- | --- | --- |
-| The xpub indexer: jobs, queue, waiters | `Haskoin.Store.XPub.Indexer`, one `queue` TVar | one STM transaction per change; a reservation is undone if its request is interrupted |
+| The xpub indexer: jobs, queue, waiters | `Haskoin.Store.XPub.Indexer`, one `queue` TVar | one STM transaction per change; a reservation is undone if its request is interrupted. The sweeper waits in STM for a waiter, then sleeps to the earliest deadline on an alarm that a request with an earlier one rings, before or during the sleep: no wake is lost (`Haskoin.Store.Alarm`). The renewer waits in STM for a held lock |
 | Admission: slots and line | `Haskoin.Store.Web.Admission` | one STM transaction per change, masked |
 | Events: the log and each client's place | `Haskoin.Store.Web.Events` | append-only log; a client's start is taken before its filters |
 | Whether Redis answers (`cacheUp`) | `reach` | three slow answers in a row clear it, any quick one sets it |

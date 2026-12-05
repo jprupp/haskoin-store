@@ -850,12 +850,14 @@ Bitcoin has no proofs, and the set stays empty.
 
 ### No clock
 
-The machine has no clock input. The runner reads nothing on a clock. Three
-waits remain, none of which reads the node: the member's two-second turn,
-which renews the lease; the timer of a lease's length, which lets the
-keeping go when the turns stop; and the twenty milliseconds in which the
-link gathers the ZeroMQ messages of a burst (`hearNode` of
-`Haskoin.Store.Node.Link`).
+The machine has no clock input. The runner reads nothing on a clock. Two
+waits remain, neither of which reads the node: the member's two-second
+turn, which renews the lease; and the timer of a lease's length, which
+lets the keeping go when the turns stop. The link gathers the ZeroMQ
+messages of a burst without a timer: it takes all that is queued at once,
+and what comes while the store handles one batch is the next (`hearNode`
+of `Haskoin.Store.Node.Link`). Until 2026-12-05 it waited twenty
+milliseconds after the first message of each batch.
 
 ## What is assumed
 

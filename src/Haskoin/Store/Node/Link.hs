@@ -465,12 +465,18 @@ hearNode net addresses tell = do
       -- and of changes of the sequence together, a block or a loss by
       -- itself
       batches :: IO Void
-      batches = forever $ do
-        first <- atomically (readTQueue queue)
-        -- what comes within a moment comes with it
-        threadDelay 20000
-        rest <- atomically (flushTQueue queue)
-        go [] [] (first : rest)
+      batches = forever (atomically takeAll >>= go [] [])
+      -- Everything that is in the queue, in one transaction, or the next
+      -- message once there is one ('readTQueue' retries on an empty
+      -- queue). No message is lost to the wait: one that came before it
+      -- is in the queue, and one that comes during it wakes it. A burst
+      -- is gathered by what the store does with the batch before: what
+      -- the node sends meanwhile waits in the queue, and is the next
+      -- batch. Until 2026-12-05 the thread slept 20 ms after the first
+      -- message of each batch, to gather what came within that time:
+      -- a wait that nothing needed, which the first transaction after a
+      -- quiet time paid in full.
+      takeAll = (:) <$> readTQueue queue <*> flushTQueue queue
       go txs evs [] = flush txs evs
       go txs evs (item : items) = case item of
         FirstOf t -> flush txs evs >> tell (HeardFirst t) >> go [] [] items
