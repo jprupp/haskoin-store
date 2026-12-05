@@ -77,6 +77,10 @@
   port), `rpcbind=0.0.0.0` and `rpcallowip`, or the store cannot reach it.
   Each example has its own home (`Environment`), so the machine's node and
   Redis are never found; the own node's peer port is a free one (`p2pPort`).
+- A regtest node with its genesis block alone is in its initial block
+  download: a store started with an empty database waits for it
+  (`Haskoin.Store.Prepare`), and a test hangs until a block is mined. Mine
+  one before the store prepares, as `hasData` of `StartSpec` does.
 - "Ambiguous record update" (`-Wambiguous-fields`): two records of the
   scope share the field, as `blocks` of `FollowNode` and `Node`. Qualify
   it (`f {Follow.blocks = ...}`), or build the record whole.
