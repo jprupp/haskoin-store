@@ -79,17 +79,23 @@ an illustration, not a measurement.
 ## The signal: how late a woken thread runs
 
 Each capability of GHC has a probe that waits for a bell. The bell rings
-every 10 ms while long requests run, and every 250 ms while none does.
+every 10 ms while long requests run, and not at all while none does.
 It is rung from outside GHC, through an eventfd, so the probe waits as a
 connection waits for its socket. The probe notes how late it ran. That
 lateness is the length of the capability's queue of ready threads, in
 time, as a request woken by the network finds it.
 
-The slower bell is for an idle store. Each ring wakes a thread on every
+No bell rings on an idle store. Each ring wakes a thread on every
 capability. At a hundred a second, a store on regtest with 24
 capabilities, no request and no transaction used 11 % of a core, against
 1.4 % with no probe (`--max-requests 0`); a server with more cores used
-more. Nothing is decided from the probes while nothing is admitted.
+more. Nothing is decided from the probes while nothing is admitted. So
+after a step of the controller in which no long request ran, waited or
+ended, the probes and the controller stop, and wait for the next long
+request to take a slot or wait for one: an event, not a timer. A slower
+bell, four rings a second, was there until 2026-12-05: it kept the store
+from ever being idle for the 0.3 s after which GHC collects an idle
+program, so a store kept for good the heap of its start.
 
 - It rises only when the cores have more to do than they can.
 - A thread that waits for the disk in a safe foreign call is not in the

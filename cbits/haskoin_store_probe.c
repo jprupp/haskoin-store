@@ -130,12 +130,6 @@ struct haskoin_probes *haskoin_probes_start(int n, int period_us, int stats, int
     return ps;
 }
 
-/* Ring every period from the next bell on. */
-void haskoin_probes_period(struct haskoin_probes *ps, int period_us)
-{
-    __atomic_store_n(&ps->period_us, period_us, __ATOMIC_RELEASE);
-}
-
 /* Stop the bell and let go of everything but the eventfds, which the caller
  * closes through GHC's manager of input and output. */
 void haskoin_probes_stop(struct haskoin_probes *ps)

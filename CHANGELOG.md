@@ -685,6 +685,23 @@ that the node's `-rpcwhitelist` refused one of them.
   one. It was GHC's figure for the last collection of any kind, which
   after a minor collection counts the whole old generation, garbage
   included: a quiet store reported 125 MB where under 1 MB was live.
+- **A quiet store gives back the memory of its start.** The web server
+  woke an idle store several times a second: the probes of the scheduler
+  four times (`Haskoin.Store.Web.Congestion`), the controller of the limit
+  ten times, and the thread of the `Date` header twice. GHC collects an
+  idle program only after 0.3 s with nothing to run (`-I`), so a store
+  never ran that collection, and kept for good the garbage of its start:
+  on a regtest chain of 301,000 blocks, 638 MB resident ten
+  minutes after the start for a live heap of 5 MB, and 372 MB with
+  `--noweb`. Now the probes and the controller stop after a step in which
+  no long request ran, waited or ended, and start again at the event of
+  the next one (`awaitLong`); the `Date` header is made by the first
+  response of each second (`dateNow`). The same store is at 357 MB, and
+  349 MB with `--noweb`. The gauges of the controller (`web.cap.*`) are
+  not sent while no long request runs, and keep their last value. One
+  major collection when the store first has the node's best block was
+  measured too (361 MB): it freed nothing more than the idle collection
+  does now, and is not made.
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

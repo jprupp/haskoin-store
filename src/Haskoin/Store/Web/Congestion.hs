@@ -26,7 +26,8 @@
 -- = The signal: how late a thread that the network woke runs
 --
 -- A probe on each capability waits for a bell, rung every 10 ms from
--- outside GHC (every 250 ms while no long request runs: 'idleNap'), the
+-- outside GHC while long requests run (none rings while none does:
+-- "Haskoin.Store.Web.Admission" starts the probes at the first), the
 -- way a connection waits for its socket, and notes how late it ran
 -- ('withProbes'). GHC's manager of input and output wakes it,
 -- and it goes to the back of its capability's queue of threads that are
@@ -135,9 +136,7 @@ module Haskoin.Store.Web.Congestion
     -- * The probes
     Probe,
     withProbes,
-    pace,
     nap,
-    idleNap,
     Delays (..),
     delays,
     lateness,
@@ -150,7 +149,7 @@ where
 import Control.Concurrent (getNumCapabilities, threadWaitRead)
 import Control.Concurrent.Async (withAsyncOn)
 import Control.Monad (forM, forever, replicateM, void, when)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Data.List (sort, sortOn)
 import Data.Maybe (listToMaybe)
@@ -280,20 +279,13 @@ cpuTime = (`div` 1000) . fromIntegral <$> getCPUTime
 data Probe = Probe
   { wakes :: !(IORef Wakes),
     -- | nanoseconds that GHC's collector has stopped the program, so far
-    collector :: !(IO Int),
-    -- | the microseconds between two bells now, the same for every probe
-    -- ('pace')
-    period :: !(IORef Int),
-    -- | ring the bell of every probe every so many microseconds
-    repace :: !(Int -> IO ())
+    collector :: !(IO Int)
   }
 
 -- | What a probe noted since it was last asked.
 data Wakes = Wakes
   { -- | when the probe last ran, in nanoseconds of the monotonic clock
     slept :: !Int,
-    -- | the microseconds between two bells when it last ran
-    napped :: !Int,
     -- | the collector's time when the probe last ran, in nanoseconds
     paused :: !Int,
     -- | the time up to which the samples count, in nanoseconds: the last
@@ -317,19 +309,6 @@ collectorTime =
 nap :: Int
 nap = 10000
 
--- | Microseconds that a probe sleeps while no long request runs ('pace'):
--- four samples a second from each capability.
---
--- A probe that wakes a hundred times a second was thought to cost nothing
--- to notice. It costs a wake of GHC's manager of input and output, a turn
--- of the probe and a read of the collector's statistics, on each
--- capability: a store on regtest with no request and no transaction, with
--- 24 capabilities, used 11 % of a core, and 1.4 % with the probes off
--- (@--max-requests 0@). Nothing is decided from the probes while nothing
--- is admitted, so they sleep longer then.
-idleNap :: Int
-idleNap = 250000
-
 -- | Nanoseconds of the monotonic clock.
 nanos :: IO Int
 nanos = fromIntegral <$> getMonotonicTimeNSec
@@ -352,9 +331,6 @@ foreign import ccall unsafe "haskoin_probes_start"
 
 foreign import ccall safe "haskoin_probes_stop"
   c_probesStop :: Ptr Bell -> IO ()
-
-foreign import ccall unsafe "haskoin_probes_period"
-  c_probesPeriod :: Ptr Bell -> CInt -> IO ()
 
 foreign import ccall unsafe "haskoin_probe_take"
   c_probeTake :: Ptr Bell -> CInt -> Ptr Int64 -> Ptr Int64 -> IO CInt
@@ -386,9 +362,14 @@ foreign import ccall unsafe "close"
 -- timer manager, which a busy capability can hold back, and a probe that
 -- used one would measure that.
 --
--- The bell rings every 'nap' at first. The controller makes it ring every
--- 'idleNap' while no long request runs, and every 'nap' again when one
--- does ('pace'), only while the action runs: the bell is gone after.
+-- The bell rings every 'nap', only while the action runs: the bell is gone
+-- after. A probe that wakes a hundred times a second was thought to cost
+-- nothing to notice. It costs a wake of GHC's manager of input and output,
+-- a turn of the probe and a read of the collector's statistics, on each
+-- capability: a store on regtest with no request and no transaction, with
+-- 24 capabilities, used 11 % of a core, and 1.4 % with the probes off
+-- (@--max-requests 0@). So the controller runs them only while long
+-- requests run ('Haskoin.Store.Web.Admission.regulate').
 withProbes :: ([Probe] -> IO a) -> IO a
 withProbes act = do
   n <- getNumCapabilities
@@ -396,10 +377,8 @@ withProbes act = do
   t <- nanos
   gc <- collectorTime
   g <- gc
-  period <- newIORef nap
   bracket (start n counted) stop $ \(bell, fds) -> do
-    let repace us = writeIORef period us >> c_probesPeriod bell (fromIntegral us)
-    ps <- replicateM n ((\w -> Probe w gc period repace) <$> newIORef (Wakes t nap g t []))
+    ps <- replicateM n ((`Probe` gc) <$> newIORef (Wakes t g t []))
     let listening [] = act ps
         listening ((i, p, fd) : rest) = withAsyncOn i (listen bell i p fd) $ \_ -> listening rest
     listening (zip3 [0 ..] ps fds)
@@ -419,7 +398,6 @@ withProbes act = do
       t <- nanos
       g <- p.collector
       had <- c_probeTake bell (fromIntegral (i :: Int)) wp gp
-      napped <- readIORef p.period
       when (had /= 0) $ do
         due <- fromIntegral <$> peek wp
         before <- fromIntegral <$> peek gp
@@ -429,27 +407,12 @@ withProbes act = do
                   (t - due - (g - before)) `div` 1000,
                   (t - w.counted) `div` 1000
                 )
-           in (Wakes t napped g t (sample : w.samples), ())
-
--- | Make the bell of the probes ring every 'nap' while long requests run,
--- and every 'idleNap' while none does, to cost little while nothing is
--- decided from them ('idleNap'). Nothing when the bell already rings so.
-pace :: [Probe] -> Bool -> IO ()
-pace ps busy = case ps of
-  [] -> return ()
-  p : _ -> do
-    now <- readIORef p.period
-    let want = if busy then nap else idleNap
-    when (now /= want) (p.repace want)
+           in (Wakes t g t (sample : w.samples), ())
 
 -- | Microseconds late, at the given time, of a probe that last ran at the
--- first time, with so many microseconds between two bells; zero or less
--- is not late. 'delays' gives it the longer of the period when the probe
--- ran and the period now: a bell that rang every 'idleNap' then is not
--- due again any sooner, and one that rings every 'idleNap' now comes that
--- late.
-overdue :: Int -> Int -> Int -> Int
-overdue slept napped t = (t - slept) `div` 1000 - napped
+-- first time, with a bell every 'nap'; zero or less is not late.
+overdue :: Int -> Int -> Int
+overdue slept t = (t - slept) `div` 1000 - nap
 
 -- | What the probes saw since they were last asked ('delays').
 data Delays = Delays
@@ -486,10 +449,9 @@ delays :: [Probe] -> IO Delays
 delays ps = do
   t <- nanos
   g <- maybe (return 0) (.collector) (listToMaybe ps)
-  now <- maybe (return nap) (readIORef . (.period)) (listToMaybe ps)
   xs <- forM ps $ \p ->
     atomicModifyIORef' p.wakes $ \w ->
-      let late = overdue w.slept (max w.napped now) t
+      let late = overdue w.slept t
           sample = (late, late - (g - w.paused) `div` 1000, (t - w.counted) `div` 1000)
        in if late > 0
             then (w {counted = t, samples = []}, sample : w.samples)

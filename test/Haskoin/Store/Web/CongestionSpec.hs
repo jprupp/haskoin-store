@@ -101,24 +101,6 @@ spec = do
         d <- lateness ps
         d `shouldSatisfy` (< 12500)
 
-    -- an idle store rings them four times a second ('idleNap'), and a
-    -- change of pace is no lateness, whichever way it goes: the bell
-    -- that was asleep for the old period comes that late
-    it "stay well under the target on idle capabilities when the bell changes its pace" $
-      withProbes $ \ps -> do
-        pace ps False
-        _ <- lateness ps
-        threadDelay 100000
-        slower <- lateness ps
-        threadDelay 1000000
-        slow <- lateness ps
-        pace ps True
-        threadDelay 100000
-        faster <- lateness ps
-        threadDelay 1000000
-        fast <- lateness ps
-        (slower, slow, faster, fast) `shouldSatisfy` \(a, b, c, d) -> all (< 12500) [a, b, c, d]
-
     it "rise well over the target with four busy threads on each capability" $ do
       caps <- getNumCapabilities
       fourOn [0 .. caps - 1] $ withProbes $ \ps -> do

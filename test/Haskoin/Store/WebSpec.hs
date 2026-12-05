@@ -6,12 +6,15 @@ module Haskoin.Store.WebSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as C
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Maybe (fromJust)
 import Data.String (fromString)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
 import Haskoin (Tx (..), bch, btc, decodeHex, txHash, txHashToHex)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
@@ -25,8 +28,10 @@ import Haskoin.Store.Data
   )
 import Haskoin.Store.Web
   ( ailments,
+    dateNow,
     decodeTxBody,
     logIt,
+    newDated,
   )
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -133,6 +138,24 @@ field k = \case
 
 spec :: Spec
 spec = do
+  describe "the Date header" $
+    -- no thread makes it: the first response of each second does
+    it "is the date of the response's second, made again in the next second" $ do
+      ref <- newDated
+      let header = formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
+          -- the header of the time, read before and after it, which may fall
+          -- in two seconds
+          within = do
+            t0 <- getCurrentTime
+            d <- dateNow ref
+            t1 <- getCurrentTime
+            return (d, [C.pack (header t0), C.pack (header t1)])
+      (d0, around0) <- within
+      d0 `shouldSatisfy` (`elem` around0)
+      threadDelay 1100000
+      (d1, around1) <- within
+      d1 `shouldSatisfy` (`elem` around1)
+      d1 `shouldNotBe` d0
   describe "log of requests" $ do
     it "has an error only for an error of the server" $ do
       levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]

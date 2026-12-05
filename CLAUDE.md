@@ -122,6 +122,14 @@
   blocks, or it refuses `time-too-new`. Read the live heap from `+RTS -hT` (each census
   is a major collection) or `-S`, never `gcdetails_live_bytes` of a minor
   collection, which counts the old generation's garbage.
+- A store run by hand on a node in Podman: the store takes the node's
+  ZeroMQ addresses from the node, so mount the node's data at the same
+  path inside and out (`-v D:D -datadir=D`). Copy the built binary from
+  `stack path --local-install-root`: the root changes with the snapshot.
+- A loop of the store that wakes more often than every 0.3 s while it is
+  idle keeps GHC from collecting it as an idle program, and the garbage
+  of the start stays resident: count the `Gen:  1` lines of `+RTS -S`
+  on an idle store (README, Memory).
 
 ## Concurrency
 

@@ -8,7 +8,7 @@
 module Haskoin.Store.Web.AdmissionSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel, forConcurrently, wait)
+import Control.Concurrent.Async (async, cancel, forConcurrently, wait, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM, replicateM)
@@ -152,6 +152,30 @@ spec = describe "the limit on the requests answered at once" $ do
     mapM_ end (drop 2 (zip gates held))
     wait behind `shouldReturn` True
 
+  describe "the controller" $
+    -- it steps only while long requests run or wait, and wakes at the
+    -- event of the next one, with no timer while the store is idle
+    it "steps while a long request runs, stops after it, and steps again at the next" $ do
+      a <- newAdmission (fixed 2 10)
+      steps <- newIORef (0 :: Int)
+      gate <- newEmptyMVar
+      withAsync (regulate a (const (atomicModifyIORef' steps (\n -> (n + 1, ()))))) $ \_ -> do
+        threadDelay 1200000
+        idle <- readIORef steps
+        held <- async (admitted a (const (return ())) (takeMVar gate))
+        threadDelay 1200000
+        busy <- readIORef steps
+        putMVar gate () >> wait held
+        -- the step that saw it end, then none
+        threadDelay 1200000
+        ended <- readIORef steps
+        threadDelay 1200000
+        quiet <- readIORef steps
+        again <- async (admitted a (const (return ())) (threadDelay 700000))
+        threadDelay 1200000
+        wait again
+        woken <- readIORef steps
+        (idle, busy >= 2, quiet == ended, woken > quiet) `shouldBe` (0, True, True, True)
   describe "CoDel" $ do
     it "refuses at once, and sheds those that waited, while the line stands" $ do
       (clock, move) <- handClock

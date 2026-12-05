@@ -1623,8 +1623,8 @@ design.
   `/events`, are not limited.
 - **The limit adapts.** A probe on each core notes how late a woken
   thread runs, less the pauses of GHC's collector: a hundred times a
-  second while long requests run, four times while none does, so that an
-  idle store costs little. Every half second, if
+  second while long requests run, and never while none does, so that an
+  idle store costs nothing. Every half second, if
   the slowest tenth of those delays was over `--target-delay` (25 ms)
   and the cores were used at 90%, the limit comes down by a quarter, at most once in the time a request
   holds its slot. If it was under, every slot was in use and the cores
@@ -1798,7 +1798,7 @@ The metrics of admission control ([Overload](#overload)):
 
 | Metric | Kind | Meaning |
 | --- | --- | --- |
-| `web.cap.limit` | gauge | The limit on long requests, every half second |
+| `web.cap.limit` | gauge | The limit on long requests, every half second while long requests run; the gauges of the controller keep their last value while none does |
 | `web.cap.delay_us` | gauge | 90th percentile of the scheduler's delay in the last half second, without the collector's pauses, in microseconds |
 | `web.cap.lateness_us` | gauge | The same with the collector's pauses |
 | `web.cap.used` | gauge | Use of the cores that the controller sees, smoothed over two seconds, in hundredths of the capabilities |
@@ -1964,13 +1964,23 @@ The resident memory of the store is its GHC heap plus RocksDB.
   for 301,000 records, given back at the next major collection.
 - **`rts.live_bytes`** is the live heap after the major collections of
   the second, and `rts.heap_bytes` what the heap holds from the system.
-  A quiet store may run no major collection for a long time: the probes
-  of the web server (`Haskoin.Store.Web.Congestion`) wake every 250 ms
-  while it is idle, which is shorter than the 0.3 s that GHC waits before
-  it collects an idle program (`-I`). Garbage that reached the old
-  generation, such as that of the first walk, then stays in the heap: a
-  store measured 646 MB resident, and under 1 MB live, after its start.
-  With `--noweb` it collected every second and fell to 398 MB.
+- **A quiet store collects as an idle program.** GHC collects the whole
+  heap of a program that has had nothing to run for 0.3 s (`-I`), and
+  gives back what that frees. Nothing in the store wakes more often
+  than that while it has no request to answer: the web server's probes
+  and its controller run only while long requests do, and the `Date` of
+  the responses is made by the responses. So the garbage of the start,
+  such as that of the first walk of the node's files, goes at the first
+  quiet moment. Until 2026-12-05 the probes woke four times a second and
+  the store never collected so: on a regtest chain of 301,000 blocks a
+  store stayed at 638 MB resident for a live heap of 5 MB, and is now
+  at 357 MB ten minutes after its start (349 MB with `--noweb`, 372 MB
+  before). What remains is mostly the space for new objects (`-A64m`
+  for each core, above) and RocksDB.
+- **A store that is never idle** for 0.3 s collects its old generation
+  only when that has doubled since the last collection. The garbage of
+  its start may then stay until its requests make enough new objects;
+  a store that busy needs the memory anyway.
 
 ### Logs
 

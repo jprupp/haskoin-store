@@ -86,7 +86,8 @@
 --
 -- A request that waits sets no timer of its own: those that have waited
 -- too long are at the front of the line, and are refused there at each
--- request, and ten times a second ('regulate'). Every timer of the program,
+-- request, and ten times a second while long requests run or wait
+-- ('regulate'). Every timer of the program,
 -- @threadDelay@ and @registerDelay@ included, goes through one thread of
 -- GHC, its timer manager, and with a timer for each request in line, on
 -- four cores kept busy, that thread was found blocked for seconds on a
@@ -161,6 +162,7 @@ module Haskoin.Store.Web.Admission
 
     -- * The controller
     regulate,
+    awaitLong,
     Report (..),
     setLimit,
     setClimbing,
@@ -204,7 +206,6 @@ import Haskoin.Store.Web.Congestion
     control,
     cpuTime,
     delays,
-    pace,
     rising,
     snooze,
     window,
@@ -506,9 +507,16 @@ tick a t = do
     waited w = max 0 (t - w.arrived)
     out w rest verdict why = writeTVar a.line rest >> writeTVar w.verdict verdict >> refuse a why
 
+-- | Wait until a long request runs or waits for a slot.
+awaitLong :: Admission -> STM ()
+awaitLong a = do
+  busy <- readTVar a.running
+  waiting <- readTVar a.line
+  when (busy <= 0 && Seq.null waiting) retry
+
 -- | End the interval of CoDel if its time has come, and refuse those that
 -- have waited too long, as every request does, and 'regulate' ten times a
--- second.
+-- second while long requests run or wait.
 sweep :: Admission -> IO ()
 sweep a = a.clock >>= atomically . tick a
 
@@ -569,13 +577,26 @@ data Report = Report
   }
   deriving stock (Eq, Show)
 
--- | Run the controller and its probes, a step every half second for as long
--- as it runs, giving each t'Report' to the function, and 'sweep' every
--- interval of CoDel in between. It returns at once when admission control
--- is off, and starts no probe. After each step the probes ring every 10 ms
--- if a long request ran or waited, and every 250 ms if none did
--- ('Haskoin.Store.Web.Congestion.pace'): an idle store with many cores
--- spent a tenth of a core on them.
+-- | Run the controller and its probes, a step every half second while long
+-- requests run or wait, giving each t'Report' to the function, and 'sweep'
+-- every interval of CoDel in between. It returns at once when admission
+-- control is off, and starts no probe.
+--
+-- __Nothing while no long request runs or waits.__ After a step in which
+-- none ran, waited or ended, the probes stop, and the controller waits for
+-- the event of the next one: a slot taken or a request in the line
+-- ('awaitLong'), which every request makes in 'admittedAside'. Then the
+-- probes start again, and the steps with them. Nothing is decided from
+-- the probes while no request is admitted, and nothing waits to be swept.
+-- Until 2026-12-05 the probes rang every 250 ms on an idle store, and the
+-- controller woke ten times a second: GHC collects an idle program only
+-- after 0.3 s with nothing to run (@-I@), so a quiet store never ran that
+-- collection, and kept for good the heap of its start, 638 MB resident
+-- for a live heap of 5 MB on a regtest chain of 301,000 blocks. The
+-- limit, its window and the round trip are kept from one busy spell to
+-- the next; the use of the cores starts from zero, which is what its
+-- smoothing would have decayed to while the store was idle. While idle
+-- there is no report, and the gauges keep the last one.
 --
 -- The use of the cores is the time of the cores that the program used, all
 -- of its threads included, over that of its capabilities, smoothed with a
@@ -586,26 +607,30 @@ data Report = Report
 regulate :: Admission -> (Report -> IO ()) -> IO ()
 regulate a report
   | a.settings.ceiling <= 0 = return ()
-  | otherwise = withProbes $ \probes -> do
+  | otherwise = do
       caps <- getNumCapabilities
-      t0 <- a.clock
-      c0 <- cpuTime
-      let go w used rtt before cpuBefore = do
-            replicateM_ (stepIntervals - 1) (snooze (interval `div` 1000) >> sweep a)
-            snooze (interval `div` 1000)
-            d <- delays probes
-            t <- a.clock
-            cpu <- cpuTime
-            let dt = max 1 (t - before)
-                now = fromIntegral (cpu - cpuBefore) / fromIntegral (dt * caps) :: Double
-                used' = used + (1 - exp (negate (fromIntegral dt / 2e9))) * (now - used)
-            (w', rtt', r, busy) <- atomically (step d t dt used' rtt w)
-            -- the probes ring slower while no long request runs
-            pace probes busy
-            report r
-            go w' used' rtt' t cpu
-      go (window settings) 0 0 t0 c0
+      let spells w rtt = do
+            atomically (awaitLong a)
+            (w', rtt') <- withProbes $ \probes -> do
+              t0 <- a.clock
+              c0 <- cpuTime
+              go caps probes w 0 rtt t0 c0
+            spells w' rtt'
+      spells (window settings) 0
   where
+    -- the steps of a busy spell, up to one in which no long request ran
+    go caps probes w used rtt before cpuBefore = do
+      replicateM_ (stepIntervals - 1) (snooze (interval `div` 1000) >> sweep a)
+      snooze (interval `div` 1000)
+      d <- delays probes
+      t <- a.clock
+      cpu <- cpuTime
+      let dt = max 1 (t - before)
+          now = fromIntegral (cpu - cpuBefore) / fromIntegral (dt * caps) :: Double
+          used' = used + (1 - exp (negate (fromIntegral dt / 2e9))) * (now - used)
+      (w', rtt', r, busy) <- atomically (step d t dt used' rtt w)
+      report r
+      if busy then go caps probes w' used' rtt' t cpu else return (w', rtt')
     settings = Control {floor = a.settings.floor, ceiling = a.settings.ceiling, target = a.settings.target}
     step d t dt used rtt w = do
       n <- readTVar a.limit

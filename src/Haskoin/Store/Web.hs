@@ -92,6 +92,11 @@ module Haskoin.Store.Web
     -- * Raw blocks
     rawBlock,
 
+    -- * The Date header
+    Dated,
+    newDated,
+    dateNow,
+
     -- * Logging
     logIt,
     ailments,
@@ -203,8 +208,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TL
-import Data.Time.Clock (getCurrentTime)
-import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Time.Clock (UTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Address
@@ -265,7 +270,6 @@ import Haskoin.Store.Web.Admission
     newAdmission,
     regulate,
   )
-import Haskoin.Store.Web.Congestion (snooze)
 import Haskoin.Store.Web.Docs (swaggerPage, swaggerYaml)
 import Haskoin.Store.Web.Events
 import Haskoin.Store.Web.Paging (countLimit, pageLimit, pageOffset)
@@ -924,13 +928,12 @@ serveWeb config serve = do
   -- set when the store has a new best block, for the health check to run
   -- at once
   newBlock <- newTVarIO False
-  date <- httpDate >>= newIORef
+  date <- newDated
   -- every loop runs under 'supervised', which logs a failure and starts the
   -- loop again: one that died once did so in silence, and the store went on
   -- without its health checks, its prices or its line of requests
   let supervise = supervised config.logger
-  withAsync (supervise "Date" (forever (snooze 500_000 >> httpDate >>= writeIORef date))) $ \_a0 ->
-    withAsync (supervise "Prices" (priceUpdater session ticker)) $ \_a1 ->
+  withAsync (supervise "Prices" (priceUpdater session ticker)) $ \_a1 ->
       withAsync (supervise "Health" (healthCheckLoop health cacheUp cacheMisses saidWell saidRedis pinged newBlock)) $
         \_a2 ->
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
@@ -1064,7 +1067,7 @@ serveWeb config serve = do
         <> filter ((/= "Vary") . fst) headers
 
 -- | Give every response the @Date@ header from the store's own clock
--- ('httpDate'), so that Warp does not add its own.
+-- ('dateNow'), so that Warp does not add its own.
 --
 -- Warp keeps the date in a value that it makes again once a second and
 -- does not compute until a response needs it: the first response of the
@@ -1072,15 +1075,45 @@ serveWeb config serve = do
 -- stopped in the middle, at the end of its time slice on a busy core,
 -- every response waits until it runs again: an eventlog of an overload
 -- showed 58 responses wait up to 70 ms at once on it. This date is made
--- whole by a thread of its own, twice a second, and responses only read
--- it.
-dated :: IORef C.ByteString -> Middleware
+-- whole by the first response of each second, which then keeps it for the
+-- others ('dateNow'): no response waits for another thread.
+--
+-- Until 2026-12-05 a thread of its own made it twice a second. It woke an
+-- idle store twice a second for no response, and with the probes of
+-- "Haskoin.Store.Web.Congestion" kept GHC from ever collecting the store
+-- as an idle program.
+dated :: IORef Dated -> Middleware
 dated ref app req respond =
-  app req $ \res -> readIORef ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
+  app req $ \res -> dateNow ref >>= \d -> respond (mapResponseHeaders (("Date", d) :) res)
 
--- | The time now as the @Date@ header of HTTP has it, computed whole.
-httpDate :: IO C.ByteString
-httpDate = getCurrentTime >>= evaluate . C.pack . formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
+-- | The @Date@ header of a second, and that second, in seconds since 1970.
+data Dated = Dated !Int !C.ByteString
+
+-- | The @Date@ header of now, to keep for 'dateNow'.
+newDated :: IO (IORef Dated)
+newDated = getCurrentTime >>= evaluate . datedAt >>= newIORef
+
+-- | The time now as the @Date@ header of HTTP has it: the header kept, if
+-- it is of this second, or made whole and kept. Two responses at the start
+-- of a second may each make it; both make the same.
+dateNow :: IORef Dated -> IO C.ByteString
+dateNow ref = do
+  now <- getCurrentTime
+  Dated kept header <- readIORef ref
+  if wholeSeconds now == kept
+    then return header
+    else do
+      d@(Dated _ made) <- evaluate (datedAt now)
+      writeIORef ref d
+      return made
+
+-- | The @Date@ header of a time, computed whole.
+datedAt :: UTCTime -> Dated
+datedAt t = Dated (wholeSeconds t) $! C.pack (formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT" t)
+
+-- | Whole seconds since 1970.
+wholeSeconds :: UTCTime -> Int
+wholeSeconds = floor . utcTimeToPOSIXSeconds
 
 -- | Answer the errors of the handler of a route: an 'Except' with its
 -- status and JSON, any other
