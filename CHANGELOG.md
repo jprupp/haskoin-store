@@ -658,6 +658,33 @@ that the node's `-rpcwhitelist` refused one of them.
   now count from the block's time or from when the store first heard of
   the block, whichever is earlier, and are never negative; after a
   restart an old tip stays old (`Haskoin.Store.NodeHealth.headerSince`).
+- **The watch of the node's files no longer holds the chain, nor leaks
+  with each block** (`Haskoin.Store.Node.Watch`, `startShared`). The
+  stores of the two testnet4 networks held 1.2 to 1.3 GB of heap and 2.8
+  GB resident after a bootstrap and a catch-up of 100 to 171 blocks. At
+  the first start on a bootstrap the database names no settled block
+  yet, so the watch walked every file of the node and kept every record:
+  335,000 on the testnet4 of Bitcoin Cash. Each update then added a lazy
+  layer of `filter` to the places of every record held (11 MB a block for
+  300,000 records, without end), and each block tried the undo record of
+  every held block of its count of transactions: 3 s a block on a regtest
+  chain of 301,000 blocks in one file. Now the first start begins at the
+  end block of the bootstrap, which its hand-over names; the first walk
+  keeps only the blocks that the settled block leads to (a block after it
+  that lies before it in its file included) and the undo records after
+  its floor; what is held is a set or a map built whole at each change;
+  and an undo record is looked up by its count of entries. On the same
+  chain the catch-up of 150 blocks takes 0.5 s, the watch holds the 150
+  blocks above the settled one, and the live heap is 4 to 5 MB after a
+  start that peaks at 95 MB. Tests: `WatchCostSpec` (what the watch holds,
+  and the time of a start and 300 blocks above 20,000 records: 38 s
+  before, 0.2 s now), `WatchSpec` (the records around the settled block),
+  `SharedSpec` (`startShared` on a bootstrap not taken over yet).
+- **`rts.live_bytes` is the live heap of the major collections**, the
+  mean of those of the second, and stays as it was in a second without
+  one. It was GHC's figure for the last collection of any kind, which
+  after a minor collection counts the whole old generation, garbage
+  included: a quiet store reported 125 MB where under 1 MB was live.
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

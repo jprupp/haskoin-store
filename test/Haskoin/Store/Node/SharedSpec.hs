@@ -19,8 +19,10 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Serialize (decode, encode)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin (Block (..), BlockHash, btcRegTest, headerHash, hexToBlockHash)
+import Haskoin (Block (..), BlockHash, Network (..), btcRegTest, headerHash, hexToBlockHash)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes)
+import Haskoin.Store.Bootstrap (Confirmed (..), HandOver (..), encodeHandOver, handOverPath)
+import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.BlockIndex (blockFileOps, getRawBlock)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Reader qualified as Reader
@@ -30,6 +32,8 @@ import Database.RocksDB.Query (writeBatch)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
+import Haskoin.Store.Manager.Files (startShared)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.Shared
 import Haskoin.Store.Node.Watch
   ( Located (..),
@@ -85,6 +89,40 @@ spec = describe "The node's files shared by a store" $ do
           fetchBlock shared 0 Nothing h >>= \case
             NotInFiles (NoUndoYet _) -> return ()
             other -> expectationFailure ("a broken undo record was taken: " <> T.unpack (describeFetched h other))
+  describe "startShared" $
+    it "starts at the end block of a bootstrap not taken over yet, and keeps no record below it" $
+      withFolder $ \dir -> do
+        let end = chain !! 120
+            below = take 121 chain
+        val <- withSharedIn dir (`valIn` end)
+        reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
+        flip finally (closeBlockReader reader) . withSystemTempDirectory "haskoin-store-start-" $ \out -> do
+          let settledDir = out </> "settled"
+              files = SharedFolder {blocks = dir, index = dir </> "index"}
+              handOver =
+                HandOver
+                  { network = btcRegTest.name,
+                    height = 120,
+                    hash = end,
+                    confirmed = Unconfirmed,
+                    coins = 0,
+                    amount = 0,
+                    txCount = 0,
+                    outputCount = 0
+                  }
+          createDirectory settledDir
+          B.writeFile (handOverPath settledDir) (encodeHandOver handOver)
+          openLayered btcRegTest (out </> "db") $ \db0 -> do
+            let db = db0 {Reader.blockFiles = Just reader}
+            -- what the bootstrap leaves: the places of its blocks, and no
+            -- settled block until the store takes over
+            writeBatch db.db [blockFileOps db.db end val]
+            Q.getSettled db `shouldReturn` Nothing
+            -- without the hand-over, every record of every file
+            fromStart <- heldBy =<< startShared btcRegTest files Nothing db
+            length (filter (`elem` fromStart) below) `shouldBe` 121
+            handed <- heldBy =<< startShared btcRegTest files (Just settledDir) db
+            filter (`elem` handed) below `shouldBe` []
   describe "a raw block read through the database" $
     it "is never other bytes: a place that holds another block asks where the block is, or gives nothing" $
       withShared $ \_ shared -> do
@@ -278,6 +316,10 @@ withFolder action =
     B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
     B.writeFile (dir </> "index" </> "000003.log") "log"
     action dir
+
+-- | The blocks that the watch of shared files holds.
+heldBy :: Shared -> IO [BlockHash]
+heldBy shared = Map.keys . (.seen) <$> readMVar shared.watch
 
 -- | The shared files of a folder, from no settled block.
 withSharedIn :: FilePath -> (Shared -> IO a) -> IO a

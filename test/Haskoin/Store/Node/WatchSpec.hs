@@ -15,7 +15,7 @@
 -- the node forgot ('restartSpec').
 module Haskoin.Store.Node.WatchSpec (spec) where
 
-import Control.Monad (foldM, forM_, void)
+import Control.Monad (foldM, forM, forM_, void)
 import Data.ByteString qualified as B
 import Data.Serialize (encode)
 import Data.Word (Word32)
@@ -66,6 +66,7 @@ spec = do
   durableSpec
   staleSpec
   restartSpec
+  settledSpec
   replacedSpec
   genesisSpec
 
@@ -596,6 +597,73 @@ restartSpec = describe "a node started again over its leftovers" $ do
       =<< restartAnswers
         ask
         layout {forgotten = replicate 12 small, new = replicate 10 small, asked = 10, fileSize = 2400}
+
+-- | What the watch keeps of the files around the settled block: only
+-- what the store can still ask for. The files of the regtest data hold
+-- stale branches below and above the settled block; the writer puts a
+-- block after the settled one before it in the file, as a node does when
+-- the blocks of its first download come out of order, and a branch below
+-- it.
+settledSpec :: Spec
+settledSpec = describe "the records around the settled block" $ do
+  it "are not kept below it, and every block of the main chain above it is found where the node wrote it" $
+    withWatched $ \dir folder -> do
+      truth <- loadTruth
+      undoBytes <- loadUndoBytes
+      chain <- mainHashes
+      let (low, high) = splitAt 121 chain
+          settledHash = last low
+          settled =
+            Settled
+              { hash = settledHash,
+                block = truth.blocks Map.! settledHash,
+                undo = Map.lookup settledHash truth.undo
+              }
+      watch <- started folder [settled]
+      filter (`Map.member` watch.seen) low `shouldBe` []
+      (_, answers) <- lookAll folder watch high
+      -- each block at its place, with an undo record of its bytes: the
+      -- node's own, or that of a stale sibling of the same parent and the
+      -- same undo data, which the node wrote first
+      got <- forM answers $ \case
+        Right l -> (,) l.block <$> traverse (undoBytesAt dir) l.undo
+        Left notYet -> fail (show notYet)
+      let wrong =
+            [ height
+            | (height, h, answer) <- zip3 [121 :: Int ..] high got,
+              answer /= (truth.blocks Map.! h, Map.lookup h undoBytes)
+            ]
+      wrong `shouldBe` []
+  it "keeps a block after it that lies before it in the file, and drops a branch below it" $
+    withSystemTempDirectory "haskoin-store-watch-settled-" $ \dir -> do
+      writer <- newChainWriter btcRegTest dir 1000000
+      let genesis = Block btcRegTest.genesisHeader [btcRegTest.genesisTx]
+          small = Shape 0 1
+      _ <- writeRecords writer genesis Nothing
+      (fork, _) <- writeShapes writer genesis.header 100 (replicate 4 small)
+      (parent, early) <- writeShapes writer fork 104 (replicate 4 small)
+      -- a branch of two blocks from the fourth block, and the block after
+      -- the settled one, without its undo record yet: it came early
+      (_, branch) <- writeShapes writer fork 200 (replicate 2 small)
+      let (settledBlock, settledUndo) = madeBlock parent 300 small
+          (next, nextUndo) = madeBlock settledBlock.header 301 small
+      _ <- writeRecords writer next Nothing
+      settledVal <- writeRecords writer settledBlock (Just settledUndo)
+      -- the node connects the settled block, then the next, and writes
+      -- the next again, with its undo record
+      nextVal <- writeRecords writer next (Just nextUndo)
+      createDirectory (dir </> "index")
+      B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+      B.writeFile (dir </> "index" </> "000003.log") "log"
+      folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
+      let settledHash = headerHash settledBlock.header
+      watch <- started folder [Settled {hash = settledHash, block = settledVal.block, undo = settledVal.undo}]
+      Map.keys watch.seen `shouldBe` [headerHash next.header]
+      filter (`Map.member` watch.seen) (settledHash : map fst (early <> branch)) `shouldBe` []
+      (_, answer) <- orFailWith =<< locate folder watch HeldByNode (headerHash next.header)
+      -- the first copy, before the settled block, with the undo record
+      -- written after the settled one's
+      fmap (\l -> (l.block.offset < settledVal.block.offset, l.undo)) answer `shouldBe` Right (True, nextVal.undo)
 
 replacedSpec :: Spec
 replacedSpec = describe "a folder reindexed or replaced" $ do

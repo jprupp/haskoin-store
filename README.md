@@ -1780,7 +1780,7 @@ The metrics of the garbage collector, sent once a second:
 | `rts.nonmoving_sync_us` | counter | Microseconds stopped to end a mark of the non-moving collector |
 | `rts.nonmoving_mark_us` | counter | Microseconds that the non-moving collector marked, while the store ran |
 | `rts.allocated_bytes` | counter | Bytes allocated |
-| `rts.live_bytes` | gauge | Bytes live after the last collection |
+| `rts.live_bytes` | gauge | Bytes live after the major collections of the second; unchanged without one ([Memory](#memory)) |
 | `rts.heap_bytes` | gauge | Bytes that the heap holds from the system |
 
 - **Every collection stops every thread**, the small ones too. While it is
@@ -1956,6 +1956,21 @@ The resident memory of the store is its GHC heap plus RocksDB.
   the copying one did a little better. `GHCRTS=--nonmoving-gc` selects it.
 - If you build the store some other way, pass
   `+RTS -A64m --disable-delayed-os-memory-return -RTS` yourself.
+- **The watch of the node's files** holds the blocks and the undo records
+  that the node wrote after the settled block and that the store has not
+  taken in, and nothing below it (`docs/shared-files.md`). Its first walk
+  reads the settled block's file from its first byte, which on a chain of
+  small blocks is hundreds of thousands of records: 95 MB at the start
+  for 301,000 records, given back at the next major collection.
+- **`rts.live_bytes`** is the live heap after the major collections of
+  the second, and `rts.heap_bytes` what the heap holds from the system.
+  A quiet store may run no major collection for a long time: the probes
+  of the web server (`Haskoin.Store.Web.Congestion`) wake every 250 ms
+  while it is idle, which is shorter than the 0.3 s that GHC waits before
+  it collects an idle program (`-I`). Garbage that reached the old
+  generation, such as that of the first walk, then stays in the heap: a
+  store measured 646 MB resident, and under 1 MB live, after its start.
+  With `--noweb` it collected every second and fell to 398 MB.
 
 ### Logs
 

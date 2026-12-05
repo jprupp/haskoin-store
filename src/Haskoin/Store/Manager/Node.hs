@@ -120,6 +120,7 @@ import Haskoin.Store.Node.Locate (SharedFolder)
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Startup (StartupError (..))
+import Haskoin.Store.TipLayer.Fold (SettledConfig (..))
 import NQE (Publisher)
 
 -- | What 'withStoreNode' started, for "Haskoin.Store.Manager" to start
@@ -239,7 +240,7 @@ withStoreNode cfg node lc files redis db pub action = do
       Mirror.config chain cfg.mirrorRoom (min Mirror.defaultBatch cfg.mirrorRoom)
   lk <- newNodeLink lc
   -- the node's files, watched from the start
-  shared <- startShared cfg.net files db
+  shared <- startShared cfg.net files ((.folder) <$> cfg.settled) db
   -- nothing is judged: the node is the judge of what it takes
   member <- storeMember cfg redis db
   withFollower (followerCfg lk member shared) $ \follower -> relocating follower shared $

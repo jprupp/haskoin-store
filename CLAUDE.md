@@ -110,6 +110,18 @@
 - The map costs about 260 bytes a block, a peak of 472 MB for a million
   blocks, measured on the release build with `+RTS -s` (with `-T` too,
   the report is silent).
+- A store started on a bootstrap has no settled block in its database
+  (`getSettled`) until `takeOver`, which runs after `startShared`: code
+  of the start that needs it reads the hand-over (`startShared`).
+- In `test/data/regtest`, the main block 210 and a stale sibling have
+  undo records of the same bytes, and the watch may give either: compare
+  undo records by their bytes (`undoBytesAt` of `WatchSpec`), not places.
+- The memory of the watch on a chain of real size: a regtest node mines
+  300,000 empty blocks into one file; unload its wallet first (with it,
+  33 blocks a second), and `setmocktime` 10,000 s later every 5,000
+  blocks, or it refuses `time-too-new`. Read the live heap from `+RTS -hT` (each census
+  is a major collection) or `-S`, never `gcdetails_live_bytes` of a minor
+  collection, which counts the old generation's garbage.
 
 ## Concurrency
 

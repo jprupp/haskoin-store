@@ -38,6 +38,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text qualified as T
 import Haskoin (Network)
 import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
+import Haskoin.Store.Bootstrap (HandOver (..), readHandOver)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -109,20 +110,30 @@ decideFiles net logger blocksFolder lc = do
     unexpected e = "The node's answer to getbestblockhash cannot be read: " <> T.pack (take 300 (show e))
 
 -- | The watch of the node's files for the follower, from the settled
--- block of the database if it has one ("Haskoin.Store.Node.Shared"). A
--- folder that was reindexed, replaced or cut, or of another network, is a
+-- block ("Haskoin.Store.Node.Shared"): the one that the database names,
+-- or else, at the first start on a bootstrap, the end block of the
+-- bootstrap, which its hand-over in the folder of the settled files names
+-- and which the store takes over at its end height right after
+-- ("Haskoin.Store.TipLayer.Start"). The watch keeps records only above
+-- that block. Without it, the watch walked and kept every record of every
+-- file of the node: on the testnet4 of Bitcoin Cash, 335,000 blocks, and
+-- with them 1.2 GB of the heap after a catch-up of 100 blocks. A folder
+-- that was reindexed, replaced or cut, or of another network, is a
 -- t'StartupError' that says to bootstrap again.
-startShared :: Network -> SharedFolder -> DatabaseReader -> IO Shared
-startShared net shared db = do
+startShared :: Network -> SharedFolder -> Maybe FilePath -> DatabaseReader -> IO Shared
+startShared net shared settledFolder db = do
   folder <- openWatchFolder net shared.blocks shared.index >>= either (refuse . describeWatchFailure) return
   reader <- maybe (refuse "The database was opened without the node's block files") return db.blockFiles
-  settled <-
+  hash <-
     Q.getSettled db >>= \case
-      Nothing -> return []
-      Just s ->
-        getBlockFileVal db s.hash
-          >>= maybe (refuse "The database lacks the places of its settled block in the node's files") (return . pure)
-          . fmap (settledOf s.hash)
+      Just s -> return (Just s.hash)
+      Nothing -> maybe (return Nothing) (fmap (fmap (.hash)) . readHandOver) settledFolder
+  settled <- case hash of
+    Nothing -> return []
+    Just h ->
+      getBlockFileVal db h
+        >>= maybe (refuse "The database lacks the places of its settled block in the node's files") (return . pure)
+        . fmap (settledOf h)
   openShared folder reader settled >>= either (refuse . describeWatchFailure) return
   where
     refuse :: String -> IO a

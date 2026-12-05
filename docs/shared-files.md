@@ -328,6 +328,28 @@ So a block costs the same work and memory whatever the blocks before it
 since the last flush, which a test of time checks
 (`Haskoin.Store.Node.WatchCostSpec`).
 
+**Nothing at or below the settled block.** The first walk reads the
+settled block's file from its first byte: in its first download a node
+stores the blocks as they come, out of order, so a block after the
+settled one can lie before it in the file. Of what it reads, it keeps
+only the blocks whose parents lead to the settled block, or to a parent
+that it did not read: never the settled block, its ancestors, or a
+branch that leaves the chain below it, which only a reorganisation below
+the settled block could bring back, and the store follows none. It reads
+the undo files from their floors only: a node writes a block's undo
+record when it connects the block, after its parent, so the undo records
+of the blocks after the settled one lie after the settled one's. The
+records that the watch holds are each a set or a map built whole at each
+change. Until 2026-12-05 it kept every record of the settled block's file
+for good, added a lazy layer to each at every update, and tried the undo
+record of each at every block; and at the first start on a bootstrap, the
+database names no settled block yet, so it kept every record of every
+file. On the testnet4 of Bitcoin Cash (335,000 blocks, most of them in
+two files) that was 1.2 GB of the heap after a catch-up of 100 blocks,
+and on a regtest chain of 301,000 blocks in one file, 3 s a block. The
+first start on a bootstrap now starts from the bootstrap's end block,
+which its hand-over names (`startShared`).
+
 **Seeing a flush.** The block index of the node is a LevelDB folder,
 `blocks/index` in the data directory. The node writes to it only at a
 flush once it runs. LevelDB appends each write to its log, and makes a
@@ -386,6 +408,9 @@ repaired in silence: it needs a new bootstrap.
 | After a start of the node and a look for a forgotten block whose leftover is still there, a new block is found where the node writes it: at the start of the leftovers, over one in their middle, across two, with undo records of another size, from the start of a later file | tested with the test writer (`WatchSpec`); each case fails when the look moves the cursors |
 | Within an instance a node only appends, and truncates only unused room | read in the sources of both nodes |
 | Following blocks that no flush covers costs time linear in their count | tested (`WatchCostSpec`) |
+| The watch holds only the blocks and undo records written after the settled block, whatever the records before it, and starts and follows in time that does not grow with them | tested on 20,000 records (`WatchCostSpec`) |
+| A block after the settled one that lies before it in its file is kept and found; a branch below the settled block is dropped; every block of the main chain above the settled one is found | tested with the test writer and on the regtest data (`WatchSpec`) |
+| The first start on a bootstrap keeps no record below the bootstrap's end block | tested on the regtest data (`SharedSpec`) |
 | After `SIGKILL`, both nodes start at their flush and write over what followed | tested (`WatchNodeSpec`) |
 | After `SIGKILL`, the new instance vouches for no place that the flush did not cover and for every one it did, and every block of the new chain is found | tested (`WatchNodeSpec`) |
 | The index is written only at a flush once the node runs | read in the sources; tested while blocks are made |
@@ -409,7 +434,9 @@ does not answer, as the link does. The database checks the folder
 (`settleBlockMode`), and the store opens the node's folder with
 `openNodeReader`: a reader, with no function that writes, renames,
 truncates or locks anything. The watch starts from the last settled
-block and its places: a first block of another network
+block and its places, or, at the first start on a bootstrap, from the
+bootstrap's end block, which the store takes over right after: a first
+block of another network
 (`GenesisDiffers`), a settled block that moved (`SettledMoved`), or a
 file shorter than the settled records, stop the start with what to do.
 

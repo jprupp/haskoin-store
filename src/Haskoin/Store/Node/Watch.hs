@@ -128,7 +128,9 @@
 -- the floors. What it holds is the records that walks found and 'locate'
 -- did not give: blocks ahead of the store, and the few that the node
 -- wrote and never connected. The memory and the work of a block do not
--- grow with the blocks before it.
+-- grow with the blocks before it. Nothing at or below the settled block
+-- is held (@aboveSettled@), and an undo record is looked up by its count
+-- of entries, never tried among all those held.
 --
 -- __Seeing a flush.__ The node writes its block index, a LevelDB folder
 -- (@blocks\/index@ of its data directory), only at a flush, once it runs.
@@ -202,6 +204,7 @@ module Haskoin.Store.Node.Watch
     -- * The watch
     Watch (..),
     Copies (..),
+    UndoKey (..),
     Settled (..),
     WatchFailure (..),
     describeWatchFailure,
@@ -242,9 +245,10 @@ import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (isPrefixOf, isSuffixOf, sort, sortOn)
+import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -370,10 +374,26 @@ data Copies = Copies
   { header :: !BlockHeader,
     -- | its transactions, the coinbase included
     txCount :: !Int,
-    -- | its places, in the order of the files
-    places :: ![Place]
+    -- | Its places, in the order of the files. A set, built whole at each
+    -- change: a list filtered at each update kept a lazy layer of
+    -- @filter@ for every held block at every update, 11 MB a block for
+    -- 300,000 held blocks, without end.
+    places :: !(Set Place)
   }
   deriving (Eq, Show)
+
+-- | Where an undo record is held: its count of entries, which 'locate'
+-- looks it up by, then its offset in its file, so that the records of a
+-- count come in the order of the file.
+data UndoKey = UndoKey
+  { entries :: !Int,
+    offset :: !Int
+  }
+  deriving (Eq, Ord, Show)
+
+-- | The key of an undo record.
+undoKey :: UndoRecord -> UndoKey
+undoKey r = UndoKey {entries = r.txCount, offset = r.place.offset}
 
 -- | What the walks of the node's files found, and how far this instance
 -- of the node vouches for them: see the head of the module. Its size does
@@ -416,11 +436,14 @@ data Watch = Watch
     walked :: !(IntMap Int),
     -- | the same in each undo file
     undoWalked :: !(IntMap Int),
-    -- | the blocks that walks found and 'locate' has not given, by hash
+    -- | the blocks that walks found and 'locate' has not given, by hash:
+    -- never the settled block, nor a block that only a reorganisation
+    -- below it could bring back ('startWatch')
     seen :: !(Map BlockHash Copies),
     -- | the undo records that walks found and 'locate' has not given, by
-    -- file
-    seenUndo :: !(IntMap [UndoRecord]),
+    -- file, then by their count of entries and their offset: never one
+    -- below the floor of its file ('startWatch')
+    seenUndo :: !(IntMap (Map UndoKey UndoRecord)),
     -- | the undo files below 'low' that the next update walks, for a
     -- block that 'locate' found without its undo record
     wanted :: !IntSet,
@@ -501,8 +524,12 @@ describeWatchFailure = \case
 -- | The first walk: see the head of the module. The settled blocks given
 -- are checked at their places; the last block file among them is where
 -- the walks start, and the end of their records the first floors. With
--- none, every file is walked from its start once: right for a test, slow
--- for a node of a real network.
+-- none, every file is walked from its start once, and every record is
+-- held until 'locate' gives it: right for a test, and for a store with
+-- no settled block, but on a real network that holds the whole chain.
+-- Of the settled block's file, read from its first byte, only the blocks
+-- above the settled block are kept (@aboveSettled@); the undo files are
+-- read from their floors.
 startWatch :: WatchFolder -> [Settled] -> IO (Either WatchFailure Watch)
 startWatch folder settled = runAttempt $ do
   stamp0 <- attempt (readIndexStamp folder.index)
@@ -529,16 +556,66 @@ startWatch folder settled = runAttempt $ do
             wanted = IntSet.empty,
             stamp = stamp0
           }
-  -- every record of the files from the last settled one, for the blocks
-  -- after the settled ones that a past instance of the node wrote there
+  -- Every block record of the files from the last settled one, from
+  -- their first byte: the node stores a block as it comes, and in its
+  -- first download the blocks come out of order, so a block after the
+  -- settled one can lie before it in its file. Only the blocks that can
+  -- still be given are kept ('aboveSettled').
   blockWalks <- walkBlocks (const 0) floors low folder
-  undoWalks <- walkUndo (const 0) undoFloors (>= low) folder
+  let keep = aboveSettled (map (.hash) settled) [r | (_, _, _, rs) <- blockWalks, r <- rs]
+      kept = [(n, from, upto, filter (keep . headerHash . (.header)) rs) | (n, from, upto, rs) <- blockWalks]
+  -- The undo records from the floors only: the node writes the undo
+  -- record of a block when it connects it, after its parent, so the undo
+  -- records of the blocks after the settled one lie after the settled
+  -- one's in its file.
+  undoWalks <- walkUndo (floorOf undoFloors) undoFloors (>= low) folder
   stamp1 <- attempt (readIndexStamp folder.index)
   -- a node that started again during the walks: the next update goes back
   -- to the floors
-  pure (absorb empty blockWalks undoWalks) {stamp = laterStamp stamp0 stamp1}
+  pure (absorb empty kept undoWalks) {stamp = laterStamp stamp0 stamp1}
   where
     genesis = headerHash folder.blocks.network.genesisHeader
+
+-- | Of the blocks that the first walk read, whether each can still be
+-- given once these blocks are settled. A settled block is never asked
+-- for again, nor any block that its chain or a branch below it holds:
+-- the store follows no reorganisation below its settled blocks, which
+-- only a new bootstrap mends. So a block is kept only if the parents of
+-- its header, as far as the walk read them, lead to a settled block that
+-- no other settled block descends from, or to a parent that the walk did
+-- not read (a block of a file before the walks, kept to be safe). The
+-- first walk of a file of 300,000 small blocks, as on the testnet4 of
+-- Bitcoin Cash, kept them all before: 185 MB, and every 'locate' tried
+-- the undo record of each.
+--
+-- Each block is decided once: a walk down its parents stops at the first
+-- one decided, and decides the whole path; a path longer than the blocks
+-- read, which hashes cannot make, is kept.
+aboveSettled :: [BlockHash] -> [BlockRecord] -> BlockHash -> Bool
+aboveSettled [] _ = const True
+aboveSettled settled records = \hash -> Map.findWithDefault True hash decided
+  where
+    parents = Map.fromList [(headerHash r.header, r.header.prev) | r <- records]
+    limit = Map.size parents
+    -- the settled blocks and every block of their chains that was read
+    chains = foldl' (\acc s -> down acc limit s) Set.empty settled
+    down acc n hash
+      | n < 0 || Set.member hash acc = acc
+      | otherwise = maybe (Set.insert hash acc) (down (Set.insert hash acc) (n - 1)) (Map.lookup hash parents)
+    -- the settled blocks below none of the others
+    tops = Set.fromList [s | s <- settled, not (any (\o -> o /= s && below s o) settled)]
+    below s o = maybe False (Set.member s . down Set.empty limit) (Map.lookup o parents)
+    decided = foldl' decide (Map.fromSet (const False) chains) (Map.keys parents)
+    decide memo hash = walk memo [] limit hash
+    walk memo path n hash
+      | Just verdict <- Map.lookup hash memo = settle memo path verdict
+      | n < 0 = settle memo path True
+      | otherwise = case Map.lookup hash parents of
+          Nothing -> settle memo path True
+          Just parent
+            | Set.member parent tops -> settle memo (hash : path) True
+            | otherwise -> walk memo (hash : path) (n - 1) parent
+    settle memo path verdict = foldl' (\m h -> Map.insert h verdict m) memo path
 
 -- | The stamp to keep after reads made between two stamps: the later one,
 -- unless the node started again in between, when the earlier one makes
@@ -590,7 +667,7 @@ deepen watch =
       walked = IntMap.empty,
       undoWalked = IntMap.empty,
       seen = fst (splitCopies (vouchedBlock watch) watch.seen),
-      seenUndo = IntMap.map (filter (vouchedUndo watch . (.place))) watch.seenUndo
+      seenUndo = IntMap.map (Map.filter (vouchedUndo watch . (.place))) watch.seenUndo
     }
 
 -- | The marks of the last update made durable by a flush: the floors move
@@ -624,7 +701,7 @@ backToFloors watch =
       walked = IntMap.empty,
       undoWalked = IntMap.empty,
       seen = fst (splitCopies (durableBlock watch) watch.seen),
-      seenUndo = IntMap.map (filter (durableUndo watch . (.place))) watch.seenUndo
+      seenUndo = IntMap.map (Map.filter (durableUndo watch . (.place))) watch.seenUndo
     }
 
 -- | The records of walks added to the watch, each walk with its file, the
@@ -648,9 +725,14 @@ absorb watch blockWalks undoWalks =
     found =
       Map.fromListWith
         joinCopies
-        [(headerHash r.header, Copies r.header r.txCount [r.place]) | (_, _, _, rs) <- blockWalks, r <- rs]
+        [ (headerHash r.header, Copies r.header r.txCount (Set.singleton r.place))
+        | (_, _, _, rs) <- blockWalks,
+          r <- rs
+        ]
     addUndo (n, from, upto, rs) =
-      IntMap.alter (\old -> Just (filter (not . covered checksumSize (from, upto) . (.place)) (concat old) <> rs)) n
+      let fresh = Map.fromList [(undoKey r, r) | r <- rs]
+          old = maybe Map.empty (Map.filter (not . covered checksumSize (from, upto) . (.place)))
+       in IntMap.alter (Just . Map.union fresh . old) n
     walkedTo :: (HasField "place" r Place) => Int -> (Int, Int, Maybe Int, [r]) -> IntMap Int -> IntMap Int
     walkedTo after (n, from, upto, rs) = case upto of
       Nothing -> IntMap.insert n (stopOf from after rs)
@@ -659,13 +741,13 @@ absorb watch blockWalks undoWalks =
 -- | The copies of each block split by a test on their places: those that
 -- pass, and the others.
 splitCopies :: (Place -> Bool) -> Map BlockHash Copies -> (Map BlockHash Copies, Map BlockHash Copies)
-splitCopies test copies = (keep (filter test), keep (filter (not . test)))
+splitCopies test copies = (keep (Set.filter test), keep (Set.filter (not . test)))
   where
-    keep f = Map.mapMaybe (\c -> case f c.places of [] -> Nothing; ps -> Just c {places = ps}) copies
+    keep f = Map.mapMaybe (\c -> let ps = f c.places in if Set.null ps then Nothing else Just c {places = ps}) copies
 
 -- | Two sets of copies of one block as one.
 joinCopies :: Copies -> Copies -> Copies
-joinCopies a b = a {places = sort (a.places <> b.places)}
+joinCopies a b = a {places = Set.union a.places b.places}
 
 -- | Where the next walk of a block file starts.
 walkedFrom :: Watch -> Int -> Int
@@ -779,10 +861,13 @@ gave located watch =
   watch
     { current = max watch.current located.block.file,
       seen = Map.delete located.hash watch.seen,
-      seenUndo = maybe id (\u -> IntMap.adjust (filter (\r -> r.place /= u)) u.file) located.undo watch.seenUndo,
+      seenUndo = maybe id forgetUndo located.undo watch.seenUndo,
       cursors = IntMap.insertWith max located.block.file (end located.block) watch.cursors,
       undoCursors = maybe id (\u -> IntMap.insertWith max u.file (end u + checksumSize)) located.undo watch.undoCursors
     }
+  where
+    -- its undo record has an entry for each transaction but the coinbase
+    forgetUndo u = IntMap.adjust (Map.delete UndoKey {entries = located.txCount - 1, offset = u.offset}) u.file
 
 -- | The records between the cursors and the places of a block walked
 -- again: the block files from the current one to the block's, the last
@@ -831,14 +916,16 @@ answerFor folder watch hash = case firstCopy watch hash of
 -- | The first copy of a block in the order of the files.
 firstCopy :: Watch -> BlockHash -> Maybe (Copies, Place)
 firstCopy watch hash = case watch.seen Map.!? hash of
-  Just copies | place : _ <- copies.places -> Just (copies, place)
+  Just copies | Just place <- Set.lookupMin copies.places -> Just (copies, place)
   _ -> Nothing
 
 -- | The undo records of a file with so many entries, in the order of the
 -- file.
 undoCandidates :: Watch -> Int -> Int -> [UndoRecord]
 undoCandidates watch number entries =
-  sortOn (\r -> r.place.offset) [r | r <- IntMap.findWithDefault [] number watch.seenUndo, r.txCount == entries]
+  maybe [] (Map.elems . ofCount) (IntMap.lookup number watch.seenUndo)
+  where
+    ofCount = Map.takeWhileAntitone (\k -> k.entries <= entries) . Map.dropWhileAntitone (\k -> k.entries < entries)
 
 -- | The first of these undo records of a file whose checksum fits a block
 -- of this parent.
