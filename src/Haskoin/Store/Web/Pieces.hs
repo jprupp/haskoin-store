@@ -86,8 +86,15 @@ module Haskoin.Store.Web.Pieces
     listPieces,
     around,
     hexOf,
+
+    -- * The pieces of warpy-server
+    toPieces,
   )
 where
+
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, readMVar)
+import System.IO.Unsafe (unsafeInterleaveIO)
+import Warpy.Server.Pieces qualified as W
 
 import Control.Concurrent.Async (asyncWithUnmask, cancel, wait)
 import Control.Exception (evaluate, mask_)
@@ -216,3 +223,26 @@ around open close = \case
 -- | The serialization of a value, in hexadecimal.
 hexOf :: (Serial a) => a -> Builder
 hexOf = hexBuilder . runPutL . serialize
+
+-- | Pieces of the store as the pieces of warpy-server: each read in a
+-- thread of its own, as many ahead as asked, and handed over in order, as
+-- 'piecesResponse' hands them over. The order matters: a piece of
+-- 'listPieces' knows whether it needs a comma only once those before it
+-- are handed over. The list of actions is made as it is read, so that an
+-- answer of many pieces takes no more memory than one of a few.
+toPieces :: Int -> [Piece] -> IO (W.Pieces o)
+toPieces n ps = do
+  start <- newMVar ()
+  W.rawPieces n <$> chain start ps
+  where
+    chain _ [] = return []
+    chain prev (Piece _ p : more) = do
+      done <- newEmptyMVar
+      rest <- unsafeInterleaveIO (chain done more)
+      let act = do
+            (_, hand) <- p
+            readMVar prev
+            bytes <- toLazyByteString <$> hand
+            putMVar done ()
+            return bytes
+      return (act : rest)

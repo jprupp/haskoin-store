@@ -187,7 +187,7 @@ import Haskoin.Store.Integration.Valkey qualified as Valkey
 import Haskoin.Store.Startup (redisConnectInfo)
 import Haskoin.Store.Records (anonymous, loggingTo)
 import Haskoin.Store.WebClient qualified as Client
-import Haskoin.Store.WebCommon (ApiResource, LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
+import Haskoin.Store.WebCommon (LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (receive, withSubscription)
@@ -1814,7 +1814,7 @@ clientTest env = do
       -- the client puts the name of the network in the path, as
       -- api.haskoin.com has it, and the server of the tests has none
       conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
-      call :: (ApiResource a b) => a -> IO b
+      call :: (Client.StoreRequest a b) => a -> IO b
       call r = Client.apiCall conf r >>= either (fail . show) return
   heard <- newIORef []
   listener <- async . Client.apiEvents conf $ \e -> modifyIORef' heard (e :) >> return True
@@ -2406,7 +2406,7 @@ tokenTest env = do
     other -> fail ("Not a category: " <> show other)
   owner <- maybe (fail "Not an address") return (textToAddr env.net to)
   let conf = Client.ApiConfig {net = anonymous env.net, host = env.plain.url, socket = Just env.plain.socket}
-      call :: (ApiResource a b) => a -> IO b
+      call :: (Client.StoreRequest a b) => a -> IO b
       call r = Client.apiCall conf r >>= either (fail . show) return
       everything = LimitsParam Nothing (OffsetParam 0) Nothing
       catPath = "/token/" <> cs (txHashToHex category)

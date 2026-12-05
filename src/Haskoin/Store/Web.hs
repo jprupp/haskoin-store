@@ -85,6 +85,9 @@ module Haskoin.Store.Web
     runWeb,
     runWebSocket,
     unixSocketManager,
+    WebApps (..),
+    withWebApplications,
+    apiLimits,
 
     -- * Request parsing
     decodeTxBody,
@@ -156,7 +159,7 @@ import Control.Concurrent.STM
     writeTQueue,
     writeTVar,
   )
-import Control.Exception (Exception, catch, evaluate, fromException, throwIO, try)
+import Control.Exception (Exception, SomeException, catch, evaluate, fromException, throwIO, try)
 import Control.Lens ((&), (.~), (^.))
 import Control.Monad
   ( filterM,
@@ -221,13 +224,15 @@ import Data.Text.Encoding qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Read qualified as TR
 import Data.Text.Lazy.Encoding qualified as TL
-import Data.Time.Clock (UTCTime, getCurrentTime)
-import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
+import Data.Time.Calendar (Day)
+import Data.Time.Clock (UTCTime (..), getCurrentTime)
+import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32, Word64)
 import Haskoin.Address
 import Haskoin.Bitcoind.Rpc (RpcConfig, RpcError (..), call, sendRawTransaction)
 import Haskoin.Block qualified as H
+import Haskoin.Crypto.Hash (Hash160)
 import Haskoin.Crypto.Keys
 import Haskoin.Network
 import Haskoin.Store.Log (LogLevel (..), Logger (..), logAt, logDebug, logError, logInfo, logWarn, withSource)
@@ -294,10 +299,32 @@ import Haskoin.Store.Web.Pieces
     pieceOf,
     pieced,
     piecesResponse,
+    toPieces,
   )
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.Router hiding (header)
 import Haskoin.Store.WebCommon
+-- the endpoints of the API as values of warpy, and their server
+import Haskoin.Store.Api.Addresses qualified as Api
+import Haskoin.Store.Api.Binfo qualified as Api
+import Haskoin.Store.Api.Binfo.Query qualified as Api
+import Haskoin.Store.Api.Blocks qualified as Api
+import Haskoin.Store.Api.Common qualified as Api
+import Haskoin.Store.Api.Docs qualified as Api
+import Haskoin.Store.Api.Errors qualified as Api
+import Haskoin.Store.Api.Events qualified as Api
+import Haskoin.Store.Api.Health qualified as Api
+import Haskoin.Store.Api.Mempool qualified as Api
+import Haskoin.Store.Api.Transactions qualified as Api
+import Haskoin.Store.Api.XPubs qualified as Api
+import Haskoin.Store.Api.Json qualified as Api
+import Data.ByteString.Builder qualified as Builder
+import Data.Foldable qualified as Foldable
+import Warpy.Endpoint qualified as Warpy
+import Warpy.Error qualified as Warpy
+import Warpy.Request qualified as Warpy
+import Warpy.Server qualified as W
+import Warpy.Socket qualified as Warpy
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Service
   ( Answer (..),
@@ -318,6 +345,7 @@ import Network.HTTP.Types
     Status (..),
     hContentType,
     methodGet,
+    methodOptions,
     methodPost,
     parseQuery,
     renderStdMethod,
@@ -364,12 +392,13 @@ import Network.Wai.Handler.Warp
     setPort,
   )
 import Network.Wai.Handler.WarpTLS (runTLS, runTLSSocket, tlsSettings)
-import Network.Wai.Handler.WebSockets (websocketsOr)
+import Network.Wai.Handler.WebSockets (isWebSocketsReq, websocketsOr)
 import Network.Wai.Middleware.Autohead (autohead)
 import Network.Wai.Middleware.Gzip (gzip)
 import Network.Wai.Middleware.Gzip qualified as Gzip
 import Network.WebSockets
-  ( acceptRequest,
+  ( PendingConnection,
+    acceptRequest,
     defaultConnectionOptions,
     pendingRequest,
     rejectRequestWith,
@@ -787,7 +816,23 @@ runWebSocket config sock = serveWeb config $ case config.tls of
 -- routes of 'handlePaths', behind the middleware for WebSocket events, for
 -- logs and for the header that lets any origin make requests.
 serveWeb :: WebConfig -> (Application -> IO ()) -> IO ()
-serveWeb config serve = do
+serveWeb config serve = withWebApplications config (\apps -> serve apps.old)
+
+-- | The two applications of one server, while the store moves onto warpy:
+-- the router of the store ('old'), and the routes that warpy-server makes
+-- of the endpoint values of "Haskoin.Store.Api" ('new'). Both answer from
+-- the same state, behind the same middleware, so that a test can send the
+-- same request to both and compare what they answer.
+data WebApps = WebApps
+  { old :: Application,
+    new :: Application
+  }
+
+-- | Run an action with the applications of a server ('WebApps'), and the
+-- threads that the server needs (prices, health checks, admission, the log
+-- of events) for as long as it runs.
+withWebApplications :: WebConfig -> (WebApps -> IO a) -> IO a
+withWebApplications config serve = do
   ticker <- newTVarIO HashMap.empty
   metrics <- mapM createMetrics config.stats
   session <- Wreq.Session.newAPISession
@@ -893,11 +938,14 @@ serveWeb config serve = do
                       | otherwise -> behind answer
       behind answer = answer [r {handler = behindResponse st} :: Route | r <- routes]
       routes = routesOf st
+  readAhead <- encoders
+  let warpyRoutes = webRoutes st readAhead
+      longNames = [r.info.name | r <- warpyRoutes, r.meta.cost == Long]
   -- the metrics of each long route, by its name
   capStats <- case config.stats of
     Nothing -> return HashMap.empty
     Just s ->
-      fmap HashMap.fromList . forM (nub [routeName r | r <- routes, r.cost == Long]) $ \n ->
+      fmap HashMap.fromList . forM (nub ([routeName r | r <- routes, r.cost == Long] <> longNames)) $ \n ->
         (n,) <$> createCapStats s n
   let app request = routerScoped routes capped notFound request
       -- a light route reads nothing from the database, and is answered at
@@ -934,6 +982,100 @@ serveWeb config serve = do
       notFound _ (Unknown ks) =
         errorResponse st . UserError $
           "Unknown parameter: " <> T.unpack (T.intercalate ", " ks)
+      -- the same, for the routes of warpy: 'W.around' runs after the route
+      -- is found and before its parameters are read, as 'capped' does
+      aroundWeb :: W.Around Ctx Meta
+      aroundWeb meta info req respond next0 =
+        case meta.cost of
+          Light -> do
+            handled <- newIORef False
+            next (Ctx st (return ()) handled req)
+          Short -> scopedW (Aside id)
+          Long -> case (metrics, HashMap.lookup info.name capStats) of
+            (Just w, Just m) -> do
+              asked <- millis
+              let refused why = do
+                    incrementCounter m.refused 1
+                    incrementCounter (refusedBy w why) 1
+                    respond fullW
+              admittedAside admission refused $ \out -> do
+                entered <- millis
+                addTiming m.waited (entered - asked)
+                addTiming w.capSojourn (entered - asked)
+                bracket_
+                  (atomically (modifyTVar' m.inSlot (+ 1)))
+                  (atomically (modifyTVar' m.inSlot (subtract 1)))
+                  (scopedW out)
+                  `finally` (millis >>= \left -> addTiming m.held (left - entered))
+            _ -> admittedAside admission (const (respond fullW)) scopedW
+        where
+          -- the handler, timed until its answer is sent, for an answer in
+          -- pieces, and counted among the streams of events for one
+          next ctx = gauged (timed (next0 ctx))
+          timed act = case (metrics, meta.timing) of
+            (Just m, Just df) -> do
+              began <- millis
+              act `finally` (millis >>= \ended -> addTiming (df m) (ended - began))
+            _ -> act
+          gauged act = if meta.events then withGaugeIncrease st (.events) act else act
+          behindW = respond (W.errorResponse webErrors (Api.ApiExcept BehindFleet))
+          scopedW out = case config.store.fleet of
+            Nothing -> behindW
+            Just member ->
+              readTVarIO cacheUp >>= \case
+                True -> sharedW member out (3 :: Int) False
+                False -> behindW
+          -- as 'shared', with the request answered by warpy ('next')
+          sharedW member out tries fresh = do
+            known <- if fresh then return Nothing else fmap encode <$> readTVarIO member.tip
+            asked <- case known of
+              Just tip -> return (Just (Just tip))
+              Nothing -> do
+                r <- timeout 2000000 (memberTip member) `catchAny` \_ -> return Nothing
+                atomically (reach cacheMisses cacheUp (isJust r))
+                return r
+            case asked of
+              Nothing -> behindW
+              Just Nothing -> behindW
+              Just (Just tip) -> do
+                handled <- newIORef False
+                let inFleet plain sess confirm = next (Ctx (stateOf out sess plain) confirm handled req)
+                try (try (answeringCached member tip inFleet)) >>= \case
+                  Left EntryMoved
+                    | tries > 0 -> do
+                        forM_ metrics (\x -> incrementCounter x.reruns 1)
+                        sharedW member out (tries - 1) False
+                    | otherwise -> respond (W.errorResponse webErrors Api.WalletFailed)
+                  Right r -> case r of
+                    Right (Just sent) -> return sent
+                    Right Nothing
+                      | not fresh && tries > 0 -> sharedW member out (tries - 1) True
+                      | otherwise -> behindW
+                    Left TipMoved ->
+                      readIORef handled >>= \case
+                        True -> throwIO TipMoved
+                        False
+                          | tries > 0 -> sharedW member out (tries - 1) True
+                          | otherwise -> behindW
+      fullW = W.errorResponse webErrors (Api.ServerBusy (Just 1))
+      warpyApp =
+        either (error . T.unpack . T.unlines) id $
+          W.application
+            (W.defaultSettings Api.storeInfo webErrors)
+              { W.around = aroundWeb,
+                -- the router of the store read forms whole, of any length
+                W.maxFormBytes = maxBound,
+                W.docs =
+                  Just
+                    W.DocsPaths
+                      { W.page = [],
+                        W.json = ["openapi.json"],
+                        W.yaml = Just ["swagger.yaml"],
+                        W.assets = []
+                      },
+                W.alsoAllowed = [methodOptions]
+              }
+            warpyRoutes
   saidWell <- newIORef Nothing
   saidRedis <- newIORef True
   -- how many new best blocks the store published, for the health check to
@@ -954,7 +1096,15 @@ serveWeb config serve = do
                   let logged = logIt config.logger config.accessLog config.limits.slowRequest
                       outer =
                         webSocketEvents st . logged . dated date . anyOrigin . preflight . autohead . compressed
-                  serve . outer . cappedBody st $ app
+                      -- a WebSocket goes to the routes of warpy, as it went to
+                      -- 'webSocketEvents', before the log and the rest
+                      newOuter req
+                        | isWebSocketsReq req = warpyApp req
+                        | otherwise =
+                            (logged . dated date . anyOrigin . preflight . autohead . compressed . counted metrics)
+                              warpyApp
+                              req
+                  serve WebApps {old = outer (cappedBody st app), new = newOuter}
   where
     priceUpdater session =
       unless config.noBlockchainInfo
@@ -2120,17 +2270,24 @@ cbAfterHeight q height txid =
 -- for one that the store has in a block. What the node refuses is 400
 -- with the node's reason; a node that does not answer is 500.
 handlePostTx :: WebState -> PostTx -> IO (Status, Encoding)
-handlePostTx st (PostTx tx) =
+handlePostTx st asked =
+  publishTx st asked <&> \p -> case p.message of
+    Nothing -> (status200, toEncoding (TxId p.txid))
+    Just message -> (status202, A.pairs ("txid" .= p.txid <> "message" .= message))
+
+-- | Publish a transaction: 'Api.Published' without a message if the store
+-- has it in a block, with what the store says if a node took it.
+publishTx :: WebState -> PostTx -> IO Api.Published
+publishTx st (PostTx tx) =
   withMetrics st (.txPost) $
     Publish.publish (publishing st) tx >>= \case
-      Publish.InBlock -> return (status200, toEncoding (TxId txid))
-      Publish.ToNode -> handed "A full node took the transaction."
+      Publish.InBlock -> return (Api.Published txid Nothing)
+      Publish.ToNode -> return (Api.Published txid (Just "A full node took the transaction."))
       Publish.Refused why ->
         raise st (UserError ("A node refused the transaction: " <> T.unpack why))
       Publish.NodeDown -> raise st ServerError
   where
     txid = txHash tx
-    handed message = return (status202, A.pairs ("txid" .= txid <> "message" .= (message :: Text)))
 
 -- | Give a transaction to a full node over its JSON-RPC interface
 -- (@sendrawtransaction@).
@@ -2247,21 +2404,26 @@ handleMempool st (GetMempool limitM (OffsetParam o)) =
 -- ("Haskoin.Store.Fleet.Proofs"); on Bitcoin, and for a store with no
 -- fleet, the list is empty.
 handleProofs :: WebState -> Req -> IO Response
-handleProofs st _ =
-  withMetrics st (.mempool) $ do
-    ids <- maybe (return []) memberProofIds st.config.store.fleet
-    streamEncoding (toEncoding ids)
+handleProofs st _ = streamEncoding . toEncoding =<< dsProofs st Api.DsProofs
+
+-- | The ids of the double-spend proofs of the pool.
+dsProofs :: WebState -> Api.DsProofs -> IO [Text]
+dsProofs st _ = withMetrics st (.mempool) $ maybe (return []) memberProofIds st.config.store.fleet
 
 -- | Handler for @GET \/dsproof\/:id@: a double-spend proof of the pool, by
 -- its id or by the id of the transaction of the pool that it is attached
 -- to, as the node showed it with verbosity 3, without its descendants
 -- ('Haskoin.Store.Fleet.Proofs.proofValue').
 handleProof :: WebState -> Req -> IO Response
-handleProof st r =
+handleProof st r = streamEncoding . toEncoding =<< dsProof st =<< capture r "id"
+
+-- | A double-spend proof of the pool, by its id or that of its transaction.
+dsProof :: WebState -> Text -> IO A.Value
+dsProof st asked =
   withMetrics st (.mempool) $ do
-    i <- T.toLower <$> capture r "id"
+    let i = T.toLower asked
     found <- maybe (return Nothing) (`memberProof` i) st.config.store.fleet
-    maybe (raise st ThingNotFound) (streamEncoding . toEncoding . proofValue) found
+    maybe (raise st ThingNotFound) (return . proofValue) found
 
 -- | Middleware that serves @\/events@ over a WebSocket: each new block and
 -- each transaction that enters or leaves the mempool is a message, from the
@@ -2280,10 +2442,7 @@ webSocketEvents :: WebState -> Middleware
 webSocketEvents s =
   websocketsOr defaultConnectionOptions (wrap . events)
   where
-    pingPong = defaultPingPongOptions {pingInterval = 30, pongTimeout = 60}
     gauge = (.events) <$> s.metrics
-    net = s.config.store.net
-    gap = s.query.maxGap
     wrap f = case gauge of
       Nothing -> f
       Just g -> withGaugeIO g f
@@ -2293,9 +2452,15 @@ webSocketEvents s =
           asked = parseQuery query
       if path /= "/events"
         then turnAway pending ThingNotFound
-        else
-          try (eventsOpen s (\name -> T.decodeUtf8Lenient <$> join (lookup (T.encodeUtf8 name) asked))) >>= \case
-            Left u -> turnBusy pending u
+        else serveEventsSocket s (eventsOpen s (\name -> T.decodeUtf8Lenient <$> join (lookup (T.encodeUtf8 name) asked))) pending
+
+-- | Serve the events over a WebSocket that a client asks to open, from
+-- where in the log and with the choice that opening it gives
+-- ('eventsOpen'): refused before it opens if that fails.
+serveEventsSocket :: WebState -> IO (Either Except (Word64, TVar Watch)) -> PendingConnection -> IO ()
+serveEventsSocket s open pending =
+          try open >>= \case
+            Left u -> turnBusy u
             Right (Left e) -> turnAway pending e
             Right (Right (start, watch)) -> do
               conn <- acceptRequest pending
@@ -2303,6 +2468,10 @@ webSocketEvents s =
               -- thread that hears the commands does
               withPingPong pingPong conn $ \c ->
                 race_ (hear c watch) (tell c watch start) `catch` gone
+  where
+    pingPong = defaultPingPongOptions {pingInterval = 30, pongTimeout = 60}
+    net = s.config.store.net
+    gap = s.query.maxGap
     -- a client that leaves is not an error to report
     gone :: WebSockets.ConnectionException -> IO ()
     gone _ = return ()
@@ -2329,7 +2498,7 @@ webSocketEvents s =
       NotYet t -> retryAfter t
       JobBroke -> 1
     -- the 429 or 503 of @unindexedResponse@, before the websocket opens
-    turnBusy pending u =
+    turnBusy u =
       let r = unindexedResponseOf u
        in rejectRequestWith
             pending
@@ -2350,7 +2519,10 @@ webSocketEvents s =
             wanted <- atomically (stateTVar watch (relevant net gap e.seen))
             when wanted $ sendTextData c (A.encode e.event)
           tell c watch (from + fromIntegral (length entries))
-    turnAway pending e =
+
+-- | Refuse to open a WebSocket, with an error of the store.
+turnAway :: PendingConnection -> Except -> IO ()
+turnAway pending e =
       rejectRequestWith
         pending
         WebSockets.defaultRejectRequest
@@ -2836,21 +3008,34 @@ getBinfoActive ::
   WebState ->
   Req ->
   IO (HashSet XPubSpec, HashSet Address)
-getBinfoActive st req = do
-  active <- getBinfoAddrsParam st req "active"
-  p2sh <- getBinfoAddrsParam st req "activeP2SH"
-  bech32 <- getBinfoAddrsParam st req "activeBech32"
-  let xspec d b = (`XPubSpec` networkDerive st.config.store.net d) <$> xpub b
-      xspecs =
-        HashSet.fromList $
-          concat
-            [ mapMaybe (xspec DeriveNormal) (HashSet.toList active),
-              mapMaybe (xspec DeriveP2SH) (HashSet.toList p2sh),
-              mapMaybe (xspec DeriveP2WPKH) (HashSet.toList bech32)
-            ]
-      addrs = HashSet.fromList $ mapMaybe addr $ HashSet.toList active
-  return (xspecs, addrs)
+getBinfoActive st req = activeSets st <$> getBinfoWallet st req
+
+-- | The parameters @active@, @activeP2SH@ and @activeBech32@, read by the
+-- router of the store, in that order.
+getBinfoWallet :: WebState -> Req -> IO Api.BinfoActive
+getBinfoWallet st req =
+  Api.BinfoActive
+    <$> (HashSet.toList <$> getBinfoAddrsParam st req "active")
+    <*> (HashSet.toList <$> getBinfoAddrsParam st req "activeP2SH")
+    <*> (HashSet.toList <$> getBinfoAddrsParam st req "activeBech32")
+
+-- | The xpubs and addresses of a wallet of Blockchain.info. Xpubs in each
+-- parameter derive legacy, nested SegWit and native SegWit addresses.
+activeSets :: WebState -> Api.BinfoActive -> (HashSet XPubSpec, HashSet Address)
+activeSets st w = (xspecs, addrs)
   where
+    active = HashSet.fromList w.active
+    p2sh = HashSet.fromList w.activeP2SH
+    bech32 = HashSet.fromList w.activeBech32
+    xspec d b = (`XPubSpec` networkDerive st.config.store.net d) <$> xpub b
+    xspecs =
+      HashSet.fromList $
+        concat
+          [ mapMaybe (xspec DeriveNormal) (HashSet.toList active),
+            mapMaybe (xspec DeriveP2SH) (HashSet.toList p2sh),
+            mapMaybe (xspec DeriveP2WPKH) (HashSet.toList bech32)
+          ]
+    addrs = HashSet.fromList $ mapMaybe addr $ HashSet.toList active
     addr (BinfoAddr a) = Just a
     addr (BinfoXpub _) = Nothing
     xpub (BinfoXpub x) = Just x
@@ -2878,13 +3063,23 @@ getChainHeight st = (.height) <$> st.config.store.chainView.best
 
 -- | Handler for @GET\/POST \/blockchain\/unspent@: unspent outputs of addresses and xpubs, as Blockchain.info.
 handleBinfoUnspent :: WebState -> Req -> IO Response
-handleBinfoUnspent st req =
+handleBinfoUnspent st req = do
+  wallet <- getBinfoWallet st req
+  txidIndex <- paramOr req readBool "txidindex" False
+  limit <- paramOr req readNat "limit" 250
+  confirmations <- paramOr req readNat "confirmations" 0
+  u <- binfoUnspent st Api.BinfoUnspentRequest {wallet, limit, confirmations, txidIndex}
+  streamEncoding (marshalEncoding st.config.store.net u)
+
+-- | The unspent outputs of a wallet, as Blockchain.info: at most 1000, and
+-- only those with as many confirmations as asked.
+binfoUnspent :: WebState -> Api.BinfoUnspentRequest -> IO BinfoUnspents
+binfoUnspent st r =
   withMetrics st (.binfoUnspent) $ do
-    (xspecs, addrs) <- getBinfoActive st req
-    numtxid <- getNumTxId req
-    limit <- get_limit
-    min_conf <- get_min_conf
-    let net = st.config.store.net
+    let (xspecs, addrs) = activeSets st r.wallet
+        numtxid = not r.txidIndex
+        limit = saturate (min 1000 r.limit)
+        min_conf = saturate r.confirmations
     height <- getChainHeight st
     let mn u = min_conf > u.confirmations
     xbals <- getXBals st xspecs
@@ -2892,10 +3087,7 @@ handleBinfoUnspent st req =
       runConduit $
         getBinfoUnspents st.query numtxid height xbals xspecs addrs
           .| (dropWhileC mn >> takeC limit .| sinkList)
-    streamEncoding (marshalEncoding net (BinfoUnspents bus))
-  where
-    get_limit = saturate . min 1000 <$> paramOr req readNat "limit" 250
-    get_min_conf = saturate <$> paramOr req readNat "confirmations" 0
+    return (BinfoUnspents bus)
 
 -- | Stream the unspent outputs of xpubs and addresses, newest first, in the
 -- Blockchain.info format.
@@ -3089,11 +3281,24 @@ getBinfoAddr st req param' = do
 -- | Handler for @GET\/POST \/blockchain\/export-history@: daily history of the
 -- balance of addresses and xpubs with prices, as Blockchain.info.
 handleBinfoHistory :: WebState -> Req -> IO Response
-handleBinfoHistory st req =
+handleBinfoHistory st req = do
+  wallet <- getBinfoWallet st req
+  BinfoDate start <- requireParam st req parseBinfoDate "start"
+  BinfoDate end <- requireParam st req parseBinfoDate "end"
+  currency <- param req "currency"
+  hs <- binfoHistory st Api.BinfoHistoryRequest {wallet, start = dayOf start, end = dayOf end, currency}
+  streamEncoding (toEncoding hs)
+  where
+    dayOf = utctDay . posixSecondsToUTCTime . fromIntegral
+
+-- | The history of a wallet, as Blockchain.info: what each of its
+-- transactions between two days moved, with the price of the day.
+binfoHistory :: WebState -> Api.BinfoHistoryRequest -> IO [BinfoHistory]
+binfoHistory st r =
   withMetrics st (.binfoExportHistory) $ do
-    (xspecs, addrs) <- getBinfoActive st req
+    let (xspecs, addrs) = activeSets st r.wallet
     (startM, endM) <- get_dates
-    (code, price') <- getPrice st req
+    (code, price') <- priceOf st r.currency
     xbals <- getXBals st xspecs
     let xaddrs = HashSet.fromList $ concatMap (map get_addr) (HashMap.elems xbals)
         aaddrs = xaddrs <> addrs
@@ -3111,8 +3316,7 @@ handleBinfoHistory st req =
     let session = st.session
     let logger = st.config.logger
     rates <- map (.price) <$> (getRates logger net session url code times)
-    let hs = zipWith (convert cur aaddrs) txs (rates <> repeat 0.0)
-    streamEncoding $ toEncoding hs
+    return (zipWith (convert cur aaddrs) txs (rates <> repeat 0.0))
   where
     is_newer
       (Just BlockData {height = bh})
@@ -3142,8 +3346,8 @@ handleBinfoHistory st req =
       a `HashSet.member` addrs'
     output_addr _ _ = False
     get_dates = do
-      BinfoDate start <- requireParam st req parseBinfoDate "start"
-      BinfoDate end' <- requireParam st req parseBinfoDate "end"
+      start <- secondsOf "start" r.start
+      end' <- secondsOf "end" r.end
       let end = end' + 24 * 60 * 60
       let ch = st.config.store.chainView
       startM <- C.blockAtOrAfter st.query ch start
@@ -3162,6 +3366,14 @@ handleBinfoHistory st req =
       streamThings (st.query.getAddressTxs a) (Just (.txid)) (lim endM)
     xpub_c endM x bs =
       streamThings (st.query.xPubTxs x bs) (Just (.txid)) (lim endM)
+    -- the codec of the day reads none before 1970
+    secondsOf :: Text -> Day -> IO Word64
+    secondsOf name d
+      | t < 0 || t > toInteger (maxBound :: Word64) =
+          raise st (invalidParam name (T.pack (formatTime defaultTimeLocale "%d-%m-%Y" d)))
+      | otherwise = return (fromInteger t)
+      where
+        t = floor (utcTimeToPOSIXSeconds (UTCTime d 0)) :: Integer
 
 -- | Currency code in the @currency@ parameter, USD by default, in any case,
 -- and its latest price. A currency that the price service does not list is
@@ -3169,12 +3381,18 @@ handleBinfoHistory st req =
 -- service cannot be reached, every currency has a price of zero, rather than
 -- every request being refused.
 getPrice :: WebState -> Req -> IO (Text, BinfoTicker)
-getPrice st req = do
+getPrice st req = param req "currency" >>= priceOf st
+
+-- | 'getPrice', of the currency asked for, if one is.
+priceOf :: WebState -> Maybe Text -> IO (Text, BinfoTicker)
+priceOf st asked = do
   prices <- readTVarIO st.ticker
   let known c
         | HashMap.null prices = Just (c, def)
         | otherwise = (c,) <$> HashMap.lookup c prices
-  paramOr req (known . T.toUpper) "currency" ("USD", fromMaybe def (HashMap.lookup "USD" prices))
+  case asked of
+    Nothing -> return ("USD", fromMaybe def (HashMap.lookup "USD" prices))
+    Just t -> maybe (raise st (invalidParam "currency" t)) return (known (T.toUpper t))
 
 -- | Symbol of the currency in the @currency@ parameter.
 getSymbol :: WebState -> Req -> IO BinfoSymbol
@@ -3186,12 +3404,18 @@ getSymbol st req = uncurry binfoTickerToSymbol <$> getPrice st req
 -- is not found (404), as a time that is not a number. A time after the
 -- last that a block header can hold is taken as that last one.
 handleBinfoBlocksDay :: WebState -> Req -> IO Response
-handleBinfoBlocksDay st req =
+handleBinfoBlocksDay st req = do
+  ms <- captureWith req readBounded "milliseconds"
+  bs <- binfoBlocksDay st (Api.BinfoBlocksDayRequest ms)
+  streamEncoding (toEncoding bs)
+
+-- | The blocks of the day before a time in milliseconds, as Blockchain.info.
+binfoBlocksDay :: WebState -> Api.BinfoBlocksDayRequest -> IO [BinfoBlockInfo]
+binfoBlocksDay st r =
   withMetrics st (.binfoBlock) $ do
-    t <- min h . (`div` 1000) <$> captureWith req readBounded "milliseconds"
+    let t = min h (r.milliseconds `div` 1000)
     m <- C.blockAtOrBefore st.query st.config.store.chainView t
-    bs <- go (d t) m
-    streamEncoding $ toEncoding $ map toBinfoBlockInfo bs
+    map toBinfoBlockInfo <$> go (d t) m
   where
     h = fromIntegral (maxBound :: H.Timestamp)
     d = subtract (24 * 3600)
@@ -3206,16 +3430,48 @@ handleBinfoBlocksDay st req =
 -- | Handler for @GET\/POST \/blockchain\/multiaddr@: balances and transactions of
 -- addresses and xpubs, as Blockchain.info.
 handleMultiAddr :: WebState -> Req -> IO Response
-handleMultiAddr st req =
+handleMultiAddr st req = do
+  wallet <- getBinfoWallet st req
+  onlyShow <- HashSet.toList <$> getBinfoAddrsParam st req "onlyShow"
+  txidIndex <- paramOr req readBool "txidindex" False
+  cashAddr <- getCashAddr req
+  currency <- param req "currency"
+  _ <- priceOf st currency
+  offset <- paramOr req readNat "offset" 0
+  _ <- checkOffset st offset
+  count <- param req "n" >>= mapM (readParam readNat "n")
+  noCompactOld <- paramOr req readBool "no_compact" False
+  noCompact <- paramOr req readBool "noCompact" noCompactOld
+  fltr <- paramOr req parseBinfoFilter "filter" BinfoFilterAll
+  m <-
+    binfoMultiAddr
+      st
+      Api.BinfoMultiAddrRequest
+        { wallet,
+          onlyShow,
+          count,
+          offset,
+          noCompact,
+          noCompactOld = False,
+          currency,
+          cashAddr,
+          txidIndex,
+          filter = fltr
+        }
+  streamEncoding (marshalEncoding st.config.store.net m)
+
+-- | The balances and transactions of a wallet, as Blockchain.info.
+binfoMultiAddr :: WebState -> Api.BinfoMultiAddrRequest -> IO BinfoMultiAddr
+binfoMultiAddr st r =
   withMetrics st (.binfoMultiaddr) $ do
-    (addrs', _, saddrs, sxpubs, xspecs) <- get_addrs
-    numtxid <- getNumTxId req
-    cashaddr <- getCashAddr req
-    local' <- getSymbol st req
-    offset <- getBinfoOffset st req
-    n <- getBinfoCount st req "n"
-    prune <- get_prune
-    fltr <- get_filter
+    let (addrs', _, saddrs, sxpubs, xspecs) = get_addrs
+        numtxid = not r.txidIndex
+        cashaddr = r.cashAddr
+        prune = not (r.noCompact || r.noCompactOld)
+        fltr = r.filter
+    local' <- uncurry binfoTickerToSymbol <$> priceOf st r.currency
+    offset <- fromIntegral <$> checkOffset st r.offset
+    let n = binfoCount st r.count
     xbals <- getXBals st xspecs
     xtxns <- get_xpub_tx_count xbals xspecs
     let sxbals = only_show_xbals sxpubs xbals
@@ -3313,7 +3569,7 @@ handleMultiAddr st req =
               recommendFee = True,
               cashAddr = cashaddr
             }
-    streamEncoding $ marshalEncoding net multiaddr
+    return multiaddr
   where
     get_xpub_tx_count xbals =
       fmap HashMap.fromList
@@ -3324,7 +3580,6 @@ handleMultiAddr st req =
                 <$> st.query.xPubTxCount x (xBals x xbals)
           )
         . HashSet.toList
-    get_filter = paramOr req parseBinfoFilter "filter" BinfoFilterAll
     get_best_block =
       st.query.getBestBlock >>= \case
         Nothing -> raise st ThingNotFound
@@ -3332,9 +3587,6 @@ handleMultiAddr st req =
           st.query.getBlock bh >>= \case
             Nothing -> raise st ThingNotFound
             Just b -> return b
-    get_prune = do
-      noCompact <- paramOr req readBool "no_compact" False
-      not <$> paramOr req readBool "noCompact" noCompact
     only_show_xbals sxpubs =
       HashMap.filterWithKey (\k _ -> k.key `HashSet.member` sxpubs)
     only_show_xspecs sxpubs =
@@ -3345,17 +3597,17 @@ handleMultiAddr st req =
     addr (BinfoXpub _) = Nothing
     xpub (BinfoXpub x) = Just x
     xpub (BinfoAddr _) = Nothing
-    get_addrs = do
-      (xspecs, addrs) <- getBinfoActive st req
-      sh <- getBinfoAddrsParam st req "onlyShow"
-      let xpubs = HashSet.map (.key) xspecs
+    get_addrs =
+      let (xspecs, addrs) = activeSets st r.wallet
+          sh = HashSet.fromList r.onlyShow
+          xpubs = HashSet.map (.key) xspecs
           actives =
             HashSet.map BinfoAddr addrs
               <> HashSet.map BinfoXpub xpubs
           sh' = if HashSet.null sh then actives else sh
           saddrs = HashSet.fromList $ mapMaybe addr $ HashSet.toList sh'
           sxpubs = HashSet.fromList $ mapMaybe xpub $ HashSet.toList sh'
-      return (addrs, xpubs, saddrs, sxpubs, xspecs)
+       in (addrs, xpubs, saddrs, sxpubs, xspecs)
     get_abals =
       let f b = (b.address, b)
           g = HashMap.fromList . map f
@@ -3386,10 +3638,13 @@ handleMultiAddr st req =
 
 -- | Number of items requested in a parameter, within the limits.
 getBinfoCount :: WebState -> Req -> Text -> IO Int
-getBinfoCount st req str = do
+getBinfoCount st req str = binfoCount st <$> (param req str >>= mapM (readParam readNat str))
+
+-- | 'getBinfoCount' of the number asked for, if one is.
+binfoCount :: WebState -> Maybe Natural -> Int
+binfoCount st i =
   let limits = st.config.limits
-  i <- param req str >>= mapM (readParam readNat str)
-  return (fromIntegral (countLimit limits.maxFullItemCount limits.defItemCount i))
+   in fromIntegral (countLimit limits.maxFullItemCount limits.defItemCount i)
 
 -- | Offset requested in the @offset@ parameter. Responds with an error if above the maximum.
 getBinfoOffset ::
@@ -3404,18 +3659,33 @@ getBinfoOffset st req = do
 -- address or xpub, as Blockchain.info; also at @\/blockchain\/address\/:addr@
 -- and @\/blockchain\/xpub\/:addr@.
 handleRawAddr :: WebState -> Req -> IO Response
-handleRawAddr st req =
+handleRawAddr st req = do
+  address <- getBinfoAddr st req "addr"
+  txidIndex <- paramOr req readBool "txidindex" False
+  -- the router of the store reads derive for an xpub only
+  derive <- case address of
+    BinfoXpub _ -> paramOr req (readDerive st.config.store.net) "derive" DeriveNormal
+    BinfoAddr _ -> return DeriveNormal
+  limit <- param req "limit" >>= mapM (readParam readNat "limit")
+  offset <- paramOr req readNat "offset" 0
+  _ <- checkOffset st offset
+  ra <- binfoRawAddr st Api.BinfoRawAddrRequest {address, derive, limit, offset, txidIndex}
+  streamEncoding (marshalEncoding st.config.store.net ra)
+
+-- | The balance and transactions of an address or of an extended key, as
+-- Blockchain.info.
+binfoRawAddr :: WebState -> Api.BinfoRawAddrRequest -> IO BinfoRawAddr
+binfoRawAddr st r =
   withMetrics st (.binfoAddressRaw) $
-    getBinfoAddr st req "addr" >>= \case
+    case r.address of
       BinfoAddr addr -> do_addr addr
       BinfoXpub xpub -> do_xpub xpub
   where
+    numtxid = not r.txidIndex
+    n = binfoCount st r.limit
     do_xpub xpub = do
-      numtxid <- getNumTxId req
-      derive <- paramOr req (readDerive st.config.store.net) "derive" DeriveNormal
-      let xspec = XPubSpec xpub derive
-      n <- getBinfoCount st req "limit"
-      off <- getBinfoOffset st req
+      let xspec = XPubSpec xpub r.derive
+      off <- fromIntegral <$> checkOffset st r.offset
       xbals <- getXBals st (HashSet.singleton xspec)
       checkDerive st xspec (xBals xspec xbals)
       let net = st.config.store.net
@@ -3454,7 +3724,7 @@ handleRawAddr st req =
                 sent = fromIntegral summary.received - fromIntegral amnt,
                 txs = txs
               }
-      streamEncoding $ marshalEncoding net ra
+      return ra
     compute_abook xpub xbals =
       let f xb =
             let a = xb.balance.address
@@ -3464,9 +3734,7 @@ handleRawAddr st req =
              in (a, Just (BinfoXPubPath xpub m))
        in HashMap.fromList $ map f xbals
     do_addr addr = do
-      numtxid <- getNumTxId req
-      n <- getBinfoCount st req "limit"
-      off <- getBinfoOffset st req
+      off <- fromIntegral <$> checkOffset st r.offset
       bal <- fromMaybe (zeroBalance addr) <$> st.query.getBalance addr
       let net = st.config.store.net
       let abook = HashMap.singleton addr Nothing
@@ -3499,44 +3767,59 @@ handleRawAddr st req =
                 sent = fromIntegral bal.received - fromIntegral balance,
                 txs
               }
-      streamEncoding $ marshalEncoding net ra
+      return ra
 
 -- | Handler for @GET \/blockchain\/q\/getreceivedbyaddress\/:addr@: total received by an address.
 handleBinfoReceived :: WebState -> Req -> IO Response
-handleBinfoReceived st req =
+handleBinfoReceived st req = shownResponse =<< binfoReceived st =<< getAddress st =<< capture req "addr"
+
+-- | What an address received.
+binfoReceived :: WebState -> Address -> IO Word64
+binfoReceived st a =
   withMetrics st (.binfoQgetreceivedbyaddress) $ do
-    a <- getAddress st =<< capture req "addr"
     b <- fromMaybe (zeroBalance a) <$> st.query.getBalance a
-    textResponse $ cs $ show b.received
+    return b.received
+
+-- | A value as Haskell shows it, in plain text.
+shownResponse :: (Show a) => a -> IO Response
+shownResponse = textResponse . TL.pack . show
 
 -- | Handler for @GET \/blockchain\/q\/getsentbyaddress\/:addr@: total sent by an address.
 handleBinfoSent :: WebState -> Req -> IO Response
-handleBinfoSent st req =
+handleBinfoSent st req = shownResponse =<< binfoSent st =<< getAddress st =<< capture req "addr"
+
+-- | What an address sent.
+binfoSent :: WebState -> Address -> IO Word64
+binfoSent st a =
   withMetrics st (.binfoQgetsentbyaddress) $ do
-    a <- getAddress st =<< capture req "addr"
     b <- fromMaybe (zeroBalance a) <$> st.query.getBalance a
-    textResponse $ cs $ show $ b.received - b.confirmed - b.unconfirmed
+    return (b.received - b.confirmed - b.unconfirmed)
 
 -- | Handler for @GET \/blockchain\/q\/addressbalance\/:addr@: balance of an address.
 handleBinfoAddrBalance :: WebState -> Req -> IO Response
-handleBinfoAddrBalance st req =
+handleBinfoAddrBalance st req = shownResponse =<< binfoAddrBalance st =<< getAddress st =<< capture req "addr"
+
+-- | The balance of an address.
+binfoAddrBalance :: WebState -> Address -> IO Word64
+binfoAddrBalance st a =
   withMetrics st (.binfoQaddressbalance) $ do
-    a <- getAddress st =<< capture req "addr"
     b <- fromMaybe (zeroBalance a) <$> st.query.getBalance a
-    textResponse $ cs $ show $ b.confirmed + b.unconfirmed
+    return (b.confirmed + b.unconfirmed)
 
 -- | Handler for @GET \/blockchain\/q\/addressfirstseen\/:addr@: time of the first
 -- block with a transaction of an address.
 handleFirstSeen :: WebState -> Req -> IO Response
-handleFirstSeen st req =
+handleFirstSeen st req = shownResponse =<< binfoFirstSeen st =<< getAddress st =<< capture req "addr"
+
+-- | The time of the first block with a transaction of an address, 0 if none.
+binfoFirstSeen :: WebState -> Address -> IO H.Timestamp
+binfoFirstSeen st a =
   withMetrics st (.binfoQaddressfirstseen) $ do
-    a <- getAddress st =<< capture req "addr"
     let ch = st.config.store.chainView
     bb <- ch.best
     let top = bb.height
         bot = 0
-    i <- go ch bb a bot top
-    textResponse $ cs $ show i
+    go ch bb a bot top
   where
     go ch bb a bot top = do
       let mid = bot + (top - bot) `div` 2
@@ -3571,17 +3854,25 @@ handleFirstSeen st req =
 -- On Bitcoin Cash the addresses are keyed in the legacy form unless
 -- @cashaddr@ is true, on every network of the chain ('shortBalNetwork').
 handleShortBal :: WebState -> Req -> IO Response
-handleShortBal st req =
+handleShortBal st req = do
+  wallet <- getBinfoWallet st req
+  cashAddr <- getCashAddr req
+  res <- binfoBalance st Api.BinfoBalanceRequest {wallet, cashAddr}
+  streamEncoding (toEncoding res)
+
+-- | The short balances of the addresses and xpubs of a wallet, as
+-- Blockchain.info, by their text.
+binfoBalance :: WebState -> Api.BinfoBalanceRequest -> IO (HashMap Text BinfoShortBal)
+binfoBalance st r =
   withMetrics st (.binfoBalance) $ do
-    (xspecs, addrs) <- getBinfoActive st req
-    cashaddr <- getCashAddr req
+    let (xspecs, addrs) = activeSets st r.wallet
+        cashaddr = r.cashAddr
     let net = st.config.store.net
     abals <- catMaybes <$> mapM (getabal net cashaddr) (HashSet.toList addrs)
     mapM_ (derivableOr400 st) xspecs
     found <- askXPubs ((.door) <$> st.config.store.fleet) st.aside st.reading.reads (HashSet.toList xspecs)
     xbals <- mapM (getxbal net) found
-    let res = HashMap.fromList (abals <> xbals)
-    streamEncoding $ toEncoding res
+    return (HashMap.fromList (abals <> xbals))
   where
     shorten bal =
       BinfoShortBal
@@ -3639,8 +3930,15 @@ getBinfoHex req = paramOr req format "format" False
 handleBinfoBlockHeight :: WebState -> Req -> IO Response
 handleBinfoBlockHeight st req =
   inPieces st (.binfoBlockHeight) binfoType $ do
-    numtxid <- getNumTxId req
+    txidIndex <- paramOr req readBool "txidindex" False
     height <- captureWith req readBounded "height"
+    binfoBlockHeight st Api.BinfoBlockHeightRequest {height, txidIndex}
+
+-- | The pieces of the blocks at a height, as Blockchain.info.
+binfoBlockHeight :: WebState -> Api.BinfoBlockHeightRequest -> IO [Piece]
+binfoBlockHeight st r = do
+    let numtxid = not r.txidIndex
+        height = r.height
     bs <- fmap catMaybes $ st.query.getBlocksAtHeight height >>= mapM (st.query.getBlock)
     blocks <- mapM (binfoBlockPieces st numtxid) bs
     return . around "{\"blocks\":[" "]}" $
@@ -3699,12 +3997,17 @@ binfoType = [(hContentType, "application/json; charset=utf-8")]
 
 -- | Handler for @GET \/blockchain\/latestblock@: the best block, as Blockchain.info.
 handleBinfoLatest :: WebState -> Req -> IO Response
-handleBinfoLatest st req =
+handleBinfoLatest st req = do
+  txidIndex <- paramOr req readBool "txidindex" False
+  streamEncoding . toEncoding =<< binfoLatest st (Api.BinfoLatestRequest txidIndex)
+
+-- | The best block, as Blockchain.info.
+binfoLatest :: WebState -> Api.BinfoLatestRequest -> IO BinfoHeader
+binfoLatest st r =
   withMetrics st (.binfoBlockLatest) $ do
-    numtxid <- getNumTxId req
+    let numtxid = not r.txidIndex
     b <- (bestBlock st.query) >>= maybe (raise st ThingNotFound) return
-    streamEncoding $
-      toEncoding
+    return
         BinfoHeader
           { hash = H.headerHash b.header,
             timestamp = b.header.timestamp,
@@ -3717,16 +4020,24 @@ handleBinfoLatest st req =
 -- pieces.
 handleBinfoBlock :: WebState -> Req -> IO Response
 handleBinfoBlock st req = do
-  numtxid <- getNumTxId req
+  txidIndex <- paramOr req readBool "txidindex" False
   hex <- getBinfoHex req
-  let kind = if hex then [(hContentType, "text/plain; charset=utf-8")] else binfoType
-  inPieces st (.binfoBlockRaw) kind $ do
-    bh <-
-      captureWith req parseBinfoBlockId "block" >>= \case
-        BinfoBlockHash bh -> return bh
-        BinfoBlockIndex i -> st.query.getBlocksAtHeight i >>= maybe (raise st ThingNotFound) return . listToMaybe
-    b <- maybe (raise st ThingNotFound) return =<< st.query.getBlock bh
-    if hex then rawBlock st.query b else binfoBlockPieces st numtxid b
+  inPieces st (.binfoBlockRaw) (binfoBlockType hex) $ do
+    block <- captureWith req parseBinfoBlockId "block"
+    binfoBlock st Api.BinfoBlockRequest {block, hex, txidIndex}
+
+-- | The content type of a block of Blockchain.info, in hexadecimal or not.
+binfoBlockType :: Bool -> ResponseHeaders
+binfoBlockType hex = if hex then [(hContentType, "text/plain; charset=utf-8")] else binfoType
+
+-- | The pieces of a block, as Blockchain.info, or in hexadecimal.
+binfoBlock :: WebState -> Api.BinfoBlockRequest -> IO [Piece]
+binfoBlock st r = do
+  bh <- case r.block of
+    BinfoBlockHash bh -> return bh
+    BinfoBlockIndex i -> st.query.getBlocksAtHeight i >>= maybe (raise st ThingNotFound) return . listToMaybe
+  b <- maybe (raise st ThingNotFound) return =<< st.query.getBlock bh
+  if r.hex then rawBlock st.query b else binfoBlockPieces st (not r.txidIndex) b
 
 -- | Transaction by hash or short number. Fails with 'TxIndexConflict' if a short number matches several.
 getBinfoTx ::
@@ -3751,12 +4062,14 @@ handleBinfoTx st req =
     numtxid <- getNumTxId req
     hex <- getBinfoHex req
     txid <- captureWith req parseBinfoTxId "txid"
-    tx <-
+    oldBinfoTx numtxid hex txid
+  where
+    oldBinfoTx numtxid hex txid = do
+     tx <-
       getBinfoTx st txid >>= \case
         Right t -> return t
         Left e -> raise st e
-    if hex then hx tx else js numtxid tx
-  where
+     if hex then hx tx else js numtxid tx
     js numtxid t = do
       let net = st.config.store.net
       streamEncoding $ marshalEncoding net $ toBinfoTxSimple numtxid t
@@ -3767,46 +4080,61 @@ handleBinfoTx st req =
         _ -> raise st ThingNotFound
     textType = [(hContentType, "text/plain; charset=utf-8")]
 
+-- | A transaction, as Blockchain.info, or as its node sent it.
+binfoTx :: WebState -> Api.BinfoTxRequest -> IO (Either BinfoTx Tx)
+binfoTx st r =
+  withMetrics st (.binfoTxRaw) $ do
+    tx <- getBinfoTx st r.txid >>= either (raise st) return
+    if r.hex
+      then
+        st.query.getManyTxBytes [tx.txid] >>= \case
+          -- the bytes as stored, which are those of the node
+          [Just bytes] | Right t <- runGetS deserialize bytes -> return (Right t)
+          _ -> raise st ThingNotFound
+      else return (Left (toBinfoTxSimple (not r.txidIndex) tx))
+
 -- | Handler for @GET \/blockchain\/q\/txtotalbtcoutput\/:txid@: total value of the outputs of a transaction.
 handleBinfoTotalOut :: WebState -> Req -> IO Response
-handleBinfoTotalOut st req =
+handleBinfoTotalOut st req = shownResponse =<< binfoTotalOut st =<< captureWith req parseBinfoTxId "txid"
+
+-- | The value of the outputs of a transaction.
+binfoTotalOut :: WebState -> BinfoTxId -> IO Word64
+binfoTotalOut st txid =
   withMetrics st (.binfoQtxtotalbtcoutput) $ do
-    txid <- captureWith req parseBinfoTxId "txid"
-    tx <-
-      getBinfoTx st txid >>= \case
-        Right t -> return t
-        Left e -> raise st e
-    textResponse $ cs $ show $ sum $ map (.value) tx.outputs
+    tx <- getBinfoTx st txid >>= either (raise st) return
+    return $ sum $ map (.value) tx.outputs
 
 -- | Handler for @GET \/blockchain\/q\/txfee\/:txid@: fee of a transaction.
 handleBinfoTxFees :: WebState -> Req -> IO Response
-handleBinfoTxFees st req =
+handleBinfoTxFees st req = shownResponse =<< binfoTxFee st =<< captureWith req parseBinfoTxId "txid"
+
+-- | The fee of a transaction.
+binfoTxFee :: WebState -> BinfoTxId -> IO Word64
+binfoTxFee st txid =
   withMetrics st (.binfoQtxfee) $ do
-    txid <- captureWith req parseBinfoTxId "txid"
-    tx <-
-      getBinfoTx st txid >>= \case
-        Right t -> return t
-        Left e -> raise st e
+    tx <- getBinfoTx st txid >>= either (raise st) return
     let i = sum $ map (.value) $ filter f tx.inputs
         o = sum $ map (.value) tx.outputs
-    textResponse . cs . show $ i - o
+    return (i - o)
   where
     f StoreInput {} = True
     f StoreCoinbase {} = False
 
 -- | Handler for @GET \/blockchain\/q\/txresult\/:txid\/:addr@: net amount that a transaction sends to an address.
 handleBinfoTxResult :: WebState -> Req -> IO Response
-handleBinfoTxResult st req =
+handleBinfoTxResult st req = do
+  txid <- captureWith req parseBinfoTxId "txid"
+  addr <- getAddress st =<< capture req "addr"
+  shownResponse =<< binfoTxResult st (txid, addr)
+
+-- | What a transaction gave an address, less what it took from it.
+binfoTxResult :: WebState -> (BinfoTxId, Address) -> IO Integer
+binfoTxResult st (txid, addr) =
   withMetrics st (.binfoQtxresult) $ do
-    txid <- captureWith req parseBinfoTxId "txid"
-    addr <- getAddress st =<< capture req "addr"
-    tx <-
-      getBinfoTx st txid >>= \case
-        Right t -> return t
-        Left e -> raise st e
+    tx <- getBinfoTx st txid >>= either (raise st) return
     let i = toInteger $ sum $ map (.value) $ filter (f addr) tx.inputs
         o = toInteger $ sum $ map (.value) $ filter (g addr) tx.outputs
-    textResponse $ cs $ show $ o - i
+    return (o - i)
   where
     f addr StoreInput {address = Just a} = a == addr
     f _ _ = False
@@ -3815,25 +4143,35 @@ handleBinfoTxResult st req =
 
 -- | Handler for @GET \/blockchain\/q\/txtotalbtcinput\/:txid@: total value of the inputs of a transaction.
 handleBinfoTotalInput :: WebState -> Req -> IO Response
-handleBinfoTotalInput st req =
+handleBinfoTotalInput st req = shownResponse =<< binfoTotalInput st =<< captureWith req parseBinfoTxId "txid"
+
+-- | The value of the inputs of a transaction.
+binfoTotalInput :: WebState -> BinfoTxId -> IO Word64
+binfoTotalInput st txid =
   withMetrics st (.binfoQtxtotalbtcinput) $ do
-    txid <- captureWith req parseBinfoTxId "txid"
-    tx <-
-      getBinfoTx st txid >>= \case
-        Right t -> return t
-        Left e -> raise st e
-    textResponse $ cs $ show $ sum $ map (.value) $ filter f $ tx.inputs
+    tx <- getBinfoTx st txid >>= either (raise st) return
+    return $ sum $ map (.value) $ filter f $ tx.inputs
   where
     f StoreInput {} = True
     f StoreCoinbase {} = False
 
 -- | Handler for @GET \/blockchain\/unconfirmed-transactions@: mempool transactions, as Blockchain.info.
 handleBinfoMempool :: WebState -> Req -> IO Response
-handleBinfoMempool st req =
+handleBinfoMempool st req = do
+  txidIndex <- paramOr req readBool "txidindex" False
+  offset <- paramOr req readNat "offset" 0
+  _ <- checkOffset st offset
+  limit <- param req "limit" >>= mapM (readParam readNat "limit")
+  mem <- binfoMempool st Api.BinfoMempoolRequest {limit, offset, txidIndex}
+  streamEncoding (marshalEncoding st.config.store.net mem)
+
+-- | The transactions of the mempool, as Blockchain.info.
+binfoMempool :: WebState -> Api.BinfoMempoolRequest -> IO BinfoMempool
+binfoMempool st r =
   withMetrics st (.binfoMempool) $ do
-    numtxid <- getNumTxId req
-    offset <- getBinfoOffset st req
-    n <- getBinfoCount st req "limit"
+    let numtxid = not r.txidIndex
+        n = binfoCount st r.limit
+    offset <- checkOffset st r.offset
     -- a limit of 0 would mean no limit to st.query.getMempoolPage
     txids <-
       if n <= 0
@@ -3842,9 +4180,7 @@ handleBinfoMempool st req =
           map snd
             <$> st.query.getMempoolPage (Limits (fromIntegral n) (fromIntegral offset) Nothing)
     txs <- catMaybes <$> C.getTransactions st.query txids
-    let net = st.config.store.net
-    let mem = BinfoMempool $ map (toBinfoTxSimple numtxid) txs
-    streamEncoding $ marshalEncoding net mem
+    return (BinfoMempool $ map (toBinfoTxSimple numtxid) txs)
 
 -- | Handler for @GET \/blockchain\/q\/getblockcount@: height of the best header.
 handleBinfoGetBlockCount :: WebState -> Req -> IO Response
@@ -3917,9 +4253,13 @@ handleBinfoAddrPubkey st req =
 -- | Handler for @GET \/blockchain\/q\/pubkeyaddr\/:addr@: public key of an
 -- address, found in a transaction input that spends from it.
 handleBinfoPubKeyAddr :: WebState -> Req -> IO Response
-handleBinfoPubKeyAddr st req =
+handleBinfoPubKeyAddr st req = textResponse . TL.fromStrict =<< binfoPubKeyOf st =<< getAddress st =<< capture req "addr"
+
+-- | The public key of an address, in hexadecimal, found in an input that
+-- spends from it.
+binfoPubKeyOf :: WebState -> Address -> IO Text
+binfoPubKeyOf st addr =
   withMetrics st (.binfoQpubkeyaddr) $ do
-    addr <- getAddress st =<< capture req "addr"
     mi <- strm addr
     i <- case mi of
       Nothing -> raise st ThingNotFound
@@ -3927,7 +4267,7 @@ handleBinfoPubKeyAddr st req =
     pk <- case extr addr i of
       Left e -> raise st $ UserError e
       Right t -> return t
-    textResponse $ encodeHexLazy $ L.fromStrict pk
+    return (encodeHex pk)
   where
     strm addr = do
       runConduit $ do
@@ -4191,9 +4531,11 @@ healthCheck cfg entered = do
 -- read. The numbers that an operator read in it are fields now, and the
 -- report is gone: its format changes with RocksDB.
 handleDbStats :: WebState -> Req -> IO Response
-handleDbStats st _ =
-  withMetrics st (.db) $
-    responseLBS status200 jsonType . A.encode <$> readDbStats st.config.store.db
+handleDbStats st _ = responseLBS status200 jsonType . A.encode <$> dbStats st GetDbStats
+
+-- | The statistics of the database.
+dbStats :: WebState -> GetDbStats -> IO DbStats
+dbStats st _ = withMetrics st (.db) $ readDbStats st.config.store.db
 
 -----------------------
 -- Parameter Parsing --
@@ -4629,3 +4971,391 @@ readBool t = case T.toLower t of
   "true" -> Just True
   "false" -> Just False
   _ -> Nothing
+
+-------------------------------------------------------------------------------
+-- The routes of warpy
+-------------------------------------------------------------------------------
+
+-- | What 'withWebApplications' needs to know of a route of warpy, beside
+-- what warpy-server knows of it ('W.RouteInfo'): its cost, which decides
+-- how it is admitted, the timing of an answer in pieces, which lasts until
+-- its last piece is sent, and whether it is a stream of events, which the
+-- gauge of events counts for as long as it lasts.
+data Meta = Meta
+  { cost :: !Cost,
+    timing :: !(Maybe (WebMetrics -> StatTiming)),
+    events :: !Bool
+  }
+
+-- | What 'W.around' gives the handler of a route of warpy: the state that
+-- it answers from (in the view of the fleet, for a route that is not
+-- light), what to run once it has answered to confirm that the tip did
+-- not move under it, the flag that says that it has answered, and the
+-- request, which the log of an error names.
+data Ctx = Ctx
+  { state :: WebState,
+    confirm :: IO (),
+    handled :: IORef Bool,
+    request :: Request
+  }
+
+-- | The errors of the API ('Api.storeErrors'), with those of the handlers
+-- of the store beside 'Except': a wallet that is not in the cache yet or
+-- whose reading failed ('Unindexed'), and a transaction that another
+-- replaced ('Gone'). A tip that moved under a request is thrown on, to
+-- 'W.around', which answers the request again.
+webErrors :: Warpy.Errors Api.ApiError
+webErrors =
+  Api.storeErrors
+    { Warpy.caught = caughtError,
+      Warpy.internal = \e ->
+        if movedError e then throwIO e else return (Api.ApiExcept ServerError)
+    }
+
+-- | The error of the API that an exception of a handler is, if it is one.
+caughtError :: SomeException -> Maybe Api.ApiError
+caughtError e
+  | Just x <- fromException e = Just (Api.ApiExcept x)
+  | Just (NotYet t) <- fromException e = Just (Api.ServerBusy (Just (fromIntegral (retryAfter t))))
+  | Just JobBroke <- fromException e = Just Api.WalletFailed
+  | Just (Gone txid r) <- fromException e = Just (Api.replaced txid r.by r.height)
+  | otherwise = Nothing
+
+-- | Whether an exception says that the tip moved under a request, which is
+-- then answered again ('shared').
+movedError :: SomeException -> Bool
+movedError e =
+  isJust (fromException e :: Maybe TipMoved) || isJust (fromException e :: Maybe EntryMoved)
+
+-- | Count the errors that the routes of warpy answer as the router counts
+-- them ('errorResponse', 'busyResponse', 'unindexedResponse',
+-- 'goneResponse'): a 429 is refused, another 4xx a client error, a 5xx a
+-- server error. The 503 of @\/health@ is an answer, not an error.
+counted :: Maybe WebMetrics -> Middleware
+counted Nothing app req respond = app req respond
+counted (Just m) app req respond = app req $ \res -> do
+  let s = responseStatus res
+  unless (pathInfo req == ["health"] && s == status503) $
+    if
+      | s == status429 -> incrementCounter m.refused 1
+      | statusIsClientError s -> incrementCounter m.clientErrors 1
+      | statusIsServerError s -> incrementCounter m.serverErrors 1
+      | otherwise -> return ()
+  respond res
+
+-- | Run the handler of a route of warpy as the router runs its handlers
+-- ('guarded', 'settled', and the mark of a request of a fleet): the reads
+-- settled after it, an error of the store thrown on to be answered, any
+-- other logged with the request and answered as a 'ServerError'; and once
+-- it has answered, the tip confirmed and the request marked as answered.
+guardW :: Ctx -> IO a -> IO a
+guardW ctx act =
+  tryAny (act <* ctx.state.reading.settle) >>= \case
+    Right x -> answered >> return x
+    Left e
+      | movedError e -> throwIO e
+      | isJust (caughtError e) -> answered >> throwIO e
+      | otherwise -> do
+          logError ctx.state.config.logger $ fmtReq ctx.request <> ": " <> cs (show e)
+          answered
+          throwIO ServerError
+  where
+    answered = ctx.confirm >> writeIORef ctx.handled True
+
+-- | 'guardW' for an answer in pieces, whose first piece is read before the
+-- status is sent, as the router read it in the handler: the request has
+-- answered once that piece is read.
+guardPieces :: Ctx -> IO (W.Pieces o) -> IO (W.Pieces o)
+guardPieces ctx make =
+  tryAny make >>= \case
+    Left e -> guardW ctx (throwIO e)
+    Right p -> case p.actions of
+      [] -> guardW ctx (return p)
+      first : rest -> return p {W.actions = guardW ctx first : rest}
+
+-- | Give a route another action, for a route whose answer the forms of
+-- warpy-server do not make: its headers chosen by the request, or a
+-- WebSocket refused before it opens.
+withAction :: W.Action Ctx -> W.Route Ctx m -> W.Route Ctx m
+withAction a r = r {W.action = a}
+
+-- | The routes of the API, made of the endpoint values of haskoin-core
+-- ("Haskoin.Store.Api"), each with its cost and its handler. A handler
+-- gets the request parsed, and answers from the state that 'W.around'
+-- gives it; answers in pieces are read up to so many pieces ahead.
+webRoutes :: WebState -> Int -> [W.Route Ctx Meta]
+webRoutes st n =
+  [ short (Api.getBlockBest net) handleBlockBest,
+    short (Api.getBlockHeight net) handleBlockHeight,
+    short (Api.getBlockTime net) handleBlockTime,
+    short (Api.getBlockMTP net) handleBlockMTP,
+    short (Api.getBlock net) handleBlock,
+    short (Api.getTx net) handleTx,
+    pieces Short (.txRaw) Api.getTxRaw handleTxRaw,
+    short (Api.postTx net) publishTx,
+    long (Api.getAddrTxs net lims) handleAddrTxs,
+    short (Api.getAddrBalance net) handleAddrBalance,
+    long (Api.getAddrUnspent net lims) handleAddrUnspent,
+    long (Api.getAddrTokens net) handleAddrTokens,
+    long (Api.getTokenHolders net) handleTokenHolders,
+    long (Api.getTokenUnspent net lims) handleTokenUnspent,
+    long (Api.getTokenTxs lims) handleTokenTxs,
+    light Api.getHealth handleHealth,
+    long Api.getMempool handleMempool,
+    long Api.getDsProofs dsProofs,
+    short Api.getDsProof dsProof,
+    long (Api.getBlocks net) handleBlocks,
+    pieces Long (.blockRaw) Api.getBlockRaw handleBlockRaw,
+    pieces Long (.blockRaw) Api.getBlockBestRaw handleBlockBestRaw,
+    long (Api.getBlockLatest net) handleBlockLatest,
+    long (Api.getBlockHeights net) handleBlockHeights,
+    pieces Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
+    pieces Long (.blockRaw) Api.getBlockTimeRaw handleBlockTimeRaw,
+    pieces Long (.blockRaw) Api.getBlockMTPRaw handleBlockMTPRaw,
+    long (Api.getTxs net) handleTxs,
+    pieces Long (.txRaw) Api.getTxsRaw handleTxsRaw,
+    listed (.txBlock) (Api.getTxsBlock net) handleTxsBlock,
+    pieces Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
+    long Api.getTxAfter handleTxAfter,
+    long (Api.getAddrsTxs net lims) handleAddrsTxs,
+    listed (.addressTxFull) (Api.getAddrTxsFull net lims) handleAddrTxsFull,
+    listed (.addressTxFull) (Api.getAddrsTxsFull net lims) handleAddrsTxsFull,
+    long (Api.getAddrsBalance net) handleAddrsBalance,
+    long (Api.getAddrsUnspent net lims) handleAddrsUnspent,
+    eventsRoute,
+    eventsSocketRoute,
+    light Api.getDbStats dbStats,
+    long (Api.getXPub net) handleXPub,
+    long (Api.getXPubTxs net lims) handleXPubTxs,
+    listed (.xpubTxFull) (Api.getXPubTxsFull net lims) handleXPubTxsFull,
+    long (Api.getXPubBalances net) handleXPubBalances,
+    long (Api.getXPubUnspent net lims) handleXPubUnspent,
+    short (Api.delCachedXPub net) handleDelXPub
+  ]
+    <> (if st.config.noBlockchainInfo then [] else binfoRoutes)
+  where
+    net = st.config.store.net
+    lims = apiLimits st.config.limits
+    binfoRoutes =
+      [ long (Api.getBinfoMultiAddr net) binfoMultiAddr,
+        long (Api.getBinfoBalance net) binfoBalance,
+        long (Api.getBinfoRawAddr net) binfoRawAddr,
+        long (rawAddrAt "address" (Api.getBinfoRawAddr net)) binfoRawAddr,
+        long (rawAddrAt "xpub" (Api.getBinfoRawAddr net)) binfoRawAddr,
+        long (Api.getBinfoUnspent net) binfoUnspent,
+        short (Api.getBinfoRawTx net) binfoTx,
+        binfoBlockRoute,
+        short Api.getBinfoLatest binfoLatest,
+        long (Api.getBinfoMempool net) binfoMempool,
+        pieces Long (.binfoBlockHeight) (Api.getBinfoBlockHeight net) binfoBlockHeight,
+        long Api.getBinfoBlocksDay binfoBlocksDay,
+        long (Api.getBinfoHistory net) binfoHistory,
+        short (Api.getAddressHash net) binfoAddressHash,
+        short (Api.getHashAddress net) binfoHashAddress,
+        short (Api.getPubKeyAddress net) binfoPubKeyAddress,
+        short (Api.getAddressPubKey net) binfoPubKeyOf,
+        short Api.getPubKeyHash binfoPubKeyHash,
+        short Api.getBlockCount binfoBlockCount,
+        short Api.getLatestHash binfoLatestHash,
+        short Api.getBlockSubsidy binfoSubsidy,
+        short Api.getTotalOutput binfoTotalOut,
+        short Api.getTotalInput binfoTotalInput,
+        short Api.getTxFee binfoTxFee,
+        short (Api.getTxResult net) binfoTxResult,
+        long (Api.getReceivedByAddress net) binfoReceived,
+        long (Api.getSentByAddress net) binfoSent,
+        short (Api.getAddressBalance net) binfoAddrBalance,
+        long (Api.getAddressFirstSeen net) binfoFirstSeen
+      ]
+    -- routes of a whole answer, by their cost
+    light, short, long :: Warpy.Endpoint i o -> (WebState -> i -> IO o) -> W.Route Ctx Meta
+    light = whole Light
+    short = whole Short
+    long = whole Long
+    whole c e h = W.withMeta (Meta c Nothing False) (W.serveWith e (\ctx i -> guardW ctx (h ctx.state i)))
+    -- routes answered in pieces of the store, timed until the last is sent
+    pieces ::
+      Cost -> (WebMetrics -> StatTiming) -> Warpy.Endpoint i o -> (WebState -> i -> IO [Piece]) -> W.Route Ctx Meta
+    pieces c df e h =
+      W.withMeta (Meta c (Just df) False) $
+        W.servePiecesWith e (\ctx i -> guardPieces ctx (toPieces n =<< h ctx.state i))
+    -- routes of lists of transactions read a part at a time
+    listed ::
+      (WebMetrics -> StatTiming) ->
+      Warpy.Endpoint i [Transaction] ->
+      (WebState -> i -> IO [(Int, IO [Transaction])]) ->
+      W.Route Ctx Meta
+    listed df e h =
+      W.withMeta (Meta Long (Just df) False) $
+        W.servePiecesWith e $ \ctx i ->
+          guardPieces ctx (W.arrayPieces n (Api.transactionJson net) . map snd <$> h ctx.state i)
+    -- the content type of a block of Blockchain.info is that of what it is
+    -- in, which the request chooses
+    binfoBlockRoute =
+      let e = Api.getBinfoBlock net
+          answer ctx r =
+            W.Streamed status200 (binfoBlockType r.hex)
+              <$> guardPieces ctx (toPieces n =<< binfoBlock ctx.state r)
+       in W.withMeta (Meta Long (Just (.binfoBlockRaw)) False) $
+            withAction
+              (W.Http (\ctx inc -> answer ctx <$> Warpy.parseRequest e.request inc))
+              (W.serveWith e (\_ _ -> throwIO ServerError))
+    -- the line stream of events, which a client may hold for days: its
+    -- headers are sent at once, and then each event as it comes
+    eventsRoute =
+      let e = Api.getEvents net
+       in W.withMeta (Meta Light Nothing True) $
+            withAction
+              (W.Http (\ctx inc -> eventLines ctx <$> Warpy.parseRequest e.request inc))
+              (W.serveWith e (\_ _ -> throwIO ServerError))
+    -- the events over a WebSocket, refused before it opens as the router
+    -- refused it ('serveEventsSocket')
+    eventsSocketRoute =
+      let e = Api.eventsSocket net
+       in W.withMeta (Meta Light Nothing True) $
+            withAction
+              ( W.Socket $ \ctx inc ->
+                  (\r -> serveEventsSocket ctx.state (eventsOpenWith ctx.state r)) <$> Warpy.parseRequest e.request inc
+              )
+              (W.serveSocketWith e (\_ _ _ -> return ()))
+
+-- | @\/blockchain\/rawaddr\/:addr@ under another name of the path, as the
+-- store answers it at @\/blockchain\/address\/:addr@ and
+-- @\/blockchain\/xpub\/:addr@.
+rawAddrAt :: Text -> Warpy.Endpoint i o -> Warpy.Endpoint i o
+rawAddrAt name e =
+  e
+    { Warpy.request = e.request {Warpy.pieces = map rename e.request.pieces},
+      Warpy.operationId = Just ("getBinfoRawAddr_" <> name),
+      Warpy.summary = e.summary <> ", at /blockchain/" <> name
+    }
+  where
+    rename = \case
+      Warpy.PSegment "rawaddr" -> Warpy.PSegment name
+      other -> other
+
+-- | The limits of the server, as the endpoint values document them.
+apiLimits :: WebLimits -> Api.ApiLimits
+apiLimits wl =
+  Api.ApiLimits
+    { maxItems = positive wl.maxItemCount,
+      maxFullItems = positive wl.maxFullItemCount,
+      defItems = positive wl.defItemCount,
+      maxOffset = positive wl.maxOffset
+    }
+  where
+    positive x = if x > 0 then Just x else Nothing
+
+-- | The line stream of events of @\/events@: its headers sent at once, then
+-- the events that the client chose, as they come. A client that falls too
+-- far behind falls off the log, and its stream is cut.
+eventLines :: Ctx -> Api.EventsRequest -> IO W.Reply
+eventLines ctx r = guardW ctx $ do
+  (start, watch) <- eventsOpenWith st r >>= either throwIO return
+  at <- newIORef start
+  let next = do
+        from <- readIORef at
+        atomically (readEvents st.eventLog from) >>= \case
+          Nothing -> throwIO FellBehind
+          Just entries -> do
+            writeIORef at (from + fromIntegral (length entries))
+            fmap (Builder.toLazyByteString . mconcat) . forM (Foldable.toList entries) $ \e -> do
+              wanted <- atomically (stateTVar watch (relevant st.config.store.net st.query.maxGap e.seen))
+              return (if wanted then fromEncoding (toEncoding e.event) <> "\n" else mempty)
+  -- one piece at a time, in order, each the events after the last; the
+  -- first one empty, for the status to go at once
+  return (W.Streamed status200 [(hContentType, "application/json")] (W.rawPieces 1 (return mempty : repeat next)))
+  where
+    st = ctx.state
+
+-- | The end of a stream of events whose client fell off the log.
+data FellBehind = FellBehind
+  deriving (Show)
+
+instance Exception FellBehind
+
+-- | 'eventsOpen', of a request that warpy parsed.
+eventsOpenWith :: WebState -> Api.EventsRequest -> IO (Either Except (Word64, TVar Watch))
+eventsOpenWith st r =
+  eventsStart st r.after >>= \case
+    Left e -> return (Left e)
+    Right start -> case commands of
+      Left why -> return (Left (UserError why))
+      Right cmds -> do
+        watch <- newTVarIO everything
+        let run [] = return (Right (start, watch))
+            run (cmd : rest) =
+              command own.net st.query.maxGap (watching st) watch cmd >>= \case
+                Left why -> return (Left (UserError why))
+                Right () -> run rest
+        run cmds
+  where
+    own = st.config.store
+    commands = do
+      filters <- case r.filter of
+        Nothing -> Right []
+        Just hex -> do
+          -- the numbers of a filter are zero when left out
+          let number = maybe 0 id
+              json =
+                A.object
+                  [ "type" A..= A.String "filterload",
+                    "filter" A..= hex,
+                    "functions" A..= number r.functions,
+                    "tweak" A..= number r.tweak,
+                    "flags" A..= number r.flags
+                  ]
+          maybe (Left "Could not read parameter filter") (Right . pure) (parseMaybe (unmarshalValue own.net) json)
+      when (isNothing r.xpub && not (null r.derive)) (Left "Parameter derive needs xpub")
+      let types = if null r.derive then [DeriveNormal] else nub r.derive
+      return $
+        [EventNone | r.quiet]
+          <> [EventWatch r.addresses | not (null r.addresses)]
+          <> [EventWatchXPub XPubSpec {key, deriv} | key <- maybeToList r.xpub, deriv <- types]
+          <> filters
+
+-- | The hash160 of an address, or its hash256, in hexadecimal; nothing for
+-- an address of neither.
+binfoAddressHash :: WebState -> Address -> IO Text
+binfoAddressHash st addr =
+  withMetrics st (.binfoQaddresstohash) . return $
+    if
+      | Just h <- addressHash160 addr -> encodeHex (runPutS (serialize h))
+      | Just h <- addressHash256 addr -> encodeHex (runPutS (serialize h))
+      | otherwise -> ""
+
+-- | The pay-to-public-key-hash address of a hash160.
+binfoHashAddress :: WebState -> Hash160 -> IO Address
+binfoHashAddress st h = withMetrics st (.binfoQhashtoaddress) (return (PubKeyAddress h))
+
+-- | The address of a public key, if the network writes it.
+binfoPubKeyAddress :: WebState -> PublicKey -> IO Address
+binfoPubKeyAddress st pk =
+  withMetrics st (.binfoQaddrpubkey) $ do
+    let addr = pubKeyAddr pk
+    maybe (raise st ThingNotFound) (const (return addr)) (addrToText st.config.store.net addr)
+
+-- | The hash160 of a public key in hexadecimal, or its hash256.
+binfoPubKeyHash :: WebState -> Text -> IO Text
+binfoPubKeyHash st hex =
+  withMetrics st (.binfoQhashpubkey) $ do
+    addr <- case eitherToMaybe . decodeSerial =<< decodeHex hex of
+      Nothing -> raise st $ UserError "Could not decode public key"
+      Just pk -> return (pubKeyAddr pk)
+    binfoAddressHash st addr
+
+-- | The height of the best header.
+binfoBlockCount :: WebState -> () -> IO Word32
+binfoBlockCount st _ = withMetrics st (.binfoQgetblockcount) $ (.height) <$> st.config.store.chainView.best
+
+-- | The hash of the best header.
+binfoLatestHash :: WebState -> () -> IO H.BlockHash
+binfoLatestHash st _ =
+  withMetrics st (.binfoQlatesthash) $ H.headerHash . (.header) <$> st.config.store.chainView.best
+
+-- | The subsidy of the next block, in coins.
+binfoSubsidy :: WebState -> () -> IO Double
+binfoSubsidy st _ =
+  withMetrics st (.binfoQbcperblock) $ do
+    bn <- st.config.store.chainView.best
+    return ((/ (100 * 1000 * 1000)) (fromIntegral (computeSubsidy st.config.store.net (bn.height + 1))))
