@@ -171,6 +171,7 @@ module Haskoin.Store.Web.Admission
     Load (..),
     Refusals (..),
     load,
+    loadNow,
 
     -- * Time, for tests and tools
     newAdmissionWith,
@@ -691,7 +692,11 @@ data Load = Load
 
 -- | How full the server is now.
 load :: Admission -> IO Load
-load a = atomically $ do
+load = atomically . loadNow
+
+-- | 'load', in a transaction: for a reader that waits for it to change.
+loadNow :: Admission -> STM Load
+loadNow a = do
   c <- readTVar a.codel
   Load
     <$> readTVar a.limit

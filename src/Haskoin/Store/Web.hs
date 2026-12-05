@@ -100,6 +100,9 @@ module Haskoin.Store.Web
     newDated,
     dateNow,
 
+    -- * Reports
+    onChange,
+
     -- * Logging
     logIt,
     ailments,
@@ -138,12 +141,14 @@ import Control.Concurrent.STM
     TVar,
     atomically,
     check,
+    modifyTVar',
     newTQueueIO,
     newTVarIO,
     readTQueue,
     readTVar,
     readTVarIO,
     registerDelay,
+    retry,
     stateTVar,
     writeTQueue,
     writeTVar,
@@ -271,7 +276,7 @@ import Haskoin.Store.Web.Admission
     Settings (..),
     admittedAside,
     aside,
-    load,
+    loadNow,
     newAdmission,
     regulate,
   )
@@ -911,8 +916,8 @@ serveWeb config serve = do
               addTiming m.waited (entered - asked)
               addTiming w.capSojourn (entered - asked)
               bracket_
-                (atomicModifyIORef' m.inSlot (\n -> (n + 1, ())))
-                (atomicModifyIORef' m.inSlot (\n -> (n - 1, ())))
+                (atomically (modifyTVar' m.inSlot (+ 1)))
+                (atomically (modifyTVar' m.inSlot (subtract 1)))
                 (scoped out answer)
                 `finally` (millis >>= \left -> addTiming m.held (left - entered))
           _ -> admittedAside admission (const (answer full)) (`scoped` answer)
@@ -1206,16 +1211,56 @@ busyResponse st _ = do
       [(hContentType, "application/json"), ("Retry-After", "1")]
       "{\"error\":\"server-busy\"}"
 
--- | Report how full the server is to StatsD, once a second: in all, and
--- the slots that each long route holds.
+-- | Report how full the server is to StatsD, in all and the slots that
+-- each long route holds, when it changes, and at most once in each period
+-- at which the StatsD client flushes ('gaugeGap'). Nothing with StatsD off.
+--
+-- __Nothing while nothing changes.__ It waits in one STM transaction for
+-- the slots taken, the line or the slots of a route to differ from what it
+-- sent last; a change that came before the wait began differs already, so
+-- none is missed. A gauge keeps its value in StatsD until it is set again,
+-- so sending only the changes says the same as sending every second, as
+-- this did until 2026-12-05, waking an idle store each second. The gap
+-- after each report keeps a busy store to one report a period, as before.
 admissionLoop :: Maybe WebMetrics -> HashMap Text CapStats -> Admission -> IO ()
 admissionLoop Nothing _ _ = return ()
-admissionLoop (Just m) capStats admission = forever $ do
-  full <- load admission
-  setGauge m.running full.busy
-  setGauge m.waiting full.waiting
-  forM_ capStats $ \c -> readIORef c.inSlot >>= setGauge c.running
-  threadDelay 1000000
+admissionLoop (Just m) capStats admission = onChange gaugeGap now send
+  where
+    now = do
+      l <- loadNow admission
+      slots <- traverse (readTVar . (.inSlot)) capStats
+      return (l.busy, l.waiting, slots)
+    send (busy, waiting, slots) = do
+      setGauge m.running busy
+      setGauge m.waiting waiting
+      forM_ (HashMap.intersectionWith (,) capStats slots) $ \(c, n) -> setGauge c.running n
+
+-- | Give a value to an action when it differs from the one given last, and
+-- the first at once, forever, with at least so many microseconds between
+-- two: the reports of 'admissionLoop'.
+--
+-- It waits in one STM transaction for the value to differ, so a change
+-- that came before the wait began is seen at once, and nothing wakes
+-- while the value stays as it is. Changes within the gap after a report
+-- are one: the next report gives the value as it is then.
+onChange :: (Eq a) => Int -> STM a -> (a -> IO ()) -> IO b
+onChange gap read' act = go Nothing
+  where
+    go sent = do
+      v <- atomically $ do
+        v <- read'
+        when (Just v == sent) retry
+        return v
+      act v
+      threadDelay gap
+      go (Just v)
+
+-- | Microseconds between two reports of the gauges of the web server
+-- ('admissionLoop'): the period at which the StatsD client flushes what it
+-- aggregates (@flushInterval@ of statsd-rupp, which the store does not
+-- change), one second.
+gaugeGap :: Int
+gaugeGap = (defStatConfig :: StatConfig).flushInterval * 1000
 
 -- | Report a step of the controller of the limit to StatsD
 -- ("Haskoin.Store.Web.Congestion"): the limit, the 90th percentile of the
@@ -1257,9 +1302,10 @@ data CapStats = CapStats
     held :: !StatTiming,
     -- | slots held now
     running :: !StatGauge,
-    -- | slots held now, which 'admissionLoop' reports: a gauge that each
-    -- request moved up and down would drift with every datagram lost
-    inSlot :: !(IORef Int)
+    -- | slots held now, which 'admissionLoop' reports when it changes: a
+    -- gauge that each request moved up and down would drift with every
+    -- datagram lost
+    inSlot :: !(TVar Int)
   }
 
 -- | Register the metrics of a long route. Every sample is sent: long
@@ -1271,7 +1317,7 @@ createCapStats s n =
     <*> newStatTiming s (key "waited") 1
     <*> newStatTiming s (key "held") 1
     <*> newStatGauge s (key "running") 0
-    <*> newIORef 0
+    <*> newTVarIO 0
   where
     key k = T.unpack ("web.cap." <> n <> "." <> k)
 

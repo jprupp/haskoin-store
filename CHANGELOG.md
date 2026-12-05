@@ -801,6 +801,11 @@ that the node's `-rpcwhitelist` refused one of them.
     out of the pool, announces it on the channel `fleet:cleared` of Redis
     (`Haskoin.Store.Fleet.Redis.Cleared`), and both wait for that, within
     the same bounds.
+  - the gauges of the long requests (`web.requests_running`,
+    `web.requests_waiting`, `web.cap.<route>.running`) were sent every
+    second with StatsD on: they are sent when they change, at most once a
+    second, the period at which the StatsD client flushes; a gauge keeps
+    its value in StatsD until it is set again.
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

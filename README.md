@@ -1823,15 +1823,15 @@ The metrics of admission control ([Overload](#overload)):
 | `web.cap.refused_waited` | counter | Requests refused after `--request-wait` |
 | `web.cap.refused_codel` | counter | Requests refused by CoDel |
 | `web.requests_refused` | counter | Requests refused with `server-busy`, for any reason |
-| `web.requests_running` | gauge | Long requests being answered |
-| `web.requests_waiting` | gauge | Long requests waiting for a slot |
+| `web.requests_running` | gauge | Long requests being answered, sent when it changes, at most once a second |
+| `web.requests_waiting` | gauge | Long requests waiting for a slot, sent as `web.requests_running` |
 
 And for each long route, named by the fixed segments of its path, such as
 `address_transactions_full` or `blockchain_multiaddr`:
 
 | Metric | Kind | Meaning |
 | --- | --- | --- |
-| `web.cap.<route>.running` | gauge | Slots that it holds |
+| `web.cap.<route>.running` | gauge | Slots that it holds, sent as `web.requests_running` |
 | `web.cap.<route>.waited` | timing | Milliseconds that a request waited for its slot |
 | `web.cap.<route>.held` | timing | Milliseconds that a request held its slot, to the last byte |
 | `web.cap.<route>.refused` | counter | Requests refused |

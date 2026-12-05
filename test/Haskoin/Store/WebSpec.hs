@@ -4,6 +4,8 @@
 module Haskoin.Store.WebSpec (spec) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
@@ -50,6 +52,7 @@ import Haskoin.Store.Web
     decodeTxBody,
     logIt,
     newDated,
+    onChange,
     readBounded,
     readNat,
     shortBalNetwork,
@@ -192,6 +195,24 @@ bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
 
 spec :: Spec
 spec = do
+  describe "the reports of the gauges" $
+    -- sent when they change, at most once a gap, and never while they stay
+    it "gives the first value at once, a change after the gap, and nothing while it stays" $ do
+      v <- newTVarIO (0 :: Int)
+      sent <- newIORef []
+      withAsync (onChange 200000 (readTVar v) (\x -> modifyIORef' sent (x :))) $ \_ -> do
+        threadDelay 100000
+        first <- readIORef sent
+        -- two changes within the gap are one, given at its end
+        atomically (writeTVar v 1)
+        atomically (writeTVar v 2)
+        threadDelay 50000
+        within <- readIORef sent
+        threadDelay 300000
+        after' <- readIORef sent
+        threadDelay 500000
+        still <- readIORef sent
+        (first, within, after', still) `shouldBe` ([0], [0], [2, 0], [2, 0])
   describe "the Date header" $
     -- no thread makes it: the first response of each second does
     it "is the date of the response's second, made again in the next second" $ do
