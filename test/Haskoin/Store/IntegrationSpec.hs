@@ -150,10 +150,15 @@ import Haskoin.Store.Common (StoreEvent (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
+    BlockHealth (..),
     BlockRef (..),
+    DatabaseHealth (..),
     Event (..),
     EventCommand (..),
     Except (..),
+    HealthCheck (..),
+    MempoolHealth (..),
+    NodeHealth (..),
     RawResult (..),
     SerialList (..),
     TokenBalance (..),
@@ -161,6 +166,7 @@ import Haskoin.Store.Data
     TxRef (..),
     Unspent (..),
     XPubBal (..),
+    following,
     scriptTokens,
   )
 import Haskoin.Store.Database.Query qualified as Q
@@ -247,7 +253,7 @@ chainSpec kind = do
     it "takes the kind of address of an xpub and ignores it, with one entry in the cache" deriveIgnoredTest
   it "refuses unknown parameters and values it cannot read" strictTest
   it "answers an error in JSON, whatever was asked for" errorFormatTest
-  it "answers the Haskell client of haskoin-store-data" clientTest
+  it "answers the Haskell client of haskoin-core" clientTest
   it "gives what it is posted to its node, and answers what the node said" publishTest
   it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
   when (kind == BitcoinCashNode) $
@@ -1752,7 +1758,7 @@ errorFormatTest env = do
     (code, kind, vary) `shouldBe` (404, "application/json", "Accept-Encoding")
     (body json ! "error") `shouldBe` String "not-found-or-invalid-arg"
 
--- | The client of haskoin-store-data reads what the server answers: values
+-- | The client of haskoin-core reads what the server answers: values
 -- in the JSON of the network, plain JSON, raw transactions, errors, and the
 -- lines of the events.
 clientTest :: Env -> IO ()
@@ -1790,22 +1796,16 @@ clientTest env = do
   map (.confirmed) balances.get `shouldBe` [100000]
   keys <- call (Client.GetXPubBalances x.spec.key DeriveNormal (NoCache False))
   sum (map (.balance.confirmed) keys.get) `shouldBe` 100000
-  -- the client of haskoin-store-data 5.0 reads the /health of 2.x, with
-  -- peers; the body is now that of the next haskoin-store-data, with the
-  -- node section ("Haskoin.Store.NodeHealth"). Until stage 6 takes it, the
-  -- body is read here as JSON, with the same facts the client checked
-  (_, health) <- getJSON env.plain "/health"
-  (health ! "blocks") ! "blocks" `shouldSatisfy` \case
-    Number n -> n > 0
-    _ -> False
-  -- the store follows its node, linked by its RPC and its socket
-  forM_ ["rpc", "zmq", "following"] $ \k -> (health ! "node") ! k `shouldBe` Bool True
+  -- the health, as the client of haskoin-core reads it
+  health <- call Client.GetHealth
+  health.blocks.blocks `shouldSatisfy` (> 0)
+  -- the store follows its node, linked by its RPC and its socket, and does
+  -- not run it
+  fmap (\n -> (n.rpc, n.zmq, following n, n.embedded)) health.node `shouldBe` Just (True, True, True, False)
   -- the mempool says how it stands in booleans
-  (health ! "mempool") ! "primed" `shouldSatisfy` \case
-    Bool _ -> True
-    _ -> False
+  fmap (.primed) health.mempool `shouldSatisfy` isJust
   -- the database is in the check, with what RocksDB said at its last poll
-  (health ! "database") ! "background-errors" `shouldBe` Number 0
+  fmap (.errors) health.database `shouldBe` Just 0
   -- an error comes back as the error that it is
   unknown <- Client.apiCall conf (Client.GetTx (TxHash (sha256 ("nothing" :: C8.ByteString))))
   either Just (const Nothing) unknown `shouldBe` Just ThingNotFound
@@ -2311,7 +2311,7 @@ multisigTest env = do
 -- not take them for forged. A forged spend of the tokens is refused.
 --
 -- Then the four endpoints of tokens answer, through the client of
--- haskoin-store-data: the token balance of the address that holds them,
+-- haskoin-core: the token balance of the address that holds them,
 -- the holders, the unspent outputs and the transactions of the category,
 -- first with both transactions in the mempool, then confirmed by a block.
 -- Both outputs hold 1000 tokens at the same address, so its balance has

@@ -52,7 +52,7 @@
 -- * __The chain and the node are read through two records.__ What the
 --   server reads of the chain that the store follows comes through
 --   t'ChainView', and what @\/health@ says of the node that the store
---   follows and of the mirror of its mempool through t'NodeHealth'. Both
+--   follows and of the mirror of its mempool through t'HealthReads'. Both
 --   are built in "Haskoin.Store.Manager.Node", so that a test of the server
 --   gives its own.
 --
@@ -164,7 +164,6 @@ import Data.Aeson.Encoding
     list,
     unsafeToEncoding,
   )
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -213,6 +212,7 @@ import Database.RocksDB
     getProperty,
   )
 import Haskoin.Address
+import Haskoin.Bitcoind.Rpc (RpcConfig, RpcError (..), call, sendRawTransaction)
 import Haskoin.Block qualified as H
 import Haskoin.Crypto.Keys
 import Haskoin.Network
@@ -252,10 +252,9 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Manager
-import Haskoin.Store.NodeHealth (NodeHealth (..), healthBody, healthOK)
-import Haskoin.Store.NodeRpc (nodeOptions, unixSocketManager)
-import Haskoin.Store.NodeRpc qualified as NodeRpc
-import Haskoin.Store.Startup (explainListen, redisProblem)
+import Haskoin.Store.NodeHealth (HealthReads (..))
+import Haskoin.Store.Node.Rpc (describeCallFailure, parseRpcUrl, rpcServerTimeout)
+import Haskoin.Store.Startup (StartupError (..), explainListen, redisProblem)
 import Haskoin.Store.Web.Admission
   ( Admission,
     Aside (..),
@@ -323,7 +322,10 @@ import Network.HTTP.Types
     statusIsClientError,
     statusIsServerError,
   )
-import Network.Socket (SockAddr (SockAddrUnix), Socket)
+import Network.HTTP.Client (ManagerSettings (..), defaultManagerSettings)
+import Network.HTTP.Client.Internal (socketConnection)
+import Network.Socket (Family (AF_UNIX), SockAddr (SockAddrUnix), Socket, SocketType (Stream))
+import Network.Socket qualified as Socket
 import Network.Wai
   ( Application,
     Middleware,
@@ -501,9 +503,9 @@ data WebState = WebState
     metrics :: !(Maybe WebMetrics),
     -- | HTTP session for price requests
     session :: !Wreq.Session,
-    -- | HTTP session for the RPC of the node: 'session', or one that goes
-    -- through 'nodeRpcSocket'
-    nodeSession :: !Wreq.Session,
+    -- | the RPC of the node, from 'nodeRpc' and 'nodeRpcSocket'
+    -- ('Haskoin.Store.Node.Rpc.parseRpcUrl'), to publish through
+    nodeRpcConfig :: !(Maybe RpcConfig),
     -- | result of the latest health check
     health :: !(TVar HealthCheck),
     -- | the queries to answer with, the cache included ('xpubQuery'): those
@@ -783,7 +785,9 @@ serveWeb config serve = do
   ticker <- newTVarIO HashMap.empty
   metrics <- mapM createMetrics config.stats
   session <- Wreq.Session.newAPISession
-  nodeSession <- maybe (return session) (NodeRpc.nodeSession . Just) config.nodeRpcSocket
+  nodeRpcConfig <-
+    forM config.nodeRpc $ \url ->
+      either (throwIO . StartupError) return (parseRpcUrl url config.nodeRpcSocket)
   first <- runHealthCheck
   health <- newTVarIO first
   -- A member of a fleet takes no turn before its store is known to be
@@ -1108,7 +1112,7 @@ guarded st r = r {handler = \req -> r.handler req `catchAny` answer req}
 -- answered 410, Gone, with the transaction that replaced it and the height
 -- of its block, where one that never was is 404.
 --
--- The errors of the API are those of haskoin-store-data, whose client
+-- The errors of the API are those of "Haskoin.Store.Data", whose client
 -- reads them. This one is not among them yet, so it is answered here, in
 -- the same form: the client takes it for an error it does not know.
 data Gone = Gone !TxHash !Replaced
@@ -2035,38 +2039,43 @@ handlePostTx st (PostTx tx) =
 -- mempool was sent; one that it has in its chain (\"already in block
 -- chain\", \"outputs already in utxo set\") is its refusal, in its words, as
 -- 'Haskoin.Store.Mirror.Node.sendBack' takes it.
-sendNode :: WebState -> String -> Tx -> IO Publish.Direct
-sendNode st url tx =
-  tryAny (Wreq.Session.postWith nodeOptions st.nodeSession url body) >>= \case
-    Left e -> unheard (cs (show e))
-    Right r -> case A.decode (r ^. Wreq.responseBody) >>= answer of
-      Nothing -> unheard ("HTTP " <> cs (show (r ^. Wreq.responseStatus . Wreq.statusCode)))
-      Just Nothing -> return Publish.Sent
-      Just (Just why)
-        | inMempool (T.toLower why) -> return Publish.Sent
-        | otherwise -> return (Publish.Declined why)
+--
+-- The call is given the time that the node gives a request of its own
+-- ('Haskoin.Store.Node.Rpc.rpcServerTimeout'). A node that is starting
+-- (@RPC_IN_WARMUP@) has refused nothing: it is 'Publish.Unavailable' too.
+-- A refusal of the call itself, such as a 403 of a node whose
+-- @-rpcwhitelist@ leaves out @sendrawtransaction@, is logged with what to
+-- do ('Haskoin.Store.Node.Rpc.describeCallFailure').
+sendNode :: WebState -> RpcConfig -> Tx -> IO Publish.Direct
+sendNode st rpc tx =
+  timeout rpcServerTimeout (call rpc (sendRawTransaction tx)) >>= \case
+    Nothing ->
+      unheard ("no answer to sendrawtransaction within " <> cs (show (rpcServerTimeout `div` 1000000)) <> " s")
+    Just (Right _) -> return Publish.Sent
+    Just (Left (RpcNodeError _ why))
+      | inMempool (T.toLower why) -> return Publish.Sent
+      | otherwise -> return (Publish.Declined why)
+    Just (Left e) -> unheard (describeCallFailure ["sendrawtransaction"] e)
   where
     inMempool w = "already" `T.isInfixOf` w && not (any (`T.isInfixOf` w) ["chain", "utxo"])
-    body =
-      A.object
-        [ "jsonrpc" .= ("1.0" :: Text),
-          "id" .= ("haskoin-store" :: Text),
-          "method" .= ("sendrawtransaction" :: Text),
-          "params" .= [encodeHex (runPutS (serialize tx))]
-        ]
-    -- the error of the answer if it has one, nothing if it has a result
-    answer v = do
-      A.Object top <- Just v
-      case KeyMap.lookup "error" top of
-        Just (A.Object e) | Just (A.String why) <- KeyMap.lookup "message" e -> Just (Just why)
-        Just A.Null | KeyMap.member "result" top -> Just Nothing
-        Nothing | KeyMap.member "result" top -> Just Nothing
-        _ -> Nothing
     unheard why = do
       logWarn
         (withSource "Publish" st.config.logger)
         ("The node did not answer for a transaction posted to the store: " <> why)
       return Publish.Unavailable
+
+-- | Settings of an HTTP client whose every connection goes to a Unix
+-- socket, whatever host and port the URL names: for a client of a web
+-- server that listens on one (@--socket@), as the tests of the store and
+-- its benchmark reach it.
+unixSocketManager :: FilePath -> ManagerSettings
+unixSocketManager path =
+  defaultManagerSettings
+    { managerRawConnection = return $ \_ _ _ -> do
+        s <- Socket.socket AF_UNIX Stream Socket.defaultProtocol
+        Socket.connect s (SockAddrUnix path) `onException` Socket.close s
+        socketConnection s 8192
+    }
 
 -- | Run a loop of the web server for as long as the server runs: an
 -- exception that it throws is logged as an error, and the loop starts again
@@ -2101,7 +2110,7 @@ reach misses up quick
 publishing :: WebState -> Publish.Publishing
 publishing st =
   Publish.Publishing
-    { direct = maybe (\_ -> return Publish.Unavailable) (sendNode st) st.config.nodeRpc,
+    { direct = maybe (\_ -> return Publish.Unavailable) (sendNode st) st.nodeRpcConfig,
       holds = fmap heldOf . st.query.getTxData,
       note = \level -> logAt level (withSource "Publish" st.config.logger)
     }
@@ -2734,12 +2743,12 @@ getBinfoActive st req = do
 
 -- | A kind of address to derive, as in the @derive@ parameter of the xpub
 -- endpoints, of the endpoints of Blockchain.info and of @\/events@: any of
--- the names of haskoin-store-data, normalised for the network
+-- the names of "Haskoin.Store.Data", normalised for the network
 -- ('networkDerive'). On a network without SegWit every name gives the
 -- legacy type, so the parameter does nothing there; a name that is none
 -- of them is refused on every network.
 --
--- The parser of haskoin-store-data refuses the SegWit types on such a
+-- The parser of "Haskoin.Store.Data" refuses the SegWit types on such a
 -- network, which is why the routes read the parameter with this one.
 readDerive :: Network -> Text -> Maybe DeriveType
 readDerive net t = networkDerive net <$> textToDeriveType t
@@ -3512,7 +3521,7 @@ handleBinfoBlockHeight st req =
 --
 -- The block is encoded without its transactions, which are the last thing
 -- in it, and they are put where the empty list was. Should the encoding of
--- haskoin-store-data come to end another way, the block is read and
+-- "Haskoin.Store.Data" come to end another way, the block is read and
 -- encoded whole, as it was before.
 binfoBlockPieces :: WebState -> Bool -> BlockData -> IO [Piece]
 binfoBlockPieces st numtxid b = do
@@ -3731,7 +3740,7 @@ handleBinfoSubsidy st _ =
         show $
           (/ (100 * 1000 * 1000 :: Double)) $
             fromIntegral $
-              H.computeSubsidy net (bn.height + 1)
+              computeSubsidy net (bn.height + 1)
 
 -- | Handler for @GET \/blockchain\/q\/addresstohash\/:addr@: hash160 of an address in hex.
 handleBinfoAddrToHash :: WebState -> Req -> IO Response
@@ -3854,19 +3863,20 @@ handleBinfoHashPubkey st req =
 -- = The node that the store follows
 --
 -- The @node@ section says how the store stands with the node that it
--- follows (t'Haskoin.Store.NodeHealth.NodeState'): whether its RPC
--- answers, whether its ZeroMQ messages arrive, whether it is out of its
--- initial block download, and whether the store follows its chain, with
--- why it stopped when it does not. A store whose node fails one of those
--- fails its health ('Haskoin.Store.NodeHealth.healthOK'). The body is
--- made in "Haskoin.Store.NodeHealth" ('healthBody').
+-- follows (t'Haskoin.Store.Data.NodeHealth'): whether its RPC answers
+-- (@rpc@), whether its ZeroMQ messages arrive (@zmq@), whether it is out
+-- of its initial block download (@synced@), and whether the store follows
+-- its chain (@following@), with why it stopped, in the follower's words,
+-- when it does not (@stop@). A store whose node fails one of those fails
+-- its health ('Haskoin.Store.Data.isOK'). The body is the JSON of
+-- t'HealthCheck' of haskoin-core.
 --
 -- Each request asks the store to look at its node
 -- ('Haskoin.Store.NodeHealth.asked'), and is answered without waiting for
 -- the look, from what the store knows: the RPC is connected if its last
 -- call answered. A call is given the time that the node gives a request
 -- of its own, thirty seconds (@-rpcservertimeout@,
--- 'Haskoin.Store.rpcServerTimeout'), so a node that hangs is said to be
+-- 'Haskoin.Store.Node.Rpc.rpcServerTimeout'), so a node that hangs is said to be
 -- disconnected by the requests that come that long after the first. The
 -- health that the web server works out by its clock asks nothing of the
 -- node (docs\/node.md).
@@ -3884,13 +3894,12 @@ pathHealth :: WebState -> Route
 pathHealth st =
   route (renderStdMethod (resourceMethod proxy)) (capturePath proxy) [] $ \_ -> do
     h <- handleHealth st GetHealth
-    node <- st.config.store.nodeHealth.node
     let (status, extra)
-          | not (healthOK h node) = (status503, [("Retry-After", "5")])
+          | not (isOK h) = (status503, [("Retry-After", "5")])
           | h.redis == Just False = (status503, [("Retry-After", "5"), ("Haskoin-Degraded", "redis")])
           | otherwise = (status200, [])
     return $
-      responseLBS status ((hContentType, "application/json") : extra) (A.encode (healthBody h node))
+      responseLBS status ((hContentType, "application/json") : extra) (A.encode h)
   where
     proxy = Proxy :: Proxy GetHealth
 
@@ -3908,21 +3917,21 @@ handleHealth st _ =
     up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
     mempool <- atomically st.config.store.nodeHealth.mempool
-    consensus <- atomically st.config.store.nodeHealth.consensus
+    node <- st.config.store.nodeHealth.node
     -- Redis is mandatory: the answer always says whether it answers. The
     -- database is read every five seconds by a thread of its own
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
-    -- How the store stands with the mempool of its node, and whether the
-    -- store follows its chain, are what the parts that take them from the
-    -- node say now (t'NodeHealth'): a stop fails the health at once, not
-    -- at the next check by the clock.
-    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, peers, network, version, time, warnings} = h
+    -- How the store stands with its node and with the mempool of its
+    -- node are what the parts that take them from the node say now
+    -- (t'HealthReads'): a stop of the follower fails the health at once,
+    -- not at the next check by the clock.
+    let HealthCheck {blocks, lastBlock, lastTx, pendingTxs, network, version, time} = h
     return
       HealthCheck
         { redis = Just up,
           database = Just database,
           mempool = Just mempool,
-          consensus = Just consensus,
+          node = Just node,
           ..
         }
 
@@ -3986,7 +3995,9 @@ healthCheck cfg = do
   lastBlock <- lastBlockHealthCheck cfg.store.chainView cfg.limits
   lastTx <- lastTxHealthCheck cfg
   pendingTxs <- pendingTxsHealthCheck cfg
-  consensus <- atomically cfg.store.nodeHealth.consensus
+  -- what the store last heard of its node: the state of its link and of
+  -- its follower, with no call to the node
+  node <- cfg.store.nodeHealth.node
   time <- round <$> getPOSIXTime
   return
     HealthCheck
@@ -3997,15 +4008,7 @@ healthCheck cfg = do
         redis = Nothing,
         database = Nothing,
         mempool = Nothing,
-        -- Stage 6 removes these three, which the present HealthCheck
-        -- forces and the next one lacks: the store has no peer, the stop
-        -- of the follower is @following@ of the @node@ section (kept here
-        -- so that 'isOK' fails while the store does not follow its node),
-        -- and nothing is warned of. None is in the body of /health
-        -- ('healthBody').
-        peers = CountHealth {count = 0, min = 0},
-        consensus = Just consensus,
-        warnings = [],
+        node = Just node,
         ..
       }
 
@@ -4368,7 +4371,10 @@ ailments h =
   T.intercalate ", " . concat $
     [ [shown (h.blocks.headers - h.blocks.blocks) <> " blocks behind the headers" | not (isOK h.blocks)],
       [shown h.lastBlock.age <> " seconds since the last block" | not (isOK h.lastBlock)],
-      ["not following its node" | Just c <- [h.consensus], not c.sound]
+      ["its node's RPC does not answer" | Just n <- [h.node], not n.rpc],
+      ["its node's ZeroMQ messages do not arrive" | Just n <- [h.node], not n.zmq],
+      ["its node is in its initial block download" | Just n <- [h.node], not n.synced],
+      ["not following its node: " <> why | Just n <- [h.node], Just why <- [n.stop]]
     ]
   where
     shown :: (Show a) => a -> Text

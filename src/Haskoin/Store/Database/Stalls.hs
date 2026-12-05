@@ -31,7 +31,7 @@
 -- * 'watchStalls' reads RocksDB's properties every few seconds, logs when
 --   writes start to be delayed or stopped and when they recover, keeps the
 --   state for @\/health@, and sends it to StatsD. The state is that of the
---   check of the database of haskoin-store-data
+--   check of the database of haskoin-core
 --   ('Haskoin.Store.Data.DatabaseHealth'): beside the writes, the
 --   compactions and flushes running, the tables in memory waiting for a
 --   flush, the size of the files and the errors in the background, which

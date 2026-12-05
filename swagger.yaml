@@ -428,7 +428,7 @@ paths:
                   ok: true
                   max: 100
                   count: 0
-                  text: 0 transactions asked of peers are still to come, within the 100 allowed.
+                  text: 0 transactions are waiting to be imported, within the 100 allowed.
                 version: *version
                 last-tx:
                   ok: true
@@ -473,8 +473,8 @@ paths:
                   ok: true
                   text: >-
                     The node answers its RPC. Its ZeroMQ messages arrive. It is out of
-                    its initial block download. The store follows its chain. The node
-                    runs apart from the store.
+                    its initial block download. The store follows the node's chain. The
+                    node runs apart from the store.
                 time: '2021-06-14 10:21:43 UTC'
         '503':
           description: unavailable
@@ -505,7 +505,7 @@ paths:
                   ok: true
                   max: 100
                   count: 0
-                  text: 0 transactions asked of peers are still to come, within the 100 allowed.
+                  text: 0 transactions are waiting to be imported, within the 100 allowed.
                 version: *version
                 last-tx:
                   ok: true
@@ -554,8 +554,8 @@ paths:
                   text: >-
                     The node does not answer its RPC: the store can read nothing more
                     from it until it does. Its ZeroMQ messages arrive. It is out of its
-                    initial block download. The store follows its chain. The node runs
-                    apart from the store.
+                    initial block download. The store follows the node's chain. The node
+                    runs apart from the store.
                 time: '2021-06-14 10:21:43 UTC'
 
   '/address/{address}/transactions':
@@ -6944,8 +6944,14 @@ components:
             zmq:
               type: boolean
               description: |
-                Whether the server is subscribed to the ZeroMQ messages of the
-                node. Without them it may miss new blocks and transactions.
+                Whether the server's subscription to the ZeroMQ messages of the
+                node is connected, and nothing else. Without it the server may
+                miss new blocks and transactions. A gap in the messages, which the
+                server sees by their counters, does not make it false: the server
+                reads the node's mempool again, which `dirty` of `mempool` shows
+                while it lasts (a fact, which does not decide `ok`), and asks the
+                node for its best block again, which the check `blocks` shows
+                until the blocks are in.
             synced:
               type: boolean
               description: |
@@ -6998,7 +7004,7 @@ components:
         pending-txs:
           description: |
             Transactions of the node's mempool that the server asked the node
-            for, in a fetch that is not answered yet. It does not decide `ok` of the
+            for, and has not imported yet. It does not decide `ok` of the
             server.
           allOf:
             - $ref: '#/components/schemas/MaxHealth'

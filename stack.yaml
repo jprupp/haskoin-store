@@ -5,7 +5,6 @@ ghc-options:
   # loops already use loopForever, which stays flat in any monad; this keeps
   # any loop that still goes through a dictionary from leaking too.
   haskoin-store: -fspecialise-aggressively -fexpose-all-unfoldings
-  haskoin-store-data: -fspecialise-aggressively -fexpose-all-unfoldings
   nqe: -fspecialise-aggressively -fexpose-all-unfoldings
 nix:
   packages:
@@ -25,8 +24,8 @@ extra-deps:
   - base16-2.0
   - hashtables-1.4.2
   - statsd-rupp-0.6.0
-  # secp256k1-haskell with ElligatorSwift for BIP 324, as haskoin-core
-  # takes it
+  # haskoin-core 4.0.0 needs secp256k1-haskell 3.1.1 or later, which the
+  # snapshot does not have yet
   - secp256k1-haskell-3.1.1
   # rocksdb-haskell-jprupp 2.8.1, not on Hackage yet (branch sst-ingest):
   # table files written apart and ingested, for the load of the bootstrap
@@ -37,14 +36,13 @@ extra-deps:
   - rocksdb-query-0.7.0
   - nqe-0.7.0
   - podman-test-0.1.0
-  # haskoin-core 4.0.0 and haskoin-store-data 5.0.0 are not on Hackage
-  # yet: these commits of their repositories stand in for them, and each
-  # must become its Hackage release (haskoin-core-4.0.0,
-  # haskoin-store-data-5.0.0) before this package is released.
+  # haskoin-core 4.0.0 (branch haskoin-lite), which holds the data types
+  # and the client of the API and the clients of the node's RPC and ZeroMQ,
+  # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
+  # released on Hackage, and put here in place of the commit, before this
+  # package is released.
   - github: jprupp/haskoin-core
-    commit: 2da7e4e83471524b56b25fbc891300c381a1502f
-  - github: jprupp/haskoin-store-data
-    commit: 171a077115b13c8754bbf86f9341cd0a8dafdcba
+    commit: ad6fe0b9e774fba70b74f192442713044dd3fb03
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every

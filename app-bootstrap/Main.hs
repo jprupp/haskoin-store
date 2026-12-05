@@ -25,6 +25,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (intercalate)
 import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
+import Data.Text qualified as T
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCoinsOf, nodeFlush, nodeLogPath)
@@ -43,7 +44,7 @@ import Haskoin.Store.Settled.Build.Spenders (Spent (..), SpendersCost (..))
 import Haskoin.Store.Settled.Build.Txids (TxidsCost (..))
 import Haskoin.Store.Settled.Build.Txids qualified as Txids
 import System.Directory (canonicalizePath)
-import Haskoin.Store.NodeRpc (nodeSession)
+import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Options.Applicative
 import System.Environment (getEnvironment)
 import System.Exit (exitFailure)
@@ -206,27 +207,27 @@ main = do
     Left e -> hPutStrLn stderr ("Bad environment variable " <> e) >> exitFailure
     Right parser -> pure parser
   opts <- execParser (info (parser <**> helper) (fullDesc <> progDesc "Bootstrap a Haskoin Store from a node"))
-  session <- nodeSession opts.rpcSocket
   costs <- newIORef []
   scans <- newIORef Nothing
   -- the lines of --bench on the threads of the steps after the scan
   threads <- newIORef []
   url <-
     maybe (stop "--node-rpc (or NODE_RPC) is needed: the bootstrap reads the files of a running node") pure opts.rpc
+  rpc <- either (stop . T.unpack) pure (parseRpcUrl url opts.rpcSocket)
   -- The chain of the node, before its files are read
   best <-
-    nodeBestBlock session url >>= \case
+    nodeBestBlock rpc >>= \case
       Right hash -> pure hash
       Left e -> stop ("The node did not name its best block: " <> e)
   -- A node's folder, read in place: checked to be the node's, as the store
   -- checks it, and the node made to flush once the steps have read it
-  logPath <- nodeLogPath session url >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
+  logPath <- nodeLogPath rpc >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
   source <-
     locateFiles Ask {network = opts.net, logPath, blocksFolder = opts.nodeBlocks} best >>= \case
       Share shared -> do
         blocks <- canonicalizePath shared.blocks
         index <- canonicalizePath shared.index
-        pure (NodeFolder SharedFolder {blocks, index} (nodeFlush session url))
+        pure (NodeFolder SharedFolder {blocks, index} (nodeFlush rpc))
       decision -> stop (describeDecision decision)
   let base = opts.dir </> opts.net.name
       settings =
@@ -240,7 +241,7 @@ main = do
             memory = opts.memory,
             margin = opts.margin,
             bestBlock = Just best,
-            nodeCoins = Just (nodeCoinsOf session url),
+            nodeCoins = Just (nodeCoinsOf rpc),
             keepTemporary = opts.keep
           }
       say = hPutStrLn stderr

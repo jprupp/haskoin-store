@@ -86,12 +86,12 @@ there, and the JSON is as it was. A client that does not know the field
 ignores it.
 
 **The Haskell types do not.** The tokens are in the script field, which
-the types carry already, and haskoin-store-data 4.0's `scriptTokens`
-reads them. So the types keep their binary encoding, which the store
+the types carry already, and `scriptTokens` of `Haskoin.Store.Data`
+(haskoin-core) reads them. So the types keep their binary encoding, which the store
 writes in its database and its caches. Nothing that builds them changes.
 
 The new `TokenBalance` type and the requests of the new endpoints are in
-haskoin-store-data 4.0 too.
+`Haskoin.Store.Data` and `Haskoin.Store.WebClient` too.
 
 ## Database
 
@@ -170,11 +170,13 @@ joins them again. The reason is Lua, whose numbers are exact only up to
 
 ## Where it stands
 
-All of it ships in **haskoin-store 2.0.0** and later, with haskoin-core 3.0
-and haskoin-store-data 4.0 or later:
+All of it ships in **haskoin-store 2.0.0** and later. The types and the
+client were then in a package of their own; they are in haskoin-core from
+its version 4.0.0:
 
 - **The JSON and the types**: the `token` field, `TokenBalance` and the
-  requests of the new endpoints, in haskoin-store-data.
+  requests of the new endpoints, in `Haskoin.Store.Data` and
+  `Haskoin.Store.WebClient`.
 - **The database**: the four column families. The import of a
   block writes them and a revert takes them out
   (`Haskoin.Store.Logic`). The four endpoints read them.
@@ -182,7 +184,7 @@ and haskoin-store-data 4.0 or later:
   and the endpoints with the pool on top. Two tests cover it. The test
   of the pool holds the script to a model over random histories. An
   integration test on a regtest chain of Bitcoin Cash Node asks the four
-  endpoints through the client of haskoin-store-data, with the
+  endpoints through the client of haskoin-core, with the
   transactions in the mempool and then confirmed.
 
 ## Not done

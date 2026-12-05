@@ -66,7 +66,7 @@
 --
 -- These stop the following, log an error, and fail @\/health@: its @node@
 -- section says @following@ false, and why in @stop@
--- ('Haskoin.Store.NodeHealth.NodeState'):
+-- ('Haskoin.Store.Data.NodeHealth'):
 --
 -- * the node's best chain leaves the settled block;
 -- * the node gives bytes that do not hash to the block asked for, or its
@@ -104,7 +104,6 @@ module Haskoin.Store.Follower
     filesFolded,
     followerRefuse,
     followerAccept,
-    followerConsensus,
     followerSynced,
     followerBehind,
     followerReverted,
@@ -164,7 +163,7 @@ import Haskoin.Store.BlockStore.Import
   )
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common (StoreEvent (..), StoreRead (..))
-import Haskoin.Store.Data (BlockData (..), ConsensusHealth (..), RefusalHealth (..), UnixTime)
+import Haskoin.Store.Data (BlockData (..), UnixTime)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool)
 import Haskoin.Store.Database.Query.Settled (layeredRead)
@@ -626,23 +625,6 @@ followerAccept self =
       say self LevelWarn "The node can be followed: following it"
     _ -> return ()
 
--- | Whether the follower is stopped, and why, in the @consensus@ field
--- that the present t'Haskoin.Store.Data.HealthCheck' forces: not sound
--- while the follower is stopped. @\/health@ no longer shows that field
--- ('Haskoin.Store.NodeHealth.healthBody'); stage 6, which takes the next
--- haskoin-store-data, removes it, and @following@ of the @node@ section
--- says the same.
-followerConsensus :: Follower -> STM ConsensusHealth
-followerConsensus self =
-  readTVar self.stopped >>= \case
-    Nothing -> return ConsensusHealth {sound = True, lastRefusal = Nothing}
-    Just s ->
-      return
-        ConsensusHealth
-          { sound = False,
-            lastRefusal = Just RefusalHealth {hash = s.hash, height = s.height, reason = s.reason, time = s.time}
-          }
-
 -- | Whether the best block of the database is the node's best block, as
 -- the follower last heard it: never before it first asked the node.
 followerSynced :: Follower -> IO Bool
@@ -754,10 +736,11 @@ walking self since =
 -- store's own chain: its settled files up to the fold height, and its
 -- database above ("Haskoin.Store.Database.Query.Settled").
 --
--- The searches halve on the heights of the store's chain as those of
--- haskoin-core halve on the header chain (@binSearch@ of
--- "Haskoin.Block.Headers"): the times of blocks are not in order, so a
--- search finds a block of the right time, not always the first one.
+-- The searches halve on the heights of the store's chain, as those of
+-- haskoin-core 3 halved on its header chain (@binSearch@ of
+-- @Haskoin.Block.Headers@, gone since haskoin-core 4): the times of blocks
+-- are not in order, so a search finds a block of the right time, not
+-- always the first one.
 followerChainView :: DatabaseReader -> Follower -> ChainView
 followerChainView db self = storeChainView db (readTVarIO self.nodeBest)
 

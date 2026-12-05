@@ -63,14 +63,16 @@
 -- store needs ('checkNode'). Bytes that do not hash to the block asked for
 -- are refused where the block is read ("Haskoin.Store.Follow").
 --
--- = What moves to haskoin-core
+-- = The clients of haskoin-core
 --
--- The calls here are written on the store's HTTP client of the RPC
--- ("Haskoin.Store.NodeRpc") and its subscriber of ZeroMQ
--- ("Haskoin.Store.NodeZmq"). Both are to be replaced by the clients of
--- haskoin-core (@Haskoin.Bitcoind.Rpc@, @Haskoin.Bitcoind.Zmq@), whose
--- answers have the same names: the fields of t'ChainInfo' and the
--- check of the node's user agent are theirs.
+-- The calls are those of the client of the JSON-RPC of haskoin-core
+-- ("Haskoin.Bitcoind.Rpc"), each a typed method, sent in batches
+-- ('rpcBatch'), with the bound of a call and the state of the link added
+-- here. The methods that haskoin-core lacks, and the list of all the
+-- methods that the store calls, are in "Haskoin.Store.Node.Rpc". What the
+-- node publishes is read by the subscriber of haskoin-core
+-- ("Haskoin.Bitcoind.Zmq"), and said to the store in its own words
+-- ('Heard', 'hearNode').
 module Haskoin.Store.Node.Link
   ( -- * The link
     LinkConfig (..),
@@ -79,17 +81,22 @@ module Haskoin.Store.Node.Link
     NodeDown (..),
 
     -- * Calls
-    rpcCalls,
+    rpcBatch,
     rpcCall,
-    ChainInfo (..),
     chainInfo,
     bestSeen,
     seenOf,
     headerAt,
     hashesAt,
+    unexpected,
 
     -- * The node to follow
     checkNode,
+
+    -- * What the node publishes
+    Heard (..),
+    hearNode,
+    ZmqEnded (..),
 
     -- * Sessions
     keepLinked,
@@ -102,62 +109,93 @@ module Haskoin.Store.Node.Link
 where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (race)
 import Control.Concurrent.STM
   ( STM,
     TVar,
     atomically,
     check,
+    flushTQueue,
     modifyTVar',
+    newTQueueIO,
     newTVarIO,
+    readTQueue,
     readTVar,
     readTVarIO,
+    writeTQueue,
     writeTVar,
   )
 import Control.Exception (Exception, throwIO)
 import Control.Monad (forever, unless, when)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString (ByteString)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
-import Data.Serialize (decode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Void (Void, absurd)
 import Haskoin
   ( BlockHash,
     BlockHeader,
     BlockHeight,
     Network (..),
+    TxHash,
     blockHashToHex,
-    decodeHex,
     headerHash,
-    hexToBlockHash,
+  )
+import Haskoin.Bitcoind.Endpoint (Endpoint)
+import Haskoin.Bitcoind.Rpc
+  ( Batch,
+    ChainInfo (..),
+    HeaderInfo (..),
+    Method,
+    NetworkInfo (..),
+    NodeKind (..),
+    RpcConfig,
+    RpcError (..),
+    getBestBlockHash,
+    getBlockHash,
+    getBlockHeader,
+    getBlockHeaderInfo,
+    getBlockchainInfo,
+    getNetworkInfo,
+    nodeKindOf,
+    one,
+    runBatch,
+  )
+import Haskoin.Bitcoind.Rpc.Protocol (batchCalls)
+import Haskoin.Bitcoind.Zmq
+  ( Continuity (..),
+    Message (..),
+    Notice (..),
+    SequenceChange,
+    Topic (..),
+    ZmqEvent (..),
+    describeZmqEnd,
+    zmqConnect,
   )
 import Haskoin.Store.Exception (finally, tryAny)
 import Haskoin.Store.Follow (Seen (..))
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.NodeRpc (RpcFailure (..), nodeAnswers, nodeSession)
-import Haskoin.Store.NodeZmq (Heard, ZmqAddress, hearNode)
-import Network.Wreq.Session (Session)
+import Haskoin.Store.Node.Rpc (RpcFailure (..), describeCallFailure)
 import System.Timeout (timeout)
 
 -- | What the link needs.
 data LinkConfig = LinkConfig
   { net :: !Network,
-    -- | the URL of the RPC, with its user and password
-    url :: !String,
-    -- | a Unix socket that the requests of the RPC go through, if any
-    -- (@--node-rpc-socket@)
-    socket :: !(Maybe FilePath),
+    -- | where the node's RPC answers and with what credentials
+    -- (@--node-rpc@, @--node-rpc-socket@:
+    -- 'Haskoin.Store.Node.Rpc.parseRpcUrl')
+    rpc :: !RpcConfig,
     -- | where the node publishes
-    zmq :: !ZmqAddress,
+    zmq :: !Endpoint,
     -- | how long the link waits before it is tried again, while it is
     -- down, in microseconds: one second, as @bitcoin-cli -rpcwait@ (see
     -- the head of the module)
     rpcWait :: !Int,
     -- | how long a call of the RPC is given, in microseconds: the 30
     -- seconds of the node's @-rpcservertimeout@ (see the head of the
-    -- module)
+    -- module, and 'Haskoin.Store.Node.Rpc.rpcServerTimeout')
     rpcServerTimeout :: !Int,
     logger :: !Logger
   }
@@ -165,7 +203,6 @@ data LinkConfig = LinkConfig
 -- | The link to the node, and whether each connection is up now.
 data NodeLink = NodeLink
   { config :: !LinkConfig,
-    session :: !Session,
     -- | whether the last call of the RPC answered
     rpcUp :: !(TVar Bool),
     -- | whether the subscription is made
@@ -185,14 +222,13 @@ data NodeLink = NodeLink
 -- | A link that is down, until the first session.
 newNodeLink :: LinkConfig -> IO NodeLink
 newNodeLink config = do
-  session <- nodeSession config.socket
   rpcUp <- newTVarIO False
   zmqUp <- newTVarIO False
   synced <- newTVarIO False
   asked <- newTVarIO False
   probes <- newTVarIO 0
   ups <- newTVarIO 0
-  return NodeLink {config, session, rpcUp, zmqUp, synced, asked, probes, ups}
+  return NodeLink {config, rpcUp, zmqUp, synced, asked, probes, ups}
 
 -- | The node did not answer a call within 'rpcServerTimeout'.
 newtype NodeDown = NodeDown Text
@@ -200,140 +236,97 @@ newtype NodeDown = NodeDown Text
 
 instance Exception NodeDown
 
--- | Calls of the RPC in one batch, each with its result or the error of
--- the node, within 'rpcServerTimeout'. A batch that gets no answer that
--- can be read, or none in time, marks the RPC down and throws; one that
--- does marks it up.
-rpcCalls :: NodeLink -> [(Text, [A.Value])] -> IO [Either A.Value A.Value]
-rpcCalls link calls = do
-  r <- tryAny (timeout link.config.rpcServerTimeout (nodeAnswers link.session link.config.url calls))
+-- | Calls of the RPC in one batch, within 'rpcServerTimeout', each with
+-- its result or the error that the node gave for it. A request that gets
+-- no answer that can be read, or none in time, marks the RPC down and
+-- throws: t'NodeDown' when the time ran out, t'RpcFailure' otherwise, with
+-- a sentence that names the methods asked
+-- ('Haskoin.Store.Node.Rpc.describeCallFailure'). One that does marks it
+-- up.
+--
+-- So a node that says no, to one call or to all, is believed, and a node
+-- that does not answer says nothing: a refusal of the whole request (a
+-- method that @-rpcwhitelist@ forbids, a wrong password, a node that is
+-- starting) is a failure of the link, whose log says which.
+rpcBatch :: NodeLink -> Batch a -> IO a
+rpcBatch link b = do
+  r <- timeout link.config.rpcServerTimeout (runBatch link.config.rpc b)
   case r of
-    Right (Just answers) -> atomically (writeTVar link.rpcUp True) >> return answers
-    Right Nothing -> down >> throwIO (NodeDown (T.unwords ["The node did not answer", names, "within", bound]))
-    Left e -> down >> throwIO e
+    Just (Right answers) -> atomically (writeTVar link.rpcUp True) >> return answers
+    Nothing -> down >> throwIO (NodeDown (T.unwords ["The node did not answer", names, "within", bound]))
+    Just (Left e) -> down >> throwIO (RpcFailure (describeCallFailure (map fst (batchCalls b)) e))
   where
     down = atomically (writeTVar link.rpcUp False)
-    names = T.intercalate ", " (map fst calls)
+    names = T.intercalate ", " (map fst (batchCalls b))
     bound = T.pack (show (link.config.rpcServerTimeout `div` 1000000)) <> " seconds"
 
--- | One call: its result, or the error of the node.
-rpcCall :: NodeLink -> Text -> [A.Value] -> IO (Either A.Value A.Value)
-rpcCall link name params =
-  rpcCalls link [(name, params)] >>= \case
-    [r] -> return r
-    _ -> throwIO (RpcFailure ("No answer to " <> T.unpack name))
+-- | One call: its result, or the error that the node gave for it.
+rpcCall :: NodeLink -> Method a -> IO (Either RpcError a)
+rpcCall link m = rpcBatch link (one m)
 
 -- | One call whose error is a failure.
-result :: NodeLink -> Text -> [A.Value] -> IO A.Value
-result link name params = rpcCall link name params >>= either (unexpected name) return
+result :: NodeLink -> Text -> Method a -> IO a
+result link name m = rpcCall link m >>= either (unexpected name) return
 
+-- | An answer of the node that the store cannot use, as a failure that
+-- names the method.
 unexpected :: (Show v) => Text -> v -> IO a
-unexpected name v = throwIO (RpcFailure ("Unexpected answer to " <> T.unpack name <> ": " <> take 200 (show v)))
-
--- | What @getblockchaininfo@ says that the store reads, with the names of
--- @Haskoin.Bitcoind.Rpc@ of haskoin-core.
-data ChainInfo = ChainInfo
-  { -- | @main@, @test@, @regtest@…
-    chain :: !Text,
-    blocks :: !BlockHeight,
-    headers :: !BlockHeight,
-    bestBlockHash :: !BlockHash,
-    initialBlockDownload :: !Bool,
-    pruned :: !Bool
-  }
-  deriving (Eq, Show)
+unexpected name v = throwIO (RpcFailure ("Unexpected answer to " <> name <> ": " <> T.pack (take 200 (show v))))
 
 -- | @getblockchaininfo@, whose answer also says whether the node is out
 -- of its initial block download ('synced').
 chainInfo :: NodeLink -> IO ChainInfo
 chainInfo link = do
-  v <- result link "getblockchaininfo" []
-  info <- maybe (unexpected "getblockchaininfo" v) return (readInfo v)
+  info <- result link "getblockchaininfo" getBlockchainInfo
   atomically (writeTVar link.synced (not info.initialBlockDownload))
   return info
-  where
-    readInfo = \case
-      A.Object o -> do
-        A.String chain <- KeyMap.lookup "chain" o
-        blocks <- number =<< KeyMap.lookup "blocks" o
-        headers <- number =<< KeyMap.lookup "headers" o
-        bestBlockHash <- hexToBlockHash =<< text =<< KeyMap.lookup "bestblockhash" o
-        A.Bool initialBlockDownload <- KeyMap.lookup "initialblockdownload" o
-        A.Bool pruned <- KeyMap.lookup "pruned" o
-        return ChainInfo {chain, blocks, headers, bestBlockHash, initialBlockDownload, pruned}
-      _ -> Nothing
 
-number :: (Integral n) => A.Value -> Maybe n
-number = \case
-  A.Number n | n >= 0 -> Just (round n)
-  _ -> Nothing
-
-text :: A.Value -> Maybe Text
-text = \case
-  A.String t -> Just t
-  _ -> Nothing
+-- | Whether an error is the node's word that it has no such block or
+-- transaction (@RPC_INVALID_ADDRESS_OR_KEY@, -5, in both nodes).
+notFound :: RpcError -> Bool
+notFound = \case
+  RpcNodeError (-5) _ -> True
+  _ -> False
 
 -- | What the node says of a block (@getblockheader@ with @verbose@):
--- 'Nothing' for a block that it does not have (@RPC_INVALID_ADDRESS_OR_KEY@,
--- -5, in both nodes).
+-- 'Nothing' for a block that it does not have.
 seenOf :: NodeLink -> BlockHash -> IO (Maybe Seen)
 seenOf link h =
-  rpcCall link "getblockheader" [A.String (blockHashToHex h), A.Bool True] >>= \case
-    Left e | code e == Just (-5) -> return Nothing
-    Right v | Just s <- readSeen v -> return (Just s)
-    other -> unexpected "getblockheader" other
-  where
-    readSeen = \case
-      A.Object o -> do
-        hash <- hexToBlockHash =<< text =<< KeyMap.lookup "hash" o
-        height <- number =<< KeyMap.lookup "height" o
-        A.Number c <- KeyMap.lookup "confirmations" o
-        return Seen {hash, height, onBest = c >= 1}
-      _ -> Nothing
-
--- | The hash of a block that an answer of this call is.
-hashIn :: Text -> A.Value -> IO BlockHash
-hashIn name v = maybe (unexpected name v) return (hexToBlockHash =<< text v)
-
--- | The code of an error of the node.
-code :: A.Value -> Maybe Int
-code = \case
-  A.Object o | Just (A.Number c) <- KeyMap.lookup "code" o -> Just (round c)
-  _ -> Nothing
+  rpcCall link (getBlockHeaderInfo h) >>= \case
+    Left e | notFound e -> return Nothing
+    Right i -> return (Just Seen {hash = i.hash, height = i.height, onBest = i.confirmations >= 1})
+    Left e -> unexpected "getblockheader" e
 
 -- | The node's best block (@getbestblockhash@), as the node says of it.
 -- The node may move between the two calls: what it says of the block is
 -- what the walk reads ("Haskoin.Store.Follow").
 bestSeen :: NodeLink -> IO Seen
 bestSeen link = do
-  best <- result link "getbestblockhash" [] >>= hashIn "getbestblockhash"
+  best <- result link "getbestblockhash" getBestBlockHash
   seenOf link best >>= \case
     Just s -> return s
     -- a block that the node named and then forgot: the node took it
     -- back, and its best block is one below
     Nothing -> bestSeen link
 
--- | The header of a block that the node has, with its height, if it has
--- it.
+-- | The header of a block that the node has, if it has it.
 headerAt :: NodeLink -> BlockHash -> IO (Maybe BlockHeader)
 headerAt link h =
-  rpcCall link "getblockheader" [A.String (blockHashToHex h), A.Bool False] >>= \case
-    Left e | code e == Just (-5) -> return Nothing
-    Right (A.String hex) | Just bytes <- decodeHex hex, Right header <- decode bytes -> return (Just header)
-    other -> unexpected "getblockheader" other
+  rpcCall link (getBlockHeader h) >>= \case
+    Left e | notFound e -> return Nothing
+    Right header -> return (Just header)
+    Left e -> unexpected "getblockheader" e
 
 -- | The hashes of the best chain at heights, in one batch, up to the first
 -- height that the node does not have (@RPC_INVALID_PARAMETER@, -8).
 hashesAt :: NodeLink -> [BlockHeight] -> IO [BlockHash]
-hashesAt link hs = do
-  answers <- rpcCalls link [("getblockhash", [A.Number (fromIntegral h)]) | h <- hs]
-  go answers
+hashesAt link hs = rpcBatch link (traverse (one . getBlockHash) hs) >>= go
   where
     go = \case
       [] -> return []
-      Right v : rest | Just h <- hexToBlockHash =<< text v -> (h :) <$> go rest
-      Left e : _ | code e == Just (-8) -> return []
-      other : _ -> unexpected "getblockhash" other
+      Right h : rest -> (h :) <$> go rest
+      Left (RpcNodeError (-8) _) : _ -> return []
+      Left e : _ -> unexpected "getblockhash" e
 
 -- | Whether the node is one that the store can follow: of the store's
 -- network, by its first block and by the node it is, and not pruned:
@@ -342,32 +335,134 @@ hashesAt link hs = do
 --
 -- The first block tells the main network from the test networks. Bitcoin
 -- and Bitcoin Cash share their first blocks, so the node is told by its
--- user agent too, as @nodeKindOf@ of haskoin-core reads it: @\/Satoshi:@
--- for Bitcoin Core, which a store of Bitcoin follows, and
+-- user agent too ('Haskoin.Bitcoind.Rpc.nodeKindOf'): @\/Satoshi:@ for
+-- Bitcoin Core, which a store of Bitcoin follows, and
 -- @\/Bitcoin Cash Node:@, which a store of Bitcoin Cash follows.
 checkNode :: NodeLink -> IO (ChainInfo, Maybe Text)
 checkNode link = do
   info <- chainInfo link
-  first <- result link "getblockhash" [A.Number 0] >>= hashIn "getblockhash"
-  agent <-
-    result link "getnetworkinfo" [] >>= \case
-      A.Object o | Just (A.String a) <- KeyMap.lookup "subversion" o -> return a
-      other -> unexpected "getnetworkinfo" other
+  first <- result link "getblockhash" (getBlockHash 0)
+  agent <- result link "getnetworkinfo" getNetworkInfo
   let net = link.config.net
-      cash = isJust net.cashAddrPrefix
-      kind
-        | "/Satoshi:" `T.isPrefixOf` agent = Just False
-        | "/Bitcoin Cash Node:" `T.isPrefixOf` agent = Just True
-        | otherwise = Nothing
+      wanted = if isJust net.cashAddrPrefix then BitcoinCashNode else BitcoinCore
   return . (info,) $
     if
       | first /= headerHash net.genesisHeader ->
           Just (T.unwords ["The node is on another network: its first block is", blockHashToHex first])
-      | kind /= Just cash ->
-          Just (T.unwords ["The node", agent, "is not a node of", T.pack net.name])
+      | nodeKindOf agent /= Just wanted ->
+          Just (T.unwords ["The node", agent.subversion, "is not a node of", T.pack net.name])
       | info.pruned ->
           Just "The node is pruned: it does not have every block that the store may need"
       | otherwise -> Nothing
+
+-- | What the store hears of its node.
+data Heard
+  = -- | the node took these transactions, or a block that became the tip
+    -- has them
+    HeardTxs ![TxHash]
+  | -- | a block became the tip of the node
+    HeardBlock !BlockHash
+  | -- | what the node published on @sequence@, in the order in which it
+    -- came: Bitcoin Core only, and only if it publishes that topic
+    -- (@-zmqpubsequence@) where it publishes the others
+    HeardSequence ![SequenceChange]
+  | -- | the node took a double-spend proof for this transaction of its
+    -- mempool (@hashds@): Bitcoin Cash Node only, and only if it publishes
+    -- that topic (@-zmqpubhashds@)
+    HeardProof !TxHash
+  | -- | the next message heard of this topic is its first since the
+    -- subscription was made: its counter can be any number, so what was
+    -- lost before it cannot show. Said once a topic in a subscription,
+    -- before the message (or the run of messages) that it comes with.
+    HeardFirst !ByteString
+  | -- | something may not have been heard: the subscription was just
+    -- made, or the counter of a topic skipped. Only a reading of the
+    -- mempool of the node brings back what was lost.
+    Missed
+  deriving (Eq, Show)
+
+-- | The subscription to the node ended, with how, as
+-- 'Haskoin.Bitcoind.Zmq.describeZmqEnd' says it.
+newtype ZmqEnded = ZmqEnded Text
+  deriving (Show)
+
+instance Exception ZmqEnded
+
+-- | What the reader of the socket hands to the thread that tells, in the
+-- order in which it came: a message, with before it what its counter
+-- says when it does not follow the last of its topic.
+data Item
+  = -- | the first message of a topic in the subscription comes next
+    FirstOf !ByteString
+  | -- | messages were lost, or the subscription was just made
+    Lost
+  | Body !Notice
+
+-- | Subscribe to the transactions and blocks of a node (@hashtx@,
+-- @hashblock@), to its changes of chain and mempool (@sequence@, which
+-- Bitcoin Cash Node does not have and does not publish), and to its
+-- double-spend proofs (@hashds@, which Bitcoin Core does not have), with
+-- the subscriber of haskoin-core ('Haskoin.Bitcoind.Zmq.zmqConnect'), and
+-- say what is heard. It does not return, and ends with t'ZmqEnded' when
+-- the connection does: the caller makes it again.
+--
+-- The ids of transactions are given together when they come together, at
+-- most a thousand at once: a block that becomes the tip publishes every
+-- transaction that it has, thousands in one go, and the path into the pool
+-- asks the pool about a thousand ids in one question, or about one. The
+-- changes of @sequence@ are given together the same way, and apart from
+-- the ids: each of the two is in the order in which it came, and a block
+-- or a loss comes after what came before it.
+--
+-- 'Missed' is said first, when the subscription is made
+-- ('Haskoin.Bitcoind.Zmq.Subscribed'), since what the node took before
+-- was not heard, and again whenever the counter of a topic skipped
+-- ('Haskoin.Bitcoind.Zmq.Skipped'). 'HeardFirst' comes before the first
+-- message of each topic ('Haskoin.Bitcoind.Zmq.FirstOfTopic'), whose
+-- counter has no last to follow. A message that cannot be read is
+-- counted by the subscriber, and said to nobody.
+hearNode :: Network -> Endpoint -> (Heard -> IO ()) -> IO a
+hearNode net address tell = do
+  queue <- newTQueueIO
+  let put = atomically . writeTQueue queue
+      deliver = \case
+        Subscribed -> put Lost
+        Received m -> do
+          case m.continuity of
+            FirstOfTopic -> put (FirstOf m.topic)
+            Skipped _ -> put Lost
+            Follows -> return ()
+          either (const (return ())) (put . Body) m.notice
+        Ended _ -> return ()
+      -- what waits, in the order in which it came: runs of transactions
+      -- and of changes of the sequence together, a block or a loss by
+      -- itself
+      batches :: IO Void
+      batches = forever $ do
+        first <- atomically (readTQueue queue)
+        -- what comes within a moment comes with it
+        threadDelay 20000
+        rest <- atomically (flushTQueue queue)
+        go [] [] (first : rest)
+      go txs evs [] = flush txs evs
+      go txs evs (item : items) = case item of
+        FirstOf t -> flush txs evs >> tell (HeardFirst t) >> go [] [] items
+        Body (TxHashNotice t)
+          | length txs >= 999 -> flush (t : txs) evs >> go [] [] items
+          | otherwise -> go (t : txs) evs items
+        Body (BlockHashNotice b) -> flush txs evs >> tell (HeardBlock b) >> go [] [] items
+        Body (DoubleSpendHashNotice t) -> flush txs evs >> tell (HeardProof t) >> go [] [] items
+        Body (SequenceNotice e)
+          | length evs >= 999 -> flush txs (e : evs) >> go [] [] items
+          | otherwise -> go txs (e : evs) items
+        Lost -> flush txs evs >> tell Missed >> go [] [] items
+        Body _ -> go txs evs items
+      flush txs evs = do
+        unless (null txs) (tell (HeardTxs (reverse txs)))
+        unless (null evs) (tell (HeardSequence (reverse evs)))
+  race batches (zmqConnect net address [HashTx, HashBlock, Sequence, HashDs] deliver) >>= \case
+    Left v -> absurd v
+    Right end -> throwIO (ZmqEnded (describeZmqEnd end))
 
 -- | Keep the link up, forever: run a session, and when it ends, say why
 -- (once for each time that the link goes down), wait 'rpcWait', and run
@@ -399,7 +494,7 @@ keepLinked link session = do
 -- does not return: it ends with an exception when the connection does.
 subscribe :: NodeLink -> (Heard -> IO ()) -> IO a
 subscribe link tell =
-  hearNode link.config.zmq heard `finally` atomically (writeTVar link.zmqUp False)
+  hearNode link.config.net link.config.zmq heard `finally` atomically (writeTVar link.zmqUp False)
   where
     -- the first thing heard is that nothing before was: the subscription
     -- is made

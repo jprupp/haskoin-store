@@ -27,7 +27,7 @@
 --   time ('Haskoin.Store.Follower.followerChainView', from the node and
 --   the store's own chain);
 --
--- * t'NodeHealth': what @\/health@ reports of the link to the node, the
+-- * t'HealthReads': what @\/health@ reports of the link to the node, the
 --   follower and the mirror of the mempool ('followHealth').
 --
 -- A store without a node to follow is refused at start ('nodeMode'),
@@ -58,7 +58,7 @@ import Haskoin (BlockHeight, Network (..), TxHash, headerHash)
 import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView)
 import Haskoin.Store.Common (StoreEvent)
-import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), TxData (..), confirmed)
+import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), NodeHealth (..), TxData (..), confirmed)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Views (retiredGenerations)
@@ -72,7 +72,6 @@ import Haskoin.Store.Follower
     filesFolded,
     followerAccept,
     followerChainView,
-    followerConsensus,
     followerRefuse,
     followerRelinkedSTM,
     followerRelocate,
@@ -84,6 +83,8 @@ import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Manager.Fleet (storeMember)
+import Haskoin.Bitcoind.Rpc (ChainInfo (..))
+import Haskoin.Bitcoind.Zmq (SequenceChange (..), parseZmqAddress)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Run
   ( RunConfig (..),
@@ -97,7 +98,7 @@ import Haskoin.Store.Mirror.Run
     withRunner,
   )
 import Haskoin.Store.Node.Link
-  ( ChainInfo (..),
+  ( Heard (..),
     LinkConfig (..),
     awaitDown,
     awaitProbe,
@@ -110,8 +111,8 @@ import Haskoin.Store.Node.Link
   )
 import Haskoin.Store.Node.Link qualified as Link
 import Haskoin.Store.Node.Locate (SharedFolder)
-import Haskoin.Store.NodeHealth (NodeHealth (..), NodeState (..))
-import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..), parseZmqAddress)
+import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Startup (StartupError (..))
 import NQE (Publisher)
 
@@ -125,7 +126,7 @@ data Started = Started
     -- ('Haskoin.Store.Follower.followerChainView')
     chainView :: !ChainView,
     -- | the health of these parts as @\/health@ reads it ('followHealth')
-    health :: !NodeHealth,
+    health :: !HealthReads,
     -- | the store as a member of its fleet ('storeMember')
     member :: !(Maybe Member)
   }
@@ -153,12 +154,12 @@ nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
   (Nothing, Just _) ->
     refuse "The ZeroMQ socket of the node (--node-zmq) is given without its RPC (--node-rpc): give both"
   (Just url, Just address) -> do
-    zmq <- either (refuse . T.pack) return (parseZmqAddress address)
+    rpc <- either refuse return (parseRpcUrl url cfg.followRpcSocket)
+    zmq <- either refuse return (parseZmqAddress (T.pack address))
     return
       LinkConfig
         { net = cfg.net,
-          url,
-          socket = cfg.followRpcSocket,
+          rpc,
           zmq,
           rpcWait = cfg.clocks.rpcWait,
           rpcServerTimeout = cfg.clocks.rpcServerTimeout,
@@ -296,11 +297,12 @@ withStoreNode cfg lc files redis db pub action = do
     blockEvent = \case
       BlockConnected _ -> True
       BlockDisconnected _ -> True
-      MempoolEvent _ -> False
+      TxAdded _ _ -> False
+      TxRemoved _ _ -> False
     -- a probe of @\/health@ that finds a best block that the follower does
     -- not know wakes it: how it follows a node in its initial download,
     -- which publishes no block
-    probed :: Follower -> Link.ChainInfo -> IO ()
+    probed :: Follower -> ChainInfo -> IO ()
     probed follower info = do
       known <- readTVarIO follower.nodeBest
       unless (fmap (headerHash . (.header)) known == Just info.bestBlockHash) $
@@ -323,38 +325,31 @@ anyM f = \case
 -- Redis, a mempool that is not in sync. A request of @\/health@ asks for
 -- a probe of the link ('nodeAsked'), which also reads the node's download
 -- again.
-followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> NodeHealth
+--
+-- The follower's stop goes into @stop@ in the follower's own words, one
+-- sentence for an operator: @following@ of the @node@ section is then
+-- false, and @\/health@ fails with that reason. The store never runs its
+-- node itself yet: @embedded@ is false.
+followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
 followHealth lk mirror follower =
-  NodeHealth
+  HealthReads
     { node = do
         rpc <- readTVarIO lk.rpcUp
         zmq <- readTVarIO lk.zmqUp
         synced <- readTVarIO lk.synced
         stop <- fmap (.reason) <$> readTVarIO follower.stopped
-        return
-          NodeState
-            { rpc,
-              zmq,
-              synced,
-              embedded = False,
-              stop
-            },
-      consensus = followerConsensus follower,
+        return NodeHealth {rpc, zmq, synced, stop, embedded = False},
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk
     }
   where
-    -- the fields @sources@ and @sourced@ are of the present type alone:
-    -- the answer of @\/health@ leaves them out, and stage 6 removes them
     unmirrored =
       MempoolHealth
-        { sources = 0,
-          dirty = True,
+        { dirty = True,
           known = 0,
           held = 0,
           synced = False,
-          sourced = False,
           primed = False
         }
 

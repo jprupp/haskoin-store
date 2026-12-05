@@ -38,12 +38,13 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.List (sort)
 import Data.Set qualified as Set
+import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
-import Haskoin (TxOut (..), hexToBlockHash, txHash, txHashToHex)
+import Haskoin (TxOut (..), btcRegTest, hexToBlockHash, txHash, txHashToHex)
 import Haskoin.Store (Store (..), StoreConfig (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
@@ -79,7 +80,15 @@ import Haskoin.Store.MempoolSpec
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (runnerKeeps)
-import Haskoin.Store.NodeZmq (ZmqMessage (..), parseZmqAddress, zmqSubscribe)
+import Haskoin.Bitcoind.Zmq
+  ( Message (..),
+    Notice (..),
+    SequenceChange (..),
+    Topic (..),
+    ZmqEvent (..),
+    parseZmqAddress,
+    zmqConnect,
+  )
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -614,12 +623,14 @@ withTwoNodes kind go = do
 -- | A proxy of ZeroMQ between a node and a store, on a Unix socket of its
 -- own: it hears the node as a subscriber, and publishes what it hears to
 -- whoever connects, with the node's counters, but for the next message
--- of a topic once told to drop it. It speaks to the store as a publisher
--- of ZMTP 3.0 speaks ("Haskoin.Store.NodeZmq"): a greeting each way, the
+-- of a topic once told to drop it. It hears the node with the subscriber
+-- of haskoin-core ("Haskoin.Bitcoind.Zmq"), which reads what each message
+-- says, and writes each body again as the node wrote it. It speaks to the
+-- store as a publisher of ZMTP 3.0 speaks: a greeting each way, the
 -- command @READY@ each way, then frames.
 withDropper :: String -> ByteString -> (String -> TVar Bool -> IO a) -> IO a
 withDropper upstream topic go = withRamDir $ \dir -> do
-  address <- either fail return (parseZmqAddress upstream)
+  address <- either (fail . T.unpack) return (parseZmqAddress (T.pack upstream))
   dropping <- newTVarIO False
   let path = dir </> "zmq"
   bracket (socket AF_UNIX Stream defaultProtocol) close $ \listener -> do
@@ -638,14 +649,33 @@ withDropper upstream topic go = withRamDir $ \dir -> do
       -- the subscriptions, which the proxy does not read; the end of the
       -- connection ends the proxy's subscription
       race_ (drain c) $
-        zmqSubscribe address ["hashtx", "hashblock", "sequence", "hashds"] (return ()) $ \m -> do
-          skip <- atomically $ do
-            d <- readTVar dropping
-            let hit = d && m.topic == topic
-            when hit (writeTVar dropping False)
-            return hit
-          unless skip $
-            sendAll c (B.concat [frame False True m.topic, frame False True m.body, frame False False (le m.number)])
+        -- the network reads only raw transactions, which the proxy does
+        -- not subscribe to
+        zmqConnect btcRegTest address [HashTx, HashBlock, Sequence, HashDs] $ \case
+          Received m | Right notice <- m.notice -> do
+            skip <- atomically $ do
+              d <- readTVar dropping
+              let hit = d && m.topic == topic
+              when hit (writeTVar dropping False)
+              return hit
+            unless skip $
+              sendAll c $
+                B.concat [frame False True m.topic, frame False True (bodyOf notice), frame False False (le m.counter)]
+          _ -> return ()
+    -- the body of a message as the node writes it: a hash in the order in
+    -- which people write it, the reverse of its bytes, and for a change of
+    -- the mempool on @sequence@ its letter and its sequence number
+    bodyOf = \case
+      TxHashNotice h -> B.reverse (encode h)
+      BlockHashNotice h -> B.reverse (encode h)
+      DoubleSpendHashNotice h -> B.reverse (encode h)
+      SequenceNotice (BlockConnected h) -> B.reverse (encode h) <> "C"
+      SequenceNotice (BlockDisconnected h) -> B.reverse (encode h) <> "D"
+      SequenceNotice (TxAdded h n) -> B.reverse (encode h) <> "A" <> le64 n
+      SequenceNotice (TxRemoved h n) -> B.reverse (encode h) <> "R" <> le64 n
+      -- topics that the proxy does not subscribe to
+      _ -> B.empty
+    le64 n = B.pack [fromIntegral (n `shiftR` s) | s <- [0, 8 .. 56]]
     drain c = do
       b <- recv c 4096
       unless (B.null b) (drain c)

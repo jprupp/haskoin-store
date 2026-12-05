@@ -34,18 +34,17 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text qualified as T
-import Haskoin (Network, hexToBlockHash)
+import Haskoin (Network)
+import Haskoin.Bitcoind.Rpc (RpcInfo (..), getBestBlockHash, getRpcInfo, one)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Types (BlockMode (..), SettledVal (..))
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
-import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink, rpcCalls)
+import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink, rpcBatch)
 import Haskoin.Store.Node.Locate
   ( Ask (..),
     Decision (..),
@@ -83,10 +82,9 @@ decideFiles net logger blocksFolder lc = do
       link <- newNodeLink lc
       said <- newIORef False
       let go =
-            tryAny (rpcCalls link [("getrpcinfo", []), ("getbestblockhash", [])]) >>= \case
-              Right [info, Right (A.String best)]
-                | Just hash <- hexToBlockHash best -> return (logPathOf info, hash)
-              Right answers -> throwIO (StartupError (unexpected answers))
+            tryAny (rpcBatch link ((,) <$> one getRpcInfo <*> one getBestBlockHash)) >>= \case
+              Right (info, Right hash) -> return (logPathOf info, hash)
+              Right (_, Left e) -> throwIO (StartupError (unexpected e))
               Left e -> do
                 already <- readIORef said
                 if already
@@ -103,11 +101,12 @@ decideFiles net logger blocksFolder lc = do
                 threadDelay lc.rpcWait
                 go
       go
+    -- a node whose getrpcinfo the store cannot read gives no log path:
+    -- the folder must then be given (--node-blocks)
     logPathOf = \case
-      Right (A.Object o) | Just (A.String p) <- KeyMap.lookup "logpath" o -> Just (T.unpack p)
-      _ -> Nothing
-    unexpected answers =
-      "The node's answers to getrpcinfo and getbestblockhash cannot be read: " <> T.pack (take 300 (show answers))
+      Right info -> Just (T.unpack info.logPath)
+      Left _ -> Nothing
+    unexpected e = "The node's answer to getbestblockhash cannot be read: " <> T.pack (take 300 (show e))
 
 -- | The watch of the node's files for the follower, from the settled
 -- block of the database if it has one ("Haskoin.Store.Node.Shared"). A

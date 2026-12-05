@@ -48,11 +48,20 @@ Podman; until then the operator runs it.
   booleans of `mempool` in place of its `sync` (Changed); `peers` and
   `warnings` are gone (Removed).
 
-It needs haskoin-core 4.0 and haskoin-store-data 5.0, and no longer
-haskoin-node. Until haskoin-core 4.0.0, haskoin-store-data 5.0.0 and
-rocksdb-haskell-jprupp 2.8.1 are on Hackage, `stack.yaml` takes each from
-a commit of its repository; the release must replace those pins with the
-releases.
+It needs haskoin-core 4.0, which now holds the data types and the client
+of the API (`Haskoin.Store.Data`, `Haskoin.Store.WebClient`, the module
+names of haskoin-store-data, which it replaces) and the clients of a
+node's RPC and ZeroMQ; it no longer needs haskoin-store-data or
+haskoin-node. Until haskoin-core 4.0.0 and rocksdb-haskell-jprupp 2.8.1
+are on Hackage, `stack.yaml` takes each from a commit of its repository;
+the release must replace those pins with the releases.
+
+**A node with an `rpcwhitelist`** must let the store's user call the
+methods that the README lists for its chain ("The node's RPC methods"),
+and the bootstrap's user `getbestblockhash`, `getrpcinfo` and
+`gettxoutsetinfo`. A method left out makes the node refuse the store's
+request with HTTP 403, and the store says which methods it asked for and
+that the node's `-rpcwhitelist` refused one of them.
 
 ### Added
 - **A store follows a node** (`--node-rpc` with `--node-zmq`,
@@ -284,20 +293,24 @@ releases.
   when it did not answer, and 200 for a transaction that the store has in
   a block. The store checks nothing itself, hands nothing to peers, and
   does not fall back on them when the node is down.
-- **`/health` has a `node` section** (`Haskoin.Store.NodeHealth`): `rpc`,
-  `zmq`, `synced` (out of its initial block download), `following`,
-  `embedded`, `ok` and `text`, and `stop`, why the follower
-  stopped, while it does not follow. A store whose node fails one of the
-  first four is unhealthy (503). It replaces `peers` in the decision; the
-  last transaction and the pending transactions still decide nothing.
+- **`/health` has a `node` section** (`NodeHealth` of
+  `Haskoin.Store.Data`): `rpc` (the node answers its RPC), `zmq` (the
+  subscription to its ZeroMQ messages is connected; a gap in them is
+  repaired while `dirty` of `mempool` and the check `blocks` show it),
+  `synced` (out of its initial block download), `following`, `embedded`
+  (always false in this version), `ok` and `text`, and `stop`, why the
+  follower stopped, in its own words, while it does not follow. A store
+  whose node fails one of the first four is unhealthy (503), with the
+  reason in `text`. It replaces `peers` in the decision;
+  the last transaction and the pending transactions still decide
+  nothing. haskoin-core 4.0's `HealthCheck` reads this body.
 - **The `mempool` of `/health` says how it stands in booleans, and never
   `unknown`.** This breaks clients: the string `sync` (`syncing`,
   `synced` or `unknown`) and `sources` are gone. `synced`: the shared
   mempool holds what the node's holds; `primed`: it has been synced at
   least once since the store started; with `dirty`, `known` and `held` as
-  before. The body leaves out what haskoin-store-data 5.0 has and the
-  store does not fill: `consensus` of its `HealthCheck`, and `sources` and
-  `sourced` of its `MempoolHealth` (`healthBody`).
+  before. The pending transactions (`pending-txs`) are those of the
+  node's mempool that the store asked for and has not imported yet.
 - **The mempool is the node's.** What it takes and lets go, replacements
   and expiry included, is what the node does; the store judges nothing,
   and no longer expires transactions by its own clock. The time of an
@@ -312,7 +325,7 @@ releases.
 - **A seam between the readers of a store and the source of its chain.**
   The web server and the queries by time read the chain only through
   `ChainView` (`Haskoin.Store.ChainView`), and `/health` reads the node
-  and the mirror only through `NodeHealth`, both built in
+  and the mirror only through `HealthReads`, both built in
   `Haskoin.Store.Manager.Node`. The manager is in two halves:
   `Manager.Fleet` (the database, Redis, the fleet) and `Manager.Node` (the
   link, the follower, the mirror), with the configuration in
@@ -342,8 +355,17 @@ releases.
   every 250 ms while no long request runs, and every 10 ms while one does
   (`pace`). Measured over five minutes of the release build: 32.3 CPU
   seconds before, 5.3 after.
-- **Needs haskoin-core 4.0 and haskoin-store-data 5.0**, and no longer
-  haskoin-node, `mtl`, `transformers` or `monad-control`.
+- **Needs haskoin-core 4.0**, and no longer haskoin-store-data,
+  haskoin-node, `mtl`, `transformers` or `monad-control`. The store calls
+  its node with the clients of haskoin-core (`Haskoin.Bitcoind.Rpc`,
+  `Haskoin.Bitcoind.Zmq`), each call a typed method;
+  `Haskoin.Store.Node.Rpc` has where the node's RPC is
+  (`parseRpcUrl`), the store's words for a call that failed
+  (`describeCallFailure`), the four methods that haskoin-core lacks, and
+  the lists of the methods that the store and the bootstrap call
+  (`followMethods`, `bootstrapMethods`), which a test holds to the code
+  and to the README. A wrong password (HTTP 401) and a node that is
+  starting are said apart from a node that does not answer.
 - **On Bitcoin Cash, `derive` is taken and ignored: an intended change of
   the API.** A network without SegWit has one kind of address, so every
   value of `derive` (`legacy`, `compat`, `segwit`) gives the legacy (P2PKH)

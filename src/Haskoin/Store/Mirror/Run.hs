@@ -167,8 +167,7 @@ import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sendBack, sequenceHeard)
-import Haskoin.Store.Node.Link (NodeLink)
-import Haskoin.Store.NodeZmq (Heard (..), SequenceEvent (..))
+import Haskoin.Store.Node.Link (Heard (..), NodeLink)
 
 -- | What the runner needs.
 data RunConfig = RunConfig
@@ -250,7 +249,7 @@ data Loop = Loop
     -- | the status last written to Redis
     written :: !(Maybe ByteString),
     -- | whether the next message of the machine's topic is the first of
-    -- the subscription ('Haskoin.Store.NodeZmq.HeardFirst'), heard since
+    -- the subscription ('Haskoin.Store.Node.Link.HeardFirst'), heard since
     -- the machine was linked
     firstNext :: !Bool
   }
@@ -270,12 +269,10 @@ data Event
 unsynced :: MempoolHealth
 unsynced =
   MempoolHealth
-    { sources = 0,
-      dirty = True,
+    { dirty = True,
       known = 0,
       held = 0,
       synced = False,
-      sourced = False,
       primed = False
     }
 
@@ -531,12 +528,10 @@ readStatus r = do
           | Just known <- readNum k,
             Just held <- readNum hd ->
               MempoolHealth
-                { sources = 1,
-                  dirty = d == "1",
+                { dirty = d == "1",
                   known,
                   held,
                   synced = s == "1",
-                  sourced = True,
                   primed = p == "1"
                 }
         _ -> unsynced
@@ -571,9 +566,9 @@ heardFrom r st = \case
     ours = case chain of
       BitcoinCore -> "sequence"
       BitcoinCashNode -> "hashtx"
-    ofSequence = \case
-      MempoolEvent body | Just h <- sequenceHeard body -> h
-      _ -> M.Other
+    ofSequence e = case sequenceHeard e of
+      Just h -> h
+      Nothing -> M.Other
     -- the first of a run is the first of the subscription, if it is
     marked = zipWith M.Heard ((if st.firstNext then M.First else M.Unbroken) : repeat M.Unbroken)
 
@@ -843,12 +838,10 @@ settled r st = do
       inFetch = maybe 0 (length . snd) (M.fetching mach)
       h =
         MempoolHealth
-          { sources = if st.up then 1 else 0,
-            dirty,
+          { dirty,
             known = fromIntegral (length (M.wanted mach) + inFetch),
             held = fromIntegral (M.held mach),
             synced,
-            sourced = st.up,
             primed
           }
   atomically $ do

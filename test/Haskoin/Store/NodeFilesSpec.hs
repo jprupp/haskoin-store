@@ -24,7 +24,6 @@ import Haskoin.Block.Common (BlockHash)
 import Haskoin.Network.Constants (bch, bchRegTest, btcRegTest)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Transaction.Common (TxOut (..))
-import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.NodeFiles
 import Haskoin.Store.NodeFiles.Compress (diskVarIntBytes, putCoin)
 import Test.Hspec

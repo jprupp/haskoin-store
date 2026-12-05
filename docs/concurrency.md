@@ -138,7 +138,7 @@ written by it alone, through the importer (`Haskoin.Store.BlockStore.Import`).
 | --- | --- | --- |
 | whether an event came that the follower has not walked for (`wake`) | written by the session of the link and by a probe of `/health`, cleared by the follower | one `TVar`: wakes that come while it walks are one, and the walk that follows asks the node anew |
 | the node's best block as last heard (`nodeBest`) | the follower | single writer; the chain that the web server reads and the mirror read it |
-| why the follower stopped (`stopped`) | the follower, and the session of the link (a node that cannot be followed) | one `TVar`, written whole; `/health` reads it as its consensus |
+| why the follower stopped (`stopped`) | the follower, and the session of the link (a node that cannot be followed) | one `TVar`, written whole; `/health` reads its reason as `stop` of its `node` section |
 | whether the RPC and the subscription are up (`rpcUp`, `zmqUp`) | the link: every call of the RPC, and the subscription | one `TVar` each, written alone: a call that answers sets the RPC up, one that fails or runs out of time sets it down, which ends the session. A reader may see one of the two a moment late; nothing decides on both at once |
 | whether `/health` asked for a look at the node (`asked`) | written by a request of `/health`, cleared by the thread of the probes | one `TVar`: requests that come while a probe runs are one |
 

@@ -18,12 +18,12 @@
 -- node.
 module Haskoin.Store.NodeAxiomsSpec (spec) where
 
-import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Monad (forM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (elemIndex, sort)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Serialize (encode)
@@ -46,16 +46,19 @@ import Haskoin.Store.MempoolSpec (Bed (..), chainOf, fund, send, submit, withBed
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
-import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
-import Haskoin.Store.NodeRpc (RpcFailure (..))
-import Haskoin.Store.NodeZmq
-  ( SequenceEvent (..),
-    ZmqAddress (..),
-    ZmqMessage (..),
+import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
+import Haskoin.Bitcoind.Zmq
+  ( Message (..),
+    Notice (..),
+    SequenceChange (..),
+    Topic (..),
+    ZmqEvent (..),
     parseZmqAddress,
-    sequenceEvent,
-    zmqSubscribe,
+    zmqConnect,
   )
+import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
+import Haskoin.Store.Node.Rpc (RpcFailure (..))
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -86,16 +89,17 @@ spec = do
 -- goes up by one with each message, which is how a subscriber knows that
 -- it lost one.
 --
--- The store reads this with a client of its own
--- ("Haskoin.Store.NodeZmq"), so this is also the test of that client
--- against the library of ZeroMQ that the nodes are built with.
+-- The store reads this with the subscriber of haskoin-core
+-- ("Haskoin.Bitcoind.Zmq"), so this is also the test of that client
+-- against the library of ZeroMQ that the nodes are built with, as the
+-- store subscribes.
 publishes :: Bed -> IO ()
 publishes bed = do
   roots <- fund bed 2
   heard <- newIORef []
   ready <- newEmptyMVar
-  where' <- either fail return (parseZmqAddress bed.node.zmq)
-  let listen = zmqSubscribe where' ["hashtx", "hashblock"] (putMVar ready ()) (\m -> modifyIORef' heard (m :))
+  where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
+  let listen = zmqConnect bed.net where' [HashTx, HashBlock] (record heard ready)
       of' t = filter ((== t) . (.topic)) . reverse <$> readIORef heard
       -- until so many messages of a topic were heard, for ten seconds
       until' t n = do
@@ -121,17 +125,17 @@ publishes bed = do
         until' "hashtx" 2
         taken <- of' "hashtx"
         -- as the RPC writes an id: the reverse of its bytes
-        sort (map (.body) taken) `shouldBe` sort [B.reverse (encode (txHash t)) | t <- [a, b]]
+        sort (map body taken) `shouldBe` sort [B.reverse (encode (txHash t)) | t <- [a, b]]
         block : _ <- generateTo bed.node 1 bed.miner
         until' "hashblock" 1
         tips <- of' "hashblock"
-        map (encodeHex . (.body)) tips `shouldBe` [block]
+        map (encodeHex . body) tips `shouldBe` [block]
         -- the block has both, and a coinbase: each is published again
         until' "hashtx" 5
         all' <- of' "hashtx"
-        length (filter ((`elem` map (.body) taken) . (.body)) all') `shouldBe` 4
+        length (filter ((`elem` map body taken) . body) all') `shouldBe` 4
         -- each message is the one after the last of its topic
-        let numbers = map (.number) all'
+        let numbers = map (.counter) all'
         zipWith (-) (drop 1 numbers) numbers `shouldSatisfy` all (== 1)
       _ -> expectationFailure "Not two transactions"
 
@@ -147,7 +151,7 @@ forgets :: NodeKind -> Bed -> IO ()
 forgets kind bed = do
   heard <- newIORef []
   ready <- newEmptyMVar
-  where' <- either fail return (parseZmqAddress bed.node.zmq)
+  where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
   -- what the mempool has goes into a first block, so that the second
   -- holds its coinbase alone
   void (generateTo bed.node 1 bed.miner)
@@ -159,8 +163,8 @@ forgets kind bed = do
     rpc bed.node "getblock" [String only] >>= \case
       Object o | Just (Array txs) <- KeyMap.lookup "tx" o, [String c] <- toList txs -> return c
       _ -> fail "Not a block of a coinbase alone"
-  let topics = ["hashtx", "hashblock", "sequence"]
-      listen = zmqSubscribe where' topics (putMVar ready ()) (\m -> modifyIORef' heard (m :))
+  let topics = [HashTx, HashBlock, Sequence]
+      listen = zmqConnect bed.net where' topics (record heard ready)
       of' t = filter ((== t) . (.topic)) . reverse <$> readIORef heard
   withAsync listen $ \_ -> do
     timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
@@ -173,13 +177,35 @@ forgets kind bed = do
     txs <- of' "hashtx"
     tips <- of' "hashblock"
     length tips `shouldBe` 0
-    events <- mapMaybe (sequenceEvent . (.body)) <$> of' "sequence"
+    events <- mapMaybe change <$> of' "sequence"
     case kind of
       -- one event, and of no other block: no block was connected
       BitcoinCore -> [blockHashToHex h | BlockDisconnected h <- events] `shouldBe` [only]
       BitcoinCashNode -> length events `shouldBe` 0
     -- as the RPC writes an id: the reverse of its bytes
-    map (encodeHex . (.body)) txs `shouldBe` [coinbase]
+    map (encodeHex . body) txs `shouldBe` [coinbase]
+
+-- | Keep each message heard, newest first, and say when the subscription
+-- is made.
+record :: IORef [Message] -> MVar () -> ZmqEvent -> IO ()
+record heard ready = \case
+  Subscribed -> putMVar ready ()
+  Received m -> modifyIORef' heard (m :)
+  Ended _ -> return ()
+
+-- | The hash of a message of @hashtx@ or @hashblock@ in the order in which
+-- the RPC writes it: the reverse of its bytes. Empty for any other.
+body :: Message -> ByteString
+body m = case m.notice of
+  Right (TxHashNotice h) -> B.reverse (encode h)
+  Right (BlockHashNotice h) -> B.reverse (encode h)
+  _ -> B.empty
+
+-- | The change of a message of @sequence@.
+change :: Message -> Maybe SequenceChange
+change m = case m.notice of
+  Right (SequenceNotice c) -> Just c
+  _ -> Nothing
 
 -- | What the mirror of a node's mempool assumes of the RPC of the node
 -- ("Haskoin.Store.Mirror.Node", @docs\/mempool-mirror.md@, A3 and A4): it
@@ -187,7 +213,14 @@ forgets kind bed = do
 -- it spends from; asked for transactions, it gives each that it has and
 -- says of one that it never had that it has it not. And a node that does
 -- not answer, or does not let the store in, is an exception: it is never
--- taken for an empty mempool, or for a transaction that is gone.
+-- taken for an empty mempool, or for a transaction that is gone. A node
+-- whose @-rpcwhitelist@ leaves out a method that the store calls answers
+-- 403, and the failure names the method and the whitelist.
+--
+-- The store calls the node as the user @store@, which the node lets call
+-- the methods of the README's list and no other
+-- ("Haskoin.Store.Integration.Node"); the user @narrow@ is let call the
+-- same but @getrawmempool@.
 overRpc :: NodeKind -> Bed -> IO ()
 overRpc kind bed = do
   roots <- fund bed 3
@@ -196,7 +229,7 @@ overRpc kind bed = do
         BitcoinCore -> Mirror.BitcoinCore
         BitcoinCashNode -> Mirror.BitcoinCashNode
   submit bed chains
-  link <- linkTo bed.node.url (Just bed.node.rpcSocket)
+  link <- linkTo "store" "store" bed.node.rpcSocket
   got <- readPool link chain
   let named = got.ids
       sequenced = got.sequence
@@ -223,22 +256,26 @@ overRpc kind bed = do
     entry <- rpc bed.node "getmempoolentry" [String (txHashToHex h)]
     field "time" entry `shouldBe` Just (Number (fromIntegral n.time))
   -- nobody listens
-  deaf <- linkTo bed.node.url (Just "/nowhere/rpc.sock")
+  deaf <- linkTo "store" "store" "/nowhere/rpc.sock"
   readPool deaf chain `shouldThrow` anyException
   fetchTxs deaf asked `shouldThrow` anyException
   -- the node does not know the account
-  stranger <- linkTo (T.unpack (T.replace "test:test@" "test:other@" (T.pack bed.node.url))) (Just bed.node.rpcSocket)
-  bed.node.url `shouldContain` "test:test@"
-  readPool stranger chain `shouldThrow` \(RpcFailure _) -> True
+  stranger <- linkTo "store" "other" bed.node.rpcSocket
+  readPool stranger chain `shouldThrow` \(RpcFailure why) -> "HTTP 401" `T.isInfixOf` why
   fetchTxs stranger asked `shouldThrow` \(RpcFailure _) -> True
+  -- the node lets the account call some methods only: the failure names
+  -- what was asked, and what to do
+  narrow <- linkTo "narrow" "store" bed.node.rpcSocket
+  fetchTxs narrow asked >>= \answers -> length answers `shouldBe` length asked
+  readPool narrow chain `shouldThrow` \(RpcFailure why) ->
+    all (`T.isInfixOf` why) ["getrawmempool", "HTTP 403", "-rpcwhitelist", "README"]
   where
-    linkTo url socket =
+    linkTo user pass socket =
       newNodeLink
         LinkConfig
           { net = bed.net,
-            url,
-            socket,
-            zmq = ZmqUnix "/nowhere/zmq.sock",
+            rpc = RpcConfig {endpoint = UnixEndpoint socket, credentials = UserPassword user (password pass)},
+            zmq = UnixEndpoint "/nowhere/zmq.sock",
             rpcWait = 1000000,
             rpcServerTimeout = 30000000,
             logger = Logger {level = LevelError, source = "", push = \_ -> return ()}

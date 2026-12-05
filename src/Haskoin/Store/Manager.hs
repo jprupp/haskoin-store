@@ -20,7 +20,7 @@
 --
 -- The readers of the store, the web server above all, see the second half
 -- through two records only: t'ChainView', the chain that the store
--- follows, and t'NodeHealth', what @\/health@ says of the node, the
+-- follows, and t'HealthReads', what @\/health@ says of the node, the
 -- follower and the mempool (@docs\/concurrency.md@, "The parts of a
 -- store").
 --
@@ -55,7 +55,7 @@ import Haskoin.Store.Manager.Files (decideFiles)
 import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, withStalls, withStoreFleet)
 import Haskoin.Store.Mirror.Run (Runner)
 import Haskoin.Store.Manager.Node (Started (..), nodeMode, withStoreNode)
-import Haskoin.Store.NodeHealth (NodeHealth)
+import Haskoin.Store.NodeHealth (HealthReads)
 import Haskoin.Store.Startup (connectRedis, explainDatabase)
 import Haskoin.Store.TipLayer.Fold
   ( SettledConfig (..),
@@ -92,7 +92,7 @@ data Store = Store
     chainView :: !ChainView,
     -- | what @\/health@ reads of the node, the follower and the mempool:
     -- the seam in front of them
-    nodeHealth :: !NodeHealth,
+    nodeHealth :: !HealthReads,
     -- | the mirror of the mempool of the node that the store follows
     -- ("Haskoin.Store.Mirror.Run"): 'Nothing' for a store without Redis
     mirror :: !(Maybe Runner)

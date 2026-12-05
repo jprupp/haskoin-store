@@ -63,7 +63,6 @@ import Haskoin.Store.IntegrationSpec (Server, difference, getJSON, listening, st
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Node.WatchNodeSpec (sharedNode)
-import Haskoin.Store.NodeRpc (nodeSession)
 import Haskoin.Store.Web (runWebSocket)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getEnvironment)
@@ -120,8 +119,7 @@ inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis
   void (varied kind node)
   miner <- getNewAddress node
   void (generateTo node 8 miner)
-  session <- nodeSession (Just node.rpcSocket)
-  let flush = nodeFlush session node.url
+  let flush = nodeFlush node.rpcConfig
       folder = SharedFolder {blocks, index = blocks </> "index"}
       out = dir </> "store"
       settings = (settingsIn net blocks out (asked net node)) {Bootstrap.source = NodeFolder folder flush}

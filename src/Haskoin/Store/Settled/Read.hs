@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- The questions of the web server, answered from the settled files alone,
--- as values of the types of haskoin-store-data.
+-- as values of the types of "Haskoin.Store.Data" (haskoin-core).
 --
 -- == The problem
 --

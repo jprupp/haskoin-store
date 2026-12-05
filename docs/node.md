@@ -5,7 +5,9 @@ and its ZeroMQ socket (`--node-rpc` with `--node-zmq`): the only way a
 store runs. The store takes no part in the peer-to-peer network. The code
 is `Haskoin.Store.Node.Link` (the
 link), `Haskoin.Store.Follow` (the plan, pure), `Haskoin.Store.Follower`
-(the follower) and `Haskoin.Store.NodeZmq` (the subscriber).
+(the follower), on the clients of haskoin-core (`Haskoin.Bitcoind.Rpc`,
+`Haskoin.Bitcoind.Zmq`), with what the store adds to them in
+`Haskoin.Store.Node.Rpc`.
 
 ## In short
 
@@ -182,13 +184,14 @@ that the tests can shorten them.
 
 ## What `/health` says
 
-The body has a `node` section (`healthBody` and `nodeJSON` of
-`Haskoin.Store.NodeHealth`), in place of a section of peers:
+The body has a `node` section (`NodeHealth` of `Haskoin.Store.Data`, in
+haskoin-core; `followHealth` of `Haskoin.Store.Manager.Node` fills it), in
+place of a section of peers:
 
 | Field | True when |
 | --- | --- |
 | `rpc` | the node answered its last call of the RPC |
-| `zmq` | the subscription to its ZeroMQ messages is made |
+| `zmq` | the subscription to its ZeroMQ messages is connected, and nothing else |
 | `synced` | the node says that it is out of its initial block download |
 | `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)) |
 | `embedded` | the store runs the node itself: false until it can |
@@ -196,11 +199,18 @@ The body has a `node` section (`healthBody` and `nodeJSON` of
 
 `text` is a sentence for people: the state of each check and of the
 setup. `stop` is there exactly when `following` is false, and says why
-the follower stopped.
+the follower stopped, in the follower's own words.
+
+A gap in the ZeroMQ messages, which the store sees by their counters,
+leaves `zmq` true: the mirror reads the node's mempool again, and the
+follower asks the node for its best block again. While the repair lasts,
+`dirty` of the `mempool` section shows it for the pool, a fact that does
+not decide `ok`, and the check `blocks` for the chain, until the blocks
+that the answer names are in.
 
 The `ok` of the whole body is true when the node's `ok` is, the database
 keeps up with the node's headers, the best block is recent, and the
-database takes writes (`healthOK`).
+database takes writes (`isOK` of `Haskoin.Store.Data`).
 
 Each request of `/health` asks the link to look at the node (a call of
 `getblockchaininfo`), and is answered without waiting for it, from what
@@ -213,8 +223,8 @@ server works out by its own clock asks nothing of the node.
 
 The follower (`Haskoin.Store.Follower`) stops following for the causes
 below. Each logs an error once for each new reason, makes `/health` say
-that the store is not following (`following` false, with `stop`, which
-the present data types carry in the stand-in of stage 6), and leaves the
+that the store is not following (`following` false, and the reason in
+`stop`), and leaves the
 store answering from its own chain all the while. The follower records
 how each can end (`StopKind`).
 
@@ -329,6 +339,8 @@ Podman, but the walk, which is checked against a model.
 | `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
 | `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | The RPC without the ZeroMQ socket, the socket without the RPC, and neither, stop the store at once, with why; the options of the peer-to-peer mode are refused as unknown |
 | The body of `/health` in `Haskoin.Store.WebSpec`, pure | It has a `node` section and nothing of peers, consensus or warnings; `following` and `stop` say why the follower stopped; a failing check of the node fails the health, with why |
+| `overRpc` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | Every store of the tests calls its node as a user whose `-rpcwhitelist` is the README's list; a method left out of it fails with a message that names it, HTTP 403 and the whitelist, and a wrong password with HTTP 401 |
+| `Haskoin.Store.Node.RpcSpec`, pure | The README's list of the RPC methods is the list of the code, and the methods that the code can call |
 
 Not tested against a real node: a node on another network or pruned, and
 bytes that are not the block asked for (the model has those); a first

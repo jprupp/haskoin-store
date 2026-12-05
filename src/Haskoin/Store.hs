@@ -104,7 +104,7 @@ module Haskoin.Store
     Store (..),
     ChainView (..),
     ChainHeader (..),
-    NodeHealth (..),
+    HealthReads (..),
     StoreConfig (..),
     StoreClocks (..),
     defaultClocks,
@@ -147,6 +147,6 @@ import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Manager
-import Haskoin.Store.NodeHealth (NodeHealth (..))
+import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Web
 import Haskoin.Store.XPub.Service (XPubConfig (..), XPubs, defaultXPubConfig)

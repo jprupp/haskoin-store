@@ -41,7 +41,6 @@ import Haskoin.Store.Bootstrap.NodeSpec (asked, liveSettings, varied, withNode)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.NodeRpc (nodeSession)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.Log.FastLogger (fromLogStr)
@@ -199,11 +198,10 @@ joinAt = 4 * 1024
 -- before the store saw a block proves nothing to it of that block.
 generateFlushed :: Node -> Store -> Int -> Text -> IO [Text]
 generateFlushed node store n to = do
-  session <- nodeSession (Just node.rpcSocket)
   let batch k = do
         first <- if k > 1 then generateTo node (k - 1) to else pure []
         mapM_ (waitBest store <=< hashOf) (take 1 (reverse first))
-        nodeFlush session node.url >>= either fail pure
+        nodeFlush node.rpcConfig >>= either fail pure
         (first <>) <$> generateTo node 1 to
       sizes m
         | m <= 0 = []

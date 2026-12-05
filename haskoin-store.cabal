@@ -142,6 +142,7 @@ library
       Haskoin.Store.Mirror.Run
       Haskoin.Store.Node.Link
       Haskoin.Store.Node.Locate
+      Haskoin.Store.Node.Rpc
       Haskoin.Store.Node.Shared
       Haskoin.Store.Node.Watch
       Haskoin.Store.NodeFiles
@@ -151,8 +152,6 @@ library
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
-      Haskoin.Store.NodeRpc
-      Haskoin.Store.NodeZmq
       Haskoin.Store.Outage
       Haskoin.Store.Runtime
       Haskoin.Store.Settled.Build.Addresses
@@ -288,7 +287,6 @@ library
     , hashable >=1.5.1.0 && <1.6
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -299,7 +297,6 @@ library
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -361,9 +358,8 @@ library integration
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
-    , http-client
+    , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
     , lens >=5.3.6 && <5.4
     , network >=3.2.12.0 && <3.3
@@ -373,7 +369,6 @@ library integration
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -432,7 +427,6 @@ executable haskoin-node-files
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -443,7 +437,6 @@ executable haskoin-node-files
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -499,7 +492,6 @@ executable haskoin-store
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -511,7 +503,6 @@ executable haskoin-store
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -570,7 +561,6 @@ executable haskoin-store-bootstrap
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -582,7 +572,6 @@ executable haskoin-store-bootstrap
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -654,6 +643,7 @@ test-suite spec
       Haskoin.Store.MirrorNodeSpec
       Haskoin.Store.MirrorSpec
       Haskoin.Store.Node.LocateSpec
+      Haskoin.Store.Node.RpcSpec
       Haskoin.Store.Node.SharedSpec
       Haskoin.Store.Node.WatchCostSpec
       Haskoin.Store.Node.WatchNodeSpec
@@ -790,7 +780,6 @@ test-suite spec
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , hspec >=2.11.18 && <2.12
     , http-client >=0.7.19 && <0.8
@@ -804,7 +793,6 @@ test-suite spec
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -863,7 +851,6 @@ benchmark bootstrap-chain
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -874,7 +861,6 @@ benchmark bootstrap-chain
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
@@ -936,7 +922,6 @@ benchmark haskoin-store-bench
     , hashtables >=1.4.2 && <1.5
     , haskoin-core >=4.0.0 && <4.1
     , haskoin-store
-    , haskoin-store-data >=5.0.0 && <5.1
     , hedis >=0.16.4 && <0.17
     , http-client >=0.7.19 && <0.8
     , http-types >=0.12.6 && <0.13
@@ -948,7 +933,6 @@ benchmark haskoin-store-bench
     , random >=1.3.1 && <1.4
     , rocksdb-haskell-jprupp >=2.8.1 && <2.9
     , rocksdb-query >=0.7.0 && <0.8
-    , scientific >=0.3.10.0 && <0.4
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6

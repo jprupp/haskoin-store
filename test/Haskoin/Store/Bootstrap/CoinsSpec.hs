@@ -24,6 +24,8 @@ import Haskoin.Util.Arbitrary (arbitraryTx)
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Coins
 import Haskoin.Store.Bootstrap.Node (coinsAnswer)
+import Haskoin.Bitcoind.Rpc (CoinSetHash (..), RpcError (..), readCoinSetInfo)
+import Data.Bifunctor (first)
 import Haskoin.Store.Data (BlockRef (..))
 import Haskoin.Store.Database.Types (UnspentVal (..))
 import Test.Hspec
@@ -118,7 +120,10 @@ spec = do
   describe "the answer of a node about its coins" $ do
     let hash = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
         block = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206" :: Text
-        answer fields = Right (object fields)
+        -- the answer as the node writes it, read by the reader of
+        -- haskoin-core, as the bootstrap reads it
+        answer fields =
+          first RpcMalformed (readCoinSetInfo NoCoinSetHash (object (("height" .= (140 :: Int)) : fields)))
     it "gives the count of the coins and their amount in satoshis, exactly" $ do
       coinsAnswer hash (answer ["bestblock" .= block, "txouts" .= (236 :: Int), "total_amount" .= Number 12.3456789])
         `shouldBe` Right (236, 1234567890)
@@ -135,5 +140,5 @@ spec = do
       coinsAnswer hash (answer ["bestblock" .= block, "total_amount" .= Number 1]) `shouldSatisfy` isLeft
       coinsAnswer hash (counted block 1 0.000000001) `shouldSatisfy` isLeft
       coinsAnswer hash (counted block (-1) 1) `shouldSatisfy` isLeft
-      coinsAnswer hash (Left (String "no index")) `shouldSatisfy` isLeft
-      coinsAnswer hash (Right Null) `shouldSatisfy` isLeft
+      coinsAnswer hash (Left (RpcNodeError (-8) "no index")) `shouldSatisfy` isLeft
+      coinsAnswer hash (first RpcMalformed (readCoinSetInfo NoCoinSetHash Null)) `shouldSatisfy` isLeft

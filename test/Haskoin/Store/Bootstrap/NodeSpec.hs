@@ -17,7 +17,6 @@ module Haskoin.Store.Bootstrap.NodeSpec
 where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, try)
 import Control.Monad (forM_, replicateM, replicateM_, void)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key qualified as Key
@@ -40,6 +39,8 @@ import Haskoin.Store.Database.Types (TokBalVal (..))
 import Haskoin.Store.Bootstrap
 import Haskoin.Store.Bootstrap.Model
 import Haskoin.Store.Bootstrap.Node (coinsAnswer, nodeFlush)
+import Haskoin.Bitcoind.Rpc (call)
+import Haskoin.Store.Node.Rpc (getTxOutSetInfoAt)
 import Haskoin.Store.Bootstrap.Spent (Mismatch (..))
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Integration.Node
@@ -47,7 +48,6 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Settled.RegtestData (changeByte)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.NodeFiles (Place (..))
-import Haskoin.Store.NodeRpc (nodeSession)
 
 import System.Directory (canonicalizePath)
 import System.Process (callProcess)
@@ -198,7 +198,7 @@ asked :: Network -> Node -> Maybe (BlockHeight -> BlockHash -> IO (Either String
 asked _ node = Just (go (60 :: Int))
   where
     go n height hash = do
-      answer <- try (rpc node "gettxoutsetinfo" [String "none", toJSON height]) :: IO (Either SomeException Value)
+      answer <- call node.rpcConfig (getTxOutSetInfoAt height)
       case answer of
         Right v -> pure (coinsAnswer hash (Right v))
         Left e
@@ -233,9 +233,8 @@ settingsIn net blocks out nodeCoins =
 -- the store that follows the node then reads the same files.
 liveSettings :: Network -> Node -> FilePath -> IO Settings
 liveSettings net node out = do
-  session <- nodeSession (Just node.rpcSocket)
   -- the paths as the program records them, which a store that follows
   -- the node must find again
   blocks <- canonicalizePath node.blocks
   let folder = SharedFolder {blocks, index = blocks </> "index"}
-  return (settingsIn net blocks out (asked net node)) {source = NodeFolder folder (nodeFlush session node.url)}
+  return (settingsIn net blocks out (asked net node)) {source = NodeFolder folder (nodeFlush node.rpcConfig)}

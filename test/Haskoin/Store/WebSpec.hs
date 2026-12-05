@@ -16,14 +16,13 @@ import Haskoin (Tx (..), bch, btc, decodeHex, txHash, txHashToHex)
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
   ( BlockHealth (..),
-    ConsensusHealth (..),
-    CountHealth (..),
     HealthCheck (..),
     MaxHealth (..),
     MempoolHealth (..),
+    NodeHealth (..),
     TimeHealth (..),
+    isOK,
   )
-import Haskoin.Store.NodeHealth (NodeState (..), healthBody, healthOK)
 import Haskoin.Store.Web
   ( ailments,
     decodeTxBody,
@@ -86,7 +85,8 @@ loggedSending send access path status wait = do
 levels :: [T.Text] -> [T.Text]
 levels = map (T.takeWhile (`notElem` ['#', ']']) . T.drop 1)
 
--- | A health check that passes.
+-- | A health check that passes, as the store fills it in: its node
+-- passes its checks, and the store follows it.
 well :: HealthCheck
 well =
   HealthCheck
@@ -94,26 +94,36 @@ well =
       lastBlock = TimeHealth {age = 60, max = 14400},
       lastTx = TimeHealth {age = 5, max = 1800},
       pendingTxs = MaxHealth {count = 0, max = 10000},
-      -- stand-ins that the present HealthCheck forces, as the store fills
-      -- them in; none is in the body of /health
-      peers = CountHealth {count = 0, min = 0},
       network = "btc",
       version = "0",
       time = 0,
+      node = Just up,
       redis = Nothing,
       database = Nothing,
-      mempool = Nothing,
-      consensus = Just ConsensusHealth {sound = True, lastRefusal = Nothing},
-      warnings = []
+      mempool = Nothing
     }
 
+-- | The node section of a store: whether its RPC answers, its ZeroMQ
+-- messages arrive, it is out of its initial download, why the store
+-- stopped following it, and whether the store runs it.
+nodeOf :: Bool -> Bool -> Bool -> Maybe T.Text -> Bool -> NodeHealth
+nodeOf rpc zmq synced stop embedded = NodeHealth {rpc, zmq, synced, stop, embedded}
+
 -- | A node that passes its checks, and that the store follows.
-up :: NodeState
-up = NodeState {rpc = True, zmq = True, synced = True, embedded = False, stop = Nothing}
+up :: NodeHealth
+up = nodeOf True True True Nothing False
+
+-- | A node that the store stopped following, for this reason.
+stoppedBy :: T.Text -> NodeHealth
+stoppedBy why = nodeOf True True True (Just why) False
 
 -- | A node in its initial block download.
-downloading :: NodeState
-downloading = NodeState {rpc = True, zmq = True, synced = False, embedded = False, stop = Nothing}
+downloading :: NodeHealth
+downloading = nodeOf True True False Nothing False
+
+-- | 'well' with the node of a store.
+withNode :: NodeHealth -> HealthCheck
+withNode n = well {node = Just n}
 
 -- | A field of a JSON object.
 field :: T.Text -> Value -> Maybe Value
@@ -161,17 +171,20 @@ spec = do
       let HealthCheck {..} = well
           late = BlockHealth {headers = 105, blocks = 100, max = 3}
           behind = HealthCheck {blocks = late, ..}
-          stopped = HealthCheck {blocks = late, consensus = Just (ConsensusHealth False Nothing), ..}
+          stopped = HealthCheck {blocks = late, node = Just (stoppedBy "its files moved."), ..}
       ailments behind `shouldBe` "5 blocks behind the headers"
-      ailments stopped `shouldBe` "5 blocks behind the headers, not following its node"
+      ailments stopped `shouldBe` "5 blocks behind the headers, not following its node: its files moved."
+      ailments (withNode (nodeOf False False True Nothing False))
+        `shouldBe` "its node's RPC does not answer, its node's ZeroMQ messages do not arrive"
+      ailments (withNode downloading) `shouldBe` "its node is in its initial block download"
   describe "the body of /health" $ do
     it "has a node section, and nothing of peers, consensus or warnings" $ do
-      let body = healthBody well up
+      let body = toJSON well
       fmap (const ()) (field "node" body) `shouldBe` Just ()
       mapM_ (\k -> field k body `shouldBe` Nothing) ["peers", "consensus", "warnings", "validation"]
       field "ok" body `shouldBe` Just (Bool True)
     it "says how the store stands with its node, and why it stopped following it" $ do
-      let node = field "node" (healthBody well up)
+      let node = field "node" (toJSON well)
       (node >>= field "following") `shouldBe` Just (Bool True)
       (node >>= field "stop") `shouldBe` Nothing
       mapM (\k -> node >>= field k) ["rpc", "zmq", "synced", "embedded"]
@@ -179,31 +192,31 @@ spec = do
       -- the store always reads its node's block files: no field says so
       (node >>= field "shared") `shouldBe` Nothing
       let why = "the node's chain no longer holds block 100 of the settled files."
-          off = field "node" (healthBody well up {stop = Just why})
+          off = field "node" (toJSON (withNode (stoppedBy why)))
       (off >>= field "following") `shouldBe` Just (Bool False)
       (off >>= field "stop") `shouldBe` Just (String why)
     it "fails the health when the node fails a check, and says why" $ do
-      healthOK well up `shouldBe` True
+      isOK well `shouldBe` True
       mapM_
-        (\n -> healthOK well n `shouldBe` False)
-        [up {rpc = False}, up {zmq = False}, downloading, up {stop = Just "x"}]
+        (\n -> isOK (withNode n) `shouldBe` False)
+        [nodeOf False True True Nothing False, nodeOf True False True Nothing False, downloading, stoppedBy "x"]
       -- how the store is set up with its node decides nothing
-      healthOK well up {embedded = True} `shouldBe` True
-      let body = healthBody well up {rpc = False}
+      isOK (withNode (nodeOf True True True Nothing True)) `shouldBe` True
+      let body = toJSON (withNode (nodeOf False True True Nothing False))
       field "ok" body `shouldBe` Just (Bool False)
       case field "text" body of
         Just (String t) -> t `shouldSatisfy` T.isInfixOf "does not answer its RPC"
         other -> expectationFailure ("No text: " <> show other)
     it "keeps the checks of the mempool, without its sources" $ do
-      let pool synced = MempoolHealth {sources = 1, dirty = False, known = 2, held = 1, synced, sourced = True, primed = True}
+      let pool synced = MempoolHealth {dirty = False, known = 2, held = 1, synced, primed = True}
           m = pool True
-          mempool = field "mempool" (healthBody well {mempool = Just m} up)
+          mempool = field "mempool" (toJSON well {mempool = Just m})
       (mempool >>= field "sources") `shouldBe` Nothing
       (mempool >>= field "sourced") `shouldBe` Nothing
       mapM (\k -> mempool >>= field k) ["dirty", "known", "held", "synced", "primed"]
         `shouldBe` Just [Bool False, toJSON (2 :: Int), toJSON (1 :: Int), Bool True, Bool True]
       -- it decides nothing of the health
-      healthOK well {mempool = Just (pool False)} up `shouldBe` True
+      isOK well {mempool = Just (pool False)} `shouldBe` True
   describe "decodeTxBody" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,

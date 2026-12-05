@@ -11,8 +11,8 @@
 -- RPC behind its three requests, and the messages of @sequence@ behind
 -- what it hears of Bitcoin Core.
 --
--- Each call is one batch of the RPC of the link
--- ('Haskoin.Store.Node.Link.rpcCalls'), which marks the link down and
+-- Each call is one batch of typed methods of the RPC of the link
+-- ('Haskoin.Store.Node.Link.rpcBatch'), which marks the link down and
 -- throws if the node does not answer within the bound of a call. An error
 -- that the node gives for one transaction is an answer, read here; any
 -- other answer that cannot be read throws, and the runner tells the
@@ -31,25 +31,27 @@ module Haskoin.Store.Mirror.Node
   )
 where
 
-import Control.Exception (throwIO)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Bits (shiftL, (.|.))
-import Data.ByteString (ByteString)
-import Data.ByteString qualified as B
-import Data.Bytes.Get (runGetS)
-import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (deserialize, serialize)
-import Data.Foldable (toList)
-import Data.Serialize (decode)
-import Data.Text (Text)
+import Data.Maybe (isJust)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Haskoin (BlockHash, Tx, TxHash, decodeHex, encodeHex, hexToBlockHash, hexToTxHash, txHash, txHashToHex)
+import Haskoin (BlockHash, Tx, TxHash, txHash)
+import Haskoin.Bitcoind.Rpc
+  ( FeeCheck (..),
+    MempoolEntry (..),
+    MempoolSnapshot (..),
+    RpcError (..),
+    getBestBlockHash,
+    getMempoolEntry,
+    getRawMempool,
+    getRawMempoolSequence,
+    one,
+    sendRawTransactionWith,
+  )
+import Haskoin.Bitcoind.Zmq (SequenceChange (..))
+import Haskoin.Store.Fleet.Proofs (ProofEntry)
 import Haskoin.Store.Mirror (Chain (..), Heard (..), Sent (..))
-import Haskoin.Store.Node.Link (NodeLink, rpcCalls)
-import Haskoin.Store.NodeRpc (RpcFailure (..))
-import Haskoin.Store.Fleet.Proofs (ProofEntry, proofEntry)
+import Haskoin.Store.Node.Link (NodeLink (..), LinkConfig (..), rpcBatch, unexpected)
+import Haskoin.Store.Node.Rpc (RawTxInfo (..), getDsProofList, getRawTransactionInfo)
 
 -- | A reading of the node's mempool, between two looks at its best block.
 data PoolRead = PoolRead
@@ -81,28 +83,13 @@ data PoolRead = PoolRead
 -- ("Haskoin.Store.Mirror", @onTip@ of t'Haskoin.Store.Mirror.Listing').
 readPool :: NodeLink -> Chain -> IO PoolRead
 readPool link chain =
-  rpcCalls link [best, listing, best] >>= \case
-    [Right b0, Right v, Right b1] -> do
-      before <- blockOf b0
-      after <- blockOf b1
-      (ids, number) <- idsOf v
-      return PoolRead {before, ids, sequence = number, after}
-    other -> unexpected "getrawmempool" other
+  rpcBatch link ((,,) <$> one getBestBlockHash <*> one listing <*> one getBestBlockHash) >>= \case
+    (Right before, Right (ids, number), Right after) -> return PoolRead {before, ids, sequence = number, after}
+    (b0, l, b1) -> unexpected "getrawmempool" (b0, fmap (const ()) l, b1)
   where
-    best = ("getbestblockhash", [])
     listing = case chain of
-      BitcoinCore -> ("getrawmempool", [A.Bool False, A.Bool True])
-      BitcoinCashNode -> ("getrawmempool", [])
-    idsOf v = case (chain, v) of
-      (BitcoinCore, A.Object o)
-        | Just (A.Array ids) <- KeyMap.lookup "txids" o,
-          Just (A.Number n) <- KeyMap.lookup "mempool_sequence" o,
-          n >= 0 ->
-            (,Just (round n)) <$> mapM txidOf (toList ids)
-      (BitcoinCashNode, A.Array ids) -> (,Nothing) <$> mapM txidOf (toList ids)
-      _ -> unexpected "getrawmempool" v
-    blockOf v = maybe (unexpected "getbestblockhash" v) return (hexToBlockHash =<< text v)
-    txidOf v = maybe (unexpected "getrawmempool" v) return (hexToTxHash =<< text v)
+      BitcoinCore -> (\s -> (s.txids, Just s.mempoolSequence)) <$> getRawMempoolSequence
+      BitcoinCashNode -> (,Nothing) <$> getRawMempool
 
 -- | A transaction of the node's mempool, with the time at which the node
 -- took it into its mempool.
@@ -139,40 +126,34 @@ data NodeTx = NodeTx
 -- answers @RPC_INVALID_ADDRESS_OR_KEY@ (-5, in both nodes) for the rest.
 -- With it, a node also finds a transaction of a block, and says which
 -- block (@blockhash@): such a transaction is not in the mempool either.
--- So the answer is asked for in full, whatever the node's options; the
--- fields other than @hex@ and @blockhash@ are not read.
+-- So the answer is asked for in full, whatever the node's options
+-- ('Haskoin.Store.Node.Rpc.getRawTransactionInfo').
 -- @getmempoolentry@ answers -5 too for a transaction that is not in the
 -- mempool. The node runs the calls of a batch in their order, and can
 -- take the transaction out between the two: either says so.
 fetchTxs :: NodeLink -> [TxHash] -> IO [(TxHash, Maybe NodeTx)]
 fetchTxs _ [] = return []
 fetchTxs link ids = do
-  answers <- rpcCalls link (concat [[entry h, raw h] | h <- ids])
-  if length answers /= 2 * length ids
-    then unexpected "getmempoolentry and getrawtransaction" (length answers)
-    else mapM read' (zip ids (pairs answers))
+  answers <- rpcBatch link (traverse (\h -> (,) <$> one (getMempoolEntry h) <*> one (raw h)) ids)
+  mapM read' (zip ids answers)
   where
-    entry h = ("getmempoolentry", [A.String (txHashToHex h)])
-    raw h = ("getrawtransaction", [A.String (txHashToHex h), A.Bool True])
-    pairs (a : b : rest) = (a, b) : pairs rest
-    pairs _ = []
+    raw = getRawTransactionInfo link.config.net
     read' (h, (e, r)) = do
       time <- timeOf e
       body <- bodyOf h r
       return (h, NodeTx <$> body <*> time)
     -- the time of the node's entry, if the mempool has the transaction
     timeOf = \case
-      Left e | code e == Just (-5) -> return Nothing
-      Right (A.Object o)
-        | Just (A.Number t) <- KeyMap.lookup "time" o, t >= 0 -> return (Just (round t))
-      other -> unexpected "getmempoolentry" other
+      Left (RpcNodeError (-5) _) -> return Nothing
+      Right entry -> return (Just entry.time)
+      Left e -> unexpected "getmempoolentry" e
     bodyOf h = \case
-      Left e | code e == Just (-5) -> return Nothing
-      Right (A.Object o)
-        | KeyMap.member "blockhash" o -> return Nothing
-        | Just tx <- txOf =<< KeyMap.lookup "hex" o, txHash tx == h -> return (Just tx)
-      other -> unexpected "getrawtransaction" other
-    txOf v = text v >>= decodeHex >>= either (const Nothing) Just . runGetS deserialize
+      Left (RpcNodeError (-5) _) -> return Nothing
+      Right info
+        | isJust info.block -> return Nothing
+        | txHash info.tx == h -> return (Just info.tx)
+        | otherwise -> unexpected "getrawtransaction" (txHash info.tx)
+      Left e -> unexpected "getrawtransaction" e
 
 -- | Give transactions back to the node, in one batch, in their order
 -- (@sendrawtransaction@), and say of each whether the node has it now.
@@ -183,73 +164,40 @@ fetchTxs link ids = do
 -- transaction (@maxfeerate@ 0 on Bitcoin Core, @allowhighfees@ on Bitcoin
 -- Cash Node). A transaction that the node has already is 'Accepted'
 -- (Bitcoin Core answers its id; Bitcoin Cash Node an error that says that
--- it has it). Any other error is the node's refusal.
+-- it has it). Any other error of the node is its refusal.
 sendBack :: NodeLink -> Chain -> [Tx] -> IO [(TxHash, Sent)]
 sendBack _ _ [] = return []
 sendBack link chain txs = do
-  answers <- rpcCalls link [("sendrawtransaction", [A.String (hexOf tx), anyFee]) | tx <- txs]
-  if length answers /= length txs
-    then unexpected "sendrawtransaction" (length answers)
-    else return (zipWith said txs answers)
+  answers <- rpcBatch link (traverse (one . sendRawTransactionWith anyFee) txs)
+  mapM said (zip txs answers)
   where
     anyFee = case chain of
-      BitcoinCore -> A.Number 0
-      BitcoinCashNode -> A.Bool True
-    hexOf tx = encodeHex (runPutS (serialize tx))
-    said tx = \case
-      Right _ -> (txHash tx, Accepted)
-      Left e
-        | Just why <- message e, "already" `T.isInfixOf` T.toLower why, not (inChain why) -> (txHash tx, Accepted)
-        | otherwise -> (txHash tx, Refused)
+      BitcoinCore -> CoreMaxFeeRate 0
+      BitcoinCashNode -> BchnAllowHighFees True
+    said (tx, answer) = case answer of
+      Right _ -> return (txHash tx, Accepted)
+      Left (RpcNodeError _ why) -> return (txHash tx, judged why)
+      Left (RpcWarmingUp _ why) -> return (txHash tx, judged why)
+      Left e -> unexpected "sendrawtransaction" e
+    judged why
+      | "already" `T.isInfixOf` T.toLower why, not (inChain why) = Accepted
+      | otherwise = Refused
     -- in the chain already: the node has it in a block, not in its mempool
     inChain why = any (`T.isInfixOf` T.toLower why) ["chain", "utxo"]
 
 -- | The double-spend proofs of Bitcoin Cash Node's mempool, each as the
 -- node shows it, with the transaction that it is attached to
--- (@getdsprooflist 3@, which leaves out the proofs whose transaction the
--- node does not have). A proof that is not of the node's form is an
--- unexpected answer, which names what is wrong with it
--- ('Haskoin.Store.Fleet.Proofs.proofEntry').
+-- ('Haskoin.Store.Node.Rpc.getDsProofList').
 proofList :: NodeLink -> IO [ProofEntry]
-proofList link =
-  rpcCalls link [("getdsprooflist", [A.Number 3])] >>= \case
-    [Right (A.Array entries)] -> mapM entry (toList entries)
-    other -> unexpected "getdsprooflist" other
-  where
-    entry v = either (\why -> unexpected "getdsprooflist" (why, v)) return (proofEntry v)
+proofList link = rpcBatch link (one getDsProofList) >>= either (unexpected "getdsprooflist") return
 
--- | What the machine hears in a message of @sequence@ of Bitcoin Core
--- ('Haskoin.Store.NodeZmq.MempoolEvent'): a hash of 32 bytes in the order
--- in which people write it, a letter, and for @A@ (added) and @R@
--- (removed) the mempool's sequence number in eight bytes, least
--- significant first. 'Nothing' for any other body.
-sequenceHeard :: ByteString -> Maybe (Heard TxHash)
-sequenceHeard body = case B.unpack (B.drop 32 body) of
-  0x41 : rest | Just s <- word64 rest -> (`Added` s) <$> hash
-  0x52 : rest | Just s <- word64 rest -> (`Removed` s) <$> hash
-  _ -> Nothing
-  where
-    hash = either (const Nothing) Just (decode (B.reverse (B.take 32 body)))
-    word64 bytes
-      | length bytes == 8 = Just (foldr (\w acc -> acc `shiftL` 8 .|. fromIntegral w) 0 bytes)
-      | otherwise = Nothing
-
-text :: A.Value -> Maybe Text
-text = \case
-  A.String t -> Just t
-  _ -> Nothing
-
--- | The code of an error of the node.
-code :: A.Value -> Maybe Int
-code = \case
-  A.Object o | Just (A.Number c) <- KeyMap.lookup "code" o -> Just (round c)
-  _ -> Nothing
-
--- | The message of an error of the node.
-message :: A.Value -> Maybe Text
-message = \case
-  A.Object o | Just (A.String m) <- KeyMap.lookup "message" o -> Just m
-  _ -> Nothing
-
-unexpected :: (Show v) => Text -> v -> IO a
-unexpected name v = throwIO (RpcFailure ("Unexpected answer to " <> T.unpack name <> ": " <> take 200 (show v)))
+-- | What the machine hears in a change of @sequence@ of Bitcoin Core
+-- ('Haskoin.Bitcoind.Zmq.SequenceChange'): a transaction added to the
+-- mempool (@A@) or removed from it (@R@), with the mempool's sequence
+-- number. 'Nothing' for the changes of blocks, which the follower hears.
+sequenceHeard :: SequenceChange -> Maybe (Heard TxHash)
+sequenceHeard = \case
+  TxAdded h s -> Just (Added h s)
+  TxRemoved h s -> Just (Removed h s)
+  BlockConnected _ -> Nothing
+  BlockDisconnected _ -> Nothing

@@ -575,7 +575,7 @@ out, by a timer of that length, because by then another store may keep.
 | --- | --- |
 | `Linked` | the store keeps, its link has subscribed, and it has had the node's best block once since it started |
 | `Unlinked` | the session ended, or the store no longer keeps |
-| `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken`, the first message of the topic in the session `First` (`HeardFirst` of `Haskoin.Store.NodeZmq`) |
+| `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken`, the first message of the topic in the session `First` (`HeardFirst` of `Haskoin.Store.Node.Link`) |
 | `StoreMoved` | the fleet tip moved: `Back` if the blocks between abandoned any, or cannot be read |
 | `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
 | `Listed`, `Fetched`, `SentBack`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
@@ -695,7 +695,8 @@ The keeper says how its mirror stands, and writes it to Redis, for as long
 as a lease, each time it changes. The others read it at each turn. A pool
 that no store keeps is not in sync, and dirty. The mempool is never unknown.
 
-The `mempool` section of `/health` shows (`Haskoin.Store.NodeHealth.healthBody`):
+The `mempool` section of `/health` shows (`MempoolHealth` of
+`Haskoin.Store.Data`, in haskoin-core):
 
 | Field | Meaning |
 | --- | --- |
@@ -705,9 +706,6 @@ The `mempool` section of `/health` shows (`Haskoin.Store.NodeHealth.healthBody`)
 | `known` | ids wanted or in a fetch |
 | `held` | ids that the machine holds (M1) |
 | `text` | the same, for people: whether the shared mempool holds what the node's holds, whether it may have missed some, and how many transactions are on the way |
-
-The node is the one source, so the section does not show `sources` or
-`sourced`.
 
 ### Double-spend proofs
 
@@ -742,7 +740,8 @@ The machine has no clock input. The runner reads nothing on a clock. Three
 waits remain, none of which reads the node: the member's two-second turn,
 which renews the lease; the timer of a lease's length, which lets the
 keeping go when the turns stop; and the twenty milliseconds in which the
-ZeroMQ client gathers the messages of a burst (`Haskoin.Store.NodeZmq`).
+link gathers the ZeroMQ messages of a burst (`hearNode` of
+`Haskoin.Store.Node.Link`).
 
 ## What is assumed
 

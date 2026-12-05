@@ -39,7 +39,8 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Store.NodeZmq (parseZmqAddress)
+import Haskoin.Bitcoind.Zmq (parseZmqAddress)
+import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
 import Haskoin.Store.Web.Listen (parseMode, systemdSocket, withUnixSocket)
@@ -802,7 +803,12 @@ main = handle startupError $ do
         "the store follows a node by what it publishes, and asks nothing on a clock"
       ]
   when (not (null c.nodeZmq)) $
-    either (misconfigured . T.pack) (const (return ())) (parseZmqAddress c.nodeZmq)
+    either misconfigured (const (return ())) (parseZmqAddress (T.pack c.nodeZmq))
+  -- the URL of the RPC holds its password: what is wrong with it is said
+  -- without it
+  when (not (null c.nodeRpc)) $
+    either misconfigured (const (return ())) $
+      parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"

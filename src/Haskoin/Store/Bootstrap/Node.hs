@@ -26,6 +26,14 @@
 -- things: the path of its log, to check the folder as the store does
 -- ('nodeLogPath', "Haskoin.Store.Node.Locate"), and a flush of its files
 -- to the drive once the steps have read them ('nodeFlush').
+--
+-- Each is a typed method of the client of haskoin-core
+-- ("Haskoin.Bitcoind.Rpc"), or of "Haskoin.Store.Node.Rpc" where
+-- haskoin-core lacks it, and is listed in
+-- 'Haskoin.Store.Node.Rpc.bootstrapMethods'. A call waits as long as the
+-- node takes: a count of the coins without the node's index takes
+-- minutes on the main network, and the bootstrap has nothing else to do
+-- meanwhile.
 module Haskoin.Store.Bootstrap.Node
   ( nodeBestBlock,
     nodeLogPath,
@@ -35,39 +43,32 @@ module Haskoin.Store.Bootstrap.Node
   )
 where
 
-import Control.Exception (SomeException, displayException, try)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
-import Data.Functor ((<&>))
 import Data.Text qualified as T
-import Data.Int (Int64)
-import Data.Scientific (toBoundedInteger)
-import Haskoin (BlockHash, BlockHeight, blockHashToHex, hexToBlockHash)
-import Haskoin.Store.NodeRpc (nodeAnswers)
-import Network.Wreq.Session (Session)
+import Haskoin (BlockHash, BlockHeight, blockHashToHex)
+import Haskoin.Bitcoind.Rpc
+  ( CoinSetHash (..),
+    CoinSetInfo (..),
+    RpcConfig,
+    RpcError,
+    RpcInfo (..),
+    call,
+    getBestBlockHash,
+    getRpcInfo,
+    getTxOutSetInfo,
+  )
+import Haskoin.Store.Node.Rpc (describeCallFailure, getTxOutSetInfoAt, getTxOutSetInfoUnindexed)
 
 -- | The best block of the node, asked before its files are taken: the
 -- chain of the bootstrap is then the node's, and a block of it whose undo
 -- record is missing or damaged stops the bootstrap, where the best chain
 -- of the files alone would end below that block and say nothing.
-nodeBestBlock :: Session -> String -> IO (Either String BlockHash)
-nodeBestBlock session url =
-  try (nodeAnswers session url [("getbestblockhash", [])]) >>= \case
-    Left e -> pure (Left (displayException (e :: SomeException)))
-    Right [Right (A.String hex)] -> pure (maybe (Left "the node gave no block hash") Right (hexToBlockHash hex))
-    Right _ -> pure (Left "the node gave no block hash")
+nodeBestBlock :: RpcConfig -> IO (Either String BlockHash)
+nodeBestBlock rpc = either (Left . described "getbestblockhash") Right <$> call rpc getBestBlockHash
 
 -- | The path of the node's log, which @getrpcinfo@ gives as @logpath@: the
 -- data directory of the network, where its blocks folder usually is.
--- 'Nothing' if the node gives none.
-nodeLogPath :: Session -> String -> IO (Either String (Maybe FilePath))
-nodeLogPath session url =
-  try (nodeAnswers session url [("getrpcinfo", [])]) >>= \case
-    Left e -> pure (Left (displayException (e :: SomeException)))
-    Right [Right (A.Object o)] -> pure . Right $ case KeyMap.lookup "logpath" o of
-      Just (A.String path) -> Just (T.unpack path)
-      _ -> Nothing
-    Right _ -> pure (Left "the node did not answer getrpcinfo")
+nodeLogPath :: RpcConfig -> IO (Either String (Maybe FilePath))
+nodeLogPath rpc = either (Left . described "getrpcinfo") (Right . Just . T.unpack . (.logPath)) <$> call rpc getRpcInfo
 
 -- | Makes the node write its block and undo files, its coins and its block
 -- index to the drive: @gettxoutsetinfo none@, which both nodes begin with a
@@ -77,54 +78,43 @@ nodeLogPath session url =
 -- whether its index of coin statistics answers or not). The hash type
 -- @none@ asks for no hash. Bitcoin Cash Node refuses the call before its
 -- flush while that index is behind the tip, so a refusal is followed by
--- the same call without the index (@use_index@ false), which flushes too
--- and counts the coins itself. Nothing of the answer is read: the flush is
+-- the same call without the index (@use_index@ false,
+-- 'Haskoin.Store.Node.Rpc.getTxOutSetInfoUnindexed'), which flushes too
+-- and counts the coins itself. Nothing of the answer is used: the flush is
 -- what is asked, whatever the bootstrap compares of the coins.
-nodeFlush :: Session -> String -> IO (Either String ())
-nodeFlush session url =
-  call [A.String "none"] >>= \case
-    Right (Right _) -> pure (Right ())
-    Right (Left _) ->
-      call [A.String "none", A.Null, A.Bool False] <&> \case
-        Right (Right _) -> Right ()
-        Right (Left e) -> Left ("the node refused gettxoutsetinfo: " <> show (A.encode e))
-        Left e -> Left e
-    Left e -> pure (Left e)
-  where
-    call params =
-      try (nodeAnswers session url [("gettxoutsetinfo", params)]) <&> \case
-        Left e -> Left (displayException (e :: SomeException))
-        Right [answer] -> Right answer
-        Right _ -> Left "the node gave no single answer to gettxoutsetinfo"
+nodeFlush :: RpcConfig -> IO (Either String ())
+nodeFlush rpc =
+  call rpc (getTxOutSetInfo NoCoinSetHash) >>= \case
+    Right _ -> pure (Right ())
+    Left _ ->
+      call rpc getTxOutSetInfoUnindexed >>= \case
+        Right _ -> pure (Right ())
+        Left e -> pure (Left (described "gettxoutsetinfo" e))
 
--- | Asks the node at this address of its RPC for the count of its coins
--- after the block of a height and their amount in satoshis, or why there
--- are none: the node does not answer, has no index of coin statistics, or
--- has another block at that height.
-nodeCoinsOf :: Session -> String -> BlockHeight -> BlockHash -> IO (Either String (Int, Integer))
-nodeCoinsOf session url height hash =
-  try (nodeAnswers session url [("gettxoutsetinfo", [A.String "none", A.toJSON height])]) >>= \case
-    Left e -> pure (Left (displayException (e :: SomeException)))
-    Right [answer] -> pure (coinsAnswer hash answer)
-    Right _ -> pure (Left "the node gave no single answer")
+-- | Asks the node of this RPC for the count of its coins after the block
+-- of a height and their amount in satoshis, or why there are none: the
+-- node does not answer, has no index of coin statistics, or has another
+-- block at that height.
+nodeCoinsOf :: RpcConfig -> BlockHeight -> BlockHash -> IO (Either String (Int, Integer))
+nodeCoinsOf rpc height hash = coinsAnswer hash <$> call rpc (getTxOutSetInfoAt height)
 
 -- | The count of the coins and their amount in satoshis of an answer of
 -- @gettxoutsetinfo@ for the block expected, or why the answer gives none.
--- The amount is a decimal number of coins, taken exactly: an amount with
--- more than eight places is refused. Pure, so that it is tested on
--- answers written by hand.
-coinsAnswer :: BlockHash -> Either A.Value A.Value -> Either String (Int, Integer)
+-- The amount is read by haskoin-core exactly: an amount with more than
+-- eight places is an answer that cannot be read. Pure, so that it is
+-- tested on answers written by hand.
+coinsAnswer :: BlockHash -> Either RpcError CoinSetInfo -> Either String (Int, Integer)
 coinsAnswer hash = \case
-  Left e -> Left ("the node refused gettxoutsetinfo: " <> show (A.encode e))
-  Right (A.Object o) -> case (KeyMap.lookup "bestblock" o, KeyMap.lookup "txouts" o, KeyMap.lookup "total_amount" o) of
-    (Just (A.String block), Just (A.Number count), Just (A.Number amount))
-      | block /= blockHashToHex hash ->
-          Left ("the node has block " <> T.unpack block <> " at that height, not " <> show hash)
-      | Just n <- toBoundedInteger count,
-        n >= 0,
-        Just sats <- toBoundedInteger (amount * 100000000) :: Maybe Int64,
-        sats >= 0 ->
-          Right (n, toInteger sats)
-      | otherwise -> Left "the answer of the node has a count or an amount that is no whole number of satoshis"
-    _ -> Left "the answer of the node has no bestblock, txouts or total_amount"
-  Right _ -> Left "the answer of the node is no object"
+  Left e -> Left (described "gettxoutsetinfo" e)
+  Right info
+    | info.bestBlock /= hash ->
+        Left $
+          unwords
+            ["the node has block", T.unpack (blockHashToHex info.bestBlock), "at that height, not", show hash]
+    | info.outputs > fromIntegral (maxBound :: Int) -> Left "the node counts more coins than this machine can"
+    | otherwise -> Right (fromIntegral info.outputs, toInteger info.totalAmount)
+
+-- | A failure of a call of a method, in one sentence that names it, as
+-- the link says it ('Haskoin.Store.Node.Rpc.describeCallFailure').
+described :: T.Text -> RpcError -> String
+described name = T.unpack . describeCallFailure [name]

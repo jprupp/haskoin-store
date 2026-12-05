@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/jprupp/haskoin-store/actions/workflows/ci.yml/badge.svg)](https://github.com/jprupp/haskoin-store/actions/workflows/ci.yml)
 [![Hackage haskoin-store](https://img.shields.io/hackage/v/haskoin-store.svg?label=haskoin-store)](https://hackage.haskell.org/package/haskoin-store)
-[![Hackage haskoin-store-data](https://img.shields.io/hackage/v/haskoin-store-data.svg?label=haskoin-store-data)](https://hackage.haskell.org/package/haskoin-store-data)
+[![Hackage haskoin-core](https://img.shields.io/hackage/v/haskoin-core.svg?label=haskoin-core)](https://hackage.haskell.org/package/haskoin-core)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jprupp/haskoin-store/blob/master/LICENSE)
 
 A Bitcoin (BTC) and Bitcoin Cash (BCH) block chain indexer with a REST
@@ -14,7 +14,8 @@ took, in RocksDB, and serves it.
 
 - [API reference](https://github.com/jprupp/haskoin-store/blob/master/swagger.yaml)
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
-  and [client documentation](https://hackage.haskell.org/package/haskoin-store-data)
+  and [client documentation](https://hackage.haskell.org/package/haskoin-core)
+  (`Haskoin.Store.Data` and `Haskoin.Store.WebClient` of haskoin-core)
 - [Changelog](https://github.com/jprupp/haskoin-store/blob/master/CHANGELOG.md)
 - [Report a bug](https://github.com/jprupp/haskoin-store/issues)
 
@@ -260,35 +261,58 @@ and Bitcoin Cash Node `ipc:///run/node/zmq.sock`; the store takes both
 forms ([docs/node.md](docs/node.md), "Setting it up"). The socket has no
 password: keep it on the machine of the node and the store.
 
-**JSON-RPC.** These are all the methods that the store and the bootstrap
-call (from `Haskoin.Store.Node.Link`, `Mirror.Node`, `Manager.Files`,
-`Bootstrap.Node` and `sendNode` of `Haskoin.Store.Web`). Neither asks the
-node for a block: both read blocks in the node's files.
+**JSON-RPC.** The store and the bootstrap call the node's RPC with the
+client of haskoin-core (`Haskoin.Bitcoind.Rpc`), each call a typed method.
+Neither asks the node for a block: both read blocks in the node's files.
 
-| Program | Methods |
-| --- | --- |
-| `haskoin-store` | `getblockchaininfo`, `getnetworkinfo`, `getbestblockhash`, `getblockhash`, `getblockheader`, `getrawmempool`, `getmempoolentry`, `getrawtransaction`, `sendrawtransaction`; `getrpcinfo`, at start, to find and check the node's folder; on Bitcoin Cash Node also `getdsprooflist` |
-| `haskoin-store-bootstrap` | `getbestblockhash`, `getrpcinfo`, `gettxoutsetinfo` |
+#### The node's RPC methods
 
-So a user of the RPC that both programs may use is for Bitcoin Core
+These are all the methods that each program calls, in the form of the
+node's `rpcwhitelist`, one user for each program (the users' names are
+yours to choose). `haskoin-store` calls them from `Haskoin.Store.Node.Link`
+(the node's chain and its checks), `Manager.Files` (where its files are,
+at start), `Mirror.Node` (its mempool, and the transactions given back to
+it) and `sendNode` of `Haskoin.Store.Web` (`POST /transactions`); the
+bootstrap from `Haskoin.Store.Bootstrap.Node`:
 
 ```ini
-# One line: two lines for one user would keep only the methods that both name.
-rpcwhitelist=haskoin:getblockchaininfo,getnetworkinfo,getbestblockhash,getblockhash,getblockheader,getrawmempool,getmempoolentry,getrawtransaction,sendrawtransaction,getrpcinfo,gettxoutsetinfo
+# Bitcoin Core
+rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,sendrawtransaction
+rpcwhitelist=haskoin-bootstrap:getbestblockhash,getrpcinfo,gettxoutsetinfo
 ```
 
-and for Bitcoin Cash Node the same list with `getdsprooflist`. Both nodes
-read the whitelists in `InitRPCAuthentication` of `src/httprpc.cpp`, and
-once one is set, any other user, the cookie's too, may call nothing
-unless the node also has `-rpcwhitelistdefault=0`.
+```ini
+# Bitcoin Cash Node
+rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getdsprooflist,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,sendrawtransaction
+rpcwhitelist=haskoin-bootstrap:getbestblockhash,getrpcinfo,gettxoutsetinfo
+```
 
-The store sends several calls in one batch, and a node refuses a whole
-batch with HTTP 403 and no body when one of its methods is not
-whitelisted (`ExecuteHTTPRPC` in `src/httprpc.cpp` of Bitcoin Core,
+The lines cannot be split, as the node reads each on one line. A user that
+runs both programs takes both lists in one line: two lines for one user
+leave it only the methods that both name. Both nodes read the whitelists
+in `InitRPCAuthentication` of `src/httprpc.cpp`, and once one is set, any
+other user, the cookie's too, may call nothing unless the node also has
+`-rpcwhitelistdefault=0`. A test keeps these lists equal to the methods
+that the code can call (`Haskoin.Store.Node.RpcSpec`), and the tests run
+every store against a node that lets it call these methods and no other.
+
+**A method that the node refuses.** A node refuses a whole request with
+HTTP 403 and no body when one of its methods is not in the user's
+whitelist (`ExecuteHTTPRPC` in `src/httprpc.cpp` of Bitcoin Core,
 `HTTPRPCRequestProcessor::ProcessHTTPRequest` in that of Bitcoin Cash
-Node). The store then says that the node does not answer its RPC, without
-the name of the method; the node's `debug.log` names it: "RPC User
-haskoin not allowed to call method …".
+Node). The store sends several calls in one request, and names them all:
+
+```text
+The node refused the store's call of getbestblockhash, getrawmempool (HTTP 403): its -rpcwhitelist
+does not let the store's user of the RPC call one of those methods. Allow every method of the
+README's list for the chain ("The node's RPC methods").
+```
+
+That is one line in the log, broken here to be read. The store logs it,
+`rpc` of `/health` turns false, and the link retries every second, as
+for a node that does not answer. A wrong password is told apart (HTTP
+401: check the credentials of `--node-rpc`), and so is a node that is
+still starting. The node's `debug.log` names the method too: "RPC User haskoin-store not allowed to call method …".
 
 **Coin statistics.** The bootstrap checks the coins that it built against
 the node's, which needs `-coinstatsindex=1` on the node: without it, the
@@ -592,8 +616,9 @@ writes. `/health` answers 503 otherwise. It answers 503 too when Redis
 does not answer, with the header `Haskoin-Degraded: redis` if nothing
 else fails.
 
-The `node` section says how the store stands with its node
-(`Haskoin.Store.NodeHealth`):
+The `node` section says how the store stands with its node (`NodeHealth`
+of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
+`followHealth` of `Haskoin.Store.Manager.Node`):
 
 ```json
 "node": {"rpc": true, "zmq": true, "synced": true, "following": true,
@@ -603,9 +628,10 @@ The `node` section says how the store stands with its node
 | Field | What it says |
 | --- | --- |
 | `rpc` | The node answers its JSON-RPC: its last call answered. A check |
-| `zmq` | The store is subscribed to the node's ZeroMQ messages. A check |
+| `zmq` | The store's subscription to the node's ZeroMQ messages is connected, and nothing else. A check. A gap in the messages leaves it `true`: the store then reads the node's mempool again, which `dirty` of `mempool` shows while it lasts (a fact, not a check), and asks the node for its best block again, which `blocks` shows until the blocks are in |
 | `synced` | The node is out of its initial block download, as it last said. A check |
-| `following` | The store follows the node's chain: its follower has not stopped. A check. When it is `false`, `stop` says why, in one sentence |
+| `following` | The store follows the node's chain: its follower has not stopped. A check |
+| `stop` | Only when `following` is `false`: why the follower stopped, in its own words, one sentence. `text` and the log say it too |
 | `embedded` | The store runs the node itself: always `false` for now. Decides nothing |
 | `ok` | Every check passes |
 
@@ -940,7 +966,7 @@ CashTokens test vectors and Bitcoin Cash Node's RPC write them:
 `nft` is there only for an output that holds a non-fungible token. The
 tokens are written at the front of an output's script, so its `pkscript`
 has them too. The Haskell client of
-[haskoin-store-data](https://github.com/jprupp/haskoin-store-data) has a
+[haskoin-core](https://github.com/jprupp/haskoin-core) has a
 request for each endpoint (`GetAddrTokens`, `GetTokenHolders`,
 `GetTokenUnspent` and `GetTokenTxs`), and `scriptTokens` reads the tokens of
 a script. `swagger.yaml` describes every field, with an example of each
@@ -1342,7 +1368,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
 | `Haskoin.Store.Mirror.Node` | What the mirror asks the node: its mempool, its transactions, the transactions given back, the double-spend proofs |
 | `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
-| `Haskoin.Store.NodeRpc`, `Haskoin.Store.NodeZmq` | The JSON-RPC client of a node, and a ZeroMQ subscriber written on the store's own sockets, with no library |
+| `Haskoin.Store.Node.Rpc` | Where the node's RPC is, the store's words for a call that failed, the methods that haskoin-core's client lacks, and the lists of the methods that the store and the bootstrap call; the clients themselves are haskoin-core's (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`) |
 | `Haskoin.Store.Node.Locate` | Where the block files of the store's node are, and whether the store can read them: the rule, pure, and the check of a folder |
 | `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
 | `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved, what may be folded |
@@ -1776,7 +1802,8 @@ logged as information, the others for debugging.
 
 ## Using it from Haskell
 
-Query a running server with `haskoin-store-data`:
+Query a running server with the client of haskoin-core
+(`Haskoin.Store.WebClient`):
 
 ```haskell
 {-# LANGUAGE OverloadedStrings #-}
@@ -1846,15 +1873,18 @@ Every module has Haddock documentation; build it with `stack haddock`.
 Haskoin Store is two Haskell packages, each in its own repository:
 
 - **`haskoin-store`**, this repository: the indexer, the web server and the
-  executable.
-- **[`haskoin-store-data`](https://github.com/jprupp/haskoin-store-data)**:
-  the data types, their JSON, and a client for the API
-  (`Haskoin.Store.WebClient`). Use this one to talk to a Haskoin Store server
-  from Haskell. It is small to depend on, as it has no database or node.
+  executables.
+- **[`haskoin-core`](https://github.com/jprupp/haskoin-core)**: the types
+  of Bitcoin, the data types of the API with their JSON
+  (`Haskoin.Store.Data`), the client of the API
+  (`Haskoin.Store.WebClient`), and the clients of a node's JSON-RPC and
+  ZeroMQ (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`). Use it to talk
+  to a Haskoin Store server from Haskell: it has no database. From its
+  version 4.0.0 it holds the types and the client of the API, with the
+  same module names, which were a package of their own before.
 
-They were released together from this repository up to 1.8.1. A change to
-the wire format is made in haskoin-store-data, released, and then picked up
-here; `swagger.yaml` stays here and describes the server.
+A change to the wire format is made in haskoin-core, released, and then
+picked up here; `swagger.yaml` stays here and describes the server.
 
 ## Development
 
@@ -1927,7 +1957,7 @@ The tests name no address or port of the machine. The nodes, Valkey, and
 openssl and curl for the test of HTTPS, run in containers of
 [podman-test](https://github.com/jprupp/podman-test), reached through Unix
 sockets of their pods; the web servers of the store listen on Unix sockets
-of their own, which the tests and the client of haskoin-store-data reach.
+of their own, which the tests and the client of haskoin-core reach.
 Nothing in the tests uses a Bitcoin Core or a Bitcoin Cash Node of the
 machine.
 

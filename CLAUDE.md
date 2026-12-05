@@ -45,6 +45,12 @@
   mempool against Bitcoin Core and Bitcoin Cash Node: a store that must end
   with its node's mempool, and what the mirror assumes of a node. Each test is a group with a pod of its
   own. They read `/mempool?limit=1000000`: the default page is 100.
+- A new call of the node's RPC: make it a typed method (core's, or one of
+  `Haskoin.Store.Node.Rpc`), add it to `followMethods` or
+  `bootstrapMethods` and to the README's whitelists. The nodes of the tests
+  let the store call those lists only (`storeAccess` of
+  `Integration.Node`): a method left out fails with HTTP 403, and
+  `Node.RpcSpec` fails on a list that differs from the code.
 - A store that does not sync with its node in time, which happened a
   few times on Bitcoin Cash Node without being understood yet, prints what
   the node and the store say of their sync and the last 400 lines of the

@@ -35,7 +35,7 @@ import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
-import Data.Bytes.Get (runGetS)
+import Data.Bytes.Serial (serialize)
 import Data.Bytes.Put (runPutS)
 import Data.Either (isLeft)
 import Data.List (isInfixOf, isPrefixOf)
@@ -45,19 +45,12 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Haskoin
   ( Address (..),
-    HostAddress,
-    Message (..),
-    Network,
-    NetworkAddress (..),
-    VarString (..),
-    Version (..),
+    Network (..),
     addrToText,
     bchRegTest,
     btcRegTest,
-    getMessage,
-    putMessage,
+    doubleSHA256,
     ripemd160,
-    sockToHostAddress,
   )
 import Haskoin.Store.Container
 import Haskoin.Store.Container.Image
@@ -575,11 +568,9 @@ nodeSpec kind = describe (show kind) $ do
       s <- socket AF_INET Stream defaultProtocol
       flip finally (close s) $ do
         connect s (SockAddrInet (fromIntegral w.p2pPort) (tupleToHostAddress (127, 0, 0, 1)))
-        sendAll s (runPutS (putMessage (nodeNetwork kind) (MVersion (versionOf w.p2pPort))))
-        answer <- readMessage (nodeNetwork kind) s
-        case answer of
-          Right (MVersion _) -> return ()
-          other -> expectationFailure ("the node answered " <> take 200 (show (fmap (const ()) other)))
+        sendAll s (versionMessage (nodeNetwork kind))
+        answer <- readCommand (nodeNetwork kind) s
+        answer `shouldBe` Right "version"
     it "publishes its RPC on 127.0.0.1 only, for the caller's credentials" $ \w -> do
       -- no idle connection kept: Bitcoin Cash Node waits 30 seconds at its
       -- stop for an open connection of its RPC to close
@@ -986,35 +977,62 @@ recvExactly s n = go B.empty
           recv s (n - B.length acc) >>= \b ->
             if B.null b then return acc else go (acc <> b)
 
--- | The first message of a peer, after its header and payload arrived.
-readMessage :: Network -> Socket -> IO (Either String Message)
-readMessage net s = do
+-- | The command of the first message of a peer, after its header and
+-- payload arrived: the name in the header, after the magic of the
+-- network, which must be this network's. haskoin-core no longer has the
+-- messages of the peer-to-peer protocol, on purpose (the store follows its
+-- node and speaks to no peer), so the test builds and reads them itself:
+-- the header here (@CMessageHeader@ of @src\/protocol.h@ of Bitcoin Core).
+readCommand :: Network -> Socket -> IO (Either String ByteString)
+readCommand net s = do
   header <- recvExactly s 24
   -- the length of the payload: four bytes, little-endian
   let lengthBytes = B.take 4 (B.drop 16 header)
       size = fromIntegral (B.foldr (\w acc -> acc * 256 + fromIntegral w) (0 :: Integer) lengthBytes)
-  payload <- recvExactly s size
-  return (runGetS (getMessage net) (header <> payload))
+  _ <- recvExactly s size
+  return $
+    if B.take 4 header /= bigEndian 4 (toInteger net.magic)
+      then Left "a message of another network"
+      else Right (B.takeWhile (/= 0) (B.take 12 (B.drop 4 header)))
 
--- | A version message as a client's.
-versionOf :: Int -> Version
-versionOf port =
-  Version
-    { version = 70016,
-      services = 0,
-      timestamp = 1764806400,
-      addrRecv = NetworkAddress 0 (host port),
-      addrSend = NetworkAddress 0 (host 0),
-      nonce = 7,
-      userAgent = VarString "/haskoin-store-test/",
-      startHeight = 0,
-      relay = False
-    }
+-- | A version message as a client's, with its header: the magic of the
+-- network, the command, the length and checksum of the payload, and the
+-- payload of protocol 70016 with no services, no address and no relay
+-- (@CMessageHeader@ of @src\/protocol.h@, and @PushNodeVersion@ of
+-- @src\/net_processing.cpp@ of Bitcoin Core).
+versionMessage :: Network -> ByteString
+versionMessage net =
+  B.concat
+    [ bigEndian 4 (toInteger net.magic),
+      "version" <> B.replicate 5 0,
+      littleEndian 4 (toInteger (B.length payload)),
+      B.take 4 (runPutS (serialize (doubleSHA256 payload))),
+      payload
+    ]
   where
-    host :: Int -> HostAddress
-    host p =
-      fromMaybe (error "no host") . sockToHostAddress $
-        SockAddrInet (fromIntegral p) (tupleToHostAddress (127, 0, 0, 1))
+    payload =
+      B.concat
+        [ littleEndian 4 70016,
+          littleEndian 8 0,
+          littleEndian 8 1764806400,
+          address,
+          address,
+          littleEndian 8 7,
+          B.singleton (fromIntegral (B.length agent)) <> agent,
+          littleEndian 4 0,
+          B.singleton 0
+        ]
+    -- no services, the IPv4 address 127.0.0.1 as IPv6, and port 0
+    address = littleEndian 8 0 <> B.replicate 10 0 <> "\xff\xff\x7f\x00\x00\x01" <> bigEndian 2 0
+    agent = "/haskoin-store-test/"
+
+-- | A number in so many bytes, least significant first.
+littleEndian :: Int -> Integer -> ByteString
+littleEndian n x = B.pack [fromIntegral (x `div` (256 ^ i) `mod` 256) | i <- [0 .. n - 1]]
+
+-- | A number in so many bytes, most significant first.
+bigEndian :: Int -> Integer -> ByteString
+bigEndian n = B.reverse . littleEndian n
 
 -- | The bytes of a block file without the obfuscation of Bitcoin Core
 -- (@xor.dat@, eight bytes repeated from the start of the file); a folder

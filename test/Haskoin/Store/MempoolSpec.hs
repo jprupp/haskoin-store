@@ -96,7 +96,7 @@ import Haskoin.Store
     withStore,
   )
 import Haskoin.Store.Data (BlockData (..), MempoolHealth (..))
-import Haskoin.Store.NodeHealth (NodeHealth (..))
+import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
 import Haskoin.Store.Integration.Image (podmanReady)
