@@ -19,19 +19,18 @@
   again, and `stack bench` compiles with optimisation.
 - `haskell-dev` builds without optimisation. Never time the store with it:
   the benchmarks run with `stack bench`, as the README says.
-- The tests take about 335 seconds in eight processes (65 before the
-  tests of the mempool against real nodes, 160 before those of the
-  pool letting go after a move, 200 before that of a Valkey emptied
-  under a store, 220 before the worlds with strangers, 265 before
-  the checks of what a store says of its mempool), against 140 to 210
-  with every spec module in a process of its own. Most of it is
-  `Haskoin.Store.IntegrationSpec`, whose five environments are groups at the
+- `haskell-dev test --release` takes 110 to 120 seconds with 20
+  processes on a quiet machine (12 cores): the sum of its shares, about
+  2,200 to 2,350 seconds, over 20, and not its longest share (45 to 52 s, the
+  mirror's flat heap in `MirrorNodeSpec`). More processes made each
+  share slower and the run no shorter (32 tried); the run doubles when
+  another suite runs at once. A share of a node test is mostly waiting:
+  the two seconds that each `converges` of `MempoolSpec` waits to see
+  that nothing changes, the pod's start and removal, the store's start.
+  `Haskoin.Store.IntegrationSpec` has its environments as groups at the
   top of the module, so that each runs in its own process; keep a new
-  environment at the top too. The longest is the store of Bitcoin Core
-  whose node never stops taking transactions (`unceasing` in
-  `Haskoin.Store.MempoolSpec`); of the environments, Bitcoin Cash Node
-  takes about 64 seconds. Eight processes at once use about 1.2 GB more than one, with the
-  containers.
+  environment at the top too. Eight processes at once use about 1.2 GB
+  more than one, with the containers.
 - Tests name no address or port of the machine. A node, Valkey or any other
   program runs in a container of podman-test, reached through a Unix socket
   of its pod; nothing uses a Bitcoin Core or a Bitcoin Cash Node, or another
