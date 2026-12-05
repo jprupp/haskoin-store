@@ -425,9 +425,11 @@ does not check it.
 **3. A restart is abrupt for clients.** When the pool is restarted, the
 events do not say that its transactions left. Only the new block is told,
 not the ones skipped. A client of `/events` should read again what it
-follows when it sees a block that it cannot connect. The emptying uses
-`KEYS`, which blocks Redis for as long as it walks the whole key space.
-Keeping the pool's keys in a set, or under one hash tag, would avoid it.
+follows when it sees a block that it cannot connect. The emptying walks
+no key space: the script keeps an index of the keys of the pool and of
+the cache, and deletes those (`docs/concurrency.md`, "The index of an
+area"). A Redis that other programs share sees a pause as long as the
+keys of the pool take to delete, and no more.
 
 **4. The store trusts its node.** It checks no script and no rule of
 relay. A transaction that the node took is in the pool, and every store

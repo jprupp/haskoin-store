@@ -268,12 +268,12 @@ decided shape pool db n = do
   began <- getMonotonicTimeNSec
   outcome <- runAtomic Backend {fetch, time = return now} move
   (answers, written, kept) <- case outcome of
-    Decided (MovedTo _) depends writes _ -> do
+    Decided (MovedTo _) depends writes _ _ -> do
       a <- evaluate (length depends)
       w <- evaluate (length writes)
       k <- evaluate (length (tidy writes))
       return (a, w, k)
-    Decided other _ _ _ -> error ("The tip did not move: " <> show other)
+    Decided other _ _ _ _ -> error ("The tip did not move: " <> show other)
     Stuck why -> error (show why)
   ended <- getMonotonicTimeNSec
   after <- stats
@@ -335,7 +335,7 @@ decided shape pool db n = do
       from <- getMonotonicTimeNSec
       outcome <- runAtomic Backend {fetch = return . map (answer d), time = return now} decision
       case outcome of
-        Decided _ depends writes calls -> do
+        Decided _ depends writes calls _ -> do
           a <- evaluate (length depends)
           let kept' = tidy writes
           w <- evaluate (length kept')

@@ -2,12 +2,15 @@ module Haskoin.Store.Fleet.AtomicSpec (spec) where
 
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Exception (throwIO, try)
-import Control.Monad (forM_, replicateM_, void)
+import Control.Monad (forM, forM_, replicateM_, void)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.Functor.Identity (Identity, runIdentity)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
-import Data.Maybe (isJust)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, listToMaybe)
+import Data.Set qualified as Set
 import Database.Redis qualified as Redis
 import Haskoin.Store.Explicit
 import Haskoin.Store.Fleet.Atomic
@@ -54,7 +57,7 @@ spec = do
       cannot [ZAdd z 1 "a"] (ZRangeByScore z MinusInf PlusInf Nothing) `shouldBe` False
       cannot [ZAdd z 1 "a", ZRem z "a"] (ZScore z "a") `shouldBe` False
       cannot [HDel "h1" "a", HSet "h1" "b" "1"] (Exists "h1") `shouldBe` False
-      cannot [Wipe "h", HIncrBy "h1" "c1" 2] (HGet "h1" "c1") `shouldBe` False
+      cannot [Wipe (area "h" "idx:h"), HIncrBy "h1" "c1" 2] (HGet "h1" "c1") `shouldBe` False
     it "writes to a key that a mark guards only while Redis has no mark, and depends on that" $ do
       let mark = "m1"
           marked = perform (HSet mark "t" "") emptyDb
@@ -65,7 +68,7 @@ spec = do
       -- no mark: written, and the decision depends on there being none
       runPure 0 writing emptyDb `shouldBe` Right ((), written emptyDb)
       case runIdentity (runAtomic (inModel emptyDb) writing) of
-        Decided () depends _ _ -> depends `shouldBe` [(Exists mark, Flag False)]
+        Decided () depends _ _ _ -> depends `shouldBe` [(Exists mark, Flag False)]
         Stuck why -> expectationFailure (show why)
       -- a mark: the decision is stopped, with nothing written
       either heldByMark (const False) (runPure 0 writing marked) `shouldBe` True
@@ -96,7 +99,7 @@ spec = do
                 time = Explicit (\t -> (t, t + 10000))
               }
       case runExplicit (runAtomic ticking decision) 1000 of
-        (Decided times _ _ rounds, _) -> (times, rounds) `shouldBe` ((1000, 1000), 3)
+        (Decided times _ _ rounds _, _) -> (times, rounds) `shouldBe` ((1000, 1000), 3)
         (Stuck why, _) -> expectationFailure (show why)
     -- three keys, each holding the name of the next
     it "names questions ahead in steps, is gone through once, and depends on none of them" $ do
@@ -112,7 +115,7 @@ spec = do
             if ready then (,1) <$> get "s3" else return (Nothing, 0)
           model = Backend {fetch = return . map (answer db), time = return 0}
       case runIdentity (runAtomic model decision) of
-        Decided result depends _ rounds ->
+        Decided result depends _ rounds _ ->
           (result, map fst depends, rounds) `shouldBe` ((Just "x", 1), [Get "s3"], 3)
         Stuck why -> expectationFailure (show why)
   describe "the monad of a decision" $ do
@@ -127,7 +130,7 @@ spec = do
           _ -> return (n + 1)
         runs :: Atomic Identity Int -> String
         runs m = case runIdentity (runAtomic model m) of
-          Decided a depends ops rounds -> show (a, map fst depends, ops, rounds)
+          Decided a depends ops rounds _ -> show (a, map fst depends, ops, rounds)
           Stuck why -> show why
         model = Backend {fetch = return . map (answer (perform (Set "s1" "x") emptyDb)), time = return 7}
     prop "has a left and a right identity, and is associative" $ \(a :: Int) (b :: Int) (c :: Int) ->
@@ -194,16 +197,26 @@ spec = do
             let ops = map (under p) during
                 db = foldl (flip perform) emptyDb ops
                 qs = map (questionUnder p) everyQuestion
-            transact conn 1 (mapM_ write ops) `shouldReturn` Just ()
+            transact conn 1 (writingTo p ops) `shouldReturn` Just ()
             Just answers <- transact conn 1 (queries qs)
-            return (conjoin [counterexample (show q) (a === answer db q) | (q, a) <- zip qs answers])
+            -- and the index of each area holds the keys of the model that
+            -- are in it, which is what a wipe deletes
+            indexed <- forM areaNames $ \n -> do
+              let a = areaNamed p n
+              Right members <- Redis.runRedis conn (Redis.smembers (areaIndex a))
+              return (areaNamed p n, Set.fromList members)
+            return . conjoin $
+              [counterexample (show q) (a === answer db q) | (q, a) <- zip qs answers]
+                <> [ counterexample ("the index " <> show (areaIndex a)) (members === inArea' a db)
+                   | (a, members) <- indexed
+                   ]
       modifyMaxSuccess (const 300) $
         it "sees what it wrote as Redis says it afterwards" $ \(conn, fresh) ->
           property . forAll writesAndQuestion $ \(earlier, during, q) -> ioProperty $ do
             p <- fresh
             let (old, new, asked') = (map (under p) earlier, map (under p) during, questionUnder p q)
-            transact conn 1 (mapM_ write old) `shouldReturn` Just ()
-            planned <- (Just <$> plan conn (mapM_ write new >> query asked')) `orStuck` Nothing
+            transact conn 1 (writingTo p old) `shouldReturn` Just ()
+            planned <- (Just <$> plan conn (writingTo p new >> query asked')) `orStuck` Nothing
             case planned of
               Nothing -> return (property True)
               Just told' -> do
@@ -316,7 +329,7 @@ anOp =
       ZRemRangeByRank <$> sorted <*> choose (-3, 3) <*> choose (-3, 3),
       Del <$> sorted,
       XAdd "x1" 5 . pure . ("k",) <$> word,
-      Wipe <$> elements ["h", "z", "s", "g1"]
+      Wipe . areaNamed "" <$> elements areaNames
     ]
   where
     hash = elements ["h1", "h2"]
@@ -349,6 +362,29 @@ everyQuestion =
   where
     words' = ["a", "b", "c", "", "\0\255", "a b"]
 
+-- | The areas of the keys of 'anOp': by the start of the name of a key.
+-- The keys of numbers and of the stream are in none.
+areaNames :: [ByteString]
+areaNames = ["h", "z", "s", "g1"]
+
+-- | The area of a start of names, under a prefix. Its index is a name that
+-- no key of 'anOp' has.
+areaNamed :: ByteString -> ByteString -> Area
+areaNamed p n = area (p <> n) (p <> "idx:" <> n)
+
+-- | The keys of the model that an area holds.
+inArea' :: Area -> Db -> Set.Set ByteString
+inArea' a db = Set.filter (areaPrefix a `B.isPrefixOf`) (Map.keysSet db)
+
+-- | The writes, each to the area of its key, as the decisions of the
+-- fleet write: a key of 'anOp' is in the area that its first letters say.
+writingTo :: (Monad m) => ByteString -> [Op] -> Atomic m ()
+writingTo p = mapM_ (\op -> writeIn (placeOf op) op)
+  where
+    placeOf op = case opKey op of
+      Right k -> listToMaybe [a | n <- areaNames, let a = areaNamed p n, areaPrefix a `B.isPrefixOf` k]
+      Left _ -> Nothing
+
 -- | A write to the same key under a prefix.
 under :: ByteString -> Op -> Op
 under p = \case
@@ -365,7 +401,7 @@ under p = \case
   ZRem k x -> ZRem (p <> k) x
   ZRemRangeByRank k a b -> ZRemRangeByRank (p <> k) a b
   XAdd k n fs -> XAdd (p <> k) n fs
-  Wipe q -> Wipe (p <> q)
+  Wipe a -> Wipe (area (p <> areaPrefix a) (p <> areaIndex a))
 
 -- | A question about the same key under a prefix.
 questionUnder :: ByteString -> Query -> Query

@@ -15,7 +15,7 @@ import Data.Serialize (encode)
 import Data.Word (Word32)
 import Database.Redis qualified as Redis
 import Haskoin.Store.Fleet.Atomic.Redis (transact)
-import Haskoin.Store.Fleet.DecideSpec (Dump, everything)
+import Haskoin.Store.Fleet.DecideSpec (Dump, everything, indexKeys, indexed)
 import Haskoin.Store.Fleet.Oracle
 import Haskoin.Store.Fleet.Pool.Decide qualified as P
 import Haskoin.Store.Fleet.Redis
@@ -113,6 +113,8 @@ both conn lua ours (tip, under, n) (Astray step) = do
   (_, under', n') <- both conn lua ours (Just "away", under, n) step
   return (tip, under', n')
 both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
+  -- the old script keeps no index, and the move of the tip wipes by it
+  indexKeys conn lua.prefix
   let k = X.cacheKeys ours.prefix
       seen = maybe "" id tip
       token b = if b then "one" else "two"
@@ -221,6 +223,7 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
         _ -> fail "Two fleets"
   there <- everything conn lua.prefix
   here <- everything conn ours.prefix
+  indexed conn ours.prefix
   quietly here `shouldBe` quietly there
   return walk
   where

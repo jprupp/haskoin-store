@@ -2,7 +2,7 @@
 -- beside the script that they replace ("Haskoin.Store.Fleet.Oracle"), in
 -- a Redis: the same steps by each, under two prefixes, and all that Redis
 -- has under each compared after every step.
-module Haskoin.Store.Fleet.DecideSpec (spec, Dump, everything) where
+module Haskoin.Store.Fleet.DecideSpec (spec, Dump, everything, indexed, indexKeys) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
@@ -31,11 +31,14 @@ import Haskoin.Store.Fleet.Atomic
     Outcome (..),
     Value (..),
     answer,
+    areaIndex,
+    areaPrefix,
     emptyDb,
     perform,
     runAtomic,
     runPure,
   )
+import Haskoin.Store.Fleet.Atomic.Keys (cacheArea, poolArea)
 import Haskoin.Store.Fleet.Atomic.Redis (Planned (..), carry, plan, transact)
 import Haskoin.Store.Fleet.Oracle
 import Haskoin.Store.Fleet.Pool.Decide qualified as D
@@ -341,7 +344,7 @@ undisturbed :: Floor -> [PoolStep] -> [PoolStep] -> [Word32] -> Property
 undisturbed how earlier during confirmed =
   case runIdentity (runAtomic (inModel begun) move) of
     Stuck why -> counterexample (show why) False
-    Decided _ depends _ _ ->
+    Decided _ depends _ _ _ ->
       conjoin [counterexample (show q) (answer later q === a) | (q, a) <- depends]
   where
     now = 5000
@@ -612,6 +615,8 @@ watched conn (keys :: FleetKeys) = do
     go (Redis.sadd (key ("fx:of:" <> address a)) (NonEmpty.fromList ids))
   go (Redis.zadd (key "fx:e:x1:txs") [(5, block 3)])
   go (Redis.zadd (key "fx:e:x1:outs") [(5, out 3 0)])
+  -- written here and not by a decision: put in the index as a decision does
+  indexKeys conn keys.prefix
 
 -- carry a step out by the script under one prefix and by the decision
 -- in Haskell under another, and compare what each said and all that
@@ -622,6 +627,9 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       go :: Redis.Redis (Either Redis.Reply a) -> IO ()
       go f = Redis.runRedis conn f >>= either (error . show) (const (return ()))
       onBoth f = forM_ [lua, ours] (\(keys :: FleetKeys) -> f (keys.prefix <>))
+  -- the old script keeps no index, and the move of the tip that it is
+  -- compared with wipes by the index
+  indexKeys conn lua.prefix
   (tip', n') <- case step of
     Give t inputs replaced -> do
       let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
@@ -657,6 +665,8 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       when (n `mod` 4 == 1) . onBoth $ \key -> go (Redis.sadd (key "fx:marked") (NonEmpty.fromList ["x1", "x3"]))
       -- a move of the cache under way: that of the store, or none
       when (n `mod` 6 == 2) . onBoth $ \key -> go (Redis.set (key "fx:moving") "tok")
+      -- by hand, so put in the index as a decision would
+      indexKeys conn ours.prefix
       forM_ [lua, ours] $ \keys ->
         fleetReport conn keys (Just 0) 10 "a" [target] (maybe [] pure tip) `shouldReturn` True
       (moved, decided) <-
@@ -704,6 +714,7 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       return (if moved == MovedTo target then Just target else tip, n + 1)
   there <- everything conn lua.prefix
   here <- everything conn ours.prefix
+  indexed conn ours.prefix
   versions here0 here `shouldBe` versions there0 there
   return (there, here, tip', n')
 
@@ -777,6 +788,8 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
       unless (null rest) (void (poolTakeOut conn marked 4 rest))
       there <- everything conn marked.prefix
       here <- everything conn settled.prefix
+      indexed conn marked.prefix
+      indexed conn settled.prefix
       versions [] there `shouldBe` versions [] here
       return (tip', n + 1)
 
@@ -793,6 +806,34 @@ versions earlier now =
   | (key, v) <- now
   ]
 
+-- | Put every key of the areas under a prefix in its index, as the script
+-- does for what a decision writes. For the keys that a test writes by hand,
+-- and for those of the old scripts that the decisions are compared with,
+-- which keep no index. It walks the keys of the Redis, which a test may.
+indexKeys :: Redis.Connection -> ByteString -> IO ()
+indexKeys conn p = forM_ [poolArea p, cacheArea p] $ \a -> do
+  let list :: Redis.Redis (Either Redis.Reply x) -> IO x
+      list = fmap (either (error . show) id) . Redis.runRedis conn
+  found <- list (Redis.keys (areaPrefix a <> "*"))
+  forM_ (NonEmpty.nonEmpty found) $ \ks -> list (Redis.sadd (areaIndex a) ks)
+
+-- | The index of each area under a prefix is the keys of the area that
+-- Redis has, as the script keeps it: no key of the area is missing from it
+-- (a wipe would leave it), none is in it that is gone, and Redis has no
+-- other index. Fails if not.
+indexed :: Redis.Connection -> ByteString -> IO ()
+indexed conn p = do
+  let list :: Redis.Redis (Either Redis.Reply a) -> IO a
+      list = fmap (either (error . show) id) . Redis.runRedis conn
+  held <- forM [poolArea p, cacheArea p] $ \a -> do
+    there <- Set.fromList <$> list (Redis.keys (areaPrefix a <> "*"))
+    members <- Set.fromList <$> list (Redis.smembers (areaIndex a))
+    (areaIndex a, members) `shouldBe` (areaIndex a, there)
+    return [areaIndex a | not (Set.null members)]
+  -- an index of nothing is no key, and Redis has no other
+  others <- Set.fromList <$> list (Redis.keys (p <> "areas:*"))
+  others `shouldBe` Set.fromList (concat held)
+
 -- all that Redis has under a prefix. Of what the pool keeps of a
 -- transaction to take it out again, which each writes in its own way,
 -- only for which transactions; of the events, not their numbers nor
@@ -807,11 +848,13 @@ everything conn p = do
       -- round trip for them all rather than one each
       each :: (b -> Redis.Redis (Either Redis.Reply a)) -> [b] -> IO [a]
       each f = fmap (map (either (error . show) id)) . Redis.runRedis conn . mapM f
-  ks <- sort . filter ((/= "fleet:seen") . name) <$> list (Redis.keys (p <> "*"))
+  -- the indexes of the areas are the script's, and not a key of the model
+  ks <- sort . filter shown <$> list (Redis.keys (p <> "*"))
   kinds <- each Redis.getType ks
   zip (map name ks) <$> each (uncurry contents) (zip ks kinds)
   where
     name = B.drop (B.length p)
+    shown k = name k /= "fleet:seen" && not ("areas:" `B.isPrefixOf` name k)
     contents key = \case
       Redis.String -> fmap (maybe [] pure) <$> Redis.get key
       Redis.Hash

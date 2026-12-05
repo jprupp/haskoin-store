@@ -87,6 +87,10 @@ module Haskoin.Store.Fleet.Atomic
     Query (..),
     Answer (..),
     Op (..),
+    Area,
+    area,
+    areaPrefix,
+    areaIndex,
     queryKey,
     opKey,
 
@@ -100,6 +104,7 @@ module Haskoin.Store.Fleet.Atomic
     Ahead (..),
     ahead,
     write,
+    writeIn,
     guarding,
     unguarded,
     heldByMark,
@@ -251,9 +256,55 @@ data Op
   | -- | @XADD@ to a stream that keeps about so many entries, with these
     -- fields
     XAdd !Key !Int ![(ByteString, ByteString)]
-  | -- | delete every key that starts with these bytes
-    Wipe !ByteString
+  | -- | delete every key of an area
+    Wipe !Area
   deriving (Eq, Ord, Show)
+
+-- | A set of keys that can be deleted all at once, without a walk over
+-- the keys of the server.
+--
+-- = The problem
+--
+-- A decision that empties the pool, or the cache of extended public keys,
+-- has to delete every key of it, and it does not know them: they are one
+-- for each address, each transaction, each entry. Asking Redis for the
+-- keys that start with some bytes (@KEYS@) walks every key of the server,
+-- inside the script, and no client of that Redis is served meanwhile. The
+-- server may be one that other programs use too.
+--
+-- = What is done instead
+--
+-- A key is named with its area, where it is named
+-- ("Haskoin.Store.Fleet.Atomic.Keys"), and every write to it goes with the
+-- area ('writeIn'). The script that carries out the writes keeps, for each
+-- area, a set of the keys that exist, in a key of its own, the index of
+-- the area, and a 'Wipe' deletes the keys of the index and then the index.
+-- So a wipe costs what the keys of the area do, and nothing of the rest of
+-- the server.
+--
+-- The index is the script's: no decision reads it or writes it, and no key
+-- of the model of Redis is one ('Db'), which therefore means by a 'Wipe'
+-- what it always did: every key of the area is gone. The prefix is what the
+-- model takes the area to hold. A key is made with an area only by
+-- 'Haskoin.Store.Fleet.Atomic.Keys.inArea', which puts the prefix at the
+-- start of its name.
+data Area = Area !ByteString !ByteString
+  deriving (Eq, Ord, Show)
+
+-- | The start of the name of each key of the area.
+areaPrefix :: Area -> ByteString
+areaPrefix (Area p _) = p
+
+-- | The key that holds the names of the keys of the area that exist.
+areaIndex :: Area -> ByteString
+areaIndex (Area _ i) = i
+
+-- | An area, from the start of its keys and the name of its index. The
+-- index must be a name that no key of the model has, and that does not
+-- start with the prefix. Only "Haskoin.Store.Fleet.Atomic.Keys" makes
+-- areas, a closed set of them.
+area :: ByteString -> ByteString -> Area
+area = Area
 
 -- | The key that a question is about.
 queryKey :: Query -> Key
@@ -287,7 +338,7 @@ opKey = \case
   ZRem k _ -> Right k
   ZRemRangeByRank k _ _ -> Right k
   XAdd k _ _ -> Right k
-  Wipe p -> Left p
+  Wipe a -> Left (areaPrefix a)
 
 -------------------------------------------------------------------------------
 -- What a decision wrote, seen by its questions
@@ -515,8 +566,11 @@ data Session = Session
     byCell :: !(Map (Key, ByteString) (Seq (Int, Op))),
     -- | and those to all the cells of a key at once
     byWhole :: !(Map Key (Seq (Int, Op))),
-    -- | the wipes, each with its number
+    -- | the wipes, each with its number, by the start of the keys of the
+    -- area
     wipes :: !(Seq (Int, ByteString)),
+    -- | the area that each key written to was given, or none
+    areas :: !(Map Key (Maybe Area)),
     -- | every write, in order
     ops :: !(Seq Op),
     -- | the clock, once it was read
@@ -592,6 +646,8 @@ backend f = Atomic $ \with s -> do
 data Stop
   = Cannot !Unanswerable
   | Held !Key
+  | -- | a key was written to in two areas, or in one and in none
+    Misplaced !Key
 
 -- | Before a write to a key that a mark guards: stop the decision if
 -- Redis has the mark, and make the decision depend on Redis not having
@@ -811,7 +867,24 @@ cellOfOp = \case
 -- | Add a write to those of the decision. Nothing is changed in Redis
 -- until the decision ends and the script finds its answers still true.
 write :: (Monad m) => Op -> Atomic m ()
-write op = change $ \s ->
+write = writeIn Nothing
+
+-- | 'write' to a key of an area, or to one that has none. The script
+-- keeps the index of the area while it carries the write out. A key is
+-- in one area for the whole decision: a write that says another area, or
+-- none after one that said an area, stops the decision, as it is a fault
+-- of the keys and not of the answers.
+writeIn :: (Monad m) => Maybe Area -> Op -> Atomic m ()
+writeIn a op = case opKey op of
+  Left _ -> addWrite op
+  Right k ->
+    current >>= \s -> case Map.lookup k s.areas of
+      Just b | b /= a -> stop (Misplaced k)
+      _ -> change (\x -> x {areas = Map.insert k a x.areas}) >> addWrite op
+
+-- | Add a write to the lists of the decision.
+addWrite :: (Monad m) => Op -> Atomic m ()
+addWrite op = change $ \s ->
   let n = s.next
       s' = s {next = n + 1, ops = s.ops |> op}
    in case opKey op of
@@ -826,9 +899,9 @@ write op = change $ \s ->
 -- | How a decision ended.
 data Outcome a
   = -- | with a result, the questions that it depends on with what Redis
-    -- said to each, its writes in order, and how many times Redis was
-    -- asked
-    Decided a ![(Query, Answer)] ![Op] !Int
+    -- said to each, its writes in order, how many times Redis was
+    -- asked, and the area of each key written to that has one
+    Decided a ![(Query, Answer)] ![Op] !Int !(Map Key Area)
   | -- | it asked what cannot be answered: a fault of the decision
     Stuck !Unanswerable
 
@@ -858,7 +931,14 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
         then return $ case r of
           Left (Cannot why) -> Stuck why
           Left (Held mark) -> Stuck (Unanswerable (Exists mark) held)
-          Right a -> Decided a [(q, x) | q <- Set.toList s.used, Just x <- [Map.lookup q known]] (toList s.ops) rounds
+          Left (Misplaced k) -> Stuck (Unanswerable (Exists k) misplaced)
+          Right a ->
+            Decided
+              a
+              [(q, x) | q <- Set.toList s.used, Just x <- [Map.lookup q known]]
+              (toList s.ops)
+              rounds
+              (Map.mapMaybe id s.areas)
         else do
           let new = Set.toList s.missed
           answers <- with.fetch new
@@ -873,6 +953,7 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
           byCell = Map.empty,
           byWhole = Map.empty,
           wipes = Seq.empty,
+          areas = Map.empty,
           ops = Seq.empty,
           clockAt = before,
           clear = Set.empty,
@@ -885,6 +966,10 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
 -- marked, and does nothing then.
 held :: String
 held = "a write to a key that this mark guards, while Redis has the mark: nothing is written"
+
+-- | What a decision that wrote to a key in two areas says ('writeIn').
+misplaced :: String
+misplaced = "a key written to in two areas, or in one and in none: a key has one area, where it is named"
 
 -- | Whether a decision was stopped at a mark.
 heldByMark :: Unanswerable -> Bool
@@ -1123,7 +1208,7 @@ holds op v = case (op, v) of
 runPure :: Integer -> (forall m. (Monad m) => Atomic m a) -> Db -> Either Unanswerable (a, Db)
 runPure now decision db =
   case runIdentity (runAtomic model decision) of
-    Decided a _ written _ -> Right (a, foldl' (flip perform) db written)
+    Decided a _ written _ _ -> Right (a, foldl' (flip perform) db written)
     Stuck why -> Left why
   where
     model :: Backend Identity

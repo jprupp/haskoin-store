@@ -273,6 +273,7 @@ Redis is told anything.
 | A decision has one clock, that of Redis when it was first asked, however long the decision takes | Tested in the model of Redis: Redis is asked three times, with a clock ten seconds later each time, and the decision reads the first. The test fails with a clock for each time. |
 | A decision of any size is carried out | Tested against a Valkey: 280,000 writes, more words than Redis takes arguments in a command (1,048,576). Questions and writes go a thousand to an argument, packed, and the script unpacks one argument at a time. |
 | The writes that are sent do what all the writes do | Writes that a later delete undoes are not sent (`tidy`): sampled on 5,000 random cases in the model of Redis. The rest become commands with many members: tested against a Valkey on 300 random lists of writes, and by the two comparisons with the old Lua scripts, below. |
+| An emptying deletes every key of the pool and of the cache, and walks no key space | By construction for what is written (a key of an area has its area in its type, and a write carries it), and tested against a Valkey: see "The index of an area". |
 | No write fails in Redis for the kind of its key | By type. A key has its kind in its type (`Haskoin.Store.Fleet.Atomic.Keys`), given once where the key is named, and each write takes keys of one kind. A hash written to a set, or an addition to what is no number, does not compile; three such writes were tried. The decisions of the pool and of the cache import that module, and not the writes without kinds. A key that both write is named once: the cache takes it from the record of the pool. |
 | The decisions of the pool do what the old Lua script of the pool did | Sampled: the old script and the decisions side by side, under two prefixes of one Valkey. 300 random sequences of offers, withdrawals, expiries and moves of the tip of each kind, with all that Redis holds compared after every step (`Haskoin.Store.Fleet.DecideSpec`). |
 | The decisions of the cache do what its old Lua script did | Sampled the same way: 300 random sequences of builds, of moves begun, written in pieces, given up, gone quiet and committed, and of entries dropped and evicted, with the pool changing under them (`Haskoin.Store.Fleet.XPubDecideSpec`). |
@@ -308,6 +309,66 @@ move.
 **Two fleets on one Redis.** The keys of stores that keep the pool in
 this way start with `hs3:`, and those of stores that ran the old script
 with `hs2:`. On one Redis they are two fleets.
+
+### The index of an area: emptying without a walk
+
+**The problem.** The move of the tip that empties the pool, or the cache of
+extended public keys, deletes every key of it: one for each address,
+transaction and entry. It does not know them. It used to ask Redis for
+the keys that start with `pool:` (`KEYS`), which walks every key of the
+server, inside the script, with every client of that Redis waiting. The
+Redis may be one that other programs use.
+
+**What replaced it.** Each such set of keys is an *area* (`Area` of
+`Haskoin.Store.Fleet.Atomic`): the pool (`poolArea`), which holds the
+mark `pool:leaving` too, and the cache (`cacheArea`). Each has an *index*:
+a set, under `hs3:NETWORK:areas:pool:` or `areas:fx:`, of the names of the
+keys of the area that exist. The script keeps it and nothing else reads it.
+
+1. A key is named with its area, where it is named (`inArea`, apart from
+   the mark that guards it), and every write to it carries the area
+   (`writeIn`). The name of a key is made from the start of its area. A
+   key written to in two areas, or in one and in none, stops the decision.
+2. The encoder (`commands`) puts `!ADD` and the index in front of a
+   command that can make its key (`SET`, `INCRBY`, `HSET`, `HINCRBY`,
+   `SADD`, `ZADD`, `XADD`), and `!KEEP` and the index in front of one that
+   can take it out (`DEL`, `HDEL`, `SREM`, `ZREM`, `ZREMRANGEBYRANK`). One
+   function of the write says which (`indexing`), with no default, so a
+   new kind of write does not compile until it is put in one.
+3. After an `!ADD` the script puts the key in the index (`SADD`). After a
+   `!KEEP` it takes the key out of the index if it no longer exists
+   (`EXISTS`, then `SREM`). So the index is exactly the keys of the area
+   that exist, and does not grow with those that are gone.
+4. `!WIPE` and an index deletes the keys of the index, a thousand at a
+   time, and then the index.
+
+**Why it is safe in a script.** The script decides nothing: which of the
+two a write is comes from the caller, and the script does only what it is
+told, after the command, to the key that the command names. Redis runs it
+alone, so no other client ever sees a key without its place in the index,
+or the reverse. It is deterministic: the keys and the index after a call
+are a function of the writes and of what was there (the order of `SSCAN`
+changes nothing, as the keys are all deleted). And the model of Redis
+never sees the index: no key of the model is one, so `Wipe` still means
+that every key of the area is gone, and `replay`, `Cells` and `runPure`
+keep their meaning. The index is *by construction* complete for what the
+decisions write: a write of a key of an area has no way not to carry it.
+It is *tested* that it stays so: every property of `AtomicSpec` against a
+Valkey compares each index with the keys of the model, and `DecideSpec`
+and `XPubDecideSpec` compare the indexes of both areas with the keys that
+Redis has after every step (`indexed`).
+
+**What it costs.** For each command of a merged list of writes to a key of
+an area: one call more (`SADD`, or `EXISTS`) and, for a key that is gone,
+one more (`SREM`). The commands to one key that follow each other are one
+command, so the extra calls are one for each key and kind of write, not
+for each field. A wipe costs one `SSCAN` and one `DEL` for each thousand
+keys of the area, and one `DEL` of the index: its cost depends on the keys
+of the area and on nothing else in Redis. An index holds the name of each
+key of its area, so it adds about the size of the names of the keys to
+the memory of the pool. A Redis that holds keys of an earlier version of
+the store is not migrated: its keys are not in any index, and a wipe
+leaves them.
 
 ### The floor: a long decision gets its turn
 

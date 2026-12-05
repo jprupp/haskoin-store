@@ -180,6 +180,9 @@ data Planned a = Planned
     -- script wrote for its answer
     guards :: ![(Query, ByteString)],
     writes :: ![Op],
+    -- | the area of each key that the writes are to, if it has one: the
+    -- script keeps the index of the area ('Area')
+    areas :: !(Map.Map Key Area),
     -- | how many times Redis was asked: with one, all that the decision
     -- knows Redis said at one moment
     rounds :: !Int,
@@ -216,11 +219,11 @@ plan conn decision = do
             return t
   runAtomic Backend {fetch, time} decision >>= \case
     Stuck why -> throwIO (Faulty why)
-    Decided result depends writes rounds -> do
+    Decided result depends writes rounds areas -> do
       raws <- readIORef heard
       let guards = [(q, raw) | (q, _) <- depends, Just raw <- [Map.lookup q raws]]
       waited <- readIORef spent
-      return Planned {result, guards, writes, rounds, waited}
+      return Planned {result, guards, writes, areas, rounds, waited}
 
 -- | Carry out what a decision decided, if the answers that it depends on
 -- are still true: whether it was carried out. If not, nothing changed.
@@ -233,7 +236,7 @@ carry :: Connection -> Planned a -> IO (Either Query ())
 carry conn planned
   | null planned.writes && planned.rounds <= 1 = return (Right ())
   | otherwise =
-      applying conn planned.guards planned.writes >>= \case
+      applying conn planned.guards planned.areas planned.writes >>= \case
         Nothing -> return (Right ())
         Just n -> case drop (n - 1) planned.guards of
           (q, _) : _ | n >= 1 -> return (Left q)
@@ -266,15 +269,15 @@ reading conn qs =
 -- words of a large block were more than a Redis of the tests had memory
 -- for. The writes are those that are not undone by a later one ('tidy'),
 -- as few commands as say them ('commands').
-applying :: Connection -> [(Query, ByteString)] -> [Op] -> IO (Maybe Int)
-applying conn guards writes =
+applying :: Connection -> [(Query, ByteString)] -> Map.Map Key Area -> [Op] -> IO (Maybe Int)
+applying conn guards areas writes =
   run conn (evalScript atomicScript [] args) >>= \case
     ["done"] -> return Nothing
     ["raced", n] | Just (i, rest) <- C.readInt n, B.null rest -> return (Just i)
     other -> throwIO (Unheard ("The script answered " <> show (other :: [ByteString])))
   where
     guarded = pieces 1000 [several (word raw : map word (asked q)) | (q, raw) <- guards]
-    written = pieces 1000 (map (several . map word) (commands (tidy writes)))
+    written = pieces 1000 (map (several . map word) (commands areas (tidy writes)))
     args = "apply" : num (length guarded) : map packed (guarded <> written)
 
 -- | So many at a time.
@@ -289,9 +292,21 @@ pieces n xs = let (a, b) = splitAt n xs in a : pieces n b
 -- The writes to a key stay in their order. Those to different keys change
 -- places, which changes nothing: each is to its own key. A wipe is to many
 -- keys, so nothing changes places across one.
-commands :: [Op] -> [[ByteString]]
-commands = concatMap stretch . splitOn
+--
+-- A command to a key that has an area ('Area') says so, with the name of
+-- its index, in front of its words: @!ADD@ for a command that can make
+-- the key, so that the script puts the key in the index, and @!KEEP@ for
+-- one that can take it out of Redis, so that the script takes it out of
+-- the index if it is gone. Which of the two is a fact of the write, and
+-- is said here by its constructor, so that the script knows no command.
+commands :: Map.Map Key Area -> [Op] -> [[ByteString]]
+commands areas = concatMap stretch . splitOn
   where
+    -- the words of a command of this write, with the index of the area of
+    -- its key in front
+    indexed op ws = case opKey op of
+      Right k | Just a <- Map.lookup k areas -> indexing op : areaIndex a : ws
+      _ -> ws
     -- the writes between two wipes, and each wipe by itself
     splitOn ops = case break wipe ops of
       (before, w : after) -> before : [w] : splitOn after
@@ -311,18 +326,19 @@ commands = concatMap stretch . splitOn
        in Map.map reverse (snd (foldl add (Map.empty, Map.empty :: Map.Map Int [Op]) ops))
     merged [] = []
     merged (op : ops) = case op of
-      HSet k f v -> run' (\case HSet _ g x -> Just [g, x]; _ -> Nothing) ["HSET", k] [f, v] ops
-      HDel k f -> run' (\case HDel _ g -> Just [g]; _ -> Nothing) ["HDEL", k] [f] ops
-      SAdd k x -> run' (\case SAdd _ y -> Just [y]; _ -> Nothing) ["SADD", k] [x] ops
-      SRem k x -> run' (\case SRem _ y -> Just [y]; _ -> Nothing) ["SREM", k] [x] ops
-      ZRem k x -> run' (\case ZRem _ y -> Just [y]; _ -> Nothing) ["ZREM", k] [x] ops
-      ZAdd k sc x -> run' (\case ZAdd _ t y -> Just [scoreText t, y]; _ -> Nothing) ["ZADD", k] [scoreText sc, x] ops
-      _ -> command op : merged ops
+      HSet k f v -> run' op (\case HSet _ g x -> Just [g, x]; _ -> Nothing) ["HSET", k] [f, v] ops
+      HDel k f -> run' op (\case HDel _ g -> Just [g]; _ -> Nothing) ["HDEL", k] [f] ops
+      SAdd k x -> run' op (\case SAdd _ y -> Just [y]; _ -> Nothing) ["SADD", k] [x] ops
+      SRem k x -> run' op (\case SRem _ y -> Just [y]; _ -> Nothing) ["SREM", k] [x] ops
+      ZRem k x -> run' op (\case ZRem _ y -> Just [y]; _ -> Nothing) ["ZREM", k] [x] ops
+      ZAdd k sc x ->
+        run' op (\case ZAdd _ t y -> Just [scoreText t, y]; _ -> Nothing) ["ZADD", k] [scoreText sc, x] ops
+      _ -> indexed op (command op) : merged ops
     -- a command with the members of the writes of its kind that follow
-    run' same start first ops =
+    run' op same start first ops =
       let more = takeWhile' same ops
           rest = drop (length more) ops
-       in [start <> concat some | some <- pieces 500 (first : more)] <> merged rest
+       in [indexed op (start <> concat some) | some <- pieces 500 (first : more)] <> merged rest
     takeWhile' same = \case
       op : ops | Just x <- same op -> x : takeWhile' same ops
       _ -> []
@@ -389,7 +405,8 @@ asked q = shape : ws
       At s -> scoreText s
 
 -- | A write as the script takes it: the words of one command of Redis, or
--- @!WIPE@ and the start of the keys to delete.
+-- @!WIPE@ and the index of the area to delete, without the index that a
+-- key of an area has (@commands@ puts it in front).
 command :: Op -> [ByteString]
 command = \case
   Set k v -> ["SET", k, v]
@@ -405,7 +422,29 @@ command = \case
   ZRem k x -> ["ZREM", k, x]
   ZRemRangeByRank k from to -> ["ZREMRANGEBYRANK", k, C.pack (show from), C.pack (show to)]
   XAdd k keep fields -> ["XADD", k, "MAXLEN", "~", num keep, "*"] <> concat [[f, v] | (f, v) <- fields]
-  Wipe p -> ["!WIPE", p]
+  Wipe a -> ["!WIPE", areaIndex a]
+
+-- | What the script is to do with the index of the area of a key, after
+-- a write: @!ADD@ if the write can make the key, @!KEEP@ if it can take
+-- it out of Redis, by deleting it or by taking what it holds. Every kind
+-- of write is one or the other, and a new kind of write does not compile
+-- until it is put in one.
+indexing :: Op -> ByteString
+indexing = \case
+  Set {} -> "!ADD"
+  IncrBy {} -> "!ADD"
+  HSet {} -> "!ADD"
+  HIncrBy {} -> "!ADD"
+  SAdd {} -> "!ADD"
+  ZAdd {} -> "!ADD"
+  ZAddNX {} -> "!ADD"
+  XAdd {} -> "!ADD"
+  Del {} -> "!KEEP"
+  HDel {} -> "!KEEP"
+  SRem {} -> "!KEEP"
+  ZRem {} -> "!KEEP"
+  ZRemRangeByRank {} -> "!KEEP"
+  Wipe {} -> "!WIPE"
 
 -- | A score as Redis takes it. The scores of the fleet are whole numbers,
 -- written without a fraction or an exponent.

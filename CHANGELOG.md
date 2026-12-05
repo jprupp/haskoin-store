@@ -360,6 +360,21 @@ that the node's `-rpcwhitelist` refused one of them.
 - `--redis-url` has no default address: without it, the store uses the
   Redis that answers on port 6379, refuses anything else there, and runs
   its own Valkey when nothing listens there.
+- **Emptying the pool and the cache of extended public keys no longer
+  walks the keys of the Redis.** `atomic.lua` used `KEYS` for it, which
+  visits every key of the server and blocks every client of that Redis
+  meanwhile; the store will use a Redis that it finds on the machine and
+  that other programs may share. Now the script keeps an index of each
+  area (`pool:` and `fx:`, under `hs3:NETWORK:areas:`): after a write that
+  can make a key it adds the key to the index, after one that can take
+  it out it removes the key if it no longer exists, and `!WIPE` deletes
+  the keys of the index. A key is named with its area, so that no write
+  goes without it and no decision can wipe what is not an area. It costs
+  one call more (`SADD` or `EXISTS`) for each command to a key of an
+  area, and a wipe costs what the keys of the area do
+  (`docs/concurrency.md`, "The index of an area"). A Redis that holds keys
+  of an earlier version of the store is not migrated: those keys are in
+  no index, and a wipe leaves them.
 - **`POST /transactions` gives every transaction to the node**
   (`sendrawtransaction`, `Haskoin.Store.Web.Publish`), and answers what it
   said: 202 when it took it, 400 with its reason when it refused it, 500

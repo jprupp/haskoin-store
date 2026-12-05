@@ -137,7 +137,11 @@ fails after its first write leaves Redis half changed. A decision imports
 `Haskoin.Store.Fleet.Atomic.Keys`, where a key has its kind in its type
 and a write of another kind does not compile, and never the writes of
 `Haskoin.Store.Fleet.Atomic`; a new key is named, with its kind, in the
-record of keys of its module. A key of the pool or of the cache is named
+record of keys of its module. A key under `pool:` or `fx:` is named with its
+area (`inArea`, `poolArea`, `cacheArea`), apart from its guard: `wipe` deletes
+the index that `atomic.lua` keeps of an area, never a walk of the keyspace
+(`docs/concurrency.md`, "The index of an area"). A new kind of write is put
+in `indexing` of `Haskoin.Store.Fleet.Atomic.Redis`. A key of the pool or of the cache is named
 with the key of the marks (`guarded`, as `poolKeys` does): every write
 to it then asks whether a move left transactions to take out, and stops
 the decision if so. A decision still asks for itself (`leavingHeld`),

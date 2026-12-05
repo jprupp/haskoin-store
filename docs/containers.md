@@ -101,11 +101,12 @@ server):
   `hs3:NETWORK:` (`cachePrefix`), and nothing writes outside it.
 - Nothing calls `FLUSHDB`, `FLUSHALL`, `SCAN`, `CONFIG` or the commands of
   persistence. It uses database 0 unless the address names another.
-- One Lua script (`atomic.lua`, the `!WIPE` step of the pool) runs
-  `KEYS hs3:NETWORK:pool:*` and the same for `fx:`, and deletes what it
-  finds. The keys are the store's, but `KEYS` walks the whole database
-  and blocks the server while it does: on a large shared database that
-  is a pause for every client.
+- Nothing walks the keyspace. The emptying of the pool and of the cache
+  (the `!WIPE` step of `atomic.lua`) deletes the keys of an index that
+  the same script keeps, one set for `pool:` and one for `fx:`, under
+  `hs3:NETWORK:areas:` (`docs/concurrency.md`, "The index of an area").
+  What it costs depends on the store's keys, and not on what else the
+  database holds.
 - The store does not set the eviction policy. It refuses a server whose
   policy may evict keys with no expiry (`allkeys-*`), whatever its
   `maxmemory` now, since the store's keys have none (`evictionProblem` of

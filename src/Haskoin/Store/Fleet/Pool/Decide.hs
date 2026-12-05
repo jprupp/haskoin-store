@@ -157,9 +157,7 @@ data Keys = Keys
     -- | the entries of the cache that the move changed
     marked :: !(K 'Group),
     -- | the cached keys that have each address
-    watchers :: !(Family 'Group),
-    -- | the start of the entries of the cache of extended public keys
-    entry :: !ByteString
+    watchers :: !(Family 'Group)
   }
 
 -- | The keys under a prefix.
@@ -175,41 +173,40 @@ poolKeys p tsize =
       recent = named (p <> "fleet:recent"),
       events = named (p <> "fleet:events"),
       xver = named (p <> "fleet:xver"),
-      spends = ours (p <> "pool:spends"),
-      spender = ours (p <> "pool:spender"),
-      body = ours (p <> "pool:body"),
-      kids = oursFamily (p <> "pool:kids:"),
-      entries = ours (p <> "pool:entries"),
-      time = ours (p <> "pool:time"),
-      ids = ours (p <> "pool:ids"),
-      atx = oursFamily (p <> "pool:atx:"),
-      aout = oursFamily (p <> "pool:aout:"),
-      aval = oursFamily (p <> "pool:aval:"),
-      aspent = oursFamily (p <> "pool:aspent:"),
-      asum = oursFamily (p <> "pool:asum:"),
-      tsum = oursFamily (p <> "pool:tsum:"),
-      acat = oursFamily (p <> "pool:acat:"),
-      chold = oursFamily (p <> "pool:chold:"),
-      ctx = oursFamily (p <> "pool:ctx:"),
-      cout = oursFamily (p <> "pool:cout:"),
-      cval = oursFamily (p <> "pool:cval:"),
-      csum = oursFamily (p <> "pool:csum:"),
-      rep = ours (p <> "pool:rep"),
-      repby = oursFamily (p <> "pool:repby:"),
-      repat = ours (p <> "pool:repat"),
-      lost = ours (p <> "pool:lost"),
-      lostby = oursFamily (p <> "pool:lostby:"),
-      lostat = ours (p <> "pool:lostat"),
-      gone = ours (p <> "pool:gone"),
-      goneout = ours (p <> "pool:goneout"),
-      goneat = ours (p <> "pool:goneat"),
-      leaving = named mark,
-      xtip = ours (p <> "fx:tip"),
-      moving = ours (p <> "fx:moving"),
-      beat = ours (p <> "fx:beat"),
-      marked = ours (p <> "fx:marked"),
-      watchers = oursFamily (p <> "fx:of:"),
-      entry = p <> "fx:e:"
+      spends = ours "spends",
+      spender = ours "spender",
+      body = ours "body",
+      kids = oursFamily "kids:",
+      entries = ours "entries",
+      time = ours "time",
+      ids = ours "ids",
+      atx = oursFamily "atx:",
+      aout = oursFamily "aout:",
+      aval = oursFamily "aval:",
+      aspent = oursFamily "aspent:",
+      asum = oursFamily "asum:",
+      tsum = oursFamily "tsum:",
+      acat = oursFamily "acat:",
+      chold = oursFamily "chold:",
+      ctx = oursFamily "ctx:",
+      cout = oursFamily "cout:",
+      cval = oursFamily "cval:",
+      csum = oursFamily "csum:",
+      rep = ours "rep",
+      repby = oursFamily "repby:",
+      repat = ours "repat",
+      lost = ours "lost",
+      lostby = oursFamily "lostby:",
+      lostat = ours "lostat",
+      gone = ours "gone",
+      goneout = ours "goneout",
+      goneat = ours "goneat",
+      leaving = markKey,
+      xtip = cached "tip",
+      moving = cached "moving",
+      beat = cached "beat",
+      marked = cached "marked",
+      watchers = cachedFamily "of:"
     }
   where
     -- Every key of the pool, and of the cache where it has what the pool
@@ -217,11 +214,22 @@ poolKeys p tsize =
     -- left to be taken out: a decision that writes to one while Redis
     -- has a mark is stopped ('guarded'). The keys of the fleet are not:
     -- the tip, the leases and reports of the stores, the events.
-    mark = p <> "pool:leaving"
+    markKey :: K 'Hash
+    markKey = inArea pool "leaving"
+    mark = keyName markKey
+    -- The area of each is said apart from the guard: the mark itself is in
+    -- the area of the pool, and no key of the cache is anything but guarded
+    -- and in the area of the cache. A key of an area has what follows the
+    -- start of the area in its name, and nothing of the rest of Redis.
     ours :: ByteString -> K kind
-    ours = guarded mark
+    ours = guarded mark . inArea pool
     oursFamily :: ByteString -> Family kind
-    oursFamily = guardedFamily mark
+    oursFamily = guardedFamily mark . inAreaFamily pool
+    cached :: ByteString -> K kind
+    cached = guarded mark . inArea (cacheArea p)
+    cachedFamily :: ByteString -> Family kind
+    cachedFamily = guardedFamily mark . inAreaFamily (cacheArea p)
+    pool = poolArea p
 
 -- | The two lists of the entry of a cached key: its transactions and its
 -- unspent outputs. The pool writes them as well as the cache: a
@@ -249,7 +257,7 @@ entryMeta k i = entryKey k (i <> ":meta")
 -- | A key of an entry of the cache, by what follows the start of the
 -- entries in its name: guarded as the keys of the pool are ('poolKeys').
 entryKey :: Keys -> ByteString -> K kind
-entryKey k rest = guarded (keyName k.leaving) (k.entry <> rest)
+entryKey k rest = guarded (keyName k.leaving) (inArea (cacheArea k.prefix) ("e:" <> rest))
 
 num :: (Show a) => a -> ByteString
 num = C.pack . show
@@ -1015,7 +1023,7 @@ advance k saw target given bsize how path token = do
     settle emptying before after = do
       place <- get k.xtip
       if emptying || maybe False (/= before) place
-        then wipe (k.prefix <> "fx:")
+        then wipe (cacheArea k.prefix)
         else do
           ids <- Set.toList <$> smembers k.marked
           unless (null ids) $ do
@@ -1033,7 +1041,7 @@ advance k saw target given bsize how path token = do
     emptied at after = do
       -- with its marks: nothing of the pool is left for them to guard
       unguarded
-      wipe (k.prefix <> "pool:")
+      wipe (poolArea k.prefix)
       unless (B.null at) (incrBy k.restarts 1)
       settle True "" after
       set k.tip target

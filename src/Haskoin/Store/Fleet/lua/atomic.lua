@@ -34,8 +34,37 @@
 -- that order is the same every time, which the order of the bytes is not
 -- where Redis compares strings as some language does.
 --
--- A write is the words of one command, or two words, '!WIPE' and the
--- start of the keys to delete.
+-- A write is the words of one command, the same with two words in front
+-- of it, or two words, '!WIPE' and an index.
+--
+-- The index of an area. A decision that empties the pool or the cache of
+-- extended public keys has to delete keys that it does not know, one for
+-- each address, transaction or entry, and KEYS would walk every key of the
+-- server for them, with every client of that Redis waiting: the server may
+-- be one that other programs use. So each area has an index, a set in a
+-- key of its own that no key of the model of Redis has, of the names of
+-- the keys of the area that exist. A command to a key of an area comes
+-- with '!ADD' and the index in front, if it can make the key, and with
+-- '!KEEP' and the index if it can take it out of Redis. After an '!ADD'
+-- the key is put in the index (SADD, which does nothing if it is there).
+-- After a '!KEEP' it is taken out of the index if it is no longer there
+-- (EXISTS). So the index is the keys of the area that exist, and does not
+-- grow with those that are gone. '!WIPE' and an index deletes the keys in
+-- the index, a thousand at a time, and the index.
+--
+-- This decides nothing: which of the two is said by the caller, for each
+-- kind of write, and the script only does what it is told, after the
+-- command, to the key that the command names (its second word). It is safe
+-- in a script because Redis runs a script alone: no other client sees a
+-- key without its place in the index, nor the reverse; and it is the same
+-- every time: the keys and the index after a call are a function of the
+-- writes and of what was there, whatever the order of SSCAN.
+--
+-- Costs, in calls to Redis: a command to a key of an area costs one more
+-- (SADD) or, to take out, one more (EXISTS) and, if the key is gone, one
+-- more (SREM). A wipe costs one SSCAN and one DEL for each thousand keys
+-- of the area, and one DEL of the index: it depends on the keys of the
+-- area, and on nothing else in Redis.
 --
 -- No write comes before the last answer is compared, and nothing is
 -- decided between two writes: each is a plain command to a key of the kind
@@ -137,11 +166,37 @@ for a = 3, 2 + asked do
     end
   end
 end
+-- delete keys, a thousand to a call: DEL takes as many as it is given, and
+-- a Lua function can unpack only so many
+local function delete(keys)
+  for from = 1, #keys, 1000 do
+    redis.call('DEL', unpack(keys, from, math.min(from + 999, #keys)))
+  end
+end
+
 for a = 3 + asked, #ARGV do
   for _, words in ipairs(cmsgpack.unpack(ARGV[a])) do
-    if words[1] == '!WIPE' then
-      for _, k in ipairs(redis.call('KEYS', words[2] .. '*')) do
-        redis.call('DEL', k)
+    local tag = words[1]
+    if tag == '!WIPE' then
+      local index = words[2]
+      -- the keys of the index are not deleted while it is read: the cursor
+      -- of SSCAN stays good
+      local cursor = '0'
+      repeat
+        local r = redis.call('SSCAN', index, cursor, 'COUNT', 1000)
+        cursor = r[1]
+        delete(r[2])
+      until cursor == '0'
+      redis.call('DEL', index)
+    elseif tag == '!ADD' or tag == '!KEEP' then
+      local index = words[2]
+      local command = {unpack(words, 3)}
+      local key = command[2]
+      redis.call(unpack(command))
+      if tag == '!ADD' then
+        redis.call('SADD', index, key)
+      elseif redis.call('EXISTS', key) == 0 then
+        redis.call('SREM', index, key)
       end
     else
       redis.call(unpack(words))
