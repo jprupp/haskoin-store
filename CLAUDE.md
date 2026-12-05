@@ -176,6 +176,13 @@ scripts that they replaced (`pool.lua` and `xpub.lua` in
 `test/Haskoin/Store/Fleet`); a change to a decision makes one fail, and
 has to say there what differs and why.
 
+A test of what a member does as its store starts behind its node: a
+regtest store catches up 60 blocks in less than a lease, so the warnings
+of `TooFar` and `LeaseOver` that a slow catch-up gives do not show there.
+Read the member's `turns` before the store's height at each look, as
+`farBehind` of `Haskoin.Store.MempoolSpec` does: a turn taken behind is
+then caught.
+
 ## The path into the shared mempool
 
 `docs/mempool-ingestion.md` says what the path from a node's mempool to

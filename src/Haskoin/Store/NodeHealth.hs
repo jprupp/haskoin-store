@@ -30,10 +30,16 @@
 -- a client of @\/health@ read the same thing.
 module Haskoin.Store.NodeHealth
   ( HealthReads (..),
+    headerSince,
+    ageSince,
   )
 where
 
 import Control.Concurrent.STM (STM)
+import Data.Int (Int64)
+import Data.Maybe (maybeToList)
+import Data.Word (Word32)
+import Haskoin.Store.ChainView (ChainHeader)
 import Haskoin.Store.Data (MempoolHealth, NodeHealth)
 
 -- | What the health of a store says of the parts that take its blocks and
@@ -53,5 +59,43 @@ data HealthReads = HealthReads
     -- ('Haskoin.Store.Node.Link.nodeAsked'), and answers without waiting
     -- for it. Only a request calls it, never a clock: the health that the
     -- web server works out by itself does not
-    asked :: !(IO ())
+    asked :: !(IO ()),
+    -- | the node's best block as the store last heard it, with when, by
+    -- the store's clock in seconds, it first heard of that block
+    -- ('Haskoin.Store.Follower.followerNodeBest'). 'Nothing' until it has
+    -- heard one since it started: until then the store cannot tell how
+    -- far behind its node it is, and is not well enough to take turns in
+    -- its fleet ('Haskoin.Store.Fleet.memberWell')
+    nodeBest :: !(IO (Maybe (ChainHeader, Int64)))
   }
+
+-- | The time from which the age of a best block counts, for the checks
+-- @last-block@ and @last-tx@ of @\/health@: the block's own time, or when
+-- the store first heard of it if that is earlier, and never later than
+-- now.
+--
+-- A block's time may be up to two hours ahead of the clock by the rule of
+-- consensus (@MAX_FUTURE_BLOCK_TIME@ of both nodes), and on Bitcoin's
+-- testnet4 it is as a rule. Counted from the block's own time, such a
+-- block had a negative age, and the checks could not fail until the clock
+-- passed it, up to two hours late: a node that stopped finding blocks went
+-- unseen for that long. Counted from when the store heard of it, the
+-- checks fail on time. The block's time still wins when it is the
+-- earlier: after a restart the store first hears of its node's best block
+-- at its start, and a tip that is old stays old, never new because the
+-- store has just started.
+headerSince ::
+  -- | now, by the store's clock, in seconds
+  Int64 ->
+  -- | the block's time
+  Word32 ->
+  -- | when the store first heard of the block, if it has
+  Maybe Int64 ->
+  Int64
+headerSince now time seen = minimum (now : fromIntegral time : maybeToList seen)
+
+-- | The age of what happened at a time: never negative, since a time
+-- ahead of the clock (a transaction that the node dated by a clock a
+-- little ahead of the store's) is of something that has just happened.
+ageSince :: Int64 -> Int64 -> Int64
+ageSince now t = max 0 (now - t)

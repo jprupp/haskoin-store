@@ -94,6 +94,7 @@ import Haskoin.Store.Logic (importBlockAt, initBest)
 import Haskoin.Store.Node.Locate (SharedFolder (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
+import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Database.Writer (runWriter)
 import Haskoin.Store.Startup (connectRedis)
 import Import (importBench)
@@ -191,20 +192,25 @@ benchStore folder cfg action = do
                 net = cfg.net,
                 writes,
                 chainView = storeChainView db (return Nothing),
-                nodeHealth = alwaysWell,
+                nodeHealth = alwaysWell db,
                 mirror = Nothing
               }
             add
 
 -- | The health of a node that is always up, which the store follows, and
 -- whose mempool the store has.
-alwaysWell :: HealthReads
-alwaysWell =
+--
+-- Its best block is the store's own, heard when it was made: the
+-- benchmark's member takes its turns, and the age of the best block is
+-- that of its time.
+alwaysWell :: DatabaseReader -> HealthReads
+alwaysWell db =
   HealthReads
     { node = return NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False},
       mempool = return MempoolHealth {dirty = False, known = 0, held = 0, synced = True, primed = True},
       pending = return 0,
-      asked = return ()
+      asked = return (),
+      nodeBest = (\h -> Just (h, fromIntegral h.header.timestamp)) <$> (storeChainView db (return Nothing)).best
     }
 
 -- | Mine the blocks that the commands on the standard input ask for, on top

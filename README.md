@@ -731,7 +731,7 @@ be, wait for `synced` to be `true`.
 | --- | --- | --- | --- |
 | `--max-lagging-blocks` | `MAX_LAGGING_BLOCKS` | `3` | Most blocks the database may lag behind the node's best block |
 | `--max-pending-txs` | `MAX_PENDING_TXS` | `10000` | Most transactions of the node's mempool asked for and not taken in yet, past which `pending-txs` is not ok; it does not decide the health of the store |
-| `--block-timeout` | `BLOCK_TIMEOUT` | `14400` | Most seconds since the node's best block was made |
+| `--block-timeout` | `BLOCK_TIMEOUT` | `14400` | Most seconds since the node's best block was made, or since the store heard of it if that is earlier ([Health](#health)) |
 | `--tx-timeout` | `TX_TIMEOUT` | `1800` | Most seconds since the last transaction, for the check `last-tx`, which does not decide the health of the store |
 | `--health-check-interval` | `HEALTH_CHECK_INTERVAL` | `1` | Seconds between checks; there is one at each new block too |
 
@@ -1536,6 +1536,28 @@ node's best block, the age of that block and of the last transaction,
 the transactions of the node's mempool asked for and not taken in yet,
 the database, and Redis (`"redis"` in the JSON). The age of the last
 transaction and the transactions on their way decide nothing.
+
+**Until the store has heard its node's best block** since it started, it
+cannot tell how far behind its node it is, and does not pretend to:
+`blocks` fails, with `"headers": null` and `"diff": null`, and its text
+says that the best block of the node is not known yet. That lasts a
+moment after the store starts, or for as long as its node does not
+answer. A store in a fleet takes no turn in it until then, and none
+while `blocks` fails: a store that started far behind its node once
+measured itself against its own best block, found itself well, and
+moved the fleet back to it.
+
+**The ages of the best block and of the last transaction** (`last-block`
+and `last-tx`) count from the block's time, or from when the store first
+heard of the block if that is earlier, and are never negative. A block's
+time may be up to two hours ahead of the clock by the rules of consensus,
+and is on testnet4 as a rule: counted from its own time, such a block
+was younger than nothing, and the checks could not fail until up to two
+hours after `--block-timeout`. Counted from when the store heard of it,
+they fail on time. After a restart, the store first hears of its node's
+best block as it starts; the block's own time is then the earlier, and
+keeps an old tip old: a chain that stopped does not look new because the
+store started again.
 
 **Each check says in words what it found**, in its `"text"`, and the
 `"text"` at the top says what that means for the whole store, such as:

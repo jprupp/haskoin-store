@@ -312,7 +312,8 @@ data Member = Member
     tip :: !(TVar (Maybe BlockHash)),
     -- | whether the store's own health checks pass. While they do not, the
     -- member does nothing, so that its lease runs out and a store that is
-    -- stuck does not hold the fleet back.
+    -- stuck does not hold the fleet back. False until the web server
+    -- first says otherwise ('setHealthy').
     healthy :: !(TVar Bool),
     -- | whether the store was found unwell since the member's last whole
     -- turn, which it then takes as soon as the store is well ('setHealthy')
@@ -374,8 +375,10 @@ newMember config redis db = do
   recent <- newTVarIO []
   reported <- newTVarIO []
   tip <- newTVarIO Nothing
-  healthy <- newTVarIO True
-  owed <- newTVarIO False
+  -- unwell, and owing a turn, until it is first said to be well: a store
+  -- takes no turn before it knows how far behind its node it is
+  healthy <- newTVarIO False
+  owed <- newTVarIO True
   newBest <- newTVarIO False
   turns <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
@@ -423,6 +426,14 @@ noteBest m block = do
 -- owes a whole turn, which its member takes as soon as it is well again
 -- ('Haskoin.Store.Fleet.turn'), instead of waiting up to two seconds for
 -- its timer.
+--
+-- A member starts unwell, and takes no turn until this first says that it
+-- is well: the web server of the store says so after each of its checks
+-- ('Haskoin.Store.Fleet.memberWell'), the first of them as it starts. A
+-- member that started well took a turn as soon as its store had noted its
+-- best block, before the web server had checked anything: a store far
+-- behind its node reported its old blocks to its fleet. A program that
+-- runs a store with a fleet and no web server must call this itself.
 setHealthy :: Member -> Bool -> STM ()
 setHealthy m well = do
   writeTVar m.healthy well

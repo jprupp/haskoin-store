@@ -93,6 +93,7 @@ module Haskoin.Store.Fleet
     -- * When a store takes a turn
     Wake (..),
     turn,
+    memberWell,
   )
 where
 
@@ -248,3 +249,22 @@ data Wake = Wake
 -- whose runner offers each as it comes.
 turn :: Wake -> Bool
 turn w = w.well && (w.owed || w.block || w.due)
+
+-- | Whether a store is well enough to take its turns: it has heard its
+-- node's best block since it started, and its blocks are within the lag
+-- allowed of it (@blocks@ of @\/health@). Until the store has heard that
+-- block it cannot tell how far behind it is: the check of its blocks then
+-- measured the store against its own best block, and passed. A store that
+-- started far behind its node took a turn in that moment, took the
+-- keeping of the pool and let it go a lease later, and with an empty
+-- Redis set the fleet tip at its old best block, from which its catch-up
+-- was then too far to follow ('Haskoin.Store.Fleet.Member.TooFar'): the
+-- shared mempool started again. With other stores live, the report of the
+-- blocks of such a store would hold the agreed block back.
+memberWell ::
+  -- | the store has heard its node's best block since it started
+  Bool ->
+  -- | the check of its blocks passes
+  Bool ->
+  Bool
+memberWell nodeBestKnown blocksOk = nodeBestKnown && blocksOk

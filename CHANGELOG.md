@@ -628,6 +628,32 @@ that the node's `-rpcwhitelist` refused one of them.
   plain `IO (Either e a)`.
 
 ### Fixed
+- **A store that starts far behind its node no longer moves its fleet
+  back, nor starts the shared mempool again.** Found by the first run on
+  testnet4, a store bootstrapped 100 blocks behind its node: before it
+  had heard the node's best block, its check of `blocks` measured it
+  against its own best block and passed, and its member took a turn,
+  which with an empty Redis set the fleet tip at that old block. The
+  store then let the keeping of the pool go when its next check found it
+  far behind, and once caught up found the way from the tip too long
+  (more than 50 blocks), and started the pool again. Its member could
+  even take that turn before the web server had checked anything, as a
+  member started well. A member now starts unwell, and is well only once
+  its store has heard its node's best block and its blocks pass
+  (`Haskoin.Store.Fleet.memberWell`); a store with a fleet and no web
+  server must call `setHealthy` itself. Until the node's best block is
+  known, `blocks` in `/health` fails with `"headers": null` and
+  `"diff": null` (`BlockHealth.headers` of haskoin-core is a `Maybe`),
+  where it said that the database had every block. The warnings of a
+  pool let go and of a fleet tip too far stay, for when they are true.
+- **`last-block` and `last-tx` fail on time when a block is dated ahead
+  of the clock.** Their ages counted from the block's time, which may be
+  up to two hours ahead by consensus, and is on testnet4 as a rule: a
+  node that stopped finding blocks went unseen for up to two hours more
+  than `--block-timeout`, and a negative age read as "just now". The ages
+  now count from the block's time or from when the store first heard of
+  the block, whichever is earlier, and are never negative; after a
+  restart an old tip stays old (`Haskoin.Store.NodeHealth.headerSince`).
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

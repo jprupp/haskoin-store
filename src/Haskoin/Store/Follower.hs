@@ -105,6 +105,7 @@ module Haskoin.Store.Follower
     followerRefuse,
     followerAccept,
     followerSynced,
+    followerNodeBest,
     followerBehind,
     followerReverted,
     followerChainView,
@@ -136,7 +137,9 @@ import Data.Maybe (listToMaybe)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Int (Int64)
 import Data.Time.Clock (UTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32)
 import Haskoin
   ( Block (..),
@@ -261,6 +264,9 @@ data Follower = Follower
     -- | the node's best block as the follower last heard it; 'Nothing'
     -- until it first asked
     nodeBest :: !(TVar (Maybe ChainHeader)),
+    -- | when, by the store's clock in seconds, the follower first heard of
+    -- the block of 'nodeBest' ('followerNodeBest')
+    nodeBestSeen :: !(TVar (Maybe Int64)),
     -- | why it stopped, if it did
     stopped :: !(TVar (Maybe Stopped)),
     -- | whether the next walk checks the places of the tip layer in the
@@ -298,12 +304,13 @@ withFollower config action = do
   importer <- newImporter config.importer
   wake <- newTVarIO False
   nodeBest <- newTVarIO Nothing
+  nodeBestSeen <- newTVarIO Nothing
   stopped <- newTVarIO Nothing
   recheck <- newTVarIO True
   relinked <- newTVarIO False
   reverts <- newTVarIO 0
   lastBest <- newIORef Nothing
-  let self = Follower {config, importer, wake, nodeBest, stopped, recheck, relinked, reverts, lastBest}
+  let self = Follower {config, importer, wake, nodeBest, nodeBestSeen, stopped, recheck, relinked, reverts, lastBest}
   startImporter importer
   withAsync (forever (awaitWork self)) $ \a ->
     link a >> action self `finallyIO` stopImporter importer
@@ -635,6 +642,19 @@ followerSynced self = do
     (Just b, Just n) -> b == headerHash n.header
     _ -> False
 
+-- | The node's best block as the follower last heard it, with when, by
+-- the store's clock in seconds, it first heard of that block: 'Nothing'
+-- until it has heard one since the store started. The health of the store
+-- needs both: whether it knows how far behind it is at all, and an age of
+-- the best block that counts from when the store learned of it if that is
+-- earlier than the block's own time, which may be up to two hours ahead
+-- of the clock ('Haskoin.Store.NodeHealth.headerSince').
+followerNodeBest :: Follower -> STM (Maybe (ChainHeader, Int64))
+followerNodeBest self = do
+  best <- readTVar self.nodeBest
+  seen <- readTVar self.nodeBestSeen
+  return ((,) <$> best <*> seen)
+
 -- | How many blocks the store has to take back and in to have the node's
 -- best block: those that it took back since it was last in sync, and
 -- those that it lacks up to the height of the node's best block.
@@ -684,8 +704,7 @@ walking self since =
         seen <- bestSeen lk
         known <- readTVarIO self.nodeBest
         unless (fmap (headerHash . (.header)) known == Just seen.hash) $
-          headerAt lk seen.hash
-            >>= mapM_ (\h -> atomically (writeTVar self.nodeBest (Just (ChainHeader h seen.height))))
+          headerAt lk seen.hash >>= mapM_ (heard seen.height)
         return seen,
       seen = seenOf lk,
       hashesAt = hashesAt lk,
@@ -729,6 +748,12 @@ walking self since =
     cfg = self.importer.config
     db = cfg.db
     net = cfg.net
+    -- a new best block of the node, with when the store first heard of it
+    heard height h = do
+      now <- round <$> getPOSIXTime
+      atomically $ do
+        writeTVar self.nodeBest (Just (ChainHeader h height))
+        writeTVar self.nodeBestSeen (Just now)
 
 -- | The chain as its readers see it, in this mode: the best block is the
 -- node's, as the follower last heard it, or the store's own before it

@@ -75,6 +75,7 @@ import Haskoin.Store.Follower
     filesFolded,
     followerAccept,
     followerChainView,
+    followerNodeBest,
     followerRefuse,
     followerRelinkedSTM,
     followerRelocate,
@@ -382,7 +383,8 @@ followHealth embedded lk mirror follower =
         return NodeHealth {rpc, zmq, synced, stop, embedded},
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
-      asked = nodeAsked lk
+      asked = nodeAsked lk,
+      nodeBest = atomically (followerNodeBest follower)
     }
   where
     unmirrored =

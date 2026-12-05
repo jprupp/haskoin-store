@@ -6814,16 +6814,20 @@ components:
       properties:
         headers:
           type: integer
+          nullable: true
           description: |
-            Height of the newest header.
+            Height of the node's best block, as the server last heard it. Null
+            until the server has heard it since it started: it cannot tell then
+            how far behind it is, and the check fails.
         blocks:
           type: integer
           description: |
             Height of the newest imported block.
         diff:
           type: integer
+          nullable: true
           description: |
-            Headers minus blocks.
+            Headers minus blocks; null when `headers` is.
         max:
           type: integer
           description: |
@@ -6831,7 +6835,7 @@ components:
         ok:
           type: boolean
           description: |
-            Whether `diff` is at most `max`.
+            Whether `diff` is at most `max`; false when `headers` is null.
         text:
           type: string
           description: |
@@ -7304,13 +7308,17 @@ components:
             - $ref: '#/components/schemas/BlockHealth'
         last-block:
           description: |
-            Age of the newest header. A network that has found no block for hours
-            usually means the node lost touch with it.
+            Age of the node's best block, from its time or from when the server
+            first heard of it, whichever is earlier: a block may be dated up to
+            two hours ahead of the clock, and the age is never negative. A
+            network that has found no block for hours usually means the node
+            lost touch with it.
           allOf:
             - $ref: '#/components/schemas/TimeHealth'
         last-tx:
           description: |
-            Age of the newest unconfirmed transaction (or block, if newer). A busy
+            Age of the newest unconfirmed transaction (or block, if newer, its
+            age counted as in `last-block`). A busy
             network sends transactions all the time, so silence may mean
             trouble. It does not decide `ok` of the server.
           allOf:

@@ -661,6 +661,7 @@ test-suite spec
       Haskoin.Store.NodeFiles.HashIndexSpec
       Haskoin.Store.NodeFiles.ToolSpec
       Haskoin.Store.NodeFilesSpec
+      Haskoin.Store.NodeHealthSpec
       Haskoin.Store.OutageSpec
       Haskoin.Store.Paying
       Haskoin.Store.PoolKeptSpec

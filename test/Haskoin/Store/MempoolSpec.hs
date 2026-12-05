@@ -52,7 +52,7 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently_, link, poll, withAsync)
-import Control.Concurrent.STM (STM, atomically)
+import Control.Concurrent.STM (STM, atomically, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (finally, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
@@ -62,7 +62,8 @@ import Data.ByteString qualified as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, transpose)
 import Data.Maybe (fromMaybe)
-import Data.Serialize (encode)
+import Data.ByteString.Char8 qualified as B8
+import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -98,6 +99,7 @@ import Haskoin.Store
 import Haskoin.Store.Data (BlockData (..), MempoolHealth (..))
 import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Fleet.Member (Member (..), farthest, memberTip)
 import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
@@ -112,6 +114,7 @@ import Haskoin.Store.IntegrationSpec
     listening,
     nodeWeb,
     storeConfig,
+    testClocks,
     webConfig,
     withTestLog,
   )
@@ -119,6 +122,7 @@ import Haskoin.Store.Startup (StartupError (..), redisConnectInfo)
 import Network.HTTP.Client (HttpException)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import System.IO (hPutStrLn, stderr)
+import System.Log.FastLogger (fromLogStr)
 import System.Mem (performMajorGC)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -179,6 +183,17 @@ spec = do
           it "says that its mempool is in sync while they still come" (withBed kind underTraffic)
         on "A store whose node never stops taking transactions" $
           it "answers from each new block within seconds of it" (withBedNaming 1000 kind unceasing)
+      -- the first start of a store on testnet4: the fleet's rules are the
+      -- same on both chains, and the test is of them
+      describe "A store that starts far behind its node, in a fleet with an empty Redis, on Bitcoin Core" $
+        it "takes no turn before it has caught up, and neither restarts the pool nor lets it go" $
+          withBed BitcoinCore (farBehind False)
+      describe "A store that has not heard its node's best block, on Bitcoin Core" $
+        it "fails its check of blocks with no height of the node, and takes no turn, until it hears it" $
+          withBed BitcoinCore unheard
+      describe "A store that starts far behind its node, beside a store at the node's tip, on Bitcoin Core" $
+        it "takes no turn before it has caught up, and the fleet tip never moves back" $
+          withBed BitcoinCore (farBehind True)
       describe "A store that follows its node through bursts of transactions, on Bitcoin Core" $
         it "has what the node takes as fast as the node takes it, with no reading of its mempool" $
           withBed BitcoinCore hears
@@ -218,6 +233,162 @@ fromNothing bed = do
     (field "mempool" synced >>= field "primed") `shouldBe` Just (Bool True)
     (field "node" synced >>= field "following") `shouldBe` Just (Bool True)
     (field "mempool" synced >>= field "sync") `shouldBe` Nothing
+
+-- | A store that starts more than 'farthest' blocks behind its node, as
+-- the first store of testnet4 started on a node 100 blocks ahead of its
+-- bootstrap: in a fleet whose Redis is empty, or beside another store
+-- that holds the fleet tip at the node's best block. It takes no turn
+-- before it has caught up, to within the lag that its health allows
+-- (@--max-lagging-blocks@, at its default); the fleet tip never moves
+-- back; and the store neither starts the shared mempool again ('TooFar')
+-- nor lets the keeping of the pool go ('LeaseOver').
+--
+-- That store, before it had heard its node's best block, measured its
+-- blocks against its own best block, found itself well, and took a turn:
+-- with an empty Redis it set the fleet tip at its old best block, let the
+-- pool go when its next check found it far behind, and once caught up
+-- found the way from the tip too long, and started the pool again. And
+-- its member took a turn before the web server had checked anything at
+-- all, since it started well.
+farBehind :: Bool -> Bed -> IO ()
+farBehind occupied bed = withRamDir $ \dir -> do
+  withMemberIn bed dir $ \_ server -> converges bed server 60
+  let mineAway = void (generateTo bed.node (farthest + 10) bed.miner)
+  if occupied
+    then withRamDir $ \other -> withMemberIn bed other $ \keeper server -> do
+      converges bed server 90
+      mineAway
+      converges bed server 60
+      -- the other store has moved the fleet tip to the node's best block
+      top <- nodeHeight
+      atTop <- within 600 ((== Just top) <$> fleetHeight keeper)
+      unless atTop $ expectationFailure "The other store did not move the fleet tip to the node's best block"
+      comesBack dir top
+    else do
+      mineAway
+      flush bed
+      nodeHeight >>= comesBack dir
+  where
+    -- look every twentieth of a second, so many times at most, until it
+    -- holds
+    within n check = do
+      done <- check
+      if done || n <= (0 :: Int) then return done else threadDelay 50000 >> within (n - 1) check
+    allowed = 3
+    alarms = ["starting the shared mempool again", "let the keeping of the pool go"]
+    nodeHeight = rpc bed.node "getblockcount" [] >>= \case
+      Number n -> return (round n :: Integer)
+      v -> fail ("Not a height: " <> show v)
+    storeHeight store =
+      Q.getBestBlock store.db >>= \case
+        Nothing -> return 0
+        Just h -> maybe 0 (toInteger . (.height)) <$> Q.getBlock store.db h
+    -- the height of the fleet tip, by the node, which has every block
+    fleetHeight store = case store.fleet of
+      Nothing -> fail "The store has no fleet"
+      Just m ->
+        memberTip m >>= \case
+          Nothing -> return Nothing
+          Just bytes -> case decode bytes of
+            Left e -> fail ("Not a block hash: " <> e)
+            Right h -> do
+              header <- rpc bed.node "getblockheader" [String (blockHashToHex h)]
+              case field "height" header of
+                Just (Number n) -> return (Just (round n :: Integer))
+                _ -> fail ("No height in " <> show header)
+    -- the store starts again on its folder, behind the node at this
+    -- height, with a logger that keeps the warnings that must not come
+    comesBack dir top = do
+      warned <- newIORef []
+      let base = bed.logger
+          watching =
+            base
+              { push = \line -> do
+                  let said = B8.unpack (fromLogStr line)
+                  when (any (`isInfixOf` said) alarms) (modifyIORef' warned (said :))
+                  base.push line
+              } ::
+              Logger
+          strict w = w {maxLaggingBlocks = allowed}
+          watched = Bed {pod = bed.pod, node = bed.node, net = bed.net, miner = bed.miner, redisURL = bed.redisURL,
+                         logger = watching, logTail = bed.logTail}
+      withMemberWeb id strict watched dir $ \store _ -> do
+        member <- maybe (fail "The store has no fleet") return store.fleet
+        start <- storeHeight store
+        start `shouldSatisfy` (< top - toInteger farthest)
+        -- each look: the turns of its member, then its height, then the
+        -- fleet tip: a turn counted before a height that was still behind
+        -- was taken before the store caught up
+        looks <- newIORef []
+        let look = do
+              turns <- readTVarIO member.turns
+              ours <- storeHeight store
+              tip <- fleetHeight store
+              modifyIORef' looks ((turns, ours, tip) :)
+              return (ours >= top && turns > 0 && tip == Just top)
+        caught <- within 1800 look
+        unless caught $ expectationFailure "The store did not catch up, take a turn and have the fleet tip at the top"
+        -- a lease and two seconds more, looking still: a pool let go would
+        -- be said by then
+        forM_ [1 .. testClocks.lease `div` 50 + 40] $ \_ -> look >> threadDelay 50000
+        seen <- reverse <$> readIORef looks
+        said <- reverse <$> readIORef warned
+        let tips = [t | (_, _, Just t) <- seen]
+            early = [(turns, ours) | (turns, ours, _) <- seen, turns > 0, ours < top - toInteger allowed]
+            back = [(t, u) | (t, u) <- zip tips (drop 1 tips), u < t]
+            below = if occupied then filter (< top) tips else []
+            -- every way in which it went wrong, at once
+            wrong =
+              ["turns taken behind the node, at heights: " <> show early | not (null early)]
+                <> ["the fleet tip moved back: " <> show back | not (null back)]
+                <> ["the fleet tip was below the node's best block: " <> show below | not (null below)]
+                <> map ("it warned: " <>) said
+        wrong `shouldBe` []
+
+-- | A store that has not heard its node's best block since it started:
+-- it cannot tell how far behind it is. Its health fails, with 503, with
+-- no height of the node and no difference in its check of the blocks
+-- (@null@, never a number that was not measured), and says why; its
+-- member takes no turn. Once it hears that block, it is healthy. It said
+-- once that it had every block up to the best header, the best header
+-- being its own best block.
+--
+-- The window lasts a moment after a store starts, too short to look into,
+-- and a store does not start while its node answers nothing (it needs the
+-- node to decide where to read its blocks): the web server of a real
+-- store is given what the store heard through a gate, shut and then
+-- opened.
+unheard :: Bed -> IO ()
+unheard bed = withRamDir $ \dir -> do
+  withMemberIn bed dir $ \_ server -> converges bed server 60
+  gate <- newTVarIO False
+  let shut w =
+        w {store = w.store {nodeHealth = gated gate w.store.nodeHealth}} :: WebConfig
+  withMemberWeb id shut bed dir $ \store server -> do
+    -- the first check, and those after
+    forM_ [1 .. 3 :: Int] $ \_ -> do
+      (code, health) <- getJSON server "/health"
+      code `shouldBe` 503
+      let blocks k = field "blocks" health >>= field k
+      (blocks "headers", blocks "diff", blocks "ok") `shouldBe` (Just Null, Just Null, Just (Bool False))
+      blocks "text" `shouldSatisfy` \case
+        Just (String t) -> "The best block of the node is not known yet" `T.isPrefixOf` t
+        _ -> False
+      threadDelay 1000000
+    turns <- maybe (fail "The store has no fleet") (readTVarIO . (.turns)) store.fleet
+    turns `shouldBe` 0
+    atomically (writeTVar gate True)
+    converges bed server 90
+    healthy <- within 200 $ (== 200) . fst <$> getJSON server "/health"
+    healthy `shouldBe` True
+    (_, health) <- getJSON server "/health"
+    (field "blocks" health >>= field "ok") `shouldBe` Just (Bool True)
+  where
+    gated gate given =
+      given {nodeBest = readTVarIO gate >>= \open -> if open then given.nodeBest else return Nothing} :: HealthReads
+    within n check = do
+      done <- check
+      if done || n <= (0 :: Int) then return done else threadDelay 50000 >> within (n - 1) check
 
 -- | Wait, for so many half seconds, until the health of a store says this
 -- of its mempool: whether it is @synced@.

@@ -248,7 +248,8 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Manager
-import Haskoin.Store.NodeHealth (HealthReads (..))
+import Haskoin.Store.Fleet qualified as F
+import Haskoin.Store.NodeHealth (HealthReads (..), ageSince, headerSince)
 import Haskoin.Store.Node.Rpc (describeCallFailure, rpcServerTimeout)
 import Haskoin.Store.Startup (explainListen, redisProblem)
 import Haskoin.Store.Web.Admission
@@ -780,11 +781,11 @@ serveWeb config serve = do
   first <- runHealthCheck
   health <- newTVarIO first
   -- A member of a fleet takes no turn before its store is known to be
-  -- well. A member is made ready to take turns, since a store without a
-  -- web server has nothing else to say when; with one, a store that had
-  -- just started took a turn before its first check, reported the blocks
-  -- that it had then, and with nobody else there moved the fleet to them.
-  forM_ config.store.fleet $ \member -> atomically (setHealthy member (isOK first.blocks))
+  -- well: its blocks within the lag allowed of its node's best block,
+  -- which it must have heard ('F.memberWell'). It starts unwell, and the
+  -- web server is what says when it is well ('setHealthy').
+  firstWell <- memberWellBy config first
+  forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
   cacheUp <- cacheCheck >>= newTVarIO
   -- requests in a row that found Redis too slow to say the tip; see 'reach'
   cacheMisses <- newTVarIO (0 :: Int)
@@ -987,7 +988,8 @@ serveWeb config serve = do
           tellHealth saidWell h
           -- a store whose checks fail stops taking its turns as a member
           -- of its fleet, so that it does not hold the others back
-          forM_ config.store.fleet $ \member -> atomically (setHealthy member (isOK h.blocks))
+          well <- memberWellBy config h
+          forM_ config.store.fleet $ \member -> atomically (setHealthy member well)
           -- Redis is asked less often, every five seconds: it is the one
           -- part of the check that leaves the program, and waits up to
           -- two seconds for a Redis that is away. Requests find out by
@@ -3924,11 +3926,14 @@ handleHealth st _ =
           ..
         }
 
--- | Heights of the best header and best block, and the maximum lag allowed.
+-- | Heights of the node's best block and of the store's, and the maximum
+-- lag allowed. The node's is 'Nothing' until the store has heard it since
+-- it started: the check then fails, and never measures the store against
+-- its own best block, which passed whatever the node had.
 blockHealthCheck :: WebConfig -> IO BlockHealth
 blockHealthCheck cfg = do
   let db = cfg.store.db
-  headers <- Just . (.height) <$> cfg.store.chainView.best
+  headers <- fmap ((.height) . fst) <$> cfg.store.nodeHealth.nodeBest
   blocks <-
     Q.getBestBlock db >>= \case
       Nothing -> return 0
@@ -3940,30 +3945,48 @@ blockHealthCheck cfg = do
         max = fromIntegral cfg.maxLaggingBlocks
       }
 
+-- | Whether the member of the store's fleet may take its turns, by a
+-- health check: 'F.memberWell', with whether the store has heard its
+-- node's best block.
+memberWellBy :: WebConfig -> HealthCheck -> IO Bool
+memberWellBy cfg h = do
+  known <- isJust <$> cfg.store.nodeHealth.nodeBest
+  return (F.memberWell known (isOK h.blocks))
+
+-- | When the best block counts from, for the ages of @\/health@: its time,
+-- or when the store first heard of it if that is earlier ('headerSince':
+-- a block's time may be up to two hours ahead of the clock). Before the
+-- store has heard its node's best block, its own best block, by its time.
+bestSince :: WebConfig -> Int64 -> IO Int64
+bestSince cfg now =
+  cfg.store.nodeHealth.nodeBest >>= \case
+    Just (h, seen) -> return (headerSince now h.header.timestamp (Just seen))
+    Nothing -> (\h -> headerSince now h.header.timestamp Nothing) <$> cfg.store.chainView.best
+
 -- | Age of the best header and the maximum allowed.
-lastBlockHealthCheck :: ChainView -> WebLimits -> IO TimeHealth
-lastBlockHealthCheck ch WebLimits {blockTimeout} = do
+lastBlockHealthCheck :: WebConfig -> IO TimeHealth
+lastBlockHealthCheck cfg = do
   n <- round <$> getPOSIXTime
-  t <- fromIntegral . (.header.timestamp) <$> ch.best
+  t <- bestSince cfg n
   return
     TimeHealth
-      { age = n - t,
-        max = fromIntegral blockTimeout
+      { age = ageSince n t,
+        max = fromIntegral cfg.limits.blockTimeout
       }
 
 -- | Age of the newest mempool transaction or best header, and the maximum allowed.
 lastTxHealthCheck :: WebConfig -> IO TimeHealth
-lastTxHealthCheck WebConfig {store = store', limits} = do
+lastTxHealthCheck cfg = do
   n <- round <$> getPOSIXTime
-  b <- fromIntegral . (.header.timestamp) <$> store'.chainView.best
+  b <- bestSince cfg n
   t <-
-    maybe (return Nothing) memberNewest store'.fleet >>= \case
+    maybe (return Nothing) memberNewest cfg.store.fleet >>= \case
       Just x -> return (max (fromIntegral x) b)
       Nothing -> return b
   return
     TimeHealth
-      { age = n - t,
-        max = fromIntegral limits.txTimeout
+      { age = ageSince n t,
+        max = fromIntegral cfg.limits.txTimeout
       }
 
 -- | Transactions of the node's mempool that the mirror asked for and has
@@ -3981,7 +4004,7 @@ pendingTxsHealthCheck cfg = do
 healthCheck :: WebConfig -> IO HealthCheck
 healthCheck cfg = do
   blocks <- blockHealthCheck cfg
-  lastBlock <- lastBlockHealthCheck cfg.store.chainView cfg.limits
+  lastBlock <- lastBlockHealthCheck cfg
   lastTx <- lastTxHealthCheck cfg
   pendingTxs <- pendingTxsHealthCheck cfg
   -- what the store last heard of its node: the state of its link and of
@@ -4360,9 +4383,7 @@ logIt logger access slow app req respond = do
 ailments :: HealthCheck -> Text
 ailments h =
   T.intercalate ", " . concat $
-    [ [ maybe "its best header not known yet" behind h.blocks.headers
-      | not (isOK h.blocks)
-      ],
+    [ [behind | not (isOK h.blocks)],
       [shown h.lastBlock.age <> " seconds since the last block" | not (isOK h.lastBlock)],
       ["its node's RPC does not answer" | Just n <- [h.node], not n.rpc],
       ["its node's ZeroMQ messages do not arrive" | Just n <- [h.node], not n.zmq],
@@ -4372,7 +4393,10 @@ ailments h =
   where
     shown :: (Show a) => a -> Text
     shown = cs . show
-    behind hd = shown (hd - h.blocks.blocks) <> " blocks behind the headers"
+    -- as integers: the difference of two heights does not fit their type
+    behind = case h.blocks.headers of
+      Nothing -> "its node's best block not known yet"
+      Just top -> shown (toInteger top - toInteger h.blocks.blocks) <> " blocks behind the headers"
 
 -- | Describe a request for logs.
 fmtReq :: Request -> Text

@@ -183,6 +183,15 @@ turns = describe "turns of a member" $ modifyMaxSuccess (const 2000) $ do
   it "takes a turn at each block and each time the two seconds are over, while the store is well" $
     property $ \hs ->
       and [t | (w, h, t) <- history hs, w.well, case h of Health _ -> False; _ -> True]
+  -- the first start of a store on a testnet4 node 100 blocks ahead of it
+  -- took a turn before it had heard its node's best block: the check of
+  -- its blocks had only its own to measure against, and passed
+  it "deems the store well only when it has heard its node's best block and its blocks pass" $
+    property $
+      \known ok -> memberWell known ok === (known && ok)
+  it "deems a store that has not heard its node's best block unwell, whatever its blocks say" $ do
+    memberWell False True `shouldBe` False
+    memberWell False False `shouldBe` False
 
 tip :: Spec
 tip = describe "fleet tip" $ do

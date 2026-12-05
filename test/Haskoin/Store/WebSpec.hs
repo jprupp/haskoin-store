@@ -177,6 +177,8 @@ spec = do
       ailments (withNode (nodeOf False False True Nothing False))
         `shouldBe` "its node's RPC does not answer, its node's ZeroMQ messages do not arrive"
       ailments (withNode downloading) `shouldBe` "its node is in its initial block download"
+      let unheard = HealthCheck {blocks = BlockHealth {headers = Nothing, blocks = 100, max = 3}, ..}
+      ailments unheard `shouldBe` "its node's best block not known yet"
   describe "the body of /health" $ do
     it "has a node section, and nothing of peers, consensus or warnings" $ do
       let body = toJSON well
