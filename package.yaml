@@ -283,6 +283,7 @@ benchmarks:
       - directory ^>= 1.3.10.1
       - filepath ^>= 1.5.5.0
       - integration
+      - podman-test ^>= 0.1.0
       - vector ^>= 0.13.2.0
   # The blocks folder of a made-up regtest node of any size, for the
   # measures of the bootstrap build: bench-bootstrap/Main.hs
