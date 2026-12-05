@@ -420,7 +420,6 @@ command = \case
   ZAdd k s x -> ["ZADD", k, scoreText s, x]
   ZAddNX k s x -> ["ZADD", k, "NX", scoreText s, x]
   ZRem k x -> ["ZREM", k, x]
-  ZRemRangeByRank k from to -> ["ZREMRANGEBYRANK", k, C.pack (show from), C.pack (show to)]
   XAdd k keep fields -> ["XADD", k, "MAXLEN", "~", num keep, "*"] <> concat [[f, v] | (f, v) <- fields]
   Wipe a -> ["!WIPE", areaIndex a]
 
@@ -443,7 +442,6 @@ indexing = \case
   HDel {} -> "!KEEP"
   SRem {} -> "!KEEP"
   ZRem {} -> "!KEEP"
-  ZRemRangeByRank {} -> "!KEEP"
   Wipe {} -> "!WIPE"
 
 -- | A score as Redis takes it. The scores of the fleet are whole numbers,

@@ -17,8 +17,8 @@ when Redis loses it. No store answers from the records. The pool is always
 valid on top of the tip, and the two change together: each change is a
 decision, applied in one step or not at all ([concurrency.md](concurrency.md),
 "Decisions in one step"). The cost: a store without Redis knows nothing of
-the mempool, and is unhealthy. The tests hold the decisions to a pure
-model, and to the Lua script that they replaced. The [weak
+the mempool, and is unhealthy. The tests hold the decisions to the Lua
+script that they replaced. The [weak
 points](#weak-points) are near the end.
 
 ## Words used here
@@ -234,11 +234,8 @@ The pool also keeps what the blocks replaced, so that every store answers
   replaced it and `pool:repat` by height).
 - **A payment of an abandoned block** that a new block replaced is not in
   the pool, and the store no longer has it: it has imported the new blocks
-  and deleted it. It is not kept: the pool would keep it (`pool:lost`,
-  until a move confirms the transaction that replaced it) if the store
-  that moves the tip named it, but the database keeps no record of what
-  a block replaced, so the store names none (the field `lost` of
-  `PoolChange` is always empty) and such a payment answers 404.
+  and deleted it. The database keeps no record of what a block replaced,
+  so it is not kept, and such a payment answers 404.
 - **A transaction that the mirror took out** of the pool, because the node
   no longer had it (`withdrawGone`, `Haskoin.Store.Fleet.Pool.Decide`), is
   kept as gone, by the outputs that it spent, with the height of the
@@ -467,13 +464,10 @@ row is **checked**: every case of its small worlds, and one is
 
 | Where | What is held to what | How sure |
 | --- | --- | --- |
-| `Haskoin.Store.Fleet.Pool.OrderSpec` | The pool as a pure value: taking one transaction out and then another leaves the same pool as the other way round, and so does any order of a few. | sampled: 100 random pools for each property |
 | `Haskoin.Store.Fleet.LeavingSpec`, and `scripts/check-pool.sh` | The pool after a move of the tip: every pool, block and order of taking out of four small worlds, with the decisions themselves. Writers wait, every read is exact, and any order ends as the move in one step ([tip-first.md](tip-first.md)). | checked: 7,168 pools and blocks, 22,866 states |
-| `Haskoin.Store.Fleet.PoolSpec` | The rules as a pure model. The pool stays valid on top of the chain, whatever is offered, mined and unwound. | sampled: 3,000 histories |
-| `Haskoin.Store.Fleet.RedisSpec` | The pool in a real Redis, step by step against the model, the tokens included. | sampled: 300 histories |
-| The same | The rules for emptying the pool, and the events. | tested |
+| `Haskoin.Store.Fleet.RedisSpec` | The reads of the pool, by address, by category of tokens and by page, against the sums worked out again from its transactions (`PoolSums`, in the tests). The rules for emptying the pool, and the events. | tested |
 | `Haskoin.Store.Fleet.DecideSpec` | The decisions against the script that they replaced, in a real Redis. A move that marks, with the marked taken out afterwards in an order and in pieces that change from step to step, leaves Redis as the script that took everything out in one step did. Nothing is offered or withdrawn meanwhile. | sampled: 300 histories |
-| The same | The same in the model of Redis. Offers, withdrawals, expiries and changes to the cache are tried between two takings out, and change nothing. | sampled: 3,000 histories at each run, 10,000 when it was written |
+| The same | The same in the model of Redis. Offers, withdrawals and changes to the cache are tried between two takings out, and change nothing. | sampled: 3,000 histories at each run, 10,000 when it was written |
 | The same | Every kind of read, of every address, transaction and output of a history, from a pool that has only been marked: it is the read of the same pool with everything out. It fails with the guard of one kind of read taken away. | sampled: 300 histories |
 | `Haskoin.Store.Fleet.CacheSpec`: two stores on one chain, and a real Redis | Histories of payments, blocks, reorganisations and builds, with each cached entry held to the queries at the tip and the pool. | sampled: ten histories |
 | The same | A reorganisation that keeps the cache. The pool filling again after Redis lost its data. An orphan that names the transaction it waits for and is taken after it, and a transaction that left the pool and is offered again. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
@@ -494,7 +488,7 @@ size.
 
 | Part | Code |
 | --- | --- |
-| The rules, as pure functions | `src/Haskoin/Store/Fleet/Pool.hs`, `src/Haskoin/Store/Fleet.hs` |
+| The rules of the tip, as pure functions | `src/Haskoin/Store/Fleet.hs` |
 | Offer, withdraw, move the tip | `src/Haskoin/Store/Fleet/Pool/Decide.hs` |
 | Decisions carried out in one step | `src/Haskoin/Store/Fleet/Atomic.hs`, `Atomic/Redis.hs`, `lua/atomic.lua` |
 | Reads that check the tip | `src/Haskoin/Store/Fleet/lua/read.lua` |

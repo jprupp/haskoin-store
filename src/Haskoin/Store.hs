@@ -54,7 +54,7 @@
 -- * "Haskoin.Store.Fleet": how stores that share a Redis agree on the block
 --   that they all answer from, as pure decisions, and
 --   "Haskoin.Store.Fleet.Redis", which carries them out.
---   "Haskoin.Store.Fleet.Pool" has the rules of the mempool that they share,
+--   "Haskoin.Store.Fleet.Pool.Decide" has the rules of the mempool that they share,
 --   and "Haskoin.Store.Fleet.Member" is a store as a member of the fleet.
 -- * "Haskoin.Store.Database.Views": the database as it was at each recent
 --   block, for a store that answers from the block its fleet agrees on.

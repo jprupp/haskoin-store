@@ -8,13 +8,14 @@
 --
 -- The shared mempool of a fleet as it is kept in Redis, and every change
 -- to it, as decisions of "Haskoin.Store.Fleet.Atomic": what a store reads
--- and writes when it offers a transaction, withdraws some, lets the old
--- ones go, or moves the tip.
+-- and writes when it offers a transaction, withdraws some, or moves the
+-- tip.
 --
--- "Haskoin.Store.Fleet.Pool" says what the pool is, as a pure value. This
--- module says how that value lies in Redis, with all that the stores read
--- beside it: what the pool does at each address and to each category of
--- tokens, what the blocks replaced, what a move of the tip marked as
+-- The pool is three maps: the outputs that each transaction spends, the
+-- transaction that spends each output, and the transactions that spend
+-- from each one. This module says how they lie in Redis, with all that the
+-- stores read beside them: what the pool does at each address and to each
+-- category of tokens, what the blocks replaced, what a move of the tip marked as
 -- leaving, the events, and the pool's layer of the cache of extended
 -- public keys.
 --
@@ -48,11 +49,9 @@ module Haskoin.Store.Fleet.Pool.Decide
     leavingHeld,
     takeOut,
     offer,
-    withdraw,
     withdrawNow,
     withdrawGone,
     goneMost,
-    expire,
     How (..),
     advance,
   )
@@ -131,11 +130,6 @@ data Keys = Keys
     rep :: !(K 'Hash),
     repby :: !(Family 'Group),
     repat :: !(K 'Sorted),
-    -- | the same for what waits for the transaction that replaced it to
-    -- be confirmed
-    lost :: !(K 'Hash),
-    lostby :: !(Family 'Group),
-    lostat :: !(K 'Sorted),
     -- | what the mirror of the node's mempool took out of the pool
     -- ('withdrawGone'): the outputs that each spent, the transactions
     -- that spent each output, and all by the height of the tip when they
@@ -195,9 +189,6 @@ poolKeys p tsize =
       rep = ours "rep",
       repby = oursFamily "repby:",
       repat = ours "repat",
-      lost = ours "lost",
-      lostby = oursFamily "lostby:",
-      lostat = ours "lostat",
       gone = ours "gone",
       goneout = ours "goneout",
       goneat = ours "goneat",
@@ -518,7 +509,7 @@ foreseen k saw target now light change =
         <> [ only (askingRange z MinusInf (At (fromIntegral (h - 2016))) Nothing)
            | h <- maybe [] pure change.height,
              h >= 2016,
-             z <- [k.repat, k.lostat, k.goneat]
+             z <- [k.repat, k.goneat]
            ]
         <> [ only (askingField k.goneout (B.take (k.tsize + 4) item))
            | item <- concatMap (pieces (2 * k.tsize + 8)) change.spent
@@ -550,13 +541,9 @@ foreseen k saw target now light change =
         thenMembers (under k.kids t) (concatMap leaver . Set.toList)
       ]
     confirmed t
-      | light =
-          [ only (askingWhetherField k.spends t),
-            only (askingMembers (under k.lostby t))
-          ]
+      | light = [only (askingWhetherField k.spends t)]
       | otherwise =
           [ only (askingField k.spends t),
-            only (askingMembers (under k.lostby t)),
             thenField k.entries t (maybe [] (departing k t . snd . kept))
           ]
 
@@ -679,15 +666,11 @@ takeOut k ts = do
           hdel k.leaving t
           return True
 
--- | Withdraw transactions and all that spends them: those that left. None
--- while a store is moving the tip.
-withdraw :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]
-withdraw k from = fromMaybe [] <$> withdrawNow k from
-
--- | 'withdraw', saying when the pool refused: 'Nothing' while a move of
--- the tip holds the floor or its transactions have not all left, when
--- nothing is withdrawn. The mirror of a node's mempool has to know, since
--- a withdrawal refused so must be made again after the move
+-- | Withdraw transactions and all that spends them: those that left, or
+-- 'Nothing' while a move of the tip holds the floor or its transactions
+-- have not all left, when nothing is withdrawn. The mirror of a node's
+-- mempool has to know, since a withdrawal refused so must be made again
+-- after the move
 -- ("Haskoin.Store.Mirror", @NotRemoved@).
 withdrawNow :: (Monad m) => Keys -> [ByteString] -> Atomic m (Maybe [ByteString])
 withdrawNow k from = do
@@ -783,21 +766,12 @@ expireGone k limit = do
   old <- zrangeByScore k.goneat MinusInf (At limit) Nothing
   forM_ old (forgetGone k . fst)
 
--- | 'withdraw' whoever has the floor: for the move of the tip itself.
+-- | 'withdrawNow' whoever has the floor: for the move of the tip itself.
 withdrawn :: (Monad m) => Keys -> [ByteString] -> Atomic m [ByteString]
 withdrawn k from = do
   order <- descendants k from
   forM_ order (remove k False)
   return order
-
--- | Withdraw what has been in the pool since before a time, so many at
--- most, chosen here and withdrawn in the same step. Chosen by the caller
--- in a step before, a transaction could leave and come back in between
--- with a new time, and be withdrawn for the time that it had.
-expire :: (Monad m) => Keys -> Integer -> Int -> Atomic m [ByteString]
-expire k before most = do
-  old <- zrangeByScore k.time (At 0) (At (fromIntegral before)) (Just most)
-  withdraw k (map fst old)
 
 -- | Offer a transaction, which the store checked against a tip: the tip
 -- that it saw or nothing, whether each output that the transaction spends
@@ -1016,7 +990,7 @@ advance k saw target given bsize how path token = do
             else go
     -- no block is undone: nothing comes back, and nothing that was
     -- replaced is to be kept
-    plain change = null change.returned && null change.gone && null change.lost
+    plain change = null change.returned && null change.gone
     -- the cache of extended public keys at the new place of the tip: its
     -- entries gone if the pool is, or if it was not at the place before;
     -- and otherwise every entry that the move marked with a new version
@@ -1055,16 +1029,6 @@ advance k saw target given bsize how path token = do
       forM_ change.confirmed $ \t -> do
         ours <- member k t
         when ours (hset k.leaving t "")
-      -- what waited for a transaction that they confirm was replaced
-      forM_ change.confirmed $ \t -> do
-        waiting <- smembers (under k.lostby t)
-        unless (Set.null waiting) $ do
-          forM_ (Set.toList waiting) $ \w -> do
-            value <- hget k.lost w
-            forM_ value (replaced k w)
-            hdel k.lost w
-            zrem k.lostat w
-          del (under k.lostby t)
       -- what spends what they spend leaves with all that spends it: each
       -- is marked with the first transaction that replaces it
       foldM_
@@ -1088,12 +1052,6 @@ advance k saw target given bsize how path token = do
         expireGone k (fromIntegral (h - 2016 :: Word32))
         old <- zrangeByScore k.repat MinusInf limit Nothing
         unreplaced k (map fst old)
-        stale <- zrangeByScore k.lostat MinusInf limit Nothing
-        forM_ stale $ \(t, _) -> do
-          value <- hget k.lost t
-          forM_ value $ \v -> srem (under k.lostby (B.take k.tsize v)) t
-          hdel k.lost t
-          zrem k.lostat t
       settle False before after
       set k.tip target
       incrBy k.moves 1
@@ -1111,29 +1069,11 @@ advance k saw target given bsize how path token = do
           rivals <- forM tx.inputs (hget k.spender)
           _ <- withdrawn k [s | Just s <- rivals]
           insert k tx
-      -- what the store has as replaced of the abandoned blocks waits for
-      -- the transaction that replaced it
-      forM_ (concatMap (pieces (2 * k.tsize + 4)) change.lost) $ \item -> do
-        let (t, value) = B.splitAt k.tsize item
-        old <- hget k.lost t
-        forM_ old $ \v -> srem (under k.lostby (B.take k.tsize v)) t
-        hset k.lost t value
-        sadd (under k.lostby (B.take k.tsize value)) t
-        zadd k.lostat (heightOf k value) t
       -- what spends from those that are gone for good leaves
       orphaned <- concat <$> forM change.gone (fmap Set.toList . smembers . under k.kids)
       _ <- withdrawn k orphaned
       -- the new blocks: what they confirm leaves alone
       forM_ change.confirmed (remove k True)
-      -- what waited for a transaction that they confirm was replaced
-      forM_ change.confirmed $ \t -> do
-        waiting <- smembers (under k.lostby t)
-        forM_ (Set.toList waiting) $ \w -> do
-          value <- hget k.lost w
-          forM_ value (replaced k w)
-          hdel k.lost w
-          zrem k.lostat w
-        del (under k.lostby t)
       -- what spends what they spend leaves with all that spends it, and is
       -- kept as replaced
       forM_ (concatMap (pieces (2 * k.tsize + 8)) change.spent) $ \item -> do
@@ -1144,19 +1084,13 @@ advance k saw target given bsize how path token = do
           forM_ left (\t -> replaced k t by)
       -- what the mirror took out, and a block now spends what it spent
       replaceGone k (concatMap (pieces (2 * k.tsize + 8)) change.spent)
-      -- forget what was replaced, or waits, or is gone, 2016 blocks
+      -- forget what was replaced, or is gone, 2016 blocks
       -- before the block of the tip
       forM_ change.height $ \h -> when (h >= 2016) $ do
         let limit = At (fromIntegral (h - 2016 :: Word32))
         expireGone k (fromIntegral (h - 2016 :: Word32))
         old <- zrangeByScore k.repat MinusInf limit Nothing
         unreplaced k (map fst old)
-        stale <- zrangeByScore k.lostat MinusInf limit Nothing
-        forM_ stale $ \(t, _) -> do
-          value <- hget k.lost t
-          forM_ value $ \v -> srem (under k.lostby (B.take k.tsize v)) t
-          hdel k.lost t
-          zrem k.lostat t
       settle False before after
       set k.tip target
       incrBy k.moves 1

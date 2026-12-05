@@ -47,7 +47,6 @@ spec = do
           cannot ops q = either (const True) (const False) (runPure 0 (mapM_ write ops >> query q) emptyDb)
       -- a member that may have been there
       cannot [ZAdd z 1 "a"] (ZCard z) `shouldBe` True
-      cannot [ZRemRangeByRank z 0 0] (ZScore z "a") `shouldBe` True
       cannot [ZAdd z 1 "a"] (ZRangeByScore z MinusInf PlusInf (Just 1)) `shouldBe` True
       -- a key that was there, after a field was taken out of it
       either (const True) (const False) (runPure 0 (write (HDel "h1" "a") >> query (Exists "h1")) full)
@@ -326,7 +325,6 @@ anOp =
       ZAdd <$> sorted <*> aScore <*> word,
       ZAddNX <$> sorted <*> aScore <*> word,
       ZRem <$> sorted <*> word,
-      ZRemRangeByRank <$> sorted <*> choose (-3, 3) <*> choose (-3, 3),
       Del <$> sorted,
       XAdd "x1" 5 . pure . ("k",) <$> word,
       Wipe . areaNamed "" <$> elements areaNames
@@ -399,7 +397,6 @@ under p = \case
   ZAdd k s x -> ZAdd (p <> k) s x
   ZAddNX k s x -> ZAddNX (p <> k) s x
   ZRem k x -> ZRem (p <> k) x
-  ZRemRangeByRank k a b -> ZRemRangeByRank (p <> k) a b
   XAdd k n fs -> XAdd (p <> k) n fs
   Wipe a -> Wipe (area (p <> areaPrefix a) (p <> areaIndex a))
 

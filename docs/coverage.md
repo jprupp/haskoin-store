@@ -78,9 +78,9 @@ against a node runs.
 | A transaction is judged by the store, and not by the node | by reading | `Web.Publish` gives every transaction to the node and answers what the node said; `PublishSpec` holds each answer to it. The store has no rules of its own to break. |
 | **The fleet** | | |
 | A decision sees its own writes otherwise than the model of Redis does | property | for one cell: `CellsSpec`, the cell after any writes, whether it holds something, and that the writes to other cells change nothing for it; for the rest: sampled and tested ([concurrency.md](concurrency.md)) |
-| Taking transactions out of the pool in one order leaves another pool than in another order | property | `OrderSpec`, for the pool as a pure value; checked in the small worlds of `scripts/check-pool.sh` ([tip-first.md](tip-first.md)) |
+| Taking transactions out of the pool in one order leaves another pool than in another order | checked | in the small worlds of `scripts/check-pool.sh` ([tip-first.md](tip-first.md)); sampled against a Valkey (`DecideSpec`) |
 | A decision of the pool drops a transaction that it must keep, or keeps one that it must drop | property | 300 random sequences against the old Lua script (`DecideSpec`); tested against Bitcoin Core and Bitcoin Cash Node (`MempoolSpec`) |
-| The tip moves to a block that some live store has not reported, or a store behind pulls it back | tested | `FleetSpec` on the model, and the Lua of the move against the model in a Valkey (`RedisSpec`) |
+| The tip moves to a block that some live store has not reported, or a store behind pulls it back | tested | `FleetSpec` on the model, and the reports and the move of the tip against the model in a Valkey (`RedisSpec`) |
 | Two stores that move the tip at once move it twice | tested | `FleetSpec`, "moves once": the move is a compare and set |
 | A store answers from another block than the tip | tested | `FleetSpec`, the environments of `IntegrationSpec` |
 | A cached entry of an xpub differs from the chain at the tip with the pool on top | property | `CacheSpec`, `XPubDecideSpec` against the old script; tested across reorganisations and a Redis that lost its data |
@@ -96,9 +96,10 @@ stay.
 
 The share of the expressions of each module that stays that the whole
 test suite runs, before and after the paging and readers cores came (`scripts/coverage.sh`).
-The low shares of `Fleet.Atomic.Cells` and `Fleet.Pool.Order` were
-measured when they still held the lemmas of the proofs of Liquid Haskell,
-which no test runs; those lemmas are gone.
+The low share of `Fleet.Atomic.Cells` was measured when it still held
+the lemmas of the proofs of Liquid Haskell, which no test runs; those
+lemmas are gone. `Fleet.Pool` and `Fleet.Pool.Order`, a pure model of
+the pool that only the tests used, are gone too.
 
 | Module (`Haskoin.Store.`) | Before | After |
 | --- | --- | --- |
@@ -113,9 +114,7 @@ which no test runs; those lemmas are gone.
 | `Fleet.Atomic.Keys` | 87% (235/270) | 87% (235/270) |
 | `Fleet.Atomic.Redis` | 86% (921/1063) | 86% (922/1063) |
 | `Fleet.Member` | 88% (3018/3424) | 88% (3029/3424) |
-| `Fleet.Pool` | 99% (705/710) | 99% (705/710) |
 | `Fleet.Pool.Decide` | 99% (2894/2918) | 99% (2894/2918) |
-| `Fleet.Pool.Order` | 11% (32/284) | 11% (32/284) |
 | `Fleet.Pool.Types` | 100% (17/17) | 100% (17/17) |
 | `Fleet.Redis` | 91% (388/422) | 92% (389/422) |
 | `Fleet.Script` | 93% (43/46) | 93% (43/46) |
@@ -143,7 +142,8 @@ here: `scripts/coverage.sh` measures them.
 - **The queue of `Mirror.Run`** is bounded by its type, and no test fills
   it. A test needs a way to fill it without a running machine; `Runner` is
   not built by a test.
-- **The move of the tip** runs in Lua (`move.lua`); its model
-  (`Haskoin.Store.Fleet`) is tested.
+- **The move of the tip** (`advance` of `Haskoin.Store.Fleet.Pool.Decide`)
+  is held to its model (`Haskoin.Store.Fleet`) by random steps against a
+  Valkey (`RedisSpec`): sampled, not proved.
 - **Sums of fixed width** (`Word64` balances, the merge operators in C)
   are not held free of wrapping around by any type.

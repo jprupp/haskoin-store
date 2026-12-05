@@ -257,8 +257,7 @@ decided shape pool db n = do
                 o <- tx.inputs
               ]
                 <> [o <> t <> encode (978000 :: Word32) | (t, o) <- strangers],
-            height = Just 978000,
-            lost = []
+            height = Just 978000
           }
       move :: (Monad m) => Atomic m Moved
       move = D.advance keys Nothing target (Just now) 32 (D.AtOnce change) [] ""

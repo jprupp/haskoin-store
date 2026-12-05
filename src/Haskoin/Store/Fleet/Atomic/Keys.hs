@@ -80,7 +80,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     only,
     thenText,
     thenField,
-    thenMember,
     thenMembers,
     thenAbove,
     askingCount,
@@ -128,7 +127,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     smembers,
     sadd,
     srem,
-    askingMember,
     askingMembers,
 
     -- * A sorted set
@@ -138,7 +136,6 @@ module Haskoin.Store.Fleet.Atomic.Keys
     zadd,
     zaddNew,
     zrem,
-    zremRangeByRank,
 
     -- * A stream
     xadd,
@@ -283,12 +280,6 @@ thenField (K k _ _) f next = Ahead (HGet k f) $ \case
   A.Text v -> next v
   _ -> []
 
--- | The question that 'sismember' asks, and what to name from its answer.
-thenMember :: K 'Group -> ByteString -> (Bool -> [Ahead]) -> Ahead
-thenMember (K k _ _) x next = Ahead (SIsMember k x) $ \case
-  A.Flag v -> next v
-  _ -> []
-
 -- | The question that 'smembers' asks, and what to name from its answer.
 thenMembers :: K 'Group -> (Set ByteString -> [Ahead]) -> Ahead
 thenMembers (K k _ _) next = Ahead (SMembers k) $ \case
@@ -427,10 +418,6 @@ sadd key@(K k _ _) x = putTo key (SAdd k x)
 srem :: (Monad m) => K 'Group -> ByteString -> Atomic m ()
 srem key@(K k _ _) x = putTo key (SRem k x)
 
--- | The question that 'sismember' asks.
-askingMember :: K 'Group -> ByteString -> Query
-askingMember (K k _ _) = SIsMember k
-
 -- | The question that 'smembers' asks.
 askingMembers :: K 'Group -> Query
 askingMembers (K k _ _) = SMembers k
@@ -458,10 +445,6 @@ zaddNew key@(K k _ _) s x = putTo key (ZAddNX k s x)
 -- | @ZREM@.
 zrem :: (Monad m) => K 'Sorted -> ByteString -> Atomic m ()
 zrem key@(K k _ _) x = putTo key (ZRem k x)
-
--- | @ZREMRANGEBYRANK@.
-zremRangeByRank :: (Monad m) => K 'Sorted -> Integer -> Integer -> Atomic m ()
-zremRangeByRank key@(K k _ _) from to = putTo key (ZRemRangeByRank k from to)
 
 -- | @XADD@ to a stream that keeps about so many entries.
 xadd :: (Monad m) => K 'Stream -> Int -> [(ByteString, ByteString)] -> Atomic m ()

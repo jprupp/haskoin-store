@@ -11,7 +11,7 @@
 -- A store as a member of a fleet: what it does, with its own database and
 -- the Redis that the fleet shares, so that every store of the fleet gives
 -- the same answer to the same request. The rules are in
--- "Haskoin.Store.Fleet" and "Haskoin.Store.Fleet.Pool", Redis carries them
+-- "Haskoin.Store.Fleet" and "Haskoin.Store.Fleet.Pool.Decide", Redis carries them
 -- out through "Haskoin.Store.Fleet.Redis", and the reasons are in
 -- @docs\/one-fleet.md@ and @docs\/fleet-mempool.md@.
 --
@@ -1065,10 +1065,7 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
                     i <- td.tx.inputs,
                     i.outpoint /= nullOutPoint
                   ],
-                height = Just bd.height,
-                -- the database keeps no replaced transactions: none of the
-                -- abandoned blocks is known as replaced here
-                lost = []
+                height = Just bd.height
               }
       let path = map (headerHash . (.header)) (reverse added)
       let held = [td | (_, Just td) <- old]

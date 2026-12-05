@@ -268,25 +268,10 @@ then caught.
 
 ## The path into the shared mempool
 
-`docs/mempool-ingestion.md` says what the path from a node's mempool to
-the pool must guarantee (T1 to T9), what it assumes (A1 to A10), and how
-each claim is established. The path is one pure machine,
-`Haskoin.Store.Ingest`. A change to it is not done until:
-
-- `scripts/check-ingest.sh` passes: the model checker goes through every
-  order of events of its small worlds, in a little under five minutes, without building
-  the store. A new rule of the machine gets a check in
-  `Haskoin.Store.Ingest.Model`, and a planted bug that the check finds.
-- The properties of the pure cores pass: `haskell-dev test Ledger Cells
-  Order` (`Haskoin.Store.Ingest.LedgerSpec` for T1 and T2,
-  `Haskoin.Store.Fleet.Atomic.CellsSpec`, `Haskoin.Store.Fleet.Pool.OrderSpec`).
-  A new rule of the ledger gets a property there, seen to fail once with
-  the rule broken.
-- The document says what is now proved, checked, sampled or only tested.
-  Never write "proved" for what is tested.
-
-Do not fix a failure of this path seen on a server by trying a build
-there. Reproduce it in the model or in `Haskoin.Store.MempoolSpec` first.
+The path from a node's mempool to the pool is the mirror
+(`docs/mempool-mirror.md`, `scripts/check-mirror.sh`). Do not fix a
+failure of it seen on a server by trying a build there. Reproduce it in
+the model or in `Haskoin.Store.MempoolSpec` first.
 
 ## Keep the documentation up to date with every change
 

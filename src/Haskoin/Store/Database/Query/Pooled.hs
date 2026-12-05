@@ -202,7 +202,7 @@ data PoolReads = PoolReads
     -- 'decodeTxKey' gives them
     startingWith :: (Word32, Word16) -> IO [TxHash],
     -- | what the pool keeps of a transaction that a block replaced as the
-    -- tip moved past it ('Haskoin.Store.Fleet.Pool.advanceReplacing')
+    -- tip moved past it ('Haskoin.Store.Fleet.Pool.Decide.advance')
     replaced :: TxHash -> IO (Maybe Replaced),
     -- | what the pool does to the tokens of each category at an address,
     -- in no order (CashTokens)

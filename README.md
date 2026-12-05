@@ -1580,7 +1580,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.XPub.Lock` | The lock in Redis that keeps two stores from reading the same xpub |
 | `Haskoin.Store.XPub.Service` | The door to the fleet's cache of xpubs: a hit answers, a miss asks the indexer |
 | `Haskoin.Store.Fleet.Member`, `Haskoin.Store.Fleet.XPub` | A fleet, and its cache |
-| `Haskoin.Store.Fleet`, `Haskoin.Store.Fleet.Pool` | The rules of the fleet tip and of the pool, as pure decisions |
+| `Haskoin.Store.Fleet` | The rules of the fleet tip, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step |
 | `Haskoin.Store.Fleet.Lease` | The lease in Redis that makes one store of the fleet the keeper of the pool |
 | `Haskoin.Store.Fleet.Records` | The keeper's records of the pool in its own database, so that the pool survives a loss of Redis and a crash of the node |

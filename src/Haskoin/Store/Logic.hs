@@ -12,7 +12,7 @@
 --
 -- Rules to import and revert blocks. The database holds the chain and
 -- nothing else: the mempool is the pool that the fleet shares in Redis
--- ("Haskoin.Store.Fleet.Pool"), so these rules never meet an unconfirmed
+-- ("Haskoin.Store.Fleet.Pool.Decide"), so these rules never meet an unconfirmed
 -- transaction. 'importBlock' and 'revertBlock' are the only functions that
 -- write to the column families of the chain, and what they write depends
 -- on the block and on those column families alone: the same bytes on every

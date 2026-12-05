@@ -293,7 +293,7 @@ data StoreRead = StoreRead
 --
 -- The pool that the stores of a fleet share keeps it as the tip moves past
 -- the block, for 'replacedKept' blocks, the same for all of them
--- ("Haskoin.Store.Fleet.Pool".'Haskoin.Store.Fleet.Pool.advanceReplacing').
+-- ('Haskoin.Store.Fleet.Pool.Decide.advance').
 -- Stores before version 1.16.0 kept it with the chain, from their own
 -- mempools: nothing writes those records any more, and the import and the
 -- revert of blocks delete them as they did.

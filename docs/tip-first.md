@@ -193,21 +193,9 @@ first whether anything is marked (`guarded` in
   guarded.
 - A decision can say that it writes among marks (`unguarded`). Two do.
 
-The checker below was run for each of seven writers with its own asking
-taken away: everything still holds, because the write underneath asks.
+The checker below was run for each of seven writers, an expiry among
+them that is gone since, with its own asking taken away: everything still holds, because the write underneath asks.
 With that taken away too, the checker fails for every one of them.
-
-**Sampled.** The pool has a pure description
-(`Haskoin.Store.Fleet.Pool`): three maps, with no Redis. Taking one
-transaction out of them is one small function, `removeCore`
-(`Haskoin.Store.Fleet.Pool.Order`). A property of
-`Haskoin.Store.Fleet.Pool.OrderSpec` takes two transactions out of a
-random pool in both orders and finds the same three maps; another takes
-a few out in every order. It is about the pure description. That the
-pool in Redis does what the description does is what the checker and the
-random histories below are for. In the pure description, what the pool
-keeps for addresses and tokens is worked out from the transactions it
-has, so it follows the three maps.
 
 **Checked.** A program goes through small worlds with the store's own
 code (`scripts/check-pool.sh`, half a minute). A world is five or six
@@ -224,7 +212,7 @@ one of them:
 
 1. the move marks exactly what the old single step took out;
 2. no writer changes anything while a transaction is marked: an offer, a
-   withdrawal, an expiry, a build, a drop and an eviction of a cached
+   withdrawal, a build, a drop and an eviction of a cached
    key, the start of the next move's work on the cache, and the next
    move itself;
 3. for each address, category, transaction, output and cached key: if

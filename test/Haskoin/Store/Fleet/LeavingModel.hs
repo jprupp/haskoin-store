@@ -415,8 +415,7 @@ pair fault w offered confirmed = do
           gone = [],
           confirmed = map (idOf . (.number)) confirmed,
           spent = [i.ref <> idOf c.number <> encode (100 :: Word32) | c <- confirmed, i <- c.uses],
-          height = Just 100,
-          lost = []
+          height = Just 100
         }
     move :: D.How -> (forall m. (Monad m) => Atomic m Moved)
     move how = D.advance k Nothing target (Just now) 4 how [] ""
@@ -470,8 +469,7 @@ pair fault w offered confirmed = do
            | c <- w.cands,
              idOf c.number `elem` pooled db
            ]
-        <> [ ("a withdrawal", attempt (D.withdraw k (pooled db))),
-             ("an expiry", attempt (D.expire k 1000000000 100)),
+        <> [ ("a withdrawal", attempt (D.withdrawNow k (pooled db))),
              ("a build of an entry", attempt (X.build kx target "x9" (0, 0) 1 [added])),
              ("a drop of an entry", attempt (X.drop kx "x1")),
              ("an eviction", attempt (X.evict kx 0)),
@@ -488,4 +486,4 @@ pair fault w offered confirmed = do
        in if moved == reported then db else moved
     child c = cand (90 + c.number) (take 1 c.makes) [(a1, 1, Nothing)]
     added = X.Addition {address = a1, path = "\0\0\0\0\0", balance = "", txs = [], outs = []}
-    none = PoolChange [] [] [] [] (Just 101) []
+    none = PoolChange [] [] [] [] (Just 101)

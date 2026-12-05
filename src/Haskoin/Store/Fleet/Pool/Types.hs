@@ -39,7 +39,7 @@ data Moved
     Leaving
   deriving (Eq, Show)
 
--- | What became of an offer; see t'Haskoin.Store.Fleet.Pool.Offer'.
+-- | What became of an offer ('Haskoin.Store.Fleet.Pool.Decide.offer').
 data Offered
   = -- | it is in the pool now
     Taken
@@ -54,9 +54,10 @@ data Offered
     Late
   deriving (Eq, Show)
 
--- | What a transaction does at an address; see
--- t'Haskoin.Store.Fleet.Pool.Entry'. Addresses, outputs and scripts are
--- whatever bytes the stores of a fleet agree on.
+-- | What a transaction does at an address, or to tokens, which a store
+-- works out from the transaction alone and gives to the pool with it
+-- ('Haskoin.Store.Fleet.Member.poolTx'). Addresses, outputs and scripts
+-- are whatever bytes the stores of a fleet agree on.
 data PoolEntry
   = -- | it spends from the address or pays to it
     PoolTouches !ByteString
@@ -104,8 +105,8 @@ data PoolTx = PoolTx
   }
   deriving (Eq, Show)
 
--- | What the blocks between two tips did; see
--- 'Haskoin.Store.Fleet.Pool.Change'.
+-- | What the blocks between two tips did, for the move of the tip
+-- ('Haskoin.Store.Fleet.Pool.Decide.advance').
 data PoolChange = PoolChange
   { -- | transactions that come back
     returned :: ![PoolTx],
@@ -116,14 +117,10 @@ data PoolChange = PoolChange
     -- | outputs that the new blocks spend, each followed by the transaction
     -- of the block that spends it and the height of that block in four
     -- bytes, big-endian: what replaces a transaction of the pool that
-    -- spends it ('Haskoin.Store.Fleet.Pool.advanceReplacing')
+    -- spends it ('Haskoin.Store.Fleet.Pool.Decide.advance')
     spent :: ![ByteString],
     -- | the height of the block that the tip moves to, by which what was
     -- replaced 2016 blocks before is forgotten, if it is known
-    height :: !(Maybe Word32),
-    -- | transactions of the abandoned blocks that the store has as
-    -- replaced, each followed like an output of 'spent' by what replaced
-    -- it: kept as replaced once the tip reaches it
-    lost :: ![ByteString]
+    height :: !(Maybe Word32)
   }
   deriving (Eq, Show)

@@ -103,7 +103,7 @@ import Haskoin.Store.Data (BlockData (..), MempoolHealth (..))
 import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Fleet.Member (Member (..), farthest, memberTip)
-import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdraw)
+import Haskoin.Store.Fleet.Redis (fleetKeys, poolWithdrawNow)
 import Haskoin.Store.Mirror.Run (Rest (..), Runner, runnerRest)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
@@ -989,9 +989,9 @@ bereft bed = do
     submit bed (map (take 1) chains)
     converges bed server 60
     conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
-    left <- poolWithdraw conn (fleetKeys (cachePrefix bed.net) 32) 32 [encode (txHash tx) | tx : _ <- chains]
+    left <- poolWithdrawNow conn (fleetKeys (cachePrefix bed.net) 32) 32 [encode (txHash tx) | tx : _ <- chains]
     Redis.disconnect conn
-    length left `shouldBe` 6
+    fmap length left `shouldBe` Just 6
     submit bed (map (drop 1) chains)
     -- a block without them: both nodes leave out of a block what has a
     -- fee below nothing
@@ -1019,9 +1019,9 @@ letGo bed = withRamDir $ \dir -> do
     submit bed chains
     converges bed server 60
   conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))
-  left <- poolWithdraw conn (fleetKeys (cachePrefix bed.net) 32) 32 [encode (txHash tx) | tx : _ <- chains]
+  left <- poolWithdrawNow conn (fleetKeys (cachePrefix bed.net) 32) 32 [encode (txHash tx) | tx : _ <- chains]
   Redis.disconnect conn
-  length left `shouldBe` 18
+  fmap length left `shouldBe` Just 18
   withMemberIn bed dir $ \_ server -> converges bed server 60
 
 -- | A store whose Valkey is stopped and started again while it runs, as

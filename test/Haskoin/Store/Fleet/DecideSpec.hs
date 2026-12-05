@@ -51,7 +51,7 @@ import Haskoin.Store.Fleet.RedisSpec
     number,
     out,
     parts,
-    timeOf,
+    poolSpends,
     txOf,
     wipedAfter,
     withRedis,
@@ -144,8 +144,7 @@ spec = do
                         spent =
                           [o <> tx.txid <> encode (100 :: Word32) | tx <- txs, o <- tx.inputs]
                             <> [o <> t <> encode (100 :: Word32) | (t, o) <- winners],
-                        height = Just 100,
-                        lost = []
+                        height = Just 100
                       }
                   move :: (Monad m) => Atomic m Moved
                   move =
@@ -277,7 +276,7 @@ longMove saying conn keys = do
         -- that undoes a block still does: the long decision is what
         -- the floor is for. One that only marks what leaves depends on
         -- nothing that these offers change, and is not refused.
-        (D.AtOnce (PoolChange [] [] (map (.txid) txs) [] (Just 100) []))
+        (D.AtOnce (PoolChange [] [] (map (.txid) txs) [] (Just 100)))
         []
         "token"
 
@@ -325,9 +324,8 @@ data Floor
     Kept
 
 -- | A move of the tip is decided, and before it is carried out other
--- decisions are, seven seconds after each other: transactions offered,
--- withdrawn and expired, what the fleet saw trimmed, entries of the cache
--- built, dropped and evicted, another store that tries to move the tip,
+-- decisions are, seven seconds after each other: transactions offered
+-- and withdrawn, entries of the cache built, dropped and evicted, another store that tries to move the tip,
 -- and one that renews its lease. Every answer that the move depends on
 -- must be the same after them: then the script carries the move out,
 -- whatever the others did.
@@ -375,7 +373,7 @@ undisturbed how earlier during confirmed =
         target
         (Just now)
         4
-        (D.Changing (PoolChange [] [] (map block confirmed) [] (Just 100) []))
+        (D.Changing (PoolChange [] [] (map block confirmed) [] (Just 100)))
         []
         (if held then "mover" else "")
     -- the other store renews its lease, and the rest decide, each seven
@@ -394,10 +392,9 @@ undisturbed how earlier during confirmed =
       Give t inputs replaced ->
         let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
          in decided at (D.offer k Nothing (map snd outs) (map block replaced) (txOf t (map fst outs)))
-      Take ts -> decided at (D.withdraw k (map block ts))
+      Take ts -> decided at (D.withdrawNow k (map block ts))
       Go back dead done _ ->
-        decided at (D.expire k (toInteger (timeOf (sum dead))) (length done + 1))
-          . decided at (X.evict kx (length done))
+        decided at (X.evict kx (length done))
           . decided at (X.drop kx "x1")
           . decided at (X.build kx "" "x3" (0, 0) 1 [added (sum dead)])
           . decided at (X.begin kx "other" "")
@@ -411,7 +408,7 @@ undisturbed how earlier during confirmed =
 -- order and in pieces that the test chooses.
 --
 -- While a transaction is marked, the others change nothing: an offer, a
--- withdrawal, an expiry, and the building, dropping and evicting of an
+-- withdrawal, and the building, dropping and evicting of an
 -- entry of the cache each leave Redis as it was. And once the last is
 -- out, Redis has what the move in one step left, the events in another
 -- order: a block is told before what it replaced is told as gone.
@@ -449,7 +446,6 @@ marking earlier during confirmed used order =
         (map block confirmed)
         [out a i <> block ((a * 7 + i * 3) `mod` 12) <> encode (100 :: Word32) | (a, i) <- used]
         (Just 100)
-        []
     move :: D.How -> (forall m. (Monad m) => Atomic m Moved)
     move how = D.advance k Nothing target (Just now) 4 how [] ""
     onlyOnce = decided (move (D.AtOnce change)) pool
@@ -481,10 +477,9 @@ marking earlier during confirmed used order =
           Give t inputs replaced ->
             let outs = [(out a i, ok) | (a, i, ok) <- nubOrdOn (\(a, i, _) -> (a, i)) inputs, a < t]
              in decided (D.offer k tip (map snd outs) (map block replaced) (txOf t (map fst outs)))
-          Take ts -> decided (D.withdraw k (map block ts))
+          Take ts -> decided (D.withdrawNow k (map block ts))
           Go _ dead done _ ->
-            decided (D.expire k (toInteger (timeOf (sum dead))) (length done + 1))
-              . decided (X.evict kx (length done))
+            decided (X.evict kx (length done))
               . decided (X.drop kx "x1")
               . decided (X.build kx seen "x3" (0, 0) 1 [added (sum dead)])
               -- a move of the cache that begins, writes a piece and is given
@@ -554,7 +549,7 @@ crowded conn keys = do
     n = 800 :: Word32
     target = block 77
     txs = map one [1 .. n]
-    change = PoolChange [] [] (map (.txid) txs) [] (Just 100) []
+    change = PoolChange [] [] (map (.txid) txs) [] (Just 100)
     addr c = C.pack ("addr" <> show c)
     one c =
       PoolTx
@@ -640,13 +635,11 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       return (tip, n)
     Take ts -> do
       expected <- luaWithdraw conn lua 4 (map block ts)
-      got <- transact conn 1 (D.withdraw k (map block ts))
-      fmap Set.fromList got `shouldBe` Just (Set.fromList expected)
+      got <- transact conn 1 (D.withdrawNow k (map block ts))
+      fmap (Set.fromList . fromMaybe []) got `shouldBe` Just (Set.fromList expected)
       return (tip, n)
-    -- the tip moves, as in the steps of the model above, in each of
-    -- the three ways and with and without a move of the cache under
-    -- way; then what has been in the pool since before a time leaves,
-    -- and the fleet forgets what it saw first
+    -- the tip moves in each of the three ways, and with and without a
+    -- move of the cache under way
     Go back dead done used -> do
       let target = block (1000 + n)
           height = 700 * (n + 1)
@@ -659,7 +652,6 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
               (map block done)
               [o <> w | (o, w) <- labelled]
               (Just height)
-              [block t <> block w <> encode height | t <- take 1 dead, let w = (t * 5 + n) `mod` 12]
           token = if n `mod` 6 `elem` [2, 4] then "tok" else ""
       -- entries of the cache that a move marked, one of them gone
       when (n `mod` 4 == 1) . onBoth $ \key -> go (Redis.sadd (key "fx:marked") (NonEmpty.fromList ["x1", "x3"]))
@@ -694,7 +686,6 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
       marked <- either (error . show) id <$> Redis.runRedis conn (Redis.hkeys (ours.prefix <> "pool:leaving"))
       unless (null marked) $ do
         transact conn 1 (D.offer k (Just target) [] [] (txOf 4000 [])) `shouldReturn` Just Late
-        transact conn 1 (D.withdraw k marked) `shouldReturn` Just []
         -- and says that it refused, for the mirror of a node
         transact conn 1 (D.withdrawNow k marked) `shouldReturn` Just Nothing
         let order = if even n then marked else reverse marked
@@ -706,11 +697,6 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (there0, here0, tip, n) step = 
         fmap sum (sequence counts) `shouldBe` Just (length marked)
         -- and taking them out again takes nothing
         transact conn 1 (D.takeOut k marked) `shouldReturn` Just 0
-      let cutoff = toInteger (timeOf (sum dead))
-          most = length done + 1
-      expected <- luaExpire conn lua 4 cutoff most
-      got <- transact conn 1 (D.expire k cutoff most)
-      fmap Set.fromList got `shouldBe` Just (Set.fromList expected)
       return (if moved == MovedTo target then Just target else tip, n + 1)
   there <- everything conn lua.prefix
   here <- everything conn ours.prefix
@@ -753,7 +739,7 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
       each $ \_ k -> void (transact conn 1 (D.offer k tip (map snd spent) (map block replaced) tx))
       return (tip, n)
     Take ts -> do
-      each $ \_ k -> void (transact conn 1 (D.withdraw k (map block ts)))
+      each $ \_ k -> void (transact conn 1 (D.withdrawNow k (map block ts)))
       return (tip, n)
     Go back dead done used -> do
       let target = block (1000 + n)
@@ -768,7 +754,6 @@ reading conn (marked :: FleetKeys) (settled :: FleetKeys) (tip, n) step = do
               (map block done)
               [o <> w | (o, w) <- labelled]
               (Just height)
-              []
       results <- forM [marked, settled] $ \(keys :: FleetKeys) -> do
         fleetReport conn keys (Just 0) 10 "a" [target] (maybe [] pure tip) `shouldReturn` True
         transact conn 1 (D.advance (D.poolKeys keys.prefix 4) tip target (Just 0) 4 (D.Changing sent) [] "")
@@ -906,8 +891,7 @@ blockChange t spends =
       gone = [],
       confirmed = [block t],
       spent = [o <> block t <> encode (100 :: Word32) | o <- spends],
-      height = Just 100,
-      lost = []
+      height = Just 100
     }
 
 -- | What the pool has as replacing a transaction.

@@ -21,8 +21,8 @@
 -- in it after its first write, a field that is not there or a number that
 -- Redis does not take, leaves the pool half changed, with its indexes out
 -- of step. And the rules of the pool were written twice, in Lua to run and
--- in Haskell as a model ("Haskoin.Store.Fleet.Pool"), held together by
--- tests that draw sequences at random.
+-- in Haskell as a model, held together by tests that draw sequences at
+-- random.
 --
 -- = What is done instead
 --
@@ -251,8 +251,6 @@ data Op
     ZAddNX !Key !Score !ByteString
   | -- | @ZREM@
     ZRem !Key !ByteString
-  | -- | @ZREMRANGEBYRANK@
-    ZRemRangeByRank !Key !Integer !Integer
   | -- | @XADD@ to a stream that keeps about so many entries, with these
     -- fields
     XAdd !Key !Int ![(ByteString, ByteString)]
@@ -336,7 +334,6 @@ opKey = \case
   ZAdd k _ _ -> Right k
   ZAddNX k _ _ -> Right k
   ZRem k _ -> Right k
-  ZRemRangeByRank k _ _ -> Right k
   XAdd k _ _ -> Right k
   Wipe a -> Left (areaPrefix a)
 
@@ -417,9 +414,7 @@ replay q before ops = case (q, before) of
     -- hold nothing
     those :: (Op -> Maybe (Within (CellOp ()))) -> Map ByteString () -> Op -> Either Unanswerable (Map ByteString ())
     those as m op = (\o -> mapAfter unmarked (cellAfter nothingTo) o m) <$> kind as op
-    score x s = \case
-      ZRemRangeByRank {} -> no "a score, of a sorted set that lost members by their rank"
-      op -> (\o -> at unmarked rankAfter x o s) <$> kind rankOp op
+    score x s op = (\o -> at unmarked rankAfter x o s) <$> kind rankOp op
     count _ = \case
       Del _ -> Right 0
       op | sortedOp op -> no "how many members a sorted set has after it was written to"
@@ -524,7 +519,6 @@ sortedOp = \case
   ZAdd {} -> True
   ZAddNX {} -> True
   ZRem {} -> True
-  ZRemRangeByRank {} -> True
   _ -> False
 makes = \case
   Set {} -> True
@@ -1182,7 +1176,6 @@ holds op v = case (op, v) of
   (_, Nothing) | Just o <- groupOp op -> kept Group (mapAfter unmarked (cellAfter nothingTo) o Map.empty)
   (_, Just (Sorted m)) | Just o <- rankOp op -> kept Sorted (mapAfter unmarked rankAfter o m)
   (_, Nothing) | Just o <- rankOp op -> kept Sorted (mapAfter unmarked rankAfter o Map.empty)
-  (ZRemRangeByRank _ from to, Just (Sorted m)) -> kept Sorted (dropRanks from to m)
   (XAdd _ keep fields, Just (Stream es)) -> Just (Stream (trim keep (es |> fields)))
   (XAdd _ keep fields, Nothing) -> Just (Stream (trim keep (Seq.singleton fields)))
   _ -> v
@@ -1190,17 +1183,6 @@ holds op v = case (op, v) of
     kept con m = if Map.null m then Nothing else Just (con m)
     -- a stream keeps about so many: here, no more than that
     trim keep es = Seq.drop (Seq.length es - keep) es
-    -- the members from one rank to another, both included, counted from 0
-    -- and, below zero, from the end
-    dropRanks from to m =
-      let ranked = sortOn (\(x, s) -> (s, x)) (Map.toList m)
-          n = fromIntegral (length ranked) :: Integer
-          -- as Redis counts: a start before the first member is the
-          -- first, and an end before it is no member at all
-          a = if from < 0 then max 0 (n + from) else from
-          b = min (n - 1) (if to < 0 then n + to else to)
-          gone = [x | (i, (x, _)) <- zip [0 ..] ranked, i >= a, i <= b]
-       in foldl' (flip Map.delete) m gone
 
 -- | Run a decision against the model, and carry out what it decided: the
 -- result and the model after it. Nothing else changes the model

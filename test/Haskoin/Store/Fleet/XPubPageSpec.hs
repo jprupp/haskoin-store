@@ -28,7 +28,7 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (From (..))
 import Haskoin.Store.Fleet.Atomic.Redis (transact)
 import Haskoin.Store.Fleet.Pool.Types (Offered (..), PoolEntry (..), PoolTx (..))
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, newCleared, poolOffer, poolWithdraw)
+import Haskoin.Store.Fleet.Redis (FleetKeys (..), fleetKeys, newCleared, poolOffer, poolWithdrawNow)
 import Haskoin.Store.Fleet.RedisSpec (inPart, parts, wipedAfter, withRedis)
 import Haskoin.Store.Fleet.XPub
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
@@ -153,7 +153,7 @@ agree conn keys c = do
                   <> [PoolPays a (t <> encode j) 500 "script" | (j, a) <- zip [0 :: Word32 ..] as]
             }
     poolOffer conn keys 32 (Just tip) tx [] [] `shouldReturn` Taken
-  forM_ c.withdrawn $ \i -> poolWithdraw conn keys 32 [encode (9000 + fromIntegral i :: Word32) <> B.replicate 28 1]
+  forM_ c.withdrawn $ \i -> poolWithdrawNow conn keys 32 [encode (9000 + fromIntegral i :: Word32) <> B.replicate 28 1]
   whole <- cachedEntry conn keys cleared tip igap gap False x
   outline <- cachedOutline conn keys cleared tip igap gap False x
   outline `shouldBe` fmap (.outline) whole

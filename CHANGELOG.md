@@ -775,6 +775,28 @@ that the node's `-rpcwhitelist` refused one of them.
   batch that held them and `getReplaced` of `Haskoin.Store.Database.Query`.
   A payment of an abandoned block that a new block replaced was never named
   to the pool for that reason; `docs/fleet-mempool.md` now says so.
+- **The waiting list of what an abandoned block replaced**: the Redis keys
+  `pool:lost`, `pool:lostby:*` and `pool:lostat`, and the field `lost` of
+  `PoolChange`. The scan above was the only thing that could fill it, so
+  every store sent it empty, and the move of the tip read and wrote keys
+  that nothing else ever held. A Redis may still hold such keys from an
+  earlier version: nothing reads them, and the next emptying of the pool
+  deletes them with the rest of it. Nothing that a request gets changes.
+- **Code that only the tests ran**: the pure model of the pool
+  (`Haskoin.Store.Fleet.Pool`, `Haskoin.Store.Fleet.Pool.Order`) with its
+  specs (`PoolSpec`, `OrderSpec`) and the property that held the pool in
+  Redis to it, since `DecideSpec` holds the same decisions to the old Lua
+  script of the pool, state by state; the move of the tip without the pool
+  (`fleetMove` and `move.lua`: the stores move it with `fleetCommit`);
+  `fleetAdvance`, `poolWithdraw`, `poolExpire`, `poolSpends` and
+  `poolBody` of `Haskoin.Store.Fleet.Redis` (`poolWithdrawNow` and
+  `fleetCommit` stay), `withdraw` and `expire` of
+  `Haskoin.Store.Fleet.Pool.Decide` (the pool has no expiry: it follows
+  the node). The sums that the reads of the pool are tested against are
+  in the tests (`Haskoin.Store.Fleet.PoolSums`).
+- **Writes and questions that no decision makes**: the write
+  `ZRemRangeByRank` of `Haskoin.Store.Fleet.Atomic`, and `thenMember`,
+  `askingMember` and `zremRangeByRank` of `Haskoin.Store.Fleet.Atomic.Keys`.
 - **The peer-to-peer mode**: the store connects to no peer and discovers
   none. Its options and their environment
   variables are gone: `-p`/`--peer` (`PEER`), `--discover` (`DISCOVER`),

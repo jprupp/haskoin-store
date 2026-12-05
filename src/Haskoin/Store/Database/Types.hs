@@ -373,7 +373,7 @@ toUnspent net (AddrOutKey _address block outpoint) (OutVal value script) =
 toUnspent _ _ _ = Nothing
 
 -- | What the mempool does at an address, added up: what the pool of the
--- fleet gives for an address ("Haskoin.Store.Fleet.Pool"), so that its
+-- fleet gives for an address ("Haskoin.Store.Fleet.Pool.Decide"), so that its
 -- balance is one read however many transactions touch it.
 --
 -- It is a function of the transactions of the pool that touch the address,

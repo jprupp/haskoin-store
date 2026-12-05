@@ -43,8 +43,8 @@
 -- the block to move to or '', the transactions that are gone, those that
 -- are confirmed, the outputs that are spent, each followed by the
 -- transaction of the block that spends it and the height of that block in
--- four bytes, big-endian, the transactions of the abandoned blocks that the
--- store has as replaced, each followed in the same way, the number of
+-- four bytes, big-endian, '' (once the transactions of the abandoned blocks
+-- that the store had as replaced, which no store names any more), the number of
 -- transactions that come back, those transactions, and the blocks that the
 -- tip moves through, oldest first, or '', the token of the move of the
 -- cache that the store began (xpub.lua) or ''. Returns {'moved'}, {'stays'} or {'raced'}, also when the token is
@@ -149,9 +149,6 @@ local key = {
   rep = prefix .. 'pool:rep',
   repby = prefix .. 'pool:repby:',
   repat = prefix .. 'pool:repat',
-  lostval = prefix .. 'pool:lost',
-  lostby = prefix .. 'pool:lostby:',
-  lostat = prefix .. 'pool:lostat',
   seen = prefix .. 'fleet:seen',
   restarts = prefix .. 'fleet:restarts',
   of = prefix .. 'fx:of:',
@@ -536,14 +533,6 @@ if what == 'withdraw' then
   return withdraw(split(ARGV[4], tsize))
 end
 
--- expire: what has been in the pool since before a time, so many at most,
--- chosen and withdrawn in this one call. Chosen by the caller, in a call
--- before, a transaction could leave and come back in between with a new
--- time, and be withdrawn for the time that it had before.
-if what == 'expire' then
-  return withdraw(redis.call('ZRANGEBYSCORE', key.time, 0, ARGV[4], 'LIMIT', 0, tonumber(ARGV[5])))
-end
-
 -- trimmed only when the set has grown a hundredth past its bound, so that
 -- most calls cost a ZCARD
 if what == 'trim' then
@@ -769,19 +758,6 @@ for _ = 1, tonumber(ARGV[14]) do
     insert(tx)
   end
 end
--- what the store has as replaced of the abandoned blocks waits for the
--- transaction that replaced it
-for _, item in ipairs(split(ARGV[13], 2 * tsize + 4)) do
-  local t, value = string.sub(item, 1, tsize), string.sub(item, tsize + 1)
-  local old = redis.call('HGET', key.lostval, t)
-  if old then
-    redis.call('SREM', key.lostby .. string.sub(old, 1, tsize), t)
-  end
-  local b1, b2, b3, b4 = string.byte(string.sub(value, tsize + 1, tsize + 4), 1, 4)
-  redis.call('HSET', key.lostval, t, value)
-  redis.call('SADD', key.lostby .. string.sub(value, 1, tsize), t)
-  redis.call('ZADD', key.lostat, ((b1 * 256 + b2) * 256 + b3) * 256 + b4, t)
-end
 local orphaned = {}
 for _, t in ipairs(split(ARGV[10], tsize)) do
   for _, kid in ipairs(redis.call('SMEMBERS', key.kids .. t)) do
@@ -795,15 +771,6 @@ withdraw(orphaned)
 for _, t in ipairs(split(ARGV[11], tsize)) do
   remove(t, true)
 end
--- what waited for a transaction that they confirm was replaced
-for _, t in ipairs(split(ARGV[11], tsize)) do
-  for _, waiting in ipairs(redis.call('SMEMBERS', key.lostby .. t)) do
-    replaced(waiting, redis.call('HGET', key.lostval, waiting))
-    redis.call('HDEL', key.lostval, waiting)
-    redis.call('ZREM', key.lostat, waiting)
-  end
-  redis.call('DEL', key.lostby .. t)
-end
 for _, item in ipairs(split(ARGV[12], osize + tsize + 4)) do
   local s = redis.call('HGET', key.spender, string.sub(item, 1, osize))
   if s then
@@ -812,16 +779,9 @@ for _, item in ipairs(split(ARGV[12], osize + tsize + 4)) do
     end
   end
 end
--- forget what was replaced, or waits, 2016 blocks before the block of the
--- tip
+-- forget what was replaced 2016 blocks before the block of the tip
 if ARGV[9] ~= '' and tonumber(ARGV[9]) >= 2016 then
-  local limit = tonumber(ARGV[9]) - 2016
-  unreplaced(redis.call('ZRANGEBYSCORE', key.repat, '-inf', limit))
-  for _, t in ipairs(redis.call('ZRANGEBYSCORE', key.lostat, '-inf', limit)) do
-    redis.call('SREM', key.lostby .. string.sub(redis.call('HGET', key.lostval, t), 1, tsize), t)
-    redis.call('HDEL', key.lostval, t)
-    redis.call('ZREM', key.lostat, t)
-  end
+  unreplaced(redis.call('ZRANGEBYSCORE', key.repat, '-inf', tonumber(ARGV[9]) - 2016))
 end
 
 settle(false)

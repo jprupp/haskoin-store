@@ -22,9 +22,8 @@
 -- letting anything else in, so a rule that is a script sees one state and
 -- changes it at once.
 --
--- The reports and the move of the tip alone are short Lua scripts. The
--- changes to the shared mempool, and the move of the tip with the pool,
--- are decisions made in Haskell ("Haskoin.Store.Fleet.Pool.Decide") and
+-- The reports are a short Lua script. The changes to the shared mempool,
+-- and the move of the tip with the pool, are decisions made in Haskell ("Haskoin.Store.Fleet.Pool.Decide") and
 -- carried out by one script that decides nothing
 -- ("Haskoin.Store.Fleet.Atomic"): a script of eight hundred lines that
 -- failed half way left the pool half changed, and its rules had to be kept
@@ -44,22 +43,22 @@
 --
 -- = The shared mempool
 --
--- The rules of "Haskoin.Store.Fleet.Pool" are the decisions of
+-- The rules of the pool are the decisions of
 -- "Haskoin.Store.Fleet.Pool.Decide", with the pool in keys next to those
 -- of the tip. A transaction is its id, of one
 -- fixed size, and an output is the id of the transaction that made it and
 -- four more bytes. An offer says which tip the store checked the
 -- transaction against, and is turned away if the tip has moved since: what
 -- was unspent at one block may be spent at the next. Moving the tip and
--- changing the pool for the blocks in between is one step ('fleetAdvance'),
+-- changing the pool for the blocks in between is one step ('fleetCommit'),
 -- so that no request finds a block without what it did to the pool.
 --
 -- A transaction comes with what it does at each address, a t'PoolEntry'
 -- for each, and the pool keeps what it holds for each address in step: its
 -- transactions and the outputs paid to it, each in a sorted set ordered as
 -- queries list them, the outputs of it that are spent, and the sums that a
--- balance needs. 'Haskoin.Store.Fleet.Pool.addresses' says what those
--- should be. Kept as the transactions come and go, they cost a few commands
+-- balance needs. @addresses@ of the tests' @Haskoin.Store.Fleet.PoolSums@
+-- says what those should be. Kept as the transactions come and go, they cost a few commands
 -- for each entry; worked out when asked, a balance would cost a read of
 -- every entry of the address, which is what the store's own mempool area
 -- did at first and was measured to be thousands of times too slow for a
@@ -70,13 +69,12 @@
 -- t'PoolTokenOut' with its category and amounts read by the store, and
 -- the script keeps for each category its transactions and outputs, and for
 -- each address and category the sums that a token balance needs.
--- 'Haskoin.Store.Fleet.Pool.tokenTotals' says what those should be.
+-- @tokenTotals@ of the same module says what those should be.
 module Haskoin.Store.Fleet.Redis
   ( FleetKeys (..),
     fleetKeys,
     Moved (..),
     fleetReport,
-    fleetMove,
     fleetTip,
     fleetLive,
 
@@ -87,13 +85,10 @@ module Haskoin.Store.Fleet.Redis
     PoolEntry (..),
     PoolTokenOut (..),
     poolOffer,
-    poolWithdraw,
     poolWithdrawNow,
     poolWithdrawGone,
-    poolExpire,
     poolLeaving,
     poolTakeOut,
-    fleetAdvance,
     fleetCommit,
     fleetCommitTelling,
     Attempt (..),
@@ -102,8 +97,6 @@ module Haskoin.Store.Fleet.Redis
     FleetEvent (..),
     fleetEventsEnd,
     fleetEventsAfter,
-    poolSpends,
-    poolBody,
     poolRead,
     TipMoved (..),
 
@@ -184,18 +177,6 @@ fleetReport conn keys clock term store blocks views =
   where
     args = [store, num term, maybe "" num clock, num keys.size, B.concat blocks, B.concat views]
 
--- | Move the tip to the newest block that every live store reported, given
--- the tip that the caller saw.
-fleetMove :: Connection -> FleetKeys -> Maybe Time -> Maybe ByteString -> IO Moved
-fleetMove conn keys clock seen =
-  run conn (evalScript moveScript (scriptKeys keys) args) >>= \case
-    ["moved", block] -> return (MovedTo block)
-    ["stays"] -> return Stays
-    ["raced"] -> return Raced
-    other -> fail ("Unexpected answer of the fleet script: " <> show (other :: [ByteString]))
-  where
-    args = [maybe "" id seen, maybe "" num clock, num keys.size]
-
 -- | The fleet tip, if there is one.
 fleetTip :: Connection -> FleetKeys -> IO (Maybe ByteString)
 fleetTip conn keys = run conn (R.get keys.tip)
@@ -221,13 +202,9 @@ poolOffer ::
 poolOffer conn keys tsize seen tx unspents replaced =
   fromMaybe Late <$> transact conn 5 (D.offer (D.poolKeys keys.prefix tsize) seen unspents replaced tx)
 
--- | Take transactions out of the pool, with all that spends them. Gives
--- those that left.
-poolWithdraw :: Connection -> FleetKeys -> Int -> [ByteString] -> IO [ByteString]
-poolWithdraw conn keys tsize ts = insist conn (D.withdraw (D.poolKeys keys.prefix tsize) ts)
-
--- | 'poolWithdraw', with 'Nothing' when the pool refused because a move of
--- the tip holds it ('Haskoin.Store.Fleet.Pool.Decide.withdrawNow').
+-- | Take transactions out of the pool, with all that spends them: those
+-- that left, or 'Nothing' when the pool refused because a move of the tip
+-- holds it ('Haskoin.Store.Fleet.Pool.Decide.withdrawNow').
 poolWithdrawNow :: Connection -> FleetKeys -> Int -> [ByteString] -> IO (Maybe [ByteString])
 poolWithdrawNow conn keys tsize ts = insist conn (D.withdrawNow (D.poolKeys keys.prefix tsize) ts)
 
@@ -236,12 +213,6 @@ poolWithdrawNow conn keys tsize ts = insist conn (D.withdrawNow (D.poolKeys keys
 -- what it spent replaced it ('Haskoin.Store.Fleet.Pool.Decide.withdrawGone').
 poolWithdrawGone :: Connection -> FleetKeys -> Int -> Word32 -> [ByteString] -> IO (Maybe [ByteString])
 poolWithdrawGone conn keys tsize height ts = insist conn (D.withdrawGone (D.poolKeys keys.prefix tsize) height ts)
-
--- | Take out of the pool what has been in it since before a time, in
--- seconds of the clock of Redis, so many at most, with all that spends
--- them, choosing and withdrawing them in one call. Gives those that left.
-poolExpire :: Connection -> FleetKeys -> Int -> Integer -> Int -> IO [ByteString]
-poolExpire conn keys tsize before most = insist conn (D.expire (D.poolKeys keys.prefix tsize) before most)
 
 -- | The transactions that a move of the tip marked as leaving and that
 -- the pool still has ('Haskoin.Store.Fleet.Pool.Decide.takeOut').
@@ -281,7 +252,8 @@ fleetSettled conn keys ts = map isJust <$> run conn held
     held :: Redis (Either Reply [Maybe ByteString])
     held = R.sendRequest ("ZMSCORE" : keys.prefix <> "pool:time" : ts)
 
--- | Move the tip to a block and bring the pool there, in one step: given
+-- | Move the tip to a block and bring the pool and the cache of extended
+-- public keys there, in one step: the commit of a move of the tip. Given
 -- the tip that the caller saw, the block, which must be the one that the
 -- live stores agree on, and what the blocks in between did.
 --
@@ -295,25 +267,10 @@ fleetSettled conn keys ts = map isJust <$> run conn held
 -- The last argument is the blocks that the tip moves through, oldest
 -- first and the new tip last, for the events of the fleet ('FleetEvent'):
 -- with none given, the new tip is the one block told.
-fleetAdvance ::
-  Connection ->
-  FleetKeys ->
-  Int ->
-  Maybe Time ->
-  -- | the name of the store that moves the tip
-  ByteString ->
-  Maybe ByteString ->
-  ByteString ->
-  Maybe PoolChange ->
-  [ByteString] ->
-  IO Moved
-fleetAdvance conn keys tsize clock store seen target known path =
-  fleetCommit conn keys tsize clock store seen target known path ""
-
--- | 'fleetAdvance' as the commit of a move of the tip with the cache of
--- extended public keys: given also the token of the move of the cache that
--- the store began ('Haskoin.Store.Fleet.XPub.cacheBegin'), whose pieces
--- marked the entries that it wrote. The cache is never emptied here: a
+--
+-- The last is the token of the move of the cache that the store began
+-- ('Haskoin.Store.Fleet.XPub.cacheBegin'), whose pieces marked the
+-- entries that it wrote, or none. The cache is never emptied here: a
 -- store that cannot say what the abandoned blocks held does not move the
 -- tip. The pool, the tip and the cache change together: every marked entry gets
 -- a new version and the cache is at the new tip, in the same script. The
@@ -566,15 +523,6 @@ fleetEventsAfter conn keys from wait =
     pairs (R.Bulk (Just k) : R.Bulk (Just v) : more) = (k, v) : pairs more
     pairs _ = []
 
--- | The transactions of the pool, each with the outputs that it spends one
--- after the other.
-poolSpends :: Connection -> FleetKeys -> IO [(ByteString, ByteString)]
-poolSpends conn keys = run conn (R.hgetall (keys.prefix <> "pool:spends"))
-
--- | The body of a transaction of the pool.
-poolBody :: Connection -> FleetKeys -> ByteString -> IO (Maybe ByteString)
-poolBody conn keys t = run conn (R.hget (keys.prefix <> "pool:body") t)
-
 scriptKeys :: FleetKeys -> [ByteString]
 scriptKeys keys = [keys.tip, keys.lease, keys.recent]
 
@@ -593,11 +541,6 @@ run conn f =
 reportScript :: Script
 reportScript = script $(makeRelativeToProject "src/Haskoin/Store/Fleet/lua/report.lua" >>= embedFile)
 {-# NOINLINE reportScript #-}
-
--- | 'Haskoin.Store.Fleet.move'.
-moveScript :: Script
-moveScript = script $(makeRelativeToProject "src/Haskoin/Store/Fleet/lua/move.lua" >>= embedFile)
-{-# NOINLINE moveScript #-}
 
 -- | What a store reads from the pool, each read with a check that the tip
 -- is the one that the store answers from.

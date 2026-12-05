@@ -204,7 +204,7 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
     Commit mine -> do
       let target = block (1000 + n)
           with = if mine then maybe "" id under else ""
-          change = PoolChange [] [] [] [] (Just (700 * (n + 1))) []
+          change = PoolChange [] [] [] [] (Just (700 * (n + 1)))
       onBoth $ \keys -> fleetReport conn keys (Just 0) 10 "a" [target] (maybe [] pure tip)
       moved <- mapM (\keys -> fleetCommit conn keys 4 (Just 0) "a" tip target (Just change) [] with) [lua, ours]
       case moved of
@@ -214,13 +214,10 @@ both conn (lua :: FleetKeys) (ours :: FleetKeys) (tip, under, n) step = do
         _ -> fail "Two fleets"
     Shift -> do
       let target = block (2000 + n)
-      onBoth $ \keys -> fleetReport conn keys (Just 0) 10 "a" [target] (maybe [] pure tip)
-      moved <- mapM (\keys -> fleetMove conn keys (Just 0) tip) [lua, ours]
-      case moved of
-        [a, b] -> do
-          b `shouldBe` a
-          return (if a == MovedTo target then (Just target, under, n + 1) else (tip, under, n + 1))
-        _ -> fail "Two fleets"
+      -- set by hand: the stores never move the tip without the pool and
+      -- the cache, which is what this step is for
+      onBoth $ \keys -> void (Redis.runRedis conn (Redis.set (keys.prefix <> "fleet:tip") target))
+      return (Just target, under, n + 1)
   there <- everything conn lua.prefix
   here <- everything conn ours.prefix
   indexed conn ours.prefix

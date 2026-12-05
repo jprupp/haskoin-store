@@ -209,13 +209,14 @@ again what it depends on.
 | --- | --- |
 | the pool, its events, and the move of the tip with the pool | the decisions of `Haskoin.Store.Fleet.Pool.Decide` |
 | the cache | the decisions of `Haskoin.Store.Fleet.XPub.Decide` |
-| the reports, and the move of the tip alone | two short Lua scripts of `src/Haskoin/Store/Fleet/lua` |
+| the reports | a short Lua script of `src/Haskoin/Store/Fleet/lua` |
 | only the note that an entry of the cache was used | the reads of the pool and of the cache, which are Lua scripts too |
 
 The model of the fleet is `Haskoin.Store.Fleet` (which block the stores
-agree on, leases, who may empty the pool) and `Haskoin.Store.Fleet.Pool`
-(the pool). `RedisSpec` runs what is done in Redis against it, step by
-step.
+agree on, leases, who may empty the pool). `RedisSpec` runs the reports
+and the move of the tip in Redis against it, step by step. The pool has
+no model of its own: `DecideSpec` holds its decisions to the old Lua
+script of the pool, state by state.
 
 ### Decisions in one step
 
@@ -502,7 +503,7 @@ How this is known:
 
 | Claim | How it is known |
 | --- | --- |
-| While its store keeps the beat, no other decision changes an answer that the move depends on, however long that lasts. Neither does the beat | Sampled in the model of Redis, 2,000 random cases: a pool, a move decided, then any mix of offers, withdrawals, expiries, trims, builds, drops, evictions, another move begun, written and given up, and a lease renewed. Each comes seven seconds after the one before, with a beat a second before it. Every answer of the move is the same after them. With the floor taken and no beat after, the same property fails, and it fails without the floor: both are sampled too. |
+| While its store keeps the beat, no other decision changes an answer that the move depends on, however long that lasts. Neither does the beat | Sampled in the model of Redis, 2,000 random cases: a pool, a move decided, then any mix of offers, withdrawals, builds, drops, evictions, another move begun, written and given up, and a lease renewed. Each comes seven seconds after the one before, with a beat a second before it. Every answer of the move is the same after them. With the floor taken and no beat after, the same property fails, and it fails without the floor: both are sampled too. |
 | A move that is carried out twelve seconds after it was decided is carried out, with leases of ten seconds | Tested against a Valkey: a move that removes 200 transactions from the pool, offers that spend from them every 5 ms, a beat every two seconds. With no beat the same move is refused, which is tested too. |
 | The move goes through its block once, whatever the size | Tested against a Valkey. Redis is asked three times for 40 unrelated transactions and for 400. It is asked five times when a quarter have children in the pool, a cached xpub has one of their addresses, and the block is in conflict with ten transactions of the pool that have children; nine times without the conflicts named ahead. The test fails when one question of the move is not named ahead. That naming changes nothing of what is decided is by construction, and the two comparisons with the old Lua scripts hold it to that. |
 | A move over a full block is carried out at its first try while others write | Tested against a Valkey: a move that removes 800 transactions from the pool, with offers that spend from them, another store's reports, and builds at their addresses, every 5 ms. It fails if nobody gives way, and if the move depends on when a lease runs out. |
@@ -617,7 +618,7 @@ undoes a block, which still removes everything in its own step.
   function to write with.
 - **Every other writer gives way** (`leavingHeld`). Whatever else
   writes to the pool or to the cache asks whether there is a mark, and
-  does nothing if there is: the offer, the withdrawal, the expiry, the
+  does nothing if there is: the offer, the withdrawal, the
   build, the drop, the eviction, and the next move. The next move waits
   from its first step: the move of the cache that comes before it does
   not begin. Each is carried out only if that answer still holds, as
@@ -642,9 +643,8 @@ undoes a block, which still removes everything in its own step.
    them out. Nothing waits for a store that is gone.
 
 **How it is known.** That no write gets by a mark: by construction.
-That any order of taking out leaves the same pool: proved, for the pool
-as a pure value (`anyOrder` in `Haskoin.Store.Fleet.Pool.Order`). For
-the pool in Redis: checked in small worlds, sampled and tested
+That any order of taking out leaves the same pool: checked in small
+worlds, sampled and tested
 (tip-first.md, "How it is known to be right", has the sizes and the
 limits of each).
 The checker (`scripts/check-pool.sh`) goes through every pool, every
@@ -786,8 +786,6 @@ that the rule prevents.
   still takes seconds, and transactions wait for all of it.
 - **The tip follows its slowest healthy store**, whose own node may be
   hours behind the network.
-- **`fleetMove` sets the tip without the pool.** It is for the tests.
-  The stores move the tip with `fleetCommit` only.
 
 ## Checking a change
 
