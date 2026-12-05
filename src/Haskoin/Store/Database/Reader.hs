@@ -34,10 +34,8 @@
 --
 -- Two column families, @mempool@ and @mempool-addr@, held the mempool of
 -- the store until version 1.16.0. The mempool is now the pool that the
--- fleet shares in Redis, and nothing reads or writes them. They are still
--- opened:
--- RocksDB opens a database only with all of its column families, and
--- keeping them lets an older store open the database again.
+-- fleet shares in Redis, and nothing read or wrote them after that. They
+-- are gone since database version 27.
 --
 -- = Why addresses of xpubs are cached
 --
@@ -68,7 +66,6 @@ module Haskoin.Store.Database.Reader
     blockCF,
     heightCF,
     balanceCF,
-    mempoolCF,
     tokBalCF,
     holderCF,
     catTxCF,
@@ -474,8 +471,7 @@ columnFamilyConfig bloom cached =
     ("unspent", c (Just 37)),
     ("block", c (Just 33)),
     ("height", c Nothing),
-    ("balance", (c (Just 22)) {mergeOperator = Just balanceOperator}),
-    ("mempool", c Nothing)
+    ("balance", (c (Just 22)) {mergeOperator = Just balanceOperator})
   ]
   where
     c p =
@@ -488,10 +484,8 @@ columnFamilyConfig bloom cached =
     scanned p = (c p) {bloomFilter = False}
 
 -- | Column families of the layout that the store runs on: those of
--- 'columnFamilyConfig', one that held the entries of the old mempool by
--- address, and one that is empty and keeps older versions out. The two of
--- the old mempool have nothing written to them any more (see the head of
--- this module).
+-- 'columnFamilyConfig', one that is empty and keeps older versions out,
+-- and those of the tokens.
 --
 -- = The empty one
 --
@@ -507,22 +501,17 @@ columnFamilyConfig bloom cached =
 -- the layout has a column family that those versions do not know of,
 -- 'mergeGuardFamily', with nothing in it. They fail to open the database,
 -- with an error that names it, and leave the database as it was.
+--
+-- Its name changed with version 27, which dropped the two column families
+-- of the old mempool: a store of version 23 to 26 would otherwise open
+-- the database, create those two again, and leave it to a store of
+-- version 27 that does not open a database with families it does not
+-- know of. Under the new name the database stays closed to them.
 layeredFamilyConfig :: Bool -> Bool -> [(String, Config)]
 layeredFamilyConfig bloom cached =
-  map mempool (columnFamilyConfig bloom cached)
-    <> [("mempool-addr", c (Just 22)), (mergeGuardFamily, def)]
+  columnFamilyConfig bloom cached
+    <> [(mergeGuardFamily, def)]
     <> tokenFamilyConfig bloom cached
-  where
-    c p =
-      def
-        { prefixLength = p,
-          bloomFilter = True,
-          cacheIndexAndFilterBlocks = cached,
-          partitionIndexAndFilters = cached
-        }
-    mempool (name, cfg)
-      | name == "mempool" = (name, c Nothing)
-      | otherwise = (name, cfg)
 
 -- | The column families of the tokens of Bitcoin Cash, since database
 -- version 24 (@docs\/cashtokens.md@): token balances by address and by
@@ -551,11 +540,11 @@ tokenFamilyConfig bloom cached =
     scanned p = (c p) {bloomFilter = False}
 
 -- | The name of the column family that has nothing in it, and is there so
--- that a store older than database version 23 cannot open the database:
+-- that a store older than database version 27 cannot open the database:
 -- see 'layeredFamilyConfig'. The name is what the error of such a store
--- says is missing.
+-- says is missing. It was @merge-operators@ from version 23 to 26.
 mergeGuardFamily :: String
-mergeGuardFamily = "merge-operators"
+mergeGuardFamily = "layout-27"
 
 -- | Column family for transactions by address, keyed by
 -- t'Haskoin.Store.Database.Types.AddrTxKey'.
@@ -597,31 +586,25 @@ heightCF db = columnFamilies db !! 6
 balanceCF :: DB -> ColumnFamily
 balanceCF db = columnFamilies db !! 7
 
--- | Column family of the old mempool: the list of a database of version
--- 20, keyed by
--- t'Haskoin.Store.Database.Types.MemTxKey', which only its migration reads.
-mempoolCF :: DB -> ColumnFamily
-mempoolCF db = columnFamilies db !! 8
-
 -- | Column family of the token balances by address, keyed by
 -- t'Haskoin.Store.Database.Types.TokBalKey'.
 tokBalCF :: DB -> ColumnFamily
-tokBalCF db = columnFamilies db !! 11
+tokBalCF db = columnFamilies db !! 9
 
 -- | Column family of the token balances by category, keyed by
 -- t'Haskoin.Store.Database.Types.HolderKey'.
 holderCF :: DB -> ColumnFamily
-holderCF db = columnFamilies db !! 12
+holderCF db = columnFamilies db !! 10
 
 -- | Column family of the transactions of each category, keyed by
 -- t'Haskoin.Store.Database.Types.CatTxKey'.
 catTxCF :: DB -> ColumnFamily
-catTxCF db = columnFamilies db !! 13
+catTxCF db = columnFamilies db !! 11
 
 -- | Column family of the unspent outputs of each category, keyed by
 -- t'Haskoin.Store.Database.Types.CatOutKey'.
 catOutCF :: DB -> ColumnFamily
-catOutCF db = columnFamilies db !! 14
+catOutCF db = columnFamilies db !! 12
 
 -- | A reader that reads the settled files of these generations where a
 -- snapshot names them ("Haskoin.Store.Database.Query.Settled").

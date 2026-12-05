@@ -26,13 +26,16 @@
 -- "Haskoin.Store.Bootstrap"). A store of the version that wrote it can
 -- still open it.
 --
--- = Version 26
+-- = Version 27
 --
 -- The layout of version 24 (the chain alone, merge records, the tokens of
 -- Bitcoin Cash), the places of the blocks in block files (25), and where
 -- those files are: the store's own or its node's, under
 -- t'Haskoin.Store.Database.Types.BlockModeKey'
--- (@docs\/shared-files.md@).
+-- (@docs\/shared-files.md@, 26). Version 27 drops the two column families
+-- of the old mempool, which nothing wrote, and renames the empty one that
+-- keeps older stores out
+-- ('Haskoin.Store.Database.Reader.mergeGuardFamily').
 module Haskoin.Store.Database.Version
   ( checkVersion,
     currentVersion,
@@ -49,7 +52,7 @@ import Haskoin.Store.Database.Types (VersionKey (..))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 26
+currentVersion = 27
 
 -- | A database of another version than 'currentVersion': its version.
 newtype VersionRefused = VersionRefused Word32

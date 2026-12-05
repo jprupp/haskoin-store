@@ -1424,8 +1424,9 @@ is trusted, what was measured, and what is not written yet.
 
 ### A database of another version
 
-This is version 26 of the database, which records the node's folder
-whose block files the store reads (`docs/shared-files.md`). **The
+This is version 27 of the database, which records the node's folder
+whose block files the store reads (`docs/shared-files.md`), without the
+two column families of the mempool of Store 2. **The
 store converts no database of another version**: it refuses one when it
 starts, says so, and leaves it as it was. Remove the database folder, or
 point the store at a new data directory (`--dir`), and make the store

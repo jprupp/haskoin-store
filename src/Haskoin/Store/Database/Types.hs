@@ -35,7 +35,7 @@
 -- +-----------+---------------+----------------------------------------+
 -- | 0x07      | @MemKey@      | whole mempool (legacy)                 |
 -- +-----------+---------------+----------------------------------------+
--- | 0x08      | t'MemTxKey'   | time a transaction entered the mempool |
+-- | 0x08      | @MemTxKey@    | time a transaction entered the mempool |
 -- +-----------+---------------+----------------------------------------+
 -- | 0x09      | t'UnspentKey' | t'UnspentVal'                          |
 -- +-----------+---------------+----------------------------------------+
@@ -48,8 +48,10 @@
 --
 -- They are the keys of the two column families that held the mempool of
 -- the store until version 1.16.0, when the mempool moved to the pool of the
--- fleet, in Redis. Nothing reads or writes them any more; they are kept to
--- say what such a database holds. t'MemSummary' lives on as what the pool
+-- fleet, in Redis. Nothing reads or writes them any more, and the column
+-- families are gone since database version 27; they are listed to say
+-- what such a database held, with @MemKey@, @MemTxKey@ and @MemTimeKey@
+-- above. t'MemSummary' lives on as what the pool
 -- says of an address ("Haskoin.Store.Database.Query.Pooled").
 --
 -- +-----------+------------------+-------------------------------------------+
@@ -115,7 +117,6 @@ module Haskoin.Store.Database.Types
     CatTxKey (..),
     CatOutKey (..),
     HeightKey (..),
-    MemTxKey (..),
     MemSummary (..),
     PoolTokens (..),
     CategorySummary (..),
@@ -197,7 +198,6 @@ import Haskoin.Store.Data
     Spender,
     TxData,
     TxRef (..),
-    UnixTime,
     Unspent (..),
   )
 
@@ -371,31 +371,6 @@ toUnspent net (AddrOutKey _address block outpoint) (OutVal value script) =
         address = eitherToMaybe (scriptToAddressBS net script)
       }
 toUnspent _ _ _ = Nothing
-
--- | Key of one mempool transaction in the mempool column family, with the
--- time it entered the mempool as its value. Replaces @MemKey@, which kept
--- the whole mempool in a single value.
-data MemTxKey
-  = -- | key of a mempool transaction
-    MemTxKey !TxHash
-  | -- | short key that matches every mempool transaction
-    MemTxKeyS
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
-
-instance Serialize MemTxKey where
-  -- 0x08 · TxHash
-  put (MemTxKey h) = do
-    put MemTxKeyS
-    put h
-  -- 0x08
-  put MemTxKeyS = putWord8 0x08
-  get = do
-    guard . (== 0x08) =<< getWord8
-    MemTxKey <$> get
-
-instance Key MemTxKey
-
-instance KeyValue MemTxKey UnixTime
 
 -- | What the mempool does at an address, added up: what the pool of the
 -- fleet gives for an address ("Haskoin.Store.Fleet.Pool"), so that its

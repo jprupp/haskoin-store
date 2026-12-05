@@ -55,7 +55,7 @@ container, with a Valkey of its own when no Redis answers on port 6379
   gone (Removed, below): the command line refuses one that is still
   given, and their environment variables are no longer read.
 - **Make the database again**: there is no migration. The database is at
-  version 26, and a store refuses a database of any other version, the
+  version 27, and a store refuses a database of any other version, the
   version 24 of 2.2.0 included, at its start: it changes nothing in it,
   and says what to do (`checkVersion`, `VersionRefused`). Remove the
   database folder, or give the store a new data directory (`--dir`), and
@@ -690,6 +690,12 @@ that the node's `-rpcwhitelist` refused one of them.
   a process of its own. No test is changed in what it checks.
 
 ### Removed
+- **The column families `mempool` and `mempool-addr`**, which held the
+  mempool of Store 2 and which nothing has written since 1.16.0: version
+  27 of the database has neither. Its empty guard family is called
+  `layout-27` in place of `merge-operators`, so that a store of version 23
+  to 26 cannot open it and add the two back. `/dbstats` lists two column
+  families fewer.
 - **The scans for replaced transactions in the database**: each block
   taken in scanned the column family `height` for records of transactions
   replaced 2,016 blocks back, and each block taken back scanned at its own

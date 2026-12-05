@@ -198,7 +198,7 @@ spec = describe "the merge operators of the database" $ do
           agree
       it "has the operators on their column families, the one that keeps older stores out, and those of the tokens" $
         withDB $
-          \db -> length (columnFamilies db.db) `shouldBe` 15
+          \db -> length (columnFamilies db.db) `shouldBe` 13
 
 -------------------------------------------------------------------------------
 -- Calling the operators as RocksDB does
