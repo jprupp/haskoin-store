@@ -531,7 +531,24 @@ fleetEventsEnd conn keys =
     _ -> return "0-0"
 
 -- | The events after a place in the stream, each with its place, waiting
--- up to so many milliseconds for one if there is none yet.
+-- up to so many milliseconds for one if there is none yet, or, with 0,
+-- until there is one.
+--
+-- A read that waits without end holds its connection until an event comes
+-- or the connection ends, and the end of the connection ends the read: it
+-- throws in the thread that waits (hedis's @ConnectionLost@). A Redis
+-- that dies closes a Unix socket at once, and a TCP connection too when
+-- its machine lives. A peer that vanishes with its machine or its network
+-- is found by TCP keepalive, which hedis turns on for every connection
+-- that it opens (@SO_KEEPALIVE@), at the system's timing
+-- (@net.ipv4.tcp_keepalive_time@ and the two after it, which the operator
+-- sets): the store states no time of its own. A Redis that is stopped
+-- (@SIGSTOP@) is alive to its kernel, which answers the probes; the read
+-- waits until it runs again, as any client of it would. Measured on
+-- 2026-12-05 in a network namespace of its own: a server killed with
+-- @SIGKILL@ ended a read within 0.2 s, by a Unix socket or by TCP; every
+-- packet dropped ended it in 3 s with probes after 1 s, 1 s apart, two of
+-- them, set on the socket; a server stopped left it waiting.
 fleetEventsAfter :: Connection -> FleetKeys -> ByteString -> Integer -> IO [(ByteString, FleetEvent)]
 fleetEventsAfter conn keys from wait =
   run conn (R.sendRequest ["XREAD", "BLOCK", num wait, "STREAMS", keys.prefix <> "fleet:events", from]) >>= \case

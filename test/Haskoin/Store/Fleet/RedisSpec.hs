@@ -16,16 +16,20 @@ module Haskoin.Store.Fleet.RedisSpec
   )
 where
 
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (async, poll, wait, waitCatch)
 import Control.Exception (finally)
 import Control.Monad (foldM_, forM_, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
+import Data.Either (isLeft)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (sort, sortOn)
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Data.Ord (Down (..))
 import Data.Serialize (decode, encode)
 import Data.Set qualified as Set
@@ -41,8 +45,9 @@ import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Startup (redisConnectInfo)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.Podman (withContainer)
+import Test.Podman (ContainerSpec (..), containerName, podman, withContainer)
 import Test.QuickCheck
+import System.Timeout (timeout)
 
 -- | A step of a fleet of three stores with blocks numbered from 0 to 9.
 data Step
@@ -83,6 +88,33 @@ spec = do
               keys <- fresh
               wipedAfter conn [keys] $
                 foldM_ (pooled conn keys) (P.empty, Nothing, 0, (Map.empty, Map.empty)) (steps :: [PoolStep])
+  -- the read of the events of the fleet waits in Redis without a period:
+  -- an event ends it, and so does the death of its Redis, in the thread
+  -- that waits ('fleetEventsAfter')
+  describe "a read of the events that waits without end" $ case usable of
+    Left why -> it "ends at an event, and when its Redis dies" (pendingWith why)
+    Right () -> do
+      it "returns at the next event, and not before" $ withRedis $ \(conn, fresh) -> do
+        keys <- fresh
+        fleetReport conn keys Nothing 60000 "a" [block 1] [] `shouldReturn` True
+        fleetMove conn keys Nothing Nothing `shouldReturn` MovedTo (block 1)
+        end <- fleetEventsEnd conn keys
+        reader <- async (fleetEventsAfter conn keys end 0)
+        threadDelay 300000
+        early <- poll reader
+        poolOffer conn keys 4 (Just (block 1)) (txOf 7 [out 0 0]) [True] [] `shouldReturn` Taken
+        told <- timeout 5000000 (wait reader)
+        (isNothing early, map snd <$> told) `shouldBe` (True, Just [FleetEntered (block 7)])
+      it "throws in the thread that waits when its Redis is killed" $ withContainer redisContainer $ \p -> do
+        conn <- Redis.checkedConnect (either error id (redisConnectInfo (redisURL p)))
+        let keys = fleetKeys "killed:" 4
+        end <- fleetEventsEnd conn keys
+        reader <- async (fleetEventsAfter conn keys end 0)
+        threadDelay 300000
+        early <- poll reader
+        void (podman ["kill", "--signal", "KILL", containerName p redisContainer.name])
+        ended <- timeout 5000000 (waitCatch reader)
+        (isNothing early, isLeft <$> ended) `shouldBe` (True, Just True)
   describe "fleet tip in Redis" $ case usable of
     Left why -> it "does what the rules say" (pendingWith why)
     Right () -> aroundAll withRedis $ do

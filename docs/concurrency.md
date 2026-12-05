@@ -677,6 +677,37 @@ threads share:
 | When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer: the reader of the fleet's events, at the time Redis gave the event; `/health` reads it for `last-tx` |
 | Background loops | `supervised` | a loop that fails is logged and started again |
 
+## What still waits on a clock
+
+Every other wait of a store is for an event: a block, a transaction, a
+change of state in STM, a message of Redis or of the node. The owner's
+rule is events, not timers: a wait that the program can replace by a
+signal is one, and what remains on a clock is either Bitcoin Core's own
+timing, with its values, or the bound of something that sends no signal.
+
+| Wait | Where | Period | Why a clock |
+| --- | --- | --- | --- |
+| A call of the node's RPC | `rpcBatch`, `sendNode` | 30 s at most | Bitcoin Core's `-rpcservertimeout` |
+| A node that is starting | `keepLinked`, `Start`, `Manager.Files`, `Manager.Node` | 1 s between tries | as `bitcoin-cli -rpcwait` |
+| The member's turn | `memberLoop` | 2 s, and at each new block | the lease of the fleet: a store that stops reporting is left behind |
+| The lease of the keeping of the pool | `leaseTurn` | at each turn; ends after the lease | the same lease |
+| A move of the tip that the store makes | `moveTip`, its beats | 2 s, only during a move | the lease of the move |
+| Another store's dibs on an xpub | `awaitOther` | 1 s, only while a request waits | a holder that died sends nothing |
+| Whether Redis answers | `redisLoop` | 5 s | Redis says nothing when it comes back |
+| RocksDB's stalls | `Database.Stalls` | 5 s | RocksDB has no signal for them |
+| GHC's figures for StatsD | `Runtime` | 1 s, only with StatsD | the period at which the client flushes |
+| Prices | `price` | 90 s (`--ticker-refresh`) | the ticker sends nothing |
+| A failed connection | the subscriber of Redis, `memberEvents`, `supervised` | 1 to 5 s after a failure | how soon to try again |
+| One call of Redis | pings, `memberTip`, `memberSettled`, startup | 2 to 6 s | a bound on one call, never a period |
+
+The read of the fleet's events (`memberEvents`) and the subscriber of
+Redis's announcements wait in Redis without end. What ends them when
+Redis is gone is the end of their connection: a Redis that dies closes a
+Unix socket, or a TCP connection whose machine lives, and a peer that
+vanished is found by TCP keepalive, which hedis turns on for each of its
+connections, at the system's timing ("Haskoin.Store.Fleet.Redis",
+`fleetEventsAfter`).
+
 ## What the audit found, and what changed
 
 Each item is a rule that the audit of November 2026 left, and the fault

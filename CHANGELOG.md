@@ -870,6 +870,22 @@ that the node's `-rpcwhitelist` refused one of them.
   what remains is GHC's idle collection, which every wake after 0.3 s of
   quiet runs again on every core (71 switches a second with `+RTS -I0`);
   what wakes the store is listed in the README (Memory).
+- **The read of the fleet's events waits in Redis until there is one.**
+  It asked for the events with a wait of a second (`XREAD BLOCK 1000`),
+  in two threads, and came back empty every second on an idle store. It
+  waits without a period now (`BLOCK 0`), and the end of its connection
+  ends it: a Redis that dies closes the connection, and one that
+  vanished is found by TCP keepalive, which hedis sets on each of its
+  connections, at the system's timing. Tested: a blocked read throws in
+  its thread when its Valkey is killed; by hand, in a network namespace,
+  a read ended within 0.2 s when the server was killed, by a Unix socket
+  or by TCP, and in 3 s when every packet was dropped, with the probes of
+  the socket set to 1 s; a server stopped with `SIGSTOP` answers the
+  probes from its kernel, and the read waits until it runs again. An
+  idle regtest store, side by side with the one before: 188 thread
+  switches a second against 282, ten minutes after the start, at 179 MB
+  resident against 160 MB. `docs/concurrency.md` has the table of what
+  still waits on a clock.
 - **`/health` is worked out when it is asked, and the health check of the
   web server runs only when something it depends on changes.** The check
   ran every second, and ten times a second at most, asked Redis each time

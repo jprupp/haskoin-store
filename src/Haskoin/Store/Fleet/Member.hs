@@ -608,6 +608,14 @@ memberLoop m = registerDelay 2000000 >>= go
 -- does. When Redis cannot be read, that is logged as an outage is
 -- ('attempt'), and listening goes on a second later from the last event
 -- heard, so nothing is left out unless Redis dropped it meanwhile.
+--
+-- Between events it waits in Redis, without a period: the read blocks
+-- until an event comes, and ends when its connection does
+-- ('fleetEventsAfter' says how a dead Redis ends it). An event added
+-- before the read began is after the place it reads from, and is
+-- answered at once: none is lost to the wait. Until 2026-12-05 the read
+-- came back every second with nothing, and woke the store, in two
+-- threads, as often.
 memberEvents :: Member -> Bool -> (Int64 -> FleetEvent -> IO ()) -> IO a
 memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>= go
   where
@@ -615,11 +623,11 @@ memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>=
       heard <- attempt m.outage m.config.note "read the events of the fleet" (listen at)
       unless heard (void (timeout 1000000 (atomically retry) :: IO (Maybe ())))
       go at
-    -- what there is after the place, waiting a second for it
+    -- what there is after the place, waiting for it as long as it takes
     listen at = do
       from <- readIORef at >>= maybe (fleetEventsEnd m.redis m.keys) return
       writeIORef at (Just from)
-      events <- fleetEventsAfter m.redis m.keys from 1000
+      events <- fleetEventsAfter m.redis m.keys from 0
       forM_ events $ \(place, event) -> case C.readInt (C.takeWhile (/= '-') place) of
         Just (ms, _) -> tell (fromIntegral ms) event
         Nothing -> fail ("Unexpected place in the stream of events of the fleet: " <> C.unpack place)
@@ -1449,7 +1457,10 @@ memberCacheLoop m = withAsync hear $ \a -> link a >> runIndexer m.indexer >> loo
     -- when their wait runs out, and look again, as for any build that
     -- another store did not announce. Waking them all at each reconnection,
     -- as this once did, told them of builds that never happened. An end of
-    -- a move lost so is found the same way, at the end of the wait
+    -- a move lost so is found the same way, at the end of the wait. The
+    -- subscription waits without end between announcements, and ends with
+    -- its connection, as the read of the events does ('fleetEventsAfter'
+    -- says how a Redis that is gone ends it)
     hear = go (0 :: Int)
       where
         go failures = do

@@ -2060,15 +2060,24 @@ The resident memory of the store is its GHC heap plus RocksDB.
 - **What still wakes an idle store.** Each wake that follows 0.3 s of
   quiet runs that collection again, on every core, and that is most of
   what an idle store costs: one on regtest, on 24 cores, switched
-  threads 280 to 335 times a second, and 71 times with `+RTS -I0`, which
-  turns the idle collection off (227 MB resident then, against 183 MB).
-  What wakes it: the read of the events of the fleet, a blocking read of
-  Redis that returns every second when nothing happens, in two threads;
-  the member's turn every two seconds and the renewal of the lease of
-  the mirror, which keep its place in the fleet; the ping of Redis, and
-  the poll of RocksDB's stalls, every five seconds. Nothing else wakes
-  on a clock: the indexer of xpubs, the health check, the link to the
-  node and the gauges wait for their events (`docs/concurrency.md`).
+  threads about 185 times a second, against 280 while the read of the
+  fleet's events still came back every second (71 times with
+  `+RTS -I0`, which turns the idle collection off). What wakes it: the
+  member's turn every two seconds and the renewal of the lease of the
+  mirror, which keep its place in the fleet; the ping of Redis, and the
+  poll of RocksDB's stalls, every five seconds. Nothing else wakes on a
+  clock: the read of the fleet's events waits in Redis until there is
+  one, and the indexer of xpubs, the health check, the link to the node
+  and the gauges wait for their events. `docs/concurrency.md` ("What
+  still waits on a clock") lists every wait on a clock, and why.
+- **A Redis that is gone ends what waits in it.** The read of the
+  fleet's events and the subscriber of Redis's announcements wait without
+  end. A Redis that dies closes their connection; one whose machine or
+  network vanished is found by TCP keepalive, which hedis turns on, at
+  the system's timing: on Linux `net.ipv4.tcp_keepalive_time`,
+  `tcp_keepalive_intvl` and `tcp_keepalive_probes`, two hours of silence
+  and then nine probes 75 seconds apart unless you set them shorter. The
+  store has no time of its own for it.
 - **A store that is never idle** for 0.3 s collects its old generation
   only when that has doubled since the last collection. The garbage of
   its start may then stay until its requests make enough new objects;
