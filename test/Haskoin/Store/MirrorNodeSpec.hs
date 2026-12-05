@@ -27,7 +27,7 @@ module Haskoin.Store.MirrorNodeSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (link, race_, wait, withAsync)
-import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Concurrent.STM (TVar, atomically, check, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (bracket, finally, throwIO, try)
 import Haskoin.Store.Exception (tryAny)
 import Control.Monad (forM_, forever, replicateM_, unless, void, when)
@@ -62,6 +62,7 @@ import Haskoin.Store.MempoolSpec
   ( Bed (..),
     chainOf,
     converges,
+    atRest,
     durable,
     fee,
     flush,
@@ -258,15 +259,19 @@ lost kind bed = do
             converges bed server 60
             standing server True 40
             submit bed [chainOf 1 a]
-            threadDelay 3000000
+            -- the proxy dropped its message, and the store is at rest
+            -- with nothing on its way: it does not have it, and will not
+            -- until it hears of it
+            atomically (readTVar dropping >>= check . not)
+            atRest bed server 30
             Set.size <$> storeMempool server `shouldReturn` 0
-            atomically (readTVar dropping) `shouldReturn` False
             submit bed [chainOf 1 b]
             converges bed server 30
             Set.size <$> storeMempool server `shouldReturn` 2
             atomically (writeTVar dropping True)
             submit bed [chainOf 1 c]
-            threadDelay 3000000
+            atomically (readTVar dropping >>= check . not)
+            atRest bed server 30
             Set.size <$> storeMempool server `shouldReturn` 2
             submit bed [chainOf 1 d]
             converges bed server 30

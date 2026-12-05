@@ -39,6 +39,7 @@ module Haskoin.Store.MempoolSpec
     chainOf,
     converges,
     settles,
+    atRest,
     fund,
     flush,
     send,
@@ -1237,6 +1238,30 @@ settles bed server seconds = do
   (node, ours, same, _) <- lookAt bed server
   unless (same && node == ours) $
     expectationFailure "The store had the mempool of its node, at rest, and no longer has two seconds later"
+
+-- | Within so many seconds, the store answers from the node's best block,
+-- and the mirror of the store that keeps the pool is at rest there, as
+-- 'converges' proves it, whatever the pool holds: for a test that shows
+-- what a store does not have, such as a transaction whose message was
+-- lost, without waiting on a clock to see that it does not come.
+atRest :: Bed -> Server -> Int -> IO ()
+atRest bed server seconds = do
+  start <- getPOSIXTime
+  let go = do
+        (_, _, same, rest) <- lookAt bed server
+        now <- getPOSIXTime
+        unless (same && rest == Nothing) $
+          if now - start > fromIntegral seconds
+            then
+              expectationFailure . unwords $
+                [ "After",
+                  show seconds,
+                  "seconds the store is not at rest at the node's best block:",
+                  show same,
+                  show rest
+                ]
+            else threadDelay 250000 >> go
+  go
 
 -- | One look at the node and at the store: the node's mempool, the
 -- store's, whether the store answers from the node's best block, and why
