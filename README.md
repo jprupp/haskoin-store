@@ -151,13 +151,38 @@ in this order ([Running](#running)):
 
 The containers live as long as the store: stopping it stops them
 cleanly, and a store killed leaves them to stop by themselves. Podman is
-needed only for them, with the packages and the account that
-[docs/containers.md](docs/containers.md#installation) lists:
+needed only for them, rootless, as the user that runs the store:
 
 ```sh
 sudo apt-get install podman uidmap passt slirp4netns   # Debian, Ubuntu
 sudo dnf install podman shadow-utils passt              # Fedora
 ```
+
+That user needs two things of its account, which the store checks at its
+start, and refuses to go on without, saying what to do:
+
+- **A range of subordinate ids**, for the files of other ids in the
+  images and for the ids of the containers. An ordinary user made with
+  `useradd` has one; a system user has none. Check that this prints one
+  line from each file, and add a range that no line there overlaps if it
+  does not (then, if the user ran Podman before, `podman system migrate`
+  once as that user):
+
+  ```sh
+  grep "^$(id -un):" /etc/subuid /etc/subgid
+  sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 USER
+  ```
+
+- **A home directory that it can write**, where Podman keeps its
+  configuration and its images (or `XDG_CONFIG_HOME` and `XDG_DATA_HOME`
+  set to folders that it can write): a home made by hand for a system
+  user often belongs to root. `ls -ld ~USER` must show the user as its
+  owner. A user with no login session, such as a service account, also
+  needs `sudo loginctl enable-linger USER`, for its runtime directory.
+
+[docs/containers.md](docs/containers.md#installation) has each
+requirement, why, the commands for a service account, and AppArmor on
+Ubuntu.
 
 To follow a node of another machine's layout, give its RPC
 (`--node-rpc`), its blocks folder (`--node-blocks`) and its network
@@ -726,7 +751,7 @@ of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
 | `synced` | The node is out of its initial block download, as it last said. A check |
 | `following` | The store follows the node's chain: its follower has not stopped. A check |
 | `stop` | Only when `following` is `false`: why the follower stopped, in its own words, one sentence. `text` and the log say it too |
-| `embedded` | The store runs the node itself: always `false` for now. Decides nothing |
+| `embedded` | The store runs the node itself, in a container: true for its own node, false for a node that runs apart from it. Decides nothing |
 | `ok` | Every check passes |
 
 Before the store follows its node, while it waits for the node's initial

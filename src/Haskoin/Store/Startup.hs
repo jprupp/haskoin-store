@@ -126,13 +126,23 @@ redisConnectInfo = \case
     | otherwise -> Right R.defaultConnectInfo {R.connectAddr = R.ConnectAddrUnixSocket path}
   url -> R.parseConnectInfo url
 
+-- | The microseconds that the start gives Redis to answer a command: six
+-- seconds, one more than the bound of the connection (five, the
+-- @connectTimeout@ that 'connectRedis' gives hedis). hedis connects at the
+-- first command, so the first answer includes the connection: a server
+-- that does not accept it is told as such, by hedis's bound, before this
+-- one ends.
+redisAnswerWait :: Int
+redisAnswerWait = 6000000
+
 -- | Connect to the Redis of the fleet at this URL (empty for the default,
 -- @redis:\/\/localhost:6379@, and @unix:PATH@ for a Unix socket, as
 -- 'redisConnectInfo' reads it), and make sure that it answers: a ping must
 -- come back as @PONG@. Throws a t'StartupError' that says what went wrong:
 -- the URL is not one of Redis, nothing listens there, the name of the host
--- is unknown, Redis wants a password or another one, or it does not answer
--- within five seconds, or it may evict the store's keys
+-- is unknown, Redis wants a password or another one, or it does not accept
+-- the connection within five seconds or answer within six
+-- (@redisAnswerWait@), or it may evict the store's keys
 -- ('evictionProblem').
 --
 -- The check of the answer is the point: @checkedConnect@ of hedis only
@@ -147,15 +157,15 @@ connectRedis url = do
   let info' = info {R.connectTimeout = Just (fromMaybe 5 info.connectTimeout)}
   conn <- R.connect info' `catch` \(e :: IOException) -> unreachable (show e)
   answer <-
-    try (timeout 6000000 (R.runRedis conn R.ping)) >>= \case
+    try (timeout redisAnswerWait (R.runRedis conn R.ping)) >>= \case
       Left e -> failed e
       Right r -> return r
   case answer of
     Nothing ->
-      failWith ["Redis at", shown, "did not answer within five seconds.", redisHint]
+      failWith ["Redis at", shown, "did not answer within six seconds.", redisHint]
     Just (Right R.Pong) -> do
       -- a server that may evict the pool's keys is refused before use
-      memory <- try (timeout 6000000 (R.runRedis conn (R.sendRequest ["INFO", "memory"])))
+      memory <- try (timeout redisAnswerWait (R.runRedis conn (R.sendRequest ["INFO", "memory"])))
       case memory of
         Right (Just (Right text)) ->
           either (failWith . (["Redis at", shown] <>) . pure) (const (return conn)) (evictionProblem text)
@@ -168,7 +178,7 @@ connectRedis url = do
               "The store reads it to make sure that the server never evicts a key of the store's:",
               "let the store's user run INFO (the ACL category @dangerous holds it)."
             ]
-        Right Nothing -> failWith ["Redis at", shown, "did not answer INFO memory within five seconds.", redisHint]
+        Right Nothing -> failWith ["Redis at", shown, "did not answer INFO memory within six seconds.", redisHint]
         Left e -> failed e
     Just (Right other) ->
       failWith ["Redis at", shown, "answered a ping with", T.pack (show other) <> ".", redisHint]

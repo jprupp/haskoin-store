@@ -331,9 +331,12 @@ getActiveBlock r bh =
 -- that a wallet could say what became of a payment. Some clients do not
 -- look at the mark, and took a payment that will never happen for one that
 -- is pending. So every t'StoreRead' leaves them out, and to the API a
--- deleted transaction is one that the store does not know. Since database
--- version 22 nothing is kept of them at all; this is for the bodies that
--- version 20 left in a database that was migrated.
+-- deleted transaction is one that the store does not know. Nothing in the
+-- store writes the mark any more: every record that it makes says not
+-- deleted, and a database of another version, which could hold marked
+-- records, is refused ("Haskoin.Store.Database.Version"). The filter
+-- stays as the rule of every reader, so that a record with the mark, which
+-- the type of haskoin-core can still carry, is never answered.
 notDeleted :: Maybe TxData -> Maybe TxData
 notDeleted (Just td) | td.deleted = Nothing
 notDeleted found = found

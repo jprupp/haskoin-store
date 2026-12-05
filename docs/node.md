@@ -37,8 +37,10 @@ A node that lacks a topic that the store needs is refused at the start,
 with the lines to add to its configuration ([Setting it up](#setting-it-up)).
 
 The store does not take part in the peer-to-peer network: it serves no
-peer and asks none, and the options of that mode (`--peer`, `--discover`
-and the rest) do not exist. It publishes transactions through the node's
+peer and asks none, and the options of that mode (`--discover`,
+`--listen` and the rest) do not exist. `--peer` names the peers of the
+store's own node, the only peers that the node then connects to; the
+store itself still speaks to none. It publishes transactions through the node's
 RPC ([publishing.md](publishing.md)), and keeps its mempool as that of the
 node ([mempool-mirror.md](mempool-mirror.md)). The node runs on the
 store's machine, whose files the store reads in place; `embedded` of
@@ -202,7 +204,7 @@ place of a section of peers:
 | `zmq` | the subscription to its ZeroMQ messages is connected, and nothing else |
 | `synced` | the node says that it is out of its initial block download |
 | `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)) |
-| `embedded` | the store runs the node itself: false until it can |
+| `embedded` | the store runs the node itself, in a container ([containers.md](containers.md)); false for a node that runs apart from the store |
 | `ok` | `rpc`, `zmq`, `synced` and `following` are all true |
 
 Before the store follows its node, while it waits for the node's initial

@@ -515,9 +515,11 @@ setTokBal w a c v = do
   T.insert w.memory.tokBalTable (a, c) (mfilter (/= def) v)
   T.delete w.memory.tokBalMerges (a, c)
 
--- | Write a key that no table of the batch has, with the rest of the batch:
--- for a migration, which keeps its place in the database in the same
--- atomic write as what it did, so that a batch is never done twice.
+-- | Write a key that no table of the batch has, with the rest of the batch,
+-- in the same atomic write: the places of a block's bytes in the node's
+-- files, the settled height and generation of the tip layer, the heights
+-- that a fold removes. Each is then never written without the batch that
+-- it belongs with, nor the batch without it.
 writeRaw :: Writer -> BatchOp -> IO ()
 writeRaw w o = modifyIORef' w.memory.raw (o :)
 
