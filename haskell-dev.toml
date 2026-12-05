@@ -42,4 +42,7 @@ slow-specs = [
   "Haskoin.Store.MirrorNode",
   # each world of the checker of the mirror is a group, the longest 12 s
   "Haskoin.Store.Mirror",
+  # the containers of a store: each node and Valkey is a group, whose
+  # Podman commands wait on those of every other test of a run
+  "Haskoin.Store.Container",
 ]

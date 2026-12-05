@@ -135,12 +135,15 @@ everything = do
       aroundAll (\act -> podmanOf >>= act) $ do
         forM_ [BitcoinCore, BitcoinCashNode] nodeSpec
         describe "Valkey" valkeySpec
-        it "starts no container on a newer directory" $ \p -> withDir $ \dir -> do
-          createDirectoryIfMissing True (dir </> "node")
-          B.writeFile (versionFile (dir </> "node")) "bitcoin-core 33.0\n"
-          log' <- logger
-          r <- startNode (nodeConfig p BitcoinCore dir log')
-          either show (const "a node") r `shouldBe` show (NodeDirectoryNewer (dir </> "node") "33.0" "32.1")
+        -- in a group, as every test of the module, so that each group can
+        -- run in a process of its own (@slow-specs@)
+        describe "a newer directory" $
+          it "starts no container on a newer directory" $ \p -> withDir $ \dir -> do
+            createDirectoryIfMissing True (dir </> "node")
+            B.writeFile (versionFile (dir </> "node")) "bitcoin-core 33.0\n"
+            log' <- logger
+            r <- startNode (nodeConfig p BitcoinCore dir log')
+            either show (const "a node") r `shouldBe` show (NodeDirectoryNewer (dir </> "node") "33.0" "32.1")
 
 -- | The pure parts: what a node may be given, and its credentials.
 arguments :: Spec
