@@ -79,7 +79,7 @@ releaseScript =
 
 -- | What a store has of the keeping, having asked for it.
 data Lease
-  = -- | another store has it, or Redis does not answer
+  = -- | another store has it
     NotHeld
   | -- | this store had it, and has it for the next lease
     Renewed
@@ -88,21 +88,20 @@ data Lease
   deriving (Eq, Show)
 
 -- | Whether the store of this name keeps the pool for the next lease, of
--- so many milliseconds, having asked, and whether it had it before.
--- 'NotHeld' if Redis does not answer.
+-- so many milliseconds, having asked, and whether it had it before. A
+-- Redis that does not answer throws, and ends the store.
 --
 -- A keeper that finds the keeping taken anew lost it since its last turn
--- without seeing it: Redis lost its data (emptied, or started again
--- without it), or the lease ran out and nobody took it. Either way the
+-- without seeing it: Redis was emptied under it, or the lease ran out and
+-- nobody took it. Either way the
 -- pool in Redis may no longer be what it wrote, and another keeper may
 -- have written meanwhile, so it starts from the pool again.
 holdLease :: R.Connection -> FleetKeys -> ByteString -> Word64 -> IO Lease
 holdLease redis keys name lease =
-  handleAny (\_ -> return NotHeld) $
-    R.runRedis redis (evalScript leaseScript [keeperKey keys] [name, C.pack (show lease)]) <&> \case
-      Right (2 :: Integer) -> TakenAnew
-      Right 1 -> Renewed
-      _ -> NotHeld
+  R.runRedis redis (evalScript leaseScript [keeperKey keys] [name, C.pack (show lease)]) <&> \case
+    Right (2 :: Integer) -> TakenAnew
+    Right 1 -> Renewed
+    _ -> NotHeld
 
 -- | Give the keeping up, as a store that stops does once its mirror has
 -- stopped writing: the next store to ask takes it at once, instead of

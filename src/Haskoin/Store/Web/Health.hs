@@ -55,20 +55,19 @@ handleHealth st _ =
     -- look finds is in the answers of the next requests
     st.config.store.nodeHealth.asked
     -- The checks are worked out now, ages included, from what the store
-    -- keeps: they ask neither the node nor Redis. Whether Redis answers is
-    -- what the last request or ping found ('reach'), and the database is
-    -- read every five seconds by a thread of its own
+    -- keeps: they ask neither the node nor Redis. Redis is not reported: a
+    -- store runs only while it has Redis, and stops when it loses it. The
+    -- database is read every five seconds by a thread of its own
     -- ("Haskoin.Store.Database.Stalls"), and is the last state it read.
     -- How the store stands with its node and with the mempool of its node
     -- are what the parts that take them from the node say now
     -- (t'HealthReads'): a stop of the follower fails the health at once.
     h <- healthCheck st.config st.newestTx
-    up <- readTVarIO st.cacheUp
     database <- readTVarIO st.config.store.writes
     mempool <- atomically st.config.store.nodeHealth.mempool
     -- the price service is reported, and never fails the check
     prices <- traverse (fmap (priceAges (fromIntegral h.time)) . readTVarIO) st.prices
-    return h {redis = Just up, database = Just database, mempool = Just mempool, prices}
+    return h {database = Just database, mempool = Just mempool, prices}
 
 -- | Heights of the node's best block and of the store's, and the maximum
 -- lag allowed. The node's is 'Nothing' until the store has heard it since
@@ -164,9 +163,10 @@ healthCheck cfg entered = do
     HealthCheck
       { network = cfg.store.net.name,
         version = cfg.version,
-        -- filled in when the check is served, from what the last request
-        -- or ping found, and from the last poll of the database
+        -- never reported: a store runs only while it has Redis
         redis = Nothing,
+        -- filled in when the check is served, from the last poll of the
+        -- database
         database = Nothing,
         mempool = Nothing,
         -- not reported yet

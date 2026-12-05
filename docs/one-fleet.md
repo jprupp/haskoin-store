@@ -94,20 +94,21 @@ xpub request ──▶ door ──hit──▶ entry in Redis ──▶ answer
 
 ## Health
 
-A store is unhealthy when Redis does not answer, or when it has no view of
-the tip, for example while it syncs or after it fell behind. It then
+A store is unhealthy when it has no view of the tip, for example while it syncs or after it fell behind. It then
 answers 503 to `/health` and to every request that needs the pool or an
 xpub, so the load balancer sends the request elsewhere. Any answer of its
 own could differ from those of the other stores, which is what a fleet is
 there to prevent.
 
-## When Redis loses its data
+## When Redis goes away
 
-Redis keeps a random epoch key. A store that finds it gone or changed
-forgets its tip, and is unhealthy until the fleet has a tip again. Its next
-turn sets one. The pool then fills again from the mempool of the keeper's
-node ([mempool-mirror.md](mempool-mirror.md)). Xpub entries
-are built again on demand.
+Redis is a hard dependency. A store that loses its connection to Redis
+stops, with a message that names Redis, and whatever runs it (systemd,
+Kubernetes) starts it again. Nothing keeps a store running without Redis,
+or puts its state right in place. A store that starts with an empty Redis
+works: the first store of a fleet sets the tip, and the pool fills from
+the mempool of the keeper's node ([mempool-mirror.md](mempool-mirror.md)).
+Xpub entries are built again on demand.
 
 ## What this design gives up
 

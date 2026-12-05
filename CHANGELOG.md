@@ -749,6 +749,22 @@ that the node's `-rpcwhitelist` refused one of them.
   a process of its own. No test is changed in what it checks.
 
 ### Removed
+- **Living through a lost Redis** (2026-12-05). Redis is a hard
+  dependency: a store whose connection to Redis ends stops, with a
+  message that names Redis, and whatever runs it (systemd, Kubernetes)
+  starts it again. Gone: the ping of Redis every five seconds by the web
+  server and the flag of whether Redis answers, with the 503s of a store
+  whose Redis is slow or away and the `redis` check of `/health`; the
+  epoch of Redis (`fleet:epoch`) and the refill when it changed; the
+  retries of the member's turns, of the read of the fleet's events and of
+  the subscription to Redis's announcements, which went on after a
+  failure, and `Haskoin.Store.Outage`, which logged them once; the catches
+  that turned an error of Redis into a lease not held, a status not
+  written or read, a set of double-spend proofs not written, an
+  announcement not made, a lock of the indexer not taken, renewed or let
+  go, or a failure of the node in the mirror; and their tests (a Valkey
+  stopped and started again, or emptied, under a running store). A store
+  that starts with an empty Redis works as before.
 - **The pool's move back** (2026-12-05). A move of the fleet tip whose way
   abandons blocks empties the shared mempool and the cache of xpubs, as a
   restart does (`fleet:restarts`, `fleet.cache.emptied`), and the keeper

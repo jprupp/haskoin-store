@@ -44,9 +44,9 @@
 -- * The web server: 'explainListen', around the binding of its port, and
 --   'checkReadable' for the files of HTTPS.
 --
--- Errors while the store runs are not stopped here: a Redis that goes
--- away later is logged by the health check with its reason
--- ('redisProblem'), and the store answers 503 until it is back.
+-- Errors while the store runs are not stopped here. A Redis that goes away
+-- later ends the store: its exception reaches the program, which says
+-- that it is Redis's, and whatever runs the store starts it again.
 module Haskoin.Store.Startup
   ( -- * The error
     StartupError (..),
@@ -55,7 +55,6 @@ module Haskoin.Store.Startup
     connectRedis,
     redisConnectInfo,
     evictionProblem,
-    redisProblem,
 
     -- * Files and directories
     makeDataDirectory,
@@ -67,7 +66,7 @@ module Haskoin.Store.Startup
   )
 where
 
-import Control.Exception (Exception (..), IOException, SomeException, catch, handle, throwIO, try)
+import Control.Exception (Exception (..), IOException, SomeException, catch, throwIO, try)
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -278,30 +277,6 @@ replyText =
     R.Error e -> T.pack (C.unpack e)
     R.SingleLine s -> T.pack (C.unpack s)
     other -> T.pack (show other)
-
--- | Why Redis does not answer a ping right now, if it does not: for the
--- health check of a store that runs, which logs it. Nothing if it answers
--- @PONG@ within two seconds.
-redisProblem :: R.Connection -> IO (Maybe Text)
-redisProblem conn =
-  handle (\(e :: SomeException) -> return (Just (described e))) $
-    timeout 2000000 (R.runRedis conn R.ping) >>= \case
-      Nothing -> return (Just "no answer within two seconds")
-      Just (Right R.Pong) -> return Nothing
-      Just (Right other) -> return (Just ("it answered " <> T.pack (show other)))
-      Just (Left reply) -> return (Just (replyText reply))
-
--- | A failure to reach Redis in a few words: the reason of a refused
--- connection or an unknown host, rather than the text of the socket's
--- exception.
-described :: SomeException -> Text
-described e
-  | "refused" `isInfixOf` why = "connection refused"
-  | "does not exist" `isInfixOf` why || "Name or service not known" `isInfixOf` why = "host name unknown"
-  | Just R.ConnectionLost <- fromException e = "connection lost"
-  | otherwise = T.pack why
-  where
-    why = displayException e
 
 -- | Make the data directory of the store, and its parents, if they are not
 -- there. Throws a t'StartupError' that names the directory and the option

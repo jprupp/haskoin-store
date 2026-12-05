@@ -199,5 +199,5 @@ recently it was used.
 lookahead, the indexer is asked to extend it. Reads go on answering
 meanwhile. A read that needs an address the entry lacks is a miss.
 
-**After Redis loses its data**, entries are built again as requests ask
-for them. The first requests wait or get 429.
+**With an empty Redis**, as at the first start of a fleet, entries are
+built as requests ask for them. The first requests wait or get 429.

@@ -45,10 +45,9 @@
 -- * __The store__ follows the node's chain, a block at a time, and its
 --   pool does what the fleet's pool does: a block takes out what it
 --   confirms and, with what spends from them, what it conflicts with; a
---   block taken back offers its transactions again; an offer is taken
---   only if what it spends is in the pool or confirmed and nothing of the
---   pool spends it too. A loss of Redis empties the pool; nothing else
---   keeps it.
+--   block taken back empties the pool; an offer is taken only if what it
+--   spends is in the pool or confirmed and nothing of the pool spends it
+--   too. A restart of the pool empties it too; nothing else keeps it.
 --
 -- = What is checked
 --
@@ -144,8 +143,9 @@ data Disturbance
     RpcFails
   | -- | the store crashes and starts again: the machine starts over
     StoreRestarts
-  | -- | Redis is emptied
-    RedisLost
+  | -- | the pool starts again ('Haskoin.Store.Fleet.Redis.fleetRestart'),
+    -- emptied
+    PoolRestarts
   | -- | a move of the store's tip holds the pool while other steps come,
     -- as the fleet's pool is held while a store moves the tip: the
     -- machine's changes to the pool are refused meanwhile. Other moves
@@ -842,8 +842,8 @@ disturbed sc w = concatMap one [minBound .. maxBound]
                     }
               )
             ]
-          RedisLost ->
-            [ ( "Redis emptied",
+          PoolRestarts ->
+            [ ( "the pool starts again",
                 feed
                   sc
                   M.PoolLost
@@ -1074,7 +1074,7 @@ scenarios =
       -- the node loses its mempool, and the store's pool loses it too
       both "a node that crashes" pair [Accept 1, Accept 2, Crash, Start] [(RpcFails, 1)],
       both "a clean stop, then a crash" pair [Accept 1, Stop, Start, Accept 2, Crash, Start] [],
-      both "Redis emptied" pair [Accept 1, Accept 2, Expire 1] [(RedisLost, 1), (StoreRestarts, 1)],
+      both "the pool started again" pair [Accept 1, Accept 2, Expire 1] [(PoolRestarts, 1), (StoreRestarts, 1)],
       both "a block of what the node never had" pair [Mine [1], Accept 2] [(Lose, 1)],
       both "a pool that loses a parent, then a child and a block" pair [Accept 1, Accept 2, Mine []] [(Dropped, 1)],
       [ (world "room for one id, Bitcoin Core" M.BitcoinCore line3 [Accept 1, Accept 2, Accept 3] [(Lose, 1)])
@@ -1130,11 +1130,11 @@ apart =
       | c <- [minBound .. maxBound]
       ],
       [ ( world
-            ("a crash, a restart and Redis emptied among five, " <> show c)
+            ("a crash, a restart and the pool started again among five, " <> show c)
             c
             five
             crash
-            [(StoreRestarts, 1), (RedisLost, 1), (Held, 0)]
+            [(StoreRestarts, 1), (PoolRestarts, 1), (Held, 0)]
         )
           {limit = 6000000}
       | c <- [minBound .. maxBound]

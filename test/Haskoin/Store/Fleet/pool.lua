@@ -693,8 +693,7 @@ if how == '1' or how == '2' then
   end
   -- what the pool decided on is gone: the stores fetch it again when it
   -- is announced, and fill the pool again when the counter goes up. The
-  -- first tip of a fleet, or the first after Redis lost its data, empties
-  -- nothing, and the loss is a refill of its own (noteEpoch).
+  -- first tip of a fleet empties nothing.
   redis.call('DEL', key.seen)
   if tip ~= '' then
     redis.call('INCR', key.restarts)

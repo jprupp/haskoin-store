@@ -669,7 +669,6 @@ threads share:
 | The xpub indexer: jobs, queue, waiters | `Haskoin.Store.XPub.Indexer`, one `queue` TVar | one STM transaction per change; a reservation is undone if its request is interrupted. The sweeper waits in STM for a waiter, then sleeps to the earliest deadline on an alarm that a request with an earlier one rings, before or during the sleep: no wake is lost (`Haskoin.Store.Alarm`). The renewer waits in STM for a held lock |
 | Admission: slots and line | `Haskoin.Store.Web.Admission` | one STM transaction per change, masked |
 | Events: the log and each client's place | `Haskoin.Store.Web.Events` | append-only log; a client's start is taken before its filters |
-| Whether Redis answers (`cacheUp`) | `reach`, and the ping of `redisLoop` | three slow answers in a row clear it, any quick one sets it. Redis sends no signal: a ping every five seconds (`redisPing`) is the one wait of the web server on a clock, how it hears that Redis is back |
 | The health check that the web server runs by itself (`healthCheckLoop`) | `rerunOn` | reads what health depends on, but the clock, in one STM transaction before each check (the count of best blocks published, the node's state, its best block, whether the mirror says the mempool is in sync), and waits after it for that to differ, or for the deadline at which the best block's age passes `--block-timeout` (`ageDeadline`): a change during a check runs it again, none is lost, and nothing else wakes it. `/health` works out its own answer when asked |
 | When the newest transaction entered the pool (`newestTx`) | `feedEvents` | single writer: the reader of the fleet's events, at the time Redis gave the event; `/health` reads it for `last-tx` |
 | Background loops | `supervised` | a loop that fails is logged and started again |
@@ -690,12 +689,11 @@ timing, with its values, or the bound of something that sends no signal.
 | The lease of the keeping of the pool | `leaseTurn` | at each turn; ends after the lease | the same lease |
 | A move of the tip that the store makes | `moveTip`, its beats | 2 s, only during a move | the lease of the move |
 | Another store's dibs on an xpub | `awaitOther` | 1 s, only while a request waits | a holder that died sends nothing |
-| Whether Redis answers | `redisLoop` | 5 s | Redis says nothing when it comes back |
 | RocksDB's stalls | `Database.Stalls` | 5 s | RocksDB has no signal for them |
 | GHC's figures for StatsD | `Runtime` | 1 s, only with StatsD | the period at which the client flushes |
 | Prices | `price` | 90 s (`--ticker-refresh`) | the ticker sends nothing |
-| A failed connection | the subscriber of Redis, `memberEvents`, `supervised` | 1 to 5 s after a failure | how soon to try again |
-| One call of Redis | pings, `memberTip`, startup | 2 to 6 s | a bound on one call, never a period |
+| A loop of the web server that failed | `supervised` | 1 s after a failure | how soon to try again |
+| One call of Redis | `memberTip`, startup | 2 to 6 s | a bound on one call, never a period |
 
 The read of the fleet's events (`memberEvents`) and the subscriber of
 Redis's announcements wait in Redis without end. What ends them when
@@ -703,7 +701,8 @@ Redis is gone is the end of their connection: a Redis that dies closes a
 Unix socket, or a TCP connection whose machine lives, and a peer that
 vanished is found by TCP keepalive, which hedis turns on for each of its
 connections, at the system's timing ("Haskoin.Store.Fleet.Redis",
-`fleetEventsAfter`).
+`fleetEventsAfter`). The end of either ends the store: Redis is a hard
+dependency, and no loop of the store waits for it to come back.
 
 ## What the audit found, and what changed
 
@@ -724,15 +723,16 @@ that the rule prevents.
 4. **`ask` runs masked and undoes its reservation.** A request that was
    interrupted while it took the lock of an xpub left its job reserved
    for good, and every later request for that xpub waited in vain.
-5. **The listener of announcements backs off while Redis is down,
-   counts only xpubs that requests wait for, wakes nobody at a
-   reconnection, and announces only builds that are in the cache**; a
-   build that is not fails its job. It spun with no pause, its map grew
-   without bound, and a reconnection or an abandoned build woke waiting
-   requests as if a build were done, which made them answer 503.
-6. **It takes three slow answers from Redis in a row for a store to
-   answer 503.** One made every store answer 503 for up to five
-   seconds.
+5. **The listener of announcements counts only xpubs that requests wait
+   for, and announces only builds that are in the cache**; a build that
+   is not fails its job. Its map grew without bound, and an abandoned
+   build woke waiting requests as if a build were done, which made them
+   answer 503. (It also backed off while Redis was down; since Redis is a
+   hard dependency, the end of its connection ends the store.)
+6. **A store no longer answers 503 for a slow Redis.** One slow answer
+   made every store answer 503 for up to five seconds; then it took three
+   in a row. Since 2026-12-05 the store keeps no flag of whether Redis
+   answers: a Redis that is gone ends the store.
 7. **Every background loop of the web server is supervised, and the
    health check asks Redis nothing.** Loops could die in silence, and
    the health check could hang on a connection to Redis that hung. The
@@ -762,16 +762,14 @@ that the rule prevents.
 
 ### Known limits, left as they are
 
-- **Redis that fails over to a replica that lags**, or restarts from an
-  old snapshot, keeps its epoch, the number by which stores notice that
-  Redis lost its data. So the stores do not notice, and what was offered
-  since is gone from the pool. The pool gets what the node announces
+- **Redis that fails over to a replica that lags** while the store's
+  connections hold: the stores do not notice, and what was offered since
+  is gone from the pool. The pool gets what the node announces
   from then on, and what it lacks stays missing until the keeper next
   reads its node's mempool: at the next block on Bitcoin Cash Node, and
   on Bitcoin Core at the next reason for a reading
   ([mempool-mirror.md](mempool-mirror.md)). Run
-  Redis without replicas that can be promoted behind, or flush it, which
-  the stores notice.
+  Redis without replicas that can be promoted behind.
 - **The stream of events keeps 10,000 entries.** A listener further
   behind loses what was trimmed, without an error.
 - **A store that stops for more than ten seconds in the middle of a

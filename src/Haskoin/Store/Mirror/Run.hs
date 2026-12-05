@@ -45,8 +45,8 @@
 -- * The fleet tip ('Haskoin.Store.Fleet.Member.tip'): the pool in Redis is
 --   at the fleet tip, so a move of it is the machine's @StoreMoved@,
 --   forward or back as the blocks between say ('wayBetween').
--- * The count of refills of the member: the pool lost what it had (Redis
---   lost its data, or the pool started again), the machine's @PoolLost@.
+-- * The count of refills of the member: the pool lost what it had, as the
+--   pool started again, the machine's @PoolLost@.
 -- * The answers to the machine's requests, from a worker that asks the
 --   node one request at a time, in the order in which they were made, so
 --   that the node answers them in that order.
@@ -137,7 +137,7 @@ import Control.Concurrent.STM
     writeTQueue,
     writeTVar,
   )
-import Control.Exception (finally, fromException)
+import Control.Exception (finally, try)
 import Data.Functor ((<&>))
 import Control.Monad (forM, forever, unless, when)
 import Data.ByteString (ByteString)
@@ -154,7 +154,7 @@ import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), TxData (..), conf
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
-import Haskoin.Store.Exception (handleAny, tryAny)
+import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Lease (Lease (..), holdLease, releaseLease)
 import Haskoin.Store.Fleet.Member
   ( Between (..),
@@ -579,8 +579,8 @@ leaseTurn r st = do
       st1 <-
         if was && lease == TakenAnew
           then do
-            -- lost unseen and taken anew: Redis lost its data, or the
-            -- lease ran out. Start from the pool again
+            -- lost unseen and taken anew: the lease ran out, or Redis was
+            -- emptied under it. Start from the pool again
             say r LevelInfo $
               "The keeping of the pool was lost unseen and taken anew: \
               \the mirror reads the mempool again"
@@ -616,9 +616,8 @@ writeStatus r st = do
     then return st
     else do
       ok <-
-        handleAny (\_ -> return False) $
-          either (const False) (const True)
-            <$> R.runRedis m.redis (R.psetex (statusKey m.keys) (fromIntegral m.config.lease) value)
+        either (const False) (const True)
+          <$> R.runRedis m.redis (R.psetex (statusKey m.keys) (fromIntegral m.config.lease) value)
       return st {written = if ok then Just value else Nothing}
   where
     m = r.config.member
@@ -628,7 +627,7 @@ writeStatus r st = do
 -- a pool that no store keeps is not in sync, and dirty.
 readStatus :: Runner -> IO ()
 readStatus r = do
-  got <- handleAny (\_ -> return Nothing) $ either (const Nothing) id <$> R.runRedis m.redis (R.get (statusKey m.keys))
+  got <- either (const Nothing) id <$> R.runRedis m.redis (R.get (statusKey m.keys))
   let h = case C.words <$> got of
         Just [s, p, d, k, hd]
           | Just known <- readNum k,
@@ -711,7 +710,7 @@ fleetMoved r st old new = do
 answer :: Runner -> Loop -> Answer -> IO Loop
 answer r st = \case
   AnsListed q got ->
-    tryAny (keptNow r) >>= \case
+    try (keptNow r) >>= \case
       Right kept -> do
         say r LevelDebug . T.unwords $
           [ "The node lists",
@@ -727,18 +726,15 @@ answer r st = \case
         askProofs r st'
       -- the fleet tip moved while the pool was read: nothing is wrong
       -- with the node, and the reading is made again at that move
-      Left e | Just TipMoved <- fromException e -> do
+      Left TipMoved -> do
         say r LevelDebug "The fleet tip moved while the mirror read the pool: it reads the node's mempool at the move"
         feed r st (Unread q)
-      Left e -> do
-        say r LevelWarn ("The mirror could not read what the store keeps: " <> T.pack (show e))
-        feed r st (Failed q)
   AnsFetched q got -> feed r st (Fetched q got)
   AnsFailed q why -> do
     say r LevelWarn ("A request of the mirror to the node failed: " <> why)
     feed r st (Failed q)
   AnsProofs ps -> do
-    ok <- handleAny (\_ -> return False) (writeProofSet m.redis m.keys ps)
+    ok <- writeProofSet m.redis m.keys ps
     unless ok (say r LevelWarn "The double-spend proofs of the node could not be written to Redis")
     let st' = st {proofsOut = False}
     if st.proofsAgain then askProofs r st' else return st'

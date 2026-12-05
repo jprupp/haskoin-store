@@ -288,11 +288,11 @@ node says it on `sequence`, on Bitcoin Cash Node, which does not say it,
 at the store's next block. The store judges nothing. It reads the node's
 mempool when a subscription starts, when a message was lost, after the
 first message of a subscription (whose counter cannot show what was lost
-before it), when Redis lost the pool, when a block was taken back, and on
+before it), when the pool started again, when a block was taken back, and on
 Bitcoin Cash Node at each block; never on a clock. The node is the only
 memory of the mempool: after a crash of the node, which loses it, the
-pool loses it too; after a loss of Redis or a restart of the store, the
-pool is read from the node again.
+pool loses it too; after a restart of the store, the pool is read from
+the node again. A store that loses Redis stops.
 
 ## Setting it up
 

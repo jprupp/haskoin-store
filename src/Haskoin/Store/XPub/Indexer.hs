@@ -226,7 +226,7 @@ data Runner k p = Runner
     -- so many microseconds: the payload of the job that was not queued is
     -- given back
     blocked :: k -> p -> Int -> IO (),
-    -- | a job threw, or its lock could not be taken
+    -- | a job threw
     failed :: k -> p -> SomeException -> IO (),
     -- | called every time the locks are renewed, with the jobs that this
     -- store holds, queued or running
@@ -291,7 +291,7 @@ data Answer
     Indexed
   | -- | refused, with how many microseconds to wait before asking again
     Refused !Refusal !Int
-  | -- | the job failed, or its lock could not be taken
+  | -- | the job failed
     Failed
   deriving (Eq, Show)
 
@@ -669,8 +669,8 @@ ask decided i wait k p =
 
 -- | Queue a key for upkeep, behind the jobs that requests asked for, or
 -- add the payload to its job. The payload is given back to the runner if
--- the store is not ready ('abandon'), if another store holds the lock
--- ('blocked'), or if the lock cannot be taken ('failed').
+-- the store is not ready ('abandon'), or if another store holds the lock
+-- ('blocked'). A lock that cannot be taken throws.
 upkeep :: (Hashable k, Semigroup p) => Indexer k p -> k -> p -> IO ()
 upkeep i k p =
   i.runner.ready >>= \case
@@ -697,30 +697,27 @@ upkeep i k p =
       forM_ reserved (void . acquireFor i k)
 
 -- | Take the lock of a reserved job and queue it; or, if another store
--- holds the lock or it cannot be taken, drop the reservation, answer the
--- requests that joined it, and give its payload back. 'Nothing' once the
--- job is queued.
+-- holds the lock, drop the reservation, answer the requests that joined
+-- it, and give its payload back. 'Nothing' once the job is queued. A lock
+-- that cannot be taken, as when Redis is gone, throws ('abandonReserved'
+-- undoes the reservation).
 acquireFor :: (Hashable k) => Indexer k p -> k -> Int -> IO (Maybe Answer)
 acquireFor i k est =
-  tryAny (i.lock.acquire k est) >>= \case
-    Right Took -> do
+  i.lock.acquire k est >>= \case
+    Took -> do
       atomically . modifyTVar' i.queue $ \q -> case HashMap.lookup k q.jobs of
         Just job@Job {stage = Pending}
           | job.asked -> q {first = q.first |> k, jobs = HashMap.insert k job {stage = Queued} q.jobs}
           | otherwise -> q {second = q.second |> k, jobs = HashMap.insert k job {stage = Queued} q.jobs}
         _ -> q
       return Nothing
-    Right (Held t) -> do
+    Held t -> do
       let a = case decide (Situation 0 0 0 False (AnotherStore t)) of
             RefuseNothing why e -> Refused why e
             _ -> Refused OtherStore (max 0 t)
       gone <- atomically (unreserve i k a)
       forM_ gone $ \j -> i.runner.blocked k j.payload t `catchAny` \_ -> return ()
       return (Just a)
-    Left e -> do
-      gone <- atomically (unreserve i k Failed)
-      forM_ gone $ \j -> i.runner.failed k j.payload e `catchAny` \_ -> return ()
-      return (Just Failed)
 
 -- | Drop the reservation of a key, if its job is still 'Pending', and
 -- answer the requests that joined it.
@@ -741,7 +738,7 @@ unreserve i k a = do
 abandonReserved :: (Hashable k) => Indexer k p -> k -> IO ()
 abandonReserved i k = do
   gone <- atomically (unreserve i k Failed)
-  forM_ gone $ \_ -> i.lock.release k `catchAny` \_ -> return ()
+  forM_ gone $ \_ -> i.lock.release k
 
 -- | A request joins the job of a key: a queued job of upkeep moves to the
 -- end of the first part, and takes the payload of the request; a running
@@ -968,7 +965,7 @@ finish i k a = do
   case kept of
     Just ws -> atomically (mapM_ (answer a) ws)
     Nothing -> do
-      i.lock.release k `catchAny` \_ -> return ()
+      i.lock.release k
       again <- atomically $ do
         q <- readTVar i.queue
         med <- median i.settings.guess <$> readTVar i.times
@@ -1020,7 +1017,7 @@ publish i k = do
     med <- median i.settings.guess <$> readTVar i.times
     expected <- expectedOf i k
     return (joinEstimate i.settings.workers q med expected now k <$> HashMap.lookup k q.jobs)
-  forM_ est $ \e -> void (i.lock.renew [(k, e)]) `catchAny` \_ -> return ()
+  forM_ est $ \e -> void (i.lock.renew [(k, e)])
 
 -- | Renew the locks of the jobs that this store holds, queued or running,
 -- each with its estimate, and tell the runner which they are: what the
@@ -1043,7 +1040,7 @@ renewHeld i = do
         concat [(k, job.payload) : [(k, p) | Running _ (Just p) <- [job.stage]] | (k, job) <- mine]
       )
   -- nothing to renew when the job that woke the renewer ended meanwhile
-  n <- if null held then return 0 else i.lock.renew held `catchAny` \_ -> return 0
+  n <- if null held then return 0 else i.lock.renew held
   when (n > 0) $ atomically (modifyTVar' i.counts (\c -> c {lost = c.lost + n}))
   i.runner.renew payloads `catchAny` \_ -> return ()
 

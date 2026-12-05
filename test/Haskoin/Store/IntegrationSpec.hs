@@ -2651,12 +2651,11 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
   -- has synced
   waitFor "the health check of a member to pass" ((== 200) . fst <$> getJSON urlA "/health")
   (_, health) <- getJSON urlA "/health"
-  ((health ! "redis") ! "ok") `shouldBe` Bool True
   -- what the store and each check found, in words
   (health ! "text") `shouldSatisfy` \case
     String t -> "The store is healthy: it has every block of its node up to height " `T.isPrefixOf` t
     _ -> False
-  forM_ ["blocks", "last-block", "last-tx", "pending-txs", "node", "redis", "database", "mempool"] $ \check ->
+  forM_ ["blocks", "last-block", "last-tx", "pending-txs", "node", "database", "mempool"] $ \check ->
     ((health ! check) ! "text") `shouldSatisfy` \case
       String t -> not (T.null t)
       _ -> False

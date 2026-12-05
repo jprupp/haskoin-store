@@ -44,7 +44,6 @@ others) are in [README.md](README.md).
 | **the floor** | The right of one store to change the pool alone while it moves the tip ([concurrency.md](concurrency.md), "The floor"). |
 | **abandoned block** | A block that a reorganisation dropped from the chain. |
 | **restart** | The pool is emptied and the tip moved, when no store can say what the blocks did. |
-| **the epoch** | A random number in Redis (`fleet:epoch`). Gone or changed, it says that Redis lost its data. |
 
 ## What Redis holds
 
@@ -276,8 +275,8 @@ abandons. Three cases are past that:
 
 Either way the decision also empties the xpub cache, whose pool layer is
 gone, and counts the restart (`fleet:restarts`). Each store sees the count
-change at its turn (`noteRestarts`), and fills the pool again as after a
-loss of Redis, below.
+change at its turn (`noteRestarts`), and the keeper fills the pool again
+([below](#filling-the-pool-again)).
 
 A store reads the count after it reads the tip, and counts the refill
 before it notes that tip: the store that restarted the pool in the same
@@ -287,23 +286,13 @@ keeps the keeper from saying that its mempool is `synced` in the moment
 between having its blocks and the restart: the mirror hears the refill
 (`PoolLost`) as soon as the member counts it.
 
-## When Redis loses its data
+## When Redis goes away
 
-Redis keeps the epoch (`fleet:epoch`, set if missing). A store that finds
-it gone or changed at its turn (`noteEpoch`) forgets its tip, and is
-unhealthy until the fleet has a tip again. The first turn sets one, since
-every live store reports. Then the store fills the pool again.
-
-The keeper finds the key of its lease gone too (`TakenAnew`), and starts
-from the pool again: its mirror reads the node's mempool. A restart of
-the pool, and a loss of Redis that the member counts as a refill, feed
-the machine `PoolLost`, and it does the same. So the pool comes back from
-the node within a few seconds.
-
-This is tested against both nodes: a store whose Valkey is emptied
-while it runs says so once, and has the mempool of its node again
-within fifteen seconds, without being started again (`valkeyFlush` in
-`Haskoin.Store.MempoolSpec`).
+Redis is a hard dependency: a store whose connection to Redis ends stops
+with a message that names Redis, and whatever runs it starts it again
+([one-fleet.md](one-fleet.md#when-redis-goes-away)). A store that starts
+with an empty Redis sets the tip at its first turn, and its keeper fills
+the pool from the node.
 
 ## Filling the pool again
 
@@ -315,7 +304,7 @@ the proof that every loss is repaired). It reads it:
   published before is lost;
 - when a message of the node was lost, which the counter of its topic
   shows;
-- when the pool lost what it had, after a loss of Redis or a restart;
+- when the pool lost what it had, after a restart;
 - when the store takes a block back, which empties the pool, and since a
   node does not announce again the transactions that it puts back in its
   mempool;
@@ -403,10 +392,12 @@ refuses the offer if the tip is no longer that block.
 
 ## Weak points
 
-**1. Redis losing data.** The epoch tells the stores (see above). The
-keeper reads its node's mempool again, so the pool comes back whole, and
-xpub entries are built again on demand. What the node lost, in a crash,
-is lost to the pool too: nothing else keeps a mempool.
+**1. Redis losing data.** A store stops when its connection to Redis ends.
+A Redis emptied while the connections hold is not watched for: the
+keeper finds its lease taken anew at its next turn, and reads its node's
+mempool again, as after a lease that ran out; xpub entries are built again
+on demand. What the node lost, in a crash, is lost to the pool too:
+nothing else keeps a mempool.
 
 **2. Redis eviction would corrupt the pool.** With a memory limit and a
 policy that evicts keys, Redis can drop one key of the pool and keep the
@@ -465,7 +456,7 @@ row is **checked**: every case of its small worlds, and one is
 | The same | The same in the model of Redis. Offers, withdrawals and changes to the cache are tried between two takings out, and change nothing. | sampled: 3,000 histories at each run, 10,000 when it was written |
 | The same | Every kind of read, of every address, transaction and output of a history, from a pool that has only been marked: it is the read of the same pool with everything out. It fails with the guard of one kind of read taken away. | sampled: 300 histories |
 | `Haskoin.Store.Fleet.CacheSpec`: two stores on one chain, and a real Redis | Histories of payments, blocks, reorganisations and builds, with each cached entry held to the queries at the tip and the pool. | sampled: ten histories |
-| The same | A reorganisation that keeps the cache. The pool filling again after Redis lost its data. An orphan that names the transaction it waits for and is taken after it, and a transaction that left the pool and is offered again. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
+| The same | The pool filling again after a restart. An orphan that names the transaction it waits for and is taken after it, and a transaction that left the pool and is offered again. The queries of the token endpoints on Bitcoin Cash, with tokens moved twice in the pool and then confirmed. | tested |
 | The same | A store that stops right after it moved the tip. Its cached xpub is then read without what the block confirmed: the read takes it out. It fails when the cache is made not to look for marks. | tested |
 | The same | The same with a transaction that the block made invalid, by confirming another that spends the same coin and that the pool never had. The chain says nothing of that one; only the mark does. The xpub is read without what it paid. It fails when the cache is made not to look for marks, and when the move is made not to mark the rivals of a block. | tested |
 | `IntegrationSpec`, the fleet test | Two stores against a real node and Redis answer alike, with a payment in the pool and after its block. | tested |

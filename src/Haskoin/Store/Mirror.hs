@@ -429,7 +429,7 @@ data Input i t
     -- Node the reading that every block owes is that reading: there is
     -- one, not two.
     StoreMoved !Move
-  | -- | the store's pool was lost, as when Redis is emptied: it is
+  | -- | the store's pool was emptied, as when it starts again: it is
     -- mirrored again from the node
     PoolLost
   | -- | the answer to 'ReadPool'

@@ -152,7 +152,6 @@ library
       Haskoin.Store.NodeFiles.Compress
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
-      Haskoin.Store.Outage
       Haskoin.Store.Prepare
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
@@ -576,7 +575,6 @@ test-suite spec
       Haskoin.Store.NodeFiles.ToolSpec
       Haskoin.Store.NodeFilesSpec
       Haskoin.Store.NodeHealthSpec
-      Haskoin.Store.OutageSpec
       Haskoin.Store.Paying
       Haskoin.Store.PrepareSpec
       Haskoin.Store.Records

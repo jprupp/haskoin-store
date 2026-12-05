@@ -677,21 +677,22 @@ an ACL user needs (`+info`, or the category `@dangerous` that holds it).
   [docs/fleet-mempool.md](docs/fleet-mempool.md)).
 - **Reading the node's mempool.** The keeper reads its node's whole
   mempool when its subscription starts, when a message of the node was
-  lost, when Redis lost the pool, when a block was taken back, and on
+  lost, when the pool started again, when a block was taken back, and on
   Bitcoin Cash Node, whose messages do not say what leaves the mempool, at
   each block. Never on a clock.
-- **A store that falls behind**, or loses Redis, answers 503 and reports
-  unhealthy, and stops counting after ten seconds without a report, so
-  that it holds nobody up.
-- **When Redis loses its data**, the stores notice it by an epoch key that
-  is gone or changed. Each forgets the fleet tip, reports unhealthy until
-  the fleet has a tip again, and the keeper fills the pool again. Xpub
-  entries are built again as requests ask for them.
+- **A store that falls behind** answers 503 and reports unhealthy, and
+  stops counting after ten seconds without a report, so that it holds
+  nobody up.
+- **Redis is a hard dependency.** A store that loses its connection to
+  Redis stops, with a message that names Redis, and whatever runs it
+  (systemd, Kubernetes) starts it again. Nothing keeps a store running
+  without Redis. A store that starts with an empty Redis works: the first
+  store of a fleet sets the tip, the keeper fills the pool, and xpub
+  entries are built as requests ask for them.
 - **The node is the only memory of the mempool.** The pool is a mirror
   of the keeper's node, and the store keeps nothing of it in its own
-  database. After a new empty Redis or a `FLUSHALL`, the keeper reads its
-  node's mempool into the empty pool, with no restart. A
-  node that crashed loses its mempool (both nodes write `mempool.dat`
+  database. With a new empty Redis, the keeper reads its node's mempool
+  into the empty pool. A node that crashed loses its mempool (both nodes write `mempool.dat`
   only when they stop cleanly), and the pool loses it too, at the next
   reading.
 - **When the pool starts again**, after a move of the tip of more than 50
@@ -712,9 +713,8 @@ an ACL user needs (`+info`, or the category `@dangerous` that holds it).
 
 A store is healthy when its node passes its checks, its database keeps up
 with the node's best block, that block is recent, and its database takes
-writes. `/health` answers 503 otherwise. It answers 503 too when Redis
-does not answer, with the header `Haskoin-Degraded: redis` if nothing
-else fails.
+writes. `/health` answers 503 otherwise. Redis is not checked: a store
+that loses Redis stops.
 
 The `node` section says how the store stands with its node (`NodeHealth`
 of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
@@ -758,7 +758,7 @@ keeper's node, as the keeper reports it to the whole fleet
 | Field | What it says |
 | --- | --- |
 | `synced` | Whether the pool holds the node's mempool as the keeper last read it: everything that the reading named is taken in, and the keeper has missed nothing since. What the node takes after the reading is on its way, and does not make it `false`: a busy node never stops taking transactions. `true` or `false`, never unknown |
-| `primed` | Whether the pool has been synced at least once since the store started, as a pump is primed once it was first filled. A store whose Redis lost its data is primed and not synced |
+| `primed` | Whether the pool has been synced at least once since the store started, as a pump is primed once it was first filled. A store whose pool started again is primed and not synced |
 | `known`, `held` | How many transactions are on their way to the pool, and how many of them the keeper holds |
 | `dirty` | Whether the keeper may have missed some, and is about to read the node's mempool again |
 
@@ -1019,7 +1019,7 @@ looks at the client's address, and WebSocket events work the same.
 | Addresses | `/address/:addr/{transactions,transactions/full,balance,unspent}` and the multi-address forms `/address/{transactions,transactions/full,balances,unspent}?addresses=…` |
 | Xpubs | `/xpub/:xpub`, `/xpub/:xpub/{transactions,transactions/full,balances,unspent}`, `DELETE /xpub/:xpub` (drop from cache); `derive=legacy\|compat\|segwit` picks the address type (`normal`, the old name of `legacy`, still works) |
 | Tokens | `/address/:addr/tokens`, `/token/:category/{holders,unspent,transactions}`; outputs, inputs and UTXO have a `token` field on Bitcoin Cash (`docs/cashtokens.md`) |
-| Store | `/health` (503 when unhealthy, Redis included), `/dbstats` |
+| Store | `/health` (503 when unhealthy), `/dbstats` |
 | Events | `/events`, as JSON lines over HTTP or as a WebSocket; `after=` resumes, and a WebSocket client can filter by address, xpub or Bloom filter |
 | Blockchain.info | `/blockchain/multiaddr`, `/blockchain/balance`, `/blockchain/rawaddr/:addr` (also at its aliases `/blockchain/address/:addr` and `/blockchain/xpub/:addr`, the paths of Blockchain.info's older JSON API), `/blockchain/unspent`, `/blockchain/rawtx/:txid`, `/blockchain/rawblock/:hash`, `/blockchain/block-height/:height`, `/blockchain/blocks/:milliseconds`, `/blockchain/latestblock`, `/blockchain/unconfirmed-transactions`, `/blockchain/export-history`, `/blockchain/q/…` |
 
@@ -1518,7 +1518,6 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.NodeHealth` | What `/health` reads of the node, the follower and the mirror, and the body of its answer |
 | `Haskoin.Store.Startup` | Errors that stop the store from starting, said so an operator can act |
 | `Haskoin.Store.Log` | The log of the store: a plain record of a level, a tag and a function that writes a line, to standard error by default |
-| `Haskoin.Store.Outage` | Logs once that Redis or another dependency stopped working, and once that it is back |
 | `Haskoin.Store.Web.Publish` | Giving a posted transaction to the node over its RPC, and the answer from what the node said |
 
 The tests hold the cache to the queries of `Query.Pooled` at the fleet tip
@@ -1533,8 +1532,7 @@ coloured, over a Unix socket, HTTP or HTTPS. See `docs/hsq.md`.
 
 ### Health
 
-A store is unhealthy when Redis does not answer within two seconds, when
-it has no view of the fleet tip, or when its lease in the fleet has
+A store is unhealthy when it has no view of the fleet tip, or when its lease in the fleet has
 lapsed: it then knows nothing of the mempool, answers no xpub query, and
 answers 503. A load balancer should stop sending it requests until
 `/health` passes again. A store that syncs from scratch is unhealthy until
@@ -1546,14 +1544,13 @@ balancer at it.
 | Status | Meaning |
 | --- | --- |
 | 200 | Every check passes |
-| 503 | A check fails, Redis included; the body says which |
+| 503 | A check fails; the body says which |
 
 Each request works out the checks when it comes, the ages included,
 from what the store keeps: nothing in the answer is older than the
-request, but whether Redis answers, which the store finds out from the
-requests that use Redis and from a ping every five seconds (Redis sends
-no signal when it comes back), and the database, which the store reads
-every five seconds. The store also runs the checks by itself, to log a
+request, but the database, which the store reads every five seconds.
+Redis is not a check: a store runs only while it has Redis, and stops
+when it loses it. The store also runs the checks by itself, to log a
 change of health and to tell its fleet whether it may take its turns:
 as it starts, at each new block, at each change of its node's state or
 best block or of the state of its mirror of the mempool, and when the
@@ -1563,7 +1560,7 @@ best block becomes older than `--block-timeout`; never on a clock.
 The checks are: the node (`"node"`), how far the database is behind the
 node's best block, the age of that block and of the last transaction,
 the transactions of the node's mempool asked for and not taken in yet,
-the database, and Redis (`"redis"` in the JSON). The age of the last
+and the database. The age of the last
 transaction and the transactions on their way decide nothing.
 
 **Until the store has heard its node's best block** since it started, it
@@ -1631,7 +1628,7 @@ they recover.
   If the delay makes it fall behind, the check of the blocks says so.
 
 **A server that is not synchronized with the network**, because it does
-not have the block to answer from yet or cannot reach its Redis, answers
+not have the block to answer from yet, answers
 any request with 503 and `{"error": "behind-fleet"}`, with the message
 "This server is not synchronized with the network". Have the load balancer
 try another server, and alert if one keeps saying it: its `/health` and
@@ -2040,7 +2037,7 @@ such as `[Info#Follower] Best block: ...`.
 | Level | What it is for |
 | --- | --- |
 | Error | Something wrong with the store or its database. Alert on these |
-| Warn | Something unusual that the store dealt with: the link to the node down, Redis or the price service not answering, a block taken back, the shared mempool of a fleet started again |
+| Warn | Something unusual that the store dealt with: the link to the node down, the price service not answering, a block taken back, the shared mempool of a fleet started again |
 | Info | Milestones: start-up, the link to the node up, each new best block |
 | Debug | Everything else, with `--debug`: each transaction, each request |
 
@@ -2060,9 +2057,8 @@ What the log says about the server itself, without `--debug`:
   address is the first of `X-Forwarded-For` when a proxy sent one, and
   `unix` for a client on a [Unix socket](#unix-sockets) without one.
 
-An outage of Redis is one warning when it starts, `Could not … Going on
-without`, and one line when it is over, `Can … again`. The attempts in
-between are logged for debugging.
+A store that loses Redis stops, and says so in its last line:
+`haskoin-store: Redis closed its connection to the store: …`.
 
 Nothing that a client does is an error. A transaction that the node
 refuses, a request with a bad parameter or for something unknown, and a

@@ -2,8 +2,8 @@
 -- chain in RocksDB and a Redis in Podman: one build for a burst of
 -- requests, the same refusal from every member, a dead holder of the dibs
 -- taken over, exact reads across a change of the pool and a move of the
--- tip, the pool filled again after Redis lost its data, and random histories after which every cached entry
--- is what the chain at the tip and the pool give.
+-- tip, a start of the pool again, and random histories after which every
+-- cached entry is what the chain at the tip and the pool give.
 module Haskoin.Store.Fleet.CacheSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -18,7 +18,6 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
-import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Serialize (encode)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -115,8 +114,7 @@ spec = do
         (`withBed` leavingTest)
       it "answers a key without what a block made invalid, before the pool has let go of it" $
         (`withBed` conflictTest)
-      it "fills the pool again after Redis lost its data" (`withBed` refillTest)
-      it "fills the pool again after it started again, once after Redis lost its data" (`withBed` restartTest)
+      it "fills the pool again after it started again" (`withBed` restartTest)
       it "counts a start of the pool again before it notes the tip that the start moved to" (`withBed` farTest)
       it "offers again a transaction that left the pool and is sent again" (`withBed` resendTest)
       it "says which transaction an orphan waits for, and takes it after that one" (`withBed` orphanTest)
@@ -275,8 +273,7 @@ orphanTest bed = do
   inPool bed child `shouldReturn` True
 
 -- | Each member counts a refill when the pool starts again, which the count
--- of restarts says; and one only, not two, when Redis loses its data with
--- that count in it.
+-- of restarts says.
 restartTest :: Bed -> IO ()
 restartTest bed = do
   settle bed
@@ -286,11 +283,6 @@ restartTest bed = do
   settle bed
   readTVarIO bed.a.refills `shouldReturn` 1
   readTVarIO bed.b.refills `shouldReturn` 1
-  lost <- Redis.runRedis bed.conn (Redis.keys (bed.prefix <> "*"))
-  forM_ (either (const []) id lost) $ \k -> void (Redis.runRedis bed.conn (Redis.del (k :| [])))
-  settle bed
-  readTVarIO bed.a.refills `shouldReturn` 2
-  readTVarIO bed.b.refills `shouldReturn` 2
 
 -- | The chain moves by more than 'farthest' blocks, and the member that
 -- moves the tip starts the pool again there. It counts the refill in the
@@ -318,31 +310,6 @@ farTest bed = do
   settle bed
   readTVarIO bed.a.refills `shouldReturn` 1
   readTVarIO bed.b.refills `shouldReturn` 1
-
-refillTest :: Bed -> IO ()
-refillTest bed = do
-  let x = xpub 8
-  payKey bed x [0] True
-  dest <- addressScript bed x 1
-  coin : _ <- coins bed
-  let tx = spend [coin] [(dest, 100000)]
-  offer bed tx
-  settle bed
-  inPool bed tx `shouldReturn` True
-  -- Redis loses the fleet's data
-  lost <- Redis.runRedis bed.conn (Redis.keys (bed.prefix <> "*"))
-  forM_ (either (const []) id lost) $ \k -> void (Redis.runRedis bed.conn (Redis.del (k :| [])))
-  settle bed
-  readTVarIO bed.a.refills `shouldReturn` 1
-  readTVarIO bed.b.refills `shouldReturn` 1
-  inPool bed tx `shouldReturn` False
-  -- what the web server does then: the peers and the node announce their
-  -- mempools again, and the member offers what they send
-  offer bed tx
-  settle bed
-  inPool bed tx `shouldReturn` True
-  xpubAsk bed.a.door x `shouldReturn` Indexed
-  sameAsChain bed bed.a x
 
 -------------------------------------------------------------------------------
 -- The model test

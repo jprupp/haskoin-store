@@ -270,8 +270,6 @@ data WebState = WebState
     -- | how the request steps aside from its slot while it waits for the
     -- indexer of xpubs ("Haskoin.Store.Web.Admission")
     aside :: !Aside,
-    -- | whether Redis answered the last time it was asked
-    cacheUp :: !(TVar Bool),
     -- | the events that the clients of @\/events@ read (@feedEvents@ of "Haskoin.Store.Web")
     eventLog :: !EventLog,
     -- | the limit on the long requests answered at once

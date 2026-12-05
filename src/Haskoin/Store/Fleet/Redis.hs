@@ -127,7 +127,6 @@ import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import Database.Redis (Connection, Redis, Reply (..))
 import Database.Redis qualified as R
-import Haskoin.Store.Exception (catchAny)
 import Haskoin.Store.Fleet (Time)
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (Attempt (..), insist, transact, transactTelling)
@@ -292,8 +291,7 @@ fleetRestart conn keys tsize clock seen target =
 
 -- | How many times the pool was emptied, by 'fleetRestart' or by a store
 -- alone that did not have the old tip. A store that sees another number
--- than at its last turn fills the pool again, as after Redis lost its
--- data: the emptied pool is shared, so every store sees the same count
+-- than at its last turn fills the pool again: the emptied pool is shared, so every store sees the same count
 -- and any of them that can read a mempool helps.
 fleetRestarts :: Connection -> FleetKeys -> IO Integer
 fleetRestarts conn keys =
@@ -344,8 +342,7 @@ advance tell conn keys tsize clock seen target how (path, token) = do
 --
 -- = What it does not promise
 --
--- An announcement can be lost, while the member's connection is down, and
--- one is not made when a move ends because its store stopped (its floor is
+-- An announcement is not made when a move ends because its store stopped (its floor is
 -- free ten seconds after its last beat), or when a read took the last
 -- marks out (it takes them out with 'poolTakeOut', which announces, but a
 -- decision of another kind could end them). So whoever waits for one
@@ -365,11 +362,9 @@ clearedChannel keys = keys.prefix <> "fleet:cleared"
 heardCleared :: Cleared -> STM ()
 heardCleared (Cleared v) = modifyTVar' v (+ 1)
 
--- | Announce that a move ended, or that marks were taken out. A failure to
--- announce fails nothing: those that wait look again at the end of their
--- wait.
+-- | Announce that a move ended, or that marks were taken out.
 announceCleared :: Connection -> FleetKeys -> IO ()
-announceCleared conn keys = void (R.runRedis conn (R.publish (clearedChannel keys) "")) `catchAny` \_ -> return ()
+announceCleared conn keys = void (R.runRedis conn (R.publish (clearedChannel keys) ""))
 
 -- | The announcements heard so far: read before the look that may find the
 -- move under way, and given to 'awaitCleared' after it.

@@ -65,9 +65,7 @@ module Haskoin.Store.Fleet.Member
     memberLoop,
     memberProofIds,
     memberProof,
-    memberAlive,
     memberEvents,
-    noteEpoch,
 
     -- * Answering
     Standing (..),
@@ -174,12 +172,11 @@ import Haskoin.Store.Database.Query.Pooled (From, PoolReads (..), pageStart, poo
 import Haskoin.Store.Database.Reader (DatabaseReader (..), txCF, withSnapshotReader)
 import Haskoin.Store.Database.Types (CategorySummary (..), MemSummary (..), PoolTokens (..), TxKey (..))
 import Haskoin.Store.Database.Views (Views, heldViews, keepViews, newViews, takeView, withViewAt)
-import Haskoin.Store.Exception (bracket, handleAny, tryAny)
+import Haskoin.Store.Exception (bracket)
 import Haskoin.Store.Fleet (farthest)
 import Haskoin.Store.Fleet qualified as F
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Fleet.XPub
-import Haskoin.Store.Outage (Outage, attempt, newOutage)
 import Haskoin.Store.XPub (EntryMoved (..), XPubReads (..))
 import Haskoin.Store.XPub.Indexer
   ( Indexer,
@@ -208,7 +205,6 @@ import System.Metrics.StatsD
     setGauge,
   )
 import System.Random (randomIO)
-import System.Timeout (timeout)
 
 -- | How a store takes part in a fleet.
 data MemberConfig = MemberConfig
@@ -338,16 +334,11 @@ data Member = Member
     door :: !XPubs,
     -- | the metrics of the cache, if the configuration has a StatsD client
     metrics :: !(Maybe CacheMetrics),
-    -- | whether the last thing that the member tried with Redis failed,
-    -- so that an outage is logged once, by whichever loop meets it
-    outage :: !Outage,
-    -- | the epoch of Redis at the last turn ('noteEpoch')
-    epoch :: !(TVar (Maybe ByteString)),
     -- | the count of restarts of the pool at the last turn (@noteRestarts@)
     restarts :: !(TVar (Maybe Integer)),
-    -- | how many times this store found the pool emptied, because Redis
-    -- lost its data or the pool started again: the web server fills the
-    -- pool again each time ("Haskoin.Store.Web")
+    -- | how many times this store found the pool emptied, because the
+    -- pool started again: the keeper's mirror fills it again each time
+    -- ("Haskoin.Store.Mirror.Run")
     refills :: !(TVar Int),
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
@@ -381,10 +372,8 @@ newMember config redis db = do
   newBest <- newTVarIO False
   turns <- newTVarIO 0
   metrics <- mapM newCacheMetrics config.stats
-  outage <- newOutage
   built <- newTVarIO HashMap.empty
   cleared <- newCleared
-  epoch <- newTVarIO Nothing
   restarts <- newTVarIO Nothing
   refills <- newTVarIO 0
   refused <- newTVarIO 0
@@ -451,21 +440,12 @@ prune m = keepViews m.views $ do
   tip <- readTVar m.tip
   return (nub (F.keep (recent <> reported) tip))
 
--- | Whether Redis answers a ping within two seconds.
-memberAlive :: Member -> IO Bool
-memberAlive m =
-  handleAny (\_ -> return False) $
-    timeout 2000000 (R.runRedis m.redis R.ping) <&> \case
-      Just (Right _) -> True
-      _ -> False
-
 -- | One round of what a member does: report, move the tip if the stores
 -- agree on another block, and let go of old views. Call it every second
 -- or two, and when the best block changes. A store whose own health checks fail must not
 -- call it: its lease then runs out, and the fleet goes on without it.
 memberTick :: Member -> IO ()
 memberTick m = do
-  noteEpoch m
   noteRestarts m
   -- only a store whose report was taken, which is live, moves the tip: one
   -- whose report was refused has no view of the tip, and moving from a tip
@@ -505,42 +485,8 @@ memberProofIds m = readProofIds m.redis m.keys
 memberProof :: Member -> Text -> IO (Maybe ProofEntry)
 memberProof m = readProof m.redis m.keys
 
--- | Find out whether Redis lost its data since this store's last turn.
--- Redis keeps an epoch, a random number that the first store to find it
--- missing sets. A store that finds it missing or changed forgets its view
--- of the fleet tip, so that it is
--- unhealthy until a tip is set again, which its next turn does, since
--- every live store reports. It counts the loss in 'refills': the path
--- into the pool then reads the mempools of its sources again, and the web
--- server that of the node over RPC if it has one.
--- Entries of the cache of extended public keys are built again on demand.
---
--- Without an epoch, a loss would show only in the count of restarts of
--- the pool going back, which says nothing when it was 0 before.
-noteEpoch :: Member -> IO ()
-noteEpoch m = do
-  mine <- C.pack . show <$> (randomIO :: IO Word64)
-  now <- redis' (R.setnx key mine >> R.get key)
-  lost <- atomically $ do
-    before <- readTVar m.epoch
-    writeTVar m.epoch now
-    let lost = isJust before && before /= now
-    when lost $ do
-      writeTVar m.tip Nothing
-      -- the count of restarts went with the rest: not a second refill
-      writeTVar m.restarts Nothing
-      modifyTVar' m.refills (+ 1)
-    return lost
-  when lost . m.config.note LevelWarn $
-    "Redis lost its data: the pool fills again from the node, and xpub entries are built again on demand"
-  where
-    key = m.keys.prefix <> "fleet:epoch"
-    redis' :: R.Redis (Either R.Reply a) -> IO a
-    redis' f = R.runRedis m.redis f >>= either (fail . ("Redis error: " <>) . show) return
-
 -- | Find out whether the pool was emptied since this store's last turn
--- ('fleetRestarts'), and if so count a refill, as 'noteEpoch' does for a
--- loss of Redis. The pool is empty then, and the keeper's mirror reads its
+-- ('fleetRestarts'), and if so count a refill. The pool is empty then, and the keeper's mirror reads its
 -- node's mempool again; the refill brings back what the pool held before.
 -- The first turn only notes the count.
 noteRestarts :: Member -> IO ()
@@ -558,8 +504,9 @@ noteRestarts m = do
 -- | Take the member's turns ('memberTick'), for as long as the store runs,
 -- when the rule of 'Haskoin.Store.Fleet.turn' says: every two seconds, at
 -- each new best block and when the store is well again, only while the
--- store's health checks pass. A turn that fails, as when Redis is away, is
--- tried again at the next, and logged as an outage is ('attempt').
+-- store's health checks pass. A turn that fails, as when Redis is gone,
+-- ends the loop with its exception, and the store with it: Redis is a hard
+-- dependency, and whatever runs the store starts it again.
 --
 -- The member waits in one transaction for what wakes it, and clears in
 -- the same transaction what the turn will see to: a block or a health
@@ -584,7 +531,7 @@ memberLoop m = registerDelay 2000000 >>= go
         unless (F.turn wake) retry
         writeTVar m.owed False
         writeTVar m.newBest False
-      void (attempt m.outage m.config.note "take a turn in the fleet" (memberTick m))
+      memberTick m
       atomically (modifyTVar' m.turns (+ 1))
       registerDelay 2000000 >>= go
 
@@ -598,9 +545,8 @@ memberLoop m = registerDelay 2000000 >>= go
 -- The telling starts from now, or from the oldest event that Redis keeps:
 -- the second is for a listener that wants to hold the same history as the
 -- other stores whenever it started, as the log of events of the web server
--- does. When Redis cannot be read, that is logged as an outage is
--- ('attempt'), and listening goes on a second later from the last event
--- heard, so nothing is left out unless Redis dropped it meanwhile.
+-- does. When Redis cannot be read, the exception ends the listening, and
+-- the store with it.
 --
 -- Between events it waits in Redis, without a period: the read blocks
 -- until an event comes, and ends when its connection does
@@ -612,10 +558,7 @@ memberLoop m = registerDelay 2000000 >>= go
 memberEvents :: Member -> Bool -> (Int64 -> FleetEvent -> IO ()) -> IO a
 memberEvents m whole tell = newIORef (if whole then Just "0-0" else Nothing) >>= go
   where
-    go at = do
-      heard <- attempt m.outage m.config.note "read the events of the fleet" (listen at)
-      unless heard (void (timeout 1000000 (atomically retry) :: IO (Maybe ())))
-      go at
+    go at = listen at >> go at
     -- what there is after the place, waiting for it as long as it takes
     listen at = do
       from <- readIORef at >>= maybe (fleetEventsEnd m.redis m.keys) return
@@ -1204,7 +1147,7 @@ memberPoolBody m h =
         Left TipMoved
           | tries > 0 ->
               memberTip m >>= \case
-                -- Redis lost the tip, and the pool with it
+                -- no fleet tip any more: the store has no pool
                 Nothing -> return (Right Nothing)
                 Just now -> go (tries - 1) now
           | otherwise -> return (Left TipMoved)
@@ -1375,30 +1318,19 @@ milliseconds = round . (* 1000) <$> getPOSIXTime
 memberCacheLoop :: Member -> IO a
 memberCacheLoop m = withAsync hear $ \a -> link a >> runIndexer m.indexer >> loopForever (return ())
   where
-    -- a connection that ends is made again, a second later after the first
-    -- failure and up to five seconds after many: Redis that is down once
-    -- made this a loop that never slept. A build announced while the
-    -- connection was down is lost; the requests that wait for it find out
-    -- when their wait runs out, and look again, as for any build that
-    -- another store did not announce. Waking them all at each reconnection,
-    -- as this once did, told them of builds that never happened. An end of
-    -- a move lost so is found the same way, at the end of the wait. The
-    -- subscription waits without end between announcements, and ends with
-    -- its connection, as the read of the events does ('fleetEventsAfter'
-    -- says how a Redis that is gone ends it)
-    hear = go (0 :: Int)
-      where
-        go failures = do
-          ctl <-
-            R.newPubSubController
-              [ (m.config.prefix <> "fleet:built", heard),
-                (clearedChannel m.keys, \_ -> atomically (heardCleared m.cleared))
-              ]
-              []
-          r <- tryAny (R.pubSubForever m.redis ctl (return ()))
-          let failures' = either (const (failures + 1)) (const 0) r
-          threadDelay (1000000 * min 5 (max 1 failures'))
-          go failures'
+    -- The subscription waits without end between announcements, and ends
+    -- with its connection, as the read of the events does
+    -- ('fleetEventsAfter' says how a Redis that is gone ends it). Its end
+    -- ends the store: Redis is a hard dependency, and is not waited for.
+    hear = do
+      ctl <-
+        R.newPubSubController
+          [ (m.config.prefix <> "fleet:built", heard),
+            (clearedChannel m.keys, \_ -> atomically (heardCleared m.cleared))
+          ]
+          []
+      R.pubSubForever m.redis ctl (return ())
+      fail "The subscription to the announcements of Redis ended"
     -- only a key that a request waits for is counted
     heard i = atomically (modifyTVar' m.built (HashMap.adjust (\(n, w) -> (n + 1, w)) i))
 

@@ -61,7 +61,6 @@ import Haskoin.Store.MempoolSpec
     converges,
     atRest,
     fee,
-    flush,
     fund,
     lock,
     note,
@@ -124,8 +123,6 @@ spec = do
         on "when a message of ZeroMQ is lost" $
           it "has what the lost message said once the next message is heard, the first of a session too" $
             mirrored kind (lost kind)
-        on "when Redis is emptied" $
-          it "has the node's mempool again, and what the node takes next" (mirrored kind emptied)
         on "when the store is started again" $
           it "has what the node took and what its block left while the store was away" (mirrored kind restarted)
         on "with a room smaller than the node's mempool" $
@@ -270,20 +267,6 @@ lost kind bed = do
     topic = case kind of
       BitcoinCore -> "sequence"
       BitcoinCashNode -> "hashtx"
-
--- | Redis loses everything: the pool, the fleet tip and the lease. The
--- store takes the keeping again, and reads the node's mempool.
-emptied :: Bed -> IO ()
-emptied bed = do
-  roots <- fund bed 8
-  let (early, late) = splitAt 4 roots
-  withMember bed $ \_ server -> do
-    submit bed (map (chainOf 3) early)
-    converges bed server 60
-    flush bed
-    converges bed server 60
-    submit bed (map (chainOf 3) late)
-    converges bed server 60
 
 -- | The store stops; the node takes transactions, a block and more
 -- transactions; the store starts again on the same database.

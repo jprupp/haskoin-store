@@ -20,8 +20,9 @@ transactions.
 
 The node is the only memory of the mempool. The store keeps nothing of it
 but the pool in Redis, which is a mirror: what the node lost in a crash,
-the pool loses too, at the next reading; what Redis lost, the store reads
-from the node again.
+the pool loses too, at the next reading; what the pool lost when it
+started again, the store reads from the node again. A store that loses
+Redis stops, and is started again.
 
 On Bitcoin Core the store is exact. Once the node is quiet, the store has
 taken the node's last block, and the store's questions are answered, the
@@ -156,7 +157,7 @@ input.
 - `StoreMoved Forward` or `Back`: The store took a block, or took one
   back. Said once the move is complete, when the pool is as the move left
   it.
-- `PoolLost`: The store's pool was emptied, as when Redis is lost. The
+- `PoolLost`: The store's pool was emptied, as when it starts again. The
   node still has its mempool, and a reading takes it again.
 - `Listed`, `Fetched`: The answers to the machine's questions, with the
   number of the question.
@@ -378,11 +379,11 @@ two seconds to see that nothing changed (`converges` of
 - **M5.** The node is the only memory of the mempool: after a crash of
   the node, what the node lost leaves the pool, at the next reading. *How
   it is known:* Checked (the worlds with a crash).
-- **M6.** A loss of Redis is refilled from the node. *How it is known:*
-  Checked (the worlds with Redis emptied); tested against both nodes
-  (`MempoolSpec`, a Valkey stopped and started again, and one emptied).
-  After a restart of the store, the pool is mirrored again: tested
-  against both nodes (`MempoolSpec`, a store that was away).
+- **M6.** A pool that starts again is refilled from the node. *How it is
+  known:* Checked (the worlds with the pool started again). After a
+  restart of the store, the pool is mirrored again: tested against both
+  nodes (`MempoolSpec`, a store that was away). A loss of Redis ends the
+  store, which is started again.
 - **M7.** A lost message is repaired at the next message of the topic
   that the store hears: its counter shows the gap, or it is the first of
   the subscription, after which a reading comes. No loss stays unseen
@@ -660,7 +661,7 @@ out, by a timer of that length, because by then another store may keep.
 | `Unlinked` | the session ended, or the store no longer keeps |
 | `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken`, the first message of the topic in the session `First` (`HeardFirst` of `Haskoin.Store.Node.Link`) |
 | `StoreMoved` | the fleet tip moved: `Back` if the way abandoned blocks, which empties the pool, or is unknown |
-| `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
+| `PoolLost` | the member counted a refill: the pool started again |
 | `Listed`, `Fetched`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
 | `Unread` | an answer to a reading whose side of the store the moving fleet tip stopped (`TipMoved`) |
 | `Offered` | whether the pool took an `Add` |

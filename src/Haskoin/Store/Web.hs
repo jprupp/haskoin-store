@@ -201,12 +201,11 @@ import Haskoin.Store.Common hiding
 import Haskoin.Store.ChainView (ChainHeader (..))
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query.Pooled (chainRead)
-import Haskoin.Store.Exception (bracket, bracket_, catchAny, finally, onException, tryAny)
+import Haskoin.Store.Exception (bracket, bracket_, finally, onException, tryAny)
 import Haskoin.Store.Fleet.Member
   ( Member (..),
     TipMoved (..),
     answeringCached,
-    memberAlive,
     memberEvents,
     memberPoolBody,
     memberTip,
@@ -215,7 +214,7 @@ import Haskoin.Store.Fleet.Member
 import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..))
-import Haskoin.Store.Startup (explainListen, redisProblem)
+import Haskoin.Store.Startup (explainListen)
 import Haskoin.Store.Web.Admission
   ( Admission,
     Aside (..),
@@ -394,9 +393,6 @@ withWebApplication config serve = do
   -- web server is what says when it is well ('setHealthy').
   let firstWell = memberWellBy first
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
-  cacheUp <- cacheCheck >>= newTVarIO
-  -- requests in a row that found Redis too slow to say the tip; see 'reach'
-  cacheMisses <- newTVarIO (0 :: Int)
   eventLog <- newEventLog
   admission <-
     newAdmission
@@ -481,10 +477,7 @@ withWebApplication config serve = do
           behindW = respond (W.errorResponse webErrors (Api.ApiExcept BehindFleet))
           scopedW out = case config.store.fleet of
             Nothing -> behindW
-            Just member ->
-              readTVarIO cacheUp >>= \case
-                True -> sharedW member out (3 :: Int) False
-                False -> behindW
+            Just member -> sharedW member out (3 :: Int) False
           -- as a member of a fleet: from the view at the fleet tip, with the
           -- pool that the fleet shares on top. The tip is taken to be the
           -- one that the member read at its last turn, which saves asking
@@ -498,10 +491,7 @@ withWebApplication config serve = do
             known <- if fresh then return Nothing else fmap encode <$> readTVarIO member.tip
             asked <- case known of
               Just tip -> return (Just (Just tip))
-              Nothing -> do
-                r <- timeout 2000000 (memberTip member) `catchAny` \_ -> return Nothing
-                atomically (reach cacheMisses cacheUp (isJust r))
-                return r
+              Nothing -> timeout 2000000 (memberTip member)
             case asked of
               Nothing -> behindW
               Just Nothing -> behindW
@@ -551,7 +541,6 @@ withWebApplication config serve = do
               }
             warpyRoutes
   saidWell <- newIORef Nothing
-  saidRedis <- newIORef True
   -- how many new best blocks the store published, for the health check to
   -- run at each
   newBlock <- newTVarIO (0 :: Int)
@@ -562,7 +551,6 @@ withWebApplication config serve = do
   let supervise = supervised config.logger
   withAsync (supervise "Prices" (priceUpdater session prices ticker)) $ \_a1 ->
       withAsync (supervise "Health" (healthCheckLoop newestTx saidWell newBlock)) $ \_a2 ->
-        withAsync (supervise "Redis" (redisLoop cacheUp cacheMisses saidRedis)) $ \_a4 ->
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
             withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
               withAsync (feedEvents st) $ \a3 ->
@@ -587,9 +575,6 @@ withWebApplication config serve = do
           prices
           config.tickerURL
           config.tickerRefresh
-    cacheCheck = maybe (return False) memberAlive config.store.fleet
-    -- what is wrong with Redis, if anything, for the log
-    redisCheck = maybe (return (Just "the store has no Redis")) (redisProblem . (.redis)) config.store.fleet
     -- The check that the web server runs by itself, for what it says
     -- without a request: the log of its changes of health ('tellHealth'),
     -- and whether the member of the fleet may take its turns
@@ -638,18 +623,6 @@ withWebApplication config serve = do
     heard newBlock = \case
       StoreBestBlock _ -> modifyTVar' newBlock (+ 1)
       _ -> return ()
-    -- Redis sends no signal when it comes back, nor when it goes away
-    -- while no request asks it: whether it answers is the one thing that
-    -- the store asks on a clock, every 'redisPing'. Requests find out by
-    -- themselves that Redis is away ('reach'); this is how the store finds
-    -- out that it is back, and how /health, which reads 'cacheUp', says
-    -- within that time that it went away while no request came. The ping
-    -- waits up to two seconds for a Redis that is away.
-    redisLoop up misses saidRedis = loopForever $ do
-      problem <- redisCheck
-      atomically (writeTVar misses 0 >> writeTVar up (isNothing problem))
-      tellRedis saidRedis problem
-      threadDelay redisPing
     -- A change of health is logged, and nothing while it stays as it was:
     -- what /health answers is otherwise only known to whoever asks it. A
     -- store is not healthy while it syncs, which is no cause for alarm,
@@ -663,18 +636,6 @@ withWebApplication config serve = do
         (Nothing, False) -> logInfo health' ("Not healthy yet: " <> ailments h)
         (Just False, True) -> logInfo health' "Healthy again"
         (Nothing, True) -> logInfo health' "Healthy"
-        _ -> return ()
-    -- the same for the Redis that the store answers through, with the
-    -- reason that it does not answer (such as a password that it wants);
-    -- without it the store answers 503 and /health says so
-    tellRedis said problem = do
-      before <- readIORef said
-      writeIORef said (isNothing problem)
-      case (before, problem) of
-        (True, Just why) ->
-          logWarn health' $
-            "Redis does not answer (" <> why <> "): answering 503 to requests until it does"
-        (False, Nothing) -> logInfo health' "Redis answers again"
         _ -> return ()
     -- what a browser asks before a request from another site that is not
     -- of the plainest kind: which methods and headers it may use. Without
@@ -888,22 +849,6 @@ supervised logger name loop =
       threadDelay 1000000
       supervised logger name loop
 
--- | Note whether a request found Redis quick enough to say the fleet tip,
--- in the count of requests in a row that did not and the flag that says
--- that Redis answers ('cacheUp'). A request that found it quick sets the
--- flag and clears the count; it takes three in a row that did not to
--- clear the flag. One slow answer, such as one behind a long script of
--- another store, once cleared the flag of every store at once, and the
--- fleet answered 503 until their next checks, up to five seconds later.
--- The health check sets the flag too, and clears the count.
-reach :: TVar Int -> TVar Bool -> Bool -> STM ()
-reach misses up quick
-  | quick = writeTVar misses 0 >> writeTVar up True
-  | otherwise = do
-      n <- (+ 1) <$> readTVar misses
-      writeTVar misses n
-      when (n >= 3) (writeTVar up False)
-
 -- | Serve the events over a WebSocket that a client asks to open, from
 -- where in the log and with the choice that opening it gives
 -- ('eventsOpenWith'): refused before it opens if that fails.
@@ -1044,7 +989,7 @@ feedEvents st = case own.fleet of
       Right (t, True) -> do
         -- a transaction that cannot be read is told to every client
         -- (and one that the tip kept moving under, as in a reorganisation)
-        known <- maybe (st.direct.getTxData t) (fleetBody t) own.fleet `catchAny` \_ -> return Nothing
+        known <- maybe (st.direct.getTxData t) (fleetBody t) own.fleet
         atomically (appendEvent st.eventLog (TxEntered t (seenOf own.net <$> known)))
 
 -- | Microseconds until an age that passes now will be over its maximum,
@@ -1058,12 +1003,6 @@ ageDeadline t
   | otherwise = Nothing
   where
     us = (toInteger t.max - toInteger t.age + 1) * 1000000
-
--- | Microseconds between two pings of Redis by the web server: five
--- seconds, how late @\/health@ may say that Redis went away while no
--- request came, or that it is back.
-redisPing :: Int
-redisPing = 5000000
 
 -- | Middleware that logs every request with its response status. Only an
 -- error of the server is logged as one: a request that the server could

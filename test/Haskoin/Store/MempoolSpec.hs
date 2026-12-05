@@ -151,11 +151,6 @@ spec = do
           it "has them when it is back" (withBed kind (away False))
         on "A store that was away while transactions and a block came" $
           it "has what the block left in the mempool when it is back" (withBed kind (away True))
-        on "A store whose Valkey is stopped and started again under it" $
-          it "has the mempool of its node again, without being started again" (withBed kind valkeyRestart)
-        on "A store whose Valkey is emptied under it" $
-          it "says so, and has the mempool of its node again within fifteen seconds" $
-            withBedNaming 1000 kind valkeyFlush
         on "A store whose pool let transactions go that its node still has" $
           it "has them again when it next reads the mempool of its node" (withBed kind letGo)
         on "A store whose pool lost transactions that its node then takes children of" $
@@ -1024,54 +1019,6 @@ letGo bed = withRamDir $ \dir -> do
   fmap length left `shouldBe` Just 18
   withMemberIn bed dir $ \_ server -> converges bed server 60
 
--- | A store whose Valkey is stopped and started again while it runs, as
--- when the package of Valkey is upgraded on a server. The Valkey of the
--- tests keeps nothing, so it comes back empty: every connection of the
--- store is broken at once, the pool is gone, and the store has to notice
--- both, and fill the pool again from its node, by itself. Half of the
--- transactions come before the restart and half after.
-valkeyRestart :: Bed -> IO ()
-valkeyRestart bed = do
-  roots <- fund bed 40
-  let (earlier, later) = splitAt 20 roots
-  withMember bed $ \_ server -> do
-    submit bed (map (chainOf 24) earlier)
-    converges bed server 60
-    void (podman ["restart", "--time", "1", containerName bed.pod redisContainer.name])
-    submit bed (map (chainOf 24) later)
-    settles bed server 120
-
--- | A store whose Valkey is emptied while it runs, as by @FLUSHALL@. Unlike
--- 'valkeyRestart', Valkey goes on answering and the store keeps its
--- connections: nothing fails, and only the epoch tells the store that the
--- pool is gone ('Haskoin.Store.Fleet.Member.noteEpoch'). The store must
--- say so, once, and have the mempool of its node again within fifteen
--- seconds. Then the node takes as much again, which the store must take
--- into the new pool.
---
--- The store reads the mempool of its node, a peer of the network, when
--- it connects and by no clock after that: what brings the pool back is
--- the store noticing, which makes it read the node again after the gap
--- between two readings (ten seconds in production, two in 'testClocks').
-valkeyFlush :: Bed -> IO ()
-valkeyFlush bed = do
-  roots <- fund bed 40
-  let (earlier, later) = splitAt 20 roots
-  withMember bed $ \_ server -> do
-    submit bed (map (chainOf 24) earlier)
-    converges bed server 60
-    flush bed
-    settles bed server 15
-    lost <- said "Redis lost its data"
-    lost `shouldBe` 1
-    submit bed (map (chainOf 24) later)
-    converges bed server 60
-  where
-    -- how many lines of the log of the store, above the level of
-    -- debugging, have these words
-    said :: String -> IO Int
-    said what = length . filter (what `isInfixOf`) . takeWhile (/= "--- at every level") <$> bed.logTail
-
 -- | A store that runs while its node takes chains and finds blocks at the
 -- same time, round after round: an announcement may reach the store while
 -- it is a block behind.
@@ -1229,8 +1176,8 @@ convergesWith each bed server seconds = do
 -- after the node handed it over, a clock of the store, or a way of
 -- changing the pool that the proof does not know. The tests of a store
 -- against a node use it once for each kind of event that a store takes:
--- transactions, a block, a reorganisation, a loss of Redis or of Valkey,
--- a store started again, a node started again.
+-- transactions, a block, a reorganisation, a store started again, a node
+-- started again.
 settles :: Bed -> Server -> Int -> IO ()
 settles bed server seconds = do
   converges bed server seconds
@@ -1467,7 +1414,8 @@ restartKilled bed = do
   void (podman ["start", container])
   waitRpc bed.node
 
--- | Empty the Valkey of the bed, as a server whose Redis lost its data.
+-- | Empty the Valkey of the bed, between two runs of a store: a store
+-- that starts with an empty Redis.
 flush :: Bed -> IO ()
 flush bed = do
   conn <- Redis.checkedConnect (either error id (redisConnectInfo bed.redisURL))

@@ -6,6 +6,7 @@ module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
+import Database.Redis qualified as Redis
 import Control.Exception (SomeException, bracket, displayException, fromException, handle, throwIO)
 import Control.Monad (when)
 import Data.Char (toLower)
@@ -812,7 +813,8 @@ networkReader s =
 -- A mistake of configuration, or something that the store needs and does
 -- not find (a node, Redis, a free port, a database that no other store
 -- holds), is printed as one message that says what to do, and the program
--- exits with status 1 ("Haskoin.Store.Startup").
+-- exits with status 1 ("Haskoin.Store.Startup"). So is the loss of the
+-- connection to Redis while the store runs.
 main :: IO ()
 main = handle startupError $ do
   c <- execParser . opts =<< defConfig
@@ -842,6 +844,10 @@ main = handle startupError $ do
       | Just (s :: StoreLocked) <- fromException e = Just (displayException s)
       | Just (s :: ContainerStopped) <- fromException e = Just (displayException s)
       | Just (s :: PrepareFailed) <- fromException e = Just (displayException s)
+      -- Redis is a hard dependency: a store that loses it stops, and
+      -- whatever runs it starts it again
+      | Just Redis.ConnectionLost <- fromException e =
+          Just "Redis closed its connection to the store: the store stops, and runs again once started with Redis"
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = startupOf inner
       | otherwise = Nothing
     opts c =

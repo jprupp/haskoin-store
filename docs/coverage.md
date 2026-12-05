@@ -83,7 +83,7 @@ against a node runs.
 | The tip moves to a block that some live store has not reported, or a store behind pulls it back | tested | the reports and the move of the tip against a model in a Valkey (`RedisSpec`) |
 | Two stores that move the tip at once move it twice | tested | `RedisSpec`: the move is a compare and set, and one from another tip is refused |
 | A store answers from another block than the tip | tested | the environments of `IntegrationSpec` |
-| A cached entry of an xpub differs from the chain at the tip with the pool on top | property | `CacheSpec`, `XPubDecideSpec` against the old script; tested across reorganisations and a Redis that lost its data |
+| A cached entry of an xpub differs from the chain at the tip with the pool on top | property | `CacheSpec`, `XPubDecideSpec` against the old script; tested across a start of the pool again |
 | A request waits past its patience for the job of another store, or is told to come back in no time | tested | `XPub.ServiceSpec` |
 | The queue of the indexer takes more jobs of requests than its room | tested | `IndexerSpec` |
 
