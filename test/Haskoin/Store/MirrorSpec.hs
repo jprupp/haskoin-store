@@ -51,7 +51,7 @@ spec = do
         case result.failure of
           Nothing -> result.restful `shouldSatisfy` (> 0)
           Just _ -> expectationFailure (describeResult result)
-  describe "Haskoin.Store.Mirror in runs drawn at random" $
+  describe "Haskoin.Store.Mirror in runs drawn at random" $ do
     modifyMaxSuccess (const 300) $
       forM_ [minBound .. maxBound] $ \c ->
         prop ("of random scripts in a larger world, " <> show c) $
@@ -60,6 +60,43 @@ spec = do
               case wander (longer c) {script = s} choices of
                 Right () -> property True
                 Left (what, path) -> counterexample (unlines (what : map ("  " <> ) path)) False
+    -- a run that the property drew (seed 1563933853): the node lists 3,
+    -- then replaces 3 with 1 and 1 with 3 before the listing reaches the
+    -- store, which has heard the R of 3, numbered at the listing's number,
+    -- and not yet its new A. The reading does not name 3: 3 came back
+    -- after it, and is fetched as it comes. The model took 3 for one that
+    -- the reading named, since the node had it again when the listing
+    -- arrived, and failed the machine for saying that it is in sync
+    it "takes a transaction that left the node after its listing, and came back, as not named" $ do
+      let acts = [Accept 3, Crash, Start, Accept 3, Accept 2, Evict 1, Crash, Start, Accept 3, Accept 1, Accept 3]
+          choices =
+            [ 257, 565, 330, 165, 898, 552, 516, 779, 298, 739, 986, 668, 526, 474, 678, 212, 905, 172,
+              919, 537, 40, 649, 234, 358, 740, 11, 540, 638, 490, 482, 295, 350, 81, 302, 935, 576
+            ]
+      wander (longer BitcoinCore) {script = acts} choices `shouldBe` Right ()
+    -- seed 1410: the pool loses 1 behind the keeper; the child 2 that the
+    -- node takes later expires before its fetch, so nothing touches the
+    -- loss, and the pool lacks 1 at rest, by design. The model took the
+    -- child in the script for a touch
+    it "lets the pool lack at rest what it lost behind the keeper, if nothing touched it since" $ do
+      let acts = [Accept 1, Evict 2, Evict 4, Accept 2, Accept 2, Expire 2, Expire 2]
+          choices = [227, 207, 494, 830, 972, 197, 26, 337, 363, 721, 856, 598, 213, 659, 868, 290, 397]
+      wander (longer BitcoinCore) {script = acts} choices `shouldBe` Right ()
+    -- seed 1364: Bitcoin Cash Node mines a block that conflicts with 3,
+    -- which leaves its mempool in silence, and takes the block back before
+    -- the store takes it. 3 does not come back, and the store, which made
+    -- no move, keeps it until its next block, as it keeps an eviction. The
+    -- model counted the removal as one that the store's move takes out
+    it "keeps on Bitcoin Cash Node what a block that the store never took took out" $ do
+      let acts =
+            [ Stop, Start, Accept 3, Accept 2, Accept 4, Accept 5, Accept 1, Accept 2,
+              Reorg Nothing, Mine [1, 2, 4, 5], Reorg Nothing
+            ]
+          choices =
+            [ 820, 580, 323, 686, 45, 471, 353, 524, 149, 819, 362, 261, 169,
+              427, 99, 417, 872, 108, 485, 169, 428, 553, 33, 795, 232
+            ]
+      wander (longer BitcoinCashNode) {script = acts} choices `shouldBe` Right ()
   -- a node that takes a transaction at every round, for ever: the machine
   -- takes in what its first reading named within three rounds, says that
   -- it is in sync, and stays so; the rule that it replaced waited for an

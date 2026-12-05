@@ -58,12 +58,18 @@
 -- something happened since the last restore that may hide a restart of
 -- the node (the store started, the connection was cut, a request failed,
 -- the node went down): otherwise the node let go itself what it lacks.
+-- And the machine never says that it is in sync ('M.isSynced') while the
+-- pool lacks a transaction that its last reading named: one that the node
+-- listed, that the pool lacked, and that the node has had ever since it
+-- listed it ('named' of t'World').
 --
 -- In every state where nothing but a disturbance can happen (the script
 -- is done, every message delivered, every request answered, the store at
 -- the node's tip): on Bitcoin Core, the store's pool __is__ the node's
 -- mempool, and nothing is left in the records alone; on Bitcoin Cash
--- Node, the pool holds the whole mempool, and what more it holds was let
+-- Node, the pool holds the whole mempool; both short of what the pool lost
+-- without a word and nothing touched since ('untouched' of t'World'). On
+-- Bitcoin Cash Node, what more the pool holds was let
 -- go silently by the node since the last reading was asked for, and since
 -- the store last moved its tip: the reading that a block causes sees all
 -- that was let go before it.
@@ -223,8 +229,11 @@ data Msg = Msg !(M.Heard H)
 
 -- | An answer of the RPC, computed at the node.
 data Answer
-  = -- | the ids, the sequence number, and the node's chain when it listed
-    AListed !M.Req ![H] !(Maybe Word64) ![[H]]
+  = -- | the ids, the sequence number, and the node's chain when it listed;
+    -- then those of the ids that left the node's mempool since, for any
+    -- reason, kept up while the answer is on its way ('leftN'): one that
+    -- left is taken in, whether it came back or not
+    AListed !M.Req ![H] !(Maybe Word64) ![[H]] !(Set H)
   | AFetched !M.Req ![(H, Maybe H)]
   | ASent !M.Req ![(H, M.Sent)]
   | AFailed !M.Req
@@ -261,12 +270,22 @@ data World = World
     cause :: !Bool,
     -- | what the last reading that the machine took named: what the
     -- node listed and the store's pool lacked, less what the node has let
-    -- go since. The machine may not say that it is in sync while the
-    -- pool still lacks one of them
+    -- go since it listed, whether it took it back or not (in the answer
+    -- on its way, 'leftN', then here, 'normal'). The machine may not say
+    -- that it is in sync while the pool still lacks one of them
     named :: !(Set H),
     -- | what the pool lost without a word ('Dropped'): the machine cannot
     -- know it
     dropped :: !(Set H),
+    -- | of that, what nothing has touched since: no reading taken, and no
+    -- offer of it or of what spends from it, which the pool refuses and
+    -- which owes a reading. Nothing else shows the loss to the machine
+    -- before the next block, which reads on Bitcoin Cash Node, so the pool
+    -- may lack it at rest, by design ('Dropped'). The precondition of
+    -- 'Dropped', a child that the script takes later, does not make sure
+    -- of a touch: that child may come and go before its fetch, or be in
+    -- the mempool already
+    untouched :: !(Set H),
     -- | what the machine did wrong, seen when it did it: a transaction
     -- taken out as one that the node lacks, which the node had confirmed
     -- in a block when it listed its mempool; a transaction given back to
@@ -312,6 +331,15 @@ canJoin sc confirmed spent others h =
     spendable c@(p, _) =
       (p == 0 || Set.member p confirmed || Set.member p others) && Set.notMember c spent
 
+-- | What a transaction spends from, at any depth.
+ancestors :: Scenario -> H -> Set H
+ancestors sc h = go Set.empty (parentsOf sc h)
+  where
+    go found [] = found
+    go found (p : ps)
+      | Set.member p found = go found ps
+      | otherwise = go (Set.insert p found) (parentsOf sc p <> ps)
+
 -- | The transactions of a list that spend from these, at any depth, in
 -- the order of the list.
 descendants :: Scenario -> [H] -> [H] -> [H]
@@ -337,10 +365,15 @@ publish :: M.Heard H -> World -> World
 publish h w = if w.linked then w {msgs = w.msgs |> Msg h} else w
 
 -- | Let transactions go silently on Bitcoin Cash Node, and count them as
--- unseen if a store could only see them at the next reading.
-silently :: Bool -> [H] -> World -> World
-silently counted hs w
-  | null hs || not counted = w
+-- unseen: a store sees that they left only at its next reading. That holds
+-- of what a block takes out too, what conflicts with it, or what spends
+-- from a transaction that a reorganisation did not bring back: the store's
+-- move through that block takes them out, and resets 'sinceMove', but a
+-- store that never takes the block, which the node took back first, makes
+-- no such move.
+silently :: [H] -> World -> World
+silently hs w
+  | null hs = w
   | otherwise =
       w
         { unseen = Set.union w.unseen (Set.fromList hs),
@@ -349,12 +382,27 @@ silently counted hs w
           answers = fmap (\(a, s) -> (a, Set.union s (Set.fromList hs))) w.answers
         }
 
+-- | Transactions leave the node's mempool, for any reason: a listing on
+-- its way to the store notes those of them that it names. The node may
+-- take one back before the listing arrives, as Bitcoin Core does when a
+-- replacement is replaced in its turn (@R@ and @A@ again): the store hears
+-- of that as of anything that the node takes after a reading, so the
+-- reading names it no longer ('named' of t'World').
+leftN :: [H] -> World -> World
+leftN [] w = w
+leftN hs w = w {answers = fmap (\(a, u) -> (mark a, u)) w.answers}
+  where
+    mark = \case
+      AListed r ids s c gone -> AListed r ids s c (Set.union gone (Set.fromList (filter (`elem` ids) hs)))
+      a -> a
+
 -- | Take transactions out of the mempool, with what spends from them: on
 -- Bitcoin Core with an @R@ each, on Bitcoin Cash Node silently.
-removeN :: Scenario -> Bool -> [H] -> World -> World
-removeN sc counted roots w =
-  let n = w.node
-      out = descendants sc roots n.pool
+removeN :: Scenario -> [H] -> World -> World
+removeN sc roots w0 =
+  let out = descendants sc roots w0.node.pool
+      w = leftN out w0
+      n = w.node
       n' = n {pool = filter (`notElem` out) n.pool}
    in case sc.chain of
         M.BitcoinCore ->
@@ -365,7 +413,7 @@ removeN sc counted roots w =
             )
             w {node = n'}
             out
-        M.BitcoinCashNode -> silently counted out w {node = n'}
+        M.BitcoinCashNode -> silently out w {node = n'}
 
 -- | Take a transaction into the mempool. On Bitcoin Core a conflict is
 -- replaced if the node may replace; on Bitcoin Cash Node, or when sent
@@ -379,7 +427,7 @@ acceptN sc mayReplace h w0
           spent = spentBy sc (concat n0.blocks)
           rivals = [x | x <- n0.pool, any (`elem` coinsOf sc h) (coinsOf sc x)]
           replacing = mayReplace && sc.chain == M.BitcoinCore
-          w1 = if replacing && not (null rivals) then removeN sc False rivals w0 else w0
+          w1 = if replacing && not (null rivals) then removeN sc rivals w0 else w0
           others = Set.fromList w1.node.pool
           ok = (null rivals || replacing) && canJoin sc conf spent others h
        in if not ok
@@ -408,7 +456,7 @@ connectN sc hs w0 =
       blockCoins = spentBy sc block
       rivals = [x | x <- n0.pool, x `notElem` block, any (`Set.member` blockCoins) (coinsOf sc x)]
       -- conflicts leave first, with an R each on Bitcoin Core
-      w1 = removeN sc False rivals w0
+      w1 = removeN sc rivals w0
       n1 = w1.node
       confirmed = filter (`elem` block) n1.pool
       n2 =
@@ -417,7 +465,7 @@ connectN sc hs w0 =
             pool = filter (`notElem` block) n1.pool,
             sequenceNo = n1.sequenceNo + fromIntegral (length confirmed)
           }
-      w2 = w1 {node = n2}
+      w2 = leftN confirmed w1 {node = n2}
    in case sc.chain of
         M.BitcoinCore -> publish M.Other w2
         M.BitcoinCashNode -> foldl (flip (publish . M.Announced)) w2 (0 : block)
@@ -439,12 +487,12 @@ reorgN sc next w0 = case reverse w0.node.blocks of
         -- Bitcoin Core takes back what it will not keep, then lets it go
         -- with an R: what the store hears before it moves its own tip
         w4 =
-          removeN sc False (filter (`Set.member` sc.stuck) old) $
+          removeN sc (filter (`Set.member` sc.stuck) old) $
             foldl (\acc h -> fst (acceptN sc False h acc)) w3 old
         n4 = w4.node
         conf = confirmedN n4
         orphans = [x | x <- n4.pool, any (\p -> Set.notMember p conf && p `notElem` n4.pool) (parentsOf sc x)]
-     in removeN sc False orphans w4
+     in removeN sc orphans w4
 
 actN :: Scenario -> Act -> World -> World
 actN sc act w = case act of
@@ -453,13 +501,13 @@ actN sc act w = case act of
   Expire h -> dropN h
   Mine hs -> connectN sc hs w
   Reorg next -> reorgN sc next w
-  Crash -> down w {node = w.node {up = False, pool = []}, cause = True}
-  Stop -> down w {node = w.node {up = False, saved = w.node.pool, pool = []}, cause = True}
+  Crash -> down (leftN w.node.pool w) {node = w.node {up = False, pool = []}, cause = True}
+  Stop -> down (leftN w.node.pool w) {node = w.node {up = False, saved = w.node.pool, pool = []}, cause = True}
   Start ->
     let w1 = w {node = w.node {up = True, pool = [], sequenceNo = 1}}
      in foldl (\acc h -> fst (acceptN sc False h acc)) w1 w.node.saved
   where
-    dropN h = if h `elem` w.node.pool then removeN sc True [h] w else w
+    dropN h = if h `elem` w.node.pool then removeN sc [h] w else w
     -- the node's sockets close: the store hears it at once
     down x
       | x.linked = feed sc M.Unlinked x {linked = False, msgs = Seq.empty, lost = False, heard = False}
@@ -474,7 +522,7 @@ carryOut sc req w
         let s = case sc.chain of
               M.BitcoinCore -> Just w.node.sequenceNo
               M.BitcoinCashNode -> Nothing
-         in (w, AListed r (topological sc w.node.pool) s w.node.blocks)
+         in (w, AListed r (topological sc w.node.pool) s w.node.blocks Set.empty)
       M.Fetch r ids -> (w, AFetched r [(i, if i `elem` w.node.pool then Just i else Nothing) | i <- ids])
       M.SendBack r ids ->
         let send (acc, out) i
@@ -615,20 +663,23 @@ feed sc input w =
    in foldl (carry sc) w {store = w.store {mirror = m'}} outs
 
 carry :: Scenario -> World -> M.Output H H -> World
-carry sc w = \case
-  M.Ask r -> w {requests = w.requests |> (r, Set.empty)}
-  -- a move under way holds the pool: it refuses, and changes nothing
+carry sc w0 = \case
+  M.Ask r -> w0 {requests = w0.requests |> (r, Set.empty)}
+  -- a move under way holds the pool: it refuses, and changes nothing. An
+  -- offer touches what the pool lost of it and of what it spends from
   M.Add h _
-    | moving -> feed sc (M.Offered h M.NotTaken) w
+    | moving -> feed sc (M.Offered h M.NotTaken) (touch h)
     | otherwise ->
-        let (s, v) = offerS sc h w.store
+        let w = touch h
+            (s, v) = offerS sc h w.store
          in feed sc (M.Offered h v) w {store = s}
   M.Remove h _
-    | moving -> feed sc (M.NotRemoved h) w
-    | otherwise -> w {store = removeS sc [h] w.store}
-  M.Resubscribe -> w {linked = False, msgs = Seq.empty, lost = False, heard = False}
+    | moving -> feed sc (M.NotRemoved h) w0
+    | otherwise -> w0 {store = removeS sc [h] w0.store}
+  M.Resubscribe -> w0 {linked = False, msgs = Seq.empty, lost = False, heard = False}
   where
-    moving = isJust w.store.floor
+    moving = isJust w0.store.floor
+    touch h = w0 {untouched = Set.difference w0.untouched (Set.insert h (ancestors sc h))}
 
 -- | Give the requests of the world numbers from 0, in their order, and
 -- the store's times too: two states that differ only in those are one.
@@ -659,7 +710,7 @@ normal w =
 
 answerReq :: Answer -> M.Req
 answerReq = \case
-  AListed r _ _ _ -> r
+  AListed r _ _ _ _ -> r
   AFetched r _ -> r
   ASent r _ -> r
   AFailed r -> r
@@ -672,7 +723,7 @@ reRequest f = \case
 
 reAnswer :: (M.Req -> M.Req) -> Answer -> Answer
 reAnswer f = \case
-  AListed r ids s b -> AListed (f r) ids s b
+  AListed r ids s b gone -> AListed (f r) ids s b gone
   AFetched r got -> AFetched (f r) got
   ASent r got -> ASent (f r) got
   AFailed r -> AFailed (f r)
@@ -695,6 +746,7 @@ initial sc =
       cause = True,
       named = Set.empty,
       dropped = Set.empty,
+      untouched = Set.empty,
       fault = Nothing
     }
 
@@ -778,17 +830,21 @@ going sc w =
 -- now; a reading that the machine takes resets what is unseen.
 deliver :: Scenario -> Answer -> Set H -> World -> World
 deliver sc a u w = case a of
-  AListed r ids s chain ->
+  AListed r ids s chain gone ->
     let taken = fmap fst (M.reading w.store.mirror) == Just r
+        -- what the node listed and has had ever since: one that left and
+        -- came back is a new arrival, which the store hears of after the
+        -- reading, and fetches as it comes
         lacked =
           Set.fromList
             [ h
             | h <- ids,
-              h `elem` w.node.pool,
+              Set.notMember h gone,
               not (maybe False (.pooled) (Map.lookup h w.store.kept)),
               Set.notMember h (confirmedS w.store)
             ]
-        w' = if taken then w {unseen = u, named = lacked} else w
+        -- a reading taken lists what the pool lost too, and touches it
+        w' = if taken then w {unseen = u, named = lacked, untouched = Set.empty} else w
         -- as the runner: the node's chain when it listed, against the
         -- store's tip that the machine was last told of
         listing = M.Listing ids s (keptList sc w.store) (chain == w.store.taken)
@@ -895,7 +951,13 @@ disturbed sc w = concatMap one [minBound .. maxBound]
             ]
           Dropped ->
             [ ( "the pool loses " <> show h,
-                spend d w {store = dropS sc h w.store, dropped = Set.union w.dropped (lostWith h)}
+                spend
+                  d
+                  w
+                    { store = dropS sc h w.store,
+                      dropped = Set.union w.dropped (lostWith h),
+                      untouched = Set.union w.untouched (lostWith h)
+                    }
               )
             | (h, e) <- Map.toList w.store.kept,
               e.pooled,
@@ -904,7 +966,7 @@ disturbed sc w = concatMap one [minBound .. maxBound]
             where
               lostWith h = Set.fromList (descendants sc [h] (Map.keys w.store.kept))
           TipMoves -> case viewl w.answers of
-            (AListed r _ _ _, _) :< rest
+            (AListed r _ _ _ _, _) :< rest
               | isJust (nextMove w) ->
                   [ ( "the store's tip moves while it reads its pool",
                       feed sc (M.Unread r) (spend d w {answers = rest})
@@ -939,8 +1001,7 @@ atRest :: Scenario -> World -> Maybe String
 atRest sc w
   | not w.node.up = Just "the world ends with the node down: a world must end with it up"
   | w.store.taken /= w.node.blocks = Just "at rest with the store away from the node's tip"
-  | not (Set.isSubsetOf inNode inPool) =
-      Just ("the store lacks " <> show (Set.toList (Set.difference inNode inPool)) <> " of the node's mempool")
+  | not (Set.null lacking) = Just ("the store lacks " <> show (Set.toList lacking) <> " of the node's mempool")
   | otherwise = case sc.chain of
       M.BitcoinCore
         | not (Set.null extra) -> Just ("the store holds " <> show (Set.toList extra) <> ", which the node lacks")
@@ -962,6 +1023,8 @@ atRest sc w
   where
     inNode = Set.fromList w.node.pool
     inPool = Map.keysSet (Map.filter (.pooled) w.store.kept)
+    -- short of what the pool lost and nothing touched since ('untouched')
+    lacking = Set.difference (Set.difference inNode inPool) w.untouched
     extra = Set.difference (Map.keysSet w.store.kept) inNode
 
 moves :: Scenario -> World -> ([(String, World)], Bool)
@@ -1268,7 +1331,7 @@ unceasing c rounds = go 1 False (subscribed (foldl (\w h -> actN sc (Accept h) w
           (w4, took) = case viewl w3.answers of
             (a, u) :< rest ->
               let took' = case a of
-                    AListed r _ _ _ -> fmap fst (M.reading w3.store.mirror) == Just r
+                    AListed r _ _ _ _ -> fmap fst (M.reading w3.store.mirror) == Just r
                     _ -> False
                in (deliver sc a u w3 {answers = rest}, took')
             EmptyL -> (w3, False)

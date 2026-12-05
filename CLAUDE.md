@@ -58,6 +58,13 @@
   mempool against Bitcoin Core and Bitcoin Cash Node: a store that must end
   with its node's mempool, and what the mirror assumes of a node. Each test is a group with a pod of its
   own. They read `/mempool?limit=1000000`: the default page is 100.
+- A failure of the random runs of `MirrorSpec`: replay its script and
+  choices with `wander` in a `main` built as `scripts/check-mirror.sh`
+  builds (GHC alone, a minute), not the store. A ghost of the model about
+  the node's mempool must count what left and came back while an answer
+  was on its way (`leftN`): `normal` sees only the states between steps.
+  The property pins 300 cases, so `--qc-max-success` does nothing: run
+  the release `spec` over many `--seed`s (2,000 seeds take 14 minutes).
 - A new call of the node's RPC: make it a typed method (core's, or one of
   `Haskoin.Store.Node.Rpc`), add it to `followMethods` or
   `bootstrapMethods` and to the README's whitelists. The nodes of the tests

@@ -101,6 +101,14 @@ it ("takes a change numbered at the reading's sequence number as newer").
   each, after the new chain is connected.
 - A replaced transaction leaves with an `R` before the `A` of the one that
   replaces it.
+- The sequence number starts at 1 each time the node starts: each start
+  makes a new mempool (`m_sequence_number{1}` in `txmempool.h`), and what
+  it loads from `mempool.dat` takes numbers as any transaction that it
+  accepts (`LoadMempool`, then `AcceptToMemoryPool`). So a number says
+  nothing across a restart. A restart closes the node's sockets, which
+  ends the subscription, and the machine forgets the reading out with it
+  (A5): a listing made before the restart is never placed among the
+  messages after it.
 
 ### Bitcoin Cash Node
 
@@ -324,6 +332,12 @@ The cases that the rule has to think about:
   named. On Bitcoin Cash Node, an id announced during the reading is
   named if the list holds it. Otherwise it came after the list and is
   fetched as it comes, like anything after the reading.
+- **An id that leaves the node after the list, and comes back.** On
+  Bitcoin Core its `R`, numbered at or above the list's number, takes it
+  out of what the reading names, and its new `A` wants it as an arrival
+  after the reading. Until that `A` is heard, the store says that it is
+  in sync without it, as it does for anything that the node takes after
+  the reading.
 - **The cap of wanted ids.** What does not fit is not named. It owes the
   next window (`drained`), which makes the mirror dirty, as before, until
   the reading of that window is taken in.
@@ -363,13 +377,20 @@ two seconds to see that nothing changed (`converges` of
   and nothing is in the records alone. At rest includes the store's next
   move when something that the machine could not apply waits for it (a
   refused offer or removal, "What the machine could not apply"): until
-  then the pool can lack what the pool refused. *How it is known:* Checked, in
-  every order of events of the small worlds. Sampled, in random scripts of
-  a larger world.
+  then the pool can lack what the pool refused. Short of what the pool
+  lost behind the keeper, as when its keys are deleted from Redis, and that
+  nothing touched since: no reading, and no offer of it or of what spends
+  from it. Nothing tells the machine of such a loss. *How it is known:*
+  Checked, in every order of events of the small worlds. Sampled, in random
+  scripts of a larger world.
 - **M4.** Bitcoin Cash Node, at rest: the store's pool holds the whole
-  mempool. What else it keeps the node let go silently (eviction or
-  expiry) after the store's last block, and after the last reading was
-  asked for. *How it is known:* Checked and sampled as M3.
+  mempool, short of a loss behind the keeper as in M3, until the next
+  block. What else it keeps the node let go silently after the store's
+  last block, and after the last reading was asked for: an eviction, an
+  expiry, or what a block took out (a conflict, or a child of a transaction
+  that a reorganisation did not bring back) when the node took that block
+  back before the store took it. *How it is known:* Checked and sampled as
+  M3.
 - **M5.** After a crash of the node, what the store keeps and the node
   lacks is sent back, oldest first and parents first; what the node
   refuses leaves. *How it is known:* Checked (the worlds with a crash);
@@ -481,8 +502,13 @@ copy of the ids.
 
 The store's pool can hold transactions that the node no longer has. Each
 of them was evicted for room or expired by the node, or spends from one
-that was, and that happened after the store's last block. Nothing else
-differs at rest.
+that was, and that happened after the store's last block. Or a block took
+it out, as conflicting with the block or as spending from a transaction
+that did not come back when the block was taken back, and the node took
+that block back before the store took it: the store made no move that
+took it out, and the node said nothing (`removeConflicts` in
+`txmempool.cpp` takes it out, and its ZeroMQ has no message for a
+removal). Nothing else differs at rest.
 
 The difference ends when the reading that the store's next block causes
 is answered. Expiry takes 336 hours by default (`DEFAULT_MEMPOOL_EXPIRY`).
@@ -878,7 +904,10 @@ next message. The owner accepted that: no clock looks for it.
   to three other steps come, and refuses the machine's changes
   meanwhile; other moves are one step, so that the worlds stay small;
 - a pool that loses a transaction with what spends from it, with nothing
-  to tell the store, when the node takes a child of it later; and, once
+  to tell the store, when the node takes a child of it later. The pool may
+  lack it at rest if nothing touched the loss since: no reading taken, and
+  no offer of it or of what spends from it. A child that the node takes
+  may come and go before its fetch, or be in the mempool already; and, once
   the script is done, one more block when a reading waits for the next
   move;
 - a node that does not take back into its mempool a transaction of a
@@ -902,15 +931,19 @@ gives nothing back without a cause: something since the last restore
 that may hide a restart of the node, and that the machine never says
 that it is in sync while the pool lacks an id of the last reading that
 it took. That is an id that the node listed and the store's pool
-lacked, and that the node still has. It does not count if the pool
-holds it, a block of the store's view holds it, or the pool lost it
-without a word. In
+lacked, and that the node has had ever since it listed it. It does not
+count if the pool holds it, a block of the store's view holds it, or the
+pool lost it without a word. Nor if it left the node after the listing,
+even when the node took it back before the answer came, as a transaction
+evicted for room and relayed to the node again. On Bitcoin Core the store
+hears its `R` and its new `A` after the listing's number, and the new `A`
+is an arrival after the reading, fetched as it comes, like any other. In
 every state at rest it checks M3 or M4. It fails on a cycle, which a
 machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 35 small | 333 to 137,352 | 36 s |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 35 small | 368 to 137,352 | 40 s |
 | `scripts/check-mirror.sh longer` | 6 of five transactions | 44,136 to 1,307,466 | 3 min |
 
 The script builds the machine and its model with GHC alone, without the
@@ -926,10 +959,10 @@ Each rule was broken on purpose once, and a world failed:
 | an id being fetched not wanted again when heard | 2 |
 | nothing sent back after a new subscription | 14 |
 | a failed question not ending the subscription | 4 |
-| no reading at a block on Bitcoin Cash Node | 1 |
+| no reading at a block on Bitcoin Cash Node | 2 |
 | the first message of a subscription taken as following the last | 6, on both nodes |
 | a removal that the pool refused during a move taken as done | 0, 10 |
-| a refused offer owing no reading at the next move | 22 |
+| a refused offer owing no reading at the next move | 20 |
 | a reading taken while the node's chain was not the store's taking out what the node lacks | 2 and 3 |
 | a reading that the store could not read taken as a failure of the node (`Failed`) | 2 |
 | in sync without waiting for what the reading named | 35 |
@@ -956,7 +989,10 @@ parents and refused.
 
 `Haskoin.Store.MirrorSpec` draws 300 random scripts of a larger world on
 each node, each run in a random order of events, and checks what the
-model checks. It also samples M1 and M2 on random inputs to the machine
+model checks. Three runs on which it once failed, each a fault of the
+model, are kept beside it as examples: a transaction that left the node
+after its listing and came back, a loss of the pool that nothing touched,
+and a block that the store never took. It also samples M1 and M2 on random inputs to the machine
 alone, and runs 1,000 transactions through a machine with room for 50: it
 never holds more than 20 ids, and none at the end. It also starts
 stores empty against nodes of up to twenty rooms of transactions, quiet or
