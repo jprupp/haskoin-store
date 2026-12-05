@@ -1802,7 +1802,7 @@ clientTest env = do
   -- the mempool says how it stands in booleans
   fmap (.primed) health.mempool `shouldSatisfy` isJust
   -- the database is in the check, with what RocksDB said at its last poll
-  fmap (.errors) health.database `shouldBe` Just 0
+  fmap (.errors) health.database `shouldBe` Just (Just 0)
   -- the state of the database, typed: the client refuses totals that are
   -- not the sums of the column families
   stats <- call Client.GetDbStats

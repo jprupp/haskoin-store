@@ -6133,7 +6133,7 @@ paths:
         programs should read the numbers, as the wording may change.
 
         The call is cheap enough to poll: it reads counters that RocksDB keeps
-        up to date, and walks the list of the table files in memory for three
+        up to date, and walks the list of the table files in memory for two
         of them. Before version 3.0.0 this answered RocksDB's own report as
         plain text.
       responses:
@@ -7348,7 +7348,11 @@ components:
             it delays writes, and then stops them. Stopped writes make `ok` false
             and the status 503; delayed writes do not, as the server still answers
             at full speed, and `blocks` says so if it falls behind. The other
-            numbers say why writes are slow, and are not judged.
+            numbers say why writes are slow, and are not judged. A number that
+            RocksDB does not give is `null`, never 0: a `writes` of `null`, as
+            before the first reading at start, makes `ok` false, since the
+            server cannot tell whether it imports blocks; any other `null`
+            decides nothing.
           required:
             - ok
             - text
@@ -7365,41 +7369,52 @@ components:
             ok:
               type: boolean
               description: |
-                False when writes are stopped.
+                False when writes are stopped, or not known.
             writes:
               type: string
-              enum: [flowing, delayed, stopped]
+              nullable: true
+              enum: [flowing, delayed, stopped, null]
             pending-compaction-bytes:
               type: integer
+              nullable: true
               description: |
                 Bytes RocksDB estimates it has to compact, over every column family.
             delayed-write-rate:
               type: integer
+              nullable: true
               description: |
                 Bytes a second that writes are slowed to; 0 when they are not.
             running-compactions:
               type: integer
+              nullable: true
               description: |
                 Compactions running.
             running-flushes:
               type: integer
+              nullable: true
               description: |
                 Flushes of memory to files running.
             immutable-memtables:
               type: integer
+              nullable: true
               description: |
                 Tables in memory that are full and wait to be flushed, over every
                 column family.
             size-bytes:
               type: integer
+              nullable: true
               description: |
-                Bytes of the files of the database, over every column family.
+                Bytes of the table files that the database reads now, over every
+                column family (the files that only an old version still holds are
+                not counted).
             live-data-bytes:
               type: integer
+              nullable: true
               description: |
                 Bytes of those files that hold live data, as RocksDB estimates.
             background-errors:
               type: integer
+              nullable: true
               description: |
                 Errors of the work in the background since the database opened.
                 After one, RocksDB may refuse writes; the log of the server says

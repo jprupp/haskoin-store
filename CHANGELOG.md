@@ -394,6 +394,19 @@ that the node's `-rpcwhitelist` refused one of them.
   A call reads only properties that RocksDB keeps up to date or finds by
   a walk of the table files in memory; it no longer reads
   `rocksdb.stats`.
+- **The `database` section of `/health` says `null` for what RocksDB
+  does not give**, which the store wrote as 0 (`readStall` of
+  `Haskoin.Store.Database.Stalls`; the fields of `DatabaseHealth` are
+  `Maybe` in haskoin-core). A store that cannot read whether its writes
+  are stopped fails the check, with a text that says so; it does before
+  its first reading at start too, a few milliseconds. Any other number
+  that cannot be read decides nothing. `size-bytes` now counts the table
+  files that the database reads now (`rocksdb.live-sst-files-size`, a
+  counter: 6 microseconds for 3,000 files), and no longer the files that
+  only an old version holds (`rocksdb.total-sst-files-size`, which walks
+  every file of every version: 2.1 ms for 1,000 files in 1,001 versions,
+  measured on RocksDB 11). `/health` and `/dbstats` read RocksDB's
+  properties through one module, `Haskoin.Store.Database.Properties`.
 - **`POST /transactions` gives every transaction to the node**
   (`sendrawtransaction`, `Haskoin.Store.Web.Publish`), and answers what it
   said: 202 when it took it, 400 with its reason when it refused it, 500

@@ -97,6 +97,7 @@ library
       Haskoin.Store.Container.Valkey
       Haskoin.Store.Database.BlockIndex
       Haskoin.Store.Database.Merge
+      Haskoin.Store.Database.Properties
       Haskoin.Store.Database.Query
       Haskoin.Store.Database.Query.Pooled
       Haskoin.Store.Database.Query.Settled

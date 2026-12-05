@@ -1559,7 +1559,14 @@ when not delayed), and the work that explains it: `"running-compactions"`,
 to be flushed), `"size-bytes"` and `"live-data-bytes"` of the files, and
 `"background-errors"` since the database opened. RocksDB delays writes and
 then stops them when its compactions fall behind ([RocksDB](#rocksdb)).
-Only stopped writes fail the check, as the store then imports nothing. The
+Only stopped writes fail the check, as the store then imports nothing. A
+number that RocksDB does not give is `null`, never 0. A `"writes"` of
+`null`, which the store gives too before its first reading at start, fails
+the check: the store cannot tell whether it imports blocks. Any other
+`null` decides nothing. `"size-bytes"` counts the table files that the
+database reads now (`rocksdb.live-sst-files-size`): before 3.0.0 it also
+counted those that only an old version still held, a property that walks
+every file of every version, and costs more the more files there are. The
 store logs a warning when writes are delayed or stopped and a line when
 they recover.
 
@@ -1828,10 +1835,11 @@ Read it in this order:
    `"unlimited"` (see [RocksDB](#rocksdb)).
 
 A call reads some fifteen properties of each column family, and eight of
-the whole database. All but three answer at once from what RocksDB keeps up to date; the table
-readers, the live data and the size of the files walk the list of the
-table files in memory, with no read of a file. The endpoint is cheap
-enough to poll. It leaves out RocksDB's own report (`rocksdb.stats`),
+the whole database. All but two answer at once from what RocksDB keeps up
+to date; the table readers and the live data walk the list of the table
+files in memory, with no read of a file: about 0.3 microseconds a file,
+0.9 ms for a column family of 3,000 files. The endpoint is cheap enough
+to poll. It leaves out RocksDB's own report (`rocksdb.stats`),
 which is text with tables and histograms whose format changes with
 RocksDB. Before 3.0.0, `/dbstats` was that report in text.
 

@@ -67,14 +67,14 @@ packages:
 - completed:
     name: haskoin-core
     pantry-tree:
-      sha256: 90d90d43ab738635204448f2ff43e3a1b11cc43ade4acca12738d94955578cdf
+      sha256: f0c5c2f85d0dfc20fa7390db5df13a5ae0ee6b32f347d35084bccd8e8739128a
       size: 14519
-    sha256: f0dddf11234f42c2ae4829eca5678bdca0693953b97f9febe72f232bab54624d
-    size: 1137053
-    url: https://github.com/jprupp/haskoin-core/archive/46d22060eb9c4aa7f4e86c136ea97334002fbae2.tar.gz
+    sha256: 0c6cc401a13720d7db4cfcebfa219d48429e46a32d8f57db2ec4dacedc5f6237
+    size: 1138162
+    url: https://github.com/jprupp/haskoin-core/archive/9fb9887cb0803b675b1cb297b8390d4049df9608.tar.gz
     version: 4.0.0
   original:
-    url: https://github.com/jprupp/haskoin-core/archive/46d22060eb9c4aa7f4e86c136ea97334002fbae2.tar.gz
+    url: https://github.com/jprupp/haskoin-core/archive/9fb9887cb0803b675b1cb297b8390d4049df9608.tar.gz
 - completed:
     hackage: time-manager-0.4.2@sha256:18b4b2304eca880948a42e6bc677ae0a7fcba6afdef8522d0125f202bca19087,1550
     pantry-tree:

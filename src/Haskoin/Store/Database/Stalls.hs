@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
@@ -41,7 +42,20 @@
 -- RocksDB, which the C API of the binding does not have: a stall lasts
 -- minutes to hours, so a few seconds late is soon enough, and each poll is
 -- a few reads, for each column family, of counters that RocksDB keeps
--- anyway.
+-- anyway, and one walk of the list of the table files for the live data
+-- (@rocksdb.estimate-live-data-size@): 0.8 ms for a column family of 3,000
+-- files, measured on RocksDB 11. The size of the files is
+-- @rocksdb.live-sst-files-size@, which RocksDB keeps up to date: 6
+-- microseconds there. It was @rocksdb.total-sst-files-size@, the one
+-- property whose cost the documentation of RocksDB warns of: it walks the
+-- files of every version that a read or a compaction still holds, 0.16 ms
+-- for those 3,000 files in one version, and 2.1 ms for 1,000 files in
+-- 1,001 versions, and grows with both.
+--
+-- A property that RocksDB does not give is not known, and is said so
+-- ("Haskoin.Store.Database.Properties"): a store that cannot read whether
+-- its writes are stopped fails the check, and a number that cannot be read
+-- decides nothing.
 module Haskoin.Store.Database.Stalls
   ( -- * Background jobs
     defaultBackgroundJobs,
@@ -57,15 +71,15 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (TVar, atomically, readTVarIO, writeTVar)
 import Control.Monad (forM, forM_, forever)
-import Data.ByteString.Char8 qualified as BS8
-import Data.Maybe (fromMaybe)
+import Data.Bits (toIntegralSized)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Database.RocksDB (DB, Property (..), columnFamilies, getProperty, getPropertyCF)
-import Haskoin.Store.Log (LogLevel (..))
+import Data.Word (Word32, Word64)
+import Database.RocksDB (DB, Property (..))
 import Haskoin.Store.Data (DatabaseHealth (..), DatabaseWrites (..))
+import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
+import Haskoin.Store.Log (LogLevel (..))
 import System.Metrics.StatsD (Stats, newStatGauge, setGauge)
-import Text.Read (readMaybe)
 
 -- | Background jobs for RocksDB on a machine with this many cores: one a
 -- core, at least 2 and at most 16.
@@ -88,80 +102,89 @@ import Text.Read (readMaybe)
 defaultBackgroundJobs :: Int -> Int
 defaultBackgroundJobs cores = max 2 (min 16 cores)
 
--- | The state before the first poll: writes flowing, nothing pending or
--- running, an empty database.
+-- | The state before the first poll: nothing known. The check of the
+-- database fails until the first poll, which runs as soon as the watch
+-- starts: a store that has not read whether its writes are stopped cannot
+-- say that it imports blocks.
 noStall :: DatabaseHealth
 noStall =
   DatabaseHealth
-    { writes = WritesFlowing,
-      pendingCompaction = 0,
-      delayedWriteRate = 0,
-      compactions = 0,
-      flushes = 0,
-      memtables = 0,
-      size = 0,
-      liveData = 0,
-      errors = 0
+    { writes = Nothing,
+      pendingCompaction = Nothing,
+      delayedWriteRate = Nothing,
+      compactions = Nothing,
+      flushes = Nothing,
+      memtables = Nothing,
+      size = Nothing,
+      liveData = Nothing,
+      errors = Nothing
     }
 
 -- | Read the state of the database from RocksDB's properties. Those of a
--- column family are summed over all of them; the others are of the whole
--- database. A property that RocksDB does not give reads as 0.
-readStall :: DB -> IO DatabaseHealth
-readStall db = do
-  pendingCompaction <- summed "rocksdb.estimate-pending-compaction-bytes"
-  memtables <- summed "rocksdb.num-immutable-mem-table"
-  size <- summed "rocksdb.total-sst-files-size"
-  liveData <- summed "rocksdb.estimate-live-data-size"
-  stopped <- whole "rocksdb.is-write-stopped" :: IO Integer
+-- column family are summed over all of them, and not known when one of
+-- them does not give it; the others are of the whole database.
+--
+-- The state of the writes takes two properties: whether writes are
+-- stopped, and the rate that they are slowed to. It is not known when
+-- RocksDB does not say whether they are stopped, and when it says that
+-- they are not but not how much it slows them: flowing or delayed would
+-- be a guess.
+readStall :: Properties -> IO DatabaseHealth
+readStall ps = do
+  pendingCompaction <- summed ps (PropertyName "rocksdb.estimate-pending-compaction-bytes")
+  memtables <- narrow <$> summed ps (PropertyName "rocksdb.num-immutable-mem-table")
+  size <- summed ps (PropertyName "rocksdb.live-sst-files-size")
+  liveData <- summed ps (PropertyName "rocksdb.estimate-live-data-size")
+  stopped <- whole "rocksdb.is-write-stopped"
   delayedWriteRate <- whole "rocksdb.actual-delayed-write-rate"
-  compactions <- whole "rocksdb.num-running-compactions"
-  flushes <- whole "rocksdb.num-running-flushes"
+  compactions <- narrow <$> whole "rocksdb.num-running-compactions"
+  flushes <- narrow <$> whole "rocksdb.num-running-flushes"
   errors <- whole "rocksdb.background-errors"
-  let writes
-        | stopped /= 0 = WritesStopped
-        | delayedWriteRate /= 0 = WritesDelayed
-        | otherwise = WritesFlowing
+  let writes = case (stopped, delayedWriteRate) of
+        (Just s, _) | s /= 0 -> Just WritesStopped
+        (Just _, Just 0) -> Just WritesFlowing
+        (Just _, Just _) -> Just WritesDelayed
+        _ -> Nothing
   return DatabaseHealth {..}
   where
-    whole :: (Read a, Num a) => String -> IO a
-    whole name = number <$> getProperty db (PropertyName name)
-    summed :: (Read a, Num a) => String -> IO a
-    -- the default column family, then the others
-    summed name =
-      let p = PropertyName name
-       in fmap sum . forM (Nothing : map Just (columnFamilies db)) $ \cf ->
-            number <$> maybe (getProperty db p) (\c -> getPropertyCF db c p) cf
-    number :: (Read a, Num a) => Maybe BS8.ByteString -> a
-    number = fromMaybe 0 . (>>= readMaybe . BS8.unpack)
+    whole name = ps.number Nothing (PropertyName name)
+    -- a count that does not fit is not known either
+    narrow :: Maybe Word64 -> Maybe Word32
+    narrow = (>>= toIntegralSized)
 
 -- | What to log when the state of writes was the first and is now the
--- second: nothing while it stays the same, a warning when it gets worse,
--- and an info line when it gets better. A stall lasts long, and a line at
--- every poll would bury the rest of the log.
-stallNote :: DatabaseWrites -> DatabaseHealth -> Maybe (LogLevel, Text)
-stallNote before now
-  | now.writes == before = Nothing
-  | now.writes > before = Just (LevelWarn, worse)
-  | otherwise = Just (LevelInfo, better)
+-- second: nothing while it stays the same, a warning when it gets worse or
+-- can no longer be read, and an info line when it gets better or can be
+-- read again. From not known to flowing says nothing: that is the first
+-- poll of a store that starts. A stall lasts long, and a line at every
+-- poll would bury the rest of the log.
+stallNote :: Maybe DatabaseWrites -> DatabaseHealth -> Maybe (LogLevel, Text)
+stallNote before now = case (before, now.writes) of
+  (b, n) | b == n -> Nothing
+  (_, Nothing) -> Just (LevelWarn, "RocksDB does not say whether it stops or slows down writes")
+  (Nothing, Just WritesFlowing) -> Nothing
+  (Nothing, Just n) -> Just (LevelWarn, worse n)
+  (Just b, Just n)
+    | n > b -> Just (LevelWarn, worse n)
+    | otherwise -> Just (LevelInfo, better n)
   where
-    worse = case now.writes of
+    worse = \case
       WritesStopped -> "RocksDB stopped writes" <> behind <> hint
-      _ -> "RocksDB delays writes to " <> T.pack (show now.delayedWriteRate) <> " bytes/s" <> behind <> hint
-    better = case now.writes of
+      _ -> "RocksDB delays writes to " <> rate <> behind <> hint
+    better = \case
       WritesFlowing -> "RocksDB writes at full speed again" <> behind
-      _ ->
-        "RocksDB no longer stops writes, but delays them to "
-          <> T.pack (show now.delayedWriteRate)
-          <> " bytes/s"
-          <> behind
-    behind = ": " <> T.pack (show now.pendingCompaction) <> " bytes of compaction pending"
+      _ -> "RocksDB no longer stops writes, but delays them to " <> rate <> behind
+    rate = maybe "a rate not known" (\r -> T.pack (show r) <> " bytes/s") now.delayedWriteRate
+    behind = case now.pendingCompaction of
+      Just p -> ": " <> T.pack (show p) <> " bytes of compaction pending"
+      Nothing -> ": compaction pending not known"
     hint = "; more --background-jobs may help if the cores and disk have room"
 
 -- | Poll RocksDB every five seconds, forever: run it in a thread of its own.
 -- It keeps the latest state in the variable, logs the changes
 -- ('stallNote'), and sends the gauges @db.pending_compaction_bytes@ and
--- @db.write_delayed@ (0 flowing, 1 delayed, 2 stopped) to StatsD.
+-- @db.write_delayed@ (0 flowing, 1 delayed, 2 stopped) to StatsD; a gauge
+-- whose number is not known keeps the last one it had.
 watchStalls :: (LogLevel -> Text -> IO ()) -> Maybe Stats -> DB -> TVar DatabaseHealth -> IO ()
 watchStalls note stats db var = do
   gauges <- forM stats $ \s ->
@@ -170,10 +193,11 @@ watchStalls note stats db var = do
       <*> newStatGauge s "db.write_delayed" 0
   forever $ do
     before <- readTVarIO var
-    now <- readStall db
+    now <- readStall (properties db)
     atomically (writeTVar var now)
     forM_ (stallNote before.writes now) (uncurry note)
+    -- a gauge is left as it was when its number is not known
     forM_ gauges $ \(pendingG, writesG) -> do
-      setGauge pendingG (fromIntegral now.pendingCompaction)
-      setGauge writesG (fromEnum now.writes)
+      forM_ now.pendingCompaction (setGauge pendingG . fromIntegral)
+      forM_ now.writes (setGauge writesG . fromEnum)
     threadDelay 5000000

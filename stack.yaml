@@ -42,7 +42,7 @@ extra-deps:
   # released on Hackage, and put here in place of the commit, before this
   # package is released.
   - github: jprupp/haskoin-core
-    commit: 46d22060eb9c4aa7f4e86c136ea97334002fbae2
+    commit: 9fb9887cb0803b675b1cb297b8390d4049df9608
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every
