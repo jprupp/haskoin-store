@@ -208,7 +208,9 @@ oldBalances q = mapM (\a -> fromMaybe (zeroBalance a) <$> q.getBalance a)
 -- both, in any order and some twice, with addresses of no block.
 someAddresses :: Store -> Gen [Address]
 someAddresses s = do
-  let paid = nubOrd [a | (_, b) <- s.chain, tx <- b.txs, o <- tx.outputs, Right a <- [scriptToAddressBS btcRegTest o.script]]
+  let paid =
+        nubOrd
+          [a | (_, b) <- s.chain, tx <- b.txs, o <- tx.outputs, Right a <- [scriptToAddressBS btcRegTest o.script]]
       never = [PubKeyAddress (ripemd160 (B.singleton n)) | n <- [1 .. 20]]
   some <- sublistOf paid
   again <- sublistOf some
@@ -219,7 +221,12 @@ someAddresses s = do
 -- not, and outputs of no transaction, in any order.
 someOutpoints :: Store -> Gen [OutPoint]
 someOutpoints s = do
-  let outs = [OutPoint (txHash tx) (fromIntegral i) | (_, b) <- s.chain, tx <- b.txs, (i, _) <- zip [0 :: Int ..] tx.outputs]
+  let outs =
+        [ OutPoint (txHash tx) (fromIntegral i)
+        | (_, b) <- s.chain,
+          tx <- b.txs,
+          (i, _) <- zip [0 :: Int ..] tx.outputs
+        ]
       none = [OutPoint (txHash tx) 999 | (_, b) <- take 5 s.chain, tx <- b.txs]
   some <- sublistOf outs
   others <- sublistOf none
@@ -454,7 +461,8 @@ withStore go = withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       let db = withGenerations gens db0
       best <- maybe (fail "no best block") pure =<< Q.getBestBlock db
       top <- maybe (fail "no best block data") pure =<< Q.getBlock db best
-      go Store {db, node, fold = taken.height, best = top.height, chain, settledDir = settings.indexDir} `finally` closeGenerations gens
+      let store = Store {db, node, fold = taken.height, best = top.height, chain, settledDir = settings.indexDir}
+      go store `finally` closeGenerations gens
 
 -- | The store takes over from the bootstrap, and imports the blocks of the
 -- chain above its end height, without validation, with the places of

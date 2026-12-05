@@ -792,8 +792,9 @@ storeChainView db sourceBest = headerChainView best ownBest (layeredHeader db)
     ownBest =
       Q.getBestBlock db >>= \case
         Just h ->
-          Q.getBlock db h
-            >>= maybe (throwIO (userError "The store lacks its best block")) (\bd -> return (ChainHeader bd.header bd.height))
+          Q.getBlock db h >>= \case
+            Just bd -> return (ChainHeader bd.header bd.height)
+            Nothing -> throwIO (userError "The store lacks its best block")
         Nothing -> throwIO (userError "The database of the store has no best block")
 
 -- | A chain view from its best header, the best header of the store's own

@@ -543,7 +543,8 @@ known r pool hs = fst <$> knownAndSpent r pool hs
 -- ("Haskoin.Store.Database.Query.Settled"), and their spenders in the
 -- pool are then at hand, with no second question to the pool for each.
 -- A transaction whose outputs the pool does not spend is not in the map.
-knownAndSpent :: DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData, HashMap TxHash (IntMap.IntMap Spender))
+knownAndSpent ::
+  DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData, HashMap TxHash (IntMap.IntMap Spender))
 knownAndSpent _ _ [] = return (Map.empty, HashMap.empty)
 knownAndSpent r pool hs = do
   inPool <- zip hs <$> pool.bodies hs

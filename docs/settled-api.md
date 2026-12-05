@@ -98,6 +98,34 @@ its blocks whole: below the fold height, each block from the node's
 files, with its merkle root checked, some 660 blocks for one search by
 median time past.
 
+Measured with `haskoin-store-bench settled-reads measure STORE 5`
+(`bench/SettledReads.hs`), release build, `+RTS -N4`, on a made-up chain
+of regtest (`bootstrap-chain NODE 1500 200`, bootstrapped with a margin
+of 10, then `fold-prepare`): 1,491 settled blocks of up to 200
+transactions, about 80 kB each, and 9 in the tip layer. The median of
+five rounds, with the files in the memory of the system; the read calls
+are those of the process in the first round (`syscr` of
+`/proc/self/io`); a question to the pool is a round trip to Redis in a
+store. The searches are for the time of block 496.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `/block/time` (`lastAtOrBefore`) | 2.11 ms, 16 read calls | 0.14 ms, 2 read calls |
+| `firstAtOrAfter` | 1.88 ms, 15 read calls | 0.14 ms, 2 read calls |
+| `/block/mtp` (`firstMtpAtOrAfter`) | 50.7 ms, 363 read calls | 1.79 ms, 14 read calls |
+| `ancestor` | 0.14 ms, 3 read calls | 0.01 ms, 2 read calls |
+| 932 settled transactions by id | 69.5 ms, 5,933 read calls, 933 questions to the pool | 64.0 ms, 5,930 read calls, 1 question |
+| the same, raw | 33.1 ms, 2,802 read calls | 11.5 ms, 2,800 read calls |
+| 1,000 balances | 15.0 ms, 1,010 read calls | 7.1 ms, 1,010 read calls |
+| unspent outputs of 100 addresses | 3.0 ms, 282 read calls | 2.5 ms, 282 read calls |
+| 100 short ids | 0.7 ms, nothing answered | 25.5 ms, 784 read calls, all answered |
+
+A block of a real chain is 1 to 2 MB, not 80 kB: a search below the fold
+height read that much for each block that it read whole. The read calls
+left in a search are those of the database (the settled key, the best
+block). The reads by id gain little time here, where the pool is in
+memory: what they save is the round trips to Redis.
+
 How it is known: tested. `Haskoin.Store.SettledReadsSpec` holds the
 searches to the old ones, which it keeps: on 300 made-up chains whose
 times are in no order, some with heights missing, where a search by

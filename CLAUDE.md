@@ -140,6 +140,10 @@
 - The map costs about 260 bytes a block, a peak of 472 MB for a million
   blocks, measured on the release build with `+RTS -s` (with `-T` too,
   the report is silent).
+- A bootstrapped store with a tip layer and no node: in a test, `withStore`
+  of `SettledReadsSpec` (the regtest data, margin 125, then `follow`); to
+  measure, `haskoin-store-bench settled-reads bootstrap` on the files of
+  `bootstrap-chain`, then `bootstrap-chain fold-prepare`.
 - A store started on a bootstrap has no settled block in its database
   (`getSettled`) until `takeOver`, which runs after `startShared`: code
   of the start that needs it reads the hand-over (`startShared`).
