@@ -54,6 +54,7 @@ import Haskoin.Store.Node.Locate
     locateFiles,
   )
 import Haskoin.Store.Node.Shared (Shared, openShared, settledOf)
+import Haskoin.Store.Node.Spends (storeSpends)
 import Haskoin.Store.Node.Watch (describeWatchFailure, openWatchFolder)
 import Haskoin.Store.Startup (StartupError (..))
 import System.Directory (canonicalizePath)
@@ -134,7 +135,7 @@ startShared net shared settledFolder db = do
       getBlockFileVal db h
         >>= maybe (refuse "The database lacks the places of its settled block in the node's files") (return . pure)
         . fmap (settledOf h)
-  openShared folder reader settled >>= either (refuse . describeWatchFailure) return
+  openShared folder reader (storeSpends db) settled >>= either (refuse . describeWatchFailure) return
   where
     refuse :: String -> IO a
     refuse = throwIO . StartupError . T.pack

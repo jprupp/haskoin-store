@@ -98,10 +98,14 @@
 -- again: on a real network the node downloads the same blocks again after
 -- a crash. Since leftovers lie after what the present instance wrote, the
 -- node's own copy of a block is __the first copy in the order of the
--- files__. 'locate' gives that one, and the first undo record whose
--- checksum fits the block. This holds for a block that the node has, and
--- only for one: the caller says which it asks for ('Asked'). A block that
--- the node forgot has only leftovers, and its look changes no cursor.
+-- files__. 'locate' gives that one, and the first undo record of its file
+-- that is the block's: its checksum fits the block's parent, and its coins
+-- are the outputs that the block spends, as the store knows them
+-- ('Spends'). The checksum names the parent, not the block, so a sibling's
+-- record fits it too (@firstFit@). This holds for a block that the node
+-- has, and only for one: the caller says which it asks for ('Asked'). A
+-- block that the node forgot has only leftovers, and its look changes no
+-- cursor.
 --
 -- __Cursors.__ In each file, the end of the last record that 'locate'
 -- gave in this instance for a block that the node has ('HeldByNode') is
@@ -188,8 +192,9 @@
 --
 -- It checks no rule of the chain: a block is the bytes whose header has
 -- its hash, and an undo record the bytes whose checksum fits the block's
--- parent. It never writes in the folder and takes no lock. It does not
--- re-place a stale place: the caller decides.
+-- parent and whose coins are the outputs that its inputs spend. It never
+-- writes in the folder and takes no lock. It does not re-place a stale
+-- place: the caller decides.
 module Haskoin.Store.Node.Watch
   ( -- * The folder
     WatchFolder (..),
@@ -218,7 +223,11 @@ module Haskoin.Store.Node.Watch
     Located (..),
     NotYet (..),
     describeNotYet,
+    Spent (..),
+    Coin (..),
+    Spends,
     locate,
+    sameUndo,
 
     -- * What may be folded
     leftForGood,
@@ -236,11 +245,13 @@ module Haskoin.Store.Node.Watch
 where
 
 import Control.Exception (IOException, try)
-import Control.Monad (forM)
+import Control.Monad (forM, join)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Bytes.Get (getWord32be, getWord32le, runGetS)
 import Data.Bytes.Serial (deserialize)
+import Data.Functor ((<&>))
+import Data.Maybe (listToMaybe)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
@@ -256,7 +267,7 @@ import GHC.Records (HasField)
 import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader (..), blockHashToHex, headerHash)
 import Haskoin.Block.Merkle (buildMerkleRoot)
 import Haskoin.Network.Data (Network (..))
-import Haskoin.Transaction.Common (txHash)
+import Haskoin.Transaction.Common (OutPoint (..), Tx (..), TxIn (..), TxOut, txHash, txHashToHex)
 import Haskoin.Store.Attempt (Attempt, attempt, failWith, io, orFail, runAttempt)
 import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
@@ -267,9 +278,11 @@ import Haskoin.Store.NodeFiles
     UndoRecord (..),
     Walk (..),
     XorKey,
+    Utxo (..),
     blockRecords,
     checkFirstRecord,
     checkUndo,
+    decodeUndo,
     describeGenesisMismatch,
     recordsUpTo,
     undoRecords,
@@ -794,6 +807,11 @@ data NotYet
     -- there, or its bytes do not hash to it (a record that the node is
     -- writing, or other bytes since the walk), with what is wrong
     BlockNotWhole !Place !String
+  | -- | the block is at this place, an undo record of its file has a
+    -- checksum that fits its parent, and the store does not know the
+    -- output that this input spends, as of the parent, so nothing tells
+    -- whether the record is the block's or a sibling's ('Spends')
+    SpendsUnknown !Place !OutPoint
   deriving (Eq, Show)
 
 -- | A sentence that says why a block is not found yet.
@@ -802,6 +820,14 @@ describeNotYet hash = \case
   NotWritten -> "The node's files do not hold block " <> hex <> " yet."
   NoUndoYet place -> printf "Block %s is in block file %d, and its undo record is not written yet." hex place.file
   BlockNotWhole place why -> printf "Block %s at byte %d of block file %d: %s." hex place.offset place.file why
+  SpendsUnknown place op ->
+    printf
+      "Block %s is in block file %d, and the store does not know output %d of transaction %s, \
+      \which it spends, so it cannot tell its undo record from that of another block of its parent."
+      hex
+      place.file
+      op.index
+      (T.unpack (txHashToHex op.hash))
   where
     hex = T.unpack (blockHashToHex hash)
 
@@ -836,13 +862,19 @@ data Asked
 -- node may have written its own copy of the block over a leftover that a
 -- walk had read, at a place before the leftover's. That walk covers each
 -- byte once, since the cursors then move past it.
-locate :: WatchFolder -> Watch -> Asked -> BlockHash -> IO (Either WatchFailure (Watch, Either NotYet Located))
-locate folder watch asked hash = runAttempt $ do
-  first <- answerFor folder watch hash
+locate ::
+  WatchFolder ->
+  Spends ->
+  Watch ->
+  Asked ->
+  BlockHash ->
+  IO (Either WatchFailure (Watch, Either NotYet Located))
+locate folder spends watch asked hash = runAttempt $ do
+  first <- answerFor folder spends watch hash
   case first of
     Right located | not (vouched watch located.block located.undo) -> do
       checked <- walkGaps folder watch located
-      found <- answerFor folder checked hash
+      found <- answerFor folder spends checked hash
       pure (settle checked found)
     _ -> pure (settle watch first)
   where
@@ -896,19 +928,20 @@ walkGaps folder watch located = do
   pure (absorb watch blockWalks undoWalks)
 
 -- | What 'locate' answers for a block, from the records of the watch.
-answerFor :: WatchFolder -> Watch -> BlockHash -> Attempt WatchFailure (Either NotYet Located)
-answerFor folder watch hash = case firstCopy watch hash of
+answerFor :: WatchFolder -> Spends -> Watch -> BlockHash -> Attempt WatchFailure (Either NotYet Located)
+answerFor folder spends watch hash = case firstCopy watch hash of
   Nothing -> pure (Left NotWritten)
   Just (copies, place) -> do
     whole <- readWhole folder hash place
     case whole of
       Left why -> pure (Left (BlockNotWhole place why))
-      Right ()
+      Right block
         | hash == watch.genesis -> pure (Right (located copies place Nothing))
         | otherwise -> do
             let candidates = undoCandidates watch place.file (copies.txCount - 1)
-            fit <- firstFit folder copies.header.prev place.file candidates
-            pure (maybe (Left (NoUndoYet place)) (Right . located copies place . Just . (.place)) fit)
+            firstFit folder spends block place.file candidates <&> \case
+              Left op -> Left (SpendsUnknown place op)
+              Right fit -> maybe (Left (NoUndoYet place)) (Right . located copies place . Just . (.place)) fit
   where
     located copies place undo =
       Located {hash, parent = copies.header.prev, block = place, undo, txCount = copies.txCount}
@@ -927,32 +960,140 @@ undoCandidates watch number entries =
   where
     ofCount = Map.takeWhileAntitone (\k -> k.entries <= entries) . Map.dropWhileAntitone (\k -> k.entries < entries)
 
--- | The first of these undo records of a file whose checksum fits a block
--- of this parent.
-firstFit :: WatchFolder -> BlockHash -> Int -> [UndoRecord] -> Attempt WatchFailure (Maybe UndoRecord)
-firstFit _ _ _ [] = pure Nothing
-firstFit folder parent number candidates =
+-- | What the store knows of the outputs that a block spends, as of the
+-- block's parent: the parent's height, and for each output asked, in
+-- order, the coin, or 'Nothing' if the store does not have it on the
+-- parent's chain. 'Nothing' for a parent that the store does not have.
+--
+-- The store's database answers it ("Haskoin.Store.Node.Spends"). It must
+-- not answer with an output made on another branch: a block's undo record
+-- is told from a sibling's by these coins.
+type Spends = BlockHash -> [OutPoint] -> IO (Maybe Spent)
+
+-- | The parent's height, and the coins of the outputs asked ('Spends').
+data Spent = Spent
+  { height :: !Word32,
+    coins :: ![Maybe Coin]
+  }
+
+-- | An output that a block spends, as the store holds it: the output, and
+-- the height of the block that made it and whether a coinbase did, where
+-- the store holds them. The coins that a block spent are kept in its
+-- transactions with their amounts and scripts only (@Prev@).
+data Coin = Coin
+  { output :: !TxOut,
+    made :: !(Maybe (Word32, Bool))
+  }
+  deriving (Eq, Show)
+
+-- | The first of these undo records of a file that is the block's: its
+-- checksum fits the block's parent, and each of its coins is the output
+-- that the input it stands for spends, with its height and whether a
+-- coinbase made it where the store holds them (@Coin@). 'Left' with an
+-- output that the store does not know,
+-- once a record fits the checksum: no record can then be told.
+--
+-- The checksum alone does not tell. Bitcoin Core and Bitcoin Cash Node
+-- hash the parent's hash and the undo data (@WriteBlockUndo@), so every
+-- block of one parent has a record whose checksum fits: after a
+-- reorganisation between two such blocks, the stale one's record, written
+-- first, came first in the file, and a block with as many transactions
+-- was given its sibling's coins. Records that are the same bytes are the
+-- same coins, and the first of them is taken: the first copy, which the
+-- node writes before any leftover of a past instance.
+--
+-- The outputs are asked for once, when the first record fits the
+-- checksum, and only those that the block does not make itself.
+firstFit ::
+  WatchFolder ->
+  Spends ->
+  Block ->
+  Int ->
+  [UndoRecord] ->
+  Attempt WatchFailure (Either OutPoint (Maybe UndoRecord))
+firstFit _ _ _ _ [] = pure (Right Nothing)
+firstFit folder spends block number candidates =
   readFolder . withNodeFile folder.blocks UndoFile number $ \file ->
-    let go = \case
-          [] -> pure Nothing
-          record : rest ->
-            NodeFiles.readUndo folder.blocks.key file record.place parent >>= \case
-              Right _ -> pure (Just record)
-              Left _ -> go rest
-     in go candidates
+    let go _ [] = pure (Right Nothing)
+        go known (record : rest) =
+          NodeFiles.readUndo folder.blocks.key file record.place block.header.prev >>= \case
+            Left _ -> go known rest
+            Right bytes -> do
+              spent <- maybe (spentBy spends block) pure known
+              case spent of
+                Left op -> pure (Left op)
+                Right expected
+                  | undoMatches folder.blocks.network expected bytes -> pure (Right (Just record))
+                  | otherwise -> go (Just spent) rest
+     in go Nothing candidates
+
+-- | The coins that the inputs of a block spend, one list for each
+-- transaction but the coinbase, as its undo record holds them: those of
+-- the outputs that the block makes, then those that the store knows as of
+-- the parent ('Spends'). 'Left' with an output that the store does not
+-- know: nothing stands in for it.
+spentBy :: Spends -> Block -> IO (Either OutPoint [[Coin]])
+spentBy spends block = case drop 1 block.txs of
+  [] -> pure (Right [])
+  spending ->
+    let inputs = [[i.outpoint | i <- tx.inputs] | tx <- spending]
+        inBlock = Map.fromList [(txHash tx, (n, tx)) | (n, tx) <- zip [0 :: Int ..] block.txs]
+        outside = Set.toList (Set.fromList [op | op <- concat inputs, not (Map.member op.hash inBlock)])
+     in spends block.header.prev outside <&> \case
+          Nothing -> case outside <> concat inputs of
+            op : _ -> Left op
+            [] -> Right (map (const []) spending)
+          Just spent ->
+            let known = Map.fromList (zip outside spent.coins)
+                coin op = case Map.lookup op.hash inBlock of
+                  Just (n, tx) -> do
+                    output <- listToMaybe (drop (fromIntegral op.index) tx.outputs)
+                    Just Coin {output, made = Just (spent.height + 1, n == 0)}
+                  Nothing -> join (Map.lookup op known)
+                need op = maybe (Left op) Right (coin op)
+             in mapM (mapM need) inputs
+
+-- | Whether undo data, its checksum taken off, holds these coins, one list
+-- for each transaction but the coinbase. The height and the coinbase flag
+-- are compared where both the store and the record hold them: a record
+-- written by a node before 0.15 kept the height only with the last output
+-- of a transaction, and has 0 for the others.
+undoMatches :: Network -> [[Coin]] -> ByteString -> Bool
+undoMatches net expected bytes = case decodeUndo net bytes of
+  Left _ -> False
+  Right coins -> sameLength coins expected && and (zipWith sameTx coins expected)
+  where
+    sameTx got want = sameLength got want && and (zipWith sameCoin got want)
+    sameCoin got want =
+      got.output == want.output && case want.made of
+        Just (height, coinbase) -> got.height == 0 || (got.height == height && got.coinbase == coinbase)
+        Nothing -> True
+    sameLength a b = length a == length b
+
+-- | Whether two undo records are the same bytes, both whole with a checksum
+-- that fits a block of this parent. Two blocks of one parent that spend
+-- the same coins have such records (twins): either is the undo data of
+-- both.
+sameUndo :: WatchFolder -> BlockHash -> Place -> Place -> IO Bool
+sameUndo folder parent a b = do
+  ra <- readFramed folder UndoFile a (a.size + checksumSize)
+  rb <- readFramed folder UndoFile b (b.size + checksumSize)
+  pure $ case (ra, rb) of
+    (Right x, Right y) -> x == y && either (const False) (const True) (checkUndo parent x)
+    _ -> False
 
 -- | Whether the block at a place decodes whole, with the hash expected and
 -- transactions that hash to the merkle root of its header. The header
 -- alone does not tell a block that the node is still writing: the bytes
 -- after it can be zeros that decode. The witnesses are not checked: the
 -- merkle root does not cover them.
-readWhole :: WatchFolder -> BlockHash -> Place -> Attempt WatchFailure (Either String ())
+readWhole :: WatchFolder -> BlockHash -> Place -> Attempt WatchFailure (Either String Block)
 readWhole folder hash place =
   readFolder . withNodeFile folder.blocks BlockFile place.file $ \file ->
     NodeFiles.readBlock folder.blocks.key file place hash >>= \case
       Left why -> pure (Left why)
       Right block
-        | buildMerkleRoot (map txHash block.txs) == Right block.header.merkle -> pure (Right ())
+        | buildMerkleRoot (map txHash block.txs) == Right block.header.merkle -> pure (Right block)
         | otherwise -> pure (Left "its transactions do not hash to the merkle root of its header")
 
 -------------------------------------------------------------------------------

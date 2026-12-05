@@ -145,6 +145,7 @@ library
       Haskoin.Store.Node.Locate
       Haskoin.Store.Node.Rpc
       Haskoin.Store.Node.Shared
+      Haskoin.Store.Node.Spends
       Haskoin.Store.Node.Topics
       Haskoin.Store.Node.Watch
       Haskoin.Store.NodeFiles
@@ -326,6 +327,7 @@ library integration
       Haskoin.Store.Integration.BlockWriter
       Haskoin.Store.Integration.Image
       Haskoin.Store.Integration.Node
+      Haskoin.Store.Integration.Spends
       Haskoin.Store.Integration.Temp
       Haskoin.Store.Integration.Valkey
       Haskoin.Store.Integration.Work
@@ -650,6 +652,7 @@ test-suite spec
       Haskoin.Store.Node.LocateSpec
       Haskoin.Store.Node.RpcSpec
       Haskoin.Store.Node.SharedSpec
+      Haskoin.Store.Node.SpendsSpec
       Haskoin.Store.Node.TopicsSpec
       Haskoin.Store.Node.WatchCostSpec
       Haskoin.Store.Node.WatchNodeSpec

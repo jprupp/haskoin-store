@@ -111,6 +111,17 @@
   for a block that the node has: a look for a forgotten one that moves the
   cursors hides the node's next blocks (`restartSpec` of `WatchSpec`, made
   with `rewindWriter`).
+- `locate` takes an undo record only if its coins are the outputs that
+  the block spends (`Spends`). Undo data made up with `writeRecords` gives
+  `SpendsUnknown` or `NoUndoYet` with the coins of a chain: pass
+  `madeSpends` (`WatchSpec`); for real blocks `folderSpends`, and
+  `writeSiblings` of `Integration.Spends` for siblings of one parent.
+- Haddock: `t'Coin'`, for a type and its constructor of one name in the
+  module, was still reported ambiguous by `haskell-dev docs`; `@Coin@`
+  passed. A type synonym of another module links as `'Spends'`, imported.
+- A probe that times a list of lazy results with `evaluate . length`
+  times the spine only: time the whole path that uses them (`storeSpends`
+  looked 3 times cheaper alone than inside `locate`).
 - `showingLog` of `SharedNodeSpec` prints the log without `Best block`
   lines, then the last 10 lines of all: the end shows twice, which is not
   a walk done twice.

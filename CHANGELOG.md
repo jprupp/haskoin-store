@@ -637,6 +637,33 @@ that the node's `-rpcwhitelist` refused one of them.
   plain `IO (Either e a)`.
 
 ### Fixed
+- **No wrong prevouts after a reorganisation between two blocks of one
+  parent of the same shape.** The checksum of an undo record in the
+  node's files is the hash of the parent's hash and of the undo data
+  (`WriteBlockUndo` of both nodes): it names the parent, not the block, so
+  the records of all the blocks of one parent with as many transactions
+  fit each of them. The store took the first that fit in the file. After a
+  reorganisation that the store had not followed block by block in the
+  same run (the stale block came and went between two walks, or the store
+  started again in between), that was the stale block's record, and the
+  reads that take a block's transactions from the node's files gave the
+  stale block's coins as the outputs spent: their amounts, scripts,
+  addresses and the fee. Now a record is the block's only if every coin of
+  it is the output that its input spends, amount, script, height and
+  coinbase flag, as the store's database holds them as of the parent
+  (`Haskoin.Store.Node.Spends`); an output that the store does not know
+  stops the follower as a record not written yet does, until the node or
+  its files change. Records of the same bytes, as those of two blocks of a
+  coinbase only, are twins: either is the block's, and the check at a
+  start of the store no longer warns that such a block moved (seen on
+  Bitcoin testnet4). A store that recorded a sibling's record for a block
+  of its tip layer mends it at its next start, with a warning that the
+  block moved; a settled block is not checked again, and only a new
+  bootstrap mends one. The bootstrap was never affected: it checks the
+  coins of every undo record against the outputs made. The look of a
+  block of 5,000 inputs costs 24 to 29 ms more when it is taken in, and
+  70 to 170 ms more in the check at a start, on the release build
+  (`docs/shared-files.md`, "Which undo record").
 - **`/blockchain/balance` keys addresses in the legacy form on every
   network of Bitcoin Cash when `cashaddr` is not true, not only on mainnet
   and the test networks.** `handleShortBal` compared the network with

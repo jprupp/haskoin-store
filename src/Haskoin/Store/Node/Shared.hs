@@ -92,6 +92,7 @@ import Haskoin.Store.Node.Watch
     Located (..),
     NotYet (..),
     Settled (..),
+    Spends,
     StampChange (..),
     Update (..),
     Watch (..),
@@ -104,6 +105,7 @@ import Haskoin.Store.Node.Watch
     durable,
     locate,
     readIndexStamp,
+    sameUndo,
     settleWatch,
     startWatch,
     updateWatch,
@@ -121,6 +123,9 @@ data Shared = Shared
   { folder :: !WatchFolder,
     -- | reads blocks at their places, as the database reader does
     reader :: !BlockReader,
+    -- | the coins that a block spends, as the store knows them, which tell
+    -- its undo record from a sibling's ('Spends')
+    spends :: !Spends,
     watch :: !(MVar Watch),
     -- | the starts of the node that updates saw, and whether the places of
     -- the tip layer were checked since the last one: none is durable until
@@ -144,8 +149,8 @@ settledOf hash val = Settled {hash, block = val.block, undo = val.undo}
 -- | Start the watch of a node's files, from the settled blocks given (the
 -- last one at least, for a store that has settled files): see
 -- 'startWatch'. A folder that was reindexed, replaced or cut fails here.
-openShared :: WatchFolder -> BlockReader -> [Settled] -> IO (Either WatchFailure Shared)
-openShared folder reader settled =
+openShared :: WatchFolder -> BlockReader -> Spends -> [Settled] -> IO (Either WatchFailure Shared)
+openShared folder reader spends settled =
   startWatch folder settled >>= \case
     Left failure -> pure (Left failure)
     Right started -> do
@@ -153,7 +158,7 @@ openShared folder reader settled =
       -- the places that the database recorded for the tip layer are not
       -- checked yet in this run of the store
       checked <- newIORef (0, False)
-      pure (Right Shared {folder, reader, watch, checked})
+      pure (Right Shared {folder, reader, spends, watch, checked})
 
 -- | An update of the watch, at an event of the node: the walk of what the
 -- node wrote since the last one. After a start of the node, the places of
@@ -247,7 +252,7 @@ placeOf self since hash =
     look = modifyMVar self.watch $ \w -> do
       starts <- startsSeen self
       let asked = if starts == since then HeldByNode else MaybeForgotten
-      locate self.folder w asked hash >>= \case
+      locate self.folder self.spends w asked hash >>= \case
         Left failure -> throwIO (SharedFailed failure)
         Right (w', found) -> pure (w', found)
 
@@ -352,7 +357,16 @@ data Recorded
   | -- | the watch finds it, and the database recorded no places for it:
     -- the genesis block of a new database, which the store writes itself
     Unrecorded !Located
-  | -- | the watch finds it at other places than those recorded
+  | -- | the watch finds it at the place recorded, and its undo record at
+    -- another place that holds the same bytes as the one recorded: a twin,
+    -- the record of a sibling of the same parent that spends the same
+    -- coins, which the node wrote first. Either is the block's undo data;
+    -- the place found is the first copy, which lies before any leftover of
+    -- a past instance of the node ('checkRecorded')
+    Twin !BlockFileVal !Located
+  | -- | the watch finds it at other places than those recorded: the
+    -- recorded ones no longer hold it, or hold a leftover of a past
+    -- instance of the node, or a record of other coins
     Moved !BlockFileVal !Located
   | -- | the watch does not find it
     Lost !NotYet
@@ -394,6 +408,17 @@ isDurable self val = do
 -- instance, which the node wrote over before a later flush. Any other is
 -- looked for ('placeOf', with its count): ask the node first, and check
 -- only the blocks that it has on its best chain. Throws t'SharedFailed'.
+--
+-- A recorded undo record that the look does not give, at the same place
+-- of the block, is a 'Twin' when it holds the same bytes as the one found:
+-- after a reorganisation between two blocks of one parent that spend the
+-- same coins (two blocks of a coinbase only, on a test network), each has
+-- a record of those bytes, and the look gives the first. Nothing moved,
+-- and the store says nothing; it takes the place found, the first copy,
+-- since the recorded one can be a leftover of a past instance of the node
+-- that the node is about to write over, as for a block. Until 2026-12-05
+-- a twin was 'Moved', with a warning at every start after such a
+-- reorganisation.
 checkRecorded :: Shared -> Int -> BlockHash -> Maybe BlockFileVal -> IO Recorded
 checkRecorded self since hash recorded = case recorded of
   Nothing -> look
@@ -409,7 +434,15 @@ checkRecorded self since hash recorded = case recorded of
             | ok && durable w val.block val.undo -> throwIO (SharedFailed (DurableMoved hash problem))
             | otherwise -> look
   where
-    look = compareRecorded recorded <$> placeOf self since hash
+    look =
+      compareRecorded recorded <$> placeOf self since hash >>= \case
+        Moved val located
+          | val.block == located.block,
+            Just u <- val.undo,
+            Just v <- located.undo ->
+              sameUndo self.folder located.parent u v <&> \same ->
+                if same then Twin val located else Moved val located
+        other -> pure other
 
 -- | Forget the blocks that the watch saw and that a test picks: those that
 -- the settled files now hold, after a fold.

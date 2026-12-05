@@ -28,6 +28,8 @@ The code:
   is safe;
 - `Haskoin.Store.Node.Shared`: the watch as the follower holds it, and a
   block read and checked at its place;
+- `Haskoin.Store.Node.Spends`: the coins that a block spends, which tell
+  its undo record from a sibling's;
 - `Haskoin.Store.Follower`: the walk, the check of the tip layer, and the
   fold that waits for a flush;
 - `Haskoin.Store.BlockFiles`: `BlockReader`, the only way to read a node's
@@ -222,9 +224,11 @@ When the node announces a new best block:
    files from the same number. It reads about 100 bytes a record, and each
    record once while the node runs: at the tip, one record.
 2. It **locates** the block: its first copy in the order of the files, and
-   the first undo record of the same file whose checksum fits the block.
-   A copy past what the node is known to have written in this instance is
-   walked again from there first (see below).
+   the first undo record of the same file that is the block's: its
+   checksum fits the block's parent, and its coins are the outputs that
+   the block spends (see "Which undo record" below). A copy past what the
+   node is known to have written in this instance is walked again from
+   there first (see below).
 3. If the block or its undo record is not there yet, the store is told
    why. A block that the node has on its chain is written before the node
    says so, so the follower stops, and looks again once the node's files
@@ -233,8 +237,85 @@ When the node announces a new best block:
 
 A block is the bytes whose header has its hash and whose transactions
 hash to the header's merkle root. An undo record is the bytes whose
-checksum fits the block's parent. Nothing else is checked: the node is
-the judge of the chain.
+checksum fits the block's parent and whose coins are the outputs that the
+block spends. Nothing else is checked: the node is the judge of the chain.
+
+### Which undo record
+
+The checksum of an undo record is the hash of the parent's hash and of
+the undo data (`WriteBlockUndo` of both nodes). It names the parent, not
+the block: every block of one parent has a record whose checksum fits
+it, as long as it has as many transactions. After a reorganisation
+between two such blocks, the node wrote the stale one's record first,
+and both records lie in the same file. Until 2026-12-05 the store took
+the first that fit. When it had not taken the stale block in during the
+same run (the block came and went between two walks, or the store started
+again in between), the block of the chain got its sibling's record, and
+the reads that take a block's transactions from the node's files gave the
+sibling's coins as the outputs spent: their values, scripts, addresses
+and the fee. The settled files keep the place that was recorded.
+
+Now a record is the block's only if every one of its coins is the output
+that its input spends: the amount and the script, and the height and
+whether a coinbase made it, as the store holds them
+(`firstFit` of `Haskoin.Store.Node.Watch`). The outputs come from the
+store's database, as of the block's parent (`Haskoin.Store.Node.Spends`),
+and from the block itself for those that it makes:
+
+- **Taking a block in.** The follower takes back the blocks of the
+  branch that the node left before it looks for a block of the new one,
+  and looks for each block when its parent is the store's best block
+  (`Haskoin.Store.Follow`). So the coins that are unspent are those of
+  the parent's chain: an output made on the branch left is gone, and one
+  that the stale block spent is back. Every output that the block spends
+  is among them, in one read of the database.
+- **The check of a block of the tip layer**, at a start of the store or
+  to find a block that moved: the store took the block in, and the
+  outputs that it spends are spent. The store kept, with each
+  transaction, the outputs that its inputs spent, read from the unspent
+  coins when it took the block in: the view above. The input that spends
+  an output is in the spenders of the chain, and counts if its
+  transaction is in a block one above the parent, the block itself, the
+  only one of the store's chain at that height. Those kept outputs have
+  an amount and a script, and no height or coinbase flag: they are
+  compared without them. The settled blocks are never asked for: the
+  watch keeps no record below the settled block.
+
+An output that neither gives is unknown, and nothing stands in for it:
+the record is not told (`SpendsUnknown`), and the follower stops as for
+an undo record that is not written yet. It looks again only when the
+node's files or its best block change ([node.md](node.md), "What stops
+the store"), so it cannot loop. A store whose database lacks an output
+of its own chain is broken, and stays stopped with the reason on
+`/health` until it is bootstrapped again.
+
+Two records of the same bytes, as those of two blocks of a coinbase only
+on a test network, are twins: either is the undo data of both, and the
+store takes the first copy, which lies before any leftover of a past
+instance of the node, as it does for a block. At a start of the store, a
+recorded record that is the twin of the one found is mended without a
+word (`Twin` of `Haskoin.Store.Node.Shared`); before, the store warned
+that the block had moved.
+
+A store that recorded a sibling's record for a block of its tip layer
+mends it at its next start: the check finds the block's own record and
+warns that the block moved. A settled block is not checked again: only a
+new bootstrap mends it. The bootstrap was never affected: it checks the
+coins of every undo record against the outputs made
+([bootstrap.md](bootstrap.md), "What is checked, and what is trusted").
+Both nodes have the same checksum, so both chains were exposed.
+
+What it costs, measured on the release build on a block of 5,000 inputs
+that each spend an output of another transaction (425 kB), on a loaded
+machine: the look of the block took 95 to 128 ms with its coins given at
+no cost; the read of the coins adds 24 to 29 ms when the block is taken
+in (one multi-get of the unspent coins), and 70 to 170 ms in the check
+at a start (the spenders and the transactions of the block). The import
+of such a block took 140 to 255 ms, and reads the same unspent coins
+again for its own writes: the two reads are not shared, since the second
+is a tenth of the take-in of a block at most, and sharing it would tie
+the watch, which the tests feed from block files, to the importer's
+batch.
 
 The node's files are masked on Bitcoin Core (`blocks/xor.dat`, a key that
 turns with the offset), and framed with a magic of their own on Bitcoin
@@ -406,6 +487,9 @@ repaired in silence: it needs a new bootstrap.
 | Nothing is durable before an update after it was given and a flush of the same instance | tested (`WatchSpec`) |
 | A leftover that a walk read and the node wrote its own copy over is walked again before a place is given | tested (`WatchSpec`) |
 | After a start of the node and a look for a forgotten block whose leftover is still there, a new block is found where the node writes it: at the start of the leftovers, over one in their middle, across two, with undo records of another size, from the start of a later file | tested with the test writer (`WatchSpec`); each case fails when the look moves the cursors |
+| Blocks of one parent of the same shape, whose undo records all fit each one's checksum, each get their own record, whatever their number, the coins they spend and the order asked; twins get the first copy | tested, and sampled over random sets of siblings (`WatchSpec`, "blocks of one parent of the same shape") |
+| At a start of the store, a block whose record comes after a stale sibling's holds its places; a twin record is a `Twin`, not `Moved`; a record that is gone is still `Moved` | tested (`SharedSpec`) |
+| The outputs that tell the records are those of the parent's chain, through a reorganisation: the branch left gives none, the stale block's spent outputs are found, and so are those that the block spent once the store took it in | tested on a database (`SpendsSpec`) |
 | Within an instance a node only appends, and truncates only unused room | read in the sources of both nodes |
 | Following blocks that no flush covers costs time linear in their count | tested (`WatchCostSpec`) |
 | The watch holds only the blocks and undo records written after the settled block, whatever the records before it, and starts and follows in time that does not grow with them | tested on 20,000 records (`WatchCostSpec`) |
@@ -470,6 +554,7 @@ passed since the node started. Any other block is located:
 | at its recorded places | nothing |
 | and the database recorded no places for it: the genesis block of a new database, which the store writes itself | reads it there, checks it, writes its places, and logs them |
 | at other places | reads it there, checks it, writes its new places, and logs a warning that names the block, its old places and its new ones |
+| at its recorded block place, with an undo record that holds the same bytes as the recorded one (twins, "Which undo record") | writes its new places, and says nothing |
 | nowhere | stops following, until a walk finds the files right |
 
 A block's transactions in the database are of the block, not of a file,
@@ -549,7 +634,7 @@ these stops the following, logs an error, and fails `/health` by its
 | A file is shorter than its durable records (`FileShrank`) | an update | a new bootstrap |
 | The node started again (`Reopened`) | an update | nothing stops: the tip layer is checked, as above |
 | The bytes at a block's place are not the block: another hash, or transactions that do not hash to its Merkle root | reading a block to take in, or one that moved | a walk finds the files right, made once the files or the node's best block changed |
-| No undo record whose checksum fits the block is in its file | locating a block to take in | the same |
+| No undo record of the block is in its file: none whose checksum fits it, or the store does not know an output that the block spends, as of its parent (`SpendsUnknown`) | locating a block to take in | the same |
 | A block of the tip layer that the node has is not in its files | the check of the tip layer | the same |
 | The node's files or its block index cannot be read | an update | a walk can read them, made at the node's next best block or a new session of the link |
 

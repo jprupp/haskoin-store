@@ -1452,6 +1452,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Node.Locate` | Where the block files of the store's node are, and whether the store can read them: the rule, pure, and the check of a folder |
 | `Haskoin.Store.Node.Watch` | The watch of a node's files: where each block is, and when its place is durable, from the stamps of the node's block index |
 | `Haskoin.Store.Node.Shared` | The watch as the follower holds it: a block read and checked in the node's files, the places that moved, what may be folded |
+| `Haskoin.Store.Node.Spends` | The coins that a block spends, as the store's database holds them as of the block's parent: what tells the block's undo record in the node's files from a sibling's |
 | `Haskoin.Store.Manager.Files` | Where a store reads its blocks, decided at its start, and the start of the watch |
 | `Haskoin.Store.Logic` | The rules that import and revert blocks, which check nothing of the chain |
 | `Haskoin.Store.Database.Writer` | A batch of writes, with its read cache and its reads ahead |

@@ -132,7 +132,9 @@ follow :: ChainWriter -> WatchFolder -> Watch -> Block -> IO Watch
 follow writer folder w block = do
   _ <- writeRecords writer block (Just [])
   u <- orFail =<< updateWatch folder w
-  found <- orFail =<< locate folder u.watch HeldByNode (headerHash block.header)
+  -- a block of a coinbase only spends no coin, and nothing is asked
+  let spends _ _ = fail "a block of a coinbase only asked for the coins it spends"
+  found <- orFail =<< locate folder spends u.watch HeldByNode (headerHash block.header)
   case found of
     (w', Right _) -> pure w'
     (_, Left notYet) -> fail (describeNotYet (headerHash block.header) notYet)

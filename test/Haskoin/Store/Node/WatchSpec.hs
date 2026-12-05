@@ -45,6 +45,7 @@ import Haskoin.Block.Common (BlockHash (..), blockHashToHex, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter (ChainWriter, newChainWriter, rewindWriter, writeRecords, writerPlace)
+import Haskoin.Store.Integration.Spends (folderSpends, writeSiblings)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..), blockRecordBytes, diskMagic, unmask, xorKey)
@@ -54,7 +55,7 @@ import System.Directory (createDirectory, removeFile, renameFile)
 import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
-import Test.QuickCheck (choose, counterexample, elements, forAll, ioProperty)
+import Test.QuickCheck (choose, counterexample, elements, forAll, ioProperty, shuffle, vectorOf)
 import Text.Printf (printf)
 
 spec :: Spec
@@ -65,6 +66,7 @@ spec = do
   placeSpec
   durableSpec
   staleSpec
+  siblingsSpec
   restartSpec
   settledSpec
   replacedSpec
@@ -110,17 +112,26 @@ updated folder watch = orFailWith =<< updateWatch folder watch
 
 -- | An update, then each block located.
 follow :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
-follow folder watch hashes = do
-  u <- updated folder watch
-  locateAll folder u.watch hashes
+follow folder = followWith (folderSpends folder.blocks) folder
 
--- | Each block located, without an update.
+-- | 'follow' with the coins of made-up blocks, or others.
+followWith :: Spends -> WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+followWith spends folder watch hashes = do
+  u <- updated folder watch
+  locateAllWith spends folder u.watch hashes
+
+-- | Each block located, without an update, with the coins of the blocks
+-- of the files.
 locateAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
-locateAll folder watch hashes = go watch hashes []
+locateAll folder = locateAllWith (folderSpends folder.blocks) folder
+
+-- | 'locateAll' with the coins of made-up blocks, or others.
+locateAllWith :: Spends -> WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+locateAllWith spends folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
     go w (h : hs) done = do
-      (w', answer) <- orFailWith =<< locate folder w HeldByNode h
+      (w', answer) <- orFailWith =<< locate folder spends w HeldByNode h
       go w' hs (answer : done)
 
 -- | A block hash of the regtest data.
@@ -299,6 +310,7 @@ growSpec = describe "a folder that the node writes" $ modifyMaxSuccess (const 25
               Left (NoUndoYet p) -> Just p == Map.lookup h truth.blocks && b.offset + b.size <= cut
               Left NotWritten -> b.offset + 80 > cut || b.offset + b.size > cut
               Left (BlockNotWhole _ _) -> b.offset + b.size > cut
+              Left (SpendsUnknown _ _) -> False
           | ((h, b), answer) <- zip inFile answers
           ]
   it "finds no undo record cut at any byte of the last undo file" $ do
@@ -482,22 +494,86 @@ data Layout = Layout
     fileSize :: !Int
   }
 
--- | The bytes a made-up block adds to its coinbase, and the coins that
--- its undo record holds for its one other transaction: the size of its
--- record in the block file and in the undo file.
+-- | The bytes a made-up block adds to its coinbase, and the inputs of its
+-- one other transaction, each of which spends a made-up coin
+-- ('madeSpends'): the size of its record in the block file and in the
+-- undo file.
 data Shape = Shape !Int !Int
 
 -- | A block of a shape on a parent, told from the others by a tag, with
 -- its undo data.
 madeBlock :: BlockHeader -> Word32 -> Shape -> (Block, [[Utxo]])
 madeBlock parent tag (Shape pad coins) =
-  (Block header [coinbase, spend], [replicate coins coin])
+  (Block header [coinbase, spend], [replicate coins madeCoin])
   where
     coinbase = Tx 1 [TxIn nullOutPoint (encode tag) maxBound] [TxOut 5000000000 (B.replicate (pad + 1) 0x51)] [] 0
-    spend = Tx 1 [TxIn (OutPoint (TxHash (sha256 (encode tag) :: Hash256)) 0) "" maxBound] [TxOut 1 "\x51"] [] 0
-    coin = Utxo {output = TxOut 1000 "\x51", height = 1, coinbase = False}
+    spend = Tx 1 [TxIn (made k) "" maxBound | k <- [1 .. coins]] [TxOut 1 "\x51"] [] 0
+    made k = OutPoint (TxHash (sha256 (encode (tag, k)) :: Hash256)) 0
     merkle = either (error "no merkle root") id (buildMerkleRoot [txHash coinbase, txHash spend])
     header = BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits tag
+
+-- | The coin that each input of a made-up block spends.
+madeCoin :: Utxo
+madeCoin = Utxo {output = TxOut 1000 "\x51", height = 1, coinbase = False}
+
+-- | The coins of made-up blocks, which spend outputs that no block made:
+-- each is 'madeCoin'.
+madeSpends :: Spends
+madeSpends _ ops = pure (Just Spent {height = 1, coins = map (const (Just coin)) ops})
+  where
+    coin = Coin {output = madeCoin.output, made = Just (madeCoin.height, madeCoin.coinbase)}
+
+-- | The watch of a folder of siblings ('writeSiblings'), and each sibling
+-- with its places.
+withSiblings :: [Int] -> (FilePath -> WatchFolder -> Watch -> [(BlockHash, BlockFileVal)] -> IO a) -> IO a
+withSiblings spent action =
+  withSystemTempDirectory "haskoin-store-watch-siblings-" $ \dir -> do
+    made <- writeSiblings dir spent
+    folder <- orFailWith =<< openWatchFolder btcRegTest dir (dir </> "index")
+    watch <- started folder []
+    action dir folder watch made
+
+-- | Blocks of one parent with as many transactions, whose inputs have the
+-- same shape: the checksum of each one's undo record fits every one of
+-- them, and only the coins tell them.
+siblingsSpec :: Spec
+siblingsSpec = describe "blocks of one parent of the same shape" $ do
+  it "each get their own undo record, not that of a stale sibling before it in the file" $
+    -- the stale block spends the output of 1000 satoshis, the block of the
+    -- chain that of 2000
+    withSiblings [0, 1] $ \_ folder watch made -> case made of
+      [(_, stale), (hash, own)] -> do
+        (_, answers) <- follow folder watch [hash]
+        map (fmap (.undo)) answers `shouldBe` [Right own.undo]
+        stale.undo `shouldNotBe` own.undo
+      _ -> fail "not two siblings"
+  it "are given the first of twin undo records, the same bytes" $
+    withSiblings [0, 0] $ \dir folder watch made -> case made of
+      [(_, first), (hash, own)] -> do
+        (_, answers) <- follow folder watch [hash]
+        map (fmap (.undo)) answers `shouldBe` [Right first.undo]
+        same <- (==) <$> traverse (undoBytesAt dir) first.undo <*> traverse (undoBytesAt dir) own.undo
+        same `shouldBe` True
+      _ -> fail "not two siblings"
+  modifyMaxSuccess (const 30) $
+    it "each get an undo record of their own bytes, whatever their number, coins and order in the file" $
+      forAll drawn $ \(spent, order) ->
+        ioProperty . withSiblings spent $ \dir folder watch made -> do
+          let asked = map (made !!) order
+          (_, answers) <- follow folder watch (map fst asked)
+          got <- forM answers $ \case
+            Right l -> traverse (undoBytesAt dir) l.undo
+            Left notYet -> fail (show notYet)
+          own <- forM asked $ \(_, val) -> traverse (undoBytesAt dir) val.undo
+          pure (counterexample (show (spent, order)) (got == own))
+  where
+    -- the output that each sibling spends, in the order of the file, and
+    -- the order in which they are asked for
+    drawn = do
+      n <- choose (2, 5)
+      spent <- vectorOf n (choose (0, 3))
+      order <- shuffle [0 .. n - 1]
+      pure (spent, order)
 
 -- | The layout made with the test writer, as the node and the store go
 -- through it: blocks flushed and settled; blocks of the past instance
@@ -525,7 +601,7 @@ restartAnswers askForgotten layout =
     flushedEnd <- writerPlace writer
     -- the past instance: the watch follows its blocks as the store does
     (_, old) <- writeShapes writer tip 2000 layout.forgotten
-    (w1, followed) <- follow folder watch0 (map fst old)
+    (w1, followed) <- followWith madeSpends folder watch0 (map fst old)
     map (fmap (.block)) followed `shouldBe` map (Right . (.block) . snd) old
     -- killed, and started again at its flush
     reopen dir
@@ -541,21 +617,21 @@ restartAnswers askForgotten layout =
     (_, late) <- writeShapes writer top 4000 rest
     let made = early <> late
     u5 <- updated folder w4
-    (_, answers) <- lookAll folder u5.watch (map fst made)
+    (_, answers) <- lookAll madeSpends folder u5.watch (map fst made)
     pure (zip answers (map snd made))
 
 -- | Each block looked for as the store looks for a block that the node
 -- has ("Haskoin.Store.Node.Shared", @placeOf@): 'locate', again after an
 -- update, and again after an update that walks again from the cursors
 -- ('deepen').
-lookAll :: WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
-lookAll folder watch hashes = go watch hashes []
+lookAll :: Spends -> WatchFolder -> Watch -> [BlockHash] -> IO (Watch, [Either NotYet Located])
+lookAll spends folder watch hashes = go watch hashes []
   where
     go w [] done = pure (w, reverse done)
     go w (h : hs) done = do
       (w', answer) <- look w h >>= again id h >>= again deepen h
       go w' hs (answer : done)
-    look w h = orFailWith =<< locate folder w HeldByNode h
+    look w h = orFailWith =<< locate folder spends w HeldByNode h
     again change h = \case
       (w, Left _) -> updated folder (change w) >>= \u -> look u.watch h
       answered -> pure answered
@@ -582,7 +658,7 @@ restartSpec = describe "a node started again over its leftovers" $ do
   let small = Shape 0 1
       layout =
         Layout {forgotten = replicate 6 small, new = replicate 4 small, written = 0, asked = 2, fileSize = 1000000}
-      ask folder w h = orFailWith =<< locate folder w MaybeForgotten h
+      ask folder w h = orFailWith =<< locate folder madeSpends w MaybeForgotten h
   it "finds a new block written at the start of the leftovers, after a reader asked for a forgotten block" $
     foundWhereWritten =<< restartAnswers ask layout
   it "finds a new block written over a forgotten one in the middle of the leftovers" $
@@ -621,7 +697,7 @@ settledSpec = describe "the records around the settled block" $ do
               }
       watch <- started folder [settled]
       filter (`Map.member` watch.seen) low `shouldBe` []
-      (_, answers) <- lookAll folder watch high
+      (_, answers) <- lookAll (folderSpends folder.blocks) folder watch high
       -- each block at its place, with an undo record of its bytes: the
       -- node's own, or that of a stale sibling of the same parent and the
       -- same undo data, which the node wrote first
@@ -660,7 +736,7 @@ settledSpec = describe "the records around the settled block" $ do
       watch <- started folder [Settled {hash = settledHash, block = settledVal.block, undo = settledVal.undo}]
       Map.keys watch.seen `shouldBe` [headerHash next.header]
       filter (`Map.member` watch.seen) (settledHash : map fst (early <> branch)) `shouldBe` []
-      (_, answer) <- orFailWith =<< locate folder watch HeldByNode (headerHash next.header)
+      (_, answer) <- orFailWith =<< locate folder madeSpends watch HeldByNode (headerHash next.header)
       -- the first copy, before the settled block, with the undo record
       -- written after the settled one's
       fmap (\l -> (l.block.offset < settledVal.block.offset, l.undo)) answer `shouldBe` Right (True, nextVal.undo)

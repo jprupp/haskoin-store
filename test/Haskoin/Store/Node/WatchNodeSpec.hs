@@ -26,6 +26,7 @@ import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, hexToBlockHash)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
+import Haskoin.Store.Integration.Spends (folderSpends)
 import Haskoin.Store.Node.Locate (Ask (..), Decision (..), SharedFolder (..), locateFiles)
 import Haskoin.Store.Node.Watch
 import Haskoin.Store.NodeFiles (Place (..))
@@ -182,7 +183,7 @@ locateAll folder watch hashes = go watch hashes []
           found -> pure found
         found -> pure found
       go w' hs (answer : done)
-    look w h = orFailWith =<< locate folder w HeldByNode h
+    look w h = orFailWith =<< locate folder (folderSpends folder.blocks) w HeldByNode h
 
 -- | The watch after an update.
 updated :: WatchFolder -> Watch -> IO Update

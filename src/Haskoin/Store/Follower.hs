@@ -532,6 +532,8 @@ checkTipLayer self shared = do
                 "is at",
                 placed <> ": its places are recorded."
               ]
+          -- the same undo data at another place: nothing to say
+          Twin _ located -> mend h height located (const (return ()))
           Moved was located -> mend h height located $ \placed ->
             say self LevelWarn . cs . unwords $
               [ "Block",

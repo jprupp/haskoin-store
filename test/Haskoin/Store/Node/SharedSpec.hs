@@ -27,6 +27,7 @@ import Haskoin.Store.Database.BlockIndex (blockFileOps, getRawBlock)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Database.Reader qualified as Reader
 import Haskoin.Store.Histories (openLayered)
+import Haskoin.Store.Integration.Spends (folderSpends, writeSiblings)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Database.RocksDB.Query (writeBatch)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
@@ -42,6 +43,7 @@ import Haskoin.Store.Node.Watch
     StampChange (..),
     Watch (..),
     WatchFailure (..),
+    WatchFolder (..),
     describeWatchFailure,
     openWatchFolder,
   )
@@ -215,6 +217,34 @@ spec = describe "The node's files shared by a store" $ do
     it "says that a block is lost, and why" $
       compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Left NotWritten)
         `shouldBe` Lost NotWritten
+  describe "checkRecorded after a reorganisation between blocks of one parent of the same shape" $ do
+    -- at a start of the store, nothing is vouched, and each block of the
+    -- tip layer is looked for again
+    let checkedIn spent action =
+          withSystemTempDirectory "haskoin-store-shared-siblings-" $ \dir -> do
+            made <- writeSiblings dir spent
+            withSharedIn dir $ \shared -> do
+              since <- startsSeen shared
+              action shared (\(h, val) -> checkRecorded shared since h (Just val)) made
+    it "holds the places of a block whose undo record comes after a stale sibling's" $
+      checkedIn [0, 1] $ \_ check made -> case made of
+        [_, block] -> check block `shouldReturn` Holds
+        _ -> fail "not two siblings"
+    it "says that twin undo records are twins, not that the block moved" $
+      checkedIn [0, 0] $ \_ check made -> case made of
+        [(_, first), block@(_, own)] ->
+          check block >>= \case
+            Twin was located -> (was, located.block, located.undo) `shouldBe` (own, own.block, first.undo)
+            other -> expectationFailure ("twins were not taken as twins: " <> show other)
+        _ -> fail "not two siblings"
+    it "still says that a block moved when its recorded undo record is gone" $
+      checkedIn [0, 1] $ \_ check made -> case made of
+        [_, (h, own)] -> do
+          let gone = BlockFileVal {block = own.block, undo = Just Place {file = 0, offset = 900000, size = 40}}
+          check (h, gone) >>= \case
+            Moved was located -> (was, located.block, located.undo) `shouldBe` (gone, own.block, own.undo)
+            other -> expectationFailure ("a lost undo record was not seen: " <> show other)
+        _ -> fail "not two siblings"
   describe "isDurable and settleWhere" $ do
     it "make a block foldable once an update followed it, the node flushed and the places were checked" $
       withShared $ \dir shared -> do
@@ -326,7 +356,7 @@ withSharedIn :: FilePath -> (Shared -> IO a) -> IO a
 withSharedIn dir action = do
   folder <- either (fail . describeWatchFailure) return =<< openWatchFolder btcRegTest dir (dir </> "index")
   reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
-  shared <- either (fail . describeWatchFailure) return =<< openShared folder reader []
+  shared <- either (fail . describeWatchFailure) return =<< openShared folder reader (folderSpends folder.blocks) []
   action shared `finally` closeBlockReader reader
 
 -- | The shared files of a new copy of the regtest folder.
