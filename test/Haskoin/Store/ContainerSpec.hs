@@ -24,7 +24,8 @@ module Haskoin.Store.ContainerSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar)
-import Control.Exception (IOException, bracket, finally, try)
+import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
+import Control.Exception (IOException, bracket, finally, fromException, try)
 import Control.Monad (forM_, forever, void, when)
 import Data.Aeson (Value (..))
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
@@ -70,6 +71,7 @@ import Network.Socket
     connect,
     defaultProtocol,
     getSocketName,
+    listen,
     socket,
     tupleToHostAddress,
   )
@@ -119,6 +121,25 @@ spec = do
 ownerVariable :: String
 ownerVariable = "HASKOIN_CONTAINER_OWNER"
 
+-- | A call to a server that never answers, stopped: the stop goes on to
+-- the thread, and is not made a failure of the call.
+rpcStops :: IO ()
+rpcStops =
+  bracket (socket AF_INET Stream defaultProtocol) close $ \s -> do
+    bind s (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+    listen s 1
+    port <- getSocketName s >>= \case
+      SockAddrInet p _ -> return p
+      other -> fail ("Not an address of IPv4: " <> show other)
+    manager <- newManager defaultManagerSettings
+    let url = "http://127.0.0.1:" <> show port <> "/"
+    call <- async (rpcCall manager url (RpcCredentials "u" "p") "getblockcount" [])
+    threadDelay 200000
+    cancel call
+    waitCatch call >>= \case
+      Left e -> fromException e `shouldBe` Just AsyncCancelled
+      Right r -> expectationFailure ("The call ended with " <> show r)
+
 -- | The variable that makes this program print what 'checkPodman' says.
 checkVariable :: String
 checkVariable = "HASKOIN_CONTAINER_CHECK"
@@ -128,6 +149,8 @@ everything = do
   describe "arguments" arguments
   describe "version file" versionFiles
   describe "judging Podman" judging
+  describe "the RPC client" $
+    it "lets a stop of its thread go on while it waits for an answer" rpcStops
   usable <- runIO podmanReady
   case usable of
     Left why -> it "runs containers" (pendingWith why)

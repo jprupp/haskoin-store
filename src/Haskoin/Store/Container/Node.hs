@@ -108,7 +108,6 @@ module Haskoin.Store.Container.Node
 where
 
 import Control.Concurrent.Async (Async)
-import Control.Exception (SomeException, try)
 import Control.Monad (unless)
 import Data.Aeson (Result (..), Value (..), eitherDecode, encode, fromJSON, object, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -152,7 +151,7 @@ import Haskoin.Store.Container.Image
     releaseOf,
     showVersion,
   )
-import Haskoin.Store.Exception (bracket, onException)
+import Haskoin.Store.Exception (bracket, onException, tryAny)
 import Haskoin.Util (encodeHex)
 import Network.HTTP.Client
   ( Manager,
@@ -788,8 +787,9 @@ rpcCall manager url creds m params = do
               requestBody = RequestBodyLBS (encode body),
               requestHeaders = [("Content-Type", "application/json")]
             }
-  try (httpLbs req manager) >>= \case
-    Left (e :: SomeException) -> return (Left (RpcUnreachable (T.pack (show e))))
+  -- a failure of the call is a value; a stop of the thread goes on
+  tryAny (httpLbs req manager) >>= \case
+    Left e -> return (Left (RpcUnreachable (T.pack (show e))))
     Right res -> do
       let status = statusCode (responseStatus res)
           raw = responseBody res
