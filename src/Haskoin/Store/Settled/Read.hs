@@ -453,13 +453,13 @@ keyOf generation address = addressToScriptBS address >>= generation.keyOf
 balance :: Generation -> Address -> IO (Either Failure (Maybe Balance))
 balance generation address = runLookup (balanceOf generation address)
 
--- | 'balance' for several addresses, in their order, looked up several at
--- once ('inParallel'): a list of balances read one after the other waited
--- for each read of the address files in turn.
+-- | 'Haskoin.Store.Settled.Read.balance' for several addresses, in their
+-- order, looked up several at once ('inParallel'): a list of balances read
+-- one after the other waited for each read of the address files in turn.
 balances :: Generation -> [Address] -> IO (Either Failure [Maybe Balance])
 balances generation addresses = runLookup (inParallel generation.index (balanceOf generation) addresses)
 
--- | The lookup of 'balance'.
+-- | The lookup of 'Haskoin.Store.Settled.Read.balance'.
 balanceOf :: Generation -> Address -> Lookup (Maybe Balance)
 balanceOf generation address = case keyOf generation address of
   Nothing -> pure Nothing

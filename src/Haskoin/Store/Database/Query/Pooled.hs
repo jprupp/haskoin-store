@@ -537,7 +537,7 @@ getManyTxBytes r pool hs = do
 known :: DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData)
 known r pool hs = fst <$> knownAndSpent r pool hs
 
--- | 'known', with what the one read of the pool said of the spenders of
+-- | @known@, with what the one read of the pool said of the spenders of
 -- the outputs of each transaction asked, by its hash, whether the pool or
 -- the database has it or not: those that neither has may be settled
 -- ("Haskoin.Store.Database.Query.Settled"), and their spenders in the
