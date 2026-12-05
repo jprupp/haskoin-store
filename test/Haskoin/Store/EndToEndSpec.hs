@@ -102,7 +102,7 @@ xkeyOf net kind = do
         childKey pub chain >>= (`childKey` i) >>= addrToText net . deriveFunction net DeriveNormal
 
 endToEnd :: NodeKind -> IO ()
-endToEnd kind = withPod (pod "end-to-end" containers) {readyWithin = 120} $ \p -> do
+endToEnd kind = withPod (nodePod "end-to-end" containers) $ \p -> do
   node <- nodeOf kind p
   waitRpc node
   ensureWallet node

@@ -106,7 +106,7 @@ import Network.Socket.ByteString (recv, sendAll)
 import System.FilePath ((</>))
 import System.Mem (performMajorGC)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), PodSpec (..), pod, withPod)
+import Test.Podman (ContainerSpec (..), withPod)
 
 spec :: Spec
 spec = do
@@ -608,7 +608,7 @@ onNode n Bed {pod = inPod, ..} = Bed {pod = inPod, node = n, ..}
 withTwoNodes :: NodeKind -> (Bed -> Node -> IO ()) -> IO ()
 withTwoNodes kind go = do
   let second = let c = nodeContainerAt 1 kind in c {command = c.command <> ["-addnode=127.0.0.1:18444"]}
-  withPod (pod "mirror-two" [redisContainer, nodeContainer kind, second]) {readyWithin = 120} $ \p -> do
+  withPod (nodePod "mirror-two" [redisContainer, nodeContainer kind, second]) $ \p -> do
     node <- nodeOf kind p
     other <- nodeAt 1 kind p
     mapM_ waitRpc [node, other]

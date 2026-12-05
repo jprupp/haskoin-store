@@ -30,6 +30,7 @@ module Haskoin.Store.Integration.Node
     Node (..),
     nodeContainer,
     nodeContainerAt,
+    nodePod,
     strangerContainer,
     nodeOf,
     nodeAt,
@@ -86,8 +87,11 @@ import Test.Podman
     ContainerSpec (..),
     Endpoint (..),
     Pod,
+    PodSpec (..),
+    Readiness (..),
     address,
     container,
+    pod,
     containerName,
     socketFolder,
     socketInside,
@@ -396,6 +400,33 @@ rpc node method params =
     Left e -> fail (T.unpack (method <> ": " <> describeRpcError e))
   where
     testUser = RpcConfig {endpoint = UnixEndpoint node.rpcSocket, credentials = UserPassword "test" (password "test")}
+
+-- | A pod of nodes and other containers, such as a Valkey, that is given
+-- to the tests once the sockets of the other containers accept
+-- connections, and not the sockets of the nodes: every test then waits
+-- for its node with 'waitRpc', which a node answers only once it has
+-- bound its RPC, its peer-to-peer port and its ZeroMQ sockets.
+--
+-- The readiness of 'Test.Podman.pod' would wait for each endpoint of a
+-- node too, and the RPC and the peer-to-peer port, which a bridge joins
+-- to sockets of the pod, are tried from inside the pod with a
+-- @podman exec@ at each look, and a @podman ps@ after each look that
+-- fails. Podman takes one such command at a time for all the tests of a
+-- run: with twenty processes, each took a second or two, and the start
+-- of a pod ten to twenty. A node that stops at once is then seen when
+-- 'waitRpc' gives up, with the logs of the pod, and not at once.
+nodePod :: String -> [ContainerSpec] -> PodSpec
+nodePod name cs =
+  (pod name cs)
+    { ready = [Accepts n | c <- cs, not (isNode c), Native n <- c.endpoints],
+      readyWithin = 120
+    }
+  where
+    -- a node has the endpoint of its RPC, whatever its number
+    isNode c = any rpcEndpoint c.endpoints
+    rpcEndpoint = \case
+      Bridged n _ -> take 3 n == "rpc"
+      _ -> False
 
 -- | Wait until the node answers RPC calls, for up to 90 seconds.
 waitRpc :: Node -> IO ()

@@ -118,7 +118,7 @@ spec = forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
 -- for a height of the past.
 withNode :: NodeKind -> (Pod -> Node -> IO ()) -> IO ()
 withNode kind go =
-  withPod (pod "bootstrap" [indexed]) {readyWithin = 120} $ \p -> do
+  withPod (nodePod "bootstrap" [indexed]) $ \p -> do
     node <- nodeOf kind p
     waitRpc node
     ensureWallet node

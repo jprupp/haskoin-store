@@ -319,7 +319,7 @@ withEnvAt ago kind go = do
   -- Valkey and the node in one pod, reached through sockets of the pod:
   -- tests that run at once each have their own, and no port of the
   -- machine is taken
-  let envPod = (pod "env" [redisContainer, nodeContainer kind]) {readyWithin = 120}
+  let envPod = nodePod "env" [redisContainer, nodeContainer kind]
   withPod envPod $ \p -> do
     let redisURL = Valkey.redisURL p
     writeOldKeys redisURL

@@ -70,7 +70,7 @@ sharedNode kind =
 
 crashTest :: NodeKind -> IO ()
 crashTest kind =
-  withPod (pod "watch" [sharedNode kind]) {readyWithin = 120} $ \p -> do
+  withPod (nodePod "watch" [sharedNode kind]) $ \p -> do
     node <- nodeOf kind p
     waitRpc node
     ensureWallet node

@@ -407,7 +407,7 @@ withChain ::
   String -> NodeKind -> [String] -> [ContainerSpec] -> (Pod -> Node -> FilePath -> FilePath -> IO a) -> IO a
 withChain named kind extra others go = withRamDir $ \dir -> do
   let c = sharedNode kind
-  withPod (pod named (c {command = c.command <> extra} : others)) {readyWithin = 120} $ \p -> do
+  withPod (nodePod named (c {command = c.command <> extra} : others)) $ \p -> do
     node <- nodeOf kind p
     waitRpc node
     blocks <- canonicalizePath node.blocks

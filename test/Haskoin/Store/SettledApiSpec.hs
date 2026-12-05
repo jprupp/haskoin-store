@@ -57,7 +57,7 @@ compareStores kind = do
   let net = nodeNetwork kind
       c = nodeContainer kind
       indexed = c {command = c.command <> ["-coinstatsindex=1"]}
-  withPod (pod "settled-api" [redisContainer, indexed]) {readyWithin = 120} $ \p ->
+  withPod (nodePod "settled-api" [redisContainer, indexed]) $ \p ->
     withPod (pod "settled-api-cache" [redisContainer]) {readyWithin = 60} $ \q -> do
       node <- nodeOf kind p
       waitRpc node

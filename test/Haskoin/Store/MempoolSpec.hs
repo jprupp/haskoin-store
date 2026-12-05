@@ -129,7 +129,7 @@ import System.Log.FastLogger (fromLogStr)
 import System.Mem (performMajorGC)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), containerName, pod, podman, withPod)
+import Test.Podman (ContainerSpec (..), Pod, containerName, podman, withPod)
 
 spec :: Spec
 spec = do
@@ -1408,7 +1408,7 @@ durable kind = c {tmpfs = [], command = map kept c.command}
 -- started with other options.
 withBedOf :: ContainerSpec -> NodeKind -> (Bed -> IO ()) -> IO ()
 withBedOf nodeSpec kind go =
-  withPod (pod "mempool" [redisContainer, nodeSpec]) {readyWithin = 120} $ \p -> do
+  withPod (nodePod "mempool" [redisContainer, nodeSpec]) $ \p -> do
     node <- nodeOf kind p
     waitRpc node
     ensureWallet node
