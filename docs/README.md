@@ -25,7 +25,7 @@ Read these four, in this order. Together they are the whole design.
 | [one-fleet.md](one-fleet.md) | Why does every store need Redis, and what do the stores of a fleet share? |
 | [tip-first.md](tip-first.md) | What happens to the mempool when a block arrives, and how is it checked? (`scripts/check-pool.sh`) |
 | [fleet-mempool.md](fleet-mempool.md) | How does a transaction get into the shared mempool, stay there, and leave? |
-| [mempool-mirror.md](mempool-mirror.md) | How does the keeper keep the pool equal to its node's mempool, with the double-spend proofs and the records that survive a loss of Redis, and how do we know? (`scripts/check-mirror.sh`) |
+| [mempool-mirror.md](mempool-mirror.md) | How does the keeper keep the pool equal to its node's mempool, with the double-spend proofs, after a loss of Redis or a crash of the node, and how do we know? (`scripts/check-mirror.sh`) |
 | [node.md](node.md) | How does a store follow my own node, through its RPC and its ZeroMQ socket, and when does it ask the node? |
 | [concurrency.md](concurrency.md) | What runs at the same time, who may change what, and why does nothing break? |
 | [coverage.md](coverage.md) | What must never happen in each part of the store, and is it held by a type, by a property, or neither? (`scripts/coverage.sh`) |

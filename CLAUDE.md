@@ -24,7 +24,7 @@
   longest share is about 33 s. More processes made each share slower and
   the run no shorter (32 tried); the run doubles when another suite runs
   at once. The largest sums: `MempoolSpec` 550 s, `MirrorNodeSpec` 300 s,
-  `Fleet.DecideSpec` 185 s (CPU and Valkey), `PoolKeptSpec` 150 s.
+  `Fleet.DecideSpec` 185 s (CPU and Valkey).
   `Haskoin.Store.IntegrationSpec` has its environments as groups at the
   top of the module, each chain in two, so that each runs in its own
   process; keep a new environment at the top too. Eight processes at once

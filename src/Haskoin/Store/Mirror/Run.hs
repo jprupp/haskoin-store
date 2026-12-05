@@ -58,16 +58,17 @@
 --   @Resubscribe@, which ends the session of the link
 --   ('awaitResubscribe'), and the link makes another.
 -- * __Add__: an offer to the pool
---   ('Haskoin.Store.Fleet.Member.memberOffer'), and a record of
---   the transaction in the store's database ("Haskoin.Store.Fleet.Records")
---   if the pool took it. The machine is told whether it did.
--- * __Remove__: a withdrawal from the pool, with what spends from it, and
---   the record deleted.
+--   ('Haskoin.Store.Fleet.Member.memberOffer'). The machine is told
+--   whether the pool took it.
+-- * __Remove__: a withdrawal from the pool, with what spends from it.
+--
+-- Nothing of the pool is kept in the store's own database: the node keeps
+-- its mempool, and after any loss the pool is mirrored from it again.
 --
 -- = The store's pool, as the machine sees it
 --
--- A reading lists what the store keeps: its records and the pool at the
--- fleet tip, each once. The fleet tip can be behind the keeper's own best
+-- A reading lists what the store keeps: the pool at the fleet tip. The
+-- fleet tip can be behind the keeper's own best
 -- block, while another store of the fleet has not taken a block yet. A
 -- transaction that the keeper's database has in a block, and the fleet
 -- tip does not, is then left out of what the store keeps: the node no
@@ -138,20 +139,17 @@ import Control.Concurrent.STM
     writeTVar,
   )
 import Control.Exception (finally, fromException)
+import Data.Functor ((<&>))
 import Control.Monad (forM, forever, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
 import Data.HashMap.Strict qualified as HashMap
-import Data.HashSet qualified as HashSet
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.Int (Int64)
 import Data.Maybe (isJust, isNothing)
 import Data.Serialize (encode)
 import Data.Text qualified as T
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Database.Redis qualified as R
-import Database.RocksDB qualified as RocksDB
 import Haskoin (BlockHash, OutPoint (..), Tx (..), TxHash, TxIn (..), nullOutPoint, txHash)
 import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), TxData (..), confirmed)
 import Haskoin.Store.Database.Query qualified as Q
@@ -171,12 +169,11 @@ import Haskoin.Store.Fleet.Member
     wayBetween,
   )
 import Haskoin.Store.Fleet.Proofs (ProofEntry, writeProofSet)
-import Haskoin.Store.Fleet.Records (Record (..), changeOps, readRecord, readRecords)
 import Haskoin.Store.Fleet.Redis (FleetKeys (..), TipMoved (..), poolWithdrawGone, poolWithdrawNow)
 import Haskoin.Store.Log (LogLevel (..), Logger, logAt)
 import Haskoin.Store.Mirror (Chain (..), Input (..), Kept (..), Listing (..), Output (..), Request (..))
 import Haskoin.Store.Mirror qualified as M
-import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sendBack, sequenceHeard)
+import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sequenceHeard)
 import Haskoin.Store.Node.Link (Heard (..), NodeLink)
 
 -- | What the runner needs.
@@ -199,16 +196,12 @@ data RunConfig = RunConfig
 data Job
   = JobRead !M.Req
   | JobFetch !M.Req ![TxHash]
-  | -- | the transactions to send back, and the ids of those whose body
-    -- the store no longer has, which are 'M.Unsent'
-    JobSend !M.Req ![Tx] ![TxHash]
   | JobProofs
 
 -- | What the node answered.
 data Answer
   = AnsListed !M.Req !PoolRead
   | AnsFetched !M.Req ![(TxHash, Maybe NodeTx)]
-  | AnsSent !M.Req ![(TxHash, M.Sent)]
   | AnsFailed !M.Req !T.Text
   | AnsProofs ![ProofEntry]
   | AnsProofsFailed !T.Text
@@ -438,10 +431,6 @@ worker r = forever $ do
   said <- case job of
     JobRead q -> answered q (AnsListed q <$> readPool r.config.link chain)
     JobFetch q ids -> answered q (AnsFetched q <$> fetchTxs r.config.link ids)
-    JobSend q txs missing ->
-      answered q $ do
-        sent <- sendBack r.config.link chain txs
-        return (AnsSent q (sent <> [(h, M.Unsent) | h <- missing]))
     JobProofs -> either (AnsProofsFailed . T.pack . show) AnsProofs <$> tryAny (proofList r.config.link)
   atomically (writeTQueue r.answers said)
   where
@@ -704,10 +693,8 @@ askProofs r st
       atomically (writeTQueue r.jobs JobProofs)
       return st {proofsOut = True, proofsAgain = False}
 
--- | A move of the fleet tip. While the store keeps the pool, its records
--- follow the pool: what the blocks confirmed leaves them, and what a
--- reorganisation gave back to the pool enters them. Then the machine is
--- told.
+-- | A move of the fleet tip, told to the machine while the store keeps the
+-- pool: back if the blocks between abandoned any, or cannot be read.
 fleetMoved :: Runner -> Loop -> Maybe BlockHash -> Maybe BlockHash -> IO Loop
 fleetMoved r st old new = do
   keeps <- readTVarIO r.keeping
@@ -717,12 +704,7 @@ fleetMoved r st old new = do
     (Nothing, Just _) -> feed r st (StoreMoved M.Forward)
     (Just o, Just n) ->
       tryAny (wayBetween m.views m.db (Just o) n) >>= \case
-        Right (Way b) -> do
-          now <- seconds
-          let gone = [txHash td.tx | td <- b.added]
-              back = [(td.tx, now) | td <- b.abandoned, not (coinbase td.tx)]
-          RocksDB.write m.db.db (changeOps back gone)
-          feed r st (StoreMoved (if b.reorganised then M.Back else M.Forward))
+        Right (Way b) -> feed r st (StoreMoved (if b.reorganised then M.Back else M.Forward))
         Right _ -> feed r st (StoreMoved M.Back)
         Left e -> do
           say r LevelWarn ("The way between two tips of the fleet could not be read: " <> T.pack (show e))
@@ -757,19 +739,6 @@ answer r st = \case
         say r LevelWarn ("The mirror could not read what the store keeps: " <> T.pack (show e))
         feed r st (Failed q)
   AnsFetched q got -> feed r st (Fetched q got)
-  AnsSent q got -> do
-    let count outcome = length [() | (_, o) <- got, o == outcome]
-        unsent = count M.Unsent
-    unless (null got) . say r LevelInfo $
-      T.unwords
-        [ "The node was given back",
-          T.pack (show (length got - unsent)),
-          "transactions that the store keeps and it lacked, and refused",
-          T.pack (show (count M.Refused)) <> ";",
-          T.pack (show unsent),
-          "more were not sent: the store no longer has them"
-        ]
-    feed r st (SentBack q got)
   AnsFailed q why -> do
     say r LevelWarn ("A request of the mirror to the node failed: " <> why)
     feed r st (Failed q)
@@ -784,64 +753,30 @@ answer r st = \case
   where
     m = r.config.member
 
--- | What the store keeps, for a reading: its records and the pool at the
--- fleet tip, each once, with whether the pool has it. A transaction that
--- the store's database has in a block, while the fleet tip is behind the
--- store's best block, is left out: the pool keeps it until the tip moves
--- to that block. At the store's best block, a record that a block
--- confirmed is deleted.
+-- | What the store keeps, for a reading: the pool at the fleet tip. A
+-- transaction that the store's database has in a block, while the fleet
+-- tip is behind the store's best block, is left out: the pool keeps it
+-- until the tip moves to that block.
 keptNow :: Runner -> IO [Kept TxHash]
-keptNow r = do
-  records <- readRecords m.db.db
-  (poolIds, bodiesOf) <- poolAtTip r
-  tip <- readTVarIO m.tip
-  best <- Q.getBestBlock m.db
-  let lagging = tip /= best
-      inPool = HashSet.fromList (map snd poolIds)
-      recorded = HashSet.fromList [txHash rec.tx | rec <- records]
-      fromRecords =
-        [ Kept {txid = txHash rec.tx, time = fromIntegral (max 0 rec.time), parents = parentsOf rec.tx, pooled}
-        | rec <- records,
-          let pooled = HashSet.member (txHash rec.tx) inPool
-        ]
-      poolOnly = [(t, h) | (t, h) <- poolIds, not (HashSet.member h recorded)]
-  bodies <- bodiesOf (map snd poolOnly)
-  let byId = HashMap.fromList [(txHash td.tx, td.tx) | Just td <- bodies]
-      fromPool =
-        [ Kept {txid = h, time = t, parents = maybe [] parentsOf (HashMap.lookup h byId), pooled = True}
-        | (t, h) <- poolOnly
-        ]
-      everything = fromRecords <> fromPool
-  if lagging
-    then do
-      ahead <- forM everything $ \k -> (k,) <$> confirmedHere k.txid
-      return [k | (k, False) <- ahead]
-    else do
-      -- a record of a transaction that a block at the fleet tip or below
-      -- confirmed, which the pool no longer has: written by this store
-      -- when it last kept the pool, before that block. It is no longer
-      -- the store's to keep, and goes
-      stale <- forM [k | k <- fromRecords, not k.pooled] $ \k -> (k.txid,) <$> confirmedHere k.txid
-      let gone = HashSet.fromList [h | (h, True) <- stale]
-      unless (HashSet.null gone) (RocksDB.write m.db.db (changeOps [] (HashSet.toList gone)))
-      return [k | k <- everything, not (HashSet.member k.txid gone)]
+keptNow r =
+  memberTip m >>= \case
+    Nothing -> return []
+    Just tip -> do
+      let pool = redisPool m.db.net m.redis m.keys tip (return ())
+      ids <- map snd <$> pool.page 0 0
+      bodies <- map fst . concat <$> mapM pool.bodies (chunks ids)
+      let byId = HashMap.fromList [(txHash td.tx, td.tx) | Just td <- bodies]
+          everything = [Kept {txid = h, parents = maybe [] parentsOf (HashMap.lookup h byId)} | h <- ids]
+      fleetTip <- readTVarIO m.tip
+      best <- Q.getBestBlock m.db
+      if fleetTip /= best
+        then do
+          ahead <- forM everything $ \k -> (k,) <$> confirmedHere k.txid
+          return [k | (k, False) <- ahead]
+        else return everything
   where
     m = r.config.member
     confirmedHere h = maybe False (\td -> not td.deleted && confirmed td.block) <$> Q.getTxData m.db h
-
--- | The ids of the pool at the fleet tip as Redis has it, with the time
--- that each entered, and a way to read bodies at that tip. Empty if the
--- fleet has no tip.
-poolAtTip :: Runner -> IO ([(Word64, TxHash)], [TxHash] -> IO [Maybe TxData])
-poolAtTip r =
-  memberTip m >>= \case
-    Nothing -> return ([], \_ -> return [])
-    Just tip -> do
-      let pool = redisPool m.db.net m.redis m.keys tip (return ())
-      ids <- pool.page 0 0
-      return (ids, \hs -> map fst . concat <$> mapM pool.bodies (chunks hs))
-  where
-    m = r.config.member
 
 -- | Pieces of a thousand.
 chunks :: [a] -> [[a]]
@@ -851,9 +786,6 @@ chunks xs = let (a, b) = splitAt 1000 xs in a : chunks b
 -- | The transactions that a transaction spends from.
 parentsOf :: Tx -> [TxHash]
 parentsOf tx = [i.outpoint.hash | i <- tx.inputs, i.outpoint /= nullOutPoint]
-
-coinbase :: Tx -> Bool
-coinbase tx = any ((== nullOutPoint) . (.outpoint)) tx.inputs
 
 -- | Give the machine inputs, one after the other.
 feedAll :: Runner -> Loop -> [Input TxHash NodeTx] -> IO Loop
@@ -881,24 +813,20 @@ carry r st = \case
           say r LevelDebug "The mirror reads the mempool of the node"
           return (JobRead q)
         Fetch q ids -> return (JobFetch q ids)
-        SendBack q ids -> do
-          found <- forM ids $ \h -> (h,) <$> bodyOf r h
-          return (JobSend q [tx | (_, Just tx) <- found] [h | (h, Nothing) <- found])
       atomically (writeTQueue r.jobs job)
       carry r st rest
     -- with the time at which the node took it, which every store and
     -- every fleet that follows the node shows alike
     Add h got -> do
       taken <-
-        memberOffer m got.time got.tx >>= \case
-          -- the pool has it: the store keeps a record of it
-          Pooled -> M.Taken <$ RocksDB.write m.db.db (changeOps [(got.tx, fromIntegral got.time)] [])
+        memberOffer m got.time got.tx <&> \case
+          Pooled -> M.Taken
           -- a block of the store's view has it: nothing enters the pool,
-          -- and nothing is recorded, but nothing is owed either
-          InBlock -> return M.InBlock
-          Orphaned _ -> return M.NotTaken
-          Coinbase -> return M.NotTaken
-          Again -> return M.NotTaken
+          -- but nothing is owed either
+          InBlock -> M.InBlock
+          Orphaned _ -> M.NotTaken
+          Coinbase -> M.NotTaken
+          Again -> M.NotTaken
       let (machine, outs) = M.step (Offered h taken) st.machine
       carry r st {machine} (outs <> rest)
     Remove h why -> do
@@ -922,27 +850,12 @@ carry r st = \case
           let (machine, outs) = M.step (NotRemoved h) st.machine
           carry r st {machine} (outs <> rest)
         Just _ -> do
-          RocksDB.write m.db.db (changeOps [] [h])
           say r LevelDebug ("A transaction left the pool, " <> T.pack (show why) <> ": " <> T.pack (show h))
           carry r st rest
     Resubscribe -> do
       say r LevelWarn "The mirror subscribes to the node again"
       atomically (modifyTVar' r.resubscribe (+ 1))
       carry r st rest
-  where
-    m = r.config.member
-
--- | The body of a transaction that the store keeps: its record, or the
--- pool's.
-bodyOf :: Runner -> TxHash -> IO (Maybe Tx)
-bodyOf r h =
-  readRecord m.db.db h >>= \case
-    Just rec -> return (Just rec.tx)
-    Nothing -> do
-      (_, bodies) <- poolAtTip r
-      bodies [h] >>= \case
-        [Just td] -> return (Just td.tx)
-        _ -> return Nothing
   where
     m = r.config.member
 
@@ -972,10 +885,6 @@ settled r st = do
   keeps <- readTVarIO r.keeping
   let st' = st {everSynced = primed}
   if keeps then writeStatus r st' else return st'
-
--- | The time, in seconds.
-seconds :: IO Int64
-seconds = round <$> getPOSIXTime
 
 say :: Runner -> LogLevel -> T.Text -> IO ()
 say r level = logAt level r.config.logger

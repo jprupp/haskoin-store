@@ -55,7 +55,7 @@ container, with a Valkey of its own when no Redis answers on port 6379
   gone (Removed, below): the command line refuses one that is still
   given, and their environment variables are no longer read.
 - **Make the database again**: there is no migration. The database is at
-  version 28, and a store refuses a database of any other version, the
+  version 29, and a store refuses a database of any other version, the
   version 24 of 2.2.0 included, at its start: it changes nothing in it,
   and says what to do (`checkVersion`, `VersionRefused`). Remove the
   database folder, or give the store a new data directory (`--dir`), and
@@ -65,7 +65,7 @@ container, with a Valkey of its own when no Redis answers on port 6379
 - **Build again a store made by an earlier build of 3.0.0**: a data
   directory that holds the folder `settled` of a bootstrap is refused at
   the start, with the advice to delete its folders `db` and `settled` and
-  start it, and a database of version 27 is refused as any other.
+  start it, and a database of version 27 or 28 is refused as any other.
 - **Invalid environment variables stop the store**: `PORT=abc` used to
   give the default, 3000, without a word; now the store does not start,
   and names the variable and its value (but not the value of
@@ -217,8 +217,11 @@ that the node's `-rpcwhitelist` refused one of them.
   may otherwise mean confirmed in a block that the store has not taken,
   and the reading is made again at the next move. So is a reading whose
   other side, what the store keeps, cannot be read because the fleet tip
-  moved meanwhile: the subscription stays, and nothing is given back to a
-  node that did not lose its mempool.
+  moved meanwhile: the subscription stays.
+  The node is the only memory of the mempool: the store keeps nothing of
+  the pool in its own database, and gives nothing back to a node. A node
+  that crashed loses its mempool, and the pool loses it too, at the next
+  reading; a pool that Redis lost is read from the node again.
   Model-checked in small worlds of both nodes (`scripts/check-mirror.sh`),
   and tested against both nodes in Podman
   (`Haskoin.Store.MirrorNodeSpec`).
@@ -229,16 +232,6 @@ that the node's `-rpcwhitelist` refused one of them.
   The pool keeps what the mirror takes out by the outputs that it spent,
   for 2016 blocks and a hundred thousand transactions at most
   (`docs/fleet-mempool.md`).
-- **The pool survives a loss of Redis, and a node that lost its
-  mempool.** The keeper writes each transaction that the pool takes, with
-  the time it entered, and each that leaves, to its own database, as
-  Bitcoin Core keeps `mempool.dat` (key `0x48` of the default column
-  family, `Haskoin.Store.Fleet.Records`). A reading of the mirror lists
-  them with the pool: after a crash of the node, the store gives it back
-  what it keeps, oldest and parents first, and lets go of what the node
-  refuses. A database
-  without the key has no records; a record that cannot be read stops the
-  store with `CorruptRecord`, which names the key.
 - **Double-spend proofs of Bitcoin Cash**: `GET /dsproof`, the ids of the
   proofs of the pool, as `getdsprooflist` of Bitcoin Cash Node, and `GET
   /dsproof/:id`, a proof by its id or by its transaction, the node's own
@@ -1106,19 +1099,6 @@ that the node's `-rpcwhitelist` refused one of them.
   sends no signal when it comes back. **`--health-check-interval` and
   `HEALTH_CHECK_INTERVAL` are gone**, and `WebConfig` lost
   `healthCheckInterval`. `HealthReads` reads `node` and `nodeBest` in STM.
-- **A restoring of the node's mempool that a block put off is made.** The
-  first reading of the mirror after a subscription sends back to the node
-  what the store keeps and the node lacks; one made while the node had a
-  block that the store had not taken sends nothing, and owes the
-  restoring at the next move of the store's tip. A reading made before
-  that move dropped what was owed, and when it was a mirroring, on the
-  tip, it took out as not in the node what it should have sent back: the
-  pool that a node had lost was emptied instead of given back. A store
-  whose member took its first turn while its node had one block more did
-  that (`PoolKeptSpec`, on Bitcoin Cash Node, three runs in four once the
-  health check no longer waited a second). A reading now keeps what is
-  owed at the move, and while a restoring is owed so, the first reading
-  on the tip restores, whatever it was made for.
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

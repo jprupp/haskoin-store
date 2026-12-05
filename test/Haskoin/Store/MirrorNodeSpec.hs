@@ -15,9 +15,8 @@
 -- block for what the node let go silently, through each of the events
 -- that the machine is checked against in its model: acceptance,
 -- replacement, eviction, expiry, a block, a reorganisation, a lost
--- message of ZeroMQ, a crash of the node, a loss of Redis, a restart of
--- the store, a mempool larger than the room, and a fleet tip behind the
--- keeper's own block.
+-- message of ZeroMQ, a loss of Redis, a restart of the store, a mempool
+-- larger than the room, and a fleet tip behind the keeper's own block.
 --
 -- The transactions are those of "Haskoin.Store.MempoolSpec": chains that
 -- spend outputs that anyone can spend. Each test is a group with a pod of
@@ -48,9 +47,7 @@ import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled
 import Haskoin (TxOut (..), btcRegTest, hexToBlockHash, txHash, txHashToHex)
 import Haskoin.Store (Store (..), StoreConfig (..))
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Fleet.Member (Member (..), memberProofIds)
-import Haskoin.Store.Fleet.Records (Record (..), readRecords)
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
@@ -63,13 +60,11 @@ import Haskoin.Store.MempoolSpec
     chainOf,
     converges,
     atRest,
-    durable,
     fee,
     flush,
     fund,
     lock,
     note,
-    restartKilled,
     send,
     spend,
     standing,
@@ -129,9 +124,6 @@ spec = do
         on "when a message of ZeroMQ is lost" $
           it "has what the lost message said once the next message is heard, the first of a session too" $
             mirrored kind (lost kind)
-        on "when the node is killed and starts without its mempool" $
-          it "gives the node back what the store keeps, parents first" $
-            withBedOf (durable kind) kind killed
         on "when Redis is emptied" $
           it "has the node's mempool again, and what the node takes next" (mirrored kind emptied)
         on "when the store is started again" $
@@ -142,9 +134,6 @@ spec = do
           it "keeps a flat live heap" (mirrored kind flatHeap)
         on "in a fleet of two stores, the other held back a block" $
           it "keeps what the keeper's block confirmed until the fleet tip has that block" (lagging kind)
-        on "when the keeper's records hold what neither the pool nor the node has" $
-          it "gives it back to the node, and lets go of what the node refuses" $
-            withBedOf (durable kind) kind recorded
       describe "The mirror of the mempool of Bitcoin Core, through replacements" $
         it "has the replacements, and nothing of what they replaced" (mirrored BitcoinCore outbid)
       describe "The mirror of the mempool of Bitcoin Core, when the node evicts for room" $
@@ -239,7 +228,7 @@ expired kind bed = do
 -- no counter can show: the counter of the first message heard can be any
 -- number. The mirror reads the node's mempool once more after the first
 -- message heard (@docs\/mempool-mirror.md@, A1); on Bitcoin Core that
--- message is numbered above the restoring reading, since the lost one
+-- message is numbered above the first reading, since the lost one
 -- came between. The second is lost later in the session, and the counter
 -- of the next message shows the gap.
 lost :: NodeKind -> Bed -> IO ()
@@ -255,7 +244,7 @@ lost kind bed = do
         case roots of
           [a, b, c, d] -> do
             -- linked first, so that the node publishes after the
-            -- subscription is made, and after the reading that restores
+            -- subscription is made, and after the first reading
             converges bed server 60
             standing server True 40
             submit bed [chainOf 1 a]
@@ -281,21 +270,6 @@ lost kind bed = do
     topic = case kind of
       BitcoinCore -> "sequence"
       BitcoinCashNode -> "hashtx"
-
--- | The node is killed (@SIGKILL@), and writes no @mempool.dat@: it starts
--- with an empty mempool. The store gives it back what it keeps.
-killed :: Bed -> IO ()
-killed bed = withRamDir $ \dir -> do
-  roots <- fund bed 6
-  withMemberIn bed dir $ \_ server -> do
-    submit bed (map (chainOf 3) roots)
-    converges bed server 60
-    had <- Set.fromList <$> rawMempool bed.node
-    Set.size had `shouldBe` 18
-    restartKilled bed
-    -- the node has no peer and no file: what it has, it has from the store
-    Paying.waitUntil 60 "the node to have its mempool back" ((== had) . Set.fromList <$> rawMempool bed.node)
-    converges bed server 60
 
 -- | Redis loses everything: the pool, the fleet tip and the lease. The
 -- store takes the keeping again, and reads the node's mempool.
@@ -428,37 +402,6 @@ lagging kind = withTwoNodes kind $ \bed other -> do
           converges bed server 60
           rawMempool bed.node `shouldReturn` [txHashToHex (txHash u)]
     _ -> expectationFailure "Not one root"
-
--- | The store keeps two transactions and stops. The node is killed, so
--- that it lacks both; Redis is emptied, so that the pool lacks both; and
--- the node takes a double spend of one of them. The store starts again,
--- takes the keeping, and gives the node its records: the node takes one
--- and refuses the other, which leaves the records.
-recorded :: Bed -> IO ()
-recorded bed = withRamDir $ \dir -> do
-  roots <- fund bed 2
-  case roots of
-    [(r0, v0), r1@(op1, v1)] -> do
-      let x = spend r0 [TxOut 0 note, TxOut (v0 - fee) lock]
-          z = case chainOf 1 r1 of
-            [tx] -> tx
-            _ -> error "not one transaction"
-          -- pays twice the fee: Bitcoin Core does not let z replace it
-          y = spend op1 [TxOut (v1 - 2 * fee) lock]
-          ids = Set.fromList . map (txHashToHex . txHash)
-      withMemberIn bed dir $ \_ server -> do
-        mapM_ (send bed) [x, z]
-        converges bed server 60
-      restartKilled bed
-      rawMempool bed.node `shouldReturn` []
-      flush bed
-      send bed y
-      withMemberIn bed dir $ \store server -> do
-        converges bed server 60
-        Set.fromList <$> rawMempool bed.node `shouldReturn` ids [x, y]
-        records <- readRecords store.db.db
-        Set.fromList [txHashToHex (txHash rec.tx) | rec <- records] `shouldBe` ids [x, y]
-    _ -> expectationFailure "Not two roots"
 
 -- | Each chain replaced at its root by a transaction that pays more.
 outbid :: Bed -> IO ()

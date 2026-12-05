@@ -372,8 +372,7 @@ These are all the methods that each program calls, in the form of the
 node's `rpcwhitelist`, one user for each program (the users' names are
 yours to choose). `haskoin-store` calls them from `Haskoin.Store.Node.Link`
 (the node's chain and its checks), `Manager.Files` (where its files are,
-at start), `Mirror.Node` (its mempool, and the transactions given back to
-it) and `sendNode` of `Haskoin.Store.Web` (`POST /transactions`); the
+at start), `Mirror.Node` (its mempool) and `sendNode` of `Haskoin.Store.Web` (`POST /transactions`); the
 bootstrap from `Haskoin.Store.Bootstrap.Node`:
 
 ```ini
@@ -695,17 +694,13 @@ an ACL user needs (`+info`, or the category `@dangerous` that holds it).
   is gone or changed. Each forgets the fleet tip, reports unhealthy until
   the fleet has a tip again, and the keeper fills the pool again. Xpub
   entries are built again as requests ask for them.
-- **The mempool survives it, and a crash of the node.** The keeper records
-  each transaction that it puts into the pool in its own database, with
-  the time it entered, and deletes the record when the transaction leaves
-  (`Haskoin.Store.Fleet.Records`). A reading of the node's mempool is
-  compared with the records and the pool together. So the pool comes back
-  after a new empty Redis, a `FLUSHALL` or a store killed. And a node
-  that crashed, which loses its mempool (both nodes write `mempool.dat`
-  only when they stop cleanly), is given back what the records hold
-  (`sendrawtransaction`). The records are written without `fsync`: a crash
-  of the whole machine can lose the last of them that the kernel had not
-  written to the disk.
+- **The node is the only memory of the mempool.** The pool is a mirror
+  of the keeper's node, and the store keeps nothing of it in its own
+  database. After a new empty Redis or a `FLUSHALL`, the keeper reads its
+  node's mempool into the empty pool, with no restart. A
+  node that crashed loses its mempool (both nodes write `mempool.dat`
+  only when they stop cleanly), and the pool loses it too, at the next
+  reading.
 - **When the pool starts again**, after a move of the tip of more than 50
   blocks, the keeper fills it again from its node.
 - **Double-spend proofs**, on Bitcoin Cash: the keeper reads them from its
@@ -1442,9 +1437,10 @@ is trusted, what was measured, and what is not written yet.
 
 ### A database of another version
 
-This is version 28 of the database, which records the node's folder
+This is version 29 of the database, which records the node's folder
 whose block files the store reads (`docs/shared-files.md`), and keeps
-every index of the chain: no flat files of a bootstrap beside it. **The
+every index of the chain: no flat files of a bootstrap beside it, and no
+record of the mempool, which the node keeps. **The
 store converts no database of another version**: it refuses one when it
 starts, says so, and leaves it as it was. Remove the database folder, or
 point the store at a new data directory (`--dir`), and make the store
@@ -1522,7 +1518,7 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Follow` | How a store follows its node's best chain: each step from the node's answers, pure, and the walk over any source of answers |
 | `Haskoin.Store.Follower` | The follower: the walk on events, its stops, and the chain that the web server reads |
 | `Haskoin.Store.Mirror`, `Haskoin.Store.Mirror.Run` | The mirror of the node's mempool: the pure machine, and the runner that the keeper of the pool runs (`docs/mempool-mirror.md`) |
-| `Haskoin.Store.Mirror.Node` | What the mirror asks the node: its mempool, its transactions, the transactions given back, the double-spend proofs |
+| `Haskoin.Store.Mirror.Node` | What the mirror asks the node: its mempool, its transactions, the double-spend proofs |
 | `Haskoin.Store.Node.Link` | The link to the node that a store follows: its RPC, its ZeroMQ socket, the two waits of the nodes, the check of the node |
 | `Haskoin.Store.Node.Rpc` | Where the node's RPC is, the store's words for a call that failed, the methods that haskoin-core's client lacks, and the lists of the methods that the store and the bootstrap call; the clients themselves are haskoin-core's (`Haskoin.Bitcoind.Rpc`, `Haskoin.Bitcoind.Zmq`) |
 | `Haskoin.Store.Node.Locate` | Where the block files of the store's node are, and whether the store can read them: the rule, pure, and the check of a folder |
@@ -1562,7 +1558,6 @@ entry as soon as the pool takes it. `docs/xpub-indexing.md` has the design.
 | `Haskoin.Store.Fleet` | The rules of the fleet tip, as pure decisions |
 | `Haskoin.Store.Fleet.Redis` | Those rules carried out in Redis, each change in one step |
 | `Haskoin.Store.Fleet.Lease` | The lease in Redis that makes one store of the fleet the keeper of the pool |
-| `Haskoin.Store.Fleet.Records` | The keeper's records of the pool in its own database, so that the pool survives a loss of Redis and a crash of the node |
 | `Haskoin.Store.Fleet.Proofs` | The double-spend proofs of the pool in Redis, as Bitcoin Cash Node shows them |
 | `Haskoin.Store.Fleet.Atomic` | A decision made in Haskell from what Redis says, and carried out only if Redis still says the same |
 | `Haskoin.Store.Fleet.Atomic.Cells` | What a write does to one cell, said once, with the proof that a decision sees its own writes as the model of Redis has them |
@@ -2286,7 +2281,6 @@ modules, whose groups are shared out between the processes:
   `Haskoin.Store.NodeAxioms`: the mirror of the mempool against Bitcoin
   Core and Bitcoin Cash Node, and what it assumes of them, a pod for
   each test;
-- `Haskoin.Store.PoolKept`: the pool kept across a loss of Redis;
 - `Haskoin.Store.EndToEnd`: a store against each node, end to end;
 - `Haskoin.Store.Node.WatchNode` and `Haskoin.Store.SharedNode`: the
   watch of a node's files and a store that reads them, a node killed and

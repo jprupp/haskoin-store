@@ -123,7 +123,6 @@ library
       Haskoin.Store.Fleet.Pool.Decide
       Haskoin.Store.Fleet.Pool.Types
       Haskoin.Store.Fleet.Proofs
-      Haskoin.Store.Fleet.Records
       Haskoin.Store.Fleet.Redis
       Haskoin.Store.Fleet.Script
       Haskoin.Store.Fleet.XPub
@@ -647,7 +646,6 @@ test-suite spec
       Haskoin.Store.Fleet.LeavingSpec
       Haskoin.Store.Fleet.Oracle
       Haskoin.Store.Fleet.PoolSums
-      Haskoin.Store.Fleet.RecordsSpec
       Haskoin.Store.Fleet.RedisSpec
       Haskoin.Store.Fleet.XPubDecideSpec
       Haskoin.Store.Fleet.XPubPageSpec
@@ -680,7 +678,6 @@ test-suite spec
       Haskoin.Store.NodeHealthSpec
       Haskoin.Store.OutageSpec
       Haskoin.Store.Paying
-      Haskoin.Store.PoolKeptSpec
       Haskoin.Store.PrepareSpec
       Haskoin.Store.Records
       Haskoin.Store.ResolveSpec

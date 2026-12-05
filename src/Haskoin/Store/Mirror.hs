@@ -59,26 +59,23 @@
 --   were lost before it, a block of the store, a loss of the store's pool,
 --   and the answers to the machine's own requests. The outputs
 --   ('Output') are requests to the node ('Request': read the mempool,
---   fetch transactions, send some back) and changes to the store's pool
+--   fetch transactions) and changes to the store's pool
 --   ('Add', 'Remove' with a 'Reason'). There is no clock among the inputs,
 --   so the machine cannot ask on one: every request is the answer to an
 --   input.
 --
--- * __A reading when the mirror cannot know__ ('Why'). After a
---   subscription the node may have restarted, so the mirror reads the
---   node's mempool and sends back what the store holds and the node lacks
---   ('Restoring'): both nodes write @mempool.dat@ only when they stop
---   cleanly, so a node that crashed has lost its mempool, and the store's
---   durable records still hold it. After a lost message, a block taken
---   back by the store, a loss of the pool, or a block on Bitcoin Cash Node,
---   the mirror reads the mempool and takes out of the store what the node
---   lacks ('Mirroring'). So it does after the first message of a
+-- * __A reading when the mirror cannot know__ ('Owed'). After a
+--   subscription, a lost message, a block taken back by the store, a loss
+--   of the pool, or a block on Bitcoin Cash Node, the mirror reads the
+--   node's mempool, takes out of the store what the node lacks, and wants
+--   what the store lacks. So it does after the first message of a
 --   subscription, unless a reading that comes after it is owed already,
 --   since no counter shows what was lost before that message
---   (@firstHeard@).
+--   (@firstHeard@). The node is the only memory of the mempool: what it
+--   lost in a crash, the store's pool loses too, at the next reading.
 --
--- * __One request of a kind at a time.__ One reading, one fetch, one
---   sending back. What comes meanwhile waits in the machine, and goes in
+-- * __One request of a kind at a time.__ One reading, one fetch. What
+--   comes meanwhile waits in the machine, and goes in
 --   the next request of its kind, so that a busy node gets larger requests
 --   and never more of them: batching without a timer.
 --
@@ -135,8 +132,8 @@
 --   machine reads the node's mempool again at that move. A reading whose
 --   other side, what the store keeps, cannot be read because the tip
 --   moved meanwhile comes back as 'Unread', and is made again at that
---   move too: only a failure of the node starts the subscription over,
---   and with it a restore. A move back puts
+--   move too: only a failure of the node starts the subscription over. A
+--   move back puts
 --   the transactions of the blocks it leaves into the pool, and owes a
 --   reading of its own ('StoreMoved'): so the pool can hold, for the time
 --   of one reading after a reorganisation, transactions that the node
@@ -160,8 +157,8 @@
 -- * __A failed request ends the subscription__ ('Resubscribe'). What the
 --   node did while its RPC failed is unknown, and so is whether it will
 --   answer again; the runner makes the subscription again when it does,
---   and the next 'Linked' restores. That is an event, and no request is
---   tried again on a clock.
+--   and the next 'Linked' reads the mempool again. That is an event, and no
+--   request is tried again on a clock.
 --
 -- The ids and the bodies of transactions can be of any type, so that the
 -- specs run the machine on small numbers.
@@ -191,7 +188,6 @@ module Haskoin.Store.Mirror
     Move (..),
     Listing (..),
     Kept (..),
-    Sent (..),
     Verdict (..),
 
     -- * Outputs
@@ -201,20 +197,17 @@ module Haskoin.Store.Mirror
     Req (..),
 
     -- * Reading it
-    Why (..),
     Owed (..),
     owed,
     isLinked,
     reading,
     fetching,
-    sendingBack,
     wanted,
     isDirty,
     isSynced,
     isQuiet,
     isIdle,
     held,
-    sendOrder,
 
     -- * For the model checker
     outstanding,
@@ -223,13 +216,12 @@ module Haskoin.Store.Mirror
 where
 
 -- Every function here handles every case: GHC checks it with
--- -Wincomplete-patterns of -Wall, and the package has no warning. Two
--- functions call themselves: 'sendOrder', once for each id that it puts in
--- order, and an id is put in order once; and 'spenders', once for each id
--- that it finds, and an id is found once. Everything else goes through
--- finite lists and maps with folds, so each step ends.
+-- -Wincomplete-patterns of -Wall, and the package has no warning. One
+-- function calls itself: 'spenders', once for each id that it finds, and
+-- an id is found once. Everything else goes through finite lists and maps
+-- with folds, so each step ends.
 
-import Data.List (partition, sortOn)
+import Data.List (partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Set qualified as Set
@@ -372,18 +364,12 @@ data Move
     Back
   deriving (Eq, Ord, Show)
 
--- | What the store holds of a transaction of its pool, as a reading lists
--- it: from the pool and from the durable records, which outlive a loss of
--- the pool.
+-- | A transaction of the store's pool, as a reading lists it.
 data Kept i = Kept
   { txid :: !i,
-    -- | when it entered the store's pool: the oldest is sent back first
-    time :: !Word64,
-    -- | the transactions that it spends from, of those that the store
-    -- keeps: they are sent back before it
-    parents :: ![i],
-    -- | whether it is in the pool now, and not only in the records
-    pooled :: !Bool
+    -- | the transactions that it spends from, of those of the pool: what
+    -- leaves takes what spends from it along
+    parents :: ![i]
   }
   deriving (Eq, Ord, Show)
 
@@ -407,20 +393,6 @@ data Listing i = Listing
     -- store has not taken, and the reading takes nothing out (@listed@).
     onTip :: !Bool
   }
-  deriving (Eq, Ord, Show)
-
--- | What became of a transaction sent back to the node.
-data Sent
-  = -- | the node has it now: it took it, or had it already
-    Accepted
-  | -- | the node refused it
-    Refused
-  | -- | nothing was sent: the store no longer has its body, neither in
-    -- its records nor in the pool at the fleet tip. Only a move of the
-    -- tip takes a transaction out of the pool behind the keeper, and the
-    -- move owes a reading of its own ('atMove'), so nothing more is owed
-    -- for it, and nothing leaves: the pool does not hold it
-    Unsent
   deriving (Eq, Ord, Show)
 
 -- | What the store's pool did with an 'Add'.
@@ -465,16 +437,14 @@ data Input i t
     -- and takes it out of the pool. On Bitcoin Cash Node the reading that
     -- every block owes is that reading: there is one, not two.
     StoreMoved !Move
-  | -- | the store's pool was lost, as when Redis is emptied: the durable
-    -- records hold what it had
+  | -- | the store's pool was lost, as when Redis is emptied: it is
+    -- mirrored again from the node
     PoolLost
   | -- | the answer to 'ReadPool'
     Listed !Req !(Listing i)
   | -- | the answer to 'Fetch': each id asked for, with the transaction if
     -- the node's mempool still had it
     Fetched !Req ![(i, Maybe t)]
-  | -- | the answer to 'SendBack': each id with what the node did with it
-    SentBack !Req ![(i, Sent)]
   | -- | a request got no answer: the node's RPC failed. The machine then
     -- takes the subscription for lost too ('Resubscribe').
     Failed !Req
@@ -482,16 +452,7 @@ data Input i t
     -- what it keeps to set against it, because its tip moved while it
     -- read its pool. Nothing is wrong with the node or the
     -- subscription: the reading is made again at the next move of the
-    -- store's tip ('atMove'), which the moving tip brings, with the same
-    -- reason.
-    --
-    -- Taken as a failure of the node ('Failed'), it started the
-    -- subscription over, and the reading after every subscription, which
-    -- restores a mempool that the node may have lost, gave back to the
-    -- node what it had let go itself: a payment whose coinbase was no
-    -- longer mature after a reorganisation, which the node took again
-    -- once the coinbase was mature, so that the store kept for good what
-    -- its node had forgotten.
+    -- store's tip ('atMove'), which the moving tip brings.
     Unread !Req
   | -- | what the store's pool did with an 'Add'
     Offered !i !Verdict
@@ -517,11 +478,6 @@ data Request i
   | -- | fetch these transactions from the node's mempool; answered by
     -- 'Fetched'
     Fetch !Req ![i]
-  | -- | send these transactions of the store's records to the node with
-    -- @sendrawtransaction@, one after the other in this order, which puts
-    -- the oldest first and each after those that it spends from; answered
-    -- by 'SentBack'
-    SendBack !Req ![i]
   deriving (Eq, Ord, Show)
 
 -- | Why a transaction leaves the store's pool.
@@ -530,8 +486,6 @@ data Reason
     LeftNode
   | -- | a reading of the node's mempool did not list it
     NotInNode
-  | -- | the node refused it when the store sent it back
-    RefusedByNode
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | What the machine says to do, in order.
@@ -542,12 +496,12 @@ data Output i t
     -- it with 'Offered'
     Add !i !t
   | -- | take the transaction, and what spends from it, out of the store's
-    -- pool and its records
+    -- pool
     Remove !i !Reason
   | -- | end the subscription, and make it again once the node answers its
     -- RPC: a request failed, and what the node does meanwhile is unknown.
     -- The machine is as after 'Unlinked' already, and the next 'Linked'
-    -- restores.
+    -- reads the mempool again.
     Resubscribe
   deriving (Eq, Ord, Show)
 
@@ -555,31 +509,23 @@ data Output i t
 -- The state
 -------------------------------------------------------------------------------
 
--- | Why the machine reads the node's mempool.
-data Why
-  = -- | to take out of the store what the node lacks
-    Mirroring
-  | -- | to send back to the node what the store holds and the node lacks:
-    -- after every subscription, since the node may have lost its mempool
-    Restoring
-  deriving (Eq, Ord, Show, Enum, Bounded)
-
--- | What the machine owes: the readings that it will make, and when.
+-- | What the machine owes: the readings of the node's mempool that it will
+-- make, and when. A reading takes out of the store what the node lacks,
+-- and wants what the store lacks.
 data Owed = Owed
-  { -- | a reading at once, as soon as no other is out and nothing is being
-    -- sent back
-    now :: !(Maybe Why),
+  { -- | a reading at once, as soon as no other is out
+    now :: !Bool,
     -- | a reading once the ids to fetch are all asked for: some did not
     -- fit
     drained :: !Bool,
-    -- | a reading at the next move of the store's tip, and why: the pool
+    -- | a reading at the next move of the store's tip: the pool
     -- did not take an offer ('NotTaken'), or could not take a
     -- transaction out while a move held it ('NotRemoved'), or a reading
     -- was made while the node's chain was not the store's (@onTip@ of
     -- t'Listing'), or the store could not read its own side of a reading
     -- while its tip moved ('Unread'). What the machine could not apply,
     -- it reads again at the next move, once however many
-    atMove :: !(Maybe Why)
+    atMove :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -601,7 +547,6 @@ data FirstHeard
 -- | A reading out.
 data Reading i = Reading
   { request :: !Req,
-    why :: !Why,
     -- | the first message of the subscription, if it came while this
     -- reading was out
     first :: !(Maybe FirstHeard),
@@ -643,10 +588,8 @@ data Mirror i = Mirror
     -- yet: wanted, asked for, or offered and not answered ('isSynced')
     named :: !(Capped i ()),
     -- | whether the machine has been in sync since it last was dirty: set
-    -- once nothing is left in 'named', and nothing is sent back
+    -- once nothing is left in 'named'
     latched :: !Bool,
-    -- | the sending back out
-    sending :: !(Maybe Req),
     owed :: !Owed,
     -- | Bitcoin Core: the sequence number of the last reading. A change
     -- numbered below it is in that reading already.
@@ -656,10 +599,9 @@ data Mirror i = Mirror
   }
   deriving (Eq, Ord, Show)
 
--- | A machine that knows nothing: not subscribed, and owing a reading that
--- restores the node's mempool once it is. A store starts with it, after a
--- restart too: its pool and its records are durable, and the machine holds
--- nothing that must outlive the process.
+-- | A machine that knows nothing: not subscribed, and owing a reading of
+-- the node's mempool once it is. A store starts with it, after a restart
+-- too: the machine holds nothing that must outlive the process.
 start :: Config -> Mirror i
 start c =
   Mirror
@@ -672,34 +614,27 @@ start c =
       asked = Nothing,
       named = Capped.empty (namedRoom c),
       latched = False,
-      sending = Nothing,
-      owed = restore,
+      owed = afresh,
       listedAt = Nothing,
       next = 0
     }
 
-restore :: Owed
-restore = Owed {now = Just Restoring, drained = False, atMove = Nothing}
+-- | A reading at once, and nothing else: what a new subscription owes.
+afresh :: Owed
+afresh = Owed {now = True, drained = False, atMove = False}
 
-clear :: Owed
-clear = Owed {now = Nothing, drained = False, atMove = Nothing}
+-- | Owe a reading at once.
+need :: Owed -> Owed
+need o = o {now = True}
 
--- | Owe a reading at once, for a reason, or the stronger of that and the
--- one owed already.
-need :: Why -> Owed -> Owed
-need w o = case o.now of
-  Nothing -> o {now = Just w}
-  Just v -> o {now = Just (max v w)}
+-- | Owe a reading at the next move.
+needAtMove :: Owed -> Owed
+needAtMove o = o {atMove = True}
 
--- | Owe a reading at the next move, for a reason, or the stronger of that
--- and the one owed then already.
-needAtMove :: Why -> Owed -> Owed
-needAtMove w o = o {atMove = Just (maybe w (max w) o.atMove)}
-
--- | At a move of the store's tip: what was owed for it is owed now, with
--- its reason, and at least to mirror.
+-- | At a move of the store's tip: a reading is owed now, and what was owed
+-- for the move is paid by it.
 moved :: Owed -> Owed
-moved o = need (maybe Mirroring (max Mirroring) o.atMove) o {atMove = Nothing}
+moved o = o {now = True, atMove = False}
 
 -------------------------------------------------------------------------------
 -- The step
@@ -715,12 +650,12 @@ step input m0 =
    in (latch m2, said <> asks)
 
 -- | Set or clear the latch of 'isSynced' after a step: dirty clears it;
--- otherwise it is set once all that the last reading named is taken in
--- and nothing is sent back, and stays set. What comes after the reading
--- is fetched as it comes, and leaves it set.
+-- otherwise it is set once all that the last reading named is taken in,
+-- and stays set. What comes after the reading is fetched as it comes, and
+-- leaves it set.
 latch :: Mirror i -> Mirror i
 latch m =
-  m {latched = not (isDirty m) && (m.latched || (Capped.size m.named == 0 && isNothing m.sending))}
+  m {latched = not (isDirty m) && (m.latched || Capped.size m.named == 0)}
 
 -- | Forget all that was out and all that was wanted: what the node said on
 -- a subscription that ended no longer tells what it has.
@@ -735,8 +670,7 @@ forget up m =
       asked = Nothing,
       named = Capped.empty (namedRoom m.settings),
       latched = False,
-      sending = Nothing,
-      owed = restore,
+      owed = afresh,
       listedAt = Nothing
     }
 
@@ -750,39 +684,28 @@ react input m = case input of
   -- store was a block behind; the reading is for a pool that lost what
   -- the offer spends, which no move gives back.
   Offered i verdict -> offered i verdict m {named = Capped.delete i m.named}
-  NotRemoved _ -> (m {owed = needAtMove Mirroring m.owed}, [])
+  NotRemoved _ -> (m {owed = needAtMove m.owed}, [])
   _
     | not m.linked -> (m, [])
     | otherwise -> case input of
         Heard c h -> hear c h m
         StoreMoved Back -> (retry (viewMoved m) {owed = moved m.owed}, [])
         StoreMoved Forward
-          | m.settings.chain == BitcoinCashNode || isJust m.owed.atMove ->
+          | m.settings.chain == BitcoinCashNode || m.owed.atMove ->
               (retry (viewMoved m) {owed = moved m.owed}, [])
           | otherwise -> (retry (viewMoved m), [])
-        PoolLost -> (m {owed = need Mirroring m.owed}, [])
+        PoolLost -> (m {owed = need m.owed}, [])
         Listed r l -> case m.out of
           Just rd | rd.request == r -> listed rd l m
           _ -> (m, [])
         Fetched r got -> case m.asked of
           Just f | f.fetchReq == r -> fetched f got m
           _ -> (m, [])
-        SentBack r got
-          | m.sending == Just r ->
-              -- What leaves takes what spends from it with it, of which
-              -- the node may still have some, if it refused for a block
-              -- that the store has not taken: a reading after the
-              -- removals offers those again. What was not sent changes
-              -- nothing ('Unsent').
-              let refused = [i | (i, Refused) <- got]
-                  o = if null refused then m.owed else need Mirroring m.owed
-               in (m {sending = Nothing, owed = o}, [Remove i RefusedByNode | i <- refused])
-          | otherwise -> (m, [])
         Failed r
           | r `elem` outstanding m -> (forget False m, [Resubscribe])
           | otherwise -> (m, [])
         Unread r -> case m.out of
-          Just rd | rd.request == r -> (m {out = Nothing, owed = needAtMove rd.why m.owed}, [])
+          Just rd | rd.request == r -> (m {out = Nothing, owed = needAtMove m.owed}, [])
           _ -> (m, [])
 
 -- | The pool's answer to an offer. The id is taken in, whatever the
@@ -798,15 +721,15 @@ offered i verdict m = case verdict of
     -- no room to hold it: it is fetched again at the next reading
     Nothing -> (m, [])
   NotTaken -> case Capped.insert i () m.refused of
-    Just r -> (m {refused = r, owed = needAtMove Mirroring m.owed}, [])
-    Nothing -> (m {owed = needAtMove Mirroring m.owed}, [])
+    Just r -> (m {refused = r, owed = needAtMove m.owed}, [])
+    Nothing -> (m {owed = needAtMove m.owed}, [])
 
 -- | A message of the node.
 hear :: (Ord i) => Continuity -> Heard i -> Mirror i -> (Mirror i, [Output i t])
 hear c h m0 =
   let m = case c of
         Unbroken -> m0
-        Broken -> m0 {owed = need Mirroring m0.owed}
+        Broken -> m0 {owed = need m0.owed}
         First -> firstHeard h m0
    in case h of
         Added i s -> case m.out of
@@ -851,9 +774,9 @@ firstHeard :: Heard i -> Mirror i -> Mirror i
 firstHeard h m = case m.out of
   Just rd -> m {out = Just rd {first = Just (maybe FirstUnnumbered FirstNumbered number)}}
   Nothing
-    | isJust m.owed.now || m.owed.drained -> m
+    | m.owed.now || m.owed.drained -> m
     | Just s <- number, Just q <- m.listedAt, s <= q -> m
-    | otherwise -> m {owed = need Mirroring m.owed}
+    | otherwise -> m {owed = need m.owed}
   where
     number = case h of
       Added _ s -> Just s
@@ -934,14 +857,13 @@ fetched f got m =
 --
 -- * What the node has and the pool lacks is wanted.
 -- * What the store keeps and the node lacks leaves the store, with
---   'LeftNode' if the node said that it left it, or else, after a
---   subscription, is sent back to the node, and otherwise leaves with
+--   'LeftNode' if the node said that it left it, and otherwise with
 --   'NotInNode'.
 -- * What leaves drags along what spends from it, of what the store keeps:
 --   what of that the node has is wanted again.
 -- * A reading made while the node's chain was not the store's (@onTip@
---   of t'Listing' false) takes nothing out and sends nothing back for
---   what the node lacks: lacking may mean confirmed in a block that the
+--   of t'Listing' false) takes nothing out for what the node lacks:
+--   lacking may mean confirmed in a block that the
 --   store has not taken, and taken out, the transaction would be told to
 --   the clients of the events as one that left the mempool, and answered
 --   as unknown until the block came. Only what the node said that it
@@ -962,7 +884,7 @@ fetched f got m =
 --   keeps the mirror dirty.
 listed :: (Ord i) => Reading i -> Listing i -> Mirror i -> (Mirror i, [Output i t])
 listed rd l m
-  | rd.spoiled = (m {out = Nothing, owed = need rd.why m.owed}, [])
+  | rd.spoiled = (m {out = Nothing, owed = need m.owed}, [])
   | otherwise =
       let inNode = Set.fromList l.node
           after s = case l.sequence of
@@ -983,29 +905,18 @@ listed rd l m
               then fmap (\f -> f {ids = dropKeys (not . present) f.ids}) m.asked
               else m.asked
           kept = Map.elems (Map.fromList [(k.txid, k) | k <- l.kept])
-          pooled = Set.fromList [k.txid | k <- kept, k.pooled]
+          pooled = Set.fromList (map (.txid) kept)
           late = [i | (i, SawAdded s) <- Capped.toList rd.heard, after s, Set.notMember i inNode]
           gone = [k | k <- kept, not (present k.txid)]
           (saidGone, lacking0) = partition (leftNode . (.txid)) gone
           -- absent from a list taken while the node's chain was not the
           -- store's says nothing: it may be confirmed
           lacking = if l.onTip then lacking0 else []
-          -- A restoring that a reading off the tip put off to the next
-          -- move has not been made: a reading on the tip makes it,
-          -- whatever it was asked for. Taken as a mirroring, it would
-          -- take out as not in the node what it is to send back, as a
-          -- store did whose member took its first turn while its node had
-          -- one block more: the first reading was off the tip, and the
-          -- next, on it, emptied the pool that the node had lost.
-          promoted = l.onTip && m.owed.atMove == Just Restoring
-          why = if promoted then Restoring else rd.why
           -- what leaves the store takes what spends from it along, of
           -- which the node may still have some: a transaction that it
           -- confirmed in a block that the store has not taken yet. Those
           -- are wanted again, and offered after the removals.
-          leaving = case why of
-            Mirroring -> map (.txid) (saidGone <> lacking)
-            Restoring -> map (.txid) saidGone
+          leaving = map (.txid) (saidGone <> lacking)
           dragged = spenders kept leaving
           -- what the store lacks of the node's mempool, as this reading
           -- shows it
@@ -1037,13 +948,10 @@ listed rd l m
             (Nothing, _) -> False
             (Just (FirstNumbered s), Just q) -> s > q
             (Just _, _) -> True
-          -- a restoring made here is no longer owed at the move, which
-          -- still owes a mirroring
-          owedHere = if promoted then m.owed {atMove = Just Mirroring} else m.owed
-          owed0 = if l.onTip || null lacking0 then owedHere else needAtMove why owedHere
+          owed0 = if l.onTip || null lacking0 then m.owed else needAtMove m.owed
           owed1
             | full = owed0 {drained = True}
-            | before = need Mirroring owed0
+            | before = need owed0
             | otherwise = owed0
           base =
             m
@@ -1055,16 +963,7 @@ listed rd l m
                 listedAt = l.sequence,
                 owed = owed1
               }
-          removedSaid = [Remove k.txid LeftNode | k <- saidGone]
-       in case why of
-            Mirroring -> (base, removedSaid <> [Remove k.txid NotInNode | k <- lacking])
-            Restoring
-              | null lacking -> (base, removedSaid)
-              | otherwise ->
-                  let r = Req base.next
-                   in ( base {sending = Just r, next = base.next + 1},
-                        removedSaid <> [Ask (SendBack r (sendOrder lacking))]
-                      )
+       in (base, [Remove k.txid LeftNode | k <- saidGone] <> [Remove k.txid NotInNode | k <- lacking])
 
 -- | What spends from these transactions, at any depth, of what the store
 -- keeps.
@@ -1093,39 +992,6 @@ wantAll ids w0 = foldl' add (w0, False) ids
     add (w, full) i = case Capped.insert i () w of
       Just w' -> (w', full)
       Nothing -> (w, True)
-
--- | The order in which transactions are sent back: the oldest first, and
--- none before those of the list that it spends from. A list that goes in
--- a circle, which no pool can hold, puts the rest at the end, oldest
--- first.
-sendOrder :: (Ord i) => [Kept i] -> [i]
-sendOrder ks = go ready0 unmet0 []
-  where
-    -- each transaction with its time and those of the list that it
-    -- spends from and that are not in order yet
-    byId = Map.fromList [(k.txid, k) | k <- ks]
-    unmet0 =
-      Map.fromList
-        [ (k.txid, (k.time, Set.fromList [p | p <- k.parents, p /= k.txid, Map.member p byId]))
-        | k <- Map.elems byId
-        ]
-    children = Map.fromListWith (<>) [(p, [c]) | (c, (_, ps)) <- Map.toList unmet0, p <- Set.toList ps]
-    ready0 = Set.fromList [(t, i) | (i, (t, ps)) <- Map.toList unmet0, Set.null ps]
-    go ready unmet acc = case Set.minView ready of
-      Nothing -> reverse acc <> map snd (sortOn fst [(t, i) | (i, (t, _)) <- Map.toList unmet])
-      Just ((_, i), ready') ->
-        let unmet' = Map.delete i unmet
-            kids = case Map.lookup i children of
-              Just cs -> cs
-              Nothing -> []
-            (ready'', unmet'') = foldl' (release i) (ready', unmet') kids
-         in go ready'' unmet'' (i : acc)
-    release i (ready, unmet) c = case Map.lookup c unmet of
-      Nothing -> (ready, unmet)
-      Just (t, ps) ->
-        let ps' = Set.delete i ps
-            ready' = if Set.null ps' && not (Set.null ps) then Set.insert (t, c) ready else ready
-         in (ready', Map.insert c (t, ps') unmet)
 
 -- | Ask what is wanted and owed, if the subscription is made: a fetch
 -- first, then a reading.
@@ -1159,24 +1025,22 @@ settle m0
 -- what the store lacks, a room of ids, in the node's order.
 readIfOwed :: Mirror i -> (Mirror i, [Output i t])
 readIfOwed m
-  | isJust m.out || isJust m.sending = (m, [])
-  | Just w <- m.owed.now = issue w
-  | m.owed.drained && Capped.size m.want == 0 = issue Mirroring
+  | isJust m.out = (m, [])
+  | m.owed.now = issue
+  | m.owed.drained && Capped.size m.want == 0 = issue
   | otherwise = (m, [])
   where
     -- what is owed at the next move stays owed: a reading now may be
     -- made while the node's chain is still not the store's, and then
-    -- does none of what the reading at the move is for. Until 2026-12-05
-    -- a reading dropped it, and a restoring put off to the move was
-    -- never made ('listed')
-    issue w =
+    -- does none of what the reading at the move is for
+    issue =
       let r = Req m.next
-          rd = Reading {request = r, why = w, first = Nothing, heard = Capped.empty m.settings.room, spoiled = False}
-       in (m {out = Just rd, owed = clear {atMove = m.owed.atMove}, next = m.next + 1}, [Ask (ReadPool r)])
+          rd = Reading {request = r, first = Nothing, heard = Capped.empty m.settings.room, spoiled = False}
+       in (m {out = Just rd, owed = m.owed {now = False, drained = False}, next = m.next + 1}, [Ask (ReadPool r)])
 
 fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 fetchIfWanted m
-  | isJust m.asked || isJust m.out || isJust m.owed.now || Capped.size m.want == 0 = (m, [])
+  | isJust m.asked || isJust m.out || m.owed.now || Capped.size m.want == 0 = (m, [])
   | otherwise =
       let (taken, rest) = Capped.takeFirst m.settings.batch m.want
           r = Req m.next
@@ -1195,17 +1059,13 @@ owed m = m.owed
 isLinked :: Mirror i -> Bool
 isLinked m = m.linked
 
--- | The reading out, and why.
-reading :: Mirror i -> Maybe (Req, Why)
-reading m = (\rd -> (rd.request, rd.why)) <$> m.out
+-- | The reading out.
+reading :: Mirror i -> Maybe Req
+reading m = (.request) <$> m.out
 
 -- | The fetch out, with the ids of it that are still wanted.
 fetching :: Mirror i -> Maybe (Req, [i])
 fetching m = (\f -> (f.fetchReq, Capped.keys f.ids)) <$> m.asked
-
--- | The sending back out.
-sendingBack :: Mirror i -> Maybe Req
-sendingBack m = m.sending
 
 -- | The ids to fetch, in order.
 wanted :: Mirror i -> [i]
@@ -1219,14 +1079,14 @@ isDirty :: Mirror i -> Bool
 isDirty m =
   not m.linked
     || isJust m.out
-    || isJust m.owed.now
+    || m.owed.now
     || m.owed.drained
-    || isJust m.owed.atMove
+    || m.owed.atMove
 
 -- | Whether the store's pool holds the node's mempool as the last reading
 -- showed it: the machine is not dirty, and has not been since everything
 -- that the reading named was taken in (fetched, and offered or found gone
--- from the node), and what it sent back was answered. What the node took
+-- from the node). What the node took
 -- after the reading is fetched as it comes, and does not make it wait:
 -- a node that never stops taking transactions has an id on its way at
 -- almost every instant. On Bitcoin Cash Node, short of what the node let
@@ -1235,7 +1095,7 @@ isSynced :: Mirror i -> Bool
 isSynced m = m.latched
 
 -- | Whether nothing is on its way at this instant: not dirty, and nothing
--- to fetch, refused, asked for or sent back. Not what 'isSynced' says: a
+-- to fetch, refused or asked for. Not what 'isSynced' says: a
 -- node that never stops taking transactions may never leave such an
 -- instant to a store. The model checker shows the difference.
 isQuiet :: Mirror i -> Bool
@@ -1244,7 +1104,6 @@ isQuiet m =
     && Capped.size m.want == 0
     && Capped.size m.refused == 0
     && isNothing m.asked
-    && isNothing m.sending
 
 -- | Whether the machine waits on nothing of its own: it is linked, no
 -- request is out, no reading is owed at once, and nothing is left to
@@ -1266,8 +1125,7 @@ isIdle m =
   m.linked
     && isNothing m.out
     && isNothing m.asked
-    && isNothing m.sending
-    && isNothing m.owed.now
+    && not m.owed.now
     && not m.owed.drained
     && Capped.size m.want == 0
 
@@ -1293,7 +1151,6 @@ outstanding :: Mirror i -> [Req]
 outstanding m =
   [rd.request | Just rd <- [m.out]]
     <> [f.fetchReq | Just f <- [m.asked]]
-    <> [r | Just r <- [m.sending]]
 
 -- | Give the requests new numbers, and the next request the number given:
 -- for a model checker, so that two states that differ only in how many
@@ -1304,6 +1161,5 @@ renumber f (Req n) m =
   m
     { out = fmap (\rd -> rd {request = f rd.request}) m.out,
       asked = fmap (\a -> a {fetchReq = f a.fetchReq}) m.asked,
-      sending = fmap f m.sending,
       next = n
     }

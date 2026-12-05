@@ -206,8 +206,7 @@ publishTx st (PostTx tx) =
 -- mempool. A node that does not answer, or answers what cannot be read,
 -- is 'Publish.Unavailable'. A transaction that the node has already in its
 -- mempool was sent; one that it has in its chain (\"already in block
--- chain\", \"outputs already in utxo set\") is its refusal, in its words, as
--- 'Haskoin.Store.Mirror.Node.sendBack' takes it.
+-- chain\", \"outputs already in utxo set\") is its refusal, in its words.
 --
 -- The call is given the time that the node gives a request of its own
 -- ('Haskoin.Store.Node.Rpc.rpcServerTimeout'). A node that is starting

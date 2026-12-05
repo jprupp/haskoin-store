@@ -106,7 +106,7 @@ there to prevent.
 Redis keeps a random epoch key. A store that finds it gone or changed
 forgets its tip, and is unhealthy until the fleet has a tip again. Its next
 turn sets one. The pool then fills again from the mempool of the keeper's
-node and its records ([mempool-mirror.md](mempool-mirror.md)). Xpub entries
+node ([mempool-mirror.md](mempool-mirror.md)). Xpub entries
 are built again on demand.
 
 ## What this design gives up

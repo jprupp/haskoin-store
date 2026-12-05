@@ -11,9 +11,9 @@ mempool. So the fleet keeps one mempool in Redis, the pool, and every
 answer reads it. The pool is the mempool of the node, mirrored: one
 store, the keeper, follows what its node says of its mempool and writes
 it to the pool, and judges nothing, since the node did
-([mempool-mirror.md](mempool-mirror.md)). The keeper also writes each
-transaction to its own database, the records, so that the pool comes back
-when Redis loses it. No store answers from the records. The pool is always
+([mempool-mirror.md](mempool-mirror.md)). The node is the only memory of
+the mempool: when Redis loses the pool, the keeper reads it from the node
+again, and no store keeps a copy of its own. The pool is always
 valid on top of the tip, and the two change together: each change is a
 decision, applied in one step or not at all ([concurrency.md](concurrency.md),
 "Decisions in one step"). The cost: a store without Redis knows nothing of
@@ -119,7 +119,7 @@ What the keeper does with each answer:
 
 | Answer | What the keeper does |
 | --- | --- |
-| Taken, or known | Records the transaction in its database, and goes on. |
+| Taken, or known | Goes on. |
 | Orphan | Keeps the id, and offers it again when the pool has taken another transaction, or when the tip moves. |
 | Conflict | Offers it again at once, naming the rivals as replaced: the node took it in their place. If that offer is not decided either, as when a new rival came, it offers it again later. |
 | Late | Stops, and offers it again at the new tip. |
@@ -293,15 +293,10 @@ unhealthy until the fleet has a tip again. The first turn sets one, since
 every live store reports. Then the store fills the pool again.
 
 The keeper finds the key of its lease gone too (`TakenAnew`), and starts
-from the pool again: its mirror reads the node's mempool and its own
-records, which are the copy of that mempool in its own database
-([mempool-mirror.md](mempool-mirror.md), "The store's pool, as the machine
-sees it"). A restart of the pool, and a loss of Redis that the member
-counts as a refill, feed the machine `PoolLost`, and it does the same. So
-the pool comes back from the node within a few seconds, and what the
-node no longer has leaves with the records. The records are what keeps a
-Redis put back to an older snapshot from deleting what the store holds:
-the reading takes the union of the pool and the records.
+from the pool again: its mirror reads the node's mempool. A restart of
+the pool, and a loss of Redis that the member counts as a refill, feed
+the machine `PoolLost`, and it does the same. So the pool comes back from
+the node within a few seconds.
 
 This is tested against both nodes: a store whose Valkey is emptied
 while it runs says so once, and has the mempool of its node again
@@ -409,9 +404,8 @@ refuses the offer if the tip is no longer that block.
 
 **1. Redis losing data.** The epoch tells the stores (see above). The
 keeper reads its node's mempool again, so the pool comes back whole, and
-xpub entries are built again on demand. Its records matter only for what
-the node lacks: a keeper whose database is lost with Redis, or a new
-keeper whose records are old, has nothing to give the node back.
+xpub entries are built again on demand. What the node lost, in a crash,
+is lost to the pool too: nothing else keeps a mempool.
 
 **2. Redis eviction would corrupt the pool.** With a memory limit and a
 policy that evicts keys, Redis can drop one key of the pool and keep the
@@ -495,7 +489,6 @@ size.
 | Calling them | `src/Haskoin/Store/Fleet/Redis.hs` |
 | The script that the decisions replace, for the tests | `test/Haskoin/Store/Fleet/pool.lua`, `Oracle.hs` |
 | Offering, moving, restarting | `src/Haskoin/Store/Fleet/Member.hs` |
-| The records of the keeper, in its database | `src/Haskoin/Store/Fleet/Records.hs` |
 | The lease of the keeper, and the double-spend proofs in Redis | `src/Haskoin/Store/Fleet/Lease.hs`, `src/Haskoin/Store/Fleet/Proofs.hs` |
 | The mirror of a node's mempool | `src/Haskoin/Store/Mirror.hs`, `src/Haskoin/Store/Mirror/Run.hs` |
 | Answering from view and pool | `src/Haskoin/Store/Database/Query/Pooled.hs` |

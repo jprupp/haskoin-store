@@ -85,10 +85,9 @@
 -- | 0x1a      | t'BlockModeKey'  | t'BlockMode': where the node's files are  |
 -- +-----------+------------------+-------------------------------------------+
 --
--- Another module keeps keys of its own in the default column family:
--- @0x48@, the records of the mempool of the keeper, one for each
--- transaction, in "Haskoin.Store.Fleet.Records". Those records are not
--- the old mempool of @0x07@ and @0x08@. @0x40@ to @0x44@ and @0x47@ held
+-- @0x48@ held the records of the mempool of the keeper until version 29,
+-- which keeps nothing of the pool: the node keeps its mempool, and the
+-- pool in Redis mirrors it. @0x40@ to @0x44@ and @0x47@ held
 -- the state of the store's own validation, which is gone, and @0x18@ and
 -- @0x19@ the sizes and the last number of block files of the store's own,
 -- which it no longer keeps: a database of this version may still hold

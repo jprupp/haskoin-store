@@ -96,7 +96,7 @@ The new `TokenBalance` type and the requests of the new endpoints are in
 ## Database
 
 Four column families hold the tokens. They came with version 24 of the
-layout, which the store has left behind (it runs on version 27) with the
+layout, which the store has left behind (it runs on version 29) with the
 families unchanged:
 
 | Column family | Key | Value |

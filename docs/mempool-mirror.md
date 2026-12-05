@@ -15,8 +15,13 @@ pool should hold exactly what the node's mempool holds.
 
 The node tells the store what changes, over ZeroMQ. It answers questions
 over its RPC. The store asks only when something happened, never on a
-clock. It asks for three things: the node's whole list, some transactions,
-and that the node take some back.
+clock. It asks for two things: the node's whole list, and some
+transactions.
+
+The node is the only memory of the mempool. The store keeps nothing of it
+but the pool in Redis, which is a mirror: what the node lost in a crash,
+the pool loses too, at the next reading; what Redis lost, the store reads
+from the node again.
 
 On Bitcoin Core the store is exact. Once the node is quiet, the store has
 taken the node's last block, and the store's questions are answered, the
@@ -54,18 +59,11 @@ checked, sampled, tested) are in [README.md](README.md).
   subscription can bear any number, so it shows nothing of what came
   before it.
 - **reading**: Asking the node for the ids of its whole mempool
-  (`ReadPool`), and then the store for what it keeps.
+  (`ReadPool`), and then the store for what its pool holds.
 - **sequence number**: Bitcoin Core's count of the changes of its mempool.
   Not the counter.
-- **kept**: What the store holds of a transaction: in the pool, in its
-  durable records, or both.
+- **kept**: What the store's pool holds, at the fleet tip.
 - **fetch**: Asking the node for some transactions by id (`Fetch`).
-- **send back**: Giving the node transactions of the store's records with
-  `sendrawtransaction` (`SendBack`).
-- **restoring reading**: A reading after a new subscription. What the
-  store keeps and the node lacks is sent back.
-- **mirroring reading**: Any other reading. What the store keeps and the
-  node lacks leaves the store.
 - **dirty**: The machine knows that the pool may differ from the node's
   mempool for longer than its questions take.
 - **room**: The most ids that the machine keeps in each of its places.
@@ -135,7 +133,7 @@ it ("takes a change numbered at the reading's sequence number as newer").
   (`zmqpublishnotifier.cpp`).
 - Both nodes write `mempool.dat` only when they stop cleanly (`init.cpp`).
   A node that crashed starts with the mempool of its last clean stop, or
-  none.
+  none, and the store's pool follows it there.
 - Bitcoin Core lists its mempool parents first too
   (`GetSortedScoreWithTopology`).
 
@@ -159,9 +157,9 @@ input.
   back. Said once the move is complete, when the pool is as the move left
   it.
 - `PoolLost`: The store's pool was emptied, as when Redis is lost. The
-  records hold it still.
-- `Listed`, `Fetched`, `SentBack`: The answers to the machine's questions,
-  with the number of the question.
+  node still has its mempool, and a reading takes it again.
+- `Listed`, `Fetched`: The answers to the machine's questions, with the
+  number of the question.
 - `Failed`: A question got no answer.
 - `Unread n`: The node answered reading `n`, and the store could not read
   its own side of it, what it keeps, because its tip moved meanwhile.
@@ -182,12 +180,9 @@ input.
 - `Ask (ReadPool n)`: Read the node's ids (with its sequence number on
   Bitcoin Core), then what the store keeps.
 - `Ask (Fetch n ids)`: Get these transactions from the node's mempool.
-- `Ask (SendBack n ids)`: Send these to the node, one after the other, in
-  this order.
 - `Add id tx`: Offer the transaction to the pool.
-- `Remove id reason`: Take it, and what spends from it, out of the pool
-  and the records. The reason is `LeftNode`, `NotInNode` or
-  `RefusedByNode`.
+- `Remove id reason`: Take it, and what spends from it, out of the pool.
+  The reason is `LeftNode` or `NotInNode`.
 - `Resubscribe`: End the subscription, and make it again once the node
   answers.
 
@@ -198,8 +193,6 @@ input.
   that the answer can be placed among the messages, and whether the first
   message of the subscription came meanwhile, with its number.
 - the fetch out: At most one, of at most `batch` ids.
-- the sending back out: At most one. No reading starts while it runs, or
-  the reading would take out what is about to be sent.
 - wanted: Ids to fetch, in the order they came.
 - refused: Ids the pool refused, to try again.
 - in a block: Ids whose offer a block of the store's view held, not
@@ -207,8 +200,8 @@ input.
 - named: Ids that the last reading named and that are not taken in yet
   (below, "When the mirror is in sync").
 - in sync: Whether the machine has been in sync since it last was dirty.
-- owed: A reading at once (mirroring or restoring), a reading once wanted
-  is all asked for, a reading at the next block.
+- owed: A reading at once, a reading once wanted is all asked for, a
+  reading at the next block.
 - last sequence number: Bitcoin Core: the number of the last reading. A
   change below it is in that reading already.
 
@@ -218,9 +211,9 @@ machine's memory does not grow with the mempool.
 ### What it does
 
 1. **A subscription is made.** It forgets everything and asks for a
-   restoring reading.
+   reading.
 2. **A message comes.**
-   - `Broken`: a mirroring reading is owed.
+   - `Broken`: a reading is owed.
    - `First`: a reading made after this message is made sure of, at the
      least cost (below, "The first message of a subscription").
    - During a reading, `Added` and `Removed` are kept with their numbers.
@@ -232,23 +225,16 @@ machine's memory does not grow with the mempool.
    number is at or above the list's. Then:
    - what the node has and the pool lacks is wanted;
    - what the store keeps and the node said was removed leaves;
-   - what the store keeps and the node lacks otherwise is sent back
-     (restoring), or leaves (mirroring), but only if the node's chain was
-     the store's while it listed (below, "A reading while the node
-     mines"); otherwise nothing is sent back or taken out, and the
-     reading, with its reason, is owed at the next move. A reading made
-     meanwhile leaves that owed, and while a restoring is owed so, the
-     first reading on the tip restores, whatever it was made for: a
-     store whose first reading came while its node had a block more, and
-     whose next was a mirroring, took out as not in the node the pool
-     that the node had lost, until 2026-12-05;
+   - what the store keeps and the node lacks otherwise leaves, but only
+     if the node's chain was the store's while it listed (below, "A
+     reading while the node mines"); otherwise nothing is taken out, and
+     a reading is owed at the next move;
    - what leaving drags along, and the node still has, is wanted again;
    - what is wanted is in the order of the list, ahead of what was wanted
      before and that the list does not name, and is what the machine
      must take in before it is in sync;
    - if the first message of the subscription came while it was out, and
-     the reading may have been made before it, a mirroring reading is
-     owed.
+     the reading may have been made before it, a reading is owed.
 4. **A fetch is answered.** What the node still had is offered, in the
    order of the question, so parents first. What it no longer had is left
    alone: a removal or a block says why. It is taken in all the same: it
@@ -256,41 +242,35 @@ machine's memory does not grow with the mempool.
 5. **The pool refuses an offer.** The id is kept, and wanted again when
    the pool takes another transaction or the store's tip moves. Those are
    the only two events that can make the pool take it. The refusal also
-   owes a mirroring reading at the next move (below, "What the machine
-   could not apply").
-6. **A sending back is answered.** What the node refused leaves, and a
-   mirroring reading is owed, to offer again what that dragged along. A
-   transaction whose body the store no longer has, in its records or in
-   the pool at the fleet tip, was not sent (`Unsent`): only a move of the
-   tip takes one out of the pool behind the keeper, and the move owes its
-   own reading, so nothing leaves and nothing more is owed.
-7. **A question fails.** The machine is as after `Unlinked`, and says
-   `Resubscribe`. The next `Linked` restores.
+   owes a reading at the next move (below, "What the machine could not
+   apply").
+6. **A question fails.** The machine is as after `Unlinked`, and says
+   `Resubscribe`. The next `Linked` reads.
    **The store cannot read its side of a reading** (`Unread`). Nothing is
    wrong with the node: the reading is dropped and owed again, for the
    same reason, at the next move (below, "A reading that the store cannot
    read").
-8. **The store's tip moves.** Refused ids are wanted again. Taking a
-   block back owes a mirroring reading, on both nodes (below, "After a
+7. **The store's tip moves.** Refused ids are wanted again. Taking a
+   block back owes a reading, on both nodes (below, "After a
    reorganisation"). On Bitcoin Cash Node every block owes one, and that
    one is the reading: there are not two.
-9. **The pool refuses a removal.** A move of the fleet's tip holds the
+8. **The pool refuses a removal.** A move of the fleet's tip holds the
    pool, which refuses every other change until the move is done and its
    transactions have left. A move that holds the pool ends in a move of
-   the tip, so the machine owes a mirroring reading at the next move,
+   the tip, so the machine owes a reading at the next move,
    which lists the transaction again if the store still keeps it.
-10. After every input, if linked: fetch what is wanted if no fetch is
+9. After every input, if linked: fetch what is wanted if no fetch is
    out and no reading is out or owed at once, then ask for an owed
-   reading if none is out and nothing is being sent back. The fetch goes
+   reading if none is out. The fetch goes
    first so that a reading owed because ids did not fit goes out as soon
    as the last of them is asked for. Under steady traffic a fetch is
    nearly always out: a reading that waited for none to be out would
    never come, and a mempool larger than the room would never be taken
    whole. A fetch waits for a reading out or owed at once, so that the
    list puts its ids in order before any of them is offered (below).
-11. Then the machine is in sync if it is not dirty and either was in sync
-   before or has taken in all that its last reading named and nothing is
-   being sent back; otherwise it is not.
+10. Then the machine is in sync if it is not dirty and either was in sync
+   before or has taken in all that its last reading named; otherwise it
+   is not.
 
 ### When the mirror is in sync
 
@@ -300,8 +280,7 @@ what the node listed and the store lacked, with what was heard during
 the reading laid on top. An id is taken in when it was fetched and
 offered to the pool, whatever the pool answered (taken, in a block of
 the store's view, or refused), or when the fetch found it gone from the
-node, or when the node said that it left. What the node sent back for a
-restore must be answered too. From then on the store holds the node's
+node, or when the node said that it left. From then on the store holds the node's
 mempool as that reading showed it. What the node takes after that is
 fetched as it comes and leaves the mirror in sync. Whatever makes the
 machine dirty (a lost message, a reading owed or out, ids that did not
@@ -309,8 +288,8 @@ fit, something that waits for the next block) ends it, until the next
 reading is taken in.
 
 This is not the rule of an idle moment. The rule before it waited for an
-instant with nothing to fetch, nothing refused, no fetch out and nothing
-sent back (`isQuiet`). A node that takes transactions without a pause,
+instant with nothing to fetch, nothing refused and no fetch out
+(`isQuiet`). A node that takes transactions without a pause,
 some sixty a second, leaves a fetch out at almost every instant, so a
 store could wait tens of seconds for that instant, or for ever. The
 model shows it (below, "Unceasing traffic").
@@ -347,7 +326,7 @@ The cases that the rule has to think about:
   next window (`drained`), which makes the mirror dirty, as before, until
   the reading of that window is taken in.
 - **A reading that only removes.** It names nothing to fetch, and the
-  mirror is in sync once it is taken, unless something is sent back.
+  mirror is in sync once it is taken.
 - **Bitcoin Cash Node's silent removals.** As before: what the node let
   go silently since the last reading may still be in the store's pool
   (below, "How far Bitcoin Cash Node can differ"). An id named and then
@@ -379,7 +358,7 @@ two seconds to see that nothing changed (`converges` of
   any state reached by random inputs, answering its questions from a quiet
   node ends them within 20 answers. Checked: no cycle in any world.
 - **M3.** Bitcoin Core, at rest: the store's pool is the node's mempool,
-  and nothing is in the records alone. At rest includes the store's next
+  after a crash of the node too, which loses it. At rest includes the store's next
   move when something that the machine could not apply waits for it (a
   refused offer or removal, "What the machine could not apply"): until
   then the pool can lack what the pool refused. Short of what the pool
@@ -396,13 +375,14 @@ two seconds to see that nothing changed (`converges` of
   that a reorganisation did not bring back) when the node took that block
   back before the store took it. *How it is known:* Checked and sampled as
   M3.
-- **M5.** After a crash of the node, what the store keeps and the node
-  lacks is sent back, oldest first and parents first; what the node
-  refuses leaves. *How it is known:* Checked (the worlds with a crash);
-  tested (the named example).
-- **M6.** A loss of Redis is refilled from the node; what the records hold
-  and the node lacks leaves. *How it is known:* Checked (the worlds with
-  Redis emptied).
+- **M5.** The node is the only memory of the mempool: after a crash of
+  the node, what the node lost leaves the pool, at the next reading. *How
+  it is known:* Checked (the worlds with a crash).
+- **M6.** A loss of Redis is refilled from the node. *How it is known:*
+  Checked (the worlds with Redis emptied); tested against both nodes
+  (`MempoolSpec`, a Valkey stopped and started again, and one emptied).
+  After a restart of the store, the pool is mirrored again: tested
+  against both nodes (`MempoolSpec`, a store that was away).
 - **M7.** A lost message is repaired at the next message of the topic
   that the store hears: its counter shows the gap, or it is the first of
   the subscription, after which a reading comes. No loss stays unseen
@@ -476,11 +456,11 @@ first message falls, correctness first:
   and a reading numbered `q`, the number of the next change; `s <= q`
   means that every change before the message is in the list. Otherwise,
   and for a block (`C`, `D`, which carry no number), and always on Bitcoin
-  Cash Node, a mirroring reading is owed when the answer comes.
+  Cash Node, a reading is owed when the answer comes.
 - **No reading out or owed**: the last reading came before the message. On
   Bitcoin Core, if `s <= q` for that reading, no change came between them,
   and nothing can have been lost. Otherwise, and always on Bitcoin Cash
-  Node, a mirroring reading is owed.
+  Node, a reading is owed.
 
 A mempool larger than the room keeps its windows: the reading owed for
 the next window is a reading made after the message, so the first message
@@ -489,13 +469,13 @@ any reading does. Nothing starts over.
 
 The machine is linked a moment after its subscription in the store (once
 the store keeps the pool and has the node's tip): a first message heard
-before that is seen by the restoring reading of the link, and the runner
+before that is seen by the first reading of the link, and the runner
 forgets it.
 
 *The cost.* At most one reading more for each subscription, which comes
 when the store starts, after the node restarts, after a failed call, or
 after a ZeroMQ connection breaks: rare events. On Bitcoin Core it is
-usually none: the restoring reading comes first, and the first `A` or `R`
+usually none: the first reading comes first, and the first `A` or `R`
 after it carries its number exactly when no change came between, as on a
 quiet node; a block between them takes numbers in silence and costs the
 one reading. On Bitcoin Cash Node it is always one, at the first `hashtx`.
@@ -554,7 +534,7 @@ failed two worlds (below).
 ### What the machine could not apply
 
 One rule: what the machine could not apply to the pool owes one
-mirroring reading at the next move of the store's tip, however many
+reading at the next move of the store's tip, however many
 refusals came before it. That is an offer that the pool did not take,
 for any reason (an input that neither the pool nor the store's tip has, a
 conflict with what the pool holds and the node dropped, a move that held
@@ -582,28 +562,21 @@ the pool), and a removal that a move held off (`NotRemoved`).
   every block owes a reading already. A reading is `getrawmempool false
   true`, every id of the node's mempool, about 70 bytes each in JSON
   (some megabytes for a full mempool of mainnet), and the list of what
-  the store keeps, read from its records and the pool.
+  the store's pool holds.
 
 ### A reading that the store cannot read
 
-A reading sets the node's ids against what the store keeps: its records
-and the pool at the fleet tip, read when the answer comes. If the fleet
+A reading sets the node's ids against what the store keeps: the pool at
+the fleet tip, read when the answer comes. If the fleet
 tip moves during that read, the pool's read stops (`TipMoved` of
 `Haskoin.Store.Fleet.Redis`), and the machine hears `Unread`: it drops
 the reading, and owes one for the same reason at the next move of the
 tip, which the moving tip brings. The subscription stays.
 
-- **Why not a failure.** The runner told it to the machine as `Failed`,
-  a question with no answer. The machine then ended the subscription,
-  and the reading after every new subscription restores a mempool that
-  the node may have lost: it gave back to the node what the node lacked.
-  One run of `IntegrationSpec` on Bitcoin Cash Node, under load, saw it:
-  a reorganisation left out of the node's mempool a payment whose
-  coinbase was no longer mature, the store's pool took it back with the
-  abandoned block, the fleet tip moved while the next reading read the
-  pool, and the restore that followed gave the payment back to the node,
-  which took it, its coinbase mature again three blocks later. The store
-  kept for good what its node had forgotten.
+- **Why not a failure.** A failure ends the subscription, which is for
+  a node that does not answer. Nothing is wrong with the node here, and
+  a new subscription would cost a reading at once, which a tip that
+  keeps moving would make again and again.
 - **Why at the move.** The tip moved, so a move comes, and a reading
   made before it would list the store at a tip that is no longer the
   fleet's. A store whose member stopped taking turns, as when its health
@@ -611,12 +584,7 @@ tip, which the moving tip brings. The subscription stays.
   read would fail again, and a reading at once would ask the node for its
   whole mempool in a loop.
 - **The model.** The disturbance "the store's tip moves while it reads
-  its pool" (`TipMoves`), only when a move is due, and a check: a restore
-  gives nothing back unless something happened since the last restore
-  that may hide a restart of the node (the store started, the connection
-  was cut, a question failed, the node went down). The world "a payment
-  that the node does not take back, read while the tip moves" fails on
-  both nodes when `Unread` is taken as `Failed`.
+  its pool" (`TipMoves`), only when a move is due.
 
 ### What a store behind its node sees, on Bitcoin Core
 
@@ -654,7 +622,7 @@ The listing is at the tip (`onTip` of `Listing`) when both are the
 fleet tip that the machine was last told of. A reading that is not at
 the tip:
 
-- takes nothing out and sends nothing back for what the node lacks;
+- takes nothing out for what the node lacks;
 - still takes out what the node said it removed (`R` of Bitcoin Core,
   which is never for a block);
 - still wants what the node has and the pool lacks: a transaction of the
@@ -697,7 +665,7 @@ out, by a timer of that length, because by then another store may keep.
 | `Heard` | `sequence` on Bitcoin Core, `hashtx` on Bitcoin Cash Node; a skipped counter is `Broken`, the first message of the topic in the session `First` (`HeardFirst` of `Haskoin.Store.Node.Link`) |
 | `StoreMoved` | the fleet tip moved: `Back` if the blocks between abandoned any, or cannot be read |
 | `PoolLost` | the member counted a refill: Redis lost its data, or the pool started again |
-| `Listed`, `Fetched`, `SentBack`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
+| `Listed`, `Fetched`, `Failed` | the worker that makes the machine's calls, one at a time, in order (A2) |
 | `Unread` | an answer to a reading whose side of the store the moving fleet tip stopped (`TipMoved`) |
 | `Offered` | whether the pool took an `Add` |
 | `NotRemoved` | the pool refused a `Remove` while a move of the tip held it (`poolWithdrawNow`) |
@@ -710,38 +678,29 @@ move of the tip would fetch it all again.
 ### What it carries out
 
 - `Ask`: the worker calls `getrawmempool` (with `false true` on Bitcoin
-  Core), `getmempoolentry` and `getrawtransaction` of each id in one batch,
-  or `sendrawtransaction` in one batch with no limit on the fee (each was
-  in a mempool already). A call that fails is `Failed`.
+  Core), or `getmempoolentry` and `getrawtransaction` of each id in one
+  batch. A call that fails is `Failed`.
 - `Resubscribe`: the session of the link ends, and the link makes another.
-- `Add`: an offer to the pool, with nothing judged (`memberOffer`), and
-  the transaction recorded in the store's database if the pool took it,
-  with the time at which the node took it into its mempool (below, "The
-  time of a transaction of the pool").
-  The offer says what became of the transaction (`OfferResult`): `Pooled`,
-  and a record is written, which the machine hears as `Taken`; `InBlock`,
-  which it hears as `InBlock`: a block of the store's view has the
-  transaction, nothing enters the pool, nothing is recorded and nothing
-  is owed; and `Orphaned`, `Coinbase` and `Again`, which it hears as
-  refused (`NotTaken`).
-- `Remove`: a withdrawal from the pool with what spends from it, and the
-  record deleted. If a move of the tip holds the pool, nothing is changed,
-  and the machine hears `NotRemoved`.
+- `Add`: an offer to the pool, with nothing judged (`memberOffer`), with
+  the time at which the node took it into its mempool (below, "The time
+  of a transaction of the pool"). The offer says what became of the
+  transaction (`OfferResult`): `Pooled`, which the machine hears as
+  `Taken`; `InBlock`, which it hears as `InBlock`: a block of the store's
+  view has the transaction, nothing enters the pool and nothing is owed;
+  and `Orphaned`, `Coinbase` and `Again`, which it hears as refused
+  (`NotTaken`).
+- `Remove`: a withdrawal from the pool with what spends from it. If a
+  move of the tip holds the pool, nothing is changed, and the machine
+  hears `NotRemoved`.
 
-While the store keeps, its records follow the fleet tip: a move deletes
-the records of what the blocks confirmed, and records what an abandoned
-block gave back to the pool.
+The store keeps nothing of the pool in its own database (version 29 of
+the database dropped the records that it kept until then).
 
 ### The store's pool, as the machine sees it
 
-A reading lists what the store keeps: its records and the pool at the fleet
-tip, each once (`kept`). It is the union always, a take-over too: a store
-that takes the keeping has records from when it last kept, and the pool
-that the last keeper left. The pool does not win over the records, because
-a Redis restored from an older snapshot is not empty, and would delete the
-records that exist for exactly that case. The cost: a transaction that the
-node evicted or let expire, still in the new keeper's records, is sent back
-and may be taken again, as a wallet that rebroadcasts would have it taken.
+A reading lists what the store keeps: the pool at the fleet tip, each
+transaction once with those of the pool that it spends (`kept`). A store
+that takes the keeping lists the pool that the last keeper left.
 
 ### Which tip the guarantees speak of
 
@@ -798,14 +757,13 @@ transactions of the blocks, and their old time for those of the mempool,
 `updateMempoolForReorg`). That is a clock read at the moment of the
 reorganisation too, and the store's at its own move is the same kind of
 value, a moment apart: re-timing those transactions after the move would
-take a new operation of the pool, rewriting bodies, entries, the index of
-times and the records in the most delicate path of the fleet, for an
+take a new operation of the pool, rewriting bodies, entries and the index
+of times in the most delicate path of the fleet, for an
 exact second on a rare event. Two fleets that follow one node may differ
 by that moment on such a transaction (`EndToEndSpec` compares two, and
 its abandoned blocks are empty).
 
-The store's clock is still used for that, for the time of the records of
-what a move gave back, and for `/health`: the age of the newest
+The store's clock is still used for that, and for `/health`: the age of the newest
 transaction of the pool and of the best block, against the store's clock.
 
 ### What the stores tell `/health`
@@ -882,8 +840,9 @@ milliseconds after the first message of each batch.
   when the fetch reached it. *Why it holds:* `getrawtransaction` reads the
   mempool first.
 - **A5.** A new subscription is the only way the node can have lost its
-  mempool without saying so. *Why it holds:* A node that restarts closes
-  its sockets; the ZeroMQ client reports every end.
+  mempool without saying so, and a new subscription reads it. *Why it
+  holds:* A node that restarts closes its sockets; the ZeroMQ client
+  reports every end.
 - **A6.** The pool takes a transaction whose parents are in it or
   confirmed at the store's tip and that conflicts with nothing in it. *Why
   it holds:* `Haskoin.Store.Fleet.Pool.Decide.offer`.
@@ -933,9 +892,8 @@ next message. The owner accepted that: no clock looks for it.
 
 It goes through every order of events. In every state it checks M1,
 that no transaction is taken out as lacking in the node when the node
-had confirmed it at the moment it listed its mempool, that a restore
-gives nothing back without a cause: something since the last restore
-that may hide a restart of the node, and that the machine never says
+had confirmed it at the moment it listed its mempool, and that the
+machine never says
 that it is in sync while the pool lacks an id of the last reading that
 it took. That is an id that the node listed and the store's pool
 lacked, and that the node has had ever since it listed it. It does not
@@ -964,7 +922,6 @@ Each rule was broken on purpose once, and a world failed:
 | what a removal drags along not wanted again | 1 |
 | refused offers not tried again | 8 |
 | an id being fetched not wanted again when heard | 2 |
-| nothing sent back after a new subscription | 14 |
 | a failed question not ending the subscription | 4 |
 | no reading at a block on Bitcoin Cash Node | 2 |
 | the first message of a subscription taken as following the last | 6, on both nodes |
@@ -1017,13 +974,13 @@ reading's ids in its order.
 Named examples: the boundary of the sequence number, a change below it
 after a reading, a removal during a reading, a reading after a lost
 message and none after a block (Bitcoin Core), a reading at each block
-(Bitcoin Cash Node), the order of sending back, a failed question, a
+(Bitcoin Cash Node), a failed question, a
 reading that the store could not read (on both nodes), a
 removal that drags along what the node still has, and each case of the
 first message of a subscription: no reading on Bitcoin Core at or below
 the last reading's number, one above it or for a block, one on Bitcoin
-Cash Node, the same placed against a reading out, none added to a reading
-owed, and the windows of a large mempool kept.
+Cash Node, the same placed against a reading out, and the windows of a
+large mempool kept.
 
 ## What it does not cover
 

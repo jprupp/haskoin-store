@@ -99,7 +99,6 @@ import Haskoin.Bitcoind.Rpc
   ( CoinSetHash (..),
     CoinSetInfo,
     Credentials (..),
-    FeeCheck (..),
     NodeKind (..),
     RpcConfig (..),
     RpcError (..),
@@ -121,7 +120,6 @@ import Haskoin.Bitcoind.Rpc
     readBlockHash,
     readCoinSetInfo,
     sendRawTransaction,
-    sendRawTransactionWith,
   )
 import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Fleet.Proofs (ProofEntry, proofEntry)
@@ -288,9 +286,9 @@ getTxOutSetInfoUnindexed =
 -- | The methods that a store that follows a node of this kind calls, for
 -- the node's @-rpcwhitelist@, in order: what the link asks of the node's
 -- chain ("Haskoin.Store.Node.Link"), where its block files are
--- ("Haskoin.Store.Manager.Files"), and what the mirror of its mempool asks
--- and gives back ("Haskoin.Store.Mirror.Node"), with the publication of a
--- transaction (@POST \/transactions@).
+-- ("Haskoin.Store.Manager.Files"), what the mirror of its mempool asks
+-- ("Haskoin.Store.Mirror.Node"), and the publication of a transaction
+-- (@POST \/transactions@).
 followMethods :: NodeKind -> [Text]
 followMethods kind =
   sort . nub $
@@ -309,12 +307,10 @@ followMethods kind =
       <> case kind of
         BitcoinCore ->
           [ getRawMempoolSequence.name,
-            (sendRawTransactionWith (CoreMaxFeeRate 0) btc.genesisTx).name,
             getChainStates.name
           ]
         BitcoinCashNode ->
           [ getRawMempool.name,
-            (sendRawTransactionWith (BchnAllowHighFees True) btc.genesisTx).name,
             getDsProofList.name
           ]
   where

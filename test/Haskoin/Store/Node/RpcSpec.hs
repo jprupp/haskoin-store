@@ -22,7 +22,6 @@ import Data.Text.IO qualified as T
 import Haskoin (Network (..), btc, headerHash, txHash)
 import Haskoin.Bitcoind.Rpc
   ( CoinSetHash (..),
-    FeeCheck (..),
     NodeKind (..),
     getBestBlockHash,
     getBlockCount,
@@ -40,7 +39,6 @@ import Haskoin.Bitcoind.Rpc
     getTxOutSetInfo,
     getZmqNotifications,
     sendRawTransaction,
-    sendRawTransactionWith,
     testMempoolAccept,
     uptime,
   )
@@ -78,7 +76,6 @@ methodValues =
     ("getMempoolEntry", (getMempoolEntry aTx).name),
     ("getRawTransaction", (getRawTransaction btc aTx).name),
     ("sendRawTransaction", (sendRawTransaction btc.genesisTx).name),
-    ("sendRawTransactionWith", (sendRawTransactionWith (CoreMaxFeeRate 0) btc.genesisTx).name),
     ("testMempoolAccept", (testMempoolAccept btc.genesisTx).name),
     ("getNetworkInfo", getNetworkInfo.name),
     ("getRpcInfo", getRpcInfo.name),

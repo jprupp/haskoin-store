@@ -25,7 +25,7 @@
 -- "Haskoin.Store.Bootstrap"). A store of the version that wrote it can
 -- still open it.
 --
--- = Version 28
+-- = Version 29
 --
 -- The layout of version 24 (the chain alone, merge records, the tokens of
 -- Bitcoin Cash), the places of the blocks in block files (25), and where
@@ -38,6 +38,8 @@
 -- the key that named the settled files of a bootstrap (prefix @0x45@):
 -- every index of the whole chain is in the database, and a database that
 -- relied on settled files would answer without the history below them.
+-- Version 29 keeps no record of the mempool (the key @0x48@): the node
+-- keeps its mempool, and the pool in Redis mirrors it.
 module Haskoin.Store.Database.Version
   ( checkVersion,
     currentVersion,
@@ -54,7 +56,7 @@ import Haskoin.Store.Database.Types (VersionKey (..))
 
 -- | The version that the store runs on: see the head of the module.
 currentVersion :: Word32
-currentVersion = 28
+currentVersion = 29
 
 -- | A database of another version than 'currentVersion': its version.
 newtype VersionRefused = VersionRefused Word32

@@ -8,7 +8,7 @@
 --
 -- What the mirror of a node's mempool ("Haskoin.Store.Mirror") asks of
 -- the node, and how it reads what the node publishes: the calls of the
--- RPC behind its three requests, and the messages of @sequence@ behind
+-- RPC behind its two requests, and the messages of @sequence@ behind
 -- what it hears of Bitcoin Core.
 --
 -- Each call is one batch of typed methods of the RPC of the link
@@ -23,7 +23,6 @@ module Haskoin.Store.Mirror.Node
     PoolRead (..),
     fetchTxs,
     NodeTx (..),
-    sendBack,
     proofList,
 
     -- * What the node publishes
@@ -32,12 +31,10 @@ module Haskoin.Store.Mirror.Node
 where
 
 import Data.Maybe (isJust)
-import Data.Text qualified as T
 import Data.Word (Word64)
 import Haskoin (BlockHash, Tx, TxHash, txHash)
 import Haskoin.Bitcoind.Rpc
-  ( FeeCheck (..),
-    MempoolEntry (..),
+  ( MempoolEntry (..),
     MempoolSnapshot (..),
     RpcError (..),
     getBestBlockHash,
@@ -45,11 +42,10 @@ import Haskoin.Bitcoind.Rpc
     getRawMempool,
     getRawMempoolSequence,
     one,
-    sendRawTransactionWith,
   )
 import Haskoin.Bitcoind.Zmq (SequenceChange (..))
 import Haskoin.Store.Fleet.Proofs (ProofEntry)
-import Haskoin.Store.Mirror (Chain (..), Heard (..), Sent (..))
+import Haskoin.Store.Mirror (Chain (..), Heard (..))
 import Haskoin.Store.Node.Link (NodeLink (..), LinkConfig (..), rpcBatch, unexpected)
 import Haskoin.Store.Node.Rpc (RawTxInfo (..), getDsProofList, getRawTransactionInfo)
 
@@ -154,36 +150,6 @@ fetchTxs link ids = do
         | txHash info.tx == h -> return (Just info.tx)
         | otherwise -> unexpected "getrawtransaction" (txHash info.tx)
       Left e -> unexpected "getrawtransaction" e
-
--- | Give transactions back to the node, in one batch, in their order
--- (@sendrawtransaction@), and say of each whether the node has it now.
---
--- The node is asked to take them whatever their fee: each was in a
--- mempool already, and the limit that @sendrawtransaction@ puts on a fee
--- by default is there to stop a wallet's mistake, not to judge a
--- transaction (@maxfeerate@ 0 on Bitcoin Core, @allowhighfees@ on Bitcoin
--- Cash Node). A transaction that the node has already is 'Accepted'
--- (Bitcoin Core answers its id; Bitcoin Cash Node an error that says that
--- it has it). Any other error of the node is its refusal.
-sendBack :: NodeLink -> Chain -> [Tx] -> IO [(TxHash, Sent)]
-sendBack _ _ [] = return []
-sendBack link chain txs = do
-  answers <- rpcBatch link (traverse (one . sendRawTransactionWith anyFee) txs)
-  mapM said (zip txs answers)
-  where
-    anyFee = case chain of
-      BitcoinCore -> CoreMaxFeeRate 0
-      BitcoinCashNode -> BchnAllowHighFees True
-    said (tx, answer) = case answer of
-      Right _ -> return (txHash tx, Accepted)
-      Left (RpcNodeError _ why) -> return (txHash tx, judged why)
-      Left (RpcWarmingUp _ why) -> return (txHash tx, judged why)
-      Left e -> unexpected "sendrawtransaction" e
-    judged why
-      | "already" `T.isInfixOf` T.toLower why, not (inChain why) = Accepted
-      | otherwise = Refused
-    -- in the chain already: the node has it in a block, not in its mempool
-    inChain why = any (`T.isInfixOf` T.toLower why) ["chain", "utxo"]
 
 -- | The double-spend proofs of Bitcoin Cash Node's mempool, each as the
 -- node shows it, with the transaction that it is attached to

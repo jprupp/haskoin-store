@@ -1255,7 +1255,7 @@ memberOffer m time tx =
             _ -> return (Left i.outpoint.hash)
 
 -- | The body of a transaction of the pool, if the pool has it: for the
--- filters of @\/events@ and for what the mirror gives back to the node.
+-- filters of @\/events@.
 --
 -- It is read at the tip of the member's last turn, which saves a round
 -- trip. That tip is behind Redis after every move, and at a
