@@ -1,0 +1,51 @@
+-- | The keys of the database ("Haskoin.Store.Database.Types"): what the
+-- encoder of each full key writes, its decoder reads back. Nothing but the
+-- tests decodes some of them, such as t'BestKey', and a key whose two
+-- halves disagree would go unseen until a reader needed it.
+module Haskoin.Store.Database.KeysSpec (spec) where
+
+import Data.ByteString qualified as B
+import Data.Serialize (Serialize, decode, encode)
+import Haskoin (btcRegTest)
+import Haskoin.Store.Data (BlockRef (..), TxRef (..))
+import Haskoin.Store.Database.Types
+import Haskoin.Util.Arbitrary.Address (arbitraryAddress)
+import Haskoin.Util.Arbitrary.Block (arbitraryBlockHash)
+import Haskoin.Util.Arbitrary.Transaction (arbitraryOutPoint, arbitraryTxHash)
+import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck
+
+spec :: Spec
+spec = describe "the keys of the database" $ do
+  it "has the best block under 32 bytes of zeros, which read back" $ do
+    encode BestKey `shouldBe` B.replicate 32 0
+    decode (encode BestKey) `shouldBe` Right BestKey
+  prop "read back what they write, for every full key" $
+    conjoin
+      [ back (AddrTxKey <$> address <*> (TxRef <$> block <*> arbitraryTxHash)),
+        back (AddrOutKey <$> address <*> block <*> arbitraryOutPoint),
+        back (TxKey <$> arbitraryTxHash),
+        back (UnspentKey <$> arbitraryOutPoint),
+        back (SpenderKey <$> arbitraryTxHash <*> arbitrary),
+        back (BlockKey <$> arbitraryBlockHash),
+        back (BlockFileKey <$> arbitraryBlockHash),
+        back (pure BlockModeKey),
+        back (HeightKey <$> arbitrary),
+        back (BalKey <$> address),
+        back (TokBalKey <$> address <*> arbitraryTxHash),
+        back (HolderKey <$> arbitraryTxHash <*> address),
+        back (CatTxKey <$> arbitraryTxHash <*> (TxRef <$> block <*> arbitraryTxHash)),
+        back (CatOutKey <$> arbitraryTxHash <*> block <*> arbitraryOutPoint),
+        back (pure SettledKey),
+        back (SpentKey <$> arbitraryOutPoint),
+        back (pure BestKey),
+        back (pure VersionKey)
+      ]
+  where
+    address = arbitraryAddress btcRegTest
+    block = BlockRef <$> arbitrary <*> arbitrary
+
+-- | Every key of the generator reads back as itself.
+back :: (Serialize k, Eq k, Show k) => Gen k -> Property
+back keys = forAll keys $ \k -> decode (encode k) === Right k

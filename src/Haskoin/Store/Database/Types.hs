@@ -920,7 +920,7 @@ data BestKey = BestKey
 
 instance Serialize BestKey where
   -- 0x00 × 32
-  put BestKey = put (BS.replicate 32 0x00)
+  put BestKey = putByteString (BS.replicate 32 0x00)
   get = do
     guard . (== BS.replicate 32 0x00) =<< getBytes 32
     return BestKey

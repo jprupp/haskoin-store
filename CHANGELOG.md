@@ -776,6 +776,12 @@ that the node's `-rpcwhitelist` refused one of them.
   plain `IO (Either e a)`.
 
 ### Fixed
+- **The key of the best block is the 32 bytes of zeros that its comment
+  says** (`BestKey`, version 27 of the database): it was written through
+  cereal's instance of `ByteString`, which put a length of 8 bytes before
+  them, so that its own decoder, which reads 32 bytes, could not read it.
+  Nothing decoded it. A test now reads back every full key of the
+  database (`Haskoin.Store.Database.KeysSpec`).
 - **No wrong prevouts after a reorganisation between two blocks of one
   parent of the same shape.** The checksum of an undo record in the
   node's files is the hash of the parent's hash and of the undo data

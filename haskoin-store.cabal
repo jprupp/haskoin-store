@@ -631,6 +631,7 @@ test-suite spec
       Haskoin.Store.Container.RedisChoiceSpec
       Haskoin.Store.ContainerSpec
       Haskoin.Store.Database.DbStatsSpec
+      Haskoin.Store.Database.KeysSpec
       Haskoin.Store.Database.MergeSpec
       Haskoin.Store.Database.Query.SettledSpec
       Haskoin.Store.Database.SlicesSpec
