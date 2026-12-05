@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 -- |
 -- Module      : Haskoin.Store.Resolve
 -- Copyright   : (c) Haskoin Developers
@@ -36,6 +38,13 @@
 --   connects to them and to no other ('Haskoin.Store.Container.Node.P2pOnly').
 --   A node of the user's has the peers of its own configuration: with
 --   one, @--peer@ is an error that says so.
+-- * __The published RPC.__ @NODE_RPC_USER@ and @NODE_RPC_PASSWORD@ publish
+--   the RPC of the store's own node on 127.0.0.1, for the user's tools.
+--   With a node of the user's they are an error: the store cannot publish
+--   a node that it does not run, and its credentials for the user's node
+--   are those of @--node-rpc@ or of the node's own files. Taking them as
+--   the credentials of the user's node instead would give one pair of
+--   variables two meanings, decided by what the store happens to find.
 -- * __Redis.__ An address given (@--redis-url@) is used as it is. Else a
 --   Redis that answers on the default port is used, and one that cannot
 --   be used is an error; only when nothing listens there does the store
@@ -167,13 +176,17 @@ data Given = Given
     -- | run the store's own node, and look for none (@--own-node@)
     ownNode :: !Bool,
     -- | the peers of the store's own node (@--peer@), and no other
-    peers :: ![Peer]
+    peers :: ![Peer],
+    -- | credentials to publish the RPC of the store's own node with
+    -- (@NODE_RPC_USER@ and @NODE_RPC_PASSWORD@)
+    published :: !Bool
   }
   deriving (Eq, Show)
 
 -- | A store started with no argument.
 noArguments :: Given
-noArguments = Given {network = Nothing, node = Nothing, ownNode = False, peers = []}
+noArguments =
+  Given {network = Nothing, node = Nothing, ownNode = False, peers = [], published = False}
 
 -- | The network of the store's own node when neither the user nor a node
 -- says one. The owner's rule: the default is the largest network, which
@@ -269,6 +282,9 @@ data Refusal
     OwnNodeAndGiven
   | -- | @--peer@ with a node of the user's: given, or found
     PeersForeign ![Peer] !(Maybe LocalNode)
+  | -- | @NODE_RPC_USER@ and @NODE_RPC_PASSWORD@ with a node of the
+    -- user's: given, or found
+    PublishedForeign !(Maybe LocalNode)
   | -- | a @bitcoin.conf@ that the node would not start with
     LocalConfigBroken !ConfigError
   | -- | something answers where the user's node is and refuses its
@@ -306,8 +322,9 @@ firstStep :: Given -> FirstStep
 firstStep g = case (g.node, g.ownNode) of
   (Just _, True) -> Refuse OwnNodeAndGiven
   (Just rpc, False)
-    | null g.peers -> AskGiven rpc
-    | otherwise -> Refuse (PeersForeign g.peers Nothing)
+    | not (null g.peers) -> Refuse (PeersForeign g.peers Nothing)
+    | g.published -> Refuse (PublishedForeign Nothing)
+    | otherwise -> AskGiven rpc
   (Nothing, True) -> Decided (ownNetwork g) (RunOwn (nonEmpty g.peers))
   (Nothing, False) -> LookLocally
 
@@ -326,7 +343,10 @@ afterLook g = \case
     _ -> LocalProbeFailed local probe
   Found local facts -> do
     net <- networkSaid g (Just local) facts
-    if null g.peers then Right (net, FollowFound local) else Left (PeersForeign g.peers (Just local))
+    if
+      | not (null g.peers) -> Left (PeersForeign g.peers (Just local))
+      | g.published -> Left (PublishedForeign (Just local))
+      | otherwise -> Right (net, FollowFound local)
 
 -- | The decision once the node given said what it is. Pure.
 afterGiven :: Given -> RpcConfig -> NodeFacts -> Either Refusal (NodeNetwork, NodePlan)
@@ -431,6 +451,14 @@ describeRefusal = \case
         maybe "the node of --node-rpc" (\l -> "the node that it found, " <> where' l <> ",") found,
         "whose peers are its own to set (connect= in its configuration).",
         "Leave out --peer, or give --own-node to run the store's own node with those peers."
+      ]
+  PublishedForeign found ->
+    T.unwords
+      [ "NODE_RPC_USER and NODE_RPC_PASSWORD publish the RPC of the store's own node;",
+        "the store follows",
+        maybe "the node of --node-rpc" (\l -> "the node that it found, " <> where' l <> ",") found,
+        "which it does not run, and whose RPC is the node's own to open.",
+        "Unset them, or give --own-node to run the store's own node with its RPC published."
       ]
   LocalConfigBroken e ->
     T.unwords

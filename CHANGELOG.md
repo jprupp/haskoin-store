@@ -67,6 +67,14 @@ container, with a Valkey of its own when no Redis answers on port 6379
 - **A node of yours needs `coinstatsindex=1`** for a store that starts
   with an empty database: the store refuses it otherwise, with the line to
   add. A store that has data does not ask it.
+- **Invalid environment variables stop the store**: `PORT=abc` used to
+  give the default, 3000, without a word; now the store does not start,
+  and names the variable and its value (but not the value of
+  `NODE_RPC`, `NODE_RPC_PASSWORD` or `REDIS_URL`). An empty variable still
+  counts as unset.
+- **`NODE_RPC_USER` and `NODE_RPC_PASSWORD` with a node of yours** are an
+  error: they publish the RPC of the store's own node, and were ignored
+  without a word when the store followed another.
 - **Upgrade every store of a fleet together.** One store of a fleet, the
   keeper, writes its node's mempool into the shared pool, while a store of
   2.2.0 writes there what its own peers name.
@@ -399,6 +407,9 @@ that the node's `-rpcwhitelist` refused one of them.
   `--health-check-interval` later: a store started at its node's tip has
   no new block to wake the check, and took no turn in its fleet, nor
   kept the pool, until then.
+- **The tip of the fleet that cannot be read holds a fold by its type**
+  (`FleetTip`, `fleetHeightOf`): it was height 0, which held the fold by
+  a coincidence of numbers; the log now says why the fold waits.
 - **The default network is `btc`, not `bch`**: the default is the largest
   network, which today is Bitcoin (`defaultNetwork` of
   `Haskoin.Store.Resolve`, the one place that says it). It applies only

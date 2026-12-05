@@ -580,7 +580,7 @@ userRpc port =
 
 -- | What a user gives: a network or none, and peers.
 asking :: Maybe NodeNetwork -> [Peer] -> Given
-asking network peers = Given {network, node = Nothing, ownNode = False, peers}
+asking network peers = Given {network, node = Nothing, ownNode = False, peers, published = False}
 
 -- | A start with nothing given, a home of its own and Redis looked for on
 -- a port given.

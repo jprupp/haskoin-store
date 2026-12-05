@@ -54,11 +54,12 @@ import Data.List.NonEmpty qualified as NE
 import Data.Maybe (isJust)
 import Data.Serialize (decode)
 import Data.Set qualified as Set
+import Data.Functor ((<&>))
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Database.Redis qualified as Redis
-import Haskoin (BlockHeight, Network (..), TxHash, headerHash)
-import Haskoin.Store.BlockStore.Import (ImporterConfig (..))
+import Haskoin (Network (..), TxHash, blockHashToHex, headerHash)
+import Haskoin.Store.BlockStore.Import (FleetTip (..), ImporterConfig (..))
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView)
 import Haskoin.Store.Common (StoreEvent)
 import Haskoin.Store.Data (BlockData (..), MempoolHealth (..), NodeHealth (..), TxData (..), confirmed)
@@ -397,18 +398,21 @@ followHealth embedded lk mirror follower =
           primed = False
         }
 
--- | The height of the tip of the fleet, by its record in the database; a
--- tip that the store does not have counts as the lowest, and holds a
--- fold.
-fleetHeightOf :: DatabaseReader -> Maybe Member -> IO (Maybe BlockHeight)
+-- | The tip of the fleet, with its height from the database: unknown when
+-- its record cannot be read or the store does not have its block, which
+-- holds a fold ('FleetUnknown').
+fleetHeightOf :: DatabaseReader -> Maybe Member -> IO FleetTip
 fleetHeightOf db = \case
-  Nothing -> return Nothing
+  Nothing -> return NoFleetTip
   Just m ->
     memberTip m >>= \case
-      Nothing -> return Nothing
+      Nothing -> return NoFleetTip
       Just tip -> case decode tip of
-        Left _ -> return (Just 0)
-        Right h -> Just . maybe 0 (.height) <$> Q.getBlock db h
+        Left e -> return (FleetUnknown ("its record cannot be read: " <> T.pack e))
+        Right h ->
+          Q.getBlock db h <&> \case
+            Just b -> FleetAt b.height
+            Nothing -> FleetUnknown ("the store does not have its block " <> blockHashToHex h)
 
 -- | Of the generations of the settled files, those that no view of the
 -- fleet names any more.

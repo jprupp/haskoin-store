@@ -252,7 +252,8 @@ alone and publishes no port: `--peer` is for the store's own node only,
 and an error with a node of the user's, whose peers are its own. A port
 that another program holds stops the start with an error that names
 `--peer`. Its RPC is published on `127.0.0.1` for your own tools only when
-`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set. It keeps an index of coin
+`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set. The two variables are an
+error with a node of yours, as `--peer` is. It keeps an index of coin
 statistics (`-coinstatsindex=1`), for the bootstrap of an empty database.
 
 **A node loaded from a snapshot.** A Bitcoin Core that runs from an
@@ -582,7 +583,11 @@ block and the shared mempool.
 
 Every option has an environment variable that sets its default, which is handy
 in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
-`on`/`off` and `1`/`0`. `haskoin-store --help` shows the current values.
+`on`/`off` and `1`/`0`. An empty variable counts as unset; one that does
+not parse stops the store at its start, with its name and its value (the
+value is left out for `NODE_RPC`, `NODE_RPC_PASSWORD` and `REDIS_URL`,
+which can hold a password). `haskoin-store --help` shows the current
+values.
 
 ### Network and node
 
@@ -595,7 +600,7 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 | `--node-blocks` | `NODE_BLOCKS` | the node's own | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, the folder of the configuration of the node found, or, for `--node-rpc`, the folder beside the log that the node's `getrpcinfo` names. The store refuses to start if it cannot find or read the node's files, naming the folder that it tried. Refused with the store's own node |
 | `--own-node` | `OWN_NODE` | off | Run the store's own node, and look for no node of the user's: for another network than the node of the machine. Refused with `--node-rpc` |
 | `--peer` | `PEERS` | none | `HOST`, `HOST:PORT`, `[IPV6]` or `[IPV6]:PORT`: a peer of the store's own node, which then connects to its peers alone and publishes no port. Repeat it for more; the variable takes several, apart by commas. Refused with a node of the user's, whose peers are its own ([docs/containers.md](docs/containers.md#peers-the-users-own-nodes-only)) |
-| | `NODE_RPC_USER`, `NODE_RPC_PASSWORD` | none | Both, or neither: publish the RPC of the store's own node on `127.0.0.1`, at the network's RPC port, for these credentials, for your own tools |
+| | `NODE_RPC_USER`, `NODE_RPC_PASSWORD` | none | Both, or neither: publish the RPC of the store's own node on `127.0.0.1`, at the network's RPC port, for these credentials, for your own tools. An error with a node of yours, whose RPC is its own |
 | `--fold-depth` | `FOLD_DEPTH` | `144` | For a store started from a bootstrap: blocks the tip layer keeps above the settled files, the deepest reorganisation it follows; 100 at least ([docs/tip-layer.md](docs/tip-layer.md)) |
 | `--fold-every` | `FOLD_EVERY` | `6` | For a store started from a bootstrap: blocks that each fold moves into the settled files |
 
@@ -1383,8 +1388,8 @@ find and check its folder, to flush it, and to check the coins.
 
 Give the RPC as `NODE_RPC` to keep its password out of the list of
 processes. The command line wins. An empty variable counts as unset, and
-one that does not parse stops the program with its name, where the
-server takes the default.
+one that does not parse stops the program with its name, as it stops the
+server.
 
 `docs/bootstrap.md` has every step, the formats, what is checked and what
 is trusted, what was measured, and what is not written yet.

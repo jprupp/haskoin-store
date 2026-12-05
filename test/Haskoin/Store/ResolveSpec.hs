@@ -82,10 +82,20 @@ spec = do
               `shouldBe` Refuse (PeersForeign ps Nothing)
         )
         [(n, ps) | n <- givenNetworks, ps <- peerSets, not (null ps)]
+    it "refuses the credentials of a published RPC with a node given, after the peers" $ do
+      firstStep noArguments {node = Just given, published = True} `shouldBe` Refuse (PublishedForeign Nothing)
+      firstStep noArguments {node = Just given, published = True, peers = peers1}
+        `shouldBe` Refuse (PeersForeign peers1 Nothing)
+    it "publishes the RPC of the store's own node, with --own-node or when nothing runs" $ do
+      firstStep noArguments {ownNode = True, published = True} `shouldBe` Decided defaultNetwork (RunOwn Nothing)
+      afterLook noArguments {published = True} (NothingRuns local) `shouldBe` Right (defaultNetwork, RunOwn Nothing)
     it "refuses --own-node with a node given, whatever else is given" $
       mapM_
         (\g -> firstStep g `shouldBe` Refuse OwnNodeAndGiven)
-        [Given {network = n, node = Just given, ownNode = True, peers = ps} | n <- givenNetworks, ps <- peerSets]
+        [ Given {network = n, node = Just given, ownNode = True, peers = ps, published = False}
+        | n <- givenNetworks,
+          ps <- peerSets
+        ]
     it "runs the store's own node with --own-node, of the network given or the default, with the peers given" $
       mapM_
         ( \(n, ps) ->
@@ -120,7 +130,12 @@ spec = do
     it "follows the table, for every network given or none and every outcome" $
       mapM_
         (\(g, look) -> (g, look, afterLook g look) `shouldBe` (g, look, lookTable g look))
-        [(noArguments {network = n, peers = ps}, look) | n <- givenNetworks, ps <- peerSets, look <- looks local]
+        [ (noArguments {network = n, peers = ps, published = pub}, look)
+        | n <- givenNetworks,
+          ps <- peerSets,
+          pub <- [False, True],
+          look <- looks local
+        ]
     it "follows a Bitcoin Cash Node found with no network given, on Bitcoin Cash: the node decides" $
       afterLook noArguments (Found local (facts BitcoinCashNode "main"))
         `shouldBe` Right (NodeNetwork BitcoinCashNode Main, FollowFound local)
@@ -270,6 +285,7 @@ lookTable g = \case
       | f.pruned -> Left (Pruned (Just l) f)
       | not (isJust (networkOfNode s)) -> Left (UnknownNetwork (Just l) f)
       | not (null g.peers) -> Left (PeersForeign g.peers (Just l))
+      | g.published -> Left (PublishedForeign (Just l))
       | otherwise -> Right (s, FollowFound l)
 
 -- | The rule after a node given answered, written out.
@@ -295,6 +311,8 @@ refusals local =
   [ OwnNodeAndGiven,
     PeersForeign peers1 Nothing,
     PeersForeign peers1 (Just local),
+    PublishedForeign Nothing,
+    PublishedForeign (Just local),
     LocalConfigBroken (ConfigError "bitcoin.conf" Nothing HashInPassword),
     LocalCredentialsRefused local,
     LocalUnreadable local "/x" "denied",

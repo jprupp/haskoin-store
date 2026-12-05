@@ -221,7 +221,13 @@ main = do
       findNode
         Search
           { given =
-              Given {network = nodeNetworkFor =<< opts.net, node = given, ownNode = False, peers = []},
+              Given
+                { network = nodeNetworkFor =<< opts.net,
+                  node = given,
+                  ownNode = False,
+                  peers = [],
+                  published = False
+                },
             environment = home,
             rpcWait = defaultClocks.rpcWait,
             logger

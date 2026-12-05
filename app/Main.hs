@@ -9,9 +9,9 @@ import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
 import Control.Exception (SomeException, bracket, displayException, fromException, handle, throwIO)
 import Control.Monad (when)
 import Data.Char (toLower)
+import Data.Maybe (isJust)
 import Data.Default (Default (..))
 import Data.List (intercalate)
-import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
@@ -168,11 +168,37 @@ data Config = Config
     blockCacheMB :: !Int
   }
 
--- | Read an environment variable with a parser, or return the default if it is unset or invalid.
+-- | Read an environment variable with a parser, or give the default if it
+-- is unset or empty. A value that the parser refuses stops the store with
+-- the name of the variable and the value: a mistyped port or size is the
+-- operator's mistake, and the default in its place would run a store that
+-- they did not configure (@PORT=abc@ once served on 3000 without a word).
+-- The value of a variable that can hold a secret ('secretVariables') is
+-- not shown.
 env :: String -> a -> (String -> Maybe a) -> IO a
-env e d p = do
-  ms <- lookupEnv e
-  return $ fromMaybe d $ p =<< ms
+env e d p =
+  lookupEnv e >>= \case
+    Nothing -> return d
+    Just "" -> return d
+    Just text -> maybe (throwIO (StartupError (badVariable e text))) return (p text)
+
+-- | The message for a value of an environment variable that cannot be
+-- read.
+badVariable :: String -> String -> Text
+badVariable name text =
+  T.pack . unwords $
+    [ "The environment variable",
+      name,
+      "cannot be read:",
+      if name `elem` secretVariables then "its value, not shown here," else show text,
+      "is not a value of the option that it sets (see --help). Correct it, or unset it for the default."
+    ]
+
+-- | The variables that can hold a password: the URL of the node's RPC,
+-- the password of the published RPC of the store's own node, and the URL
+-- of Redis.
+secretVariables :: [String]
+secretVariables = ["NODE_RPC", "NODE_RPC_PASSWORD", "REDIS_URL"]
 
 -- | Default configuration, taken from environment variables where set.
 defConfig :: IO Config
@@ -864,7 +890,7 @@ givenOf c = do
       then Right Nothing
       else Just <$> parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
   peers <- mapM (either (Left . T.pack . show) Right . parsePeer . T.pack) c.peers
-  Right Given {network, node, ownNode = c.ownNode, peers}
+  Right Given {network, node, ownNode = c.ownNode, peers, published = isJust c.nodeRpcUser || isJust c.nodeRpcPassword}
 
 -- | The credentials of the user's tools on the RPC of the store's own
 -- node: both variables, or neither.

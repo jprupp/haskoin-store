@@ -25,6 +25,7 @@ module Haskoin.Store.BlockStore.Import
   ( -- * The importer
     Importer (..),
     ImporterConfig (..),
+    FleetTip (..),
     newImporter,
     startImporter,
     stopImporter,
@@ -55,7 +56,6 @@ import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readT
 import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM, forM_, void, (>=>))
 import Data.ByteString qualified as B
-import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Set qualified as Set
 import Data.String.Conversions (cs)
@@ -101,6 +101,19 @@ import Haskoin.Store.TipLayer.Start (takeOver)
 import NQE (Publisher, publish)
 import System.Metrics.StatsD
 
+
+-- | The tip of the store's fleet, as a fold needs it.
+data FleetTip
+  = -- | the store is alone, or its fleet has no tip yet
+    NoFleetTip
+  | -- | the height of the fleet's tip
+    FleetAt !BlockHeight
+  | -- | The fleet has a tip whose height the store cannot tell, and why:
+    -- its record cannot be read, or the store does not have its block. No
+    -- fold runs then: a fold could move a block that a view of the fleet
+    -- is of.
+    FleetUnknown !Text
+  deriving (Eq, Show)
 -- | What the importer needs of the store.
 data ImporterConfig = ImporterConfig
   { -- | where the events of the store go: the new best block
@@ -121,10 +134,9 @@ data ImporterConfig = ImporterConfig
     -- ("Haskoin.Store.TipLayer.Start"), and the tip layer is folded into
     -- them by the depth and the interval of the configuration
     settled :: !(Maybe SettledConfig),
-    -- | the height of the tip of the fleet, if the store is a member of
-    -- one that has a tip: a fold moves no block that a view of the fleet
-    -- can be of ("Haskoin.Store.TipLayer.Fold")
-    fleetHeight :: !(IO (Maybe BlockHeight)),
+    -- | the tip of the fleet, for a fold, which moves no block that a
+    -- view of the fleet can be of ("Haskoin.Store.TipLayer.Fold")
+    fleetHeight :: !(IO FleetTip),
     -- | of the generations of the settled files that have files, given
     -- the current one, those that no view names any more
     -- ('Haskoin.Store.Database.Views.retiredGenerations'): their files
@@ -420,16 +432,17 @@ foldIfDue self =
                 logInfo self "Joining the recent settled files into a new base"
                 running <- async (generationAt gens now.generation >>= prepareJoin folder now . (.index))
                 atomically (writeTVar self.folding (Just (Joining running)))
-              _ -> do
-                let due = foldDue settled.depth settled.every now.height ownHeight (fromMaybe ownHeight fleet)
-                forM_ due $ \newFold ->
-                  cfg.foldable now.height newFold >>= \case
-                    Just why -> logInfo self $ "The fold up to height " <> cs (show newFold) <> " waits: " <> why
-                    Nothing -> do
-                      logInfo self $
-                        "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
-                      running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
-                      atomically (writeTVar self.folding (Just (Folding running)))
+              _ -> case boundOf ownHeight fleet of
+                Left why -> logInfo self ("No fold while the tip of the fleet is not known: " <> why)
+                Right bound ->
+                  forM_ (foldDue settled.depth settled.every now.height ownHeight bound) $ \newFold ->
+                    cfg.foldable now.height newFold >>= \case
+                      Just why -> logInfo self $ "The fold up to height " <> cs (show newFold) <> " waits: " <> why
+                      Nothing -> do
+                        logInfo self $
+                          "Folding the blocks up to height " <> cs (show newFold) <> " into the settled files"
+                        running <- async (prepareFold cfg.net cfg.db cfg.logger folder newFold (\_ -> return ()))
+                        atomically (writeTVar self.folding (Just (Folding running)))
             return now
       -- a generation above the current one is that of a fold or a join
       -- whose files are being made: it is not retired, it is not named yet
@@ -441,6 +454,12 @@ foldIfDue self =
         forM_ cfg.db.settled (`forgetGeneration` g)
         removeGeneration folder g)
   where
+    -- the height that a fold may not pass: the fleet's tip, or the store's
+    -- own best block when it is alone or its fleet has no tip yet
+    boundOf own = \case
+      NoFleetTip -> Right own
+      FleetAt h -> Right h
+      FleetUnknown why -> Left why
     -- the end of what ran beside the block store, in its batch
     finished :: SettledVal -> Either SomeException x -> (x -> IO SettledVal) -> IO SettledVal
     finished now done finish = case done of
