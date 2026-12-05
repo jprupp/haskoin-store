@@ -64,7 +64,7 @@
 --   so the machine cannot ask on one: every request is the answer to an
 --   input.
 --
--- * __A reading when the mirror cannot know__ ('Owed'). After a
+-- * __A reading when the mirror cannot know__ (the type t'Owed'). After a
 --   subscription, a lost message, a block taken back by the store, a loss
 --   of the pool, or a block on Bitcoin Cash Node, the mirror reads the
 --   node's mempool, takes out of the store what the node lacks, and wants

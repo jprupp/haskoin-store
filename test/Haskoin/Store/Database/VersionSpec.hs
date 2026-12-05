@@ -47,7 +47,7 @@ spec = describe "the version of the database" $ do
           checkVersion (\_ -> return ()) db `shouldThrow` (== VersionRefused v)
           contents db `shouldReturn` stored
         displayException (VersionRefused v) `shouldSatisfy` \said ->
-          all (`isInfixOf` said) ["converts no database", "Remove the database folder", "--dir", "bootstrap"]
+          all (`isInfixOf` said) ["converts no database", "Remove the database folder", "--dir", "sync again"]
 
   describe "the mode of the block files" $ do
     it "is written for a new database, and accepted when it is the same" $
