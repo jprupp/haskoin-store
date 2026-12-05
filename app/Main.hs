@@ -6,7 +6,7 @@ module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
-import Control.Exception (SomeException, displayException, fromException, handle, throwIO)
+import Control.Exception (SomeException, bracket, displayException, fromException, handle, throwIO)
 import Control.Monad (when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
@@ -36,7 +36,6 @@ import Haskoin.Store
     WebLimits (..),
     XPubConfig (..),
     defaultXPubConfig,
-    runWeb,
     runWebSocket,
     withStore,
   )
@@ -48,8 +47,15 @@ import Haskoin.Store.Container.RedisChoice (redisPort)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
 import Haskoin.Store.Start (ContainerStopped, StartConfig (..), Started (..), StoreLocked, withStart)
+import Haskoin.Store.Bootstrap.FromNode (defaultMargin)
+import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, Preparing (..), prepare)
+import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
+import Data.Streaming.Network (bindPortTCP)
+import Data.String (fromString)
+import Network.Socket (close)
 import Haskoin.Store.Runtime (runtimeMetrics)
-import Haskoin.Store.Startup (StartupError (..), checkReadable)
+import Haskoin.Store.Startup (StartupError (..), checkReadable, explainListen)
 import Haskoin.Store.Web.Listen (parseMode, systemdSocket, withUnixSocket)
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import NQE (receive, withSubscription)
@@ -833,6 +839,7 @@ main = handle startupError $ do
       | Just (StartupError msg) <- fromException e = Just (T.unpack msg)
       | Just (s :: StoreLocked) <- fromException e = Just (displayException s)
       | Just (s :: ContainerStopped) <- fromException e = Just (displayException s)
+      | Just (s :: PrepareFailed) <- fromException e = Just (displayException s)
       | Just (ExceptionInLinkedThread _ inner) <- fromException e = startupOf inner
       | otherwise = Nothing
     opts c =
@@ -893,12 +900,72 @@ run cfg =
             }
     withStart start $ \started ->
       with_stats logger started.network $ \stats ->
-        run_store logger started stats $ \store ->
-          if cfg.noWeb
-            then withSubscription store.pub $ \sub ->
-              loopForever (receive sub)
-            else run_web logger stats started store
+        listening logger $ \listener -> do
+          -- an empty database built by the bootstrap first, while the
+          -- socket of the web server answers that the store is not ready
+          preparing started listener logger
+          run_store logger started stats $ \store -> case listener of
+            Nothing -> withSubscription store.pub $ \sub -> loopForever (receive sub)
+            Just sock -> run_web logger stats started store sock
   where
+    -- The socket of the web server, which listens from before the
+    -- preparation to the end: passed by systemd, a Unix socket, or the
+    -- host and port. Nothing with --no-web.
+    listening logger go
+      | cfg.noWeb = go Nothing
+      | otherwise =
+          systemdSocket >>= \case
+            Just sock -> do
+              logInfo logger "Web server on the socket that systemd passed"
+              go (Just sock)
+            Nothing
+              | null cfg.socketPath ->
+                  explainListen address $ \bound ->
+                    bracket (bindPortTCP cfg.port (fromString cfg.host)) close $ \sock -> do
+                      bound
+                      logInfo logger ("Web server on " <> address)
+                      go (Just sock)
+              | otherwise -> withUnixSocket cfg.socketPath cfg.socketMode $ \sock -> do
+                  logInfo logger $ "Web server on the Unix socket " <> T.pack cfg.socketPath
+                  go (Just sock)
+      where
+        address = T.pack cfg.host <> ":" <> T.pack (show cfg.port)
+    preparing started listener logger = do
+      state <- newTVarIO Preparing {doing = "starting", rpc = False, synced = False, headers = Nothing}
+      let serve = case listener of
+            Nothing -> pure ()
+            Just sock ->
+              servePreparing
+                PreparingWeb
+                  { net = started.network,
+                    version = haskoinStoreVersion,
+                    embedded = started.follow.embedded,
+                    maxLaggingBlocks = cfg.maxLaggingBlocks,
+                    blockTimeout = cfg.webLimits.blockTimeout,
+                    txTimeout = cfg.webLimits.txTimeout,
+                    maxPendingTxs = cfg.maxPendingTxs,
+                    tls = tlsOf
+                  }
+                sock
+                state
+          said p = do
+            before <- readTVarIO state
+            atomically (writeTVar state p)
+            -- the log has what the store does, and not each count of a step
+            when (T.takeWhile (/= ':') before.doing /= T.takeWhile (/= ':') p.doing) $
+              logInfo prepLogger ("The store is " <> p.doing)
+          prepLogger = withSource "Prepare" logger
+      withAsync serve $ \_ ->
+        prepare
+          PrepareConfig
+            { net = started.network,
+              folder = started.folder,
+              node = started.follow,
+              margin = defaultMargin,
+              rpcWait = defaultClocks.rpcWait,
+              logger = prepLogger,
+              report = said
+            }
     run_store logger started stats =
       withStore
         StoreConfig
@@ -948,17 +1015,7 @@ run cfg =
                 else Nothing,
             logger = logger
           }
-    run_web logger stats started store = do
-      activated <- systemdSocket
-      case activated of
-        Just sock -> do
-          logInfo logger "Web server on the socket that systemd passed"
-          runWebSocket conf sock
-        Nothing
-          | null cfg.socketPath -> runWeb conf
-          | otherwise -> withUnixSocket cfg.socketPath cfg.socketMode $ \sock -> do
-              logInfo logger $ "Web server on the Unix socket " <> T.pack cfg.socketPath
-              runWebSocket conf sock
+    run_web logger stats started store sock = runWebSocket conf sock
       where
         conf =
           WebConfig
@@ -976,13 +1033,14 @@ run cfg =
               noBlockchainInfo = cfg.noBlockchainInfo,
               accessLog = cfg.accessLog,
               nodeRpc = Just started.follow.rpc,
-              -- both or neither, which 'main' checked
-              tls = case (cfg.tlsCert, cfg.tlsKey) of
-                ("", _) -> Nothing
-                (_, "") -> Nothing
-                (certificate, key) -> Just (certificate, key),
+              tls = tlsOf,
               logger = withSource "Web" logger
             }
+    -- both or neither, which 'main' checked
+    tlsOf = case (cfg.tlsCert, cfg.tlsKey) of
+      ("", _) -> Nothing
+      (_, "") -> Nothing
+      (certificate, key) -> Just (certificate, key)
     with_stats logger net go
       | cfg.statsd = do
           logInfo (withSource "Main" logger) $

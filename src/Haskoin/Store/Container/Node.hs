@@ -512,6 +512,7 @@ checkNodeArguments = mapM_ check
         "bind",
         "reindex",
         "reindex-chainstate",
+        "coinstatsindex",
         -- the peers, and what would find or accept others ('onlyPeers')
         "connect",
         "addnode",
@@ -639,6 +640,10 @@ startNodeChecked cfg = do
                     "-printtoconsole=1",
                     "-disablewallet=1",
                     "-prune=0",
+                    -- the count of the coins at a height of the past, which
+                    -- the bootstrap of an empty store checks its own against
+                    -- ("Haskoin.Store.Prepare")
+                    "-coinstatsindex=1",
                     "-rpcport=" <> show cfg.chain.rpcPort,
                     "-rpcbind=" <> rpcBind,
                     "-rpcallowip=" <> rpcAllow

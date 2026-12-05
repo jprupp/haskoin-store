@@ -349,6 +349,10 @@ commandLine kind = do
             ]
           says text (_, out) = unwords (words (unlines out)) `shouldSatisfy` (text `isInfixOf`)
           refused text result@(code, _) = (code `shouldBe` Just (ExitFailure 1)) >> says text result
+      -- a block ends the node's initial download, which a store with an
+      -- empty database waits for ("Haskoin.Store.Prepare")
+      ensureWallet node
+      void (generateTo node 1 =<< getNewAddress node)
       -- the node is on this machine (a Unix socket), and its log path is
       -- inside its container: no folder of this machine is at it
       refusal <- runUntil program (args "refused") (const False)

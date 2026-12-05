@@ -22,7 +22,24 @@
 module Haskoin.Store.StartSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.Async (link, withAsync)
+import Data.Aeson.KeyMap qualified as KeyMap
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryReadMVar)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Data.Aeson qualified as A
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Text (Text)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Haskoin.Store.Bootstrap (Confirmed (..), HandOver (..), handOverPath, readHandOver)
+import Haskoin.Store.Bootstrap.FromNode (defaultMargin)
+import Haskoin.Store.Data (Except (BehindFleet), HealthCheck (..), NodeHealth (..), isOK)
+import Haskoin.Store.Prepare (DatabaseState (..), PrepareConfig (..), Preparing (..), databaseState, prepare)
+import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
+import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
+import Network.HTTP.Types (status200, statusCode)
+import Network.Wai (responseLBS)
+import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
+import System.IO (stderr, hPutStrLn)
 import Control.Exception (bracket, finally, try)
 import Control.Monad (forM_, forever, void)
 import Data.Aeson (Value (..))
@@ -44,7 +61,7 @@ import Haskoin
   )
 import Haskoin.Bitcoind.Local (Environment (..), Platform (..))
 import Haskoin.Bitcoind.Rpc (NodeKind (..), RpcConfig, call, describeRpcError, rawMethod)
-import Haskoin.Store (Store (..), StoreConfig (..), withStore)
+import Haskoin.Store (Store (..), StoreConfig (..), settledConfig, withStore)
 import Haskoin.Store.Container
   ( Launch (..),
     Podman,
@@ -64,7 +81,8 @@ import Haskoin.Store.Container.Valkey (Valkey (..), ValkeyConfig (..), withValke
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
-import Haskoin.Store.IntegrationSpec (baseConfig, withTestLog)
+import Haskoin.Store.IntegrationSpec (Server (..), baseConfig, getJSON, listening, webConfig, withTestLog)
+import Haskoin.Store.Web (runWebSocket)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Manager
@@ -89,7 +107,7 @@ import Network.Socket
     tupleToHostAddress,
   )
 import Network.Socket.ByteString (recv, sendAll)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hGetLine, hSetBuffering, stdout)
@@ -133,6 +151,13 @@ everything = do
     it "is followed at both" twoAddresses
   describe "the user's node with --peer, and the Redis on the default port" $
     it "refuses the peers, takes that Redis, and starts no container" foreignAndRedis
+  forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
+    describe ("an empty store of the user's " <> show kind <> " with a chain longer than the margin") $
+      it "builds its database by the bootstrap, and answers as a store that followed from genesis" (bootstrapped kind)
+  describe "an empty store of its own node" $
+    it "waits for the node's initial download, says so on /health, and then follows" waitsForDownload
+  describe "a store whose database has data" $
+    it "never bootstraps by itself, however far behind its node is" (hasData)
 
 -------------------------------------------------------------------------------
 -- The store's own node
@@ -273,6 +298,196 @@ foreignAndRedis p = withDir $ \dir -> withTestLog $ \logger _ ->
         started.network.name `shouldBe` bchRegTest.name
       leftOf p folder `shouldReturn` []
 
+-------------------------------------------------------------------------------
+-- An empty store ("Haskoin.Store.Prepare")
+-------------------------------------------------------------------------------
+
+-- | A store started with no argument in an empty folder, on the user's
+-- node with 130 blocks and its index of coin statistics: the bootstrap
+-- builds its database to block 30, checked by the node; started again, it
+-- does nothing more. The store then follows the node to its tip, and
+-- answers the blocks, the transactions and the address of the miner as a
+-- store that followed the same node from the genesis block does.
+bootstrapped :: NodeKind -> Podman -> IO ()
+bootstrapped kind p = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNodeWith p dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
+    withValkeyIn p dir $ \url -> withValkeyIn p (dir </> "genesis") $ \genesisUrl -> do
+      let net = regtestOf kind
+      tip <- mineMany rpc net 130
+      withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
+        let settled = started.folder </> "settled"
+        reports <- newIORef []
+        took <- timed (prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :))))
+        hPutStrLn stderr ("The bootstrap of " <> net.name <> " took " <> show took <> " s")
+        handOver <- readHandOver settled >>= maybe (fail "no hand-over") return
+        (handOver.height, handOver.confirmed) `shouldBe` (30, ByNode)
+        said <- readIORef reports
+        map (.doing) said `shouldSatisfy` any ("building its database by the bootstrap" `T.isPrefixOf`)
+        -- taken over only when the store opens it: a start before that,
+        -- after a crash, finds the hand-over and does nothing more
+        databaseState net started.folder `shouldReturn` EmptyDatabase
+        prepare (prepareConfig logger started (\_ -> return ()))
+        readHandOver settled `shouldReturn` Just handOver
+        let booted = (storeOf logger started) {settled = Just (settledConfig settled)}
+            genesis = (baseConfig net logger (dir </> "genesis-db") genesisUrl) {Manager.follow = Just started.follow}
+            miner = T.unpack (addressText net)
+        serving logger booted $ \fromBoot -> serving logger genesis $ \fromGenesis -> do
+          waitBest fromBoot.store tip
+          waitBest fromGenesis.store tip
+          txids <- concat <$> mapM (txidsAt rpc) [0 .. 130]
+          let paths =
+                ["/block/height/" <> show h | h <- [0 .. 130 :: Int]]
+                  <> ["/transaction/" <> t | t <- txids]
+                  <> ["/address/" <> miner <> "/balance", "/address/" <> miner <> "/transactions?limit=200"]
+          forM_ paths $ \path -> do
+            a <- getJSON fromBoot.server path
+            b <- getJSON fromGenesis.server path
+            (path, a) `shouldBe` (path, b)
+            fst a `shouldBe` 200
+
+-- | The hashes of the transactions of the block at a height of the node.
+txidsAt :: RpcConfig -> Int -> IO [String]
+txidsAt rpc h = do
+  hash <- call rpc (rawMethod "getblockhash" [Number (fromIntegral h)]) >>= orFail
+  call rpc (rawMethod "getblock" [hash, Number 1]) >>= orFail >>= \case
+    Object o | Just (Array ts) <- KeyMap.lookup "tx" o -> return [T.unpack t | String t <- V.toList ts]
+    v -> fail ("getblock answered " <> show v)
+
+-- | A store and its web server on a Unix socket, for an action.
+serving :: Logger -> StoreConfig -> (Serving -> IO a) -> IO a
+serving logger cfg go =
+  withStore cfg $ \store -> listening $ \(sock, server) ->
+    withAsync (runWebSocket (webConfig logger store) sock) $ \a -> link a >> go Serving {store, server}
+
+data Serving = Serving {store :: !Store, server :: !Server}
+
+-- | The store's own regtest node starts with its genesis block alone, in
+-- its initial download: the store waits, and @\/health@ says so (503,
+-- @synced@ false, what it waits for). A block ends the download; the
+-- chain, of one block, is shorter than the margin, so the store follows
+-- it from the genesis block, with no bootstrap. The socket of the server
+-- that said so is the store's web server's after it.
+waitsForDownload :: Podman -> IO ()
+waitsForDownload p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \redisPort -> do
+  let cfg = (startConfig logger dir redisPort) {given = asking (nodeNetworkFor btcRegTest) []}
+      folder = dir </> "store" </> btcRegTest.name
+  cleaning p folder $ withStart cfg $ \started -> do
+    args <- podmanRun p ["inspect", "--format", "{{.Args}}", containerName "node" (folder </> "node")] >>= orFail
+    args `shouldSatisfy` isInfixOf "-coinstatsindex=1"
+    state <- newTVarIO Preparing {doing = "starting", rpc = False, synced = False, headers = Nothing}
+    done <- newEmptyMVar
+    bracket loopback close $ \sock -> do
+      port <- portOf sock
+      manager <- newManager defaultManagerSettings
+      let web =
+            PreparingWeb
+              { net = btcRegTest,
+                version = "test",
+                embedded = True,
+                maxLaggingBlocks = 3,
+                blockTimeout = 7200,
+                txTimeout = 600,
+                maxPendingTxs = 100,
+                tls = Nothing
+              }
+          get path = do
+            req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
+            r <- httpLbs req manager
+            return (statusCode (responseStatus r), responseBody r)
+      withAsync (servePreparing web sock state) $ \_ ->
+        withAsync (prepare (prepareConfig logger started (atomically . writeTVar state)) >> putMVar done ()) $ \_ -> do
+          -- the store says that it waits for the download
+          atomically $
+            readTVar state >>= \s' -> check ("waiting for its node's initial block download" `T.isPrefixOf` s'.doing)
+          (code, body) <- get "/health"
+          code `shouldBe` 503
+          health :: HealthCheck <- either fail return (A.eitherDecode body)
+          (fmap (.synced) health.node, fmap (.embedded) health.node, isOK health)
+            `shouldBe` (Just False, Just True, False)
+          fmap (.stop) health.node `shouldSatisfy` maybe False (maybe False ("initial block download" `T.isInfixOf`))
+          (code', body') <- get "/block/best"
+          (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
+          -- nothing done until a block ends the download
+          tryReadMVar done `shouldReturn` Nothing
+          _ <- mine started.follow.rpc btcRegTest
+          takeMVar done
+      doesFileExist (handOverPath (folder </> "settled")) `shouldReturn` False
+      databaseState btcRegTest folder `shouldReturn` EmptyDatabase
+      -- the socket listens still, for the store's web server
+      let ok _ respond = respond (responseLBS status200 [] "ok")
+      withAsync (runSettingsSocket defaultSettings sock ok) $ \_ ->
+        get "/" `shouldReturn` (200, "ok")
+    follows logger btcRegTest started
+  where
+    loopback = do
+      s <- socket AF_INET Stream defaultProtocol
+      bind s (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+      listen s 8
+      return s
+
+-- | A store that followed its node's short chain, stopped while the node
+-- found 150 blocks more: started again, it does not bootstrap, and
+-- catches up block by block.
+hasData :: Podman -> IO ()
+hasData p = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNodeWith p dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \rpc ->
+    withValkeyIn p dir $ \url -> do
+      let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
+          folder = dir </> "store" </> btcRegTest.name
+      -- a block ends the node's initial download: its genesis block alone
+      -- is too old
+      _ <- mine rpc btcRegTest
+      withStart cfg $ \started -> do
+        prepare (prepareConfig logger started (\_ -> return ()))
+        follows logger btcRegTest started
+      databaseState btcRegTest folder `shouldReturn` HasData
+      tip <- mineMany rpc btcRegTest 150
+      withStart cfg $ \started -> do
+        reports <- newIORef []
+        prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :)))
+        readIORef reports `shouldReturn` []
+        readHandOver (folder </> "settled") `shouldReturn` Nothing
+        withStore (storeOf logger started) (`waitBest` tip)
+
+-- | The preparation of a store, as the program runs it.
+prepareConfig :: Logger -> Started -> (Preparing -> IO ()) -> PrepareConfig
+prepareConfig logger started report =
+  PrepareConfig
+    { net = started.network,
+      folder = started.folder,
+      node = started.follow,
+      margin = defaultMargin,
+      rpcWait = 1000000,
+      logger,
+      report
+    }
+
+-- | Seconds that an action took.
+timed :: IO () -> IO Double
+timed act = do
+  t0 <- getPOSIXTime
+  act
+  t1 <- getPOSIXTime
+  return (realToFrac (t1 - t0))
+
+-- | Mine blocks to the address of 'mine': the hash of the last.
+mineMany :: RpcConfig -> Network -> Int -> IO BlockHash
+mineMany rpc net n =
+  call rpc (rawMethod "generatetoaddress" [Number (fromIntegral n), String (addressText net)]) >>= \case
+    Right (Array hs)
+      | Just (String h) <- V.unsnoc hs >>= Just . snd ->
+          maybe (fail ("not a hash: " <> T.unpack h)) return (hexToBlockHash h)
+    Right v -> fail ("generatetoaddress answered " <> show v)
+    Left e -> fail (T.unpack (describeRpcError e))
+
+-- | The address that the blocks of 'mine' pay.
+minerAddress :: Network -> Address
+minerAddress _ = PubKeyAddress (ripemd160 (C.pack "haskoin-store start"))
+
+-- | 'minerAddress' as text.
+addressText :: Network -> Text
+addressText net = fromJust (addrToText net (minerAddress net))
+
 -- | The topics that a store hears of a node, all at one socket.
 allAt :: NodeKind -> FilePath -> [(String, FilePath)]
 allAt kind path = [(t, path) | t <- topics]
@@ -287,7 +502,12 @@ allAt kind path = [(t, path) | t <- topics]
 -- with a user and a password; its ZeroMQ topics at the sockets given, in
 -- a folder at the same path inside. Gives its RPC as the tests reach it.
 withUserNode :: Podman -> FilePath -> NodeKind -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
-withUserNode p dir kind zmq act = do
+withUserNode p dir kind = withUserNodeWith p dir kind []
+
+-- | 'withUserNode', with more lines in the default section of its
+-- @bitcoin.conf@.
+withUserNodeWith :: Podman -> FilePath -> NodeKind -> [String] -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
+withUserNodeWith p dir kind extra zmq act = do
   port <- freePort
   let home = dir </> "home"
       datadir = home </> ".bitcoin"
@@ -301,16 +521,18 @@ withUserNode p dir kind zmq act = do
         unlines $
           [ "regtest=1",
             "server=1",
-            "disablewallet=1",
-            "[regtest]",
-            "rpcport=" <> show port,
-            "rpcbind=0.0.0.0",
-            "rpcallowip=0.0.0.0/0",
-            "rpcuser=user",
-            "rpcpassword=password",
-            "dbcache=16",
-            "maxmempool=16"
+            "disablewallet=1"
           ]
+            <> extra
+            <> [ "[regtest]",
+                 "rpcport=" <> show port,
+                 "rpcbind=0.0.0.0",
+                 "rpcallowip=0.0.0.0/0",
+                 "rpcuser=user",
+                 "rpcpassword=password",
+                 "dbcache=16",
+                 "maxmempool=16"
+               ]
             <> ["zmqpub" <> t <> "=" <> scheme <> path | (t, path) <- zmq]
   mapM_ (createDirectoryIfMissing True) [datadir, zdir, runDir]
   writeFile (datadir </> "bitcoin.conf") conf
@@ -392,8 +614,7 @@ follows logger net started =
 -- | Mine a block to an address that no one holds: its hash.
 mine :: RpcConfig -> Network -> IO BlockHash
 mine rpc net = do
-  let address = fromJust (addrToText net (PubKeyAddress (ripemd160 (C.pack "haskoin-store start"))))
-  call rpc (rawMethod "generatetoaddress" [Number 1, String address]) >>= \case
+  call rpc (rawMethod "generatetoaddress" [Number 1, String (addressText net)]) >>= \case
     Right (Array hs)
       | [String h] <- V.toList hs ->
           maybe (fail ("not a hash: " <> T.unpack h)) return (hexToBlockHash h)

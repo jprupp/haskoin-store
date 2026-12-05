@@ -87,6 +87,7 @@ library
       Haskoin.Store.BlockStore.Import
       Haskoin.Store.Bootstrap
       Haskoin.Store.Bootstrap.Coins
+      Haskoin.Store.Bootstrap.FromNode
       Haskoin.Store.Bootstrap.Node
       Haskoin.Store.Bootstrap.Spent
       Haskoin.Store.Bootstrap.Tokens
@@ -158,6 +159,7 @@ library
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
       Haskoin.Store.Outage
+      Haskoin.Store.Prepare
       Haskoin.Store.Resolve
       Haskoin.Store.Runtime
       Haskoin.Store.Settled.Build.Addresses
@@ -240,6 +242,7 @@ library
       Haskoin.Store.Web.Listen
       Haskoin.Store.Web.Paging
       Haskoin.Store.Web.Pieces
+      Haskoin.Store.Web.Preparing
       Haskoin.Store.Web.Publish
       Haskoin.Store.Web.Router
       Haskoin.Store.XPub
@@ -262,6 +265,7 @@ library
   include-dirs:
       cbits
   c-sources:
+      cbits/haskoin_store_arenas.c
       cbits/haskoin_store_merge.c
       cbits/haskoin_store_probe.c
       cbits/haskoin_store_alarm.c
@@ -308,6 +312,7 @@ library
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
@@ -381,6 +386,7 @@ library integration
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , temporary ==1.3.*
     , text >=2.1.4 && <2.2
@@ -449,6 +455,7 @@ executable haskoin-node-files
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
@@ -515,6 +522,7 @@ executable haskoin-store
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
@@ -584,6 +592,7 @@ executable haskoin-store-bootstrap
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
@@ -672,6 +681,7 @@ test-suite spec
       Haskoin.Store.OutageSpec
       Haskoin.Store.Paying
       Haskoin.Store.PoolKeptSpec
+      Haskoin.Store.PrepareSpec
       Haskoin.Store.Records
       Haskoin.Store.ResolveSpec
       Haskoin.Store.Settled.Build.AddressesFilesSpec
@@ -813,6 +823,7 @@ test-suite spec
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , temporary ==1.3.*
     , text >=2.1.4 && <2.2
@@ -881,6 +892,7 @@ benchmark bootstrap-chain
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*
@@ -953,6 +965,7 @@ benchmark haskoin-store-bench
     , secp256k1-haskell >=3.1.1 && <3.2
     , statsd-rupp >=0.6.0 && <0.7
     , stm >=2.5.3.1 && <2.6
+    , streaming-commons >=0.2.3 && <0.3
     , string-conversions >=0.4.0.1 && <0.5
     , text >=2.1.4 && <2.2
     , time ==1.14.*

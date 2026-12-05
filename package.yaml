@@ -92,6 +92,7 @@ dependencies:
   - wai-extra ^>= 3.1.18
   - wai-websockets ^>= 3.0.1.2
   - warp ^>= 3.4.17
+  - streaming-commons ^>= 0.2.3
   # not imported: a bound on the time-manager that Warp uses. Before 0.4,
   # every fragment of a streaming answer edits GHC's one timer queue, and
   # under load requests queue up behind each other there (stack.yaml)
@@ -125,8 +126,10 @@ library:
   # and the kernels of the bootstrap build, taken from haskoin-indexer
   # (docs/bootstrap.md): they do almost all the processor work of a
   # bootstrap. -O2 so that the C is always optimised, also when the Haskell
-  # is built without optimisation, as haskell-dev does.
+  # is built without optimisation, as haskell-dev does. And the bound of the
+  # arenas of malloc while the store runs a bootstrap (Haskoin.Store.Prepare).
   c-sources:
+    - cbits/haskoin_store_arenas.c
     - cbits/haskoin_store_merge.c
     - cbits/haskoin_store_probe.c
     - cbits/haskoin_store_alarm.c

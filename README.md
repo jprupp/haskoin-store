@@ -252,7 +252,8 @@ alone and publishes no port: `--peer` is for the store's own node only,
 and an error with a node of the user's, whose peers are its own. A port
 that another program holds stops the start with an error that names
 `--peer`. Its RPC is published on `127.0.0.1` for your own tools only when
-`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set.
+`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set. It keeps an index of coin
+statistics (`-coinstatsindex=1`), for the bootstrap of an empty database.
 
 **A node loaded from a snapshot.** A Bitcoin Core that runs from an
 assumeutxo snapshot (`loadtxoutset`) that it has not checked yet does not
@@ -273,9 +274,29 @@ cannot read them ([Shared block files](#shared-block-files)).
 answers on port 6379 of this machine, and anything else on that port is
 an error; else the store's own Valkey ([Redis: the fleet](#redis-the-fleet)).
 
-**The bootstrap** (`haskoin-store-bootstrap`) finds its node as the store
-does, and needs a node that runs: a store that runs its own node indexes
-the blocks as its node downloads them, and needs no bootstrap.
+**An empty database** (no best block) is built by the bootstrap
+([The bootstrap build](#the-bootstrap-build)), in the store's own
+process, before the store follows its node: an hour on the main network,
+where following from the genesis block takes days. The node must be out
+of its initial block download, so the store waits for that first, which
+for its own node is the whole first sync; meanwhile, and during the
+bootstrap, `/health` answers 503 and says what the store is doing, and
+every other route answers 503 (`behind-fleet`). A chain no longer than
+the bootstrap's margin, 100 blocks, has nothing to settle: the store
+follows it from the genesis block. A database that has data is never
+built again by itself, however far behind: the store catches up block by
+block. The bootstrap checks its coins against the node's index of coin
+statistics, which the store's own node keeps (`-coinstatsindex=1`); a
+node of yours without it is refused, with the line to add to its
+`bitcoin.conf`. A bootstrap that stops, or a store killed during one,
+goes on from its last step at the next start (`Haskoin.Store.Prepare`).
+
+The program `haskoin-store-bootstrap` runs the same code, with the same
+checks and the same files, for an operator who wants to run it apart:
+with options of its own (cores, memory, a folder for its temporary
+files), and with less memory than in the store, whose runtime keeps more
+for new objects. It finds its node as the store does, and needs a node
+that runs.
 
 For a big public deployment, also set `MALLOC_ARENA_MAX=2` to keep glibc
 from fragmenting RocksDB's memory.
@@ -702,6 +723,11 @@ of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
 | `stop` | Only when `following` is `false`: why the follower stopped, in its own words, one sentence. `text` and the log say it too |
 | `embedded` | The store runs the node itself: always `false` for now. Decides nothing |
 | `ok` | Every check passes |
+
+Before the store follows its node, while it waits for the node's initial
+block download or builds an empty database by the bootstrap, `/health`
+answers 503 with `zmq` false, `synced` as the node last said, and `stop`
+saying what the store is doing ([Running](#running), the empty database).
 
 Each request of `/health` makes the store ask the node how it stands
 (`getblockchaininfo`), and is answered at once from what the store knew

@@ -59,9 +59,14 @@ container, with a Valkey of its own when no Redis answers on port 6379
   version 24 of 2.2.0 included, at its start: it changes nothing in it,
   and says what to do (`checkVersion`, `VersionRefused`). Remove the
   database folder, or give the store a new data directory (`--dir`), and
-  make the store again, with `haskoin-store-bootstrap` from the node's
-  files (about an hour on Bitcoin, `docs/bootstrap.md`) or by letting it
-  sync from the node.
+  make the store again: started on an empty folder, the store builds its
+  database by the bootstrap from the node's files (about an hour on
+  Bitcoin, `docs/bootstrap.md`) before it follows the node; the program
+  `haskoin-store-bootstrap` does the same apart. The node needs
+  `coinstatsindex=1`, which the bootstrap checks its coins against.
+- **A node of yours needs `coinstatsindex=1`** for a store that starts
+  with an empty database: the store refuses it otherwise, with the line to
+  add. A store that has data does not ask it.
 - **Upgrade every store of a fleet together.** One store of a fleet, the
   keeper, writes its node's mempool into the shared pool, while a store of
   2.2.0 writes there what its own peers name.
@@ -133,7 +138,32 @@ that the node's `-rpcwhitelist` refused one of them.
   (`evictionProblem`, from `INFO memory`).
 - `haskoin-store-bootstrap` with no argument finds its node as the store
   does, and takes its network from it; with no node running, it says that
-  it needs one, and that a store with its own node needs no bootstrap.
+  it needs one, and that a store with its own node builds itself by the
+  bootstrap. It shares its settings with the store
+  (`Haskoin.Store.Bootstrap.FromNode`).
+- **An empty store builds itself by the bootstrap** (`Haskoin.Store.Prepare`,
+  its decision pure in `prepareStep` and tested whole): a database with no
+  best block, on a node out of its initial block download whose chain is
+  longer than the margin (100 blocks), is built by the bootstrap in the
+  store's process, with the code and the checks of
+  `haskoin-store-bootstrap`, and the store then follows the node. A node
+  in its initial download, as the store's own node at its first start, is
+  waited for: the store asks it again at each block that it publishes
+  (`hashblock`), and at nothing else. A database that has data never
+  bootstraps by itself. A bootstrap that stops, or a store killed during
+  one, goes on from its last step at the next start. Meanwhile a server of
+  its own answers on the store's socket (`Haskoin.Store.Web.Preparing`):
+  `/health` 503, with `synced` and `stop` saying what the store does, and
+  every other route 503 `behind-fleet`; the store's web server takes the
+  same socket after. The arenas of `malloc` are limited to one for the
+  length of the bootstrap (`withOneArena`). The store's own node runs with
+  `-coinstatsindex=1`; a node of the user's without it is refused before
+  the bootstrap starts (`coinsIndexed`). Tested in `StartSpec`: on both
+  nodes, a store bootstrapped from 130 blocks answers the blocks, the
+  transactions and the address of the miner as a store that followed from
+  the genesis block does; the store's own node in its initial download is
+  waited for, with `/health` saying so; a store with data does not
+  bootstrap.
 - **A store follows a node** (`--node-rpc`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
   read in the node's block files, with no validation, and takes back what

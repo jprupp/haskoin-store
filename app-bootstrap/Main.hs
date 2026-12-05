@@ -28,14 +28,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import Haskoin (Network (..), allNets, netByName)
 import Haskoin.Store.Bootstrap
-import Haskoin.Store.Bootstrap.Node (nodeBestBlock, nodeCoinsOf, nodeFlush, nodeLogPath)
-import Haskoin.Store.Node.Locate
-  ( Ask (..),
-    Decision (Share),
-    SharedFolder (..),
-    describeDecision,
-    locateFiles,
-  )
+import Haskoin.Store.Bootstrap.FromNode (FromNode (..), defaultMargin, nodeSettings)
 import Haskoin.Store.Settled.Build.FirstBuild qualified as Build
 import Haskoin.Store.Settled.Build.Addresses (AddressesCost (..))
 import Haskoin.Store.Settled.Build.Addresses qualified as Addresses
@@ -43,7 +36,6 @@ import Haskoin.Store.Settled.Build.Scan (ScanCost (..), Scanned (..))
 import Haskoin.Store.Settled.Build.Spenders (Spent (..), SpendersCost (..))
 import Haskoin.Store.Settled.Build.Txids (TxidsCost (..))
 import Haskoin.Store.Settled.Build.Txids qualified as Txids
-import System.Directory (canonicalizePath)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
 import Haskoin.Bitcoind.Local (LocalNode (..), currentEnvironment)
 import Haskoin.Store.Log (LogLevel (..), withLogger)
@@ -155,7 +147,7 @@ options environment = do
         auto
         ( long "margin"
             <> metavar "BLOCKS"
-            <> value (fromMaybe 100 margin)
+            <> value (fromMaybe defaultMargin margin)
             <> showDefault
             <> helpEnv "MARGIN" "Blocks below the best block of the files where the bootstrap ends"
         )
@@ -242,39 +234,27 @@ main = do
       stop . unwords $
         [ "No node runs where bitcoin-cli would find it, and --node-rpc (or NODE_RPC) is not given:",
           "the bootstrap reads the files of a running node. Start the node, or give its RPC.",
-          "A store that runs its own node indexes the blocks as its node downloads them, and needs no bootstrap."
+          "A store that runs its own node builds its empty database by the bootstrap itself, once its node",
+          "has the chain."
         ]
-  -- The chain of the node, before its files are read
-  best <-
-    nodeBestBlock rpc >>= \case
-      Right hash -> pure hash
-      Left e -> stop ("The node did not name its best block: " <> e)
-  -- A node's folder, read in place: checked to be the node's, as the store
-  -- checks it, and the node made to flush once the steps have read it
-  logPath <- nodeLogPath rpc >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
-  source <-
-    locateFiles Ask {network = net, logPath, blocksFolder} best >>= \case
-      Share shared -> do
-        blocks <- canonicalizePath shared.blocks
-        index <- canonicalizePath shared.index
-        pure (NodeFolder SharedFolder {blocks, index} (nodeFlush rpc))
-      decision -> stop (describeDecision decision)
-  let base = opts.dir </> net.name
-      settings =
-        Settings
-          { net = net,
-            source,
-            indexDir = base </> "settled",
-            buildDir = fromMaybe (base </> "bootstrap") opts.buildDir,
-            dbDir = base </> "db",
-            processors = opts.cores,
-            memory = opts.memory,
-            margin = opts.margin,
-            bestBlock = Just best,
-            nodeCoins = Just (nodeCoinsOf rpc),
-            keepTemporary = opts.keep
-          }
-      say = hPutStrLn stderr
+  -- the node's folder, read in place and checked as the store checks it,
+  -- the best block asked before, and the coins to check against: what the
+  -- store does when it builds an empty database itself
+  settings <-
+    nodeSettings
+      FromNode
+        { net,
+          rpc,
+          blocksFolder,
+          folder = opts.dir </> net.name,
+          buildDir = opts.buildDir,
+          processors = opts.cores,
+          memory = opts.memory,
+          margin = opts.margin,
+          keepTemporary = opts.keep
+        }
+      >>= either stop pure
+  let say = hPutStrLn stderr
       tell = \case
         Progress step done total
           | done == total || done `mod` max 1 (total `div` 20) == 0 ->

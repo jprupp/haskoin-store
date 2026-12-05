@@ -536,11 +536,42 @@ who confirmed them (`Checked`). With `--bench`, the cost of each step goes
 to the standard output at the end. A failure goes to the standard error as
 one message (`describeFailure`), and the program exits with status 1.
 
-It is a program of its own, and not a command of `haskoin-store`, because
-it gives the whole process one arena of `malloc`: its steps take and free
-buffers of tens of megabytes from every core, and with an arena for each
-thread the process keeps a gigabyte of them. The server is faster with the
-arenas of the C library.
+Its steps take and free buffers of tens of megabytes from every core, and
+with an arena of `malloc` for each thread a process keeps a gigabyte of
+them. So the program gives the whole process one arena, and the store,
+which runs the same code when it starts on an empty database
+([In the store](#in-the-store)), limits the arenas to one for the length
+of the bootstrap and gives them back after (`withOneArena`): the server is
+faster with the arenas of the C library.
+
+### In the store
+
+A store started on an empty database (no best block) runs the bootstrap
+itself before it follows its node (`Haskoin.Store.Prepare`), with the
+settings of this program (`Haskoin.Store.Bootstrap.FromNode`): the same
+files read, the same check of the coins against the node, the same
+folders in `DIR/NET`, and the defaults of the options above. The decision
+is a table (`prepareStep`, tested whole in `PrepareSpec`):
+
+| The database | The node | The store |
+| --- | --- | --- |
+| has data | anything | follows the node from its database, block by block, however far behind |
+| empty | in its initial block download | waits, and asks again at each block that the node publishes (`hashblock`) |
+| empty | out of it, the chain no longer than the margin | follows it from the genesis block: nothing to settle |
+| empty | out of it, the chain longer than the margin | builds the database by the bootstrap, then follows |
+
+Meanwhile `/health` answers 503 and says what the store is doing, and
+every other route answers 503. A node without `-coinstatsindex=1` is
+refused before the bootstrap starts; the store's own node runs with it. A
+bootstrap that stops, or a store killed during one, goes on from its last
+step at the next start ([Starting again](#starting-again)). Measured on
+regtest, 130 blocks: well under a second for the bootstrap
+(`StartSpec`).
+
+The program stays for an operator who wants to run the bootstrap apart:
+with its own cores, memory and temporary folder, and in less memory than
+the store, whose runtime keeps a larger area for new objects (`-A64m`
+against `-A16m`).
 
 ### Tuning
 
@@ -553,7 +584,8 @@ arenas of the C library.
 - **Share the blocks.** Put the store's `blocks` folder on the file system
   of the node's, when it is btrfs or XFS.
 - **The node.** Start it with `-coinstatsindex=1` some hours before: its
-  index must have reached the end height when the check asks.
+  index must have reached the end height when the check asks. The store's
+  own node always runs with it.
 
 ## Measured
 

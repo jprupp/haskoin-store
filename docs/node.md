@@ -205,6 +205,15 @@ place of a section of peers:
 | `embedded` | the store runs the node itself: false until it can |
 | `ok` | `rpc`, `zmq`, `synced` and `following` are all true |
 
+Before the store follows its node, while it waits for the node's initial
+block download to end or builds its empty database by the bootstrap
+(`Haskoin.Store.Prepare`), a server of its own answers `/health`
+(`Haskoin.Store.Web.Preparing`): 503, `zmq` false (the store has no
+subscription yet), `synced` as the node last said, and `stop` saying what
+the store is doing, as `The store is not following its node yet: it is
+waiting for its node's initial block download to end, at block 812 of
+925301 headers, …`.
+
 `text` is a sentence for people: the state of each check and of the
 setup. `stop` is there exactly when `following` is false, and says why
 the follower stopped, in the follower's own words.
