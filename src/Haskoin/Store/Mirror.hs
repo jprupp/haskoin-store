@@ -990,11 +990,20 @@ listed rd l m
           -- absent from a list taken while the node's chain was not the
           -- store's says nothing: it may be confirmed
           lacking = if l.onTip then lacking0 else []
+          -- A restoring that a reading off the tip put off to the next
+          -- move has not been made: a reading on the tip makes it,
+          -- whatever it was asked for. Taken as a mirroring, it would
+          -- take out as not in the node what it is to send back, as a
+          -- store did whose member took its first turn while its node had
+          -- one block more: the first reading was off the tip, and the
+          -- next, on it, emptied the pool that the node had lost.
+          promoted = l.onTip && m.owed.atMove == Just Restoring
+          why = if promoted then Restoring else rd.why
           -- what leaves the store takes what spends from it along, of
           -- which the node may still have some: a transaction that it
           -- confirmed in a block that the store has not taken yet. Those
           -- are wanted again, and offered after the removals.
-          leaving = case rd.why of
+          leaving = case why of
             Mirroring -> map (.txid) (saidGone <> lacking)
             Restoring -> map (.txid) saidGone
           dragged = spenders kept leaving
@@ -1028,7 +1037,10 @@ listed rd l m
             (Nothing, _) -> False
             (Just (FirstNumbered s), Just q) -> s > q
             (Just _, _) -> True
-          owed0 = if l.onTip || null lacking0 then m.owed else needAtMove rd.why m.owed
+          -- a restoring made here is no longer owed at the move, which
+          -- still owes a mirroring
+          owedHere = if promoted then m.owed {atMove = Just Mirroring} else m.owed
+          owed0 = if l.onTip || null lacking0 then owedHere else needAtMove why owedHere
           owed1
             | full = owed0 {drained = True}
             | before = need Mirroring owed0
@@ -1044,7 +1056,7 @@ listed rd l m
                 owed = owed1
               }
           removedSaid = [Remove k.txid LeftNode | k <- saidGone]
-       in case rd.why of
+       in case why of
             Mirroring -> (base, removedSaid <> [Remove k.txid NotInNode | k <- lacking])
             Restoring
               | null lacking -> (base, removedSaid)
@@ -1152,10 +1164,15 @@ readIfOwed m
   | m.owed.drained && Capped.size m.want == 0 = issue Mirroring
   | otherwise = (m, [])
   where
+    -- what is owed at the next move stays owed: a reading now may be
+    -- made while the node's chain is still not the store's, and then
+    -- does none of what the reading at the move is for. Until 2026-12-05
+    -- a reading dropped it, and a restoring put off to the move was
+    -- never made ('listed')
     issue w =
       let r = Req m.next
           rd = Reading {request = r, why = w, first = Nothing, heard = Capped.empty m.settings.room, spoiled = False}
-       in (m {out = Just rd, owed = clear, next = m.next + 1}, [Ask (ReadPool r)])
+       in (m {out = Just rd, owed = clear {atMove = m.owed.atMove}, next = m.next + 1}, [Ask (ReadPool r)])
 
 fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 fetchIfWanted m

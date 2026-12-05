@@ -236,7 +236,12 @@ machine's memory does not grow with the mempool.
      (restoring), or leaves (mirroring), but only if the node's chain was
      the store's while it listed (below, "A reading while the node
      mines"); otherwise nothing is sent back or taken out, and the
-     reading, with its reason, is owed at the next move;
+     reading, with its reason, is owed at the next move. A reading made
+     meanwhile leaves that owed, and while a restoring is owed so, the
+     first reading on the tip restores, whatever it was made for: a
+     store whose first reading came while its node had a block more, and
+     whose next was a mirroring, took out as not in the node the pool
+     that the node had lost, until 2026-12-05;
    - what leaving drags along, and the node still has, is wanted again;
    - what is wanted is in the order of the list, ahead of what was wanted
      before and that the list does not name, and is what the machine

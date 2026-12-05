@@ -806,6 +806,19 @@ that the node's `-rpcwhitelist` refused one of them.
     second with StatsD on: they are sent when they change, at most once a
     second, the period at which the StatsD client flushes; a gauge keeps
     its value in StatsD until it is set again.
+- **A restoring of the node's mempool that a block put off is made.** The
+  first reading of the mirror after a subscription sends back to the node
+  what the store keeps and the node lacks; one made while the node had a
+  block that the store had not taken sends nothing, and owes the
+  restoring at the next move of the store's tip. A reading made before
+  that move dropped what was owed, and when it was a mirroring, on the
+  tip, it took out as not in the node what it should have sent back: the
+  pool that a node had lost was emptied instead of given back. A store
+  whose member took its first turn while its node had one block more did
+  that (`PoolKeptSpec`, on Bitcoin Cash Node, three runs in four once the
+  health check no longer waited a second). A reading now keeps what is
+  owed at the move, and while a restoring is owed so, the first reading
+  on the tip restores, whatever it was made for.
 - **A reorganisation no longer stops the store** (`TipMoved`). A read of
   the shared pool throws `TipMoved` when the fleet tip moves under it, and
   a thread that runs as long as the store let it out: on testnet4 the

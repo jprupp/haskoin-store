@@ -344,6 +344,19 @@ spec = do
           (m4, o4) = step (Listed (readingOf m3) (Listing [2] (seqOf c) [kept 1 0 [] True] False)) m3
           (_, o5) = step (StoreMoved Forward) m4
       ([i | Remove i _ <- o4], fetches o4, length [() | Ask (ReadPool _) <- o5]) `shouldBe` ([], [[2]], 1)
+  describe "a restoring put off to the next move" $
+    forM_ [core, cash] $ \c ->
+      it ("is made by the next reading on the tip, whatever it is for: " <> show (chainOf c)) $ do
+        -- the first reading after the subscription is made while the
+        -- node has a block that the store has not taken: it sends nothing
+        -- back. The next one, on the tip, is owed by a loss of the pool,
+        -- and must send 1 back rather than take it out
+        let (m1, _) = step Linked (start c)
+            (m2, o2) = step (Listed (readingOf m1) (Listing [] (seqOf c) [kept 1 0 [] True] False)) m1
+            (m3, _) = step PoolLost m2
+            (_, o4) = step (Listed (readingOf m3) (Listing [] (seqOf c) [kept 1 0 [] True] True)) m3
+        fmap snd (reading m3) `shouldBe` Just Mirroring
+        ([i | Remove i _ <- o2 <> o4], [ts | Ask (SendBack _ ts) <- o4]) `shouldBe` ([], [[1]])
   describe "a removal that drags along what the node still has" $
     it "wants it again, after the removal" $ do
       -- 2 spends from 1, which a block that the store has not taken yet
