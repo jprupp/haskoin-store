@@ -3693,18 +3693,18 @@ paths:
                           script: 76a91437d070b3c6716a6174080722579fbdddad39bfb388ac
                           spending_outpoints:
                             - tx_index: 6104469036511106
-                              n: 0
+                              'n': 0
                           tx_index: 5028695321485056
                           value: 2275183814
                           addr: bitcoincash:qqmaqu9nceck5ct5pqrjy4ulhhw66wdlkv2s7f2l9u
-                          n: 1
+                          'n': 1
                           type: 0
                     out:
                       - type: 0
                         spent: false
                         value: 15197686
                         spending_outpoints: []
-                        n: 0
+                        'n': 0
                         tx_index: 6104469036511106
                         script: 76a9143fd3cf57704a93e9782a97a4fb5a3bf7fb1a604788ac
                         addr: bitcoincash:qqla8n6hwp9f86tc92t6f76680mlkxnqgu5flcqwfe
@@ -3713,8 +3713,8 @@ paths:
                         value: 2259981628
                         spending_outpoints:
                           - tx_index: 8410203892883835
-                            n: 0
-                        n: 1
+                            'n': 0
+                        'n': 1
                         tx_index: 6104469036511106
                         script: 76a9143ea707954f63a225fe4630701df0924c9e835a3488ac
                         addr: bitcoincash:qql2wpu4fa36yf07gcc8q80sjfxfaq66xssezyukg2
@@ -3747,18 +3747,18 @@ paths:
                           script: 76a9145124c4e68eed7ffc6110c2326d7d3739f55a09eb88ac
                           spending_outpoints:
                             - tx_index: 5028695321485056
-                              n: 0
+                              'n': 0
                           tx_index: 8915933840879415
                           value: 2775188314
                           addr: bitcoincash:qpgjf38x3mkhllrpzrprymtaxuul2ksfavle5hmhl4
-                          n: 0
+                          'n': 0
                           type: 0
                     out:
                       - type: 0
                         spent: false
                         value: 500000000
                         spending_outpoints: []
-                        n: 0
+                        'n': 0
                         tx_index: 5028695321485056
                         script: 76a9140cfccdb98e0de78db0deffae8681c60b306e70a088ac
                         addr: bitcoincash:qqx0ende3cx70rdsmml6ap5pcc9nqmns5qlc8yvhga
@@ -3767,8 +3767,8 @@ paths:
                         value: 2275183814
                         spending_outpoints:
                           - tx_index: 6104469036511106
-                            n: 0
-                        n: 1
+                            'n': 0
+                        'n': 1
                         tx_index: 5028695321485056
                         script: 76a91437d070b3c6716a6174080722579fbdddad39bfb388ac
                         addr: bitcoincash:qqmaqu9nceck5ct5pqrjy4ulhhw66wdlkv2s7f2l9u
@@ -3852,18 +3852,18 @@ paths:
                           script: 76a914842b152a0bbd4647afaeceec8a6afaa90668e7c788ac
                           spending_outpoints:
                             - tx_index: 8806456703513386
-                              n: 0
+                              'n': 0
                           tx_index: 4182415564665005
                           value: 267599400
                           addr: bitcoincash:qzzzk9f2pw75v3a04m8wezn2l25sv688cua892qu7q
-                          n: 0
+                          'n': 0
                           type: 0
                     out:
                       - type: 0
                         spent: false
                         value: 1002000
                         spending_outpoints: []
-                        n: 0
+                        'n': 0
                         tx_index: 8806456703513386
                         script: 76a914e2102caa6155620b64f363295adc9c21074a26bb88ac
                         addr: bitcoincash:qr3pqt92v92kyzmy7d3jjkkunssswj3xhv4zmfpu9p
@@ -3871,7 +3871,7 @@ paths:
                         spent: false
                         value: 266587400
                         spending_outpoints: []
-                        n: 1
+                        'n': 1
                         tx_index: 8806456703513386
                         script: 76a914842b152a0bbd4647afaeceec8a6afaa90668e7c788ac
                         addr: bitcoincash:qzzzk9f2pw75v3a04m8wezn2l25sv688cua892qu7q
@@ -3902,18 +3902,18 @@ paths:
                           script: 76a9145638dda8466c4a9c7fc8557d504272b7403f4dc288ac
                           spending_outpoints:
                             - tx_index: 8072448182725635
-                              n: 0
+                              'n': 0
                           tx_index: 1836562911653034
                           value: 7514960
                           addr: bitcoincash:qptr3hdggeky48rlep2h65zzw2m5q06dcgnpyymlh5
-                          n: 1
+                          'n': 1
                           type: 0
                     out:
                       - type: 0
                         spent: false
                         value: 733
                         spending_outpoints: []
-                        n: 0
+                        'n': 0
                         tx_index: 8072448182725635
                         script: 76a9145d0bafa91a9d13e1958a8c2c57de70047abd5f6688ac
                         addr: bitcoincash:qpwshtafr2w38cv432xzc477wqz8402lvczv7zvppp
@@ -3921,7 +3921,7 @@ paths:
                         spent: false
                         value: 7514007
                         spending_outpoints: []
-                        n: 1
+                        'n': 1
                         tx_index: 8072448182725635
                         script: 76a9145638dda8466c4a9c7fc8557d504272b7403f4dc288ac
                         addr: bitcoincash:qptr3hdggeky48rlep2h65zzw2m5q06dcgnpyymlh5
@@ -4040,11 +4040,11 @@ paths:
                                ZfYqn6xLMUqxKK3wNpsgP4Kwu1gzXHD5xBxj5HrLposEYL6PwZzpAMZ"
                           spending_outpoints:
                             - tx_index: 2c7316f0b66bf4c5a2078cdaacd679d96c2249a32736ea7d3ce36af8b6a215c0
-                              n: 0
+                              'n': 0
                           tx_index: 671ba5996381a919c7b88415513ca1db54528e3741282a44228f7eea4d23ffad
                           value: 21000
                           addr: bitcoincash:qqmmu7k99ahs3zvs28h738ez3s22zudmy5squrulad
-                          n: 1
+                          'n': 1
                           type: 0
                       - sequence: 4294967295
                         witness: ""
@@ -4058,11 +4058,11 @@ paths:
                           script: 76a914f1d4f42b339a3bc881085e4babfb0db98db8887888ac
                           spending_outpoints:
                             - tx_index: 2c7316f0b66bf4c5a2078cdaacd679d96c2249a32736ea7d3ce36af8b6a215c0
-                              n: 1
+                              'n': 1
                           tx_index: ac99b50918e84857b84a13b27a0635a9f0474d6e20ddae0b5d05f3b8503d3e5c
                           value: 546
                           addr: bitcoincash:qrcafaptxwdrhjyppp0yh2lmpkucmwyg0qf590pgku
-                          n: 1
+                          'n': 1
                           type: 0
                     out:
                       - type: 0
@@ -4070,8 +4070,8 @@ paths:
                         value: 4485
                         spending_outpoints:
                           - tx_index: 26ce9896f0f64349670735bdc30fb42adadac61348e403e78c5f92c3fb697355
-                            n: 2
-                        n: 0
+                            'n': 2
+                        'n': 0
                         tx_index: 2c7316f0b66bf4c5a2078cdaacd679d96c2249a32736ea7d3ce36af8b6a215c0
                         script: 76a9147cf27910c2aa3e86e9d69f5bb8dc0f677a0e83fb88ac
                         addr: bitcoincash:qp70y7gsc24raphf6604hwxupanh5r5rlvh3jvjjan
@@ -4084,8 +4084,8 @@ paths:
                         value: 15840
                         spending_outpoints:
                           - tx_index: 26ce9896f0f64349670735bdc30fb42adadac61348e403e78c5f92c3fb697355
-                            n: 3
-                        n: 1
+                            'n': 3
+                        'n': 1
                         tx_index: 2c7316f0b66bf4c5a2078cdaacd679d96c2249a32736ea7d3ce36af8b6a215c0
                         script: 76a91457743547f518ef1ebf928e0065036230f246680288ac
                         addr: bitcoincash:qpthgd2875vw784lj28qqegrvgc0y3ngqga8fpcy8k
@@ -4097,7 +4097,7 @@ paths:
                         spent: false
                         value: 546
                         spending_outpoints: []
-                        n: 2
+                        'n': 2
                         tx_index: 2c7316f0b66bf4c5a2078cdaacd679d96c2249a32736ea7d3ce36af8b6a215c0
                         script: 76a9140c511401eb2e64aee8f1fc3dc49869b32819845f88ac
                         addr: bitcoincash:qqx9z9qpavhxfthg787rm3ycdxejsxvytu8zyrvhsf
@@ -4134,11 +4134,11 @@ paths:
                                ZfYqn6xLMUqxKK3wNpsgP4Kwu1gzXHD5xBxj5HrLposEYL6PwZzpAMZ"
                           spending_outpoints:
                             - tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
-                              n: 0
+                              'n': 0
                           tx_index: 4890ab0fed725daa08879afcea302a4c7925c094c98676cab3edcaa186adbc41
                           value: 7000
                           addr: bitcoincash:qqfknkda86ne39ne03q58jt7jayvcp3x95u9mrv7ra
-                          n: 0
+                          'n': 0
                           type: 0
                       - sequence: 4294967295
                         witness: ""
@@ -4156,11 +4156,11 @@ paths:
                                ZfYqn6xLMUqxKK3wNpsgP4Kwu1gzXHD5xBxj5HrLposEYL6PwZzpAMZ"
                           spending_outpoints:
                             - tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
-                              n: 1
+                              'n': 1
                           tx_index: 4890ab0fed725daa08879afcea302a4c7925c094c98676cab3edcaa186adbc41
                           value: 45732
                           addr: bitcoincash:qz8vm8qzrjr9pku8f9qpq0clwlnd59xc3cvrfxdpkr
-                          n: 1
+                          'n': 1
                           type: 0
                       - sequence: 4294967295
                         witness: ""
@@ -4178,11 +4178,11 @@ paths:
                                ZfYqn6xLMUqxKK3wNpsgP4Kwu1gzXHD5xBxj5HrLposEYL6PwZzpAMZ"
                           spending_outpoints:
                             - tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
-                              n: 2
+                              'n': 2
                           tx_index: 671ba5996381a919c7b88415513ca1db54528e3741282a44228f7eea4d23ffad
                           value: 19515
                           addr: bitcoincash:qz7d9wgqrm4x2ms6d8egpnwgmkrdhj9ljg80neqzgv
-                          n: 0
+                          'n': 0
                           type: 0
                       - sequence: 4294967295
                         witness: ""
@@ -4196,11 +4196,11 @@ paths:
                           script: 76a91401b513b7affb4ff8ca96d1e25a78431687d7709e88ac
                           spending_outpoints:
                             - tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
-                              n: 3
+                              'n': 3
                           tx_index: adbaa9b985968e42369f5dc96890480c84ee68537fb0c200a2a09dc3bdd6c2d3
                           value: 546
                           addr: bitcoincash:qqqm2yah4la5l7x2jmg7ykncgvtg04msncm9ta8v9e
-                          n: 0
+                          'n': 0
                           type: 0
                     out:
                       - type: 0
@@ -4208,8 +4208,8 @@ paths:
                         value: 690
                         spending_outpoints:
                           - tx_index: 26ce9896f0f64349670735bdc30fb42adadac61348e403e78c5f92c3fb697355
-                            n: 0
-                        n: 0
+                            'n': 0
+                        'n': 0
                         tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
                         script: 76a914be0322af705fa04d0550606dee421dbfc28d7d9988ac
                         addr: bitcoincash:qzlqxg40wp06qng92psxmmjzrklu9rtanyazwxtjqa
@@ -4222,8 +4222,8 @@ paths:
                         value: 70000
                         spending_outpoints:
                           - tx_index: 26ce9896f0f64349670735bdc30fb42adadac61348e403e78c5f92c3fb697355
-                            n: 1
-                        n: 1
+                            'n': 1
+                        'n': 1
                         tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
                         script: 76a914e53b8bc9d022aecb0cdd2f3eb874b6d563e73d8f88ac
                         addr: bitcoincash:qrjnhz7f6q32ajcvm5hnawr5km2k8eea3u5mcg7n9s
@@ -4235,7 +4235,7 @@ paths:
                         spent: false
                         value: 546
                         spending_outpoints: []
-                        n: 2
+                        'n': 2
                         tx_index: 0e81fa97ae5106f6e967de912908ee261473575e890e815fa78084f9d1b68382
                         script: 76a914c45f36d8156fa82e2f380452b0c42abd0a7aeedc88ac
                         addr: bitcoincash:qrz97dkcz4h6st308qz99vxy927s57hwmszhkl5hdv
@@ -4340,8 +4340,8 @@ paths:
                         value: 5000000000
                         spending_outpoints:
                           - tx_index: 2434377525635237
-                            n: 24
-                        n: 0
+                            'n': 24
+                        'n': 0
                         tx_index: 3395786307389866
                         script: "4104a9d6840fdd1497b3067b8066db783acf90bf42071a38fe2cf6d2d8a04835\
                                 d0b5c45716d8d6012ab5d56c7824c39718f7bc7486d389cd0047f53785f9a63c\
@@ -4534,8 +4534,14 @@ paths:
         - name: milliseconds
           in: path
           required: true
+          description: |
+            Decimal digits only, at most 18446744073709551615 (64 bits). A sign, any
+            other character or a larger number is not found (404). A time after the
+            last that a block header can hold is taken as that last one.
           schema:
             type: integer
+            minimum: 0
+            maximum: 18446744073709551615
             example: 1304208000000
         - $ref: '#/components/parameters/binfoJsonFormat'
       responses:
@@ -5304,6 +5310,12 @@ paths:
                   height: 120938
                   time: 1304122310
                   block_index: 120938
+        '404':
+          description: A time that is not decimal digits within 64 bits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   '/blockchain/block-height/{height}':
     get:
@@ -5317,8 +5329,13 @@ paths:
         - name: height
           in: path
           required: true
+          description: |
+            Decimal digits only, at most 4294967295 (32 bits). A sign, any other
+            character or a larger number is not found (404).
           schema:
             type: integer
+            minimum: 0
+            maximum: 4294967295
             example: 100
         - $ref: '#/components/parameters/binfoTxIdIndex'
         - $ref: '#/components/parameters/binfoJsonFormat'
@@ -5380,12 +5397,18 @@ paths:
                             spent: false
                             value: 5000000000
                             spending_outpoints: []
-                            n: 0
+                            'n': 0
                             tx_index: 3589906961130271
                             script: "4104e70a02f5af48a1989bf630d92523c9d14c45c75f7d1b998e962bff6ff999\
                                     5fc5bdb44f1793b37495d80324acba7c8f537caaf8432b8d47987313060cc82d\
                                     8a93ac"
                             addr: bitcoincash:qqt6g6wul02yakpt05amm0hey67lhh7wagrrqxcmys
+        '404':
+          description: A height that is not decimal digits within 32 bits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   '/blockchain/rawtx/{txid}':
     get:
@@ -5435,7 +5458,7 @@ paths:
                     spent: false
                     value: 5000000000
                     spending_outpoints: []
-                    n: 0
+                    'n': 0
                     tx_index: 3589906961130271
                     script: "4104e70a02f5af48a1989bf630d92523c9d14c45c75f7d1b998e962bff6ff999\
                             5fc5bdb44f1793b37495d80324acba7c8f537caaf8432b8d47987313060cc82d\
@@ -7843,7 +7866,7 @@ components:
       properties:
         tx_index:
           $ref: '#/components/schemas/BinfoTxId'
-        n:
+        'n':
           type: integer
 
     BinfoTxOutput:
@@ -7866,7 +7889,7 @@ components:
           format: int64
         spending_outpoints:
           $ref: '#/components/schemas/BinfoSpender'
-        n:
+        'n':
           type: integer
         tx_index:
           $ref: '#/components/schemas/BinfoTxId'
@@ -8158,7 +8181,7 @@ components:
           type: array
           items:
             type: string
-        n:
+        'n':
           type: integer
           example: 2
         offset:
@@ -8274,7 +8297,8 @@ components:
       name: hash
       in: path
       description: |
-        A hash160 (20 bytes) in hexadecimal.
+        A hash160 in hexadecimal: exactly 20 bytes. Another length is not found
+        (404), as hexadecimal that does not parse.
       required: true
       schema:
         type: string
@@ -8579,7 +8603,7 @@ components:
         example: 2
 
     binfoCount:
-      name: n
+      name: 'n'
       in: query
       description: |
         How many transactions to return at most. The default and maximum are those
@@ -8642,7 +8666,8 @@ components:
       description: |
         Write Bitcoin Cash addresses in CashAddr format. They are in the legacy
         format by default, as Blockchain.info writes them, so that software written
-        for it reads them.
+        for it reads them: on every network of Bitcoin Cash, with the legacy prefixes
+        of the network, regtest and the test networks as mainnet.
       required: false
       schema:
         type: boolean

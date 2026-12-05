@@ -15,7 +15,25 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Haskoin (Tx (..), bch, btc, decodeHex, txHash, txHashToHex)
+import Data.Word (Word32, Word64, Word8)
+import Haskoin
+  ( Address (..),
+    Network (..),
+    Tx (..),
+    addrToText,
+    allNets,
+    bch,
+    bchRegTest,
+    bchTest3,
+    bchTest4,
+    btc,
+    btcRegTest,
+    btcTest4,
+    decodeHex,
+    ripemd160,
+    txHash,
+    txHashToHex,
+  )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
   ( BlockHealth (..),
@@ -32,7 +50,11 @@ import Haskoin.Store.Web
     decodeTxBody,
     logIt,
     newDated,
+    readBounded,
+    readNat,
+    shortBalNetwork,
   )
+import Haskoin.Store.Web.Docs (swaggerYaml)
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status200, status404, status500, status503)
@@ -136,6 +158,38 @@ field k = \case
   Object o -> KeyMap.lookup (fromString (T.unpack k)) o
   _ -> Nothing
 
+-- | The lines of a YAML file that hold a plain scalar that a reader of
+-- YAML 1.1 takes for a Boolean other than @true@ and @false@ (@y@, @n@,
+-- @yes@, @no@, @on@, @off@, in any case), as a key, a value or an item of
+-- a list, with their numbers. The Haskell @yaml@ package is one such
+-- reader: a parameter written @name: n@ is named @false@ to it.
+--
+-- It reads the file line by line, not as YAML: the prose of block scalars
+-- (@description: |@) is skipped, and a quoted scalar is never one of the
+-- words. That is enough for @swagger.yaml@, which is checked with it.
+bareBooleans :: ByteString -> [(Int, T.Text)]
+bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
+  where
+    go _ [] = []
+    go block ((i, l) : ls)
+      | Just k <- block, T.null (T.strip l) || indent l > k = go block ls
+      | otherwise =
+          [(i, l) | any boolean (scalars item)] <> go (if opens then Just (indent l) else Nothing) ls
+      where
+        item = dashes (T.strip l)
+        (key, rest) = T.breakOn ":" item
+        value = T.strip (T.drop 1 rest)
+        opens = not (T.null rest) && T.take 1 value `elem` ["|", ">"]
+        scalars t
+          | T.null rest = flow t
+          | otherwise = T.strip key : flow value
+    indent = T.length . T.takeWhile (== ' ')
+    dashes t = maybe t (dashes . T.strip) (T.stripPrefix "- " t)
+    flow t = case T.stripSuffix "]" =<< T.stripPrefix "[" t of
+      Just inner -> map T.strip (T.splitOn "," inner)
+      Nothing -> [t]
+    boolean t = T.toLower t `elem` ["y", "n", "yes", "no", "on", "off"]
+
 spec :: Spec
 spec = do
   describe "the Date header" $
@@ -156,6 +210,50 @@ spec = do
       (d1, around1) <- within
       d1 `shouldSatisfy` (`elem` around1)
       d1 `shouldNotBe` d0
+  describe "readNat" $ do
+    it "reads decimal digits" $ do
+      readNat "0" `shouldBe` Just 0
+      readNat "250" `shouldBe` Just 250
+      readNat "18446744073709551616" `shouldBe` Just 18446744073709551616
+    it "refuses a sign, hexadecimal, spaces, parentheses and nothing" $
+      mapM_
+        (\t -> (t, readNat t) `shouldBe` (t, Nothing))
+        ["", "-0", "-1", "+1", "0x10", " 1", "1 ", "(1)", "1e3", "1.0", "\x0661"]
+  describe "readBounded" $ do
+    it "reads a number up to the largest of its type" $ do
+      readBounded "4294967295" `shouldBe` Just (maxBound :: Word32)
+      readBounded "255" `shouldBe` Just (255 :: Word8)
+      readBounded "18446744073709551615" `shouldBe` Just (maxBound :: Word64)
+    it "refuses -1 and a number past its type, which readMaybe wrapped around" $ do
+      readBounded "-1" `shouldBe` (Nothing :: Maybe Word32)
+      readBounded "4294967296" `shouldBe` (Nothing :: Maybe Word32)
+      readBounded "256" `shouldBe` (Nothing :: Maybe Word8)
+      readBounded "18446744073709551616" `shouldBe` (Nothing :: Maybe Word64)
+  describe "shortBalNetwork" $ do
+    -- each network of Bitcoin Cash, with a network of Bitcoin that has its
+    -- legacy prefixes: every test network has the same
+    let pairs = [(bch, btc), (bchTest3, btcTest4), (bchTest4, btcTest4), (bchRegTest, btcRegTest)]
+        a = PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))
+        written cashaddr net = addrToText (shortBalNetwork cashaddr net) a
+    it "names every network of Bitcoin Cash" $
+      map (.name) [n | n <- allNets, n.chain == bch.chain] `shouldMatchList` map ((.name) . fst) pairs
+    it "writes the legacy form on every network of Bitcoin Cash, CashAddr when asked" $
+      mapM_
+        ( \(cash, legacy) -> do
+            (cash.name, written False cash) `shouldBe` (cash.name, addrToText legacy a)
+            (cash.name, written True cash) `shouldBe` (cash.name, addrToText cash a)
+        )
+        pairs
+    it "writes the addresses of Bitcoin as they are, whatever is asked" $
+      mapM_
+        ( \net -> do
+            (net.name, written False net) `shouldBe` (net.name, addrToText net a)
+            (net.name, written True net) `shouldBe` (net.name, addrToText net a)
+        )
+        [btc, btcTest4, btcRegTest]
+  describe "swagger.yaml" $
+    it "has no bare y, n, yes, no, on or off, which YAML 1.1 reads as Booleans" $
+      bareBooleans swaggerYaml `shouldBe` []
   describe "log of requests" $ do
     it "has an error only for an error of the server" $ do
       levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]

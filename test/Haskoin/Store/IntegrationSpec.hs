@@ -1317,6 +1317,17 @@ endpointsTest env = do
   ra <- plainJSON env ("/blockchain/rawaddr/" <> cs a)
   num "n_tx" ra `shouldBe` 2
   num "final_balance" ra `shouldBe` 450000
+  -- keyed in the legacy form unless cashaddr is true, on regtest of
+  -- Bitcoin Cash too: only mainnet and the test networks once were. The
+  -- legacy prefixes of regtest are those of Bitcoin's regtest.
+  let legacy = fromMaybe (error "No legacy form") (addrToText H.btcRegTest (addrOf x [0, 0]))
+      keys = \case
+        Object o -> map Key.toText (KeyMap.keys o)
+        v -> error ("Not an object: " <> show v)
+  short <- plainJSON env ("/blockchain/balance?active=" <> cs a)
+  keys short `shouldBe` [legacy]
+  shortCash <- plainJSON env ("/blockchain/balance?cashaddr=true&active=" <> cs a)
+  keys shortCash `shouldBe` [a]
   sameAnswers env $
     [ "/block/best",
       "/block/height/" <> show (numV height),
@@ -1392,6 +1403,30 @@ strictTest env = do
     (code, v) <- getJSON env.plain p
     (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
     fmap (T.isInfixOf msg) (textField "message" v) `shouldBe` Just True
+  -- numbers and hashes in a path that are not what the route takes are
+  -- not found, as one that does not parse at all: -1 and a number past
+  -- the type once wrapped around to another, and bytes after the twenty
+  -- of a hash160 were ignored
+  let hash160 = "37d070b3c6716a6174080722579fbdddad39bfb3"
+      unreadable =
+        [ "/blockchain/block-height/x",
+          "/blockchain/block-height/-1",
+          "/blockchain/block-height/4294967296",
+          "/blockchain/block-height/+1",
+          "/blockchain/block-height/0x1",
+          "/blockchain/blocks/x",
+          "/blockchain/blocks/-1",
+          "/blockchain/blocks/18446744073709551616",
+          "/blockchain/q/hashtoaddress/zz",
+          "/blockchain/q/hashtoaddress/" <> hash160 <> "00",
+          "/blockchain/q/hashtoaddress/" <> take 38 hash160
+        ]
+  forM_ unreadable $ \p -> do
+    (code, v) <- getJSON env.plain p
+    (p, code, textField "error" v) `shouldBe` (p, 404, Just "not-found-or-invalid-arg")
+  forM_ ["/blockchain/block-height/1", "/blockchain/blocks/1", "/blockchain/q/hashtoaddress/" <> hash160] $ \p -> do
+    (code, _) <- getJSON env.plain p
+    (p, code) `shouldBe` (p, 200)
   -- a key at depth 254 has no addresses two levels below it: every request
   -- that reads the balances of an xpub refuses it, from both servers
   let k = x.spec.key

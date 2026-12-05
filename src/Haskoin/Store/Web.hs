@@ -88,6 +88,9 @@ module Haskoin.Store.Web
 
     -- * Request parsing
     decodeTxBody,
+    readNat,
+    readBounded,
+    shortBalNetwork,
 
     -- * Raw blocks
     rawBlock,
@@ -152,6 +155,7 @@ import Control.Monad
     forM,
     forM_,
     forever,
+    guard,
     join,
     unless,
     when,
@@ -207,6 +211,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Text.Lazy qualified as TL
+import Data.Text.Read qualified as TR
 import Data.Text.Lazy.Encoding qualified as TL
 import Data.Time.Clock (UTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
@@ -377,7 +382,6 @@ import Numeric (showFFloat)
 import Numeric.Natural (Natural)
 import System.Metrics.StatsD
 import System.Timeout (timeout)
-import Text.Read (readMaybe)
 
 -- | Limits of the API. A value of @0@ means no limit.
 data WebLimits = WebLimits
@@ -2348,7 +2352,7 @@ eventsOpen st asked =
       filters <- case asked "filter" of
         Nothing -> Right []
         Just hex -> do
-          let number name = maybe (Right 0) (need name . (readNum :: Text -> Maybe Word32)) (asked name)
+          let number name = maybe (Right 0) (need name . (readBounded :: Text -> Maybe Word32)) (asked name)
           functions <- number "functions"
           tweak <- number "tweak"
           flags <- number "flags"
@@ -3091,11 +3095,14 @@ getSymbol :: WebState -> Req -> IO BinfoSymbol
 getSymbol st req = uncurry binfoTickerToSymbol <$> getPrice st req
 
 -- | Handler for @GET \/blockchain\/blocks\/:milliseconds@: the blocks of the day
--- before a time in milliseconds, as Blockchain.info.
+-- before a time in milliseconds, as Blockchain.info. The time is decimal
+-- digits that fit 64 bits ('readBounded'); anything else, @-1@ among them,
+-- is not found (404), as a time that is not a number. A time after the
+-- last that a block header can hold is taken as that last one.
 handleBinfoBlocksDay :: WebState -> Req -> IO Response
 handleBinfoBlocksDay st req =
   withMetrics st (.binfoBlock) $ do
-    t <- min h . (`div` 1000) <$> captureWith req readNum "milliseconds"
+    t <- min h . (`div` 1000) <$> captureWith req readBounded "milliseconds"
     m <- C.blockAtOrBefore st.query st.config.store.chainView t
     bs <- go (d t) m
     streamEncoding $ toEncoding $ map toBinfoBlockInfo bs
@@ -3475,6 +3482,8 @@ handleFirstSeen st req =
       not . null <$> st.query.getAddressTxs a l
 
 -- | Handler for @GET\/POST \/blockchain\/balance@: short balances of addresses and xpubs, as Blockchain.info.
+-- On Bitcoin Cash the addresses are keyed in the legacy form unless
+-- @cashaddr@ is true, on every network of the chain ('shortBalNetwork').
 handleShortBal :: WebState -> Req -> IO Response
 handleShortBal st req =
   withMetrics st (.binfoBalance) $ do
@@ -3495,15 +3504,7 @@ handleShortBal st req =
           received = bal.received
         }
     getabal net cashaddr a =
-      let net' =
-            if
-              | cashaddr -> net
-              | net == bch -> btc
-              -- both test networks of Bitcoin Cash; the legacy prefixes
-              -- of every Bitcoin test network are the same
-              | net.cashAddrPrefix == Just "bchtest" -> btcTest4
-              | otherwise -> net
-       in case addrToText net' a of
+      case addrToText (shortBalNetwork cashaddr net) a of
             Nothing -> return Nothing
             Just a' ->
               st.query.getBalance a >>= \case
@@ -3520,6 +3521,23 @@ handleShortBal st req =
           sbl = BinfoShortBal {final, ntx, received}
       return (xPubExport net xpub.key, sbl)
 
+-- | The network to write the addresses of @\/blockchain\/balance@ for: on
+-- every network of Bitcoin Cash, when @cashaddr@ is not true, the same
+-- network without its CashAddr prefix, which writes the legacy form of
+-- Base58 with the prefixes of the network, as Blockchain.info writes them;
+-- else the network itself.
+--
+-- The chain of the network decides, and not a comparison with one network:
+-- such a comparison with mainnet, and then with the prefix of the test
+-- networks, left regtest of Bitcoin Cash in CashAddr whatever was asked.
+-- An address with no Base58 form (a P2SH32 or a token-aware address) is
+-- left out of the answer, as it was. The encoder of @\/blockchain\/multiaddr@
+-- in haskoin-core makes the same choice.
+shortBalNetwork :: Bool -> Network -> Network
+shortBalNetwork cashaddr net
+  | net.chain == BitcoinCash && not cashaddr = net {cashAddrPrefix = Nothing}
+  | otherwise = net
+
 -- | Whether to respond with hex (@format=hex@).
 getBinfoHex :: Req -> IO Bool
 getBinfoHex req = paramOr req format "format" False
@@ -3529,12 +3547,14 @@ getBinfoHex req = paramOr req format "format" False
     format _ = Nothing
 
 -- | Handler for @GET \/blockchain\/block-height\/:height@: the blocks at a height, as Blockchain.info, in
--- pieces.
+-- pieces. The height is decimal digits that fit 32 bits ('readBounded');
+-- anything else, @-1@ among them, is not found (404), as a height that is
+-- not a number. It once wrapped around and answered another height.
 handleBinfoBlockHeight :: WebState -> Req -> IO Response
 handleBinfoBlockHeight st req =
   inPieces st (.binfoBlockHeight) binfoType $ do
     numtxid <- getNumTxId req
-    height <- captureWith req readNum "height"
+    height <- captureWith req readBounded "height"
     bs <- fmap catMaybes $ st.query.getBlocksAtHeight height >>= mapM (st.query.getBlock)
     blocks <- mapM (binfoBlockPieces st numtxid) bs
     return . around "{\"blocks\":[" "]}" $
@@ -3781,12 +3801,17 @@ handleBinfoAddrToHash st req =
           textResponse ""
 
 -- | Handler for @GET \/blockchain\/q\/hashtoaddress\/:hash@: pay-to-public-key-hash address of a hash160.
+-- The hash is exactly twenty bytes in hexadecimal: another length is not
+-- found (404), as hexadecimal that does not parse, and as an unreadable
+-- parameter of the other @q\/@ routes. Bytes after the twentieth were once
+-- ignored.
 handleBinfoHashToAddr :: WebState -> Req -> IO Response
 handleBinfoHashToAddr st req =
   withMetrics st (.binfoQhashtoaddress) $ do
     bs <- maybe next return . decodeHex =<< capture req "hash"
     let net = st.config.store.net
-    hash <- either (const next) return $ decode bs
+    -- the whole of the bytes: twenty, and nothing after them
+    hash <- either (const next) return $ decodeSerial bs
     addr <- maybe next return $ addrToText net $ PubKeyAddress hash
     textResponse $ TL.fromStrict addr
 
@@ -4470,9 +4495,27 @@ invalidParam :: Text -> Text -> Except
 invalidParam name t =
   UserError . T.unpack $ "Invalid value for parameter " <> name <> ": " <> t
 
--- | A count, offset or number of confirmations: a whole number, not negative.
+-- | A count, offset or number of confirmations: a whole number written in
+-- decimal digits and nothing else. 'Text.Read.readMaybe', which this
+-- replaced, also took a sign (@-0@), hexadecimal (@0x10@), parentheses and
+-- spaces around: values that the documentation of no parameter allows,
+-- read with a meaning that the client may not have meant.
 readNat :: Text -> Maybe Natural
-readNat t = readMaybe (T.unpack t) >>= \(n :: Integer) -> if n < 0 then Nothing else Just (fromInteger n)
+readNat t = case TR.decimal t of
+  Right (n, rest) | T.null rest -> Just n
+  _ -> Nothing
+
+-- | A whole number in decimal digits, as 'readNat', in a type with bounds:
+-- nothing if it does not fit. 'Text.Read.readMaybe' at such a type wraps
+-- around: it read @-1@ as the largest number of the type, and @4294967296@
+-- as @0@ in 32 bits, another number than the one asked for. Unlike
+-- @saturate@, which is for counts, where the largest is a fair answer to
+-- more, this is for a value that names one thing, such as a height.
+readBounded :: forall a. (Bounded a, Integral a) => Text -> Maybe a
+readBounded t = do
+  n <- readNat t
+  guard (toInteger n <= toInteger (maxBound :: a))
+  return (fromIntegral n)
 
 -- | A natural number in a type with bounds: the largest of the type if the
 -- number is larger. A plain 'fromIntegral' would keep the low bits only, and
@@ -4486,7 +4529,3 @@ readBool t = case T.toLower t of
   "true" -> Just True
   "false" -> Just False
   _ -> Nothing
-
--- | A number in decimal.
-readNum :: (Read a) => Text -> Maybe a
-readNum = readMaybe . T.unpack

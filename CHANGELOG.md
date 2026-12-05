@@ -628,6 +628,47 @@ that the node's `-rpcwhitelist` refused one of them.
   plain `IO (Either e a)`.
 
 ### Fixed
+- **`/blockchain/balance` keys addresses in the legacy form on every
+  network of Bitcoin Cash when `cashaddr` is not true, not only on mainnet
+  and the test networks.** `handleShortBal` compared the network with
+  mainnet `bch`, then with the CashAddr prefix of the test networks, and
+  left regtest of Bitcoin Cash in CashAddr whatever was asked. The chain of
+  the network decides now (`Haskoin.Store.Web.shortBalNetwork`). **This
+  changes the answers on regtest of Bitcoin Cash**, keyed now by legacy
+  addresses with the prefixes of regtest; mainnet and the test networks
+  answer the same bytes. `/blockchain/multiaddr`, whose answer haskoin-core
+  encodes, has the same oversight in the haskoin-core this store builds
+  with, and is fixed in haskoin-core.
+- **The numbers in a path or a query string are read as decimal digits
+  within their type, and nothing else.** `/blockchain/block-height/:height`
+  and `/blockchain/blocks/:milliseconds` read theirs with `readMaybe` into
+  a type of fixed width, which wraps around: `-1` asked for height
+  4294967295 and answered an empty list, and a time of `-1` or past 64
+  bits answered the blocks of another day. Such a number is now not found
+  (404), as one that does not parse (`Haskoin.Store.Web.readBounded`). The
+  `functions`, `tweak` and `flags` of a Bloom filter of `/events` are read
+  the same way, and refused as any value that does not parse. The counts,
+  offsets and confirmations of the Blockchain.info endpoints
+  (`Haskoin.Store.Web.readNat`) refuse a sign (`-0`), hexadecimal (`0x10`),
+  parentheses and spaces, which `readMaybe` took. **These refuse inputs
+  that were accepted with a wrong meaning**; every number written in
+  decimal digits that fits answers as before.
+- **`/blockchain/q/hashtoaddress/:hash` refuses a hash that is not exactly
+  20 bytes.** It read the first twenty and ignored the rest, and so
+  answered an address for a hash it was not given. Another length is now
+  not found (404), as hexadecimal that does not parse, and as an unreadable
+  parameter of the other `/blockchain/q/` routes. **This refuses inputs
+  that were accepted with a wrong meaning.**
+- **`swagger.yaml` names the property and the parameter `n` as a string.**
+  Written bare, `n` is the Boolean `false` to a reader of YAML 1.1, such as
+  the Haskell `yaml` package and PyYAML: the `n` of `BinfoTxOutput` and of
+  the examples of Blockchain.info, and the parameter `n` of
+  `/blockchain/multiaddr`. They are quoted, and a spec of
+  `Haskoin.Store.WebSpec` refuses a bare `y`, `n`, `yes`, `no`, `on` or
+  `off` in the file. The reference documents too the 404 of
+  `/blockchain/block-height/{height}` and `/blockchain/blocks/{milliseconds}`,
+  and the README the aliases `/blockchain/address/:addr` and
+  `/blockchain/xpub/:addr` of `/blockchain/rawaddr/:addr`.
 - **A store that starts far behind its node no longer moves its fleet
   back, nor starts the shared mempool again.** Found by the first run on
   testnet4, a store bootstrapped 100 blocks behind its node: before it

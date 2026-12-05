@@ -953,13 +953,24 @@ looks at the client's address, and WebSocket events work the same.
 | Tokens | `/address/:addr/tokens`, `/token/:category/{holders,unspent,transactions}`; outputs, inputs and UTXO have a `token` field on Bitcoin Cash (`docs/cashtokens.md`) |
 | Store | `/health` (503 when unhealthy, Redis included), `/dbstats` |
 | Events | `/events`, as JSON lines over HTTP or as a WebSocket; `after=` resumes, and a WebSocket client can filter by address, xpub or Bloom filter |
-| Blockchain.info | `/blockchain/multiaddr`, `/blockchain/balance`, `/blockchain/rawaddr/:addr`, `/blockchain/unspent`, `/blockchain/rawtx/:txid`, `/blockchain/rawblock/:hash`, `/blockchain/latestblock`, `/blockchain/unconfirmed-transactions`, `/blockchain/export-history`, `/blockchain/q/…` |
+| Blockchain.info | `/blockchain/multiaddr`, `/blockchain/balance`, `/blockchain/rawaddr/:addr` (also at its aliases `/blockchain/address/:addr` and `/blockchain/xpub/:addr`, the paths of Blockchain.info's older JSON API), `/blockchain/unspent`, `/blockchain/rawtx/:txid`, `/blockchain/rawblock/:hash`, `/blockchain/block-height/:height`, `/blockchain/blocks/:milliseconds`, `/blockchain/latestblock`, `/blockchain/unconfirmed-transactions`, `/blockchain/export-history`, `/blockchain/q/…` |
 
 Turn off the Blockchain.info endpoints with `--no-blockchain-info`. They
 keep the API of Blockchain.info as it is, field for field. `connected`
 in `info` of `/blockchain/multiaddr`, the count of the server's peers, is
 always 0: the store has no peers, it follows its node. The xpub
 endpoints are always on: they answer from the fleet's cache in Redis.
+Unless asked for CashAddr with `cashaddr=true`, `/blockchain/balance`
+keys the addresses of Bitcoin Cash in the legacy form of Base58, with the
+prefixes of the network, on every network of Bitcoin Cash, its test
+networks and regtest included. `/blockchain/multiaddr` does the same on
+mainnet only, until the store takes a haskoin-core whose encoder of its
+answer has the same fix.
+A number or a hash in a path is read exactly: decimal digits within the
+range of what it names (32 bits for a height, 64 for a time in
+milliseconds), and exactly 20 bytes for the hash160 of
+`/blockchain/q/hashtoaddress/:hash`. Anything else is answered 404, as a
+parameter that does not parse.
 
 ### Tokens of Bitcoin Cash
 
