@@ -149,7 +149,7 @@ import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
 import Haskoin.Store.Log (LogLevel (..), logAt)
 import Data.String.Conversions (cs)
-import Haskoin.Store.Common (nub', replacedKept, sortTxs, sortTxsWith)
+import Haskoin.Store.Common (nub', sortTxs, sortTxsWith)
 import Haskoin.Store.Database.BlockIndex (blockFileOps)
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.NodeFiles.Coin (isCoin)
@@ -418,8 +418,6 @@ applyBlock wr b n pb coinOf = do
   setBlocksAtHeight wr (nub (headerHash n.header : bs)) n.height
   setBest wr (headerHash n.header)
   tds <- importTxs wr n pb.ordered coinOf
-  when (n.height >= replacedKept) $
-    getReplacedAt wr (n.height - replacedKept) >>= mapM_ (deleteReplaced wr)
   let bd =
         BlockData
           { height = n.height,
@@ -541,8 +539,6 @@ revertBlock' wr bh = do
   tds <- mapM inChain bd.txs
   setBest wr bd.header.prev
   insertBlock wr bd {main = False}
-  -- what the block replaced is not replaced any more
-  getReplacedAt wr bd.height >>= mapM_ (deleteReplaced wr)
   -- out of the chain, each after the transactions that spend it
   let made = H.fromList bd.txs
   restored <- forM (reverse (sortTxs (map (.tx) tds))) (leave . txHash . snd)

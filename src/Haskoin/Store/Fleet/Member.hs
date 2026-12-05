@@ -1051,11 +1051,6 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
       -- what the abandoned blocks give back enters the pool now, not at
       -- the time of its block, which the pool would expire at once
       now <- round <$> getPOSIXTime
-      -- those of the abandoned blocks that this store has as
-      -- replaced: every store had them confirmed, and says the same
-      let named h rep = encode h <> encode rep.by <> runPut (putWord32be rep.height)
-      lostOnes <- fmap catMaybes . forM [h | (h, Nothing) <- old] $ \h ->
-        fmap (named h) <$> Q.getReplaced r h
       let pool =
             PoolChange
               { returned = [poolTx r.net (withBlock td (MemRef now)) | (_, Just td) <- old, not (coinbase td)],
@@ -1071,7 +1066,9 @@ wayBetween views db from to = withSnapshotReader db $ \r -> do
                     i.outpoint /= nullOutPoint
                   ],
                 height = Just bd.height,
-                lost = lostOnes
+                -- the database keeps no replaced transactions: none of the
+                -- abandoned blocks is known as replaced here
+                lost = []
               }
       let path = map (headerHash . (.header)) (reverse added)
       let held = [td | (_, Just td) <- old]

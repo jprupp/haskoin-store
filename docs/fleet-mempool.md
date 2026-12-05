@@ -234,11 +234,11 @@ The pool also keeps what the blocks replaced, so that every store answers
   replaced it and `pool:repat` by height).
 - **A payment of an abandoned block** that a new block replaced is not in
   the pool, and the store no longer has it: it has imported the new blocks
-  and deleted it. Every store had it confirmed, and keeps the same record
-  of it. So the store that moves the tip names it, and it waits
-  (`pool:lost`) until a move confirms the transaction that replaced it. The
-  tip may stop at the fork before it goes on, when the stores reach the new
-  blocks at different times.
+  and deleted it. It is not kept: the pool would keep it (`pool:lost`,
+  until a move confirms the transaction that replaced it) if the store
+  that moves the tip named it, but the database keeps no record of what
+  a block replaced, so the store names none (the field `lost` of
+  `PoolChange` is always empty) and such a payment answers 404.
 - **A transaction that the mirror took out** of the pool, because the node
   no longer had it (`withdrawGone`, `Haskoin.Store.Fleet.Pool.Decide`), is
   kept as gone, by the outputs that it spent, with the height of the

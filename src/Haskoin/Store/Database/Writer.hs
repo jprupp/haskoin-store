@@ -157,10 +157,6 @@ module Haskoin.Store.Database.Writer
     insertSpender,
     mergeSpender,
     deleteSpender,
-
-    -- * Transactions that blocks replaced
-    deleteReplaced,
-    getReplacedAt,
   )
 where
 
@@ -174,7 +170,6 @@ import Data.ByteString.Builder.Extra (Next (..), runBuilder)
 import Data.ByteString.Internal (ByteString (BS))
 import Data.Default (def)
 import Data.Functor ((<&>))
-import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -219,7 +214,6 @@ import Haskoin
     txHash,
   )
 import Haskoin.Store.Log (Logger)
-import Haskoin.Store.Common (Replaced (..))
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -320,10 +314,6 @@ type SpenderTable = Table (TxHash, Word32) (IntMap Spender)
 -- t'SpentKey': 'Nothing' for a deletion.
 type SpentTable = Table OutPoint (Maybe BlockRef)
 
--- | Changed records of transactions that blocks replaced: 'Nothing' for a
--- deletion.
-type ReplacedTable = Table TxHash (Maybe Replaced)
-
 -- | Values that a batch read from the database, by key, with 'Nothing' for
 -- a key that the database does not have. They are what the database held
 -- when the batch started, and holds until the batch is written.
@@ -378,8 +368,6 @@ data Memory = Memory
     -- | spenders to add to the groups that are not in 'spenderTable', which
     -- the batch has not read: a group is in one of the two at most
     spenderMerges :: !SpenderTable,
-    -- | what is kept of transactions that blocks replaced
-    replacedTable :: !ReplacedTable,
     -- | where the outputs that tip blocks spend were made
     spentTable :: !SpentTable,
     -- | the fold height that the database had when the batch first asked
@@ -1150,7 +1138,6 @@ hashMapOps db Memory {..} =
         unspentOps db unspentTable,
         spenderOps db spenderTable,
         spenderMergeOps db spenderMerges,
-        replacedOps db replacedTable,
         spentOps spentTable,
         map Ready . reverse <$> readIORef raw
       ]
@@ -1169,23 +1156,6 @@ blockHashOps db t = map (uncurry f) <$> (T.toList t)
   where
     f k (Just d) = setOpCF (blockCF db) (BlockKey k) d
     f k Nothing = dropOpCF (blockCF db) (BlockKey k)
-
--- | Operations for changed records of replaced transactions: the record,
--- and its entry at the height of its block. A record that is deleted, or
--- kept again at another height, takes its old entry with it.
-replacedOps :: DB -> ReplacedTable -> IO [Change]
-replacedOps db t = concat <$> (T.toList t >>= mapM f)
-  where
-    f (h, new) = do
-      old <- retrieveCF db (blockCF db) (ReplacedKey h) :: IO (Maybe Replaced)
-      let forget =
-            [ dropOpCF (heightCF db) (ReplacedAtKey o.height h)
-            | Just o <- [old],
-              fmap (.height) new /= Just o.height
-            ]
-      return . (forget <>) $ case new of
-        Just r -> [setOpCF (blockCF db) (ReplacedKey h) r, setOpCF (heightCF db) (ReplacedAtKey r.height h) ()]
-        Nothing -> [dropOpCF (blockCF db) (ReplacedKey h)]
 
 -- | Operations for changed block heights.
 blockHeightOps :: DB -> HeightTable -> IO [Change]
@@ -1410,21 +1380,6 @@ getChainSpenders w h outputs = do
   -- the database has, and no group is both whole and added to
   return (IntMap.unions (added <> (kept : map snd changed)))
 
--- | Forget what was kept of a replaced transaction.
-deleteReplaced :: Writer -> TxHash -> IO ()
-deleteReplaced w h = T.insert w.memory.replacedTable h Nothing
-
--- | The transactions that the block at a height replaced, with the changes
--- of the batch applied.
-getReplacedAt :: Writer -> BlockHeight -> IO [TxHash]
-getReplacedAt w height = do
-  stored <- Q.getReplacedAt w.reader height
-  changes <- T.toList w.memory.replacedTable
-  let changed = HashMap.fromList changes
-      kept = filter (not . (`HashMap.member` changed)) stored
-      added = [h | (h, Just r) <- changes, r.height == height]
-  return (kept <> added)
-
 -- | Empty set of changes.
 newMemory ::
   Network ->
@@ -1445,7 +1400,6 @@ newMemory net = do
   catOutTable <- T.new
   spenderTable <- T.new
   spenderMerges <- T.new
-  replacedTable <- T.new
   spentTable <- T.new
   foldHeight <- newIORef Nothing
   raw <- newIORef []

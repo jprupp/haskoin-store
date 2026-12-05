@@ -690,6 +690,15 @@ that the node's `-rpcwhitelist` refused one of them.
   a process of its own. No test is changed in what it checks.
 
 ### Removed
+- **The scans for replaced transactions in the database**: each block
+  taken in scanned the column family `height` for records of transactions
+  replaced 2,016 blocks back, and each block taken back scanned at its own
+  height (`getReplacedAt`), for records that nothing has written since the
+  shared pool took them over in 1.16.0. The scans are gone, with the keys
+  `0x11` and `0x12` (`ReplacedKey`, `ReplacedAtKey`), the table of the
+  batch that held them and `getReplaced` of `Haskoin.Store.Database.Query`.
+  A payment of an abandoned block that a new block replaced was never named
+  to the pool for that reason; `docs/fleet-mempool.md` now says so.
 - **The peer-to-peer mode**: the store connects to no peer and discovers
   none. Its options and their environment
   variables are gone: `-p`/`--peer` (`PEER`), `--discover` (`DISCOVER`),

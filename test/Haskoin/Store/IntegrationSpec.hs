@@ -2740,13 +2740,11 @@ fleetTest env = member "A" $ \a urlA -> member "B" $ \b urlB -> do
     Left _ -> do
       got <- answers
       kept <- redisRun env (Redis.hgetall (cachePrefix env.net <> "pool:rep"))
-      local <- mapM (\st -> Q.getReplaced st.db (fromMaybe (error "txid") (hexToTxHash txA))) [a, b]
       told <- reverse <$> readIORef stops
       expectationFailure . unwords $
         [ "Not replaced alike:",
           show got <> "; pool:",
-          show kept <> "; stores:",
-          show local <> "; the tip stopped at:",
+          show kept <> "; the tip stopped at:",
           show told <> "; the fork:",
           show fork
         ]
