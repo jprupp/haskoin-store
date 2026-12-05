@@ -979,9 +979,18 @@ serveWeb config serve = do
       bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ -> do
         said <- (.synced) <$> atomically config.store.nodeHealth.mempool
         lastSaid <- newIORef said
+        -- the first check is not owed to the clock: a store that starts at
+        -- its node's tip has no new block to wake it, and took no turn in
+        -- its fleet for a whole interval
+        checked <- newIORef False
         loopForever $ do
           threadDelay 100000
-          due <- registerDelay (config.healthCheckInterval * 1000 * 1000)
+          before' <- readIORef checked
+          due <-
+            if before'
+              then registerDelay (config.healthCheckInterval * 1000 * 1000)
+              else newTVarIO True
+          writeIORef checked True
           before <- readIORef lastSaid
           saidNow <- atomically $ do
             block <- readTVar newBlock

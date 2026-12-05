@@ -562,7 +562,7 @@ What runs at once, and why it holds:
 | State | Owner | Rule |
 | --- | --- | --- |
 | `fleet:keeper`, the lease | whichever store holds it | taken or renewed in one Lua call (`leaseScript` of `Haskoin.Store.Fleet.Lease`): set if absent or held by the caller, for ten seconds; it says which (`TakenAnew`, `Renewed`, `NotHeld`), and a keeper that finds it set anew stops keeping and reads its node's mempool again |
-| the keeping, as the store sees it (`keeping`) | the machine's thread | one `TVar`; it takes the lease at each turn of the member, and lets it go when a timer of the length of the lease that it last renewed runs out, since another store may hold it by then |
+| the keeping, as the store sees it (`keeping`) | the machine's thread | one `TVar`; it takes the lease at each turn of the member, and lets it go when a timer of the length of the lease that it last renewed runs out, since another store may hold it by then. A store that stops gives the lease up once its mirror's threads have stopped (`releaseLease`: deleted in one Lua call, only if it holds the store's name), so that the pool does not stand still for a lease |
 | the records of the mempool, key `0x48` of the store's own database | the machine's thread, while the store keeps | one RocksDB batch for each change (`changeOps`): what entered with an offer that the pool took, what left with a withdrawal, what a move of the tip confirmed or gave back. Nothing else in the store reads or writes the key, so no batch races with another writer of it ([mempool-mirror.md](mempool-mirror.md), "The store's pool, as the machine sees it") |
 | the pool in Redis | the decisions of the pool, as before | the keeper writes only with `poolOffer` and `poolWithdrawNow`, which give way to the floor and to what a move left marked; what they do not write stays owed, and the machine hears it (`NotTaken`, `NotRemoved`) |
 | `fleet:mirror`, the keeper's status for `/health` | the keeper writes it, whole, with an expiry of one lease | one `SET` with `PX`; the stores that do not keep read it at each turn, and a pool that no store keeps reads as not in sync |
@@ -577,6 +577,11 @@ transaction that the new keeper's node lacks, until the new keeper
 reads that node's mempool, which it does when it takes the lease. Not
 checked by the model checker: `LeavingModel` does not know the keeper,
 which writes only with decisions that it already tries.
+
+A lease given up by a store that stops is the same case, sooner: a write
+of its mirror that was still on its way to Redis when its threads
+stopped lands before the next keeper's first reading of its node's
+mempool, which puts it right.
 
 ### After the move: the pool lets go
 

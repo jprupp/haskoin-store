@@ -33,6 +33,7 @@ import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
 import Haskoin.Store.Fleet (Time, empty, live, mayReport, move, report)
 import Haskoin.Store.Fleet qualified as F
+import Haskoin.Store.Fleet.Lease (Lease (..), holdLease, releaseLease)
 import Haskoin.Store.Fleet.Pool qualified as P
 import Haskoin.Store.Fleet.Redis
 import Haskoin.Store.Integration.Image (podmanReady)
@@ -91,6 +92,17 @@ spec = do
             keys <- fresh
             wipedAfter conn [keys] $
               foldM_ (check conn keys) (empty :: F.Fleet ByteString ByteString, 1000) (steps :: [Step])
+      it "gives the keeping up only for the store that has it" $ \(conn, fresh) -> do
+        keys <- fresh
+        holdLease conn keys "a" 60000 `shouldReturn` TakenAnew
+        holdLease conn keys "b" 60000 `shouldReturn` NotHeld
+        -- a store that does not keep gives up nothing
+        releaseLease conn keys "b"
+        holdLease conn keys "b" 60000 `shouldReturn` NotHeld
+        holdLease conn keys "a" 60000 `shouldReturn` Renewed
+        -- the keeper does, and the next store to ask takes it at once
+        releaseLease conn keys "a"
+        holdLease conn keys "b" 60000 `shouldReturn` TakenAnew
       it "counts leases on the clock of Redis when given no other" $ \(conn, fresh) -> do
         keys <- fresh
         fleetReport conn keys Nothing 60000 "a" [block 2, block 1] [] `shouldReturn` True

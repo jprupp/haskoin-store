@@ -654,7 +654,9 @@ config c = do
     option auto $
       metavar "SECONDS"
         <> long "health-check-interval"
-        <> helpEnv "HEALTH_CHECK_INTERVAL" "Seconds between health checks; there is one at each new block too"
+        <> helpEnv
+          "HEALTH_CHECK_INTERVAL"
+          "Seconds between health checks; there is one at the start and at each new block too"
         <> showDefault
         <> value c.healthCheckInterval
   accessLog <-

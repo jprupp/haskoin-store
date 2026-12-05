@@ -360,6 +360,15 @@ that the node's `-rpcwhitelist` refused one of them.
   block of a full block from the files and from the database.
 
 ### Changed
+- **A store that is stopped gives up the keeping of the pool**
+  (`releaseLease` of `Haskoin.Store.Fleet.Lease`): the next store of the
+  fleet takes it at its next turn, and the pool no longer stands still
+  for a lease, ten seconds, when its keeper is upgraded or started again.
+  A keeper that dies or hangs still holds it until the lease runs out.
+- **A store runs its first health check as it starts**, not one
+  `--health-check-interval` later: a store started at its node's tip has
+  no new block to wake the check, and took no turn in its fleet, nor
+  kept the pool, until then.
 - **The default network is `btc`, not `bch`**: the default is the largest
   network, which today is Bitcoin (`defaultNetwork` of
   `Haskoin.Store.Resolve`, the one place that says it). It applies only

@@ -21,9 +21,11 @@
 -- The keeper is the store whose name the key @fleet:keeper@ holds, for as
 -- long as the lease lasts ('holdLease'). A store asks at each of its
 -- turns: it takes the keeping if nobody has it, renews it if it has it,
--- and hears that another store has it otherwise. A store that stops (or
--- whose health fails, so that it takes no turn) stops renewing, and the
--- next store to ask after the lease ran out takes the keeping.
+-- and hears that another store has it otherwise. A store that stops
+-- gives it up ('releaseLease'), and the next store to ask takes it at
+-- once. One that dies, hangs, or whose health fails, so that it takes no
+-- turn, stops renewing, and the next store to ask after the lease ran
+-- out takes the keeping.
 --
 -- The keeper writes its node's mempool ("Haskoin.Store.Mirror.Run").
 --
@@ -37,6 +39,7 @@
 module Haskoin.Store.Fleet.Lease
   ( Lease (..),
     holdLease,
+    releaseLease,
     keeperKey,
   )
 where
@@ -66,6 +69,15 @@ leaseScript =
     \redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end \
     \return 0"
 
+-- | Give the keeping up, in one call, if this store has it: the key is
+-- deleted only if it holds the caller's name.
+releaseScript :: Script
+releaseScript =
+  script
+    "if redis.call('GET', KEYS[1]) == ARGV[1] then \
+    \return redis.call('DEL', KEYS[1]) end \
+    \return 0"
+
 -- | What a store has of the keeping, having asked for it.
 data Lease
   = -- | another store has it, or Redis does not answer
@@ -92,3 +104,22 @@ holdLease redis keys name lease =
       Right (2 :: Integer) -> TakenAnew
       Right 1 -> Renewed
       _ -> NotHeld
+
+-- | Give the keeping up, as a store that stops does once its mirror has
+-- stopped writing: the next store to ask takes it at once, instead of
+-- after the lease that this one last renewed. A pool without a keeper
+-- stands still, and a store that is stopped to be upgraded or started
+-- again would otherwise leave it so for a whole lease (ten seconds by
+-- default).
+--
+-- It deletes the key only if it holds this store's name, so a store
+-- whose lease ran out and was taken by another gives up nothing. Nothing
+-- that fails here is an error: the lease then runs out as it would have.
+-- A write of the stopped store that was still on its way to Redis lands
+-- before the next keeper's first reading of its node's mempool, which
+-- puts right whatever it did, as after a lease that ran out.
+releaseLease :: R.Connection -> FleetKeys -> ByteString -> IO ()
+releaseLease redis keys name =
+  handleAny (\_ -> return ()) $ do
+    _ <- R.runRedis redis (evalScript releaseScript [keeperKey keys] [name]) :: IO (Either R.Reply Integer)
+    return ()

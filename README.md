@@ -635,8 +635,9 @@ an ACL user needs (`+info`, or the category `@dangerous` that holds it).
   store of the fleet, the **keeper**, the one that holds a lease in
   Redis, keeps it equal to the mempool of its own node: what the node
   takes enters the pool, and what the node lets go leaves it. The store
-  judges nothing. When the keeper stops, the next store to find the lease
-  run out takes the keeping ([docs/mempool-mirror.md](docs/mempool-mirror.md),
+  judges nothing. A keeper that is stopped gives the lease up, and the
+  next store to ask takes the keeping at once; one that dies or hangs
+  holds it until the lease runs out ([docs/mempool-mirror.md](docs/mempool-mirror.md),
   [docs/fleet-mempool.md](docs/fleet-mempool.md)).
 - **Reading the node's mempool.** The keeper reads its node's whole
   mempool when its subscription starts, when a message of the node was
@@ -705,8 +706,8 @@ of `Haskoin.Store.Data`, in haskoin-core, which the store fills in
 Each request of `/health` makes the store ask the node how it stands
 (`getblockchaininfo`), and is answered at once from what the store knew
 before: the answer of a request shows in the next one. The checks that
-the store runs by itself, every `--health-check-interval` seconds, ask
-the node nothing.
+the store runs by itself, as it starts, at each new block and every
+`--health-check-interval` seconds, ask the node nothing.
 
 Nothing of the mempool decides the health. A store that is at the head of
 the chain answers every request rightly from what it has. `/health` still
@@ -733,7 +734,7 @@ be, wait for `synced` to be `true`.
 | `--max-pending-txs` | `MAX_PENDING_TXS` | `10000` | Most transactions of the node's mempool asked for and not taken in yet, past which `pending-txs` is not ok; it does not decide the health of the store |
 | `--block-timeout` | `BLOCK_TIMEOUT` | `14400` | Most seconds since the node's best block was made, or since the store heard of it if that is earlier ([Health](#health)) |
 | `--tx-timeout` | `TX_TIMEOUT` | `1800` | Most seconds since the last transaction, for the check `last-tx`, which does not decide the health of the store |
-| `--health-check-interval` | `HEALTH_CHECK_INTERVAL` | `1` | Seconds between checks; there is one at each new block too |
+| `--health-check-interval` | `HEALTH_CHECK_INTERVAL` | `1` | Seconds between checks; there is one at the start and at each new block too |
 
 ### Metrics and logging
 

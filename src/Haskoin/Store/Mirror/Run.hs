@@ -23,6 +23,10 @@
 -- reads nothing of the node, and bounds how long a pool goes without a
 -- keeper once its keeper stops, by the length of a lease and a turn.
 --
+-- A store that stops gives the keeping up once its mirror's threads have
+-- stopped ('Haskoin.Store.Fleet.Lease.releaseLease'), so that the next
+-- store takes it at its next turn and not a lease later.
+--
 -- A keeper that misses its turns (its store is unwell and takes none)
 -- lets the keeping go when the lease it last renewed runs out, by a timer
 -- of the length of that lease: by then another store may have taken it,
@@ -133,7 +137,7 @@ import Control.Concurrent.STM
     writeTQueue,
     writeTVar,
   )
-import Control.Exception (fromException)
+import Control.Exception (finally, fromException)
 import Control.Monad (forM, forever, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
@@ -154,7 +158,7 @@ import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (PoolReads (..))
 import Haskoin.Store.Database.Reader (DatabaseReader (..))
 import Haskoin.Store.Exception (handleAny, tryAny)
-import Haskoin.Store.Fleet.Lease (Lease (..), holdLease)
+import Haskoin.Store.Fleet.Lease (Lease (..), holdLease, releaseLease)
 import Haskoin.Store.Fleet.Member
   ( Between (..),
     Member (..),
@@ -319,8 +323,17 @@ withRunner config action = do
             taking,
             steps
           }
-  withAsync (worker r) $ \w ->
-    withAsync (machineThread r) $ \t -> link w >> link t >> action r
+  -- the keeping is given up once both threads have stopped, so that
+  -- nothing of this store writes the pool after it ('releaseLease')
+  ( withAsync (worker r) $ \w ->
+      withAsync (machineThread r) $ \t -> link w >> link t >> action r
+    )
+    `finally` letGo r
+  where
+    letGo runner = do
+      keeps <- readTVarIO runner.keeping
+      when keeps $ releaseLease m.redis m.keys m.config.name
+    m = config.member
 
 -- | The subscription of a session of the link is made: the first thing
 -- heard in it.
