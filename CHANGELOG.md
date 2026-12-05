@@ -34,6 +34,13 @@ container, with a Valkey of its own when no Redis answers on port 6379
   Bitcoin, another chain. Whoever relied on the old default must give
   `--net bch`. With a node found and no `--net`, the node's network is
   taken, whatever the default.
+- **`hsq` follows the server.** Its default network, in its help, its
+  sample configuration and `docs/hsq.md`, is `btc` as the server's, and a
+  configuration of a user is never rewritten. Its summary of `/health`
+  reads the present answer: no crash when `blocks.headers` is `null`, a
+  `null` of `database` is shown as unknown and not as 0, the mempool's
+  `dirty`, `known` and `held` are shown, and the `text` of a part that is
+  not ok is printed. `tools/hsq/test_summary.py` tests it.
 - **Give the store a node, or let it find or run one**: a node of the
   user's on the same machine, not pruned, with its ZeroMQ topics `hashtx`
   and `hashblock`, with `sequence` on Bitcoin Core and, wanted,

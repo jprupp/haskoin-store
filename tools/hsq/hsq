@@ -34,18 +34,18 @@ def die(msg, code=1):
 SAMPLE = f'''# hsq configuration (see `hsq --help`).
 
 # Network used when -n is not given: {", ".join(NETWORKS)}
-network = "bch"
+network = "btc"
 
 # One section per network, with a url, a socket, or both (the socket wins unless -u is given).
 # Networks without a section use https://api.haskoin.com/<net>.
 
-[bch]
-url = "https://api.haskoin.com/bch"
+[btc]
+url = "https://api.haskoin.com/btc"
 # A local store's Unix socket, used instead of the url when set:
-# socket = "/run/user/{os.getuid()}/haskoin-store/bch.sock"
+# socket = "/run/user/{os.getuid()}/haskoin-store/btc.sock"
 
-# [btc]
-# url = "https://api.haskoin.com/btc"
+# [bch]
+# url = "https://api.haskoin.com/bch"
 
 # [btctest4]
 # url = "http://192.168.1.2:3004"
@@ -57,9 +57,9 @@ SAMPLE_UNDER_GLOBAL = f'''# Your hsq settings (see `hsq --help`). They override 
 
 # network = "btc"
 
-# [bch]
-# socket = "/run/haskoin-store/bch.sock"
-# url    = "https://api.haskoin.com/bch"
+# [btc]
+# socket = "/run/haskoin-store/btc.sock"
+# url    = "https://api.haskoin.com/btc"
 '''
 
 def write_user_config(announce):
@@ -232,35 +232,61 @@ def local_rate(unit):
                 pass
     return (n / 120, b / 120) if n else None
 
+def unknown():
+    return yellow("unknown")
+
+def count(v):
+    """A number of the server, or "unknown" for the null that means RocksDB or the node did not say."""
+    return unknown() if v is None else cyan(f"{v:,}")
+
+def say(part):
+    """The text that the server gives for a part that is not ok, on a line of its own."""
+    if isinstance(part, dict) and part.get("ok") is False and part.get("text"):
+        print("            " + dim(part["text"]))
+
 def summary(net, srv, unit):
     st, body = srv.get("/health")
     try:
         h = json.loads(body)
     except ValueError:
         die(f"{srv.describe()} answered HTTP {st} without JSON: {body[:120]!r}")
-    if "blocks" not in h:
+    if not isinstance(h, dict) or "blocks" not in h:
         die(f"{srv.describe()} answered HTTP {st}: {h}")
-    b = h["blocks"]; height, headers = b["blocks"], b["headers"]
-    behind = headers - height
-    synced = behind <= b.get("max", 3)
+    b = h["blocks"]; height, headers = b.get("blocks"), b.get("headers")
+    # headers is null until the store has heard its node's best block: the lag is then unknown
+    behind = b.get("diff") if headers is not None else None
+    if behind is None and headers is not None and height is not None:
+        behind = headers - height
+    synced = behind is not None and behind <= b.get("max", 3)
     # a store whose node is still in its initial block download syncs too: its checks of blocks and
     # of the age of the last block are expected to fail
     settled = synced and h.get("node", {}).get("synced", True)
-    status = green("● healthy") if h.get("ok") else (yellow("● syncing") if not settled else red("● unhealthy"))
+    if h.get("ok"):
+        status = green("● healthy")
+    elif behind is None or not settled:
+        status = yellow("● syncing")
+    else:
+        status = red("● unhealthy")
 
     print(f"{bold('haskoin-store')} {mag(h.get('version', '?'))}  {dim('·')}  "
           f"{bold(h.get('net', net).upper())}  {dim('·')}  "
           + status + dim(f"   {datetime.now():%a %d %b %H:%M:%S}"))
     print(dim(f"  {srv.describe()}"))
+    if h.get("text") and not h.get("ok"):
+        print(dim(f"  {h['text']}"))
     print()
 
-    frac = height / headers if headers else 0
-    print(f"  {bold('Sync')}      {bar(frac)} {bold(f'{frac * 100:5.1f}%')}")
-    print(f"            height {cyan(f'{height:,}')} of {cyan(f'{headers:,}')}"
-          + (f"   {yellow(f'{behind:,} blocks behind')}" if not synced else f"   {green('at the tip')}"))
+    if headers is None:
+        print(f"  {bold('Sync')}      {unknown()} (the node's best block is not known yet)")
+        print(f"            height {count(height)}")
+    else:
+        frac = height / headers if headers else 0
+        print(f"  {bold('Sync')}      {bar(frac)} {bold(f'{frac * 100:5.1f}%')}")
+        print(f"            height {count(height)} of {count(headers)}"
+              + (f"   {yellow(f'{behind:,} blocks behind')}" if not synced else f"   {green('at the tip')}"))
     # the unit's journal on this machine, whatever the transport: a store reached
     # by its URL may run here too, and one that does not has no lines to read
-    if not synced:
+    if behind is not None and not synced:
         rate = local_rate(unit)
         if rate:
             # a rough time left, by the count of blocks: block sizes vary a lot over a
@@ -269,9 +295,11 @@ def summary(net, srv, unit):
             eta = dim(f"   ~{ago(behind / bps)} left at this rate") if bps else ""
             print(f"            {cyan(f'{bps:.1f}')} blocks/s, {cyan(f'{byps / 1e6:.2f}')} MB/s"
                   " over the last 2 min" + eta)
-    lb = h.get("last-block", {})
+    lb = h.get("last-block")
     if lb and synced:
-        print(f"            last block {ago(lb.get('age', 0))} ago " + mark(lb.get("ok", False)))
+        age = lb.get("age")
+        print("            last block " + (f"{ago(age)} ago " if age is not None else unknown() + " ")
+              + mark(lb.get("ok", False)))
 
     # the node that the store follows: its RPC, its ZeroMQ messages, its initial block download, and
     # whether the store follows its chain (`stop` says why it does not)
@@ -284,29 +312,49 @@ def summary(net, srv, unit):
               f"ZeroMQ {word(nd.get('zmq'), 'subscribed', 'not subscribed')}, "
               + word(nd.get("synced"), "out of its initial download", "in its initial download")
               + ", "
-              + word(nd.get("following"), "followed", "not followed"))
+              + word(nd.get("following"), "followed", "not followed")
+              + (dim(", embedded") if nd.get("embedded") else ""))
         if nd.get("stop"):
             print(f"            {red(nd['stop'])}")
+        elif nd.get("ok") is False:
+            say(nd)
 
-    pt = h.get("pending-txs", {}); lt = h.get("last-tx", {}); mp = h.get("mempool", {})
+    pt = h.get("pending-txs"); lt = h.get("last-tx"); mp = h.get("mempool")
     if pt or lt or mp:
-        s = f"  {bold('Mempool')}   {mark(pt.get('ok', True))} {cyan(pt.get('count', 0))} pending txs"
+        parts = []
+        if pt:
+            parts.append(f"{count(pt.get('count'))} pending txs")
         if mp:
-            s += ", " + (green("in sync with the node") if mp.get("synced") else yellow("not in sync with the node"))
+            if mp.get("synced"):
+                parts.append(green("in sync with the node"))
+            else:
+                parts.append(yellow("not in sync with the node" if mp.get("primed")
+                                    else "not in sync with the node yet"))
+            if mp.get("dirty"):
+                parts.append(yellow("reading the node's mempool again"))
+            if mp.get("known") != 0 or mp.get("held") != 0:
+                parts.append(f"{count(mp.get('known'))} on their way, {count(mp.get('held'))} held")
         if lt and synced:
-            s += f", last tx {ago(lt.get('age', 0))} ago"
-        print(s)
+            age = lt.get("age")
+            parts.append("last tx " + (f"{ago(age)} ago" if age is not None else unknown()))
+        print(f"  {bold('Mempool')}   {mark(pt.get('ok', True) if pt else True)} " + ", ".join(parts))
+        if pt:
+            say(pt)
 
     d = h.get("database")
     if d:
-        w = d.get("writes", "?")
+        w = d.get("writes")
         wc = green if w == "flowing" else (yellow if w in ("delayed", "slowed") else red)
-        pend = d.get("pending-compaction-bytes", 0)
-        pc = green if pend < 16e9 else (yellow if pend < 64e9 else red)
-        s = f"  {bold('Database')}  {mark(d.get('ok', False))} writes {wc(w)}, compaction backlog {pc(gb(pend))}"
-        if d.get("delayed-write-rate"):
-            s += red(f", throttled to {d['delayed-write-rate'] / 1e6:.0f} MB/s")
+        pend = d.get("pending-compaction-bytes")
+        pc = unknown if pend is None else (green if pend < 16e9 else (yellow if pend < 64e9 else red))
+        s = (f"  {bold('Database')}  {mark(d.get('ok', False))} writes "
+             + (wc(w) if w is not None else unknown())
+             + ", compaction backlog " + (pc() if pend is None else pc(gb(pend))))
+        rate = d.get("delayed-write-rate")
+        if rate:
+            s += red(f", throttled to {rate / 1e6:.0f} MB/s")
         print(s)
+        say(d)
 
     r = h.get("redis")
     if r is not None:
@@ -331,7 +379,7 @@ HELP = [
         ("hsq [-n NET]", "status summary (sync, node, mempool, database, cache)", []),
         ("hsq [-n NET] -w [SECONDS]", "keep refreshing the summary (default every 5\u00a0s; Ctrl-C stops)", []),
         ("hsq [-n NET] PATH", "GET any API path and pretty-print the JSON, e.g.",
-         ["hsq /block/best", "hsq -n btc /transaction/<txid>", "hsq -n bchtest4 '/address/<addr>/balance'"]),
+         ["hsq /block/best", "hsq -n bch /transaction/<txid>", "hsq -n bchtest4 '/address/<addr>/balance'"]),
         ("hsq [-n NET] --raw PATH", "the same, without colours or formatting", []),
         ("hsq --servers", "list the networks and the server each one uses", []),
         ("hsq --init", "write a commented configuration file (if there is none)", []),
@@ -349,14 +397,14 @@ HELP = [
           "used when both are set, unless -u is given), and the systemd unit of a local store (`unit`, "
           "by default haskoin-store-<net>), whose log gives the speed of a sync. Networks not in the "
           "file use " + PUBLIC.format(net="<net>") + "."),
-    ("pre", 'network = "bch"\n'
-            '\n'
-            '[bch]\n'
-            'socket = "/run/user/1000/haskoin-store/bch.sock"\n'
-            'url    = "https://api.haskoin.com/bch"\n'
+    ("pre", 'network = "btc"\n'
             '\n'
             '[btc]\n'
-            'url = "https://api.haskoin.com/btc"'),
+            'socket = "/run/user/1000/haskoin-store/btc.sock"\n'
+            'url    = "https://api.haskoin.com/btc"\n'
+            '\n'
+            '[bch]\n'
+            'url = "https://api.haskoin.com/bch"'),
     ("p", "Environment: HSQ_NET, HSQ_URL, HSQ_SOCKET override the file; NO_COLOR (or a pipe) turns "
           "colours off."),
 ]
@@ -399,7 +447,7 @@ def help_text(width=None):
 def main():
     cfg = load_config()
     args = sys.argv[1:]
-    net = os.environ.get("HSQ_NET") or cfg.get("network") or "bch"
+    net = os.environ.get("HSQ_NET") or cfg.get("network") or "btc"
     url = sock = None
     watch = None; raw = False; path = None
     while args:
