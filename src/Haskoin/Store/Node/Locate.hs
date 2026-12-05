@@ -29,7 +29,9 @@
 --   @-blocksdir@ moves the block files (not the block index). So the guess
 --   is checked like a folder that the user gave.
 -- * __The check__: a folder is the node's when its first block file starts
---   with the genesis block of the network, a block file holds the node's
+--   with the genesis block of the network
+--   ('Haskoin.Store.NodeFiles.checkFirstRecord', which the watch uses
+--   too), a block file holds the node's
 --   best block, and a block index (@blocks\/index@) is found beside it.
 --   The best block is what keeps a folder of this machine from being taken
 --   for the folder of a node on another one, whose log path names a folder
@@ -91,7 +93,14 @@ import Data.Text qualified as T
 import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash)
 import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Node.Watch (readIndexStamp)
-import Haskoin.Store.NodeFiles (BlockRecord (..), Walk (..), blockRecords)
+import Haskoin.Store.NodeFiles
+  ( BlockRecord (..),
+    GenesisMismatch,
+    blockRecords,
+    checkFirstRecord,
+    describeGenesisMismatch,
+    recordsUpTo,
+  )
 import Haskoin.Store.Settled.Node.BlocksFolder
   ( BlocksFolder (..),
     Kind (..),
@@ -168,9 +177,11 @@ data Probe
 
 -- | Why a folder is not the node's.
 data Mismatch
-  = -- | its first block file is not there or does not start with the
-    -- genesis block of the network
-    NoGenesis
+  = -- | its first block file is not there
+    NoFirstFile
+  | -- | its first block file does not start with the genesis block of the
+    -- network: how ('checkFirstRecord', the check of the watch too)
+    NoGenesis !GenesisMismatch
   | -- | no block file holds the node's best block
     NoBestBlock !BlockHash
   | -- | none of these folders is a block index
@@ -238,7 +249,9 @@ describeDecision = \case
       ]
   where
     describeMismatch = \case
-      NoGenesis -> "its first block file does not start with the genesis block of the network"
+      NoFirstFile -> "it has no first block file, blk00000.dat"
+      NoGenesis how ->
+        "its first block file does not start with the genesis block of the network: " <> describeGenesisMismatch how
       NoBestBlock best -> "no block file holds the node's best block " <> T.unpack (blockHashToHex best)
       NoIndex tried -> "no block index was found at " <> unwords tried
 
@@ -267,25 +280,26 @@ probeFolder network best candidate =
           _ <- listDirectory candidate.blocks
           folder <- openBlocksFolder network candidate.blocks
           numbers <- fileNumbers folder BlockFile
-          genesis <- firstHash folder numbers
-          if genesis /= Just (headerHash network.genesisHeader)
-            then pure (NotTheNode candidate.blocks NoGenesis)
-            else do
+          first <- firstOf folder numbers
+          case first of
+            Left mismatch -> pure (NotTheNode candidate.blocks mismatch)
+            Right () -> do
               found <- holdsBlock folder (sortOn Down numbers)
               if not found
                 then pure (NotTheNode candidate.blocks (NoBestBlock best))
                 else indexOf candidate.indexes
-    firstHash folder numbers
-      | 0 `notElem` numbers = pure Nothing
+    firstOf folder numbers
+      | 0 `notElem` numbers = pure (Left NoFirstFile)
       | otherwise =
-          withNodeFile folder BlockFile 0 (blockRecords folder.magic folder.key 0 0) >>= \case
-            Right walk | r : _ <- walk.records -> pure (Just (headerHash r.header))
-            _ -> pure Nothing
+          either (Left . NoGenesis) Right
+            <$> withNodeFile folder BlockFile 0 (checkFirstRecord folder.magic folder.key genesis)
+    genesis = headerHash network.genesisHeader
+    -- a record that the node is writing at the end of its last file ends
+    -- the walk, and the blocks before it count
     holdsBlock _ [] = pure False
-    holdsBlock folder (number : rest) =
-      withNodeFile folder BlockFile number (blockRecords folder.magic folder.key number 0) >>= \case
-        Right walk | any (\r -> headerHash r.header == best) walk.records -> pure True
-        _ -> holdsBlock folder rest
+    holdsBlock folder (number : rest) = do
+      records <- withNodeFile folder BlockFile number (recordsUpTo (blockRecords folder.magic folder.key number 0))
+      if any (\r -> headerHash r.header == best) records then pure True else holdsBlock folder rest
     indexOf tried = go tried
       where
         go [] = pure (NotTheNode candidate.blocks (NoIndex tried))

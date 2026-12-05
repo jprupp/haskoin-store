@@ -127,6 +127,13 @@ module Haskoin.Store.NodeFiles
     blockRecords,
     UndoRecord (..),
     undoRecords,
+    upTo,
+    recordsUpTo,
+
+    -- * The first record
+    GenesisMismatch (..),
+    checkFirstRecord,
+    describeGenesisMismatch,
 
     -- * Reading one record
     readBlock,
@@ -159,8 +166,10 @@ import Data.Bytes.Get (runGetS)
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (deserialize, serialize)
 import Data.HashMap.Strict qualified as HashMap
+import Data.Text qualified as T
 import Data.Word (Word32)
-import Haskoin.Block.Common (Block (..), BlockHash, BlockHeader, BlockHeight, headerHash)
+import Text.Printf (printf)
+import Haskoin.Block.Common (Block (..), BlockHash (..), BlockHeader, BlockHeight, blockHashToHex, headerHash)
 import Haskoin.Crypto.Hash (Hash256, doubleSHA256)
 import Haskoin.Network.Data (ChainFamily (..), Network (..))
 import Haskoin.Script.CashToken (splitTokenData)
@@ -368,6 +377,87 @@ undoRecords = walkRecords 9 32 undoStart
     undoStart place bytes = case runParse parseCompactSize bytes 0 of
       Done n _ -> Just (UndoRecord place (fromIntegral n))
       _ -> Nothing
+
+-- | A file as if it ended at an offset.
+upTo :: (Functor m) => Int -> File m -> File m
+upTo stop file =
+  File
+    { size = min stop <$> file.size,
+      range = \offset count -> file.range offset (max 0 (min count (stop - offset)))
+    }
+
+-- | The records of a walk, and if it meets a record that passes the end of
+-- the file, those before it: the node may be writing that record, and the
+-- file goes on. A reader that must know whether the file is whole uses
+-- the walk itself.
+recordsUpTo :: (Monad m) => (File m -> m (Either FileError (Walk a))) -> File m -> m [a]
+recordsUpTo walk file =
+  walk file >>= \case
+    Right done -> pure done.records
+    Left (TruncatedRecord _ at) -> either (const []) (.records) <$> walk (upTo at file)
+
+-------------------------------------------------------------------------------
+-- The first record
+-------------------------------------------------------------------------------
+
+-- | How the first record of a node's first block file differs from the
+-- genesis block of the network, with what was read and what was expected:
+-- an operator who gave the folder of a node of another network sees which
+-- at once.
+data GenesisMismatch
+  = -- | the file holds fewer bytes than the frame of a record and a block
+    -- header: so many
+    FirstRecordShort !Int
+  | -- | the magic of the first record: the one read, and the one that a
+    -- node of the network writes
+    MagicDiffers !Word32 !Word32
+  | -- | the hash of the header of the first record: the one read, and the
+    -- genesis block's
+    GenesisHashDiffers !BlockHash !BlockHash
+  deriving (Eq, Show)
+
+-- | Whether a first block file starts with the genesis block: the frame of
+-- its first record and the 80 bytes of the header after it, read through
+-- the mask, and nothing else. Neither the size of the genesis block, which
+-- differs from one network to another (285 bytes on mainnet and regtest,
+-- 261 on testnet4), nor what follows it in the file can change the
+-- answer: a check that walked a fixed number of bytes refused every
+-- network whose genesis block left room in them for a part of the next
+-- record. The one check of the genesis block, for the watch of the files
+-- and for the choice of the folder.
+checkFirstRecord :: (Monad m) => Word32 -> XorKey -> BlockHash -> File m -> m (Either GenesisMismatch ())
+checkFirstRecord magic key genesis file = do
+  bytes <- unmask key 0 <$> file.range 0 firstSize
+  let (frame', rest) = B.splitAt 4 bytes
+      header = B.take 80 (B.drop 4 rest)
+      found = case runParse parseWord32be frame' 0 of
+        Done m _ -> m
+        _ -> 0
+      hash = BlockHash (doubleSHA256 header)
+      judged
+        | B.length bytes < firstSize = Left (FirstRecordShort (B.length bytes))
+        | found /= magic = Left (MagicDiffers found magic)
+        | hash /= genesis = Left (GenesisHashDiffers hash genesis)
+        | otherwise = Right ()
+  pure judged
+  where
+    -- the magic, the length and the header
+    firstSize = 8 + 80
+
+-- | What a 'GenesisMismatch' says, as the end of a sentence about the file.
+describeGenesisMismatch :: GenesisMismatch -> String
+describeGenesisMismatch = \case
+  FirstRecordShort n ->
+    printf "it holds %d bytes, fewer than the %d of the frame of a record and a block header" n (8 + 80 :: Int)
+  MagicDiffers found expected ->
+    printf "its first record starts with the magic %08x, where a node of this network writes %08x" found expected
+  GenesisHashDiffers found expected ->
+    unwords
+      [ "its first block is",
+        T.unpack (blockHashToHex found) <> ",",
+        "and the genesis block of this network is",
+        T.unpack (blockHashToHex expected)
+      ]
 
 -------------------------------------------------------------------------------
 -- Reading one record

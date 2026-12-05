@@ -41,7 +41,7 @@ import Haskoin.Store.Node.Watch
     describeWatchFailure,
     openWatchFolder,
   )
-import Haskoin.Store.NodeFiles (Place (..))
+import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
 import Haskoin.Store.Settled.RegtestData
 import Data.Time (addUTCTime)
 import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
@@ -253,7 +253,11 @@ spec = describe "The node's files shared by a store" $ do
     it "stops the follower for good when the folder was replaced or cut, and until a walk when unread" $ do
       let h = chain !! 0
       let replaced =
-            [GenesisDiffers "f", SettledMoved h ChecksumWrong, DurableMoved h ChecksumWrong, FileShrank "f" 0 9]
+            [ GenesisDiffers "f" (FirstRecordShort 0),
+              SettledMoved h ChecksumWrong,
+              DurableMoved h ChecksumWrong,
+              FileShrank "f" 0 9
+            ]
       map filesStopKind replaced `shouldBe` replicate 4 Lasting
       map filesStopKind [NodeUnreadable "denied", IndexUnreadable "i" "denied"] `shouldBe` [Walked, Walked]
     it "names what to do, for the log and /health" $ do

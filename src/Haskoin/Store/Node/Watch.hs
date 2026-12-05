@@ -258,14 +258,19 @@ import Haskoin.Store.NodeFiles
   ( BlockRecord (..),
     File (..),
     FileError (..),
+    GenesisMismatch (..),
     Place (..),
     UndoRecord (..),
     Walk (..),
     XorKey,
     blockRecords,
+    checkFirstRecord,
     checkUndo,
+    describeGenesisMismatch,
+    recordsUpTo,
     undoRecords,
     unmask,
+    upTo,
   )
 import Haskoin.Store.NodeFiles qualified as NodeFiles
 import Haskoin.Store.Settled.Node.BlocksFolder
@@ -439,7 +444,7 @@ data WatchFailure
   = -- | the first block file does not start with the genesis block of the
     -- network: the folder is another node's, of another network, or was
     -- replaced
-    GenesisDiffers !FilePath
+    GenesisDiffers !FilePath !GenesisMismatch
   | -- | a settled block, or its undo record, is no longer at the place
     -- that the store recorded: the node was reindexed, or its files were
     -- replaced
@@ -459,10 +464,12 @@ data WatchFailure
 -- what to do.
 describeWatchFailure :: WatchFailure -> String
 describeWatchFailure = \case
-  GenesisDiffers path ->
+  GenesisDiffers path mismatch ->
     path
-      <> " does not start with the genesis block of the network: the folder is not that of a node of\
-         \ this network, or it was replaced. Check the folder, or bootstrap the store again."
+      <> " does not start with the genesis block of the network: "
+      <> describeGenesisMismatch mismatch
+      <> ". The folder is not that of a node of this network, or it was replaced.\
+         \ Check the folder, or bootstrap the store again."
   SettledMoved hash problem ->
     unwords
       [ "The settled block",
@@ -998,11 +1005,12 @@ readFramed folder kind place count =
 -- | Whether the first block file starts with the genesis block.
 checkGenesis :: WatchFolder -> BlockHash -> Attempt WatchFailure ()
 checkGenesis folder genesis = do
-  first <- readFolder . withNodeFile folder.blocks BlockFile 0 $ \file ->
-    blockRecords folder.blocks.magic folder.blocks.key 0 0 (upTo 300 file)
+  first <-
+    readFolder . withNodeFile folder.blocks BlockFile 0 $
+      checkFirstRecord folder.blocks.magic folder.blocks.key genesis
   case first of
-    Right walk | r : _ <- walk.records, headerHash r.header == genesis -> pure ()
-    _ -> failWith (GenesisDiffers (folder.blocks.path </> fileName BlockFile 0))
+    Right () -> pure ()
+    Left mismatch -> failWith (GenesisDiffers (folder.blocks.path </> fileName BlockFile 0) mismatch)
 
 -- | The places of a settled block, checked.
 checkSettled :: WatchFolder -> Settled -> Attempt WatchFailure ()
@@ -1080,19 +1088,7 @@ walkFile folder kind walk number from floor' upto = do
     Left size -> failWith (FileShrank (folder.blocks.path </> fileName kind number) size floor')
     Right records -> pure records
   where
-    run start = walk folder.blocks.magic folder.blocks.key number start
-    walkUpTo start file =
-      run start file >>= \case
-        Right done -> pure done.records
-        Left (TruncatedRecord _ at) -> either (const []) (.records) <$> run start (upTo at file)
-
--- | A file as if it ended at an offset.
-upTo :: Int -> File IO -> File IO
-upTo stop file =
-  File
-    { size = min stop <$> file.size,
-      range = \offset count -> file.range offset (max 0 (min count (stop - offset)))
-    }
+    walkUpTo start = recordsUpTo (walk folder.blocks.magic folder.blocks.key number start)
 
 -- | A read of the folder, its failure of the system a 'NodeUnreadable'.
 readFolder :: IO a -> Attempt WatchFailure a

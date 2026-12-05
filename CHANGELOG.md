@@ -151,7 +151,10 @@ that the node's `-rpcwhitelist` refused one of them.
   on the node's folders for the files that the node makes later, was seen
   to work with Bitcoin Core. The store decides by reading the files, never
   from their mode bits or owner. A node on another machine meets the same
-  refusal. A block is folded into the settled
+  refusal. The first block file is checked by the magic and the header
+  of its first record alone, on every network whatever the size of its
+  genesis block, and a refusal names which of the two differs. A block is
+  folded into the settled
   files only once the node flushed its places; after each new session of
   the link and after the node started again, the follower checks the
   place of every block of its tip layer, and mends one that moved, with a

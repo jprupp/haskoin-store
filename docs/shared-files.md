@@ -70,7 +70,13 @@ data directory, beside `blocks`. The options `-debuglogfile` and
 `-blocksdir` can move one or the other, so a folder is read only after a
 check:
 
-- its first block file starts with the genesis block of the network;
+- its first block file starts with the genesis block of the network:
+  the magic and the 80-byte header of its first record are read through
+  the mask, and nothing else, so neither the size of the genesis block
+  (285 bytes on mainnet and regtest, 261 on testnet4) nor what follows it
+  changes the answer. A refusal says which of the two differs, with what
+  was read and what the network expects (`checkFirstRecord`, the one
+  check of the watch and of this choice);
 - a block file holds the node's best block;
 - a block index is beside it.
 
@@ -510,7 +516,7 @@ these stops the following, logs an error, and fails `/health` by its
 
 | What | When it is found | Until |
 | --- | --- | --- |
-| The first block file does not start with the genesis block (`GenesisDiffers`) | the start of the store, or an update | a new bootstrap |
+| The first block file does not start with the genesis block: its magic or its first header differs, both named with what was expected (`GenesisDiffers`) | the start of the store, or an update | a new bootstrap |
 | A settled block is not at its recorded place (`SettledMoved`) | the start of the store | a new bootstrap |
 | A durable place no longer holds its block (`DurableMoved`) | the check of the tip layer | a new bootstrap |
 | A file is shorter than its durable records (`FileShrank`) | an update | a new bootstrap |

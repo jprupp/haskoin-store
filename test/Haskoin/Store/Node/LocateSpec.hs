@@ -10,9 +10,11 @@ import Control.Monad (forM_)
 import Data.ByteString qualified as B
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
-import Haskoin.Block.Common (BlockHash, hexToBlockHash)
+import Haskoin.Block.Common (BlockHash, blockHashToHex, headerHash, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
+import Haskoin.Network.Data (Network (..))
 import Haskoin.Store.Node.Locate
+import Haskoin.Store.NodeFiles (GenesisMismatch (..))
 import Haskoin.Store.Settled.RegtestData (NodeBlock (..), loadChain, regtestFiles, withFolderOf)
 import Haskoin.Store.Integration.Image (podmanReady)
 import System.Directory (createDirectory, createDirectoryIfMissing, findExecutable, removeFile, renameFile)
@@ -81,7 +83,7 @@ planSpec = describe "plan and afterProbe" $ do
     afterProbe (Usable shared) `shouldBe` Share shared
     afterProbe (Missing "/b") `shouldBe` Refuse (NotFound (Just "/b"))
     afterProbe (Unreadable "/b" "denied") `shouldBe` Refuse (CannotRead "/b" "denied")
-    afterProbe (NotTheNode "/b" NoGenesis) `shouldBe` Refuse (OtherFolder "/b" NoGenesis)
+    afterProbe (NotTheNode "/b" NoFirstFile) `shouldBe` Refuse (OtherFolder "/b" NoFirstFile)
   it "tells the operator what to do when it refuses, with no files of the store's own to fall back to" $
     forM_ [NotFound Nothing, CannotRead "/b" "denied", OtherFolder "/b" (NoIndex ["/b/index"])] $ \r ->
       describeDecision (Refuse r) `shouldSatisfy` \said ->
@@ -102,7 +104,18 @@ probeSpec = describe "probeFolder and locateFiles" $ do
   it "refuse a folder whose first file is another" $
     withDataDir $ \dir best -> do
       renameFile (blocksIn dir </> "blk00001.dat") (blocksIn dir </> "blk00000.dat")
-      probeFolder btcRegTest best (candidateIn dir) `shouldReturn` NotTheNode (blocksIn dir) NoGenesis
+      -- with the hash found and the genesis block's, in its words
+      probeFolder btcRegTest best (candidateIn dir) >>= \case
+        NotTheNode at (NoGenesis how@(GenesisHashDiffers _ genesis)) -> do
+          at `shouldBe` blocksIn dir
+          genesis `shouldBe` headerHash btcRegTest.genesisHeader
+          describeDecision (afterProbe (NotTheNode at (NoGenesis how)))
+            `shouldSatisfy` T.isInfixOf (blockHashToHex genesis) . T.pack
+        other -> expectationFailure ("not refused for its first block: " <> show other)
+  it "refuse a folder without a first block file" $
+    withDataDir $ \dir best -> do
+      removeFile (blocksIn dir </> "blk00000.dat")
+      probeFolder btcRegTest best (candidateIn dir) `shouldReturn` NotTheNode (blocksIn dir) NoFirstFile
   it "refuse a folder without a block index" $
     withDataDir $ \dir best -> do
       removeFile (blocksIn dir </> "index" </> "MANIFEST-000002")

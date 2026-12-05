@@ -88,6 +88,9 @@
 - `showingLog` of `SharedNodeSpec` prints the log without `Best block`
   lines, then the last 10 lines of all: the end shows twice, which is not
   a walk done twice.
+- The regtest chains of the tests have one genesis size and small blocks:
+  a fixed read length passed them and refused testnet4. A reader of the
+  files gets a test of each size class (`genesisSpec` of `WatchSpec`).
 - Their specs read `test/data/regtest` (its README lists each case by
   height), and `Haskoin.Store.NodeFiles.ChainMapSpec` exports the loaders
   that the other specs of the files use.

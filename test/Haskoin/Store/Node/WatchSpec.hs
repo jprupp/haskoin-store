@@ -41,13 +41,13 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Haskoin.Block.Common (BlockHash, blockHashToHex, hexToBlockHash)
+import Haskoin.Block.Common (BlockHash (..), blockHashToHex, hexToBlockHash)
 import Haskoin.Network.Constants (btcRegTest)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
 import Haskoin.Store.Integration.BlockWriter (ChainWriter, newChainWriter, rewindWriter, writeRecords, writerPlace)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
 import Haskoin.Store.Node.Watch
-import Haskoin.Store.NodeFiles (Place (..), unmask, xorKey)
+import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..), blockRecordBytes, diskMagic, unmask, xorKey)
 import Haskoin.Store.NodeFiles.Coin (Utxo (..))
 import Haskoin.Store.Settled.RegtestData
 import System.Directory (createDirectory, removeFile, renameFile)
@@ -67,6 +67,7 @@ spec = do
   staleSpec
   restartSpec
   replacedSpec
+  genesisSpec
 
 -------------------------------------------------------------------------------
 -- Helpers
@@ -604,7 +605,7 @@ replacedSpec = describe "a folder reindexed or replaced" $ do
       renameFile (dir </> "blk00000.dat") (dir </> "spare")
       renameFile (dir </> "blk00001.dat") (dir </> "blk00000.dat")
       startWatch folder [] >>= \case
-        Left (GenesisDiffers _) -> pure ()
+        Left (GenesisDiffers _ _) -> pure ()
         other -> expectationFailure ("another first file was taken: " <> either describeWatchFailure (const "") other)
   it "is refused when a settled block is no longer at its place" $
     withWatched $ \dir folder -> do
@@ -647,6 +648,79 @@ replacedSpec = describe "a folder reindexed or replaced" $ do
         other -> expectationFailure ("no index was taken: " <> either describeWatchFailure (const "") other)
 
 -- | The hex of a block hash, as the regtest data has it.
+-- | A first block file whose first record is a genesis block of each size
+-- class, alone or followed by a block, masked or not. Every network has a
+-- genesis block of its own size: 285 bytes on mainnet and regtest, 261 on
+-- testnet4, which a check of a fixed number of bytes refused once it met
+-- a part of the next record in them.
+genesisSpec :: Spec
+genesisSpec = describe "the first record of the first block file" $ do
+  -- 292 and 293 bytes with the frame of 8: the edges of a window of 300
+  forM_ [261, 284, 285, 300, 1000] $ \size ->
+    forM_ [(False, False), (True, False), (False, True), (True, True)] $ \(followed, masked) ->
+      it (printf "accepts a genesis block of %d bytes%s%s" size (alone followed) (maskedOr masked)) $ do
+        let genesis = blockOfSize size Nothing
+            next = blockOfSize 500 (Just genesis.header)
+            records = genesis : [next | followed]
+        withFirstFile masked genesis.header (foldMap (blockRecordBytes magic) records) $ \folder ->
+          startWatch folder [] >>= \case
+            Right _ -> pure ()
+            Left failure -> expectationFailure (describeWatchFailure failure)
+  it "refuses a first record of another magic, and says which magic it read" $ do
+    let genesis = blockOfSize 261 Nothing
+    withFirstFile True genesis.header (blockRecordBytes 0x0b110907 genesis) $ \folder ->
+      startWatch folder [] >>= \case
+        Left failure@(GenesisDiffers _ (MagicDiffers 0x0b110907 m)) | m == magic ->
+          describeWatchFailure failure `shouldSatisfy` T.isInfixOf "magic 0b110907" . T.pack
+        other -> expectationFailure ("not refused for its magic: " <> either describeWatchFailure (const "") other)
+  it "refuses a first block that is not the genesis block, and says which block it read" $ do
+    let genesis = blockOfSize 261 Nothing
+        other = blockOfSize 262 Nothing
+    withFirstFile False genesis.header (blockRecordBytes magic other <> blockRecordBytes magic genesis) $ \folder ->
+      startWatch folder [] >>= \case
+        Left failure@(GenesisDiffers _ (GenesisHashDiffers firstHash expected))
+          | firstHash == headerHash other.header && expected == headerHash genesis.header ->
+              describeWatchFailure failure `shouldSatisfy` T.isInfixOf (hex firstHash) . T.pack
+        result ->
+          expectationFailure ("not refused for its first block: " <> either describeWatchFailure (const "") result)
+  where
+    magic = fromMaybe (error "regtest has a magic") (diskMagic btcRegTest)
+    alone followed = if followed then ", followed by another" else ", alone" :: String
+    maskedOr masked = if masked then ", masked" else "" :: String
+
+-- | A block of so many bytes, on a parent if given: one transaction, whose
+-- input script is as long as it must be.
+blockOfSize :: Int -> Maybe BlockHeader -> Block
+blockOfSize size parent =
+  case [b | pad <- [0 .. size], let b = with pad, B.length (encode b) == size] of
+    b : _ -> b
+    [] -> error ("no block of " <> show size <> " bytes")
+  where
+    with pad =
+      let tx = Tx 1 [TxIn nullOutPoint (B.replicate pad 0x51) maxBound] [TxOut 0 ""] [] 0
+          prev = maybe (BlockHash (sha256 ("none" :: B.ByteString))) headerHash parent
+          header = BlockHeader 1 prev (buildMerkle tx) 1700000000 0x207fffff (fromIntegral size)
+       in Block header [tx]
+    buildMerkle tx = either (error "no merkle root") id (buildMerkleRoot [txHash tx])
+
+-- | A blocks folder of a network whose genesis block has this header, with
+-- these bytes as its first block file, masked by a key of @xor.dat@ or not,
+-- and a block index.
+withFirstFile :: Bool -> BlockHeader -> B.ByteString -> (WatchFolder -> IO a) -> IO a
+withFirstFile masked genesis bytes action =
+  withSystemTempDirectory "first-file" $ \dir -> do
+    let key = B.pack [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+    k <- either fail pure (xorKey key)
+    if masked
+      then B.writeFile (dir </> "xor.dat") key >> B.writeFile (dir </> "blk00000.dat") (unmask k 0 bytes)
+      else B.writeFile (dir </> "blk00000.dat") bytes
+    createDirectory (dir </> "index")
+    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (dir </> "index" </> "000003.log") "log"
+    let net = btcRegTest {genesisHeader = genesis}
+    folder <- either (fail . describeWatchFailure) pure =<< openWatchFolder net dir (dir </> "index")
+    action folder
+
 hex :: BlockHash -> Text
 hex = blockHashToHex
 
