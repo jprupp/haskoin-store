@@ -158,8 +158,10 @@ input.
   holds: the store took that block after the node answered for the
   transaction (it lags the node's mempool), or still holds a block that
   the node took back (it leads the node's chain), whose take-back, a move
-  of the tip, owes the reading that offers the transaction again. It
-  changes nothing in the machine.
+  of the tip, owes the reading that offers the transaction again. It owes
+  nothing, and the machine does not fetch that id again until the store's
+  tip moves: only a move changes the view, and until then the answer
+  would be the same.
 - `NotRemoved id`: The pool could not carry a `Remove` out now, because a
   move of the tip held it. Nothing changed.
 
@@ -776,7 +778,10 @@ next message. The owner accepted that: no clock looks for it.
 `Haskoin.Store.Mirror.Model` puts the real machine in a small world:
 
 - a node of either kind that follows a script: take, replace, evict,
-  expire, mine, take a block back, crash, stop cleanly, start;
+  expire, mine, take a block back, crash, stop cleanly, start; what
+  leaves its mempool takes along what spends from it at any depth,
+  whatever the order of the mempool (a parent that a block taken back
+  returns comes after a child that stayed);
 - a ZeroMQ connection that can lose a message or break;
 - an RPC whose answers come later, in order;
 - a store that follows the node's chain and whose pool does what the

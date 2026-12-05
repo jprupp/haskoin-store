@@ -603,6 +603,11 @@ data Mirror i = Mirror
     -- wanted again when the pool takes another transaction or the store's
     -- tip moves, either of which can make room for them
     refused :: !(Capped i ()),
+    -- | the ids whose offer a block of the store's view held ('InBlock')
+    -- since the store's tip last moved: a reading does not fetch them
+    -- again until it moves, since the answer would be the same. Only a
+    -- move changes the view; the cap only makes the machine fetch again
+    inBlock :: !(Capped i ()),
     asked :: !(Maybe (Fetching i)),
     -- | the sending back out
     sending :: !(Maybe Req),
@@ -627,6 +632,7 @@ start c =
       out = Nothing,
       want = Capped.empty c.room,
       refused = Capped.empty c.room,
+      inBlock = Capped.empty c.room,
       asked = Nothing,
       sending = Nothing,
       owed = restore,
@@ -679,6 +685,7 @@ forget up m =
       out = Nothing,
       want = Capped.empty m.settings.room,
       refused = Capped.empty m.settings.room,
+      inBlock = Capped.empty m.settings.room,
       asked = Nothing,
       sending = Nothing,
       owed = restore,
@@ -696,8 +703,12 @@ react input m = case input of
   -- the offer spends, which no move gives back.
   Offered i verdict -> case verdict of
     Taken -> (retry m, [])
-    -- nothing entered the pool, so nothing refused fits better now
-    InBlock -> (m, [])
+    -- nothing entered the pool, so nothing refused fits better now; the
+    -- id is not fetched again until the store's tip moves
+    InBlock -> case Capped.insert i () m.inBlock of
+      Just kept -> (m {inBlock = kept}, [])
+      -- no room to hold it: it is fetched again at the next reading
+      Nothing -> (m, [])
     NotTaken -> case Capped.insert i () m.refused of
       Just r -> (m {refused = r, owed = needAtMove Mirroring m.owed}, [])
       Nothing -> (m {owed = needAtMove Mirroring m.owed}, [])
@@ -706,10 +717,11 @@ react input m = case input of
     | not m.linked -> (m, [])
     | otherwise -> case input of
         Heard c h -> hear c h m
-        StoreMoved Back -> (retry m {owed = moved m.owed}, [])
+        StoreMoved Back -> (retry (viewMoved m) {owed = moved m.owed}, [])
         StoreMoved Forward
-          | m.settings.chain == BitcoinCashNode || isJust m.owed.atMove -> (retry m {owed = moved m.owed}, [])
-          | otherwise -> (retry m, [])
+          | m.settings.chain == BitcoinCashNode || isJust m.owed.atMove ->
+              (retry (viewMoved m) {owed = moved m.owed}, [])
+          | otherwise -> (retry (viewMoved m), [])
         PoolLost -> (m {owed = need Mirroring m.owed}, [])
         Listed r l -> case m.out of
           Just rd | rd.request == r -> listed rd l m
@@ -834,6 +846,11 @@ unwant i m =
 -- may have confirmed it. A transaction that a block taken back returns to
 -- the node's mempool enters it after those that spend from it, which the
 -- pool refuses until it comes.
+-- | The machine after a move of the store's tip: what a block of the old
+-- view held may be offered again.
+viewMoved :: Mirror i -> Mirror i
+viewMoved m = m {inBlock = Capped.empty m.settings.room}
+
 retry :: (Ord i) => Mirror i -> Mirror i
 retry m
   | Capped.size m.refused == 0 = m
@@ -922,7 +939,8 @@ listed rd l m
             [ i
             | i <- filter present l.node <> late,
               Set.notMember i pooled || Set.member i dragged,
-              not (pending i)
+              not (pending i),
+              not (Capped.member i m.inBlock)
             ]
           (want2, full) = wantAll toWant want1
           -- the first message of the subscription came while this reading

@@ -175,7 +175,16 @@ spec = do
       let (m1, _) = step Linked (start core)
           (m2, o2) = step (Offered 1 InBlock) m1
       o2 `shouldBe` []
-      m2 `shouldBe` m1
+      owed m2 `shouldBe` owed m1
+    it "does not fetch again what a block of the store's view holds, until the store's tip moves" $ do
+      let (m1, _) = step Linked (start core)
+          (m2, _) = step (Offered 1 InBlock) m1
+          (m3, o3) = step (Listed (readingOf m2) (Listing [1] (Just 1) [] True)) m2
+          (m4, _) = step (StoreMoved Forward) m3
+          (m5, _) = step PoolLost m4
+          (_, o6) = step (Listed (readingOf m5) (Listing [1] (Just 2) [] True)) m5
+      fetches o3 `shouldBe` []
+      fetches o6 `shouldBe` [[1]]
     it "neither removes nor reads again for what it could not send, whose body the store no longer has" $ do
       let (m1, _) = step Linked (start core)
           r = readingOf m1

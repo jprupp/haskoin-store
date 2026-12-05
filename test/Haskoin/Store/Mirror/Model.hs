@@ -305,13 +305,16 @@ canJoin sc confirmed spent others h =
 -- | The transactions of a list that spend from these, at any depth, in
 -- the order of the list.
 descendants :: Scenario -> [H] -> [H] -> [H]
-descendants sc roots hs = go (Set.fromList roots) hs
+descendants sc roots hs = filter (`Set.member` closure (Set.fromList roots)) hs
   where
-    go _ [] = []
-    go out (x : xs)
-      | Set.member x out = x : go out xs
-      | any (`Set.member` out) (parentsOf sc x) = x : go (Set.insert x out) xs
-      | otherwise = go out xs
+    -- whatever the order of the list: after a block is taken back, a
+    -- parent comes back into the mempool after a child that stayed, and
+    -- one pass in the order of the list missed that child, which then
+    -- stayed in the node's mempool without its parent, as no node keeps
+    -- one
+    closure out =
+      let more = Set.union out (Set.fromList [x | x <- hs, any (`Set.member` out) (parentsOf sc x)])
+       in if Set.size more == Set.size out then out else closure more
 
 -------------------------------------------------------------------------------
 -- The node
