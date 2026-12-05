@@ -42,7 +42,7 @@ entry, turn) are in [README.md](README.md). This page adds these.
 | **refused** | A decision whose answers changed: nothing was written, and it is made again. |
 | **pass** | One run through the code of a decision, from its start. |
 | **the model of Redis** | The part of Redis that the fleet uses, as a pure value. The tests run decisions against it. |
-| **the model of the fleet** | The rules of the fleet as pure functions. |
+| **the model of the fleet** | The rules of the fleet tip as pure functions, in `RedisSpec`. |
 | **Valkey** | The Redis that the tests run, in a container. |
 | **cell** | A field of a hash, a member of a set, the score of a member, or what a key holds. |
 | **lease** | The time until which a store is **live**. The store renews it at every turn, for ten seconds. |
@@ -209,9 +209,10 @@ again what it depends on.
 | the reports | a short Lua script of `src/Haskoin/Store/Fleet/lua` |
 | only the note that an entry of the cache was used | the reads of the pool and of the cache, which are Lua scripts too |
 
-The model of the fleet is `Haskoin.Store.Fleet` (which block the stores
-agree on, leases, who may empty the pool). `RedisSpec` runs the reports
-and the move of the tip in Redis against it, step by step. The pool has
+The model of the fleet is at the top of `RedisSpec` (which block the
+stores agree on, from `Haskoin.Store.Fleet`, leases, and who may report).
+`RedisSpec` runs the reports and the move of the tip in Redis against it,
+step by step. The pool has
 no model of its own: `DecideSpec` holds its decisions to the old Lua
 script of the pool, state by state.
 
@@ -547,8 +548,8 @@ started, its blocks are within the lag allowed of it, and it is no more
 than `farthest` blocks (50) behind it whatever lag is allowed: further
 behind, a turn alone at the tip would make the fleet start its pool
 again (`Haskoin.Store.Fleet.memberWell`). A member is unwell until the
-web server's first check says otherwise. `FleetSpec` replays any sequence of blocks, health changes and
-timers through it, and holds that a well store leaves nothing waiting. A
+web server's first check says otherwise. `FleetSpec` replays any sequence of blocks, health changes
+and timers through it, and holds that a well store leaves nothing waiting. A
 turn offers no transaction. The mirror does, each as the node announces
 it (`memberOffer`).
 

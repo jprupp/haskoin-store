@@ -34,9 +34,6 @@
 --
 -- 'withdraw': the transactions. Returns those that left.
 --
--- 'trim': how many of the transactions seen to keep. Returns how many are
--- kept.
---
 -- 'advance': the tip that the store saw or '', the block to move to, the
 -- time in milliseconds or '' for the clock of Redis, the size of a block in
 -- bytes, '1' to empty the pool instead of changing it or '0', the height of
@@ -528,17 +525,6 @@ end
 
 if what == 'withdraw' then
   return withdraw(split(ARGV[4], tsize))
-end
-
--- trimmed only when the set has grown a hundredth past its bound, so that
--- most calls cost a ZCARD
-if what == 'trim' then
-  local most, n = tonumber(ARGV[4]), redis.call('ZCARD', key.seen)
-  if n > most + math.max(1, math.floor(most / 100)) then
-    redis.call('ZREMRANGEBYRANK', key.seen, 0, n - most - 1)
-    n = most
-  end
-  return n
 end
 
 -- forget that these transactions were replaced

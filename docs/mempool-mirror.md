@@ -893,10 +893,10 @@ is an arrival after the reading, fetched as it comes, like any other. In
 every state at rest it checks M3 or M4. It fails on a cycle, which a
 machine that asked on its own would make.
 
-| Run | Worlds | States each | Time |
-| --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 35 small | 368 to 137,352 | 40 s |
-| `scripts/check-mirror.sh longer` | 6 of five transactions | 44,136 to 1,307,466 | 3 min |
+It runs in `haskell-dev test Mirror` and `scripts/check-mirror.sh` on small
+worlds, and on worlds of five transactions with `scripts/check-mirror.sh
+longer`. The counts of their states were measured before the store stopped
+keeping its mempool, and are to be measured again.
 
 The script builds the machine and its model with GHC alone, without the
 store.

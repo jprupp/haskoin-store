@@ -80,9 +80,9 @@ against a node runs.
 | A decision sees its own writes otherwise than the model of Redis does | property | for one cell: `CellsSpec`, the cell after any writes, whether it holds something, and that the writes to other cells change nothing for it; for the rest: sampled and tested ([concurrency.md](concurrency.md)) |
 | Taking transactions out of the pool in one order leaves another pool than in another order | checked | in the small worlds of `scripts/check-pool.sh` ([tip-first.md](tip-first.md)); sampled against a Valkey (`DecideSpec`) |
 | A decision of the pool drops a transaction that it must keep, or keeps one that it must drop | property | 300 random sequences against the old Lua script (`DecideSpec`); tested against Bitcoin Core and Bitcoin Cash Node (`MempoolSpec`) |
-| The tip moves to a block that some live store has not reported, or a store behind pulls it back | tested | `FleetSpec` on the model, and the reports and the move of the tip against the model in a Valkey (`RedisSpec`) |
-| Two stores that move the tip at once move it twice | tested | `FleetSpec`, "moves once": the move is a compare and set |
-| A store answers from another block than the tip | tested | `FleetSpec`, the environments of `IntegrationSpec` |
+| The tip moves to a block that some live store has not reported, or a store behind pulls it back | tested | the reports and the move of the tip against a model in a Valkey (`RedisSpec`) |
+| Two stores that move the tip at once move it twice | tested | `RedisSpec`: the move is a compare and set, and one from another tip is refused |
+| A store answers from another block than the tip | tested | the environments of `IntegrationSpec` |
 | A cached entry of an xpub differs from the chain at the tip with the pool on top | property | `CacheSpec`, `XPubDecideSpec` against the old script; tested across reorganisations and a Redis that lost its data |
 | A request waits past its patience for the job of another store, or is told to come back in no time | tested | `XPub.ServiceSpec` |
 | The queue of the indexer takes more jobs of requests than its room | tested | `IndexerSpec` |
