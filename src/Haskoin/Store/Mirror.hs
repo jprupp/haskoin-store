@@ -83,10 +83,12 @@
 --   and never more of them: batching without a timer.
 --
 -- * __A bound on everything held__ ('limit'). What the machine holds grows
---   with what the node does in four places, each a t'Capped' of
+--   with what the node does in six places, each a t'Capped' of
 --   "Haskoin.Store.Mirror.Capped", which cannot hold more than its
 --   capacity: the ids to fetch, the ids of the fetch out, the ids that the
---   pool refused, and what is heard during a reading. Over the bound the
+--   pool refused, the ids that a block of the store's view holds, what is
+--   heard during a reading, and what the last reading named and is not
+--   taken in yet. Over the bound the
 --   machine forgets what did not fit and reads the mempool again once it
 --   has asked for what it holds ('drained'): it never holds more, and
 --   loses nothing for good. It holds no copy of the store's pool: a
@@ -140,6 +142,21 @@
 --   of one reading after a reorganisation, transactions that the node
 --   did not take back.
 --
+-- * __In sync once the reading is taken in__ ('isSynced'). The mirror is
+--   in sync once every id that the last reading named, what the node
+--   listed and the store lacked, is taken in: fetched, and offered to the
+--   pool or found gone from the node. Not at an instant when nothing is on
+--   its way: a node that never stops taking transactions has a fetch out
+--   at almost every instant, and a store that waited for such an instant
+--   could wait for ever. What the node takes after the reading is fetched
+--   as it comes, and leaves the mirror in sync; anything that makes it
+--   dirty ('isDirty') ends it until the next reading is taken in. A fetch
+--   waits while a reading is out or owed at once, and the ids that the
+--   reading names are wanted in its order, ahead of what came during it:
+--   the node lists each transaction after those that it spends from, so
+--   the pool is offered parents first, and refuses none for a parent that
+--   is on its way.
+--
 -- * __A failed request ends the subscription__ ('Resubscribe'). What the
 --   node did while its RPC failed is unknown, and so is whether it will
 --   answer again; the runner makes the subscription again when it does,
@@ -160,6 +177,7 @@ module Haskoin.Store.Mirror
     roomOf,
     batchOf,
     limit,
+    namedRoom,
 
     -- * The machine
     Mirror,
@@ -193,6 +211,7 @@ module Haskoin.Store.Mirror
     wanted,
     isDirty,
     isSynced,
+    isQuiet,
     held,
     sendOrder,
 
@@ -260,7 +279,9 @@ config c r b
 -- a time; in normal
 -- work the machine holds the few that came since the last answer. A
 -- hundred thousand ids of 32 bytes in two trees each cost about 15 MB, and
--- the machine has two such places ('limit').
+-- the machine has five rooms and two fetches of them at worst ('limit'):
+-- about 75 MB, never reached together, since the ids to fetch and what
+-- the reading named are mostly the same ids.
 defaultConfig :: Chain -> Config
 defaultConfig c = Config {chain = c, room = defaultRoom, batch = defaultBatch}
 
@@ -286,9 +307,17 @@ batchOf c = c.batch
 
 -- | The most ids that a machine of this configuration ever holds, whatever
 -- happens: the room of the ids to fetch, of those that the pool refused,
--- and of what it hears during a reading, and one fetch. 'held' is never more, by construction.
+-- of those that a block of the store's view holds and of what it hears
+-- during a reading, one fetch, and what the last reading named
+-- ('namedRoom'). 'held' is never more, by construction.
 limit :: Config -> Int
-limit c = 3 * c.room + c.batch
+limit c = 4 * c.room + c.batch + namedRoom c
+
+-- | The room of the ids that a reading named and that are not taken in
+-- yet: all that a reading can name is wanted or asked for, a room and a
+-- fetch.
+namedRoom :: Config -> Int
+namedRoom c = c.room + c.batch
 
 -------------------------------------------------------------------------------
 -- Inputs and outputs
@@ -609,6 +638,12 @@ data Mirror i = Mirror
     -- move changes the view; the cap only makes the machine fetch again
     inBlock :: !(Capped i ()),
     asked :: !(Maybe (Fetching i)),
+    -- | the ids that the last reading named and that are not taken in
+    -- yet: wanted, asked for, or offered and not answered ('isSynced')
+    named :: !(Capped i ()),
+    -- | whether the machine has been in sync since it last was dirty: set
+    -- once nothing is left in 'named', and nothing is sent back
+    latched :: !Bool,
     -- | the sending back out
     sending :: !(Maybe Req),
     owed :: !Owed,
@@ -634,6 +669,8 @@ start c =
       refused = Capped.empty c.room,
       inBlock = Capped.empty c.room,
       asked = Nothing,
+      named = Capped.empty (namedRoom c),
+      latched = False,
       sending = Nothing,
       owed = restore,
       listedAt = Nothing,
@@ -674,7 +711,15 @@ step :: (Ord i) => Input i t -> Mirror i -> (Mirror i, [Output i t])
 step input m0 =
   let (m1, said) = react input m0
       (m2, asks) = settle m1
-   in (m2, said <> asks)
+   in (latch m2, said <> asks)
+
+-- | Set or clear the latch of 'isSynced' after a step: dirty clears it;
+-- otherwise it is set once all that the last reading named is taken in
+-- and nothing is sent back, and stays set. What comes after the reading
+-- is fetched as it comes, and leaves it set.
+latch :: Mirror i -> Mirror i
+latch m =
+  m {latched = not (isDirty m) && (m.latched || (Capped.size m.named == 0 && isNothing m.sending))}
 
 -- | Forget all that was out and all that was wanted: what the node said on
 -- a subscription that ended no longer tells what it has.
@@ -687,6 +732,8 @@ forget up m =
       refused = Capped.empty m.settings.room,
       inBlock = Capped.empty m.settings.room,
       asked = Nothing,
+      named = Capped.empty (namedRoom m.settings),
+      latched = False,
       sending = Nothing,
       owed = restore,
       listedAt = Nothing
@@ -701,17 +748,7 @@ react input m = case input of
   -- offer is also tried again at that move, which is enough when the
   -- store was a block behind; the reading is for a pool that lost what
   -- the offer spends, which no move gives back.
-  Offered i verdict -> case verdict of
-    Taken -> (retry m, [])
-    -- nothing entered the pool, so nothing refused fits better now; the
-    -- id is not fetched again until the store's tip moves
-    InBlock -> case Capped.insert i () m.inBlock of
-      Just kept -> (m {inBlock = kept}, [])
-      -- no room to hold it: it is fetched again at the next reading
-      Nothing -> (m, [])
-    NotTaken -> case Capped.insert i () m.refused of
-      Just r -> (m {refused = r, owed = needAtMove Mirroring m.owed}, [])
-      Nothing -> (m {owed = needAtMove Mirroring m.owed}, [])
+  Offered i verdict -> offered i verdict m {named = Capped.delete i m.named}
   NotRemoved _ -> (m {owed = needAtMove Mirroring m.owed}, [])
   _
     | not m.linked -> (m, [])
@@ -746,6 +783,22 @@ react input m = case input of
         Unread r -> case m.out of
           Just rd | rd.request == r -> (m {out = Nothing, owed = needAtMove rd.why m.owed}, [])
           _ -> (m, [])
+
+-- | The pool's answer to an offer. The id is taken in, whatever the
+-- answer: it is out of 'named'. A refusal keeps the mirror dirty until
+-- the next move all the same ('atMove').
+offered :: (Ord i) => i -> Verdict -> Mirror i -> (Mirror i, [Output i t])
+offered i verdict m = case verdict of
+  Taken -> (retry m, [])
+  -- nothing entered the pool, so nothing refused fits better now; the
+  -- id is not fetched again until the store's tip moves
+  InBlock -> case Capped.insert i () m.inBlock of
+    Just kept -> (m {inBlock = kept}, [])
+    -- no room to hold it: it is fetched again at the next reading
+    Nothing -> (m, [])
+  NotTaken -> case Capped.insert i () m.refused of
+    Just r -> (m {refused = r, owed = needAtMove Mirroring m.owed}, [])
+    Nothing -> (m {owed = needAtMove Mirroring m.owed}, [])
 
 -- | A message of the node.
 hear :: (Ord i) => Continuity -> Heard i -> Mirror i -> (Mirror i, [Output i t])
@@ -838,7 +891,8 @@ unwant i m =
   m
     { want = Capped.delete i m.want,
       refused = Capped.delete i m.refused,
-      asked = fmap (\f -> f {ids = Capped.delete i f.ids}) m.asked
+      asked = fmap (\f -> f {ids = Capped.delete i f.ids}) m.asked,
+      named = Capped.delete i m.named
     }
 
 -- | Want again what the pool refused: it took another transaction, which
@@ -868,7 +922,11 @@ retry m
 fetched :: (Ord i) => Fetching i -> [(i, Maybe t)] -> Mirror i -> (Mirror i, [Output i t])
 fetched f got m =
   let bodies = Map.fromList [(i, t) | (i, Just t) <- got]
-   in (m {asked = Nothing}, [Add i t | i <- Capped.keys f.ids, Just t <- [Map.lookup i bodies]])
+      -- what the node no longer had is taken in: it is gone from the node
+      gone = [i | i <- Capped.keys f.ids, Map.notMember i bodies]
+   in ( m {asked = Nothing, named = foldl' (flip Capped.delete) m.named gone},
+        [Add i t | i <- Capped.keys f.ids, Just t <- [Map.lookup i bodies]]
+      )
 
 -- | The answer to a reading: the node's mempool as it is now, from the
 -- listing and what was heard since, set against what the store keeps.
@@ -892,10 +950,15 @@ fetched f got m =
 --   same: a transaction of the node's mempool is never confirmed.
 -- * On Bitcoin Core, what was wanted or asked and is gone is dropped. On
 --   Bitcoin Cash Node, where a reading cannot be placed among the
---   messages, what is wanted or asked was heard after the reading was
---   asked for, and its fetch, which is answered after the reading, says
---   more than the reading: it stays wanted, and is offered again if the
---   node has it.
+--   messages, what is wanted or asked may have been heard after the
+--   reading was made, and its fetch, which is answered after the reading,
+--   says more than the reading: it stays wanted, and is offered again if
+--   the node has it.
+-- * What the store lacks is wanted in the order of the listing, ahead of
+--   what was wanted and that the listing does not name, and is what the
+--   mirror must take in before it is in sync ('isSynced'): what fits of
+--   it, since what does not fit owes the next window ('drained'), which
+--   keeps the mirror dirty.
 listed :: (Ord i) => Reading i -> Listing i -> Mirror i -> (Mirror i, [Output i t])
 listed rd l m
   | rd.spoiled = (m {out = Nothing, owed = need rd.why m.owed}, [])
@@ -918,7 +981,6 @@ listed rd l m
             if exact
               then fmap (\f -> f {ids = dropKeys (not . present) f.ids}) m.asked
               else m.asked
-          pending i = Capped.member i want1 || any (Capped.member i . (.ids)) asked1
           kept = Map.elems (Map.fromList [(k.txid, k) | k <- l.kept])
           pooled = Set.fromList [k.txid | k <- kept, k.pooled]
           late = [i | (i, SawAdded s) <- Capped.toList rd.heard, after s, Set.notMember i inNode]
@@ -935,14 +997,28 @@ listed rd l m
             Mirroring -> map (.txid) (saidGone <> lacking)
             Restoring -> map (.txid) saidGone
           dragged = spenders kept leaving
-          toWant =
+          -- what the store lacks of the node's mempool, as this reading
+          -- shows it
+          lacks =
             [ i
             | i <- filter present l.node <> late,
               Set.notMember i pooled || Set.member i dragged,
-              not (pending i),
               not (Capped.member i m.inBlock)
             ]
-          (want2, full) = wantAll toWant want1
+          -- wanted in the order of the listing, which puts each after
+          -- what it spends from, and before what was wanted and that the
+          -- listing does not name: what came during the reading, which
+          -- may spend from what it names
+          lacksSet = Set.fromList lacks
+          (want2, full) =
+            wantAll
+              (filter (`Set.notMember` asking) lacks <> filter (`Set.notMember` lacksSet) (Capped.keys want1))
+              (Capped.empty m.settings.room)
+          asking = maybe Set.empty (Set.fromList . Capped.keys . (.ids)) asked1
+          -- of it, what is wanted or asked for: what did not fit is read
+          -- again, and keeps the mirror dirty until then ('drained')
+          isOut i = Capped.member i want2 || any (Capped.member i . (.ids)) asked1
+          named = Capped.fromList (namedRoom m.settings) [(i, ()) | i <- lacks, isOut i]
           -- the first message of the subscription came while this reading
           -- was out: if the reading may have been made before it, read
           -- once more (@firstHeard@), unless the next window will
@@ -962,6 +1038,7 @@ listed rd l m
                 want = want2,
                 refused = Capped.empty m.settings.room,
                 asked = asked1,
+                named,
                 listedAt = l.sequence,
                 owed = owed1
               }
@@ -1049,6 +1126,13 @@ sendOrder ks = go ready0 unmet0 []
 -- than the room would never be mirrored whole. Since the node answers in
 -- order, the fetch is answered before the reading, whose listing then
 -- counts what it brought as the store's.
+--
+-- The other way round, a fetch waits while a reading is out or owed at
+-- once. The listing puts what it names in its order, parents first, ahead
+-- of what came during the reading, which may spend from it: a fetch that
+-- went out meanwhile would offer such a child before the parents that the
+-- listing names, and the pool, refusing it, would keep the mirror dirty
+-- until the next block. The wait is one reading long.
 settle :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 settle m0
   | not m0.linked = (m0, [])
@@ -1074,7 +1158,7 @@ readIfOwed m
 
 fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 fetchIfWanted m
-  | isJust m.asked || Capped.size m.want == 0 = (m, [])
+  | isJust m.asked || isJust m.out || isJust m.owed.now || Capped.size m.want == 0 = (m, [])
   | otherwise =
       let (taken, rest) = Capped.takeFirst m.settings.batch m.want
           r = Req m.next
@@ -1121,11 +1205,23 @@ isDirty m =
     || m.owed.drained
     || isJust m.owed.atMove
 
--- | Whether the store's pool is the node's mempool as far as the machine
--- knows: not dirty, and nothing to fetch or send back. On Bitcoin Cash
--- Node, short of what the node let go silently since the last reading.
+-- | Whether the store's pool holds the node's mempool as the last reading
+-- showed it: the machine is not dirty, and has not been since everything
+-- that the reading named was taken in (fetched, and offered or found gone
+-- from the node), and what it sent back was answered. What the node took
+-- after the reading is fetched as it comes, and does not make it wait:
+-- a node that never stops taking transactions has an id on its way at
+-- almost every instant. On Bitcoin Cash Node, short of what the node let
+-- go silently since the last reading.
 isSynced :: Mirror i -> Bool
-isSynced m =
+isSynced m = m.latched
+
+-- | Whether nothing is on its way at this instant: not dirty, and nothing
+-- to fetch, refused, asked for or sent back. Not what 'isSynced' says: a
+-- node that never stops taking transactions may never leave such an
+-- instant to a store. The model checker shows the difference.
+isQuiet :: Mirror i -> Bool
+isQuiet m =
   not (isDirty m)
     && Capped.size m.want == 0
     && Capped.size m.refused == 0
@@ -1134,7 +1230,13 @@ isSynced m =
 
 -- | How many ids the machine holds: never more than 'limit'.
 held :: Mirror i -> Int
-held m = Capped.size m.want + Capped.size m.refused + inFetch + inReading
+held m =
+  Capped.size m.want
+    + Capped.size m.refused
+    + Capped.size m.inBlock
+    + Capped.size m.named
+    + inFetch
+    + inReading
   where
     inFetch = case m.asked of
       Just f -> Capped.size f.ids

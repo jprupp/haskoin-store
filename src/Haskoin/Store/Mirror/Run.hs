@@ -241,7 +241,6 @@ data Loop = Loop
     turnCount :: !Word64,
     -- | when the lease last renewed runs out
     deadline :: !(Maybe (TVar Bool)),
-    inSync :: !Bool,
     everSynced :: !Bool,
     -- | a reading of the proofs is out, and whether another is owed
     proofsOut :: !Bool,
@@ -380,7 +379,6 @@ machineThread r = do
           refillCount = refills0,
           turnCount = turns0,
           deadline = Nothing,
-          inSync = False,
           everSynced = False,
           proofsOut = False,
           proofsAgain = False,
@@ -830,10 +828,10 @@ settled :: Runner -> Loop -> IO Loop
 settled r st = do
   let mach = st.machine
       dirty = not st.up || M.isDirty mach
-      -- in sync once the machine was quiet since it last was dirty: what
-      -- the node takes after that is fetched as it comes, which leaves it
-      -- in sync
-      synced = not dirty && (st.inSync || M.isSynced mach)
+      -- in sync once all that the last reading named is taken in, and
+      -- not dirty since: what the node takes after that is fetched as it
+      -- comes, which leaves it in sync ('M.isSynced')
+      synced = not dirty && M.isSynced mach
       primed = st.everSynced || synced
       inFetch = maybe 0 (length . snd) (M.fetching mach)
       h =
@@ -848,7 +846,7 @@ settled r st = do
     writeTVar r.health h
     writeTVar r.pending inFetch
   keeps <- readTVarIO r.keeping
-  let st' = st {inSync = synced, everSynced = primed}
+  let st' = st {everSynced = primed}
   if keeps then writeStatus r st' else return st'
 
 -- | The time, in seconds.

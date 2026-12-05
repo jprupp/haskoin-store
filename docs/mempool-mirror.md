@@ -32,6 +32,10 @@ causes is answered.
 The machine holds at most a fixed number of ids, whatever the traffic.
 A node's mempool larger than that is taken in windows, one reading each.
 
+The store says that its mempool is in sync once it has taken in all that
+its last reading of the node named, even while the node goes on taking
+transactions (below, "When the mirror is in sync").
+
 ## Words used here
 
 The shared words (store, node, fleet, the pool, the tip, by construction,
@@ -190,6 +194,11 @@ input.
   the reading would take out what is about to be sent.
 - wanted: Ids to fetch, in the order they came.
 - refused: Ids the pool refused, to try again.
+- in a block: Ids whose offer a block of the store's view held, not
+  fetched again until the store's tip moves.
+- named: Ids that the last reading named and that are not taken in yet
+  (below, "When the mirror is in sync").
+- in sync: Whether the machine has been in sync since it last was dirty.
 - owed: A reading at once (mirroring or restoring), a reading once wanted
   is all asked for, a reading at the next block.
 - last sequence number: Bitcoin Core: the number of the last reading. A
@@ -221,12 +230,16 @@ machine's memory does not grow with the mempool.
      mines"); otherwise nothing is sent back or taken out, and the
      reading, with its reason, is owed at the next move;
    - what leaving drags along, and the node still has, is wanted again;
+   - what is wanted is in the order of the list, ahead of what was wanted
+     before and that the list does not name, and is what the machine
+     must take in before it is in sync;
    - if the first message of the subscription came while it was out, and
      the reading may have been made before it, a mirroring reading is
      owed.
 4. **A fetch is answered.** What the node still had is offered, in the
    order of the question, so parents first. What it no longer had is left
-   alone: a removal or a block says why.
+   alone: a removal or a block says why. It is taken in all the same: it
+   is gone from the node.
 5. **The pool refuses an offer.** The id is kept, and wanted again when
    the pool takes another transaction or the store's tip moves. Those are
    the only two events that can make the pool take it. The refusal also
@@ -254,17 +267,80 @@ machine's memory does not grow with the mempool.
    the tip, so the machine owes a mirroring reading at the next move,
    which lists the transaction again if the store still keeps it.
 10. After every input, if linked: fetch what is wanted if no fetch is
-   out, then ask for an owed reading if none is out and nothing is being
-   sent back. The fetch goes first so that a reading owed because ids did
-   not fit goes out as soon as the last of them is asked for. Under
-   steady traffic a fetch is nearly always out: a reading that waited for
-   none to be out would never come, and a mempool larger than the room
-   would never be taken whole.
+   out and no reading is out or owed at once, then ask for an owed
+   reading if none is out and nothing is being sent back. The fetch goes
+   first so that a reading owed because ids did not fit goes out as soon
+   as the last of them is asked for. Under steady traffic a fetch is
+   nearly always out: a reading that waited for none to be out would
+   never come, and a mempool larger than the room would never be taken
+   whole. A fetch waits for a reading out or owed at once, so that the
+   list puts its ids in order before any of them is offered (below).
+11. Then the machine is in sync if it is not dirty and either was in sync
+   before or has taken in all that its last reading named and nothing is
+   being sent back; otherwise it is not.
+
+### When the mirror is in sync
+
+The store says that its mempool is in sync (`synced` of `/health`) once
+everything that its last reading named is taken in. The reading names
+what the node listed and the store lacked, with what was heard during
+the reading laid on top. An id is taken in when it was fetched and
+offered to the pool, whatever the pool answered (taken, in a block of
+the store's view, or refused), or when the fetch found it gone from the
+node, or when the node said that it left. What the node sent back for a
+restore must be answered too. From then on the store holds the node's
+mempool as that reading showed it. What the node takes after that is
+fetched as it comes and leaves the mirror in sync. Whatever makes the
+machine dirty (a lost message, a reading owed or out, ids that did not
+fit, something that waits for the next block) ends it, until the next
+reading is taken in.
+
+This is not the rule of an idle moment. The rule before it waited for an
+instant with nothing to fetch, nothing refused, no fetch out and nothing
+sent back (`isQuiet`). A node that takes transactions without a pause,
+some sixty a second, leaves a fetch out at almost every instant, so a
+store could wait tens of seconds for that instant, or for ever. The
+model shows it (below, "Unceasing traffic").
+
+The cases that the rule has to think about:
+
+- **An id that waits for its parent, and the parent is in the same
+  reading.** The node lists its mempool parents first, and the machine
+  wants the ids of the list in that order, ahead of what came during the
+  reading. No fetch goes out while a reading is out or owed at once. So
+  the parent is offered before the child, in the same fetch or an earlier
+  one, and the pool takes both. Before this, on Bitcoin Cash Node, an id
+  announced during the reading was fetched before the reading's answer,
+  ahead of the parents that the list then named. The pool refused it,
+  and the refusal kept the mirror dirty until the next block.
+- **An id whose parent is not in the reading.** The parent is in the
+  store's pool, and the child is taken. Or it is confirmed in a block
+  that the store has not taken, or the pool lost it without a word. Then
+  the pool refuses the child. The refusal keeps the mirror dirty until
+  the store's next move, which offers it again and reads the mempool
+  again (below, "What the machine could not apply").
+- **Ids heard during the reading.** On Bitcoin Core, what was added
+  after the list's number is part of what the reading shows, and is
+  named. On Bitcoin Cash Node, an id announced during the reading is
+  named if the list holds it. Otherwise it came after the list and is
+  fetched as it comes, like anything after the reading.
+- **The cap of wanted ids.** What does not fit is not named. It owes the
+  next window (`drained`), which makes the mirror dirty, as before, until
+  the reading of that window is taken in.
+- **A reading that only removes.** It names nothing to fetch, and the
+  mirror is in sync once it is taken, unless something is sent back.
+- **Bitcoin Cash Node's silent removals.** As before: what the node let
+  go silently since the last reading may still be in the store's pool
+  (below, "How far Bitcoin Cash Node can differ"). An id named and then
+  let go is found gone by its fetch, and is taken in.
+
+`isSynced` is the latch; `isQuiet` keeps the old predicate, which only
+the model uses, to show that it fails.
 
 ## What is guaranteed
 
-- **M1.** The machine never holds more than `limit` ids, three times its
-  room and one fetch. *How it is known:* By construction: every growing part is a
+- **M1.** The machine never holds more than `limit` ids: five times its
+  room and two fetches. *How it is known:* By construction: every growing part is a
   `Capped`, whose only insert refuses when full. Sampled: a burst of ten
   times the limit, and random inputs.
 - **M2.** Every question answers an input. Nothing is asked on a clock.
@@ -341,8 +417,8 @@ What a reading costs the node, in the pinned sources:
 This was not timed on a node. The default should stay where it is. Four
 readings in place of one happen only when a store starts far behind a
 full mempool, and cost the node four sorts. A larger room raises, for
-ever, the most that the machine may hold: `limit` is three rooms and a
-fetch, about 45 MB at the default.
+ever, the most that the machine may hold: `limit` is five rooms and two
+fetches, about 75 MB at the default, never reached together.
 
 ### The first message of a subscription
 
@@ -701,7 +777,7 @@ The `mempool` section of `/health` shows (`MempoolHealth` of
 | Field | Meaning |
 | --- | --- |
 | `dirty` | the machine is dirty, or not linked |
-| `synced` | not dirty, and the machine has been in sync since it last was dirty |
+| `synced` | not dirty, and the machine has been in sync since it last was dirty: it took in everything that its last reading named, whatever the node took after it |
 | `primed` | has been synced since the store started |
 | `known` | ids wanted or in a fetch |
 | `held` | ids that the machine holds (M1) |
@@ -809,16 +885,21 @@ next message. The owner accepted that: no clock looks for it.
 
 It goes through every order of events. In every state it checks M1,
 that no transaction is taken out as lacking in the node when the node
-had confirmed it at the moment it listed its mempool, and that a restore
+had confirmed it at the moment it listed its mempool, that a restore
 gives nothing back without a cause: something since the last restore
-that may hide a restart of the node. In
+that may hide a restart of the node, and that the machine never says
+that it is in sync while the pool lacks an id of the last reading that
+it took. That is an id that the node listed and the store's pool
+lacked, and that the node still has. It does not count if the pool
+holds it, a block of the store's view holds it, or the pool lost it
+without a word. In
 every state at rest it checks M3 or M4. It fails on a cycle, which a
 machine that asked on its own would make.
 
 | Run | Worlds | States each | Time |
 | --- | --- | --- | --- |
-| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 35 small | 326 to 316,634 | 47 s |
-| `scripts/check-mirror.sh longer` | 6 of five transactions | 56,892 to 2,633,639 | 5 min |
+| `haskell-dev test Mirror`, `scripts/check-mirror.sh` | 35 small | 333 to 137,352 | 36 s |
+| `scripts/check-mirror.sh longer` | 6 of five transactions | 44,136 to 1,307,466 | 3 min |
 
 The script builds the machine and its model with GHC alone, without the
 store.
@@ -839,6 +920,25 @@ Each rule was broken on purpose once, and a world failed:
 | a refused offer owing no reading at the next move | 22 |
 | a reading taken while the node's chain was not the store's taking out what the node lacks | 2 and 3 |
 | a reading that the store could not read taken as a failure of the node (`Failed`) | 2 |
+| in sync without waiting for what the reading named | 35 |
+| what the reading named, less what was wanted before it | 29 |
+
+### Unceasing traffic
+
+`unceasing` of the model runs one order of events for 200 rounds, on
+each node: the busiest order of a world in which the node takes a
+transaction at every round. The node has two chains of payments, each
+spending the change of the one before, and a few of them before the store
+subscribes. Each round, the node takes a transaction and carries out the
+oldest question. The store then hears every message, and then the oldest
+answer. So a fetch is out at every instant once transactions come. The
+first reading lands in the first round. The store is in sync by the
+third round on Bitcoin Core, and by the fourth on Bitcoin Cash Node, whose
+first message owes one more reading. It stays in sync to the end. There is never an
+instant with nothing on its way, so the rule before it never said so.
+With fetches let out during a reading, Bitcoin Cash Node never came to be
+in sync: a child announced during the reading was offered before its
+parents and refused.
 
 ### Sampled
 
@@ -851,6 +951,13 @@ stores empty against nodes of up to twenty rooms of transactions, quiet or
 busy, and counts their readings (M8), in under two seconds.
 
 ### Tested
+
+Named examples of the rule of being in sync: at once after a reading that
+names nothing to fetch; not while a named id is wanted, asked for or
+offered; an id gone from the node taken in by its fetch; in sync while
+what came after the reading is fetched; not once dirty, until the next
+reading is taken in; and no fetch while a reading is out, then the
+reading's ids in its order.
 
 Named examples: the boundary of the sequence number, a change below it
 after a reading, a removal during a reading, a reading after a lost

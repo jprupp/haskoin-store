@@ -84,6 +84,8 @@ module Haskoin.Store.Mirror.Model
     scenarios,
     longer,
     apart,
+    Traffic (..),
+    unceasing,
   )
 where
 
@@ -257,6 +259,14 @@ data World = World
     -- down. Without it, a restore has nothing to give back: the node let
     -- go itself what it lacks
     cause :: !Bool,
+    -- | what the last reading that the machine took named: what the
+    -- node listed and the store's pool lacked, less what the node has let
+    -- go since. The machine may not say that it is in sync while the
+    -- pool still lacks one of them
+    named :: !(Set H),
+    -- | what the pool lost without a word ('Dropped'): the machine cannot
+    -- know it
+    dropped :: !(Set H),
     -- | what the machine did wrong, seen when it did it: a transaction
     -- taken out as one that the node lacks, which the node had confirmed
     -- in a block when it listed its mempool; a transaction given back to
@@ -635,7 +645,9 @@ normal w =
       retime e = e {time = Map.findWithDefault e.time e.time times}
       s = w.store
    in w
-        { store =
+        { -- what the node let go is taken in, whether it comes back or not
+          named = Set.intersection w.named (Set.fromList w.node.pool),
+          store =
             s
               { mirror = M.renumber re (M.Req (fromIntegral (length reqs))) s.mirror,
                 kept = fmap retime s.kept,
@@ -681,6 +693,8 @@ initial sc =
       todo = sc.script,
       budget = sc.disturbances,
       cause = True,
+      named = Set.empty,
+      dropped = Set.empty,
       fault = Nothing
     }
 
@@ -766,7 +780,15 @@ deliver :: Scenario -> Answer -> Set H -> World -> World
 deliver sc a u w = case a of
   AListed r ids s chain ->
     let taken = fmap fst (M.reading w.store.mirror) == Just r
-        w' = if taken then w {unseen = u} else w
+        lacked =
+          Set.fromList
+            [ h
+            | h <- ids,
+              h `elem` w.node.pool,
+              not (maybe False (.pooled) (Map.lookup h w.store.kept)),
+              Set.notMember h (confirmedS w.store)
+            ]
+        w' = if taken then w {unseen = u, named = lacked} else w
         -- as the runner: the node's chain when it listed, against the
         -- store's tip that the machine was last told of
         listing = M.Listing ids s (keptList sc w.store) (chain == w.store.taken)
@@ -872,11 +894,15 @@ disturbed sc w = concatMap one [minBound .. maxBound]
               Just p <- [nextMove w]
             ]
           Dropped ->
-            [ ("the pool loses " <> show h, spend d w {store = dropS sc h w.store})
+            [ ( "the pool loses " <> show h,
+                spend d w {store = dropS sc h w.store, dropped = Set.union w.dropped (lostWith h)}
+              )
             | (h, e) <- Map.toList w.store.kept,
               e.pooled,
               any (\c -> h `elem` parentsOf sc c) [c | Accept c <- w.todo]
             ]
+            where
+              lostWith h = Set.fromList (descendants sc [h] (Map.keys w.store.kept))
           TipMoves -> case viewl w.answers of
             (AListed r _ _ _, _) :< rest
               | isJust (nextMove w) ->
@@ -896,7 +922,17 @@ safe sc w
   | Just why <- w.fault = Just why
   | M.held w.store.mirror > M.limit sc.config =
       Just ("the machine holds " <> show (M.held w.store.mirror) <> " ids, over its limit")
+  | M.isSynced w.store.mirror, not (null missing) =
+      Just ("the machine says that it is in sync while the pool lacks " <> show missing <> " of the last reading")
   | otherwise = Nothing
+  where
+    missing =
+      [ h
+      | h <- Set.toList w.named,
+        not (maybe False (.pooled) (Map.lookup h w.store.kept)),
+        Set.notMember h w.dropped,
+        Set.notMember h (confirmedS w.store)
+      ]
 
 -- | What must hold at rest.
 atRest :: Scenario -> World -> Maybe String
@@ -1160,3 +1196,97 @@ apart =
     lossy = \case
       M.BitcoinCore -> [(Lose, 1), (Cut, 1)]
       M.BitcoinCashNode -> [(Lose, 1)]
+
+-------------------------------------------------------------------------------
+-- Unceasing traffic
+-------------------------------------------------------------------------------
+
+-- | What a run of 'unceasing' saw, each as the round in which it first
+-- happened, if it did.
+data Traffic = Traffic
+  { -- | a reading that the machine took
+    landed :: !(Maybe Int),
+    -- | the machine said that it is in sync ('M.isSynced')
+    synced :: !(Maybe Int),
+    -- | the machine said so no longer, after it had
+    fell :: !(Maybe Int),
+    -- | an instant with nothing on its way ('M.isQuiet'): when the rule
+    -- that the machine replaced said that it was in sync
+    quiet :: !(Maybe Int),
+    -- | what went wrong, as 'explore' checks it, with the round
+    broken :: !(Maybe (Int, String))
+  }
+  deriving (Eq, Show)
+
+-- | A store that starts while its node takes transactions, and a node
+-- that takes one more at every round, for ever: two chains of payments,
+-- each spending the change of the one before, as a busy wallet makes
+-- them. The node has a few before the store subscribes.
+--
+-- Every round is the same: the node takes a transaction, carries out the
+-- oldest request, the store hears every message, and then the oldest
+-- answer. So the store hears of a new transaction before the answer of
+-- the fetch that was out when it came, and once transactions come, a
+-- fetch is out at every instant. No step is drawn: the run is one order
+-- of events, the busiest that the world has, for so many rounds.
+unceasing :: M.Chain -> Int -> Traffic
+unceasing c rounds = go 1 False (subscribed (foldl (\w h -> actN sc (Accept h) w) (initial sc) [1 .. early]))
+  where
+    early = 6
+    sc =
+      (world ("unceasing traffic, " <> show c) c chains [] [])
+        {config = cfg c 64 4}
+    chains = Map.fromList [(h, if h <= 2 then [(0, h)] else [(h - 2, 0)]) | h <- [1 .. early + rounds + 1]]
+    subscribed w = feed sc M.Linked w {linked = True}
+    none = Traffic {landed = Nothing, synced = Nothing, fell = Nothing, quiet = Nothing, broken = Nothing}
+    go n was w
+      | n > rounds = none
+      | otherwise =
+          let (w', seen, states) = oneRound n w
+              says = map (M.isSynced . (.store.mirror)) states
+              -- said so before this round or in it, and not after
+              lapsed = or (zipWith (\a b -> a && not b) (was : says) says)
+              rest = go (n + 1) (last (was : says)) w'
+           in seen
+                { landed = maybe rest.landed Just seen.landed,
+                  synced = maybe rest.synced Just seen.synced,
+                  fell = if lapsed then Just n else rest.fell,
+                  quiet = maybe rest.quiet Just seen.quiet,
+                  broken = maybe rest.broken Just seen.broken
+                }
+    -- one round, with what was seen after each of its steps, and the
+    -- states after them
+    oneRound n w0 =
+      let w1 = actN sc (Accept (early + n)) w0
+          w2 = case viewl w1.requests of
+            (r, u) :< rest ->
+              let (w', a) = carryOut sc r w1 {requests = rest}
+               in w' {answers = w'.answers |> (a, u)}
+            EmptyL -> w1
+          hears = take (Seq.length w2.msgs + 1) (iterate hearOne w2)
+          w3 = last hears
+          (w4, took) = case viewl w3.answers of
+            (a, u) :< rest ->
+              let took' = case a of
+                    AListed r _ _ _ -> fmap fst (M.reading w3.store.mirror) == Just r
+                    _ -> False
+               in (deliver sc a u w3 {answers = rest}, took')
+            EmptyL -> (w3, False)
+          states = map normal ([w1, w2] <> hears <> [w4])
+          at p = if any p states then Just n else Nothing
+       in ( w4,
+            none
+              { landed = if took then Just n else Nothing,
+                synced = at (M.isSynced . (.store.mirror)),
+                quiet = at (M.isQuiet . (.store.mirror)),
+                broken = case [why | Just why <- map (safe sc) states] of
+                  why : _ -> Just (n, why)
+                  [] -> Nothing
+              },
+            states
+          )
+    hearOne w = case viewl w.msgs of
+      Msg h :< rest ->
+        let k = if w.heard then M.Unbroken else M.First
+         in feed sc (M.Heard k h) w {msgs = rest, heard = True}
+      EmptyL -> w

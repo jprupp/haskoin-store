@@ -236,10 +236,13 @@ standing server want halves = do
 -- taking them: some sixty a second, as in 'unceasing'. Its health must
 -- come to say that its mempool is in sync while they still come.
 --
--- The machine says so at a moment when nothing that a node of the
--- operator named is on its way. On a node that is quiet there is such a
--- moment as soon as the first reading is in. This is the test that there
--- is one on a node that is not.
+-- The machine says so once it has taken in everything that its last
+-- reading of the node named, whatever the node took after it: on a node
+-- that never stops, a fetch is out at almost every instant, and a store
+-- that waited for an instant with nothing on its way waited tens of
+-- seconds under load, or for ever ("Haskoin.Store.Mirror",
+-- 'Haskoin.Store.Mirror.isSynced'). This is the test of that rule against
+-- real nodes; the model's run of unceasing traffic is its proof.
 underTraffic :: Bed -> IO ()
 underTraffic bed = do
   roots <- fund bed 200

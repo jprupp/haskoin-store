@@ -310,7 +310,10 @@ that the node's `-rpcwhitelist` refused one of them.
 - **The `mempool` of `/health` says how it stands in booleans, and never
   `unknown`.** This breaks clients: the string `sync` (`syncing`,
   `synced` or `unknown`) and `sources` are gone. `synced`: the shared
-  mempool holds what the node's holds; `primed`: it has been synced at
+  mempool holds the node's mempool as the keeper last read it, every
+  transaction that the reading named taken in and nothing missed since,
+  so that a store whose node never stops taking transactions comes to say
+  it within seconds (`Haskoin.Store.Mirror.isSynced`); `primed`: it has been synced at
   least once since the store started; with `dirty`, `known` and `held` as
   before. The pending transactions (`pending-txs`) are those of the
   node's mempool that the store asked for and has not imported yet.

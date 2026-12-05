@@ -652,7 +652,7 @@ keeper's node, as the keeper reports it to the whole fleet
 
 | Field | What it says |
 | --- | --- |
-| `synced` | Whether the pool holds what the node's mempool holds: `true` or `false`, never unknown |
+| `synced` | Whether the pool holds the node's mempool as the keeper last read it: everything that the reading named is taken in, and the keeper has missed nothing since. What the node takes after the reading is on its way, and does not make it `false`: a busy node never stops taking transactions. `true` or `false`, never unknown |
 | `primed` | Whether the pool has been synced at least once since the store started, as a pump is primed once it was first filled. A store whose Redis lost its data is primed and not synced |
 | `known`, `held` | How many transactions are on their way to the pool, and how many of them the keeper holds |
 | `dirty` | Whether the keeper may have missed some, and is about to read the node's mempool again |

@@ -17,6 +17,11 @@
 --   inputs to the machine alone: there to say whether what holds in the
 --   small worlds holds with more of everything, and of the bound;
 --
+-- * __one run of unceasing traffic__ on each node, the busiest order of a
+--   world in which the node takes a transaction at every round: there to
+--   show that the machine comes to be in sync and stays so, where the
+--   rule that it replaced never did;
+--
 -- * __examples__, which prove nothing and pin down what the rules mean,
 --   among them the boundary of a reading's sequence number, which is easy
 --   to get wrong by one.
@@ -55,6 +60,74 @@ spec = do
               case wander (longer c) {script = s} choices of
                 Right () -> property True
                 Left (what, path) -> counterexample (unlines (what : map ("  " <> ) path)) False
+  -- a node that takes a transaction at every round, for ever: the machine
+  -- takes in what its first reading named within three rounds, says that
+  -- it is in sync, and stays so; the rule that it replaced waited for an
+  -- instant with nothing on its way ('isQuiet'), which never comes
+  describe "Haskoin.Store.Mirror under unceasing traffic" $
+    forM_ [minBound .. maxBound] $ \c -> do
+      let t = unceasing c 200
+      it ("says that it is in sync within three rounds of its first reading, and stays so, " <> show c) $ do
+        t.broken `shouldBe` Nothing
+        t.landed `shouldBe` Just 1
+        t.synced `shouldSatisfy` maybe False (<= 4)
+        t.fell `shouldBe` Nothing
+      it ("never has the instant with nothing on its way that the rule before waited for, " <> show c) $
+        t.quiet `shouldBe` Nothing
+  describe "the rule of being in sync" $ do
+    let offer i m = fst (step (Offered i Taken) m)
+        fetchedAll m = case fetching m of
+          Just (q, ids) -> fst (step (Fetched q [(i, Just i) | i <- ids]) m)
+          Nothing -> m
+    it "is in sync at once after a reading that names nothing to fetch" $ do
+      let m = following core [] 10
+      isSynced m `shouldBe` True
+      let (m1, _) = step PoolLost m
+          (m2, out) = step (Listed (readingOf m1) (Listing [1] (Just 11) [kept 1 0 [] True, kept 2 1 [] True] True)) m1
+      -- it takes out what the node lacks, and has nothing to fetch
+      out `shouldBe` [Remove 2 NotInNode]
+      map isSynced [m1, m2] `shouldBe` [False, True]
+    it "is not in sync while an id that the reading named is wanted, asked for or offered" $ do
+      let (m1, _) = step Linked (start core)
+          (m2, _) = step (Listed (readingOf m1) (Listing [1, 2] (Just 5) [] True)) m1
+          m3 = fetchedAll m2
+          m4 = offer 1 m3
+          m5 = offer 2 m4
+      map isSynced [m2, m3, m4, m5] `shouldBe` [False, False, False, True]
+    it "takes in an id that the node no longer has when it is fetched" $ do
+      let (m1, _) = step Linked (start cash)
+          (m2, _) = step (Listed (readingOf m1) (Listing [1, 2] Nothing [] True)) m1
+          (m3, out) = case fetching m2 of
+            Just (q, _) -> step (Fetched q [(1, Just 1), (2, Nothing)]) m2
+            Nothing -> (m2, [])
+      out `shouldBe` [Add 1 1]
+      isSynced m3 `shouldBe` False
+      isSynced (offer 1 m3) `shouldBe` True
+    it "stays in sync while what the node takes after the reading is fetched" $ do
+      let m = following core [] 10
+          (m1, o1) = step (Heard Unbroken (Added 7 10)) m
+          (m2, _) = step (Heard Unbroken (Added 8 11)) m1
+          m3 = offer 7 (fetchedAll m2)
+      fetches o1 `shouldBe` [[7]]
+      map isSynced [m1, m2, m3] `shouldBe` [True, True, True]
+      map isQuiet [m1, m2, m3] `shouldBe` [False, False, False]
+    it "is not in sync once dirty, until what the next reading names is taken in" $ do
+      let m = following core [] 10
+          (m1, _) = step (Heard Broken (Added 7 12)) m
+          (m2, _) = step (Listed (readingOf m1) (Listing [6, 7] (Just 13) [] True)) m1
+          m3 = offer 7 (offer 6 (fetchedAll m2))
+      map isSynced [m1, m2, m3] `shouldBe` [False, False, True]
+    it "fetches nothing while a reading is out, and then what the reading names first, in its order" $ do
+      -- 7 spends from 6, which the store lacks: offered first, 7 would be
+      -- refused by the pool
+      let (m1, _) = step Linked (start cash)
+          (m2, o2) = step (Heard First (Announced 7)) m1
+          (m3, o3) = step (Listed (readingOf m1) (Listing [5, 6] Nothing [] True)) m2
+      fetches o2 `shouldBe` []
+      -- the first message may have come after the reading: one more
+      fetches o3 `shouldBe` []
+      let (_, o4) = step (Listed (readingOf m3) (Listing [5, 6, 7] Nothing [] True)) m3
+      fetches o4 `shouldBe` [[5, 6, 7]]
   describe "the reading of Bitcoin Core" $ do
     it "takes a change numbered at the reading's sequence number as newer, and one below it as in the list" $ do
       -- CTxMemPool::GetAndIncrementSequence returns the number and then
