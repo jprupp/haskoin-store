@@ -126,7 +126,7 @@ import Test.Podman (ContainerSpec (..), Pod, PodSpec (..), containerName, pod, p
 
 spec :: Spec
 spec = do
-  describe "A store given the RPC of a node without its ZeroMQ socket" $
+  describe "A store given no node to follow" $
     it "does not start, and says why" refusesRpcAlone
   usable <- runIO podmanReady
   case usable of
@@ -316,7 +316,7 @@ away block bed = withRamDir $ \dir -> do
   withMemberIn bed dir $ \_ server -> converges bed server 60
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
--- (@--node-rpc@, @--node-zmq@): the node is its one source
+-- (t'Haskoin.Store.FollowNode'): the node is its one source
 -- ("Haskoin.Store.Follower"), and there is no connection of the
 -- peer-to-peer protocol.
 --
@@ -565,23 +565,21 @@ noPeerEver bed = withRamDir $ \dir -> do
           threadDelay 100000
           catchingUp store top txs' (fromIntegral path.known : seen)
 
--- | A store that is given the RPC of its node without the node's ZeroMQ
--- socket: it stops at once, before it opens anything, and says that it
--- needs the socket. It would have nothing to tell it when the node moves,
--- and a store asks nothing on a clock ("Haskoin.Store.Manager.Node").
+-- | A store that is given no node to follow: it stops at once, before it
+-- opens anything, and says so. The program always gives one, found or
+-- started ("Haskoin.Store.Start"); a library user who gives none has made
+-- a mistake ("Haskoin.Store.Manager.Node").
 refusesRpcAlone :: IO ()
 refusesRpcAlone = withRamDir $ \dir -> withTestLog $ \logger _ -> do
   -- nothing is listening at these: the store must stop before it tries
   let cfg =
         (baseConfig btcRegTest logger dir "redis://127.0.0.1:1")
-          { followRpc = Just "http://user:pass@127.0.0.1:1/",
-            followRpcSocket = Nothing,
-            followZmq = Nothing
+          { follow = Nothing
           } ::
           StoreConfig
   try (withStore cfg (\_ -> return ())) >>= \case
-    Left (StartupError why) -> T.unpack why `shouldSatisfy` isInfixOf "--node-zmq"
-    Right () -> expectationFailure "The store started with the RPC of its node and no ZeroMQ socket"
+    Left (StartupError why) -> T.unpack why `shouldSatisfy` isInfixOf "no node to follow"
+    Right () -> expectationFailure "The store started with no node to follow"
 
 -- | A store that follows its node, when the node stops in its tracks, as a
 -- node that hangs: its process is stopped (@SIGSTOP@), and its sockets
@@ -651,7 +649,7 @@ nodeRestarts bed = withRamDir $ \dir -> do
     converges bed server 90
 
 -- | A store that follows its node, by its RPC and its ZeroMQ socket
--- (@--node-rpc@, @--node-zmq@), while the node takes hundreds of
+-- (t'Haskoin.Store.FollowNode'), while the node takes hundreds of
 -- transactions in a few seconds, twice.
 --
 -- Bitcoin Core names to a peer about five hundred at once and then

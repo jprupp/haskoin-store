@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- The half of the wiring of a store that takes its blocks and its
--- transactions from the node that it follows (@--node-rpc@ with
--- @--node-zmq@): the link to the node ("Haskoin.Store.Node.Link"), the
+-- transactions from the node that it follows, as "Haskoin.Store.Start"
+-- gives it in a t'FollowNode': the link to the node ("Haskoin.Store.Node.Link"), the
 -- follower that takes the node's best chain into the database
 -- ("Haskoin.Store.Follower"), the watch of the node's block files when the
 -- store shares them ("Haskoin.Store.Manager.Files"), and the mirror of the
@@ -30,8 +30,9 @@
 -- * t'HealthReads': what @\/health@ reports of the link to the node, the
 --   follower and the mirror of the mempool ('followHealth').
 --
--- A store without a node to follow is refused at start ('nodeMode'),
--- until the store can run a node of its own.
+-- A store without a node to follow is refused at start ('nodeMode'): its
+-- start ("Haskoin.Store.Start") finds the user's node, or runs one of its
+-- own.
 module Haskoin.Store.Manager.Node
   ( -- * The parts
     Started (..),
@@ -43,11 +44,13 @@ module Haskoin.Store.Manager.Node
   )
 where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (link, race_, withAsync)
 import Control.Concurrent.STM (atomically, orElse, readTVarIO, retry)
 import Control.Exception (finally, throwIO)
 import Control.Monad (forM_, unless, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.List.NonEmpty qualified as NE
 import Data.Maybe (isJust)
 import Data.Serialize (decode)
 import Data.Set qualified as Set
@@ -79,12 +82,14 @@ import Haskoin.Store.Follower
     followerWakeSTM,
     withFollower,
   )
-import Haskoin.Store.Log (withSource)
-import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..))
+import Haskoin.Store.Log (LogLevel (..), logAt, withSource)
+import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..))
 import Haskoin.Store.Manager.Files (startShared)
 import Haskoin.Store.Manager.Fleet (storeMember)
-import Haskoin.Bitcoind.Rpc (ChainInfo (..))
-import Haskoin.Bitcoind.Zmq (SequenceChange (..), parseZmqAddress)
+import Haskoin.Bitcoind.Endpoint (describeEndpoint)
+import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), describeRpcError)
+import Haskoin.Bitcoind.Zmq (SequenceChange (..))
+import Haskoin.Bitcoind.Zmq.Discover (MissingTopics (..), ZmqDiscovery (..), describeZmqDiscovery)
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Run
   ( RunConfig (..),
@@ -111,7 +116,7 @@ import Haskoin.Store.Node.Link
   )
 import Haskoin.Store.Node.Link qualified as Link
 import Haskoin.Store.Node.Locate (SharedFolder)
-import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
 import Haskoin.Store.NodeHealth (HealthReads (..))
 import Haskoin.Store.Startup (StartupError (..))
 import NQE (Publisher)
@@ -131,42 +136,77 @@ data Started = Started
     member :: !(Maybe Member)
   }
 
--- | The link to the node that a store follows, from its configuration. It
--- comes first: a configuration that makes no sense stops the store, with
--- a t'StartupError' that says why, before Redis and the database are
--- opened.
+-- | The link to the node that a store follows, from its configuration,
+-- with where it publishes asked of it when the configuration does not
+-- say ("Haskoin.Store.Node.Topics"). It comes first: a node that cannot
+-- be followed stops the store, with a t'StartupError' that says why,
+-- before Redis and the database are opened.
 --
--- * Neither the RPC nor the ZeroMQ socket is refused: the store follows a
---   node, and cannot yet run one of its own.
--- * The RPC without the ZeroMQ socket is refused: nothing would say when
---   the node moves, and the store reads nothing on a clock.
--- * The ZeroMQ socket without the RPC is refused: nothing could be asked.
-nodeMode :: StoreConfig -> IO LinkConfig
-nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
-  (Nothing, Nothing) ->
-    refuse
-      "The store follows a node, and needs its RPC (--node-rpc) and its ZeroMQ socket (--node-zmq): \
-      \give both"
-  (Just _, Nothing) ->
-    refuse
-      "The RPC of the node (--node-rpc) is given without its ZeroMQ socket (--node-zmq): \
-      \the store follows a node by what it publishes, and asks nothing on a clock, so it needs both"
-  (Nothing, Just _) ->
-    refuse "The ZeroMQ socket of the node (--node-zmq) is given without its RPC (--node-rpc): give both"
-  (Just url, Just address) -> do
-    rpc <- either refuse return (parseRpcUrl url cfg.followRpcSocket)
-    zmq <- either refuse return (parseZmqAddress (T.pack address))
-    return
+-- * No node is refused: a store follows one, which its start found or
+--   started ("Haskoin.Store.Start").
+-- * A node that publishes a needed topic nowhere is refused, with the
+--   lines to add to its configuration; one that lacks a wanted topic is
+--   followed, and the log says once what the lines would give.
+-- * A node that does not answer yet, or that is starting (its RPC's
+--   warm-up), is asked again every @rpcWait@, as the link asks a node
+--   that is down, and the log says why once: the store waits for it with
+--   no bound of its own.
+nodeMode :: StoreConfig -> IO (FollowNode, LinkConfig)
+nodeMode cfg = case cfg.follow of
+  Nothing -> refuse "The store was given no node to follow"
+  Just node -> do
+    zmq <- maybe (discover node) return node.zmq
+    return . (node,) $
       LinkConfig
         { net = cfg.net,
-          rpc,
+          rpc = node.rpc,
           zmq,
           rpcWait = cfg.clocks.rpcWait,
           rpcServerTimeout = cfg.clocks.rpcServerTimeout,
-          logger = withSource "Node" cfg.logger
+          logger
         }
   where
+    logger = withSource "Node" cfg.logger
     refuse = throwIO . StartupError
+    discover node = do
+      said <- newIORef False
+      let again why = do
+            already <- readIORef said
+            unless already $ do
+              writeIORef said True
+              logAt LevelWarn logger . T.unwords $
+                [ "The store waits for its node to say where it publishes over ZeroMQ:",
+                  why <> ".",
+                  "Asking again every",
+                  T.pack (show (cfg.clocks.rpcWait `div` 1000)),
+                  "ms"
+                ]
+            threadDelay cfg.clocks.rpcWait
+            go
+          go =
+            discoverSubscriptions node.rpc node.configFile >>= \case
+              Right subs -> do
+                forM_ subs.without $ \advice ->
+                  logAt LevelInfo logger . T.unwords $
+                    [ "The node does not publish every topic that the store can use;",
+                      "it is followed all the same.",
+                      advice
+                    ]
+                logAt LevelInfo logger . T.unwords $
+                  "The node publishes what the store hears at"
+                    : [T.pack (describeEndpoint e) | (e, _) <- NE.toList subs.addresses]
+                return subs.addresses
+              Left (ZmqRpcFailed e@(RpcCannotConnect _)) -> again (describeRpcError e)
+              Left (ZmqRpcFailed e@(RpcWarmingUp _ _)) -> again (describeRpcError e)
+              Left (ZmqMissing m) ->
+                refuse . T.unwords $
+                  [ "The node that the store follows does not publish over ZeroMQ what the store needs,",
+                    "and the store follows a node by what it publishes.",
+                    T.strip m.advice
+                  ]
+              Left e ->
+                refuse ("The store cannot ask its node where it publishes over ZeroMQ: " <> describeZmqDiscovery e)
+      go
 
 -- | Follow a node: the watch of its files, the member of the fleet, the follower, the mirror of the node's mempool
 -- and the link, in that order ("Haskoin.Store.Follower",
@@ -184,6 +224,7 @@ nodeMode cfg = case (cfg.followRpc, cfg.followZmq) of
 -- mempool leaves the pool when the mirror says so.
 withStoreNode ::
   StoreConfig ->
+  FollowNode ->
   LinkConfig ->
   SharedFolder ->
   Maybe Redis.Connection ->
@@ -191,7 +232,7 @@ withStoreNode ::
   Publisher StoreEvent ->
   (Started -> IO a) ->
   IO a
-withStoreNode cfg lc files redis db pub action = do
+withStoreNode cfg node lc files redis db pub action = do
   bounds <-
     either (throwIO . StartupError . T.pack) return $
       Mirror.config chain cfg.mirrorRoom (min Mirror.defaultBatch cfg.mirrorRoom)
@@ -210,7 +251,7 @@ withStoreNode cfg lc files redis db pub action = do
             Started
               { mirror,
                 chainView = followerChainView db follower,
-                health = followHealth lk mirror follower,
+                health = followHealth node.embedded lk mirror follower,
                 member
               }
   where
@@ -328,17 +369,17 @@ anyM f = \case
 --
 -- The follower's stop goes into @stop@ in the follower's own words, one
 -- sentence for an operator: @following@ of the @node@ section is then
--- false, and @\/health@ fails with that reason. The store never runs its
--- node itself yet: @embedded@ is false.
-followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
-followHealth lk mirror follower =
+-- false, and @\/health@ fails with that reason. @embedded@ is whether the
+-- store runs the node itself, as the t'Haskoin.Store.Manager.Config.FollowNode' says.
+followHealth :: Bool -> Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
+followHealth embedded lk mirror follower =
   HealthReads
     { node = do
         rpc <- readTVarIO lk.rpcUp
         zmq <- readTVarIO lk.zmqUp
         synced <- readTVarIO lk.synced
         stop <- fmap (.reason) <$> readTVarIO follower.stopped
-        return NodeHealth {rpc, zmq, synced, stop, embedded = False},
+        return NodeHealth {rpc, zmq, synced, stop, embedded},
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk

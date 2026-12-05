@@ -1,8 +1,10 @@
 # Following a node
 
-How a store follows a full node of its operator, through the node's RPC
-and its ZeroMQ socket (`--node-rpc` with `--node-zmq`): the only way a
-store runs. The store takes no part in the peer-to-peer network. The code
+How a store follows a full node, through the node's RPC and its ZeroMQ
+sockets: the only way a store runs. The node is the operator's, given
+(`--node-rpc`) or found where `bitcoin-cli` finds it, or the store's own,
+in a container ([containers.md](containers.md)). The store takes no part
+in the peer-to-peer network. The code
 is `Haskoin.Store.Node.Link` (the
 link), `Haskoin.Store.Follow` (the plan, pure), `Haskoin.Store.Follower`
 (the follower), on the clients of haskoin-core (`Haskoin.Bitcoind.Rpc`,
@@ -17,24 +19,30 @@ nothing of the rules of the chain, nor of any transaction. It asks the node thro
 hears what changes through its ZeroMQ socket. It reads nothing on a
 clock while all is well.
 
-Both are needed. The store refuses to start with one and not the other,
-and says why (`nodeMode` of `Haskoin.Store.Manager.Node`, and `main` of
-`app/Main.hs`):
+Both are needed, and the store is given neither address of ZeroMQ: it
+asks the node where it publishes each topic (`getzmqnotifications`,
+`Haskoin.Store.Node.Topics`), and connects to each address that carries
+one that it hears (`hearNode` of `Haskoin.Store.Node.Link`). Which node
+it follows is decided at its start (`Haskoin.Store.Resolve`, effects in
+`Haskoin.Store.Start`; the README, "Running", has the rule):
 
 | Given | What the store does |
 | --- | --- |
-| `--node-rpc` and `--node-zmq` | It follows the node |
-| `--node-rpc` alone | It does not start: nothing would say when the node moves, and it asks nothing on a clock |
-| `--node-zmq` alone | It does not start: it could ask nothing |
-| neither | It does not start: it says that it needs both |
+| `--node-rpc` | It follows that node, on the network that the node says it runs, or refuses one of another network than `--net` |
+| nothing | It follows the user's node, found where `bitcoin-cli` with no argument finds it, on its network; when nothing runs there, it runs its own |
+| `--own-node` | It runs its own, of `--net` or of the default network, `btc` |
+| `--own-node` and `--node-rpc` | It does not start: they contradict each other |
+
+A node that lacks a topic that the store needs is refused at the start,
+with the lines to add to its configuration ([Setting it up](#setting-it-up)).
 
 The store does not take part in the peer-to-peer network: it serves no
 peer and asks none, and the options of that mode (`--peer`, `--discover`
 and the rest) do not exist. It publishes transactions through the node's
 RPC ([publishing.md](publishing.md)), and keeps its mempool as that of the
-node ([mempool-mirror.md](mempool-mirror.md)). The node is run by its
-operator, on this machine or another; until the store runs one itself
-(`embedded` of `/health` is false), it needs one to follow.
+node ([mempool-mirror.md](mempool-mirror.md)). The node runs on the
+store's machine, whose files the store reads in place; `embedded` of
+`/health` says whether it is the store's own.
 
 ## Words used here
 
@@ -277,7 +285,8 @@ keep the pool across a loss of Redis and a restart of the store.
 
 ## Setting it up
 
-Start the node with the topics at one address: on Bitcoin Core,
+Start the node with its topics published, at one address or several:
+on Bitcoin Core,
 
 ```
 -zmqpubhashtx=tcp://127.0.0.1:28332 -zmqpubhashblock=tcp://127.0.0.1:28332
@@ -285,16 +294,22 @@ Start the node with the topics at one address: on Bitcoin Core,
 ```
 
 and on Bitcoin Cash Node the first two and `-zmqpubhashds`, at which
-the store reads the node's double-spend proofs. A Bitcoin Core without
-`sequence` is followed all the same: the coinbase of a block that it
-forgets wakes the store, as on Bitcoin Cash Node; but the mirror of the
-node's mempool needs it, and without it the pool takes nothing.
+the store reads the node's double-spend proofs. The store needs
+`hashblock` and `hashtx` of both nodes, and `sequence` of Bitcoin Core,
+by which the mirror of the node's mempool hears what leaves it: a node
+that publishes one of them nowhere is refused at the store's start, with
+the lines to add (`zmqAdvice` of haskoin-core). `hashds` is wanted, not
+needed: a Bitcoin Cash Node without it is followed, the log says once
+what adding it gives, and the proofs are read at each reading of the
+mempool. Topics on several addresses are heard on one connection to each
+address; each topic is heard at one address, so its counter tells its
+losses as with one.
 
 A Unix socket works too, and the two sides write it differently:
 
 | Who | How the address is written |
 | --- | --- |
-| The store (`--node-zmq`) | `ipc:///run/node/zmq.sock` or `unix:/run/node/zmq.sock`: both mean the same |
+| The store, as the node lists it | `ipc:///run/node/zmq.sock` or `unix:/run/node/zmq.sock`: both mean the same |
 | Bitcoin Core 32 (`-zmqpub…`) | `unix:/run/node/zmq.sock`. Given `ipc:///…` it says "Invalid port specified" and does not start |
 | Bitcoin Cash Node 29 (`-zmqpub…`) | `ipc:///run/node/zmq.sock` |
 
@@ -308,8 +323,8 @@ Bitcoin Cash Node has it unless it was built without. The node must not
 be pruned.
 
 ```
-haskoin-store --net btc --node-rpc http://user:password@127.0.0.1:8332/ \
-  --node-zmq tcp://127.0.0.1:28332
+haskoin-store                       # the node that bitcoin-cli reaches
+NODE_RPC=http://user:password@127.0.0.1:8332/ haskoin-store --node-blocks /srv/bitcoin/blocks
 ```
 
 The store speaks the protocol of ZeroMQ itself and needs no library for
@@ -337,7 +352,10 @@ Podman, but the walk, which is checked against a model.
 | `forgotten`, both nodes | A node told to forget a block of a coinbase alone is followed at once, with no request of `/health` |
 | `staleCoinbase`, both nodes | The coinbase of a block that the node took back is not shown as unconfirmed |
 | `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
-| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | The RPC without the ZeroMQ socket, the socket without the RPC, and neither, stop the store at once, with why; the options of the peer-to-peer mode are refused as unknown |
+| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | A store given no node stops at once, with why; `--own-node` with `--node-rpc`, and `--peer` with the user's node, are refused; `--node-zmq` and the options of the peer-to-peer mode are refused as unknown |
+| `Haskoin.Store.ResolveSpec`, pure | The decision of the node and of the network, for every network given or none against every outcome of the look and every answer of a node; the default network; a node with an unchecked snapshot |
+| `Haskoin.Store.Node.TopicsSpec`, pure | Where to hear a node from its `getzmqnotifications`: one address or several, a needed topic missing, `hashds` missing |
+| `Haskoin.Store.StartSpec`, both nodes | The store's own node and Valkey when nothing runs, with `--peer`, a store killed and started again, two stores on one folder; the user's node found and followed on its network, without ZeroMQ, with its topics on two addresses, with `--peer`; the Redis on the default port |
 | The body of `/health` in `Haskoin.Store.WebSpec`, pure | It has a `node` section and nothing of peers, consensus or warnings; `following` and `stop` say why the follower stopped; a failing check of the node fails the health, with why |
 | `overRpc` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | Every store of the tests calls its node as a user whose `-rpcwhitelist` is the README's list; a method left out of it fails with a message that names it, HTTP 403 and the whitelist, and a wrong password with HTTP 401 |
 | `Haskoin.Store.Node.RpcSpec`, pure | The README's list of the RPC methods is the list of the code, and the methods that the code can call |

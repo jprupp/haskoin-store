@@ -6921,7 +6921,7 @@ components:
           type: object
           description: |
             How the server stands with the node that it follows (Bitcoin Core
-            or Bitcoin Cash Node, through its JSON-RPC and its ZeroMQ socket).
+            or Bitcoin Cash Node, through its JSON-RPC and its ZeroMQ sockets).
             `ok` is true when the first four booleans are all true: the node
             answers, its messages arrive, it has the chain of the network, and
             the server follows it. `embedded` says how the server is set up
@@ -6945,7 +6945,8 @@ components:
               type: boolean
               description: |
                 Whether the server's subscription to the ZeroMQ messages of the
-                node is connected, and nothing else. Without it the server may
+                node is connected, at every address where the node publishes a
+                topic that the server hears, and nothing else. Without it the server may
                 miss new blocks and transactions. A gap in the messages, which the
                 server sees by their counters, does not make it false: the server
                 reads the node's mempool again, which `dirty` of `mempool` shows
@@ -6967,8 +6968,9 @@ components:
             embedded:
               type: boolean
               description: |
-                Whether the server runs the node itself. Always false in this
-                version: the operator runs the node.
+                Whether the server runs the node itself, in a container of its
+                own: true when it found no node of the user's to follow and was
+                given none, false for a node of the user's.
             ok:
               type: boolean
               description: |

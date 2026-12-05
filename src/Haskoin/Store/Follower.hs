@@ -6,8 +6,8 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The block store of a store that follows a node (@--node-rpc@ with
--- @--node-zmq@): it takes the blocks of the node's best chain into the
+-- The block store of a store that follows a node, by its RPC and its
+-- ZeroMQ sockets ("Haskoin.Store.Start"): it takes the blocks of the node's best chain into the
 -- database, and takes back those that the node left, when an event says
 -- that the node may have moved.
 --

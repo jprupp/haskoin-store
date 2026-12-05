@@ -90,7 +90,7 @@ levels = map (T.takeWhile (`notElem` ['#', ']']) . T.drop 1)
 well :: HealthCheck
 well =
   HealthCheck
-    { blocks = BlockHealth {headers = 100, blocks = 100, max = 3},
+    { blocks = BlockHealth {headers = Just 100, blocks = 100, max = 3},
       lastBlock = TimeHealth {age = 60, max = 14400},
       lastTx = TimeHealth {age = 5, max = 1800},
       pendingTxs = MaxHealth {count = 0, max = 10000},
@@ -169,7 +169,7 @@ spec = do
     it "names what fails of a health check" $ do
       ailments well `shouldBe` ""
       let HealthCheck {..} = well
-          late = BlockHealth {headers = 105, blocks = 100, max = 3}
+          late = BlockHealth {headers = Just 105, blocks = 100, max = 3}
           behind = HealthCheck {blocks = late, ..}
           stopped = HealthCheck {blocks = late, node = Just (stoppedBy "its files moved."), ..}
       ailments behind `shouldBe` "5 blocks behind the headers"

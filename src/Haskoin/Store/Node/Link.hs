@@ -8,9 +8,9 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The link of a store to the node that it follows (@--node-rpc@ with
--- @--node-zmq@): the calls of its RPC, the subscription to its ZeroMQ
--- socket, and whether each is up now.
+-- The link of a store to the node that it follows: the calls of its RPC,
+-- the subscription to its ZeroMQ sockets, one or several
+-- ("Haskoin.Store.Node.Topics"), and whether each is up now.
 --
 -- = The problem
 --
@@ -129,6 +129,7 @@ import Control.Exception (Exception, throwIO)
 import Control.Monad (forever, unless, when)
 import Data.ByteString (ByteString)
 import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (isJust)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
@@ -187,8 +188,10 @@ data LinkConfig = LinkConfig
     -- (@--node-rpc@, @--node-rpc-socket@:
     -- 'Haskoin.Store.Node.Rpc.parseRpcUrl')
     rpc :: !RpcConfig,
-    -- | where the node publishes
-    zmq :: !Endpoint,
+    -- | where the node publishes, and which topics at each address: one
+    -- connection to each, the link's subscription made once all are
+    -- ('hearNode')
+    zmq :: !(NonEmpty (Endpoint, [Topic])),
     -- | how long the link waits before it is tried again, while it is
     -- down, in microseconds: one second, as @bitcoin-cli -rpcwait@ (see
     -- the head of the module)
@@ -404,7 +407,16 @@ data Item
 -- double-spend proofs (@hashds@, which Bitcoin Core does not have), with
 -- the subscriber of haskoin-core ('Haskoin.Bitcoind.Zmq.zmqConnect'), and
 -- say what is heard. It does not return, and ends with t'ZmqEnded' when
--- the connection does: the caller makes it again.
+-- a connection does: the caller makes it again.
+--
+-- A node may publish its topics on several addresses
+-- ('Haskoin.Bitcoind.Zmq.Discover.discoverZmq' gives one a topic): there
+-- is one connection to each address, for the topics that it carries, all
+-- at once, and the first that ends ends them all. Each topic is heard on
+-- one connection, so its counter tells its losses as with one address.
+-- Messages of topics on two addresses come in no fixed order between
+-- them, as messages of two topics come in no fixed order in what the
+-- store does with them: a block is asked of the RPC whatever said it.
 --
 -- The ids of transactions are given together when they come together, at
 -- most a thousand at once: a block that becomes the tip publishes every
@@ -414,20 +426,35 @@ data Item
 -- the ids: each of the two is in the order in which it came, and a block
 -- or a loss comes after what came before it.
 --
--- 'Missed' is said first, when the subscription is made
+-- 'Missed' is said first, once every connection is made
 -- ('Haskoin.Bitcoind.Zmq.Subscribed'), since what the node took before
--- was not heard, and again whenever the counter of a topic skipped
--- ('Haskoin.Bitcoind.Zmq.Skipped'). 'HeardFirst' comes before the first
--- message of each topic ('Haskoin.Bitcoind.Zmq.FirstOfTopic'), whose
--- counter has no last to follow. A message that cannot be read is
--- counted by the subscriber, and said to nobody.
-hearNode :: Network -> Endpoint -> (Heard -> IO ()) -> IO a
-hearNode net address tell = do
+-- was not heard; what a connection hears before the last is made is kept
+-- and said after it, in its order. 'Missed' is said again whenever the
+-- counter of a topic skipped ('Haskoin.Bitcoind.Zmq.Skipped').
+-- 'HeardFirst' comes before the first message of each topic
+-- ('Haskoin.Bitcoind.Zmq.FirstOfTopic'), whose counter has no last to
+-- follow. A message that cannot be read is counted by the subscriber, and
+-- said to nobody.
+hearNode :: Network -> NonEmpty (Endpoint, [Topic]) -> (Heard -> IO ()) -> IO a
+hearNode net addresses tell = do
   queue <- newTQueueIO
-  let put = atomically . writeTQueue queue
+  -- the connections made so far, and what came before the last was
+  made <- newTVarIO (0 :: Int)
+  early <- newTVarIO []
+  let total = length addresses
+      put item = do
+        n <- readTVar made
+        if n < total then modifyTVar' early (item :) else writeTQueue queue item
       deliver = \case
-        Subscribed -> put Lost
-        Received m -> do
+        Subscribed -> atomically $ do
+          n <- (+ 1) <$> readTVar made
+          writeTVar made n
+          when (n == total) $ do
+            writeTQueue queue Lost
+            kept <- readTVar early
+            writeTVar early []
+            mapM_ (writeTQueue queue) (reverse kept)
+        Received m -> atomically $ do
           case m.continuity of
             FirstOfTopic -> put (FirstOf m.topic)
             Skipped _ -> put Lost
@@ -460,7 +487,10 @@ hearNode net address tell = do
       flush txs evs = do
         unless (null txs) (tell (HeardTxs (reverse txs)))
         unless (null evs) (tell (HeardSequence (reverse evs)))
-  race batches (zmqConnect net address [HashTx, HashBlock, Sequence, HashDs] deliver) >>= \case
+      connection (address, topics) = zmqConnect net address topics deliver
+      -- the end of the first connection that ends
+      firstEnd = foldr1 (\a b -> either id id <$> race a b) (fmap connection addresses)
+  race batches firstEnd >>= \case
     Left v -> absurd v
     Right end -> throwIO (ZmqEnded (describeZmqEnd end))
 

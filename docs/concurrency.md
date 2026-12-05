@@ -98,7 +98,7 @@ A store has two halves, each started by a module of its own, and
 - **The fleet** is the database with the reader of the node's block
   files, the watch on its stalls, the member of the fleet in Redis, and
   the events of the fleet.
-- **The node** (`--node-rpc` with `--node-zmq`, which a store requires)
+- **The node** (given, found or the store's own, which a store requires)
   is the link to the node, the follower that takes the node's chain in,
   the watch of the node's block files, and the
   mirror of the node's mempool in the pool ([node.md](node.md),

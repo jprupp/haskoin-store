@@ -31,9 +31,11 @@
   top of the module, so that each runs in its own process; keep a new
   environment at the top too. Eight processes at once use about 1.2 GB
   more than one, with the containers.
-- Tests name no address or port of the machine. A node, Valkey or any other
-  program runs in a container of podman-test, reached through a Unix socket
-  of its pod; nothing uses a Bitcoin Core or a Bitcoin Cash Node, or another
+- Tests name no address or port of the machine, but those whose subject is
+  a port (`ContainerSpec`, `Container.RedisChoiceSpec`, `StartSpec`): they
+  take a free port of `127.0.0.1` from the kernel. Otherwise a node, Valkey
+  or any other program runs in a container of podman-test, reached through
+  a Unix socket of its pod; nothing uses a Bitcoin Core or a Bitcoin Cash Node, or another
   program such as openssl or curl, of the machine. A web server of the tests
   listens on a Unix socket (`listening` in `IntegrationSpec`). What an honest
   node does is tested against a real one, not a mock. SELinux lets the tests connect to a socket that a
@@ -54,6 +56,15 @@
   let the store call those lists only (`storeAccess` of
   `Integration.Node`): a method left out fails with HTTP 403, and
   `Node.RpcSpec` fails on a list that differs from the code.
+- `StartSpec` runs "the user's node" with `launch` of the container library:
+  its data directory, `bitcoin.conf` and ZeroMQ sockets at the same paths
+  inside as outside, and in `[regtest]` its `rpcport` (published at the same
+  port), `rpcbind=0.0.0.0` and `rpcallowip`, or the store cannot reach it.
+  Each example has its own home (`Environment`), so the machine's node and
+  Redis are never found; the own node's peer port is a free one (`p2pPort`).
+- "Ambiguous record update" (`-Wambiguous-fields`): two records of the
+  scope share the field, as `blocks` of `FollowNode` and `Node`. Qualify
+  it (`f {Follow.blocks = ...}`), or build the record whole.
 - A store that does not sync with its node in time, which happened a
   few times on Bitcoin Cash Node without being understood yet, prints what
   the node and the store say of their sync and the last 400 lines of the

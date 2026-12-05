@@ -129,7 +129,7 @@ inPlace kind = withChain "shared-boot" kind ["-coinstatsindex=1"] [valkey "redis
         (storeConfig net logger out (valkeyURL p "redis") node)
           { db = settings.dbDir,
             settled = Just (settledConfig settings.indexDir) {depth, every},
-            followBlocks = Just blocks
+            follow = Just (followReading blocks node)
           }
   showingLog logged $ served logger cfg $ \store server -> do
     waitBest store =<< bestOf node
@@ -232,7 +232,7 @@ killed kind = withChain "shared-kill" kind [] [valkey "redis-shared", valkey "re
   void (generateTo node 101 miner)
   (logger, logged) <- keeping
   let base folder fleet =
-        (storeConfig net logger (dir </> folder) (valkeyURL p fleet) node) {followBlocks = Just blocks}
+        (storeConfig net logger (dir </> folder) (valkeyURL p fleet) node) {follow = Just (followReading blocks node)}
       shared = base "shared" "redis-shared"
       -- a store started after the crash, on the same files
       later = base "later" "redis-later"
@@ -343,8 +343,6 @@ commandLine kind = do
               node.url,
               "--node-rpc-socket",
               node.rpcSocket,
-              "--node-zmq",
-              node.zmq,
               "--redis-url",
               valkeyURL p "redis",
               "--noweb"

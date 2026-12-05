@@ -12,13 +12,18 @@
 -- follows. It is one record, as the command line and the tests build it.
 module Haskoin.Store.Manager.Config
   ( StoreConfig (..),
+    FollowNode (..),
     StoreClocks (..),
     defaultClocks,
   )
 where
 
+import Data.List.NonEmpty (NonEmpty)
 import Data.Word (Word32, Word64)
 import Haskoin (Network)
+import Haskoin.Bitcoind.Endpoint (Endpoint)
+import Haskoin.Bitcoind.Rpc (RpcConfig)
+import Haskoin.Bitcoind.Zmq (Topic)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.TipLayer.Fold (SettledConfig)
 import Haskoin.Store.XPub.Service (XPubConfig)
@@ -60,20 +65,10 @@ data StoreConfig = StoreConfig
     -- windows. A fetch asks for a thousand ids at most, and never more
     -- than the room
     mirrorRoom :: !Int,
-    -- | the RPC of the node that the store follows, its Unix socket if it
-    -- has one, and where that node publishes over ZeroMQ
-    -- ("Haskoin.Store.Follower"). Both are needed: a store without them,
-    -- or with one alone, is refused at start
-    -- ('Haskoin.Store.Manager.Node.nodeMode'). The web server has the RPC too, to publish through
-    -- ('Haskoin.Store.Web.WebConfig').
-    followRpc :: !(Maybe String),
-    followRpcSocket :: !(Maybe FilePath),
-    followZmq :: !(Maybe String),
-    -- | the blocks folder of that node (@--node-blocks@), which the store
-    -- reads in place and never writes: see "Haskoin.Store.Manager.Files".
-    -- Without it, the folder is found from the node's log path; a folder
-    -- found neither way, or that the store cannot read, is refused
-    followBlocks :: !(Maybe FilePath),
+    -- | the node that the store follows, as its start found it or started
+    -- it ("Haskoin.Store.Start"). 'Nothing' only for tests that build a
+    -- store's parts without one: 'Haskoin.Store.withStore' refuses it
+    follow :: !(Maybe FollowNode),
     -- | StatsD
     stats :: !(Maybe Stats),
     -- | Bloom filters on the column families that are read by key
@@ -103,6 +98,30 @@ data StoreConfig = StoreConfig
     clocks :: !StoreClocks,
     -- | log messages here
     logger :: !Logger
+  }
+
+-- | The node that a store follows, and how to reach it: its RPC, where it
+-- publishes over ZeroMQ, and its block files, which the store reads in
+-- place ("Haskoin.Store.Manager.Files").
+data FollowNode = FollowNode
+  { -- | where its RPC answers, and with what credentials: a user and a
+    -- password, or its cookie file. The web server publishes through it
+    -- too ('Haskoin.Store.Web.WebConfig')
+    rpc :: !RpcConfig,
+    -- | where it publishes each topic that the store hears; 'Nothing' to
+    -- ask the node ('Haskoin.Store.Node.Topics.discoverSubscriptions'),
+    -- which a store always does but for its own node, whose socket it made
+    zmq :: !(Maybe (NonEmpty (Endpoint, [Topic]))),
+    -- | its configuration file, named in what the store says to add to it
+    -- when it lacks a topic of ZeroMQ: for a node that the store found
+    configFile :: !(Maybe FilePath),
+    -- | its blocks folder: 'Nothing' to find it from the node's log path
+    -- ('Haskoin.Store.Manager.Files.decideFiles'); a folder found neither
+    -- way, or that the store cannot read, is refused
+    blocks :: !(Maybe FilePath),
+    -- | whether the store runs it itself, in a container
+    -- ("Haskoin.Store.Container.Node"), as @\/health@ says (@embedded@)
+    embedded :: !Bool
   }
 
 -- | The clocks of a store that no setting of the command line names: how

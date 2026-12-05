@@ -144,6 +144,7 @@ library
       Haskoin.Store.Node.Locate
       Haskoin.Store.Node.Rpc
       Haskoin.Store.Node.Shared
+      Haskoin.Store.Node.Topics
       Haskoin.Store.Node.Watch
       Haskoin.Store.NodeFiles
       Haskoin.Store.NodeFiles.BlockTable
@@ -153,6 +154,7 @@ library
       Haskoin.Store.NodeFiles.HashIndex
       Haskoin.Store.NodeHealth
       Haskoin.Store.Outage
+      Haskoin.Store.Resolve
       Haskoin.Store.Runtime
       Haskoin.Store.Settled.Build.Addresses
       Haskoin.Store.Settled.Build.AddressesFiles
@@ -221,6 +223,7 @@ library
       Haskoin.Store.Settled.Scan.Record
       Haskoin.Store.Settled.Scan.Reference
       Haskoin.Store.Settled.Scan.Totals
+      Haskoin.Store.Start
       Haskoin.Store.Startup
       Haskoin.Store.TipLayer.Fold
       Haskoin.Store.TipLayer.Rules
@@ -645,6 +648,7 @@ test-suite spec
       Haskoin.Store.Node.LocateSpec
       Haskoin.Store.Node.RpcSpec
       Haskoin.Store.Node.SharedSpec
+      Haskoin.Store.Node.TopicsSpec
       Haskoin.Store.Node.WatchCostSpec
       Haskoin.Store.Node.WatchNodeSpec
       Haskoin.Store.Node.WatchSpec
@@ -659,6 +663,7 @@ test-suite spec
       Haskoin.Store.Paying
       Haskoin.Store.PoolKeptSpec
       Haskoin.Store.Records
+      Haskoin.Store.ResolveSpec
       Haskoin.Store.Settled.Build.AddressesFilesSpec
       Haskoin.Store.Settled.Build.AddressesPlanSpec
       Haskoin.Store.Settled.Build.AddressesSpec
@@ -728,6 +733,8 @@ test-suite spec
       Haskoin.Store.Settled.Scan.TotalsSpec
       Haskoin.Store.SettledApiSpec
       Haskoin.Store.SharedNodeSpec
+      Haskoin.Store.StartSpec
+      Haskoin.Store.StartupSpec
       Haskoin.Store.TestBlocks
       Haskoin.Store.TipLayer.FoldSpec
       Haskoin.Store.TipLayer.LogicSpec

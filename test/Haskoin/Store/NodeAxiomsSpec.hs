@@ -46,6 +46,7 @@ import Haskoin.Store.MempoolSpec (Bed (..), chainOf, fund, send, submit, withBed
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
+import Data.List.NonEmpty (NonEmpty (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
 import Haskoin.Bitcoind.Zmq
@@ -275,7 +276,7 @@ overRpc kind bed = do
         LinkConfig
           { net = bed.net,
             rpc = RpcConfig {endpoint = UnixEndpoint socket, credentials = UserPassword user (password pass)},
-            zmq = UnixEndpoint "/nowhere/zmq.sock",
+            zmq = (UnixEndpoint "/nowhere/zmq.sock", [HashBlock]) :| [],
             rpcWait = 1000000,
             rpcServerTimeout = 30000000,
             logger = Logger {level = LevelError, source = "", push = \_ -> return ()}

@@ -14,8 +14,8 @@
 --   which keeps the shared mempool and the cache of xpubs in Redis;
 --
 -- * "Haskoin.Store.Manager.Node", what takes the blocks and the
---   transactions from the node that the store follows (@--node-rpc@ with
---   @--node-zmq@): the link, the follower ("Haskoin.Store.Follower") and
+--   transactions from the node that the store follows, as its start found
+--   or started it ("Haskoin.Store.Start", t'FollowNode'): the link, the follower ("Haskoin.Store.Follower") and
 --   the mirror of the node's mempool ("Haskoin.Store.Mirror.Run").
 --
 -- The readers of the store, the web server above all, see the second half
@@ -30,6 +30,7 @@
 -- all together.
 module Haskoin.Store.Manager
   ( StoreConfig (..),
+    FollowNode (..),
     StoreClocks (..),
     defaultClocks,
     SettledConfig (..),
@@ -49,7 +50,7 @@ import Haskoin.Store.Common (StoreEvent)
 import Haskoin.Store.Data (DatabaseHealth)
 import Haskoin.Store.Database.Reader (DatabaseReader)
 import Haskoin.Store.Fleet.Member (Member)
-import Haskoin.Store.Manager.Config (StoreClocks (..), StoreConfig (..), defaultClocks)
+import Haskoin.Store.Manager.Config (FollowNode (..), StoreClocks (..), StoreConfig (..), defaultClocks)
 import Haskoin.Store.Log (withSource)
 import Haskoin.Store.Manager.Files (decideFiles)
 import Haskoin.Store.Manager.Fleet (cachePrefix, connectDB, withFleetEvents, withStalls, withStoreFleet)
@@ -113,16 +114,16 @@ withStore ::
   (Store -> IO a) ->
   IO a
 withStore cfg action = do
-  lc <- nodeMode cfg
+  (node, lc) <- nodeMode cfg
   -- where the blocks are, before the database that records it
-  files <- decideFiles cfg.net (withSource "Files" cfg.logger) cfg.followBlocks lc
+  files <- decideFiles cfg.net (withSource "Files" cfg.logger) node.blocks lc
   -- Redis first: a store cannot run without it, and finding out after the
   -- database opened and the node started only takes longer
   redis <- mapM connectRedis cfg.redis
   explainDatabase cfg.db (connectDB cfg files) $ \db ->
     withStalls cfg db $ \writes ->
       withPublisher $ \pub ->
-        withStoreNode cfg lc files redis db pub $ \started ->
+        withStoreNode cfg node lc files redis db pub $ \started ->
           withStoreFleet started.member $
             withFleetEvents cfg pub started.member $ \events ->
               action $

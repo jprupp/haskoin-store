@@ -45,6 +45,11 @@ import Haskoin.Store.Settled.Build.Txids (TxidsCost (..))
 import Haskoin.Store.Settled.Build.Txids qualified as Txids
 import System.Directory (canonicalizePath)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Bitcoind.Local (LocalNode (..), currentEnvironment)
+import Haskoin.Store.Log (LogLevel (..), withLogger)
+import Haskoin.Store.Manager.Config (StoreClocks (..), defaultClocks)
+import Haskoin.Store.Resolve (Given (..), NodePlan (..), networkOfNode, nodeNetworkFor)
+import Haskoin.Store.Start (Search (..), findNode)
 import Options.Applicative
 import System.Environment (getEnvironment)
 import System.Exit (exitFailure)
@@ -55,7 +60,8 @@ import Text.Read (readMaybe)
 
 -- | What the command line gives.
 data Options = Options
-  { net :: !Network,
+  { -- | the network, or none: then that of the node, as it says
+    net :: !(Maybe Network),
     nodeBlocks :: !(Maybe FilePath),
     dir :: !FilePath,
     buildDir :: !(Maybe FilePath),
@@ -95,12 +101,14 @@ options environment = do
   bench <- var "BENCH" bool
   pure $
     Options
-      <$> option
-        (eitherReader network)
-        ( long "net"
-            <> metavar (intercalate "|" (map (.name) allNets))
-            <> foldMap value net
-            <> helpEnv "NET" "Network of the node"
+      <$> optionOr
+        net
+        ( option
+            (eitherReader network)
+            ( long "net"
+                <> metavar (intercalate "|" (map (.name) allNets))
+                <> helpEnv "NET" "Network of the node. Without it, the network that the node says that it runs"
+            )
         )
       <*> optionOr
         nodeBlocks
@@ -160,7 +168,8 @@ options environment = do
                   "NODE_RPC"
                   ( unwords
                       [ "RPC of the node, such as http://user:password@127.0.0.1:8332: where its files are, the",
-                        "flush of its files, and the coins to check against. Needed"
+                        "flush of its files, and the coins to check against. Without it, the node that bitcoin-cli",
+                        "would reach, as haskoin-store finds it"
                       ]
                   )
             )
@@ -211,9 +220,30 @@ main = do
   scans <- newIORef Nothing
   -- the lines of --bench on the threads of the steps after the scan
   threads <- newIORef []
-  url <-
-    maybe (stop "--node-rpc (or NODE_RPC) is needed: the bootstrap reads the files of a running node") pure opts.rpc
-  rpc <- either (stop . T.unpack) pure (parseRpcUrl url opts.rpcSocket)
+  given <- either (stop . T.unpack) pure (traverse (`parseRpcUrl` opts.rpcSocket) opts.rpc)
+  home <- currentEnvironment
+  -- the node as haskoin-store finds it at its start: given, or the user's
+  -- node; the bootstrap starts none
+  (nodeNet, plan) <-
+    withLogger LevelInfo $ \logger ->
+      findNode
+        Search
+          { given =
+              Given {network = nodeNetworkFor =<< opts.net, node = given, ownNode = False, peers = []},
+            environment = home,
+            rpcWait = defaultClocks.rpcWait,
+            logger
+          }
+  net <- maybe (stop "The node runs a network that the store does not index") pure (networkOfNode nodeNet)
+  (rpc, blocksFolder) <- case plan of
+    FollowGiven r -> pure (r, opts.nodeBlocks)
+    FollowFound local -> pure (local.rpc, Just (fromMaybe local.blocksDirectory opts.nodeBlocks))
+    RunOwn _ ->
+      stop . unwords $
+        [ "No node runs where bitcoin-cli would find it, and --node-rpc (or NODE_RPC) is not given:",
+          "the bootstrap reads the files of a running node. Start the node, or give its RPC.",
+          "A store that runs its own node indexes the blocks as its node downloads them, and needs no bootstrap."
+        ]
   -- The chain of the node, before its files are read
   best <-
     nodeBestBlock rpc >>= \case
@@ -223,16 +253,16 @@ main = do
   -- checks it, and the node made to flush once the steps have read it
   logPath <- nodeLogPath rpc >>= either (\e -> stop ("The node did not answer getrpcinfo: " <> e)) pure
   source <-
-    locateFiles Ask {network = opts.net, logPath, blocksFolder = opts.nodeBlocks} best >>= \case
+    locateFiles Ask {network = net, logPath, blocksFolder} best >>= \case
       Share shared -> do
         blocks <- canonicalizePath shared.blocks
         index <- canonicalizePath shared.index
         pure (NodeFolder SharedFolder {blocks, index} (nodeFlush rpc))
       decision -> stop (describeDecision decision)
-  let base = opts.dir </> opts.net.name
+  let base = opts.dir </> net.name
       settings =
         Settings
-          { net = opts.net,
+          { net = net,
             source,
             indexDir = base </> "settled",
             buildDir = fromMaybe (base </> "bootstrap") opts.buildDir,

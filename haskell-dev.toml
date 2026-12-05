@@ -24,6 +24,8 @@ slow-specs = [
   "Haskoin.Store.PoolKept",
   # each test of what a node does has a pod of its own
   "Haskoin.Store.NodeAxioms",
+  # each start of a store with its containers or a node of the user's
+  "Haskoin.Store.Start",
   # the decisions of the pool: groups in the model of Redis, and parts of
   # the properties against a Redis, each part with a Redis of its own
   "Haskoin.Store.Fleet.Decide",

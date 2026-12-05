@@ -2,8 +2,10 @@
 
 How a store runs its own full node and its own Valkey, each in a
 container that only lives while the store does, and when it does so at
-all. The code is `Haskoin.Store.Container` and its modules; the tests are
-`Haskoin.Store.ContainerSpec` and `Haskoin.Store.Container.RedisChoiceSpec`.
+all. The code is `Haskoin.Store.Container` and its modules, and the start
+of the store that uses them, `Haskoin.Store.Start`; the tests are
+`Haskoin.Store.ContainerSpec`, `Haskoin.Store.Container.RedisChoiceSpec`
+and `Haskoin.Store.StartSpec`.
 
 ## In short
 
@@ -38,9 +40,12 @@ ids for its user: see [Installation](#installation).
 Only when the store starts a container, and it starts one only for what
 the user did not give:
 
-- **Its own node**, when the user gives no bitcoind of the machine and the
-  store finds none (the wiring of the store decides this; this library
-  only runs the node it is asked for).
+- **Its own node**, when the user gives no node (`--node-rpc`) and none
+  runs where `bitcoin-cli` with no argument would find it, or with
+  `--own-node`. The decision is `Haskoin.Store.Resolve`, tested whole
+  without Podman; the README, "Running", has the rule. The network is
+  `--net`, or else the default, the largest network, which today is
+  Bitcoin.
 - **Its own Valkey**, when the user sets no Redis and none runs on the
   default port ([Which Redis](#which-redis-the-users-the-machines-or-its-own)).
 
@@ -101,9 +106,10 @@ server):
   finds. The keys are the store's, but `KEYS` walks the whole database
   and blocks the server while it does: on a large shared database that
   is a pause for every client.
-- The store does not set the eviction policy, and does not detect keys
-  that an `allkeys-lru` server drops one by one; it detects the loss of
-  all of them.
+- The store does not set the eviction policy. It refuses a server whose
+  policy may evict keys with no expiry (`allkeys-*`), whatever its
+  `maxmemory` now, since the store's keys have none (`evictionProblem` of
+  `Haskoin.Store.Startup`, read from `INFO memory`).
 
 Its own Valkey has none of these concerns: it never evicts and serves the
 store alone.
@@ -778,11 +784,14 @@ server set none of these: `User=`, `Group=`, an `EnvironmentFile=` and
 
 ## Disk layout
 
-The store chooses the directories; the library takes them as they are.
-The layout the plan gives the store, for a data folder `DIR` and a
-network `NET`:
+The store chooses the directories (`Haskoin.Store.Start`); the library
+takes them as they are. For a data folder `DIR` (`--dir`) and a network
+`NET`:
 
 ```
+DIR/NET/store.lock               the lock of the store: one store a folder
+DIR/NET/db/  DIR/NET/settled/    the store's database, and the settled files of a bootstrap
+DIR/NET/work/                    the folders of the image builds
 DIR/NET/node/                    the node's data directory (mounted at /data)
 DIR/NET/node/haskoin-store-node.version
 DIR/NET/node/blocks/             or DIR/NET/node/regtest/blocks/, and so on:
@@ -828,11 +837,15 @@ podman image prune
 
 ## What is not done here
 
-- The store does not use this library yet: the command line, the
-  defaults and the wait for the node's own initial download come with the
-  stage that wires it in.
-- A node that crashes is reported as the exit of its container. Restarting
-  it is the caller's choice.
+- The store follows its own node from its first block, as the node
+  downloads; it does not run the bootstrap once the node is out of its
+  initial download.
+- A node or a Valkey that exits while the store runs stops the store, with
+  what the container said (`ContainerStopped`): the exit is the event. A
+  supervisor such as systemd starts the store again, which starts its
+  containers again, as after a store killed: the next start waits for a
+  stale container of its folder to stop, then replaces it (tested in
+  `Haskoin.Store.StartSpec`, "a store killed").
 - A rootless container's inbound peer-to-peer connections on a server
   were not measured.
 - The limit on the processes was seen in force on a machine whose user's

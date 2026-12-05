@@ -48,6 +48,7 @@ import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
 import Haskoin.Store.Node.Rpc
   ( bootstrapMethods,
     followMethods,
+    getChainStates,
     getDsProofList,
     getRawTransactionInfo,
     getTxOutSetInfoAt,
@@ -85,6 +86,7 @@ methodValues =
     ("uptime", uptime.name),
     ("getRawTransactionInfo", (getRawTransactionInfo btc aTx).name),
     ("getDsProofList", getDsProofList.name),
+    ("getChainStates", getChainStates.name),
     ("getTxOutSetInfoAt", (getTxOutSetInfoAt 0).name),
     ("getTxOutSetInfoUnindexed", getTxOutSetInfoUnindexed.name)
   ]
@@ -176,7 +178,8 @@ spec = describe "the node's RPC methods" $ do
     methodsOf store
       `shouldReturn` sort (nub (followMethods BitcoinCore <> followMethods BitcoinCashNode))
   it "the bootstrap's list is what its code can call" $ do
-    files <- (["src/Haskoin/Store/Bootstrap/Node.hs"] <>) <$> sourcesIn "app-bootstrap"
+    -- the start of the store finds the bootstrap's node too
+    files <- (["src/Haskoin/Store/Bootstrap/Node.hs", "src/Haskoin/Store/Start.hs"] <>) <$> sourcesIn "app-bootstrap"
     methodsOf files `shouldReturn` bootstrapMethods
   it "names every method of the code: no raw method, and no method made outside its module" $ do
     files <- concat <$> mapM sourcesIn ["src", "app", "app-bootstrap"]

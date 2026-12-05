@@ -28,27 +28,54 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
-  describe "The node that the store follows, --node-rpc and --node-zmq" $ do
+  describe "What the store follows, given on the command line" $ do
     let rpc = ["--node-rpc", "http://user:password@127.0.0.1:1/"]
-        zmq = ["--node-zmq", "tcp://127.0.0.1:1"]
         refused why (code, _, err) = do
           code `shouldBe` ExitFailure 1
           unwords (words err) `shouldSatisfy` (why `isInfixOf`)
-    it "is needed: a store given neither refuses to start, and says what to give" $
+    -- each is refused before the store looks for anything or starts any
+    -- container ("Haskoin.Store.Resolve")
+    it "refuses --own-node with --node-rpc, and names both" $
       withProgram $ \run -> do
-        let none = "The store follows a node, and needs its RPC (--node-rpc or NODE_RPC) and its ZeroMQ socket"
-        refused none =<< run [] []
-        refused none =<< run [] ["--net", "btcreg"]
-    it "is refused without --node-zmq, which says when the node moves" $
+        let both = "--own-node (or OWN_NODE) and --node-rpc (or NODE_RPC) contradict each other"
+        refused both =<< run [] (rpc <> ["--own-node"])
+        refused both =<< run [("OWN_NODE", "true")] rpc
+    it "refuses --peer with a node of the user's, whose peers are its own" $
+      withProgram $ \run -> do
+        let foreign' = "--peer (or PEERS) is for the store's own node"
+        refused foreign' =<< run [] (rpc <> ["--peer", "192.0.2.1:18444"])
+        refused foreign' =<< run [("PEERS", "192.0.2.1:18444,192.0.2.2")] rpc
+    it "refuses a network that it does not know, and lists those it does" $
       withProgram $ \run ->
-        refused "the store follows a node by what it publishes, and asks nothing on a clock" =<< run [] rpc
-    it "is refused without --node-rpc, over which what the node publishes is fetched" $
+        refused "--net nowhere: unknown network; use one of btc, bch" =<< run [] ["--net", "nowhere"]
+    it "refuses one of NODE_RPC_USER and NODE_RPC_PASSWORD without the other" $
       withProgram $ \run ->
-        refused "what the node publishes is fetched over its RPC" =<< run [] zmq
+        refused "NODE_RPC_USER and NODE_RPC_PASSWORD go together" =<< run [("NODE_RPC_USER", "me")] ["--own-node"]
+  describe "The options of ZeroMQ, given no more" $
+    it "are refused as unknown: the store asks the node where it publishes" $
+      withProgram $ \run -> do
+        (code, _, err) <- run [] ["--node-zmq", "tcp://127.0.0.1:28332", "--version"]
+        code `shouldBe` ExitFailure 1
+        err `shouldSatisfy` ("Invalid option `--node-zmq'" `isInfixOf`)
+  describe "The help" $
+    it "says what each option of the start does, with its variable" $
+      withProgram $ \run -> do
+        (code, out, _) <- run [] ["--help"]
+        code `shouldBe` ExitSuccess
+        let text = unwords (words out)
+        mapM_
+          (\piece -> text `shouldSatisfy` (piece `isInfixOf`))
+          [ "--own-node",
+            "[env: OWN_NODE]",
+            "--peer HOST[:PORT]",
+            "[env: PEERS]",
+            "with no node to follow, the store's own node runs btc, the largest network",
+            "the store's own Valkey in Podman",
+            "the store asks it where"
+          ]
   describe "The options of the peer-to-peer mode and of block files of the store's own" $ do
     let gone =
           [ ("--discover", []),
-            ("--peer", ["127.0.0.1:18444"]),
             ("--peer-permission", ["relay"]),
             ("--foreign-peers", []),
             ("--no-serve", []),
@@ -91,7 +118,7 @@ spec = do
         text `shouldSatisfy` ("--node-blocks DIR" `isInfixOf`)
         text `shouldSatisfy` ("[env: NODE_BLOCKS]" `isInfixOf`)
         text `shouldSatisfy` ("which the store reads in place: it keeps no block files of its own" `isInfixOf`)
-        text `shouldSatisfy` ("The node must run on this machine" `isInfixOf`)
+        text `shouldSatisfy` ("It must run on this machine" `isInfixOf`)
 
 -- | Run an action with a way to run the program: with variables added to
 -- the environment of the tests, less any of the program's that the
@@ -106,7 +133,20 @@ withProgram action = do
   if not built
     then pendingWith ("The program is not built at " <> program)
     else do
-      let theirs = ["NODE_RPC", "NODE_ZMQ", "NODE_BLOCKS", "OWN_BLOCKS", "BLOCKS_DIR"]
+      let theirs =
+            [ "NET",
+              "NODE_RPC",
+              "NODE_RPC_SOCKET",
+              "NODE_ZMQ",
+              "NODE_BLOCKS",
+              "OWN_BLOCKS",
+              "BLOCKS_DIR",
+              "OWN_NODE",
+              "PEERS",
+              "NODE_RPC_USER",
+              "NODE_RPC_PASSWORD",
+              "REDIS_URL"
+            ]
       outer <- filter ((`notElem` theirs) . fst) <$> getEnvironment
       action $ \vars args ->
         readCreateProcessWithExitCode (proc program args) {env = Just (vars <> outer)} ""

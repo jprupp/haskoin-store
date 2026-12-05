@@ -9,24 +9,38 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 **The store follows a full node, and is no node of its own.** It takes the
 best chain and the mempool of a bitcoind, Bitcoin Core on Bitcoin or
 Bitcoin Cash Node on Bitcoin Cash, over the node's JSON-RPC and its ZeroMQ
-socket (`docs/node.md`), and publishes every transaction through it. It
+sockets (`docs/node.md`), and publishes every transaction through it. It
 makes no peer-to-peer connection and validates nothing: the node judges
 every block and every transaction, and the store indexes what the node
-has. `--node-rpc` and `--node-zmq` are required: a store started without
-both refuses to start, with a message that says so. The node must run on
-the store's machine, with block files that the store's user can read: the
-store reads them where they are, keeps no block files of its own, and
-refuses to start otherwise, naming the folder that it tried
-(`docs/shared-files.md`). A later version will run the node itself, in
-Podman; until then the operator runs it.
+has. The node must run on the store's machine, with block files that the
+store's user can read: the store reads them where they are, keeps no
+block files of its own, and refuses to start otherwise, naming the folder
+that it tried (`docs/shared-files.md`).
+
+**Started with no argument, the store finds or provides everything that it
+needs.** Run it beside your node and it follows it, whatever chain it is:
+it finds the node where `bitcoin-cli` with no argument finds it, and takes
+its network from what the node says it runs. Only when no node runs there
+does it run its own, the official pinned release in a rootless Podman
+container, with a Valkey of its own when no Redis answers on port 6379
+(README, "Running"; `docs/containers.md`).
 
 **Upgrading from 2.2.0:**
 
-- **Run a node for the store**, on the same machine and not pruned, with
-  its RPC open to the store and its ZeroMQ topics `hashtx` and
-  `hashblock` at one address, with `sequence` on Bitcoin Core and
-  `hashds` on Bitcoin Cash Node (README, Configuration; `docs/node.md`,
-  "Setting it up"), and give the store `--node-rpc` and `--node-zmq`.
+- **The default network is now `btc`**, the largest network, in place of
+  `bch`: the owner's rule is that the default is the largest network,
+  which today is Bitcoin. A store started as before, without `--net` (or
+  `NET`) and with no node of the user's to follow, now runs a node of
+  Bitcoin, another chain. Whoever relied on the old default must give
+  `--net bch`. With a node found and no `--net`, the node's network is
+  taken, whatever the default.
+- **Give the store a node, or let it find or run one**: a node of the
+  user's on the same machine, not pruned, with its ZeroMQ topics `hashtx`
+  and `hashblock`, with `sequence` on Bitcoin Core and, wanted,
+  `hashds` on Bitcoin Cash Node, on one address or several (README, "The
+  node"; `docs/node.md`, "Setting it up"); `--node-rpc` for a node that
+  `bitcoin-cli` would not reach with no argument. `--node-zmq` is gone:
+  the store asks the node where it publishes.
   Run the store as the node's user, or give the store's user read access
   to the node's `blocks` folder: Bitcoin Core makes its files readable by
   its own user only, and Bitcoin Cash Node shares them with a group when
@@ -58,13 +72,61 @@ the release must replace those pins with the releases.
 
 **A node with an `rpcwhitelist`** must let the store's user call the
 methods that the README lists for its chain ("The node's RPC methods"),
-and the bootstrap's user `getbestblockhash`, `getrpcinfo` and
-`gettxoutsetinfo`. A method left out makes the node refuse the store's
+and the bootstrap's user `getbestblockhash`, `getblockchaininfo`,
+`getchainstates`, `getnetworkinfo`, `getrpcinfo` and `gettxoutsetinfo`. A method left out makes the node refuse the store's
 request with HTTP 403, and the store says which methods it asked for and
 that the node's `-rpcwhitelist` refused one of them.
 
 ### Added
-- **A store follows a node** (`--node-rpc` with `--node-zmq`,
+- **The start of a store** (`Haskoin.Store.Start`, its decisions pure in
+  `Haskoin.Store.Resolve`): the node to follow is the one of `--node-rpc`,
+  else the user's node, as `bitcoin-cli` with no argument finds it
+  (`Haskoin.Bitcoind.Local` of haskoin-core), else, when nothing runs
+  there, the store's own in a container. The files are read by the rules
+  of both nodes (`findDefaultNodes`), and each reading is asked: two
+  different nodes that answer are an error that asks for `--net` or
+  `--node-rpc`. Whatever else answers is an
+  error that says what it is and names `--node-rpc` and `--own-node`:
+  credentials refused, files that this user cannot read, a pruned node, a
+  `bitcoin.conf` that the node would not start with, a node of another
+  network than `--net`. A node that is starting is asked again every
+  second, as `bitcoin-cli -rpcwait`, with the reason logged once. Without
+  `--net`, the network is the node's, from its user agent and the chain of
+  its `getblockchaininfo`, and a line of the log names the node found and
+  the network chosen; with no node to follow, the default network,
+  `defaultNetwork`, one constant. Each network has its own folder in
+  `--dir`, the containers' data and sockets included, with a lock: a
+  second store on one folder stops before it starts anything
+  (`StoreLocked`). A container that exits while the store runs stops it
+  (`ContainerStopped`); after a store killed, the next start waits for its
+  containers to stop and replaces them. Tested exhaustively for the
+  decisions (`Haskoin.Store.ResolveSpec`), and with Podman for both nodes
+  (`Haskoin.Store.StartSpec`).
+- `--own-node` (`OWN_NODE`): run the store's own node and look for no node
+  of the user's; refused with `--node-rpc`. `--peer` (`PEERS`, several
+  apart by commas): the only peers of the store's own node, which then
+  publishes no port; refused with a node of the user's. `NODE_RPC_USER`
+  and `NODE_RPC_PASSWORD`: publish the RPC of the store's own node on
+  `127.0.0.1` for these credentials. A peer-to-peer port that another
+  program holds stops the start with an error that names `--peer`.
+- **ZeroMQ asked of the node** (`Haskoin.Store.Node.Topics`): the store
+  reads where the node publishes each topic (`getzmqnotifications`), and
+  makes one connection to each address that carries one; the link is up
+  once all are subscribed. A node that publishes a needed topic nowhere
+  (`hashblock`, `hashtx`, and `sequence` on Bitcoin Core) is refused with
+  the lines to add to its configuration, in its syntax; a Bitcoin Cash
+  Node without `hashds` is followed, with one line of the log.
+- A Bitcoin Core that runs from an assumeutxo snapshot that it has not
+  checked yet (`getchainstates`) is refused, since it lacks the blocks
+  below the snapshot that the store reads; the conservative choice, until
+  it has checked it (`SnapshotUnvalidated`, `getChainStates`).
+- A Redis whose `maxmemory-policy` may evict keys with no expiry
+  (`allkeys-*`) is refused at the store's start, whatever its `maxmemory`
+  (`evictionProblem`, from `INFO memory`).
+- `haskoin-store-bootstrap` with no argument finds its node as the store
+  does, and takes its network from it; with no node running, it says that
+  it needs one, and that a store with its own node needs no bootstrap.
+- **A store follows a node** (`--node-rpc`,
   `docs/node.md`): it takes the node's best chain over the RPC, each block
   read in the node's block files, with no validation, and takes back what
   the node left. It asks the node only on an event: the link coming up,
@@ -235,10 +297,10 @@ that the node's `-rpcwhitelist` refused one of them.
   `blocks` folder and compares it with the node.
 - **Containers of the store's own** (`Haskoin.Store.Container` with
   `.Image`, `.Node` and `.Valkey`, `docs/containers.md`): a node and a
-  Valkey run by rootless Podman, each alive only while the store is. A
-  library with its spec, which the program does not use yet.
+  Valkey run by rootless Podman, each alive only while the store is, which
+  the store starts when it has no node or no Redis to use.
 - The store's own containers (`Haskoin.Store.Container`,
-  `docs/containers.md`, not yet used by the store) run no program as root:
+  `docs/containers.md`) run no program as root:
   the node as the store's own user (`--userns=keep-id`), Valkey as the user
   of its package, an id of the subordinate range with no group of the
   store's, behind folders that only the store's user enters. Every
@@ -290,6 +352,14 @@ that the node's `-rpcwhitelist` refused one of them.
   block of a full block from the files and from the database.
 
 ### Changed
+- **The default network is `btc`, not `bch`**: the default is the largest
+  network, which today is Bitcoin (`defaultNetwork` of
+  `Haskoin.Store.Resolve`, the one place that says it). It applies only
+  when no `--net` is given and no node is found: a node found decides the
+  network. A store that relied on the old default must give `--net bch`.
+- `--redis-url` has no default address: without it, the store uses the
+  Redis that answers on port 6379, refuses anything else there, and runs
+  its own Valkey when nothing listens there.
 - **`POST /transactions` gives every transaction to the node**
   (`sendrawtransaction`, `Haskoin.Store.Web.Publish`), and answers what it
   said: 202 when it took it, 400 with its reason when it refused it, 500
@@ -449,9 +519,21 @@ that the node's `-rpcwhitelist` refused one of them.
 - **The node as a peer through its RPC** (`Haskoin.Store.NodePeer`,
   `docs/node-peer.md`): a store with `--node-rpc` follows the node
   instead. With it went the reading of a node without a ZeroMQ socket
-  every five seconds and the warning of `/health` about it: `--node-rpc`
-  without `--node-zmq` stops the store at start. `WebConfig` has no
-  `nodeZmq` and no `minPeers`.
+  every five seconds and the warning of `/health` about it. `WebConfig` has
+  no `nodeZmq` and no `minPeers`.
+- `--node-zmq` (`NODE_ZMQ`): the store asks the node where it publishes.
+  `StoreConfig` has `follow` (`FollowNode`) in place of `followRpc`,
+  `followRpcSocket`, `followZmq` and `followBlocks`, and `WebConfig` takes
+  the node's `RpcConfig` in place of `nodeRpc` and `nodeRpcSocket`.
+- **The Dockerfile and the README's Docker quick start.** The store runs
+  its own node and Valkey with rootless Podman, which a store inside a
+  container could do only with a nested Podman and the privileges that it
+  needs, against the design of its containers; and a node of the user's
+  is read in place, which a container reaches only with its data
+  directory, its sockets and its ports mounted at matching paths. The file
+  was not tested, built on Debian rather than the Ubuntu of the store's
+  images, and named a wrong entry point. The program is built from source
+  (README, "Building from source").
 - Library modules: `Haskoin.Store.BlockStore` and `BlockStore.Sync` (the
   sync from peers; `Haskoin.Store.Follower`, `Follow` and
   `BlockStore.Import` follow the node), `Haskoin.Store.Ingest`,

@@ -67,6 +67,7 @@ module Haskoin.Store.Node.Rpc
     -- * The methods that the store calls
     followMethods,
     bootstrapMethods,
+    getChainStates,
   )
 where
 
@@ -110,6 +111,7 @@ import Haskoin.Bitcoind.Rpc
     getBlockchainInfo,
     getMempoolEntry,
     getNetworkInfo,
+    getZmqNotifications,
     getRawMempool,
     getRawMempoolSequence,
     getRpcInfo,
@@ -248,6 +250,14 @@ getRawTransactionInfo net h = method "getrawtransaction" [String (txHashToHex h)
     return RawTxInfo {tx, block}
   _ -> Left "not an object"
 
+-- | @getchainstates@ of Bitcoin Core 26 and later: its chain states, as
+-- the node gives them, which say whether it runs from an assumeutxo
+-- snapshot that it has not checked yet
+-- ('Haskoin.Store.Resolve.unvalidatedSnapshot'). Bitcoin Cash Node has no
+-- such method, nor snapshots.
+getChainStates :: Method Value
+getChainStates = method "getchainstates" [] Right
+
 -- | @getdsprooflist 3@ of Bitcoin Cash Node: its double-spend proofs, each
 -- as the node shows it, with the transaction that it is attached to,
 -- leaving out those whose transaction the node does not have. A proof that
@@ -291,6 +301,7 @@ followMethods kind =
       (getBlockHash 0).name,
       getNetworkInfo.name,
       getRpcInfo.name,
+      getZmqNotifications.name,
       (getMempoolEntry aTxHash).name,
       (getRawTransactionInfo btc aTxHash).name,
       (sendRawTransaction btc.genesisTx).name
@@ -298,7 +309,8 @@ followMethods kind =
       <> case kind of
         BitcoinCore ->
           [ getRawMempoolSequence.name,
-            (sendRawTransactionWith (CoreMaxFeeRate 0) btc.genesisTx).name
+            (sendRawTransactionWith (CoreMaxFeeRate 0) btc.genesisTx).name,
+            getChainStates.name
           ]
         BitcoinCashNode ->
           [ getRawMempool.name,
@@ -319,6 +331,11 @@ bootstrapMethods =
   sort . nub $
     [ getBestBlockHash.name,
       getRpcInfo.name,
+      -- what the node is, and its chain states, as the store's start asks
+      -- them ("Haskoin.Store.Start")
+      getNetworkInfo.name,
+      getBlockchainInfo.name,
+      getChainStates.name,
       (getTxOutSetInfo NoCoinSetHash).name,
       getTxOutSetInfoUnindexed.name,
       (getTxOutSetInfoAt 0).name

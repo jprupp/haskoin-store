@@ -30,8 +30,8 @@
 -- Each environment is a pod of podman-test ("Test.Podman"): Valkey on a Unix
 -- socket of its own, and the node with its RPC bridged to a socket and its
 -- ZeroMQ publisher on another. The store follows the node through them,
--- with @--redis-url unix:PATH@, @--node-rpc@ with its socket, and
--- @--node-zmq ipc:\/\/PATH@, and reads the node's block files where they
+-- with @--redis-url unix:PATH@, the node's RPC on its socket, and its
+-- socket of ZeroMQ given ("Haskoin.Store.Integration.Node.followOf"), and reads the node's block files where they
 -- are: the node's data directory is in the folder of the pod
 -- ("Haskoin.Store.Integration.Node.blocks"). The pod has no network, and
 -- environments that run at once never meet. The web servers of the store
@@ -199,6 +199,8 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Log.FastLogger (fromLogStr, toLogStr)
 import Test.Hspec
+import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
+import Haskoin.Bitcoind.Rpc (RpcConfig (..))
 import Test.Podman
   ( ContainerSpec (..),
     Endpoint (..),
@@ -445,10 +447,7 @@ tailLines = 400
 storeConfig :: Network -> Logger -> FilePath -> String -> Node -> StoreConfig
 storeConfig net logger dir redisURL node =
   (baseConfig net logger dir redisURL)
-    { followRpc = Just node.url,
-      followRpcSocket = Just node.rpcSocket,
-      followZmq = Just node.zmq,
-      followBlocks = Just node.blocks
+    { follow = Just (followOf node)
     }
 
 -- | What 'storeConfig' and 'peerConfig' share: a store with neither a node
@@ -467,10 +466,7 @@ baseConfig net logger dir redisURL =
       -- of the wait run fast
       xpubs = defaultXPubConfig {indexer = defaultXPubConfig.indexer {wait = 3000000}},
       mirrorRoom = Mirror.defaultRoom,
-      followRpc = Nothing,
-      followRpcSocket = Nothing,
-      followZmq = Nothing,
-      followBlocks = Nothing,
+      follow = Nothing,
       -- the clocks of a store whose node holds a handful of transactions:
       -- a lease of five seconds (the member renews it every two). A store
       -- then does what it does in production, sooner, and a test waits
@@ -512,7 +508,6 @@ webConfig logger store =
       healthCheckInterval = 5,
       accessLog = False,
       nodeRpc = Nothing,
-      nodeRpcSocket = Nothing,
       tls = Nothing,
       logger = logger
     }
@@ -520,7 +515,7 @@ webConfig logger store =
 -- | A web server that publishes through the RPC of the node of the tests,
 -- as the program's does with @--node-rpc@.
 nodeWeb :: Node -> WebConfig -> WebConfig
-nodeWeb node c = c {nodeRpc = Just node.url, nodeRpcSocket = Just node.rpcSocket}
+nodeWeb node c = c {nodeRpc = Just node.rpcConfig}
 
 -- | A web server of the tests, on a Unix socket of its own: the URL that the
 -- requests name, whose host is never looked up, the socket, and an HTTP
@@ -2132,7 +2127,9 @@ askTest env = withTestLogger $ \logger -> listening $ \(deaf, deafServer) ->
   withRamDir $ \dir -> do
     let unanswered = env {plain = deafServer} :: Env
         -- an RPC that does not answer: a socket that nothing listens on
-        silent = (webConfig logger env.store) {nodeRpc = Just env.node.url, nodeRpcSocket = Just (dir <> "/nothing.sock")}
+        silent =
+          (webConfig logger env.store)
+            {nodeRpc = Just env.node.rpcConfig {endpoint = Bitcoind.UnixEndpoint (dir <> "/nothing.sock")}}
     withAsync (runWebSocket silent deaf) $ \b -> do
       link b
       waitFor "the server whose node does not answer" $

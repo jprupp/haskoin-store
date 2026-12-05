@@ -106,6 +106,7 @@ module Haskoin.Store
     ChainHeader (..),
     HealthReads (..),
     StoreConfig (..),
+    FollowNode (..),
     StoreClocks (..),
     defaultClocks,
     SettledConfig (..),

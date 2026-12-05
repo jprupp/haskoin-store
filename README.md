@@ -6,11 +6,17 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jprupp/haskoin-store/blob/master/LICENSE)
 
 A Bitcoin (BTC) and Bitcoin Cash (BCH) block chain indexer with a REST
-API, written in Haskell. It follows a full node that you run, Bitcoin
-Core for Bitcoin or Bitcoin Cash Node for Bitcoin Cash, through the
-node's JSON-RPC and its ZeroMQ messages. The node talks to the network
-and judges every block and transaction; the store indexes what the node
-took, in RocksDB, and serves it.
+API, written in Haskell. It follows a full node, Bitcoin Core for Bitcoin
+or Bitcoin Cash Node for Bitcoin Cash, through the node's JSON-RPC and
+its ZeroMQ messages. The node talks to the network and judges every block
+and transaction; the store indexes what the node took, in RocksDB, and
+serves it.
+
+Run it beside your node, with no argument, and it follows that node,
+whatever chain it is: it finds the node where `bitcoin-cli` finds it, and
+takes its network from what the node says it runs. On a machine with no
+node, it runs its own, and a Valkey, in rootless Podman containers that
+live as long as it does ([Quick start](#quick-start)).
 
 - [API reference](https://github.com/jprupp/haskoin-store/blob/master/swagger.yaml)
 - [Library documentation](https://hackage.haskell.org/package/haskoin-store)
@@ -74,7 +80,8 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
   server, slow event clients are dropped, and RocksDB memory has a budget.
 - **Operable.** A health endpoint that tells a load balancer when an instance is
   behind, StatsD metrics for everything, configuration through flags or
-  environment variables, and a Docker image.
+  environment variables, and nothing to configure at all for a store
+  beside its node.
 - **The node is the judge.** The store checks no rule of the chain. It
   takes the node's best chain as the node gives it, keeps in the pool what
   the node's mempool holds, and gives every posted transaction to the node,
@@ -91,7 +98,7 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
 | Area            | What you get                                                                                |
 | --------------- | ------------------------------------------------------------------------------------------- |
 | Networks        | Bitcoin and Bitcoin Cash: mainnet, testnets and regtest                                     |
-| Node            | Follows Bitcoin Core or Bitcoin Cash Node on the same machine over its JSON-RPC and ZeroMQ, and reads its block files in place ([The node](#the-node)) |
+| Node            | Follows Bitcoin Core or Bitcoin Cash Node on the same machine over its JSON-RPC and ZeroMQ, and reads its block files in place: the user's node, found as `bitcoin-cli` finds it, or its own in a container ([The node](#the-node)) |
 | Addresses       | Balances, transactions and unspent outputs (UTXO) of any address, alone or many at once      |
 | Xpubs           | Balances, transactions and UTXO of extended public keys, for legacy, nested SegWit and native SegWit addresses, from the fleet's cache in Redis |
 | Tokens          | CashTokens on Bitcoin Cash: the tokens of every output, token balances of addresses, and the holders, transactions and UTXO of each category |
@@ -101,72 +108,60 @@ serve public Bitcoin and Bitcoin Cash APIs such as api.haskoin.com.
 | Live events     | New blocks and transactions as a JSON stream or over a WebSocket                            |
 | Compatibility   | Endpoints in the style of Blockchain.info under `/blockchain/`                               |
 | Bootstrap       | A new store built from the node's block files in about an hour, its coins checked against the node ([The bootstrap build](#the-bootstrap-build)) |
-| Operations      | Health check, StatsD metrics, RocksDB memory limits, Docker image                           |
+| Operations      | Health check, StatsD metrics, RocksDB memory limits, its own node and Valkey in rootless Podman |
 
 ### What is not included
 
 - No wallet: it never holds keys or signs anything.
-- No node of its own. The store needs a Bitcoin Core or a Bitcoin Cash
-  Node to follow, which you run. It makes no peer-to-peer connection, and
-  checks no block and no transaction itself: the node does. A store that
-  runs its node itself, in a container, is a later stage.
+- No checks of its own. The store makes no peer-to-peer connection, and
+  checks no block and no transaction itself: the node does, the user's or
+  the one that the store runs in a container.
+- No Docker image: the store runs its own containers with Podman, which
+  a store inside a container could not do, and reads the files of a node
+  of the machine in place ([Running](#running)).
 - No address or transaction search by anything but its hash; no indices on
   scripts without an address.
 
 ## Quick start
 
-The store needs two things that run beside it:
-
-- **A full node** of the network: Bitcoin Core for `btc` and its test
-  networks, Bitcoin Cash Node for `bch` and its, on this machine: the
-  store reads its block files where they are. It must not be pruned,
-  and it must publish its ZeroMQ messages. For Bitcoin Core, in
-  `bitcoin.conf`:
-
-  ```ini
-  rpcuser=haskoin
-  rpcpassword=CHANGE-ME
-  zmqpubhashtx=tcp://127.0.0.1:28332
-  zmqpubhashblock=tcp://127.0.0.1:28332
-  zmqpubsequence=tcp://127.0.0.1:28332
-  ```
-
-  [The node](#the-node) has what each node needs, the methods of its RPC
-  that the store calls, and the permissions of its files.
-- **A Redis or Valkey server**: without one the store does not start.
-
-With [Docker](https://www.docker.com/), the node running on this machine:
+Build the program ([Building from source](#building-from-source)), then:
 
 ```sh
-git clone https://github.com/jprupp/haskoin-store.git
-cd haskoin-store
-docker build -t haskoin-store .
-docker run -d --name valkey --network host valkey/valkey
-sudo install -d -o bitcoin -g bitcoin /srv/haskoin-store
-docker run -d --name haskoin-store --network host \
-  --user "$(id -u bitcoin):$(id -g bitcoin)" \
-  -e NET=btc \
-  -e NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ \
-  -e NODE_ZMQ=tcp://127.0.0.1:28332 \
-  -v /home/bitcoin/.bitcoin:/node:ro \
-  -e NODE_BLOCKS=/node/blocks \
-  -v /srv/haskoin-store:/data \
-  -e DIR=/data \
-  haskoin-store
+haskoin-store
 curl -s 'http://localhost:3000/block/best' | jq
 ```
 
-The store reads the node's block files where they are, and keeps none of
-its own ([Shared block files](#shared-block-files)). So the container
-mounts the node's data directory read-only, and runs as a user that can
-read it: for Bitcoin Core, the node's own user (`bitcoin` here, with its
-data in `/home/bitcoin/.bitcoin`), since the node makes its files
-readable by that user alone ([The node](#the-node)). The data of the
-store then goes in a folder that this user can write, `/srv/haskoin-store`.
-A container that cannot read the node's files does not start, and says
-which folder it tried. The first sync takes every block of the node's
-chain, in order, which takes a long time; [the bootstrap](#the-bootstrap-build)
-is the fast way. The API answers while it syncs; `/health` says how far it is.
+With no argument, the store finds or provides everything that it needs,
+in this order ([Running](#running)):
+
+- **The node.** A node of yours that runs where `bitcoin-cli` would find
+  it, with no argument (`~/.bitcoin/bitcoin.conf` and its cookie), is
+  followed, on its own network: a Bitcoin Cash Node there gives a store
+  of Bitcoin Cash, whatever ran there before. The log says which node it
+  found and which network it chose. It must publish its ZeroMQ messages,
+  and the store says which lines to add to its configuration when it
+  does not ([The node](#the-node)).
+- **Its own node,** when nothing runs there: the official release of
+  Bitcoin Core, pinned by its SHA-256, in a rootless Podman container, its
+  data in `~/.haskoin-store/btc/node`. The default network is the largest,
+  which today is Bitcoin; `--net bch` runs Bitcoin Cash Node instead. Its
+  first sync is the whole chain.
+- **Redis.** The one that answers on port 6379 of this machine, or else
+  the store's own Valkey, in a container too.
+
+The containers live as long as the store: stopping it stops them
+cleanly, and a store killed leaves them to stop by themselves. Podman is
+needed only for them, with the packages and the account that
+[docs/containers.md](docs/containers.md#installation) lists:
+
+```sh
+sudo apt-get install podman uidmap passt slirp4netns   # Debian, Ubuntu
+sudo dnf install podman shadow-utils passt              # Fedora
+```
+
+To follow a node of another machine's layout, give its RPC
+(`--node-rpc`), its blocks folder (`--node-blocks`) and its network
+(`--net`) ([Configuration](#configuration)).
 
 ## Building from source
 
@@ -206,30 +201,84 @@ stack --nix build --copy-bins
 ## Running
 
 ```sh
-NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ \
-  haskoin-store --net btc --node-zmq tcp://127.0.0.1:28332
+haskoin-store                                   # the node of this user, or its own
+haskoin-store --net bch                         # Bitcoin Cash: that node, or its own
+haskoin-store --own-node --net bchtest4         # its own node, whatever else runs
+NODE_RPC=http://haskoin:CHANGE-ME@127.0.0.1:8332/ haskoin-store --node-blocks /srv/bitcoin/blocks
 ```
 
-The store follows one node, and needs both its RPC (`--node-rpc`) and the
-address where it publishes over ZeroMQ (`--node-zmq`): without either it
-refuses to start, and says which is missing. Give the RPC as `NODE_RPC`
-to keep its password out of the list of processes. The store takes the
-node's best chain and the node's mempool, and gives the node every
-transaction that a client posts ([docs/node.md](docs/node.md)).
+**The node** that the store follows is decided at its start
+(`Haskoin.Store.Resolve`, tested whole by `Haskoin.Store.ResolveSpec`):
 
-The node must run on the same machine: the store reads its block files
-where they are, keeps none of its own, and does not start if it cannot
-read them ([Shared block files](#shared-block-files)). Data goes in a
-directory named after the network inside `--dir`, so one data directory
-can hold several networks: the database in `db`, and the settled files of
-a bootstrap in `settled`.
+1. **`--node-rpc` given:** that node, which must run on this machine. Give
+   it as `NODE_RPC` to keep its password out of the list of processes.
+2. **Else the node of this user,** as `bitcoin-cli` with no argument finds
+   it: the default data directory, its `bitcoin.conf`, its `includeconf`
+   files, its cookie, read by the rules of the node
+   (`Haskoin.Bitcoind.Local` of haskoin-core). The two nodes read the
+   files by different rules (`chipnet=1` is main to Bitcoin Core), so the
+   store reads them by both, asks at each address, and follows the node
+   that answers there. A node that is starting is asked again every second, as
+   `bitcoin-cli -rpcwait` does, with the reason logged once.
+3. **Only when nothing runs there,** the store's own node, in a container
+   ([docs/containers.md](docs/containers.md)). `--own-node` skips the
+   look: for a store of another network than the node of the machine.
 
-It needs a Redis or Valkey server, at `redis://localhost:6379` unless
-`--redis-url` names another, and stops at start with a message if there is
-none ([Redis: the fleet](#redis-the-fleet)).
+Whatever else answers is an error that says what it is and names the two
+ways out, `--node-rpc` and `--own-node`: credentials refused, files that
+this user cannot read, a node that is pruned, a `bitcoin.conf` that the
+node would not start with, a node of another network than `--net`, or
+two different nodes that answer at the two readings of the files.
+The store never starts a second node beside the user's.
 
-For a big public deployment, also set `MALLOC_ARENA_MAX=2` (the Docker image
-does) to keep glibc from fragmenting RocksDB's memory.
+**The network.** Without `--net`, the store's network is the one that the
+node it follows says it runs: the node by its user agent, the chain by
+its `getblockchaininfo`. Nothing from an earlier run is consulted. A
+`--net` given is never overridden: a node of another network is the error
+above. With no node to follow and no `--net`, the store's own node runs
+the default network, the largest, which today is Bitcoin (`btc`).
+
+**ZeroMQ.** The store asks the node where it publishes
+(`getzmqnotifications`), and is given no address: a node that publishes
+none of a topic that the store needs is refused, with the lines to add to
+its configuration, in its syntax ([The node](#the-node)).
+
+**Its own node** has no wallet, no configuration file but what the store
+gives it, its data in the store's data directory, which the store reads
+in place, and its RPC and ZeroMQ on Unix sockets that only the store's
+user can reach. It takes peers on the network's port, published on all
+the addresses of the machine. With `--peer` it connects to those peers
+alone and publishes no port: `--peer` is for the store's own node only,
+and an error with a node of the user's, whose peers are its own. A port
+that another program holds stops the start with an error that names
+`--peer`. Its RPC is published on `127.0.0.1` for your own tools only when
+`NODE_RPC_USER` and `NODE_RPC_PASSWORD` are set.
+
+**A node loaded from a snapshot.** A Bitcoin Core that runs from an
+assumeutxo snapshot (`loadtxoutset`) that it has not checked yet does not
+have the blocks below the snapshot, which the store reads: the store
+refuses to follow it, and says to start once `getchainstates` shows one
+chain state, validated.
+
+**The data** goes in a directory named after the network inside `--dir`:
+the database in `db`, the settled files of a bootstrap in `settled`, and
+the data and sockets of the store's containers (`node`, `valkey`, `run`,
+`work`). So the stores of two networks share nothing, and two stores on
+one network's folder are refused: the second stops before it starts
+anything. The node must run on this machine: the store reads its block
+files where they are, keeps none of its own, and does not start if it
+cannot read them ([Shared block files](#shared-block-files)).
+
+**Redis:** the one of `--redis-url`, used as given; else the one that
+answers on port 6379 of this machine, and anything else on that port is
+an error; else the store's own Valkey ([Redis: the fleet](#redis-the-fleet)).
+
+**The bootstrap** (`haskoin-store-bootstrap`) finds its node as the store
+does, and needs a node that runs: a store that runs its own node indexes
+the blocks as its node downloads them, and needs no bootstrap.
+
+For a big public deployment, also set `MALLOC_ARENA_MAX=2` to keep glibc
+from fragmenting RocksDB's memory.
 
 ### The node
 
@@ -241,22 +290,32 @@ node that fails, saying why in `/health` (`checkNode` of
 `Haskoin.Store.Node.Link`). The node needs no `-txindex`: the store asks
 it only for transactions of its mempool, and for blocks.
 
-**ZeroMQ.** The store subscribes to four topics at the one address of
-`--node-zmq`, so publish every topic that the node has at that same
-address:
+**ZeroMQ.** The store asks the node where it publishes each topic
+(`getzmqnotifications`, `Haskoin.Store.Node.Topics`), and makes one
+connection to each address that carries a topic that it hears: the topics
+may be on one address or on several. The link is up, and `zmq` of
+`/health` is `true`, once every connection is subscribed.
 
 | Topic | Node option | Bitcoin Core | Bitcoin Cash Node |
 | --- | --- | --- | --- |
 | `sequence` | `-zmqpubsequence` | **required**: the mirror of the mempool hears what the node takes and lets go only on it, and the store hears blocks connected and disconnected | the node does not have it |
-| `hashblock` | `-zmqpubhashblock` | publish it: what it says, `sequence` says too | **required**: how the store hears of a new block |
-| `hashtx` | `-zmqpubhashtx` | publish it: what the store reads of it, `sequence` says too | **required**: how the mirror of the mempool hears of a new transaction |
-| `hashds` | `-zmqpubhashds` | the node does not have it | optional: without it, the double-spend proofs are read only after each reading of the mempool, at each block |
+| `hashblock` | `-zmqpubhashblock` | **required** | **required**: how the store hears of a new block |
+| `hashtx` | `-zmqpubhashtx` | **required** | **required**: how the mirror of the mempool hears of a new transaction |
+| `hashds` | `-zmqpubhashds` | the node does not have it | optional: without it, the store follows the node and logs once the line that would add it; the double-spend proofs are then read only after each reading of the mempool, at each block |
 
-The store does not ask the node which topics it publishes
-(`getzmqnotifications`), and does not notice one that is missing: it is
-subscribed, and `zmq` of `/health` is `true`, as soon as it is connected
-to the address. A missing topic shows only as what the store then does
-not hear. Bitcoin Core writes a Unix socket `unix:/run/node/zmq.sock`
+A node that publishes a required topic nowhere is refused at the store's
+start, with the lines to add to its configuration file, in the node's
+syntax, on the address where it already publishes another topic, or on
+`tcp://127.0.0.1:28332`. For Bitcoin Core:
+
+```ini
+zmqpubhashblock=tcp://127.0.0.1:28332
+zmqpubhashtx=tcp://127.0.0.1:28332
+zmqpubsequence=tcp://127.0.0.1:28332
+```
+
+An address that listens on all interfaces (`0.0.0.0`, `*`) is reached on
+the loopback. Bitcoin Core writes a Unix socket `unix:/run/node/zmq.sock`
 and Bitcoin Cash Node `ipc:///run/node/zmq.sock`; the store takes both
 forms ([docs/node.md](docs/node.md), "Setting it up"). The socket has no
 password: keep it on the machine of the node and the store.
@@ -277,14 +336,14 @@ bootstrap from `Haskoin.Store.Bootstrap.Node`:
 
 ```ini
 # Bitcoin Core
-rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,sendrawtransaction
-rpcwhitelist=haskoin-bootstrap:getbestblockhash,getrpcinfo,gettxoutsetinfo
+rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getchainstates,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,getzmqnotifications,sendrawtransaction
+rpcwhitelist=haskoin-bootstrap:getbestblockhash,getblockchaininfo,getchainstates,getnetworkinfo,getrpcinfo,gettxoutsetinfo
 ```
 
 ```ini
 # Bitcoin Cash Node
-rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getdsprooflist,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,sendrawtransaction
-rpcwhitelist=haskoin-bootstrap:getbestblockhash,getrpcinfo,gettxoutsetinfo
+rpcwhitelist=haskoin-store:getbestblockhash,getblockchaininfo,getblockhash,getblockheader,getdsprooflist,getmempoolentry,getnetworkinfo,getrawmempool,getrawtransaction,getrpcinfo,getzmqnotifications,sendrawtransaction
+rpcwhitelist=haskoin-bootstrap:getbestblockhash,getblockchaininfo,getchainstates,getnetworkinfo,getrpcinfo,gettxoutsetinfo
 ```
 
 The lines cannot be split, as the node reads each on one line. A user that
@@ -508,12 +567,14 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `-n`, `--net` | `NET` | `bch` | Network: `btc`, `bch`, the testnets `btctest4`, `bchtest4`, `bchtest3` and `btctest` (Bitcoin testnet3, deprecated), or regtest `btcreg`, `bchreg` |
-| `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory |
-| `--node-rpc` | `NODE_RPC` | none: needed | JSON-RPC URL of the node to follow, such as `http://user:password@127.0.0.1:8332/`. The store takes the node's best chain and its mempool over it, unchecked, and publishes transactions through it ([The node](#the-node), [docs/node.md](docs/node.md)). Needed, with `--node-zmq` |
+| `-n`, `--net` | `NET` | the node's | Network: `btc`, `bch`, the testnets `btctest4`, `bchtest4`, `bchtest3` and `btctest` (Bitcoin testnet3, deprecated), or regtest `btcreg`, `bchreg`. Without it, the network of the node that the store follows, as the node says; with no node to follow, `btc`, the largest network, for the store's own node ([Running](#running)). Until 3.0.0 the default was `bch` |
+| `-d`, `--dir` | `DIR` | `~/.haskoin-store` | Data directory: a folder of each network in it |
+| `--node-rpc` | `NODE_RPC` | the user's node, or the store's own | JSON-RPC URL of the node to follow, such as `http://user:password@127.0.0.1:8332/`. The store takes the node's best chain and its mempool over it, unchecked, publishes transactions through it, and asks it where it publishes over ZeroMQ ([The node](#the-node), [docs/node.md](docs/node.md)). Without it, the node that `bitcoin-cli` would reach, or, when nothing runs there, the store's own |
 | `--node-rpc-socket` | `NODE_RPC_SOCKET` | none | Unix socket to send the requests of `--node-rpc` through, in place of the host and port of its URL; the URL still gives the user and password. Neither node listens on one itself: it is something that joins it to the node, such as socat |
-| `--node-zmq` | `NODE_ZMQ` | none: needed | Where the node of `--node-rpc` publishes over ZeroMQ, such as `tcp://127.0.0.1:28332` or `ipc:///run/node/zmq.sock` (`unix:/run/node/zmq.sock` is the same): the store hears of a transaction and of a block as the node takes them. The topics to publish there are in [The node](#the-node). Needed with `--node-rpc`, and needs it |
-| `--node-blocks` | `NODE_BLOCKS` | found from the node's log path | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, the folder beside the log that the node's `getrpcinfo` names. The store refuses to start if it cannot find or read the node's files, naming the folder that it tried |
+| `--node-blocks` | `NODE_BLOCKS` | the node's own | The `blocks` folder of the node, which the store reads in place, keeping no block files of its own ([Shared block files](#shared-block-files)). Without it, the folder of the configuration of the node found, or, for `--node-rpc`, the folder beside the log that the node's `getrpcinfo` names. The store refuses to start if it cannot find or read the node's files, naming the folder that it tried. Refused with the store's own node |
+| `--own-node` | `OWN_NODE` | off | Run the store's own node, and look for no node of the user's: for another network than the node of the machine. Refused with `--node-rpc` |
+| `--peer` | `PEERS` | none | `HOST`, `HOST:PORT`, `[IPV6]` or `[IPV6]:PORT`: a peer of the store's own node, which then connects to its peers alone and publishes no port. Repeat it for more; the variable takes several, apart by commas. Refused with a node of the user's, whose peers are its own ([docs/containers.md](docs/containers.md#peers-the-users-own-nodes-only)) |
+| | `NODE_RPC_USER`, `NODE_RPC_PASSWORD` | none | Both, or neither: publish the RPC of the store's own node on `127.0.0.1`, at the network's RPC port, for these credentials, for your own tools |
 | `--fold-depth` | `FOLD_DEPTH` | `144` | For a store started from a bootstrap: blocks the tip layer keeps above the settled files, the deepest reorganisation it follows; 100 at least ([docs/tip-layer.md](docs/tip-layer.md)) |
 | `--fold-every` | `FOLD_EVERY` | `6` | For a store started from a bootstrap: blocks that each fold moves into the settled files |
 
@@ -556,11 +617,17 @@ in containers. Booleans in variables accept `true`/`false`, `yes`/`no`,
 
 | Option | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `--redis-url` | `REDIS_URL` | `redis://localhost:6379` | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `unix:PATH` for a Redis on a Unix socket |
+| `--redis-url` | `REDIS_URL` | the Redis on port 6379, or the store's own | Redis of the fleet, which every store needs: its tip, mempool and xpub cache; `unix:PATH` for a Redis on a Unix socket. Without it, the Redis that answers on port 6379 of this machine; anything else there is an error; and when nothing listens there, the store's own Valkey ([docs/containers.md](docs/containers.md#which-redis-the-users-the-machines-or-its-own)) |
 | `--redis-max-xpubs` | `REDIS_MAX_XPUBS` | `10000` | Size of the xpub cache, at least 1; evicted by cost to index again and by use |
 
 Redis is how stores agree, and every store is a member of a fleet, even a
-fleet of one. Every key starts with `hs3:<network>:`.
+fleet of one. Every key starts with `hs3:<network>:`. A Redis that may
+evict keys with no expiry (`maxmemory-policy` `allkeys-lru`,
+`allkeys-lfu`, `allkeys-random`) is refused at the store's start,
+whatever its `maxmemory` is now: the store's keys have none, and would be
+dropped in silence. `noeviction`, the default, and the `volatile-`
+policies are taken. The store reads the policy with `INFO memory`, which
+an ACL user needs (`+info`, or the category `@dangerous` that holds it).
 
 - **The block** is the newest that every live store has. A request is
   answered from it, from the store's view of its database at that block.
@@ -2007,8 +2074,12 @@ and that the cache answers exactly like the database on every xpub endpoint.
   [podman-test](https://github.com/jprupp/podman-test), in a pod for each
   environment. The store reaches Valkey, the RPC of the node and its
   ZeroMQ messages through Unix sockets of the pod (`--redis-url unix:PATH`,
-  `--node-rpc-socket` and `--node-zmq ipc://PATH`), so the pod has no
-  network, and environments that run at once never meet.
+  `--node-rpc-socket`, and the node's socket of ZeroMQ given to the store
+  as the library takes it, `FollowNode`), so the pod has no network, and
+  environments that run at once never meet. The tests of the start
+  (`Haskoin.Store.StartSpec`) run the store's own containers, and a node
+  of the user's in a container whose files and sockets are at the same
+  paths inside as outside, with its RPC on a free port of `127.0.0.1`.
 - They are skipped if Podman cannot run containers, or if
   `PODMAN_TEST_SKIP` is set.
 - The first run builds the image `localhost/haskoin-store-test`, which needs

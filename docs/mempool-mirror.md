@@ -626,7 +626,7 @@ moment.
 ## In the store
 
 `Haskoin.Store.Mirror.Run` runs the machine in a store that follows a node
-(`--node-rpc` with `--node-zmq`), and `Haskoin.Store.Mirror.Node` makes its
+(by its RPC and its ZeroMQ sockets), and `Haskoin.Store.Mirror.Node` makes its
 calls. The runner decides nothing; it only turns what happens into inputs,
 and outputs into actions.
 

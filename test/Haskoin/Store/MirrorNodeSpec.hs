@@ -80,6 +80,7 @@ import Haskoin.Store.MempoolSpec
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Mirror.Run (runnerKeeps)
+import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Zmq
   ( Message (..),
     Notice (..),
@@ -242,11 +243,13 @@ expired kind bed = do
 lost :: NodeKind -> Bed -> IO ()
 lost kind bed = do
   roots <- fund bed 4
-  withDropper bed.node.zmq topic $ \address dropping ->
+  withDropper bed.node.zmq topic $ \path dropping ->
     withRamDir $ \dir -> do
       -- the first message of the topic that the proxy hears is dropped
       atomically (writeTVar dropping True)
-      withMemberOf (\c -> c {followZmq = Just address}) bed dir $ \_ server -> do
+      -- the topics of the node, heard through the proxy
+      let proxied = fmap (\(_, topics) -> (UnixEndpoint path, topics)) (zmqOf bed.node)
+      withMemberOf (\c -> c {follow = Just (followHearing proxied bed.node)}) bed dir $ \_ server -> do
         case roots of
           [a, b, c, d] -> do
             -- linked first, so that the node publishes after the
@@ -628,7 +631,7 @@ withTwoNodes kind go = do
 -- says, and writes each body again as the node wrote it. It speaks to the
 -- store as a publisher of ZMTP 3.0 speaks: a greeting each way, the
 -- command @READY@ each way, then frames.
-withDropper :: String -> ByteString -> (String -> TVar Bool -> IO a) -> IO a
+withDropper :: String -> ByteString -> (FilePath -> TVar Bool -> IO a) -> IO a
 withDropper upstream topic go = withRamDir $ \dir -> do
   address <- either (fail . T.unpack) return (parseZmqAddress (T.pack upstream))
   dropping <- newTVarIO False
@@ -637,7 +640,7 @@ withDropper upstream topic go = withRamDir $ \dir -> do
     bind listener (SockAddrUnix path)
     listen listener 4
     withAsync (forever (accept listener >>= \(c, _) -> serve address dropping c)) $ \_ ->
-      go ("ipc://" <> path) dropping
+      go path dropping
   where
     serve address dropping c = flip finally (close c) . void . tryAny $ do
       sendAll c greeting

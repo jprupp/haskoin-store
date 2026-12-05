@@ -33,6 +33,10 @@ module Haskoin.Store.Integration.Node
     strangerContainer,
     nodeOf,
     nodeAt,
+    followOf,
+    followReading,
+    followHearing,
+    zmqOf,
     freezeNode,
     thawNode,
     nodeNetwork,
@@ -68,7 +72,12 @@ import Haskoin (Network, bchRegTest, btcRegTest)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
 import Haskoin.Store.Node.Rpc (bootstrapMethods, followMethods)
+import Data.List.NonEmpty (NonEmpty (..))
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
+import Haskoin.Bitcoind.Zmq (Topic (..))
+import Haskoin.Store.Manager.Config (FollowNode (..))
+import Haskoin.Store.Manager.Config qualified as Follow
 import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), call, describeRpcError, password, rawMethod)
 import Haskoin.Bitcoind.Rpc qualified as Rpc
 import System.FilePath (takeDirectory, (</>))
@@ -106,6 +115,8 @@ data Node = Node
     -- | where the node publishes what it takes over ZeroMQ, as the
     -- address that a subscriber is given: @ipc:\/\/PATH@
     zmq :: !String,
+    -- | that socket's path
+    zmqSocket :: !FilePath,
     -- | the node's blocks folder, as this machine sees it: the data
     -- directory of the node is in the folder of its pod, which the tests
     -- read, so that a store reads the node's block files where they are,
@@ -135,12 +146,45 @@ nodeAt i kind p = do
             },
         peer = "unix:" <> p2pSocket,
         zmq = "ipc://" <> zmqSocket,
+        zmqSocket,
         blocks = takeDirectory rpcSocket </> dataFolder i </> "regtest" </> "blocks"
       }
   where
     socketOf e = case address p e of
       UnixSocket path -> return path
       a -> fail ("The endpoint " <> e <> " of the node is not a socket: " <> show a)
+
+-- | The node as a store follows it ('Haskoin.Store.FollowNode'): its RPC,
+-- its socket of ZeroMQ given, so that the store asks the node nothing of
+-- where it publishes, and its blocks folder.
+followOf :: Node -> FollowNode
+followOf n =
+  FollowNode
+    { rpc = n.rpcConfig,
+      zmq = Just (zmqOf n),
+      configFile = Nothing,
+      blocks = Just n.blocks,
+      embedded = False
+    }
+
+-- | 'followOf', with the node's block files read in another folder.
+followReading :: FilePath -> Node -> FollowNode
+followReading folder n = setBlocks (followOf n)
+  where
+    setBlocks :: FollowNode -> FollowNode
+    setBlocks f = f {Follow.blocks = Just folder}
+
+-- | 'followOf', with its topics heard at other addresses.
+followHearing :: NonEmpty (Bitcoind.Endpoint, [Topic]) -> Node -> FollowNode
+followHearing addresses n = setZmq (followOf n)
+  where
+    setZmq :: FollowNode -> FollowNode
+    setZmq f = f {Follow.zmq = Just addresses}
+
+-- | Where a node of the tests publishes, with every topic that a store
+-- hears: the node publishes all of its own at its one socket.
+zmqOf :: Node -> NonEmpty (Bitcoind.Endpoint, [Topic])
+zmqOf n = (UnixEndpoint n.zmqSocket, [HashBlock, HashTx, Sequence, HashDs]) :| []
 
 -- | Stop node number @i@ of a pod in its tracks, with @SIGSTOP@ sent from
 -- outside its container: the node is the first process of the container,
@@ -176,7 +220,7 @@ dataFolder i = "chain" <> suffix i
 
 -- | Container of a regtest node, from the test image
 -- ("Haskoin.Store.Integration.Image"): its data directory is in the folder
--- of its pod, where the tests read its block files ('blocks'), it may use
+-- of its pod, where the tests read its block files (@blocks@), it may use
 -- 1 GiB of memory, and its caches and mempool are kept small. A shell
 -- makes the data directory, which the nodes do not make themselves, and
 -- gives way to the node, which is then the first process of the

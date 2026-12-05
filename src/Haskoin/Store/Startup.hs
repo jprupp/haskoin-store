@@ -54,6 +54,7 @@ module Haskoin.Store.Startup
     -- * Redis
     connectRedis,
     redisConnectInfo,
+    evictionProblem,
     redisProblem,
 
     -- * Files and directories
@@ -131,7 +132,8 @@ redisConnectInfo = \case
 -- come back as @PONG@. Throws a t'StartupError' that says what went wrong:
 -- the URL is not one of Redis, nothing listens there, the name of the host
 -- is unknown, Redis wants a password or another one, or it does not answer
--- within five seconds.
+-- within five seconds, or it may evict the store's keys
+-- ('evictionProblem').
 --
 -- The check of the answer is the point: @checkedConnect@ of hedis only
 -- makes sure that a reply came, and a Redis that wants a password replies
@@ -151,7 +153,23 @@ connectRedis url = do
   case answer of
     Nothing ->
       failWith ["Redis at", shown, "did not answer within five seconds.", redisHint]
-    Just (Right R.Pong) -> return conn
+    Just (Right R.Pong) -> do
+      -- a server that may evict the pool's keys is refused before use
+      memory <- try (timeout 6000000 (R.runRedis conn (R.sendRequest ["INFO", "memory"])))
+      case memory of
+        Right (Just (Right text)) ->
+          either (failWith . (["Redis at", shown] <>) . pure) (const (return conn)) (evictionProblem text)
+        Right (Just (Left reply)) ->
+          failWith
+            [ "Redis at",
+              shown,
+              "refused INFO memory:",
+              replyText reply <> ".",
+              "The store reads it to make sure that the server never evicts a key of the store's:",
+              "let the store's user run INFO (the ACL category @dangerous holds it)."
+            ]
+        Right Nothing -> failWith ["Redis at", shown, "did not answer INFO memory within five seconds.", redisHint]
+        Left e -> failed e
     Just (Right other) ->
       failWith ["Redis at", shown, "answered a ping with", T.pack (show other) <> ".", redisHint]
     Just (Left reply) -> replied reply
@@ -205,6 +223,43 @@ connectRedis url = do
           failWith ["Redis at", shown, "answered with an error:", msg <> ".", redisHint]
       where
         msg = replyText reply
+
+-- | Why the store cannot use a Redis whose @INFO memory@ says this, if
+-- it cannot: a server that may evict a key that has no expiry. The
+-- store's keys have none, and the shared mempool and the cache of xpubs
+-- would lose keys in silence, which the store sees only when the whole
+-- pool is gone ("Haskoin.Store.Fleet.Member"). Such are the policies
+-- @allkeys-lru@, @allkeys-lfu@ and @allkeys-random@ (and any other
+-- @allkeys-@ of a later release). They are refused whatever @maxmemory@
+-- is now, also @0@, no bound: a bound set later, by @CONFIG SET@, would
+-- start the evictions while the store runs, and nothing tells it. The
+-- @volatile-@ policies evict only keys with an expiry, and with none
+-- they refuse writes as @noeviction@ does: the store sees the error.
+-- A text without the policy is refused too: nothing then says what the
+-- server does.
+evictionProblem :: C.ByteString -> Either Text ()
+evictionProblem info = case policies of
+  [] ->
+    Left
+      "does not say its maxmemory-policy in INFO memory, \
+      \so nothing says that it never evicts a key of the store's."
+  policy : _
+    | "allkeys-" `T.isPrefixOf` policy ->
+        Left . T.unwords $
+          [ "has the maxmemory-policy",
+            policy <> ",",
+            "which lets it evict any key when it is full, the keys of the shared mempool and of the xpub cache",
+            "among them, with nothing to say so. Set the policy to noeviction (maxmemory-policy noeviction",
+            "in its configuration, or CONFIG SET maxmemory-policy noeviction), or a volatile- policy,",
+            "or give the store another Redis with --redis-url."
+          ]
+    | otherwise -> Right ()
+  where
+    policies =
+      [ T.strip (T.pack (C.unpack v))
+      | l <- C.lines info,
+        Just v <- [C.stripPrefix "maxmemory_policy:" l]
+      ]
 
 -- | The text of a reply of Redis, for a message.
 replyText :: R.Reply -> Text

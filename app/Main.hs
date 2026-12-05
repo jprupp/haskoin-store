@@ -6,7 +6,7 @@ module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
-import Control.Exception (SomeException, fromException, handle, throwIO)
+import Control.Exception (SomeException, displayException, fromException, handle, throwIO)
 import Control.Monad (when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
@@ -14,6 +14,7 @@ import Data.List (intercalate)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import Data.String.Conversions (cs)
+import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Conc (getNumProcessors)
 import Haskoin
@@ -24,7 +25,9 @@ import Haskoin
 import Haskoin.Store.Mirror qualified as Mirror
 import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
 import Haskoin.Store
-  ( Store (..),
+  ( FollowNode (..),
+    Store (..),
+    StoreClocks (..),
     StoreConfig (..),
     defaultClocks,
     SettledConfig (..),
@@ -39,10 +42,14 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Bitcoind.Zmq (parseZmqAddress)
+import Haskoin.Bitcoind.Local (currentEnvironment)
+import Haskoin.Store.Container.Node (RpcCredentials (..), parsePeer)
+import Haskoin.Store.Container.RedisChoice (redisPort)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
+import Haskoin.Store.Start (ContainerStopped, StartConfig (..), Started (..), StoreLocked, withStart)
 import Haskoin.Store.Runtime (runtimeMetrics)
-import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
+import Haskoin.Store.Startup (StartupError (..), checkReadable)
 import Haskoin.Store.Web.Listen (parseMode, systemdSocket, withUnixSocket)
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import NQE (receive, withSubscription)
@@ -54,6 +61,8 @@ import Options.Applicative
     execParser,
     flag,
     fullDesc,
+    many,
+    optional,
     header,
     help,
     helper,
@@ -108,13 +117,15 @@ data Config = Config
     port :: !Int,
     socketPath :: !FilePath,
     socketMode :: !FileMode,
-    net :: !String,
+    -- | the network, or none: then that of the node that the store
+    -- follows, or the default of "Haskoin.Store.Resolve"
+    net :: !(Maybe String),
     version :: !Bool,
     debug :: !Bool,
     maxPendingTxs :: !Int,
     maxLaggingBlocks :: !Int,
     webLimits :: !WebLimits,
-    redisURL :: !String,
+    redisURL :: !(Maybe String),
     redisMaxXPubs :: !Int,
     xpubWorkers :: !Int,
     xpubWait :: !Int,
@@ -136,8 +147,11 @@ data Config = Config
     accessLog :: !Bool,
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
-    nodeZmq :: !String,
     nodeBlocks :: !String,
+    ownNode :: !Bool,
+    peers :: ![String],
+    nodeRpcUser :: !(Maybe String),
+    nodeRpcPassword :: !(Maybe String),
     tlsCert :: !String,
     tlsKey :: !String,
     bloom :: !Bool,
@@ -169,7 +183,7 @@ defConfig = do
   socketMode <-
     env "SOCKET_MODE" 0o660 parseMode
   net <-
-    env "NET" "bch" pure
+    lookupEnv "NET"
   debug <-
     env "DEBUG" False parseBool
   maxPendingTxs <-
@@ -179,7 +193,7 @@ defConfig = do
   webLimits <-
     getWebLimits
   redisURL <-
-    env "REDIS_URL" "redis://localhost:6379" pure
+    lookupEnv "REDIS_URL"
   redisMaxXPubs <-
     env "REDIS_MAX_XPUBS" 10000 readMaybe
   xpubWorkers <-
@@ -222,10 +236,17 @@ defConfig = do
     env "NODE_RPC" "" pure
   nodeRpcSocket <-
     env "NODE_RPC_SOCKET" "" pure
-  nodeZmq <-
-    env "NODE_ZMQ" "" pure
   nodeBlocks <-
     env "NODE_BLOCKS" "" pure
+  ownNode <-
+    env "OWN_NODE" False parseBool
+  -- several, apart by commas or spaces
+  peers <-
+    maybe [] (words . map (\ch -> if ch == ',' then ' ' else ch)) <$> lookupEnv "PEERS"
+  nodeRpcUser <-
+    lookupEnv "NODE_RPC_USER"
+  nodeRpcPassword <-
+    lookupEnv "NODE_RPC_PASSWORD"
   bloom <-
     env "BLOOM" True parseBool
   noWeb <-
@@ -357,13 +378,17 @@ config c = do
         <> showDefaultWith (\m -> '0' : showOct m "")
         <> value c.socketMode
   net <-
-    strOption $
+    fmap (maybe c.net Just) . optional . strOption $
       metavar netNames
         <> long "net"
         <> short 'n'
-        <> helpEnv "NET" "Network to connect to"
-        <> showDefault
-        <> value c.net
+        <> helpEnv
+          "NET"
+          ( unwords
+              [ "Network to index. Without it, that of the node that the store follows, as the node says;",
+                "with no node to follow, the store's own node runs btc, the largest network"
+              ]
+          )
   version <-
     switch $
       long "version"
@@ -508,12 +533,16 @@ config c = do
           <> value c.webLimits.requestWait
     return WebLimits {..}
   redisURL <-
-    strOption $
+    fmap (maybe c.redisURL Just) . optional . strOption $
       metavar "URL"
         <> long "redis-url"
-        <> helpEnv "REDIS_URL" "Redis of the fleet: its tip, mempool and xpub cache"
-        <> showDefault
-        <> value c.redisURL
+        <> helpEnv
+          "REDIS_URL"
+          ( unwords
+              [ "Redis of the fleet: its tip, mempool and xpub cache. Without it, the Redis that answers on",
+                "port 6379 of this machine, or, when nothing listens there, the store's own Valkey in Podman"
+              ]
+          )
   redisMaxXPubs <-
     option auto $
       metavar "COUNT"
@@ -639,8 +668,10 @@ config c = do
         <> helpEnv
           "NODE_RPC"
           ( unwords
-              [ "Follow this full node over its JSON-RPC: take its best chain and its mempool, unchecked,",
-                "and publish transactions through it. Needed, with --node-zmq"
+              [ "Follow this full node over its JSON-RPC, http://USER:PASSWORD@HOST:PORT/: take its best chain",
+                "and its mempool, unchecked, and publish transactions through it. It must run on this machine,",
+                "with files that the store can read, and publish over ZeroMQ: the store asks it where. Without",
+                "it, the store follows the node that bitcoin-cli would reach, or runs its own"
               ]
           )
         <> value c.nodeRpc
@@ -652,19 +683,6 @@ config c = do
           "NODE_RPC_SOCKET"
           "Send the requests of --node-rpc through this Unix socket, in place of the host and port of its URL"
         <> value c.nodeRpcSocket
-  nodeZmq <-
-    strOption $
-      metavar "ADDRESS"
-        <> long "node-zmq"
-        <> helpEnv
-          "NODE_ZMQ"
-          ( unwords
-              [ "Where the node of --node-rpc publishes over ZeroMQ (its -zmqpubhashtx and -zmqpubhashblock),",
-                "such as tcp://127.0.0.1:28332 or ipc:///run/node/zmq.sock: the store hears of a transaction",
-                "and of a block as the node takes them. Needed with --node-rpc, and needs it"
-              ]
-          )
-        <> value c.nodeZmq
   nodeBlocks <-
     strOption $
       metavar "DIR"
@@ -672,13 +690,34 @@ config c = do
         <> helpEnv
           "NODE_BLOCKS"
           ( unwords
-              [ "The blocks folder of the node of --node-rpc, which the store reads in place: it keeps no",
-                "block files of its own and writes none. Without it, the folder is found by the node's log",
-                "path. The node must run on this machine, and the store refuses to start if it cannot read",
-                "the node's files"
+              [ "The blocks folder of the node that the store follows, which the store reads in place: it keeps no",
+                "block files of its own and writes none. Without it, the folder of the node's configuration,",
+                "or that of its log path. The store refuses to start if it cannot read the node's files"
               ]
           )
         <> value c.nodeBlocks
+  ownNode <-
+    flag c.ownNode True $
+      long "own-node"
+        <> helpEnv
+          "OWN_NODE"
+          ( unwords
+              [ "Run the store's own node in Podman, and look for no node of the user's: for a network other",
+                "than that of the node that runs in the default data directory"
+              ]
+          )
+  peers <-
+    fmap (\given -> if null given then c.peers else given) . many . strOption $
+      metavar "HOST[:PORT]"
+        <> long "peer"
+        <> helpEnv
+          "PEERS"
+          ( unwords
+              [ "A peer of the store's own node, which then connects to its peers alone, finds no other and",
+                "takes no connection: no port of the machine is published. Repeat it for more; the variable",
+                "takes several, apart by commas. Refused with a node of the user's, whose peers are its own"
+              ]
+          )
   tlsCert <-
     strOption $
       metavar "FILE"
@@ -755,6 +794,8 @@ config c = do
   pure
     Config
       { bloom = c.bloom && not noBloom,
+        nodeRpcUser = c.nodeRpcUser,
+        nodeRpcPassword = c.nodeRpcPassword,
         ..
       }
 
@@ -765,15 +806,15 @@ networkReader s =
     Just net -> Right net
     Nothing -> Left ("--net " <> s <> ": unknown network; use one of " <> intercalate ", " (map (.name) allNets))
 
--- | Parse the command line and run the store. The store follows a node,
--- and needs its RPC and its ZeroMQ socket (@--node-rpc@ with @--node-zmq@):
--- without them it refuses to start
--- ('Haskoin.Store.Manager.Node.nodeMode').
+-- | Parse the command line and run the store. What the store follows and
+-- where it keeps its fleet's data is found or started at its start
+-- ("Haskoin.Store.Start"): with no argument at all, the user's node and
+-- Redis if they run, else its own in Podman.
 --
 -- A mistake of configuration, or something that the store needs and does
--- not find (Redis, a free port, a database that no other store holds), is
--- printed as one message that says what to do, and the program exits with
--- status 1 ("Haskoin.Store.Startup").
+-- not find (a node, Redis, a free port, a database that no other store
+-- holds), is printed as one message that says what to do, and the program
+-- exits with status 1 ("Haskoin.Store.Startup").
 main :: IO ()
 main = handle startupError $ do
   c <- execParser . opts =<< defConfig
@@ -783,32 +824,6 @@ main = handle startupError $ do
   -- the cache of xpubs cannot be turned off: its size is all that is set
   when (c.redisMaxXPubs < 1) $
     misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be at least 1"
-  -- the store follows a node: until it can run one of its own, it needs
-  -- one to follow
-  when (null c.nodeRpc && null c.nodeZmq) $
-    misconfigured . T.unwords $
-      [ "The store follows a node, and needs its RPC (--node-rpc or NODE_RPC)",
-        "and its ZeroMQ socket (--node-zmq or NODE_ZMQ): give both"
-      ]
-  -- the ZeroMQ socket announces, and what it announces is fetched over
-  -- the RPC: a store follows a node by both
-  when (not (null c.nodeZmq) && null c.nodeRpc) $
-    misconfigured . T.unwords $
-      [ "--node-zmq (or NODE_ZMQ) needs --node-rpc (or NODE_RPC):",
-        "what the node publishes is fetched over its RPC"
-      ]
-  when (not (null c.nodeRpc) && null c.nodeZmq) $
-    misconfigured . T.unwords $
-      [ "--node-rpc (or NODE_RPC) needs --node-zmq (or NODE_ZMQ):",
-        "the store follows a node by what it publishes, and asks nothing on a clock"
-      ]
-  when (not (null c.nodeZmq)) $
-    either misconfigured (const (return ())) (parseZmqAddress (T.pack c.nodeZmq))
-  -- the URL of the RPC holds its password: what is wrong with it is said
-  -- without it
-  when (not (null c.nodeRpc)) $
-    either misconfigured (const (return ())) $
-      parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
@@ -819,16 +834,17 @@ main = handle startupError $ do
     misconfigured = throwIO . StartupError
     -- also from a thread linked to this one, which wraps what it throws
     startupError e = case startupOf e of
-      Just (StartupError msg) -> do
-        hPutStrLn stderr ("haskoin-store: " <> T.unpack msg)
+      Just msg -> do
+        hPutStrLn stderr ("haskoin-store: " <> msg)
         exitWith (ExitFailure 1)
       Nothing -> throwIO e
-    startupOf :: SomeException -> Maybe StartupError
-    startupOf e = case fromException e of
-      Just s -> Just s
-      Nothing -> case fromException e of
-        Just (ExceptionInLinkedThread _ inner) -> startupOf inner
-        Nothing -> Nothing
+    startupOf :: SomeException -> Maybe String
+    startupOf e
+      | Just (StartupError msg) <- fromException e = Just (T.unpack msg)
+      | Just (s :: StoreLocked) <- fromException e = Just (displayException s)
+      | Just (s :: ContainerStopped) <- fromException e = Just (displayException s)
+      | Just (ExceptionInLinkedThread _ inner) <- fromException e = startupOf inner
+      | otherwise = Nothing
     opts c =
       info (helper <*> config c) $
         fullDesc
@@ -836,38 +852,78 @@ main = handle startupError $ do
           <> Options.Applicative.header
             ("haskoin-store version " <> haskoinStoreVersion)
 
--- | Run the store with the web server, or without it if disabled, until killed.
--- Data goes in a directory named after the network inside the data directory.
+-- | What the user gave that decides what the store follows, from the
+-- command line: each value checked, with what is wrong said in words.
+givenOf :: Config -> Either Text Given
+givenOf c = do
+  network <- case c.net of
+    Nothing -> Right Nothing
+    Just name -> do
+      net <- either (Left . T.pack) Right (networkReader name)
+      maybe (Left ("--net " <> T.pack name <> ": no node of the store runs that network")) (Right . Just) $
+        nodeNetworkFor net
+  node <-
+    if null c.nodeRpc
+      then Right Nothing
+      else Just <$> parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
+  peers <- mapM (either (Left . T.pack . show) Right . parsePeer . T.pack) c.peers
+  Right Given {network, node, ownNode = c.ownNode, peers}
+
+-- | The credentials of the user's tools on the RPC of the store's own
+-- node: both variables, or neither.
+publishedOf :: Config -> Either Text (Maybe RpcCredentials)
+publishedOf c = case (c.nodeRpcUser, c.nodeRpcPassword) of
+  (Nothing, Nothing) -> Right Nothing
+  (Just user, Just pass)
+    | null user || null pass -> Left "NODE_RPC_USER and NODE_RPC_PASSWORD must not be empty"
+    | otherwise -> Right (Just RpcCredentials {user = T.pack user, password = T.pack pass})
+  _ -> Left "NODE_RPC_USER and NODE_RPC_PASSWORD go together: set both, or neither"
+
+-- | Run the store with the web server, or without it if disabled, until
+-- killed, on what its start found or started. Its data goes in a folder of
+-- the data directory named after the network.
 run :: Config -> IO ()
 run cfg =
   withLogger level $ \logger -> do
-    net <- either (throwIO . StartupError . T.pack) return $ networkReader cfg.net
-    with_stats logger net $ \stats -> do
-      let dir = cfg.dir </> net.name
-      logInfo (withSource "haskoin-store" logger) $
-        "Creating working directory (if not found): " <> cs dir
-      makeDataDirectory dir
-      run_store logger net stats dir $ \store ->
-        if cfg.noWeb
-          then withSubscription store.pub $ \sub ->
-            loopForever (receive sub)
-          else run_web logger stats store
+    given <- either (throwIO . StartupError) return (givenOf cfg)
+    published <- either (throwIO . StartupError) return (publishedOf cfg)
+    environment <- currentEnvironment
+    let start =
+          StartConfig
+            { given,
+              redisUrl = T.pack <$> cfg.redisURL,
+              redisPort = redisPort,
+              environment,
+              dir = cfg.dir,
+              nodeBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
+              p2pPort = Nothing,
+              rpcPublished = published,
+              rpcWait = defaultClocks.rpcWait,
+              logger
+            }
+    withStart start $ \started ->
+      with_stats logger started.network $ \stats ->
+        run_store logger started stats $ \store ->
+          if cfg.noWeb
+            then withSubscription store.pub $ \sub ->
+              loopForever (receive sub)
+            else run_web logger stats started store
   where
-    run_store logger net stats dir =
+    run_store logger started stats =
       withStore
         StoreConfig
-          { db = dir </> "db",
+          { db = started.folder </> "db",
             -- where haskoin-store-bootstrap leaves the settled files
             settled =
               Just
                 SettledConfig
-                  { folder = dir </> "settled",
+                  { folder = started.folder </> "settled",
                     depth = cfg.foldDepth,
                     every = cfg.foldEvery,
                     joinAt = defaultJoinAt
                   },
-            net = net,
-            redis = Just cfg.redisURL,
+            net = started.network,
+            redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,
             initGap = cfg.webLimits.xpubGapInit,
             redisMaxXPubs = cfg.redisMaxXPubs,
@@ -882,10 +938,7 @@ run cfg =
                       }
                 },
             mirrorRoom = Mirror.defaultRoom,
-            followRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
-            followRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
-            followZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
-            followBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
+            follow = Just started.follow,
             clocks = defaultClocks,
             stats = stats,
             bloom = cfg.bloom,
@@ -905,7 +958,7 @@ run cfg =
                 else Nothing,
             logger = logger
           }
-    run_web logger stats store = do
+    run_web logger stats started store = do
       activated <- systemdSocket
       case activated of
         Just sock -> do
@@ -933,8 +986,7 @@ run cfg =
               noBlockchainInfo = cfg.noBlockchainInfo,
               healthCheckInterval = cfg.healthCheckInterval,
               accessLog = cfg.accessLog,
-              nodeRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
-              nodeRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
+              nodeRpc = Just started.follow.rpc,
               -- both or neither, which 'main' checked
               tls = case (cfg.tlsCert, cfg.tlsKey) of
                 ("", _) -> Nothing

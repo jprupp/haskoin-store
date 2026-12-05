@@ -253,8 +253,8 @@ import Haskoin.Store.Fleet.Redis (FleetEvent (..))
 import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Manager
 import Haskoin.Store.NodeHealth (HealthReads (..))
-import Haskoin.Store.Node.Rpc (describeCallFailure, parseRpcUrl, rpcServerTimeout)
-import Haskoin.Store.Startup (StartupError (..), explainListen, redisProblem)
+import Haskoin.Store.Node.Rpc (describeCallFailure, rpcServerTimeout)
+import Haskoin.Store.Startup (explainListen, redisProblem)
 import Haskoin.Store.Web.Admission
   ( Admission,
     Aside (..),
@@ -476,15 +476,11 @@ data WebConfig = WebConfig
     healthCheckInterval :: !Int,
     -- | log every request, at the level of information ('logIt')
     accessLog :: !Bool,
-    -- | URL of the JSON-RPC interface of the node that the store follows,
-    -- with its user and password, to publish transactions through
-    -- (@sendNode@). The store has it too ('Haskoin.Store.StoreConfig');
-    -- 'Nothing' only in a test of the server, which then publishes
-    -- nothing.
-    nodeRpc :: !(Maybe String),
-    -- | a Unix socket to send the requests of 'nodeRpc' through, in place of
-    -- the host and port of its URL, which are not used then
-    nodeRpcSocket :: !(Maybe FilePath),
+    -- | the JSON-RPC of the node that the store follows, with its
+    -- credentials, to publish transactions through (@sendNode@). The store
+    -- has it too ('Haskoin.Store.FollowNode'); 'Nothing' only in a test of
+    -- the server, which then publishes nothing.
+    nodeRpc :: !(Maybe RpcConfig),
     -- | a certificate and its private key, in files in PEM format, to
     -- serve HTTPS instead of HTTP; 'Nothing' for HTTP, which is the
     -- default
@@ -503,8 +499,7 @@ data WebState = WebState
     metrics :: !(Maybe WebMetrics),
     -- | HTTP session for price requests
     session :: !Wreq.Session,
-    -- | the RPC of the node, from 'nodeRpc' and 'nodeRpcSocket'
-    -- ('Haskoin.Store.Node.Rpc.parseRpcUrl'), to publish through
+    -- | the RPC of the node ('nodeRpc'), to publish through
     nodeRpcConfig :: !(Maybe RpcConfig),
     -- | result of the latest health check
     health :: !(TVar HealthCheck),
@@ -785,9 +780,7 @@ serveWeb config serve = do
   ticker <- newTVarIO HashMap.empty
   metrics <- mapM createMetrics config.stats
   session <- Wreq.Session.newAPISession
-  nodeRpcConfig <-
-    forM config.nodeRpc $ \url ->
-      either (throwIO . StartupError) return (parseRpcUrl url config.nodeRpcSocket)
+  let nodeRpcConfig = config.nodeRpc
   first <- runHealthCheck
   health <- newTVarIO first
   -- A member of a fleet takes no turn before its store is known to be
@@ -3939,7 +3932,7 @@ handleHealth st _ =
 blockHealthCheck :: WebConfig -> IO BlockHealth
 blockHealthCheck cfg = do
   let db = cfg.store.db
-  headers <- (.height) <$> cfg.store.chainView.best
+  headers <- Just . (.height) <$> cfg.store.chainView.best
   blocks <-
     Q.getBestBlock db >>= \case
       Nothing -> return 0
@@ -4369,7 +4362,9 @@ logIt logger access slow app req respond = do
 ailments :: HealthCheck -> Text
 ailments h =
   T.intercalate ", " . concat $
-    [ [shown (h.blocks.headers - h.blocks.blocks) <> " blocks behind the headers" | not (isOK h.blocks)],
+    [ [ maybe "its best header not known yet" behind h.blocks.headers
+      | not (isOK h.blocks)
+      ],
       [shown h.lastBlock.age <> " seconds since the last block" | not (isOK h.lastBlock)],
       ["its node's RPC does not answer" | Just n <- [h.node], not n.rpc],
       ["its node's ZeroMQ messages do not arrive" | Just n <- [h.node], not n.zmq],
@@ -4379,6 +4374,7 @@ ailments h =
   where
     shown :: (Show a) => a -> Text
     shown = cs . show
+    behind hd = shown (hd - h.blocks.blocks) <> " blocks behind the headers"
 
 -- | Describe a request for logs.
 fmtReq :: Request -> Text

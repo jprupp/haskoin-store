@@ -260,13 +260,9 @@ storeConfig net dir redis logger cache buffer =
       redisMaxXPubs = 10000,
       xpubs = defaultXPubConfig,
       clocks = defaultClocks,
-      followRpc = Nothing,
-      followRpcSocket = Nothing,
-      followZmq = Nothing,
+      follow = Nothing,
       -- no mirror runs: the store has no node
       mirrorRoom = Mirror.defaultRoom,
-      -- the server writes its blocks itself, and gives their places
-      followBlocks = Nothing,
       stats = Nothing,
       bloom = True,
       maxOpenFiles = Nothing,
@@ -299,7 +295,6 @@ webConfig store port =
       accessLog = False,
       tls = Nothing,
       nodeRpc = Nothing,
-      nodeRpcSocket = Nothing,
       logger = quiet
     }
 
