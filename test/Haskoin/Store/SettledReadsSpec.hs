@@ -3,7 +3,12 @@
 --
 -- * the searches of a block by time, which read the headers of the table
 --   of blocks in memory, and read whole blocks from the node's files
---   before ('oldChainView');
+--   before ('oldView');
+-- * the balances of many addresses, the settled ones looked up several
+--   at once and the deltas of the tip layer read together, and before
+--   one address after the other ('oldBalances');
+-- * the unspent outputs of the database read together, which were read
+--   one by one.
 --
 -- The store of the tests is a bootstrap of the regtest chain of the test
 -- data with a margin of 125 blocks, which then imports the blocks above
@@ -18,13 +23,23 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
 import Data.Set qualified as Set
 import Data.Word (Word32)
+import Data.ByteString qualified as B
+import Data.Containers.ListUtils (nubOrd)
+import Data.Maybe (fromMaybe)
 import Haskoin
-  ( Block (..),
+  ( Address (..),
+    Block (..),
     BlockHash,
     BlockHeader (..),
     BlockHeight,
+    OutPoint (..),
+    Tx (..),
+    TxOut (..),
     btcRegTest,
     headerHash,
+    ripemd160,
+    scriptToAddressBS,
+    txHash,
   )
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockNode (BlockNode (..), headerWork)
@@ -32,7 +47,7 @@ import Haskoin.Store.Bootstrap (Settings (..), bootstrap, describeFailure)
 import Haskoin.Store.Bootstrap.Model (chainOf, placesOf, stillFolder)
 import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..))
 import Haskoin.Store.Common (StoreRead (..))
-import Haskoin.Store.Data (BlockData (..), UnixTime)
+import Haskoin.Store.Data (Balance, BlockData (..), UnixTime, zeroBalance)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (emptyPool)
 import Haskoin.Store.Database.Query.Settled (layeredHeader, layeredRead)
@@ -57,6 +72,7 @@ import Test.QuickCheck
     ioProperty,
     listOf1,
     property,
+    shuffle,
     sublistOf,
     (===),
   )
@@ -70,7 +86,9 @@ data Store = Store
     -- | the fold height
     fold :: BlockHeight,
     -- | the height of the best block
-    best :: BlockHeight
+    best :: BlockHeight,
+    -- | the blocks of the chain, by height
+    chain :: [(BlockHeight, Block)]
   }
 
 spec :: Spec
@@ -105,6 +123,52 @@ spec = do
           old <- try (answers (oldStoreView s.db) questions)
           pure (new, old :: Either SomeException [Answer])
         (new == expected, either (const True) (const False) old) `shouldBe` (True, True)
+
+    describe "the balances of many addresses" $
+      modifyMaxSuccess (const 30) . it "are those of each address alone" $ \s ->
+        property . forAll (someAddresses s) $ \as -> ioProperty $ do
+          q <- layeredRead s.db emptyPool
+          new <- q.getBalances as
+          old <- oldBalances q as
+          pure (new === old)
+    describe "the unspent outputs of the database, read together" $
+      modifyMaxSuccess (const 30) . it "are those read one by one" $ \s ->
+        property . forAll (someOutpoints s) $ \ps -> ioProperty $ do
+          new <- Q.getUnspents s.db ps
+          old <- mapM (Q.getUnspent s.db) ps
+          pure (new === old)
+
+-------------------------------------------------------------------------------
+-- Balances and unspent outputs
+-------------------------------------------------------------------------------
+
+-- | The balances of addresses as they were read: the settled balance and
+-- the delta of the tip layer of each in turn, then the pool, which is
+-- what the balance of one address is ('getBalance'), unchanged. The
+-- oracle of the tests.
+oldBalances :: StoreRead -> [Address] -> IO [Balance]
+oldBalances q = mapM (\a -> fromMaybe (zeroBalance a) <$> q.getBalance a)
+
+-- | Addresses of the chain, paid in settled blocks, in the tip layer or
+-- both, in any order and some twice, with addresses of no block.
+someAddresses :: Store -> Gen [Address]
+someAddresses s = do
+  let paid = nubOrd [a | (_, b) <- s.chain, tx <- b.txs, o <- tx.outputs, Right a <- [scriptToAddressBS btcRegTest o.script]]
+      never = [PubKeyAddress (ripemd160 (B.singleton n)) | n <- [1 .. 20]]
+  some <- sublistOf paid
+  again <- sublistOf some
+  others <- sublistOf never
+  shuffle (take 300 some <> take 20 again <> others)
+
+-- | Outputs of the chain, settled, made in the tip layer, spent there or
+-- not, and outputs of no transaction, in any order.
+someOutpoints :: Store -> Gen [OutPoint]
+someOutpoints s = do
+  let outs = [OutPoint (txHash tx) (fromIntegral i) | (_, b) <- s.chain, tx <- b.txs, (i, _) <- zip [0 :: Int ..] tx.outputs]
+      none = [OutPoint (txHash tx) 999 | (_, b) <- take 5 s.chain, tx <- b.txs]
+  some <- sublistOf outs
+  others <- sublistOf none
+  shuffle (take 400 some <> others)
 
 -------------------------------------------------------------------------------
 -- The searches of a block by time
@@ -335,7 +399,7 @@ withStore go = withFolderOf regtestFiles $ \node -> withFolderOf [] $ \out -> do
       let db = withGenerations gens db0
       best <- maybe (fail "no best block") pure =<< Q.getBestBlock db
       top <- maybe (fail "no best block data") pure =<< Q.getBlock db best
-      go Store {db, node, fold = taken.height, best = top.height} `finally` closeGenerations gens
+      go Store {db, node, fold = taken.height, best = top.height, chain} `finally` closeGenerations gens
 
 -- | The store takes over from the bootstrap, and imports the blocks of the
 -- chain above its end height, without validation, with the places of

@@ -64,7 +64,7 @@ import Control.Monad (forM, join)
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortBy)
+import Data.List (sortBy, zipWith4)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Data.Set qualified as Set
@@ -326,11 +326,16 @@ settledRead g fold r pool =
       pure $ case (chain, summary) of
         (_, Nothing) -> chain
         (_, Just s) -> Just (applySummary (fromMaybe (zeroBalance a) chain) s)
+    -- the settled balances looked up several at once, the deltas of the
+    -- tip layer in one multi-get, and the pool in one question: each
+    -- address was a lookup and a read of the database in turn
     balances [] = pure []
     balances as = do
-      chains <- mapM chainBalance as
+      inFiles <- settled (S.balances g as)
+      deltas <- Q.getBalances r as
       summaries <- pool.summaries as
-      pure (zipWith3 (\a c s -> maybe id (flip applySummary) s (fromMaybe (zeroBalance a) c)) as chains summaries)
+      let chain a f d = joined a (fromMaybe (zeroBalance a) f) d
+      pure (zipWith4 (\a f d s -> maybe id (flip applySummary) s (chain a f d)) as inFiles deltas summaries)
     only' = \case
       [s] -> s
       _ -> Nothing
@@ -386,8 +391,8 @@ settledRead g fold r pool =
             else go (if count > maxBound `div` 2 then maxBound else 2 * count)
     unspentStill outputs = do
       -- spent at the tip: no longer under UnspentKey, which holds every
-      -- unspent output of the chain
-      atTip <- forM outputs $ \u -> isNothing <$> Q.getUnspent r u.outpoint
+      -- unspent output of the chain; one multi-get for all of them
+      atTip <- map isNothing <$> Q.getUnspents r (map (.outpoint) outputs)
       let left = [u | (u, False) <- zip outputs atTip]
           byAddress = Map.fromListWith (<>) [(a, [u.outpoint]) | u <- left, Just a <- [u.address]]
       spentInPool <- fmap (Set.fromList . concat) . forM (Map.toList byAddress) $ \(a, ps) ->

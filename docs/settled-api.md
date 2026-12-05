@@ -222,6 +222,18 @@ any count of settled transactions.
 | `/address/{address}/unspent`, `/address/unspent` | merged (rule 4) | `getAddressUnspents`, `getAddressesUnspents` |
 | `/address/{address}/transactions`, `/address/transactions`, `.../full` | merged (rule 5); `full` then reads each transaction | `getAddressTxs`, `getAddressesTxs`, `getManyTxData` |
 
+The balances of many addresses (`/address/balances`, the Blockchain.info
+balances, the balances of an xpub) look the settled ones up several at
+once, read the deltas of the tip layer in one multi-get (`getBalances`
+of `Haskoin.Store.Database.Query`) and ask the pool once. A list of
+unspent outputs asks whether the tip layer spent its settled outputs in
+one multi-get of `UnspentKey` (`getUnspents`). Both read one address, or
+one output, after the other before. How it is known: tested.
+`Haskoin.Store.SettledReadsSpec` holds the balances of random lists of
+addresses, settled, of the tip layer, of both and of none, to the
+balance of each alone, and the multi-get of unspent outputs to the read
+of each.
+
 ### Extended public keys
 
 | Route | Source | Through |

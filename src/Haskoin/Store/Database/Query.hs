@@ -56,6 +56,7 @@ module Haskoin.Store.Database.Query
     getCategoryUnspents,
     getBalances,
     getUnspent,
+    getUnspents,
     getAddressTxs,
     getAddressesTxs,
     getAddressUnspents,
@@ -394,6 +395,15 @@ getUnspent r p =
     Just val -> do
       count r $ \s -> incrementCounter s.dataUnspentCount 1
       return (Just (valToUnspent r.net p val))
+
+-- | Unspent outputs, in the order of the outpoints, read with one
+-- multi-get: 'getUnspent' for each.
+getUnspents :: DatabaseReader -> [OutPoint] -> IO [Maybe Unspent]
+getUnspents _ [] = return []
+getUnspents r ps = do
+  vals <- retrieveManyCF r (unspentCF r.db) (map UnspentKey ps)
+  count r $ \s -> incrementCounter s.dataUnspentCount (length (catMaybes vals))
+  return (zipWith (\p -> fmap (valToUnspent r.net p)) ps vals)
 
 -- | Transactions of an address, newest first.
 getAddressTxs :: DatabaseReader -> Address -> Limits -> IO [TxRef]

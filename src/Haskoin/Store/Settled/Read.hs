@@ -104,6 +104,7 @@ module Haskoin.Store.Settled.Read
     Want (..),
     wantAll,
     balance,
+    balances,
     addressTxs,
     addressUnspents,
     unspentOrder,
@@ -419,7 +420,17 @@ keyOf generation address = addressToScriptBS address >>= generation.keyOf
 -- read of each address file. See the head of the module for an address
 -- that shares its record.
 balance :: Generation -> Address -> IO (Either Failure (Maybe Balance))
-balance generation address = runLookup $ case keyOf generation address of
+balance generation address = runLookup (balanceOf generation address)
+
+-- | 'balance' for several addresses, in their order, looked up several at
+-- once ('inParallel'): a list of balances read one after the other waited
+-- for each read of the address files in turn.
+balances :: Generation -> [Address] -> IO (Either Failure [Maybe Balance])
+balances generation addresses = runLookup (inParallel generation.index (balanceOf generation) addresses)
+
+-- | The lookup of 'balance'.
+balanceOf :: Generation -> Address -> Lookup (Maybe Balance)
+balanceOf generation address = case keyOf generation address of
   Nothing -> pure Nothing
   Just key -> do
     records <- findRecords generation.index key

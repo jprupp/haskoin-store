@@ -566,6 +566,12 @@ that the node's `-rpcwhitelist` refused one of them.
   (`knownAndSpent`), and the spenders of the tip layer are one multi-get.
   Raw settled transactions are looked up several at once (`rawTxs`). The
   answers are the same.
+- **The settled balances of many addresses are looked up together**
+  (`balances` of `Haskoin.Store.Settled.Read`), with the deltas of the
+  tip layer in one multi-get; and the settled outputs of a list of unspent
+  outputs are checked against the tip layer in one multi-get
+  (`getUnspents` of `Haskoin.Store.Database.Query`). Each address and each
+  output was read in turn. The answers are the same.
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or
