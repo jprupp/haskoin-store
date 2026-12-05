@@ -40,6 +40,10 @@
   node does is tested against a real one, not a mock. SELinux lets the tests connect to a socket that a
   container made, not a container connect to one that the tests made: such
   a container runs with `--security-opt label=disable` (`tlsTest`).
+- The nodes of the tests run with `-checkmempool=0 -checkblockindex=0`
+  (`nodeContainerAt`). A node of a test started without them, on
+  regtest, checks its whole mempool after each transaction: Bitcoin
+  Core then takes a dozen transactions a second once it has thousands.
 - `Haskoin.Store.MempoolSpec`, `Haskoin.Store.MirrorNodeSpec` and
   `Haskoin.Store.NodeAxiomsSpec` are the tests of the mirror of the node's
   mempool against Bitcoin Core and Bitcoin Cash Node: a store that must end

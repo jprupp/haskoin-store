@@ -418,6 +418,13 @@ that the node's `-rpcwhitelist` refused one of them.
   -Wredundant-constraints`, and the check of the comments of `haskell-dev
   docs` has nothing to report, so the package needs no
   `known-doc-problems.txt`.
+- The nodes of the tests run without the consistency checks that both
+  nodes make by default on regtest only (`-checkmempool=0`,
+  `-checkblockindex=0`): Bitcoin Core's check of its whole mempool after
+  each transaction made a test of 4,800 transactions wait over a minute
+  to give them. `Haskoin.Store.MirrorSpec` and
+  `Haskoin.Store.ContainerSpec` are among the slow specs, each group in
+  a process of its own. No test is changed in what it checks.
 
 ### Removed
 - **The peer-to-peer mode**: the store connects to no peer and discovers
