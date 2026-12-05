@@ -40,7 +40,7 @@
 --
 -- = What is limited
 --
--- Each route has a cost, a t'Haskoin.Store.Web.Router.Cost', and only the
+-- Each route has a cost, a t'Haskoin.Store.Web.Cost', and only the
 -- long ones take a slot. Those that answer from memory, like the health
 -- check, and those that look up one thing by its key, like a transaction or
 -- a balance, are answered at once: they are what tells an operator, or a

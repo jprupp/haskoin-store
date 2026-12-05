@@ -10,6 +10,7 @@ import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Maybe (fromJust)
@@ -18,7 +19,6 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Data.Word (Word32, Word64, Word8)
 import Haskoin
   ( Address (..),
     Network (..),
@@ -51,16 +51,18 @@ import Haskoin.Store.Web
   ( ageDeadline,
     ailments,
     dateNow,
-    decodeTxBody,
     logIt,
     newDated,
     onChange,
-    readBounded,
-    readNat,
     rerunOn,
     shortBalNetwork,
   )
-import Haskoin.Store.Web.Docs (swaggerYaml)
+import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
+import Haskoin.Store.Api.Transactions (postTx)
+import Haskoin.Store.WebCommon (PostTx (..))
+import Warpy.Endpoint qualified as Warpy
+import Warpy.Request qualified as Warpy
+import Warpy.Tree (toYaml)
 import Data.Aeson (Value (..), toJSON)
 import Data.Int (Int64)
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -296,25 +298,6 @@ spec = do
       (d1, around1) <- within
       d1 `shouldSatisfy` (`elem` around1)
       d1 `shouldNotBe` d0
-  describe "readNat" $ do
-    it "reads decimal digits" $ do
-      readNat "0" `shouldBe` Just 0
-      readNat "250" `shouldBe` Just 250
-      readNat "18446744073709551616" `shouldBe` Just 18446744073709551616
-    it "refuses a sign, hexadecimal, spaces, parentheses and nothing" $
-      mapM_
-        (\t -> (t, readNat t) `shouldBe` (t, Nothing))
-        ["", "-0", "-1", "+1", "0x10", " 1", "1 ", "(1)", "1e3", "1.0", "\x0661"]
-  describe "readBounded" $ do
-    it "reads a number up to the largest of its type" $ do
-      readBounded "4294967295" `shouldBe` Just (maxBound :: Word32)
-      readBounded "255" `shouldBe` Just (255 :: Word8)
-      readBounded "18446744073709551615" `shouldBe` Just (maxBound :: Word64)
-    it "refuses -1 and a number past its type, which readMaybe wrapped around" $ do
-      readBounded "-1" `shouldBe` (Nothing :: Maybe Word32)
-      readBounded "4294967296" `shouldBe` (Nothing :: Maybe Word32)
-      readBounded "256" `shouldBe` (Nothing :: Maybe Word8)
-      readBounded "18446744073709551616" `shouldBe` (Nothing :: Maybe Word64)
   describe "shortBalNetwork" $ do
     -- each network of Bitcoin Cash, with a network of Bitcoin that has its
     -- legacy prefixes: every test network has the same
@@ -339,7 +322,9 @@ spec = do
         [btc, btcTest4, btcRegTest]
   describe "swagger.yaml" $
     it "has no bare y, n, yes, no, on or off, which YAML 1.1 reads as Booleans" $
-      bareBooleans swaggerYaml `shouldBe` []
+      case storeOpenApi btc (ApiLimits (Just 20000) (Just 500) (Just 100) (Just 50000)) True of
+        Left e -> expectationFailure (show e)
+        Right t -> bareBooleans (BL.toStrict (toYaml t)) `shouldBe` []
   describe "log of requests" $ do
     it "has an error only for an error of the server" $ do
       levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]
@@ -426,12 +411,16 @@ spec = do
         `shouldBe` Just [Bool False, toJSON (2 :: Int), toJSON (1 :: Int), Bool True, Bool True]
       -- it decides nothing of the health
       isOK well {mempool = Just (pool False)} `shouldBe` True
-  describe "decodeTxBody" $ do
+  -- the body of POST /transactions, as the endpoint of haskoin-core reads it
+  describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,
     -- so both formats of the transaction have this id.
     let txid = "deca6f028918fa8d8c0efc66f2015cd5a2b5d42c8352a7e07468983f988900c9"
         idOf = fmap (txHashToHex . txHash)
+        decodeTxBody net body =
+          (\(PostTx t) -> t)
+            <$> Warpy.parseRequest (postTx net).request (Warpy.Incoming [] [] [] (Just (BL.fromStrict body)))
     it "reads a transaction given as hex" $
       idOf (decodeTxBody btc plainTxHex) `shouldBe` Right txid
     it "refuses a transaction given as raw bytes" $ do

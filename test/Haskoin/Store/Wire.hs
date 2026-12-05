@@ -1,17 +1,41 @@
 -- |
--- The comparison of the two applications of the web server: the router of
--- the store and the routes that warpy-server makes of the endpoint values
--- of haskoin-core. A server of the tests answers with the routes of warpy,
--- and sends each request to the router too ('shadow'); what they
--- answer differently is noted, to be read by a test. The corpus is made of
--- the endpoint values: each with inputs rendered by its own request
--- ('probesOf'), and each of those changed in every way that a request can
--- be wrong ('mutations').
+-- What the web server refuses, and how: a regression test of the wire. A
+-- server of the tests records each request that it answers with 300 or
+-- more while the recorder is on ('recorded'), with the parts that change
+-- from one chain of the tests to the next blurred ('expectation'), and the
+-- integration specs compare them with the answers kept in
+-- @test\/data\/wire\/@.
+--
+-- The corpus is made of the endpoint values of haskoin-core: each with
+-- inputs rendered by its own request ('probesOf'), and each of those
+-- changed in every way that a request can be wrong ('mutations'). It was
+-- made to compare the router that the store had before warpy-server with
+-- the routes that warpy-server makes of the endpoint values, side by side
+-- in one process: the answers kept are those on which both agreed, and a
+-- wrong method, which the router answered 404, answers 405 with @Allow@.
+-- Where they could not agree without a change of a library:
+--
+-- * the router read a form in the body of any method whose content type is
+--   @application\/x-www-form-urlencoded@; warpy-server reads one in the
+--   body of a @POST@ of an endpoint that is also posted, whatever its
+--   content type, and in no @GET@, and reads the body of @POST
+--   \/transactions@ as a transaction;
+-- * @\/blockchain\/rawaddr@ read @derive@ only for an extended key, and
+--   the endpoint value reads it for an address too;
+-- * the router never read @nocache@; the endpoint values read it as a
+--   boolean;
+-- * the router named the unknown parameters of the first route whose path
+--   matched, even one whose capture does not parse (which warpy-server
+--   answers 404), and so named some that the route takes;
+-- * the router answered the double-spend proofs as
+--   @application\/json; charset=utf-8@, the endpoint values as
+--   @application\/json@;
+-- * the router also answered @\/events@ under @POST@.
 module Haskoin.Store.Wire
-  ( -- * Comparing
+  ( -- * Recording
     Wire (..),
     newWire,
-    runWebShadow,
+    runWebRecorded,
     expectation,
     Answer (..),
 
@@ -26,7 +50,7 @@ module Haskoin.Store.Wire
 where
 
 import Control.Exception (SomeException, evaluate, toException, try)
-import Control.Monad (unless, void)
+import Control.Monad (void)
 import Data.ByteString qualified as B
 import Data.ByteString.Builder (Builder, toLazyByteString)
 import Data.ByteString.Char8 qualified as C
@@ -35,7 +59,6 @@ import Data.ByteString.Lazy qualified as L
 import Data.CaseInsensitive qualified as CI
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Char (isAlphaNum)
-import Data.List (sort)
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -51,7 +74,7 @@ import Haskoin.Util (encodeHex)
 import Numeric.Natural (Natural)
 import Haskoin.Network (Network)
 import Haskoin.Address (Address)
-import Haskoin.Store (WebApps (..), WebConfig (..), withWebApplications)
+import Haskoin.Store (WebConfig (..), serveWeb)
 import Haskoin.Store.Api.Addresses qualified as Api
 import Haskoin.Store.Api.Binfo qualified as Api
 import Haskoin.Store.Api.Binfo.Query qualified as Api
@@ -78,8 +101,6 @@ import Network.HTTP.Types
     methodPut,
     renderQuery,
     status200,
-    status404,
-    status405,
     statusCode,
   )
 import Network.Socket (Socket)
@@ -88,7 +109,6 @@ import Network.Wai
     Request,
     rawPathInfo,
     rawQueryString,
-    requestHeaders,
     requestMethod,
     responseLBS,
     responseToStream,
@@ -103,35 +123,24 @@ import Warpy.Endpoint qualified as Warpy
 import Warpy.Request qualified as Warpy
 
 -------------------------------------------------------------------------------
--- Comparing
+-- Recording
 -------------------------------------------------------------------------------
 
--- | What the comparison saw: whether it compares, the requests compared,
--- the wrong methods that answer 405 where the router answered 404 (the one
--- change of the wire that the owner approved), and every other difference,
--- in words.
+-- | What the recorder saw: whether it records, and each request that the
+-- server refused, with its answer, as 'expectation' writes them.
 data Wire = Wire
   { on :: IORef Bool,
-    compared :: IORef Int,
-    approved :: IORef [Text],
-    -- | the differences that only a change of warpy, warpy-server or the
-    -- endpoint values of haskoin-core can remove, each with its kind
-    known :: IORef [(Text, Text)],
-    differences :: IORef [Text]
-    , -- | each request that warpy's routes refused, with their answer, as
-    -- 'expectation' writes them
     refusals :: IORef [(Text, Text)]
   }
 
--- | A comparison that is off.
+-- | A recorder that is off.
 newWire :: IO Wire
-newWire = Wire <$> newIORef False <*> newIORef 0 <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef []
+newWire = Wire <$> newIORef False <*> newIORef []
 
--- | Serve a store on a socket with the router, each request also sent to
--- the routes of warpy while the comparison is on.
-runWebShadow :: Wire -> WebConfig -> Socket -> IO ()
-runWebShadow w config sock =
-  withWebApplications config $ \apps -> runSettingsSocket defaultSettings sock (shadow w apps.old apps.new)
+-- | Serve a store on a socket, each refusal recorded while the recorder is
+-- on.
+runWebRecorded :: Wire -> WebConfig -> Socket -> IO ()
+runWebRecorded w config sock = serveWeb config (runSettingsSocket defaultSettings sock . recorded w)
 
 -- | An answer, read whole, or as far as it went in a second: a stream of
 -- events does not end.
@@ -141,49 +150,34 @@ data Answer = Answer
     body :: !L.ByteString,
     -- | the body without the compression of the answer, where it has one
     -- and it is whole
-    plain :: !L.ByteString,
+    unpacked :: !L.ByteString,
     complete :: !Bool
   }
 
--- | Answer with the second application (warpy's routes), and compare what
--- the first (the router) answers to the same request, asked first. The
--- API has no request that removes what it asks for, so both see the same
--- state.
-shadow :: Wire -> Application -> Application -> Application
-shadow w old new req respond =
+-- | Answer with the application, and keep what it refused. A WebSocket, the
+-- documentation and a stream of events that is not refused go through as
+-- they are: they do not end, or change on purpose.
+recorded :: Wire -> Application -> Application
+recorded w app req respond =
   readIORef w.on >>= \case
-    False -> new req respond
+    False -> app req respond
     True
-      | isWebSocketsReq req -> new req respond
-      -- the documentation is generated now, and changes on purpose
-      | rawPathInfo req `elem` ["/", "/swagger.yaml", "/openapi.json"] -> new req respond
-      -- a stream of events lasts: compared when it is refused, and
-      -- otherwise served as it comes
-      | C.filter (/= '/') (rawPathInfo req) == "events" -> do
-          bytes <- strictRequestBody req
-          b <- answerOf new =<< withBody bytes req
-          if b.status == status200
-            then new req respond
-            else do
-              a <- answerOf old =<< withBody bytes req
-              atomicModifyIORef' w.compared (\n -> (n + 1, ()))
-              note w req bytes a b
-              remember w req bytes b
-              respond (responseLBS b.status b.headers b.body)
+      | isWebSocketsReq req -> app req respond
+      | rawPathInfo req `elem` ["/", "/swagger.yaml", "/openapi.json"] -> app req respond
       | otherwise -> do
           bytes <- strictRequestBody req
-          a <- answerOf old =<< withBody bytes req
-          b <- answerOf new =<< withBody bytes req
-          atomicModifyIORef' w.compared (\n -> (n + 1, ()))
-          note w req bytes a b
-          remember w req bytes b
-          respond (responseLBS b.status b.headers b.body)
+          b <- answerOf app =<< withBody bytes req
+          if b.status == status200 && C.filter (/= '/') (rawPathInfo req) == "events"
+            then app req respond
+            else do
+              remember w req bytes b
+              respond (responseLBS b.status b.headers b.body)
 
 -- | Keep a refusal (an answer of 300 or more) as 'expectation' writes it.
 remember :: Wire -> Request -> L.ByteString -> Answer -> IO ()
 remember w req bytes b
   -- what a node says of a transaction drawn at random depends on the draw
-  | "A node refused" `B.isInfixOf` L.toStrict b.plain = return ()
+  | "A node refused" `B.isInfixOf` L.toStrict b.unpacked = return ()
   | statusCode b.status >= 300 && b.complete = modifyIORef' w.refusals (expectation req bytes b :)
   | otherwise = return ()
 
@@ -200,7 +194,7 @@ expectation req bytes b =
           : [T.decodeUtf8Lenient (CI.original k) <> ": " <> T.decodeUtf8Lenient v | (k, v) <- b.headers, k `elem` kept]
       )
       <> " "
-      <> blur (T.decodeUtf8Lenient (L.toStrict b.plain))
+      <> blur (T.decodeUtf8Lenient (L.toStrict b.unpacked))
   )
   where
     kept = ["Content-Type", "Allow", "Retry-After"]
@@ -230,90 +224,14 @@ answerOf app req = do
       isJust <$> timeout 1000000 (write (\b -> modifyIORef' acc (<> b)) (return ()))
     bytes <- toLazyByteString <$> readIORef acc
     -- a body compressed in pieces as they are sent depends on the pieces
-    unpacked <-
+    decoded <-
       if lookup "Content-Encoding" hs == Just "gzip"
         then try (evaluate (L.toStrict (GZip.decompress bytes)))
         else return (Left (toException (userError "plain")))
-    let plain = either (\(_ :: SomeException) -> bytes) L.fromStrict unpacked
-    writeIORef got (Just (Answer st hs bytes plain whole))
+    let unpacked = either (\(_ :: SomeException) -> bytes) L.fromStrict decoded
+    writeIORef got (Just (Answer st hs bytes unpacked whole))
     return ResponseReceived
   readIORef got >>= maybe (fail "The application did not answer") return
-
--- | Note what the two answers say differently.
-note :: Wire -> Request -> L.ByteString -> Answer -> Answer -> IO ()
-note w req bytes a b
-  | same = return ()
-  | a.status == status404 && b.status == status405 = do
-      let allow = lookup "Allow" b.headers
-          ok =
-            maybe False (\m -> "OPTIONS" `B.isInfixOf` m && not (allows m)) allow
-          allows m = requestMethod req `elem` C.split ',' (unspaced m)
-      if ok
-        then modifyIORef' w.approved ((asked <> " -> " <> maybe "" T.decodeUtf8Lenient allow) :)
-        else modifyIORef' w.differences ((asked <> ": 405 with a wrong Allow: " <> showText allow) :)
-  | Just kind <- knownDifference req bytes a b = modifyIORef' w.known ((kind, entry) :)
-  | otherwise = modifyIORef' w.differences (entry :)
-  where
-    entry = T.unlines [asked, "  old: " <> shown a, "  new: " <> shown b]
-    same =
-      a.status == b.status
-        && contract a.headers == contract b.headers
-        && (a.plain == b.plain || not (a.complete && b.complete))
-    unspaced = C.filter (/= ' ')
-    asked =
-      T.decodeUtf8Lenient (requestMethod req <> " " <> rawPathInfo req <> rawQueryString req)
-        <> (if L.null bytes then "" else " with " <> T.pack (show (L.length bytes)) <> " bytes")
-    shown x =
-      T.pack (show (statusCode x.status))
-        <> " "
-        <> showText (contract x.headers)
-        <> " "
-        <> T.take 400 (T.decodeUtf8Lenient (L.toStrict x.plain))
-
--- | The kind of a difference that the store cannot remove: each needs a
--- change of a library, which the report of the change names.
---
--- * @form@: the router read a form in the body of any method whose
---   content type is @application/x-www-form-urlencoded@, and no other;
---   warpy-server reads one in the body of a @POST@ of an endpoint that is
---   also posted, whatever its content type, and in no @GET@ (so it
---   named the fields of a form posted to @\/transactions@ as unknown
---   parameters, where the new side reads the body as a transaction).
--- * @derive@: @\/blockchain\/rawaddr@ read @derive@ only for an extended
---   key; the endpoint value reads it for an address too.
--- * @nocache@: the router never read @nocache@; the endpoint values read
---   it as a boolean.
--- * @unknown@: the router named the unknown parameters of the first route
---   whose path matched, even one whose capture does not parse (which
---   warpy-server answers 404), and so named some that the route takes.
--- * @dsproof@: the router answered the proofs as
---   @application\/json; charset=utf-8@; the endpoint values answer
---   @application\/json@.
--- * @events@: the router also answered @\/events@ under @POST@; the
---   endpoint value is not also posted.
-knownDifference :: Request -> L.ByteString -> Answer -> Answer -> Maybe Text
-knownDifference req bytes a b
-  | not (L.null bytes) && (m == methodGet || kind /= Just "application/x-www-form-urlencoded") = Just "form"
-  | kind == Just "application/x-www-form-urlencoded" && says a "Unknown parameter" = Just "form"
-  | "/blockchain/" `B.isPrefixOf` path && "derive" `B.isInfixOf` rawQueryString req && says b "parameter derive" =
-      Just "derive"
-  | says b "parameter nocache" = Just "nocache"
-  | says a "Unknown parameter" && (says b "Unknown parameter" || b.status == status404) = Just "unknown"
-  | "/dsproof" `B.isInfixOf` path && a.body == b.body && a.status == b.status = Just "dsproof"
-  | m == methodPost && C.filter (/= '/') path == "events" && b.status == status405 = Just "events"
-  | otherwise = Nothing
-  where
-    m = requestMethod req
-    path = rawPathInfo req
-    kind = lookup "Content-Type" (requestHeaders req)
-    says x t = T.encodeUtf8 t `B.isInfixOf` L.toStrict x.plain
-
--- | The headers that are part of the contract of the API: all but the date.
-contract :: ResponseHeaders -> [(B.ByteString, B.ByteString)]
-contract hs = sort [(CI.foldedCase k, v) | (k, v) <- hs, k /= "Date"]
-
-showText :: (Show a) => a -> Text
-showText = T.pack . show
 
 -------------------------------------------------------------------------------
 -- The corpus

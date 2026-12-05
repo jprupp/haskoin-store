@@ -38,7 +38,6 @@ extra-source-files:
   - src/Haskoin/Store/XPub/lua/*.lua
   # the entry point of the store's containers (Haskoin.Store.Container)
   - src/Haskoin/Store/Container/*.sh
-  - swagger.yaml
 extra-doc-files:
   - README.md
   - CHANGELOG.md
@@ -261,7 +260,7 @@ tests:
       - integration
       - podman-test
       - process ^>= 1.6.26.1
-      # the comparison of the router and the routes of warpy reads answers
+      # the recorder of the refusals of the web server reads answers
       # compressed with gzip (Haskoin.Store.Wire)
       - zlib ^>= 0.7.1
       # the SHA-256 of haskoin-core, which the kernel in C is compared with

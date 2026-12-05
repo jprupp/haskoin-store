@@ -28,7 +28,7 @@ module RawBlock (rawBlockBench) where
 
 import Control.Monad (forM, unless, void)
 import Data.ByteString qualified as B
-import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Builder (lazyByteString, toLazyByteString)
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
@@ -50,9 +50,9 @@ import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirector
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
 import Haskoin.Store.Logic (importBlock, importBlockAt, initBest)
 import Haskoin.Store.Web (rawBlock)
-import Haskoin.Store.Web.Pieces (piecesResponse)
-import Network.Wai.Internal (Response (..))
+import Haskoin.Store.Web.Pieces (toPieces)
 import System.FilePath ((</>))
+import Warpy.Server.Pieces qualified as W
 import Text.Printf (printf)
 
 net :: Network
@@ -125,9 +125,10 @@ answer db bd = do
   start <- getMonotonicTime
   pieces <- rawBlock (pooledRead db emptyPool) bd
   out <- newIORef mempty
-  piecesResponse 4 [] (return ()) pieces >>= \case
-    ResponseStream _ _ body -> body (\b -> modifyIORef' out (<> b)) (return ())
-    _ -> fail "not a stream"
+  -- read as warpy-server reads the pieces of an answer, four ahead
+  (pull, _) <- W.openPieces =<< toPieces 4 pieces
+  let drain = pull >>= maybe (return ()) (\b -> modifyIORef' out (<> lazyByteString b) >> drain)
+  drain
   bytes <- toLazyByteString <$> readIORef out
   _ <- return $! L.length bytes
   took <- subtract start <$> getMonotonicTime

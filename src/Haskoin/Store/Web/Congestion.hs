@@ -114,8 +114,8 @@
 --
 -- = Not done here
 --
--- * The requests for one thing by its key (@Short@, in
---   "Haskoin.Store.Web.Router") are not limited, and are answered before
+-- * The requests for one thing by its key (@Short@, a t'Haskoin.Store.Web.Cost')
+--   are not limited, and are answered before
 --   the long ones. The same control could hold them too, with a limit of
 --   their own.
 --

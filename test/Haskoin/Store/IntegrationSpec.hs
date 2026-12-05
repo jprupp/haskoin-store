@@ -74,7 +74,8 @@ import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C8
 import Data.ByteString.Lazy qualified as BL
 import Data.Bytes.Put (runPutS)
-import Data.Bytes.Serial (serialize)
+import Data.Bytes.Get (runGetS)
+import Data.Bytes.Serial (deserialize, serialize)
 import Data.Default (def)
 import Data.Foldable (toList)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
@@ -142,7 +143,6 @@ import Haskoin.Store
     XPubSpec (..),
     apiLimits,
     cachePrefix,
-    decodeTxBody,
     defaultXPubConfig,
     runWebSocket,
     unixSocketManager,
@@ -297,7 +297,7 @@ serverSpec _ = do
   it "gives the same answers from every store of a fleet, from one block and one mempool" fleetTest
   it "records where the node's files hold each block and its undo data, and serves raw blocks from them"
     blockFilesTest
-  it "answers every request of the corpus as the router of the store did" wireTest
+  it "refuses every request of the corpus as it was recorded" wireTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -370,10 +370,7 @@ withEnvAt ago kind go = do
       withStore cfg $ \store -> do
         listening $ \(cachedSock, cachedServer) -> listening $ \(plainSock, plainServer) -> do
           wire <- newWire
-          -- with HASKOIN_WIRE_ALL set, every request of the specs is also
-          -- compared, and the comparison's test lists what differed
-          lookupEnv "HASKOIN_WIRE_ALL" >>= mapM_ (\_ -> writeIORef wire.on True)
-          let web s = runWebShadow wire (nodeWeb node (webConfig logger s))
+          let web s = runWebRecorded wire (nodeWeb node (webConfig logger s))
           conn <- Redis.checkedConnect (either error id (redisConnectInfo redisURL))
           withAsync (web store cachedSock) $ \a1 ->
             -- a second server of the same store: the cache cannot be
@@ -1711,7 +1708,7 @@ resendTest env = do
   waitSynced env
   -- the transaction, from the store, while a block of its chain has it
   (_, raw) <- getJSON env.plain ("/transaction/" <> cs txA <> "/raw")
-  tx <- maybe (fail "No raw transaction") (either fail return . decodeTxBody env.net . cs) (textField "result" raw)
+  tx <- maybe (fail "No raw transaction") (either fail return . txOfHex . cs) (textField "result" raw)
   header <- rpc env.node "getblockheader" [String blockX]
   parent <- maybe (fail "No parent") return (textField "previousblockhash" header)
   void $ rpc env.node "invalidateblock" [String parent]
@@ -2043,7 +2040,7 @@ unsent env = do
   funded <- rpc env.node "fundrawtransaction" [raw]
   reply <- rpc env.node "signrawtransactionwithwallet" [funded ! "hex"]
   case reply ! "hex" of
-    String h -> either fail return (decodeTxBody env.net (cs h))
+    String h -> either fail return (txOfHex (cs h))
     other -> fail ("No transaction: " <> show other)
 
 -- | Sign a raw transaction with the wallet of the node, with a hash type
@@ -2053,7 +2050,7 @@ signed env hashType raw = do
   let how = maybe [] (\t -> [toJSON ([] :: [Value]), String t]) hashType
   answer <- rpc env.node "signrawtransactionwithwallet" ([raw] <> how)
   case answer ! "hex" of
-    String h -> either fail return (decodeTxBody env.net (cs h))
+    String h -> either fail return (txOfHex (cs h))
     other -> fail ("No transaction: " <> show other)
 
 -- | A transaction of the node's wallet that pays no fee: one coin, sent
@@ -2795,42 +2792,26 @@ waitStore env st =
     return (fmap blockHashToHex ours == Just best)
 
 -------------------------------------------------------------------------------
--- The comparison of the router and the routes of warpy
+-- The refusals of the web server, as they were recorded
 -------------------------------------------------------------------------------
 
 -- | Send every request of the corpus ("Haskoin.Store.Wire") to a web
--- server of the store, which answers with the router and compares what the
--- routes of warpy answer: they must answer alike, but for a wrong method,
--- which the router answered 404 and warpy answers 405 with @Allow@. With
--- @HASKOIN_WIRE_LOG@ set, what was compared is written to that file.
+-- server of the store, and compare what it refused with what was recorded
+-- ('refusalsTest').
 wireTest :: Env -> IO ()
 wireTest env = do
   samples <- samplesOf env
   let lims = apiLimits def
       groups = probesOf env.net lims samples
       asks = concat [concatMap mutations (take 1 g) <> concatMap (take 1 . mutations) (drop 1 g) | g <- groups]
-  everything <- isJust <$> lookupEnv "HASKOIN_WIRE_ALL"
   writeIORef env.wire.on True
   mapM_ (sendAsk env.plain.manager (env.plain.url <> "/")) asks
-  unless everything (writeIORef env.wire.on False)
-  n <- readIORef env.wire.compared
-  approved <- readIORef env.wire.approved
-  known <- readIORef env.wire.known
-  diffs <- reverse <$> readIORef env.wire.differences
-  lookupEnv "HASKOIN_WIRE_LOG" >>= mapM_ (\file ->
-    writeFile (file <> "." <> show env.kind) . unlines $
-      [show (length asks) <> " requests, " <> show n <> " compared, " <> show (length approved) <> " 405"]
-        <> map T.unpack diffs
-        <> [T.unpack ("known " <> k <> ": " <> e) | (k, e) <- reverse known]
-        <> map (("405: " <>) . T.unpack) approved)
+  writeIORef env.wire.on False
   length asks `shouldSatisfy` (> 1000)
-  -- a wrong method: 405 with the methods of the path, where the router
-  -- answered 404
-  approved `shouldSatisfy` elem "DELETE /block/best -> GET, HEAD, OPTIONS"
-  let putTx e = "PUT /transactions " `T.isPrefixOf` e && "-> POST, GET, HEAD, OPTIONS" `T.isSuffixOf` e
-  approved `shouldSatisfy` any putTx
-  take 20 diffs `shouldBe` []
   refusalsTest env
+  -- a wrong method: 405 with the methods of the path
+  seen <- Map.fromList <$> readIORef env.wire.refusals
+  fmap (T.take 33) (Map.lookup "DELETE /block/best" seen) `shouldBe` Just "405 Allow: GET, HEAD, OPTIONS Con"
 
 -- | The refusals of the corpus, against those recorded in
 -- @test\/data\/wire\/@ for the chain of the test. The corpus draws some
@@ -2857,6 +2838,10 @@ refusalsTest env = do
     pairs = \case
       k : v : rest -> (k, T.drop 2 v) : pairs rest
       _ -> []
+
+-- | A transaction in hexadecimal, as a node writes it.
+txOfHex :: Text -> Either String Tx
+txOfHex h = maybe (Left "not hexadecimal") (runGetS deserialize) (decodeHex h)
 
 -- | What the store has to ask about, and what it does not have.
 samplesOf :: Env -> IO Samples

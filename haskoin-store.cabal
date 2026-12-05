@@ -69,7 +69,6 @@ extra-source-files:
     src/Haskoin/Store/XPub/lua/renew.lua
     src/Haskoin/Store/XPub/lua/take.lua
     src/Haskoin/Store/Container/entrypoint.sh
-    swagger.yaml
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -240,14 +239,12 @@ library
       Haskoin.Store.Web
       Haskoin.Store.Web.Admission
       Haskoin.Store.Web.Congestion
-      Haskoin.Store.Web.Docs
       Haskoin.Store.Web.Events
       Haskoin.Store.Web.Listen
       Haskoin.Store.Web.Paging
       Haskoin.Store.Web.Pieces
       Haskoin.Store.Web.Preparing
       Haskoin.Store.Web.Publish
-      Haskoin.Store.Web.Router
       Haskoin.Store.XPub
       Haskoin.Store.XPub.Indexer
       Haskoin.Store.XPub.Lock
@@ -784,7 +781,6 @@ test-suite spec
       Haskoin.Store.Web.PagingSpec
       Haskoin.Store.Web.PiecesSpec
       Haskoin.Store.Web.PublishSpec
-      Haskoin.Store.Web.RouterSpec
       Haskoin.Store.WebSpec
       Haskoin.Store.Wire
       Haskoin.Store.XPub.IndexerSpec
