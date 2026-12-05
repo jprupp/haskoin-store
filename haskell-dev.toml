@@ -40,4 +40,6 @@ slow-specs = [
   "Haskoin.Store.SharedNode",
   # each test of the mirror of a node's mempool has a pod of its own
   "Haskoin.Store.MirrorNode",
+  # each world of the checker of the mirror is a group, the longest 12 s
+  "Haskoin.Store.Mirror",
 ]

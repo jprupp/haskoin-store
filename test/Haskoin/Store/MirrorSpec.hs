@@ -37,9 +37,11 @@ import Test.QuickCheck
 
 spec :: Spec
 spec = do
-  describe "Haskoin.Store.Mirror in every order of events" $
-    forM_ scenarios $ \sc ->
-      it ("of " <> sc.name) $ do
+  -- a group for each world, so that each runs in a process of its own
+  -- (@slow-specs@): together they take most of a minute
+  forM_ scenarios $ \sc ->
+    describe ("Haskoin.Store.Mirror in every order of events of " <> sc.name) $
+      it "breaks no check of the model, and comes to rest" $ do
         let result = explore sc
         case result.failure of
           Nothing -> result.restful `shouldSatisfy` (> 0)
