@@ -46,6 +46,7 @@ module Haskoin.Store.Web.State
     paramToLimits,
     invalidParam,
     checkOffset,
+    checkNamed,
     bestBlock,
     validateLimit,
     Unindexed (..),
@@ -131,7 +132,11 @@ import System.Metrics.StatsD
 data WebLimits = WebLimits
   { -- | maximum number of items in a list response
     maxItemCount :: !Word32,
-    -- | maximum number of full transactions in a list response
+    -- | maximum number of full transactions in a list response; also the
+    -- most items that one request may name in a list (addresses,
+    -- extended keys, transaction ids, blocks, heights), and the most
+    -- transactions of a history of Blockchain.info: more are refused
+    -- ('checkNamed'), where a longer page is cut down
     maxFullItemCount :: !Word32,
     -- | maximum offset of a paged query
     maxOffset :: !Word32,
@@ -166,7 +171,7 @@ data WebLimits = WebLimits
   }
   deriving (Eq, Show)
 
--- | 200000 items, 5000 full transactions, offset up to 50000, 100 items by
+-- | 200000 items, 5000 full transactions (and items named in a list), offset up to 50000, 100 items by
 -- default, xpub gaps of 32 and 20, transaction timeout of 30 minutes,
 -- block timeout of four hours, and a warning for requests of five seconds.
 -- No admission control, which the executable turns on with limits from the
@@ -692,6 +697,23 @@ checkOffset :: WebState -> Natural -> IO Word32
 checkOffset st o = case pageOffset st.config.limits.maxOffset o of
   Right offset -> return offset
   Left most -> raise st . UserError $ "offset exceeded: " <> show o <> " > " <> show most
+
+-- | Refuse a request that names a list of more items than
+-- 'maxFullItemCount' (0 is no cap), with 400 and the words of an offset
+-- past the maximum: @addresses exceeded: 5001 > 5000@. A page can be cut
+-- down and the next one asked for; a list that the client named cannot: an
+-- answer about some of its items only would be wrong without saying so, so
+-- it is refused whole. The items are counted as named, repeats included.
+-- One cap for every list, the one of full transactions: the answers to
+-- 5,000 transaction ids or blocks are as large as a page of 5,000 full
+-- transactions, which the server already gives, and 5,000 is many times
+-- the longest list that clients of the production servers send.
+checkNamed :: WebState -> String -> Int -> IO ()
+checkNamed st what n
+  | most == 0 || toInteger n <= toInteger most = return ()
+  | otherwise = raise st . UserError $ what <> " exceeded: " <> show n <> " > " <> show most
+  where
+    most = st.config.limits.maxFullItemCount
 
 -- | The best block, if there is one.
 bestBlock :: StoreRead -> IO (Maybe BlockData)

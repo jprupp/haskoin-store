@@ -257,6 +257,12 @@ binfoTickerToSymbol code t =
       "GBP" -> "British pound"
       x -> x
 
+-- | Refuse a wallet that names more addresses and extended keys than the
+-- server takes ('checkNamed'): @active@, @activeP2SH@ and @activeBech32@
+-- counted together, as one wallet.
+checkWallet :: WebState -> Api.BinfoActive -> IO ()
+checkWallet st w = checkNamed st "addresses" (length w.active + length w.activeP2SH + length w.activeBech32)
+
 -- | The xpubs and addresses of a wallet of Blockchain.info. Xpubs in each
 -- parameter derive legacy, nested SegWit and native SegWit addresses.
 activeSets :: WebState -> Api.BinfoActive -> (HashSet XPubSpec, HashSet Address)
@@ -288,6 +294,7 @@ getChainHeight st = (.height) <$> st.config.store.chainView.best
 binfoUnspents :: WebState -> Api.BinfoUnspentRequest -> IO BinfoUnspents
 binfoUnspents st r =
   withMetrics st (.binfoUnspent) $ do
+    checkWallet st r.wallet
     let (xspecs, addrs) = activeSets st r.wallet
         numtxid = not r.txidIndex
         limit = saturate (min 1000 r.limit)
@@ -470,10 +477,14 @@ pageFor :: Int -> Int -> Word32
 pageFor offset n = fromIntegral (max 16 (min 1000 (offset + n)))
 
 -- | The history of a wallet, as Blockchain.info: what each of its
--- transactions between two days moved, with the price of the day.
+-- transactions between two days moved, with the price of the day. The
+-- answer holds every transaction of the range, so a range of more
+-- transactions than 'maxFullItemCount' is refused ('checkNamed'), once
+-- one more than that is known, before the body of any transaction is read.
 binfoHistory :: WebState -> Api.BinfoHistoryRequest -> IO [BinfoHistory]
 binfoHistory st r =
   withMetrics st (.binfoExportHistory) $ do
+    checkWallet st r.wallet
     let (xspecs, addrs) = activeSets st r.wallet
     (startM, endM) <- get_dates
     (code, price') <- priceOf st r.currency
@@ -482,12 +493,16 @@ binfoHistory st r =
         aaddrs = xaddrs <> addrs
         cur = price'.fifteen
         cs' = conduits (HashMap.toList xbals) addrs endM
-    txs <-
+    let most = st.config.limits.maxFullItemCount
+        capped = if most == 0 then mapC id else takeC (fromIntegral most + 1)
+    refs <-
       runConduit $
         joinDescStreams txRefKey cs'
           .| takeWhileC (is_newer startM)
-          .| concatMapMC get_transaction
+          .| capped
           .| sinkList
+    checkNamed st "transactions" (length refs)
+    txs <- catMaybes <$> mapM get_transaction refs
     let times = map (\Transaction {..} -> timestamp) txs
     let net = st.config.store.net
     let url = st.config.priceHistoryURL
@@ -586,6 +601,9 @@ binfoBlocksDay st r =
 binfoMultiAddr :: WebState -> Api.BinfoMultiAddrRequest -> IO BinfoMultiAddr
 binfoMultiAddr st r =
   withMetrics st (.binfoMultiaddr) $ do
+    checkWallet st r.wallet
+    -- the part to show may name others than the wallet, which are read too
+    checkNamed st "onlyShow" (length r.onlyShow)
     let (addrs', _, saddrs, sxpubs, xspecs) = get_addrs
         numtxid = not r.txidIndex
         cashaddr = r.cashAddr
@@ -925,6 +943,7 @@ binfoFirstSeen st owner =
 binfoBalances :: WebState -> Api.BinfoBalanceRequest -> IO (HashMap Text BinfoShortBal)
 binfoBalances st r =
   withMetrics st (.binfoBalance) $ do
+    checkWallet st r.wallet
     let (xspecs, addrs) = activeSets st r.wallet
         cashaddr = r.cashAddr
     let net = st.config.store.net

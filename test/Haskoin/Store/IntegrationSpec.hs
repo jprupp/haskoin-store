@@ -89,6 +89,7 @@ import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
+import Data.Time (addDays, defaultTimeLocale, formatTime, getCurrentTime, utctDay)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
@@ -140,6 +141,7 @@ import Haskoin.Store
     Store (..),
     StoreConfig (..),
     WebConfig (..),
+    WebLimits (..),
     XPubSpec (..),
     apiLimits,
     cachePrefix,
@@ -299,6 +301,8 @@ serverSpec _ = do
     blockFilesTest
   it "refuses every request of the corpus as it was recorded" wireTest
   it "reports a price service that does not answer, and stays healthy" pricesTest
+  it "refuses a list longer than the cap, and caps a page of the mempool" capsTest
+  it "answers the largest requests that the production servers see" productionTest
 
 -------------------------------------------------------------------------------
 -- Environment
@@ -2791,6 +2795,112 @@ waitStore env st =
     return (fmap blockHashToHex ours == Just best)
 
 -------------------------------------------------------------------------------
+-- The caps on what one request names
+-------------------------------------------------------------------------------
+
+-- | The lists that a request names are refused past 'maxFullItemCount',
+-- with 400 and the words of an offset past the maximum, and taken at it;
+-- 0 takes any; so is a history of Blockchain.info of more transactions;
+-- and a page of the mempool is cut down to 'maxItemCount'.
+capsTest :: Env -> IO ()
+capsTest env = withTestLogger $ \logger -> do
+  let x = newXPub env "caps" DeriveNormal
+      a = at env x [0, 0]
+  -- three transactions of the address, in a block
+  replicateM_ 3 (rpc env.node "sendtoaddress" [String a, Number 0.0001])
+  void $ mine env 1
+  ids <- map (\v -> maybe "" id (textField "txid" v)) . arr <$> plainJSON env ("/address/" <> cs a <> "/transactions")
+  txid <- case ids of
+    t : _ | length ids == 3 -> return t
+    _ -> fail ("three transactions of the address, not " <> show (length ids))
+  best <- maybe "" id . textField "hash" <$> plainJSON env "/block/best"
+  today <- utctDay <$> getCurrentTime
+  let day d = formatTime defaultTimeLocale "%d-%m-%Y" (addDays d today)
+      many n t = T.intercalate "," (replicate n t)
+      lists n =
+        [ ("addresses", "/address/balances?addresses=" <> many n a),
+          ("addresses", "/address/transactions?addresses=" <> many n a),
+          ("addresses", "/address/transactions/full?addresses=" <> many n a),
+          ("addresses", "/address/unspent?addresses=" <> many n a),
+          ("txids", "/transactions?txids=" <> many n txid),
+          ("txids", "/transactions/raw?txids=" <> many n txid),
+          ("blocks", "/blocks?blocks=" <> many n best),
+          ("heights", "/block/heights?heights=" <> many n "1"),
+          -- the lists of a wallet counted together
+          ("addresses", "/blockchain/balance?active=" <> many (n - 1) a <> "&activeBech32=" <> a),
+          ("addresses", "/blockchain/unspent?active=" <> many (n - 1) a <> "&activeP2SH=" <> a),
+          ("addresses", "/blockchain/multiaddr?active=" <> many n a),
+          ("onlyShow", "/blockchain/multiaddr?active=" <> a <> "&onlyShow=" <> many n a),
+          ( "addresses",
+            "/blockchain/export-history?active=" <> many n a <> "&start=" <> T.pack (day (-1))
+              <> "&end=" <> T.pack (day 1)
+          )
+        ]
+      history = "/blockchain/export-history?active=" <> cs a <> "&start=" <> day (-1) <> "&end=" <> day 1
+      refused server (what, path) = do
+        (code, v) <- getJSON server (cs path)
+        (path, code, textField "error" v, textField "message" v)
+          `shouldBe` (path, 400, Just "user-error", Just (what <> " exceeded: 4 > 3"))
+      taken server (_, path) = do
+        (code, _) <- getJSON server (cs path)
+        (path, code) `shouldBe` (path, 200)
+  withCapped logger def {maxFullItemCount = 3} $ \server -> do
+    mapM_ (refused server) (lists 4)
+    mapM_ (taken server) (lists 3)
+    -- the same refusal in a form
+    (code, v) <- postForm server "/blockchain/multiaddr" [("active", many 4 a)]
+    (code, textField "message" v) `shouldBe` (400, Just "addresses exceeded: 4 > 3")
+    -- a history of three transactions, at the cap
+    h <- getJSON server history
+    fmap (length . arr) h `shouldBe` (200, 3)
+  withCapped logger def {maxFullItemCount = 2} $ \server -> do
+    (code, v) <- getJSON server history
+    (code, textField "message" v) `shouldBe` (400, Just "transactions exceeded: 3 > 2")
+  withCapped logger def {maxFullItemCount = 0} $ \server -> do
+    mapM_ (taken server) (lists 7)
+    fmap (length . arr) <$> getJSON server history `shouldReturn` (200, 3)
+  -- the mempool: limit=0 is the maximum of a page, not all of it
+  replicateM_ 2 (rpc env.node "sendtoaddress" [String a, Number 0.0001])
+  waitFor "two transactions in the mempool" $ (>= 2) . length . arr <$> plainJSON env "/mempool?limit=0"
+  withCapped logger def {maxItemCount = 1} $ \server ->
+    fmap (length . arr) <$> getJSON server "/mempool?limit=0" `shouldReturn` (200, 1)
+  withCapped logger def {maxItemCount = 0} $ \server -> do
+    (code, v) <- getJSON server "/mempool?limit=0"
+    (code, length (arr v) >= 2) `shouldBe` (200, True)
+  void $ mine env 1
+  where
+    withCapped logger limits go =
+      listening $ \(sock, server) ->
+        withAsync (runWebSocket (webConfig logger env.store) {limits} sock) $ \web -> link web >> go server
+
+-- | The largest lists and pages that clients sent the production servers
+-- in a day (4 to 5 December 2026: 210 addresses, 100 transaction ids, 144
+-- heights, 20 addresses of a wallet with a filter, a limit of 10,000 and
+-- an offset of 50,000) are answered with the limits of a server that sets
+-- none.
+productionTest :: Env -> IO ()
+productionTest env = do
+  let a = env.miner
+      many n t = T.intercalate "," (replicate n t)
+  txid <-
+    plainJSON env ("/address/" <> cs a <> "/transactions") >>= \v -> case arr v of
+      t : _ | Just h <- textField "txid" t -> return h
+      _ -> fail "the miner has no transaction"
+  forM_
+    [ "/address/balances?addresses=" <> many 210 a,
+      "/address/transactions?addresses=" <> many 210 a <> "&limit=10000",
+      "/address/unspent?addresses=" <> many 210 a <> "&limit=10000",
+      "/transactions?txids=" <> many 100 txid,
+      "/block/heights?heights=" <> T.intercalate "," [T.pack (show h) | h <- [1 .. 144 :: Int]],
+      "/blockchain/multiaddr?active=" <> many 20 a <> "&filter=2",
+      "/blockchain/balance?active=" <> many 200 a,
+      "/address/" <> a <> "/transactions?offset=50000&limit=10000"
+    ]
+    $ \path -> do
+      (code, _) <- getJSON env.plain (cs path)
+      (path, code) `shouldBe` (path, 200)
+
+-------------------------------------------------------------------------------
 -- The refusals of the web server, as they were recorded
 -------------------------------------------------------------------------------
 
@@ -2804,7 +2914,7 @@ wireTest env = do
       groups = probesOf env.net lims samples
       asks = concat [concatMap mutations (take 1 g) <> concatMap (take 1 . mutations) (drop 1 g) | g <- groups]
   writeIORef env.wire.on True
-  mapM_ (sendAsk env.plain.manager (env.plain.url <> "/")) asks
+  mapM_ (sendAsk env.plain.manager (env.plain.url <> "/")) (asks <> overCaps)
   writeIORef env.wire.on False
   length asks `shouldSatisfy` (> 1000)
   refusalsTest env
@@ -2831,6 +2941,15 @@ pricesTest env = do
     key k = \case
       Object o -> KeyMap.lookup (Key.fromText k) o
       _ -> Nothing
+-- | A list one item longer than the cap of a server with the default
+-- limits ('maxFullItemCount'). Only heights fit in the head of a request:
+-- 5,001 addresses or ids do not, and a form posted to a route has the
+-- key of every other form posted to it, which the corpus then drops as
+-- answered two ways ('refusalsTest'); 'capsTest' asks those.
+overCaps :: [Ask]
+overCaps = [Ask {verb = "GET", route = ["block", "heights"], params = [("heights", heights)], payload = Nothing}]
+  where
+    heights = T.intercalate "," (replicate (fromIntegral (def :: WebLimits).maxFullItemCount + 1) "1")
 
 -- | The refusals of the corpus, against those recorded in
 -- @test\/data\/wire\/@ for the chain of the test. The corpus draws some

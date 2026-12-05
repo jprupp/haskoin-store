@@ -406,6 +406,18 @@ that the node's `-rpcwhitelist` refused one of them.
   block of a full block from the files and from the database.
 
 ### Changed
+
+- **What one request can make the server do is bounded** (finding 6 of the
+  audit of December 2026). A request that names more than
+  `--max-full-item-count` items (5,000 by default) in a list, `addresses`,
+  `txids`, `blocks`, `heights` or the wallet of a Blockchain.info request
+  (`active`, `activeP2SH` and `activeBech32` together, and `onlyShow`), is
+  refused with 400, `addresses exceeded: 5001 > 5000`, as an offset past
+  `--max-offset` is; so is `/blockchain/export-history` for a range of
+  more transactions than that. `/mempool?limit=0` gives a page of
+  `--max-item-count` ids (200,000), not the whole pool: page with
+  `offset`. No new setting; 0 still means no limit. The production
+  servers saw lists of 210 addresses at most in a day.
 - **A page of the history of addresses reads only its own transactions**
   from the settled files (`addressTxs` of `Haskoin.Store.Settled.Read`,
   `docs/settled-api.md`, "The history of an address"). The histories of

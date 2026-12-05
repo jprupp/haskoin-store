@@ -13,7 +13,9 @@
 --
 -- The handlers of the endpoints of addresses and tokens
 -- ("Haskoin.Store.Api.Addresses"): balances, transactions and unspent outputs,
--- the transactions in pieces read as they are sent.
+-- the transactions in pieces read as they are sent. A request that names
+-- more addresses than 'maxFullItemCount' is refused before anything is
+-- read ('checkNamed').
 --
 module Haskoin.Store.Web.Addresses
   ( handleAddrTxs,
@@ -65,7 +67,8 @@ handleAddrsTxs ::
   GetAddrsTxs ->
   IO [TxRef]
 handleAddrsTxs st (GetAddrsTxs addrs pLimits) =
-  withMetrics st (.addressTx) $
+  withMetrics st (.addressTx) $ do
+    checkNamed st "addresses" (length addrs)
     st.query.getAddressesTxs addrs =<< paramToLimits st False pLimits
 
 -- | Handler for @GET \/address\/:address\/transactions\/full@: full
@@ -86,6 +89,7 @@ handleAddrsTxsFull ::
   GetAddrsTxsFull ->
   IO [(Int, IO [Transaction])]
 handleAddrsTxsFull st (GetAddrsTxsFull addrs pLimits) = do
+  checkNamed st "addresses" (length addrs)
   txs <- st.query.getAddressesTxs addrs =<< paramToLimits st True pLimits
   return (transactionPieces st.query (map (.txid) txs))
 
@@ -100,7 +104,7 @@ handleAddrsBalance ::
   GetAddrsBalance ->
   IO [Balance]
 handleAddrsBalance st (GetAddrsBalance addrs) =
-  withMetrics st (.addressBalance) $ st.query.getBalances addrs
+  withMetrics st (.addressBalance) $ checkNamed st "addresses" (length addrs) >> st.query.getBalances addrs
 
 -- | Handler for @GET \/address\/:address\/unspent@: unspent outputs of an address.
 handleAddrUnspent ::
@@ -117,7 +121,8 @@ handleAddrsUnspent ::
   GetAddrsUnspent ->
   IO [Unspent]
 handleAddrsUnspent st (GetAddrsUnspent addrs pLimits) =
-  withMetrics st (.addressUnspent) $
+  withMetrics st (.addressUnspent) $ do
+    checkNamed st "addresses" (length addrs)
     st.query.getAddressesUnspents addrs =<< paramToLimits st False pLimits
 
 -- | Handler for @GET \/address\/:address\/tokens@: the token balances of an

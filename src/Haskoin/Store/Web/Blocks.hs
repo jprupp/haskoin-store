@@ -85,7 +85,8 @@ handleBlocks ::
   GetBlocks ->
   IO [BlockData]
 handleBlocks st (GetBlocks hs (NoTx notx)) =
-  withMetrics st (.block) $
+  withMetrics st (.block) $ do
+    checkNamed st "blocks" (length hs)
     getBlocks st hs notx
 
 -- | Keep only the coinbase in the list of transactions of a block, if the flag is 'True'.
@@ -150,7 +151,8 @@ handleBlockHeights ::
   GetBlockHeights ->
   IO [BlockData]
 handleBlockHeights st (GetBlockHeights (HeightsParam heights) (NoTx notx)) =
-  withMetrics st (.block) $
+  withMetrics st (.block) $ do
+    checkNamed st "heights" (length heights)
     mapM (st.query.getBlocksAtHeight . fromIntegral) heights
       >>= (\hs -> getBlocks st hs notx) . concat
 

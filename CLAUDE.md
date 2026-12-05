@@ -57,7 +57,8 @@
   `Haskoin.Store.NodeAxiomsSpec` are the tests of the mirror of the node's
   mempool against Bitcoin Core and Bitcoin Cash Node: a store that must end
   with its node's mempool, and what the mirror assumes of a node. Each test is a group with a pod of its
-  own. They read `/mempool?limit=1000000`: the default page is 100.
+  own. They read `/mempool?limit=1000000`: the default page is 100, and a
+  larger one is cut down to `--max-item-count`, 200,000.
 - A failure of the random runs of `MirrorSpec`: replay its script and
   choices with `wander` in a `main` built as `scripts/check-mirror.sh`
   builds (GHC alone, a minute), not the store. A ghost of the model about

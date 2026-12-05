@@ -80,7 +80,8 @@ handleTxs ::
   GetTxs ->
   IO [Transaction]
 handleTxs st (GetTxs txids) =
-  withMetrics st (.tx) $
+  withMetrics st (.tx) $ do
+    checkNamed st "txids" (length txids)
     catMaybes <$> C.getTransactions st.query (nub txids)
 
 -- | Handler for @GET \/transaction\/:txid\/raw@: a transaction, serialized.
@@ -100,6 +101,7 @@ handleTxsRaw ::
   GetTxsRaw ->
   IO [Piece]
 handleTxsRaw st (GetTxsRaw txids) = do
+  checkNamed st "txids" (length txids)
   found <- catMaybes <$> st.query.getManyTxBytes (nub txids)
   return [piece (return (listOf (map quoted found)))]
   where

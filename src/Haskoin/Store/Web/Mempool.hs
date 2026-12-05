@@ -47,17 +47,21 @@ import Haskoin.Transaction
 
 import Haskoin.Store.Web.State
 
--- | Handler for @GET \/mempool@: hashes of mempool transactions, newest first.
+-- | Handler for @GET \/mempool@: hashes of mempool transactions, newest
+-- first. A page has the limits of every list of ids: @limit=0@, or one
+-- above 'maxItemCount', is cut down to that maximum, and @offset@ stops
+-- at 'maxOffset'. The pool has no @start@ to page from, so paging reaches
+-- the first @maxItemCount + maxOffset@ transactions of it, 250,000 with
+-- the defaults; a store whose pool is larger raises either setting, or
+-- sets one to 0, no limit.
 handleMempool ::
   WebState ->
   GetMempool ->
   IO [TxHash]
 handleMempool st (GetMempool limitM (OffsetParam o)) =
   withMetrics st (.mempool) $ do
-    WebLimits {..} <- pure st.config.limits
-    let wl' = WebLimits {maxItemCount = 0, ..}
     offset <- checkOffset st o
-    let l = Limits (validateLimit wl' False limitM) offset Nothing
+    let l = Limits (validateLimit st.config.limits False limitM) offset Nothing
     map snd <$> st.query.getMempoolPage l
 
 -- | The ids of the double-spend proofs of the pool.

@@ -648,8 +648,8 @@ values.
 | `--noweb` | `NO_WEB` | off | Index only, no API |
 | `--tls-cert` / `--tls-key` | `TLS_CERT` / `TLS_KEY` | none | Serve HTTPS with this certificate chain and private key, both files in PEM |
 | `--no-blockchain-info` | `NO_BLOCKCHAIN_INFO` | off | Disable the `/blockchain/` endpoints and price lookups |
-| `--max-item-count` | `MAX_ITEM_COUNT` | `200000` | Most items in a list (0 = no limit) |
-| `--max-full-item-count` | `MAX_FULL_ITEM_COUNT` | `5000` | Most full transactions in a list (0 = no limit) |
+| `--max-item-count` | `MAX_ITEM_COUNT` | `200000` | Most items in a list, a page of `/mempool` included (0 = no limit) |
+| `--max-full-item-count` | `MAX_FULL_ITEM_COUNT` | `5000` | Most full transactions in a list; also the most items that a request may name in a list, and the most transactions of `/blockchain/export-history`, past which it is refused (0 = no limit) |
 | `--max-offset` | `MAX_OFFSET` | `50000` | Largest `offset` (0 = no limit but 4,294,967,295) |
 | `--slow-request` | `SLOW_REQUEST` | `5` | Seconds a request may take before the log warns of it (0 = never) |
 | `--max-requests` | `MAX_REQUESTS` | 16 a core | Most long requests (lists, whole blocks, xpubs) answered at once, the ceiling of a limit that adapts; see [Overload](#overload) (0 = no limit) |
@@ -934,6 +934,23 @@ curl -N localhost:3000/events              # stream of new blocks and txs
 - Lists are paged with `limit` and `offset`, newest first. `height` begins
   a page at a transaction hash, a block hash, a block height or a Unix time
   instead.
+- What one request can make the server do is bounded. A `limit` above
+  `--max-item-count` (`--max-full-item-count` for full transactions) is
+  cut down to it, and so is `limit=0`, on `/mempool` too: the pool has no
+  `height` to page from, so paging reaches its first
+  `--max-item-count` + `--max-offset` transactions, 250,000 with the
+  defaults. An `offset` above `--max-offset` is refused with 400. So is a
+  request that names more than `--max-full-item-count` items (5,000) in
+  one list: `addresses`, `txids`, `blocks`, `heights`, and the wallet of a
+  Blockchain.info request (`active`, `activeP2SH` and `activeBech32`
+  counted together, and `onlyShow`), repeats included; and
+  `/blockchain/export-history` for a range of more transactions than
+  that, as its answer holds them all. A list is refused whole, never cut:
+  an answer about some of the items named would be wrong without saying
+  so. The refusal says which list and the cap:
+  `{"error":"user-error","message":"addresses exceeded: 5001 > 5000"}`.
+  The longest lists that clients sent the production servers in a day of
+  December 2026 had 210 addresses, 100 transaction ids and 144 heights.
 - Parameters are checked: a parameter that an endpoint does not accept, or
   a value it cannot read, gives 400 with a message that names it, instead of
   being ignored. The Blockchain.info endpoints accept `format=json`, which
