@@ -18,7 +18,11 @@
 -- ids ('S.txDataMany', under @getManyTxData@), which reads the undo data
 -- of each block once for all its transactions, to the read of each
 -- transaction alone ('S.txData') and to the read of its whole block
--- ('S.blockTransactions'): the JSON of each must be the same.
+-- ('S.blockTransactions'): the JSON of each must be the same. Through the
+-- queries of a request, they are held to the reads of before, which
+-- asked the pool and scanned the spenders of the tip layer for each
+-- settled transaction ('oldManyTxData', 'oldManyTxBytes'), and the pool
+-- is asked once for all of them.
 module Haskoin.Store.BlockReadSpec (spec) where
 
 import Control.Exception (finally, throwIO)
@@ -27,6 +31,7 @@ import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Lazy qualified as L
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.HashMap.Strict qualified as HashMap
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.List (zip4)
@@ -54,10 +59,18 @@ import Haskoin.Store.Data
   ( BlockData (..),
     Spender (..),
     Transaction,
+    TxData (..),
     toBinfoTxSimple,
+    toTransaction,
   )
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Query.Pooled (PoolReads (..), emptyPool, pooledRead, tipBlockTransactions)
+import Haskoin.Store.Database.Query.Pooled
+  ( PoolReads (..),
+    emptyPool,
+    pooledRead,
+    tipBlockTransactions,
+    withSpenders,
+  )
 import Haskoin.Store.Database.Query.Settled (settledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), spenderCF)
 import Haskoin.Store.Database.Types (SpenderVal (..), spenderKey)
@@ -71,6 +84,7 @@ import Haskoin.Store.Settled.Read qualified as S
 import Haskoin.Store.Settled.RegtestData (blocksFolder)
 import Haskoin.Store.Bootstrap.Model (chainOf)
 import Haskoin.Store.TestBlocks (coinbaseTx, script)
+import Haskoin.Store.TipLayer.Rules (mergedSpender)
 import Haskoin.Store.Web.Pieces (pieced)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -148,6 +162,27 @@ spec = aroundAll withWorld $ do
       property . forAll (askedIds w) $ \ids -> ioProperty $ do
         wrong <- differences w ids
         pure (wrong === [])
+    modifyMaxSuccess (const 30) . it "through the queries of a request are those of the reads of before" $ \w ->
+      property . forAll (askedIds w) $ \ids -> ioProperty $ do
+        let q = queries w
+        new <- q.getManyTxData ids
+        old <- oldManyTxData w ids
+        newRaw <- q.getManyTxBytes ids
+        oldRaw <- oldManyTxBytes w ids
+        let json = map (fmap (encodingToLazyByteString . marshalEncoding btcRegTest . toTransaction btcRegTest))
+        pure ((new == old, json new == json old, newRaw == oldRaw) === (True, True, True))
+    it "through the queries of a request ask the pool once, whatever their count" $ \w -> do
+      let q = queries w
+          ids = concatMap (.txs) (drop 1 w.settledBlocks)
+      counts <- forM [take 1 ids, take 10 ids, ids, ids <> concatMap (.txs) w.tipBlocks] $ \some -> do
+        writeIORef w.asked 0
+        found <- q.getManyTxData some
+        n <- readIORef w.asked
+        pure (n, length (catMaybes found) == length some)
+      writeIORef w.asked 0
+      _ <- oldManyTxData w (take 10 ids)
+      oldCount <- readIORef w.asked
+      (counts, oldCount > 5) `shouldBe` (replicate 4 (1, True), True)
     it "are those of the largest block, asked in reverse, through the queries of a request" $ \w -> do
       let b = snd (maximum [(length b'.txs, b') | b' <- w.settledBlocks])
           ids = reverse b.txs <> take 5 b.txs
@@ -187,6 +222,44 @@ differences w ids = do
   pure [h | (h, m, a, b) <- zip4 ids many alone byBlock, m /= a || m /= b]
   where
     orFail = either (fail . describeFailure) pure
+
+-- | The settled transactions of a request as they were read before: a
+-- question to the pool and a scan of the spenders of the tip layer for
+-- each ('Haskoin.Store.Database.Query.Settled.settledRead' before it read
+-- them together). The oracle of the tests.
+oldManyTxData :: World -> [TxHash] -> IO [Maybe TxData]
+oldManyTxData w hs = do
+  found <- (pooledRead w.db w.pool).getManyTxData hs
+  let missing = [h | (h, Nothing) <- zip hs found]
+  fromFiles <- case missing of
+    [] -> pure Map.empty
+    _ -> do
+      datas <- either (fail . describeFailure) pure =<< S.txDataMany w.generation missing
+      overlaid <- forM [(h, td) | (h, Just td) <- zip missing datas] $ \(h, td) -> do
+        atTip <- Q.getChainSpenders w.db h
+        pooled <- w.pool.bodies [h]
+        pure (h, overlay atTip (map snd pooled) h td)
+      pure (Map.fromList overlaid)
+  pure (zipWith (\h f -> maybe (Map.lookup h fromFiles) Just f) hs found)
+  where
+    overlay atTip pooled h td =
+      let fromPool = HashMap.fromList [(h, s) | s <- pooled, not (IntMap.null s)]
+          spenders =
+            IntMap.fromList
+              [ (i, s)
+              | i <- IntMap.keys (IntMap.union atTip td.spenders),
+                Just s <- [mergedSpender (IntMap.lookup i atTip) (IntMap.lookup i td.spenders)]
+              ]
+       in withSpenders fromPool h (TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp spenders)
+
+-- | The raw settled transactions of a request as they were read before:
+-- one after the other. The oracle of the tests.
+oldManyTxBytes :: World -> [TxHash] -> IO [Maybe B.ByteString]
+oldManyTxBytes w hs = do
+  found <- (pooledRead w.db w.pool).getManyTxBytes hs
+  forM (zip hs found) $ \case
+    (_, Just bytes) -> pure (Just bytes)
+    (h, Nothing) -> either (fail . describeFailure) pure =<< S.rawTx w.generation h
 
 -- | The queries of a request of the world: the settled files under the
 -- tip layer, with the pool on top.

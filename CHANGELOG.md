@@ -558,6 +558,14 @@ that the node's `-rpcwhitelist` refused one of them.
   the fold height from the node's files with their merkle roots checked:
   some 660 blocks for a search by median time past. The answers are the
   same (`docs/settled-api.md`, "The searches by time").
+- **Settled transactions read by id ask the pool once for a request**:
+  `/transactions?txids=`, `/transaction/{txid}`, the `full` lists and the
+  Blockchain.info routes that read transactions. Each settled transaction
+  asked the pool again for its spenders and scanned the spenders of the
+  tip layer on its own; the first answer of the pool has them
+  (`knownAndSpent`), and the spenders of the tip layer are one multi-get.
+  Raw settled transactions are looked up several at once (`rawTxs`). The
+  answers are the same.
 - **An idle store uses a sixth of the CPU that it did.** The probes of
   admission control (`Haskoin.Store.Web.Congestion`) woke a thread on
   every capability a hundred times a second, whether requests came or

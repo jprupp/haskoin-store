@@ -60,7 +60,7 @@ module Haskoin.Store.Database.Query.Settled
 where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (forM)
+import Control.Monad (forM, join)
 import Data.Containers.ListUtils (nubOrd)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IntMap.Strict qualified as IntMap
@@ -100,6 +100,7 @@ import Haskoin.Store.Database.Query.Pooled
     applySummary,
     chunksOf,
     emptyPool,
+    knownAndSpent,
     poolSpenders,
     pooledRead,
     tipBlockTransactions,
@@ -226,19 +227,31 @@ settledRead g fold r pool =
     -- Transactions: the pool and the tip layer first, then the settled
     -- files, with the spenders of the tip layer first (rule 2), then those
     -- of the settled files, then those of the pool
+    --
+    -- One question to the pool for all of them, whose answer has the
+    -- spenders in the pool of those that it does not have, and one
+    -- multi-get of the spenders of the tip layer for all those that the
+    -- settled files have ('Q.chainSpendersOf'). Each settled transaction
+    -- was a question to the pool and a scan of the database of its own.
+    manyTxData [] = pure []
     manyTxData hs = do
-      found <- base.getManyTxData hs
-      let missing = [h | (h, Nothing) <- zip hs found]
+      (found, spent) <- knownAndSpent r pool hs
+      let missing = nubOrd [h | h <- hs, Map.notMember h found]
       fromFiles <- case missing of
         [] -> pure Map.empty
         _ -> do
           datas <- settled (S.txDataMany g missing)
-          overlaid <- forM [(h, td) | (h, Just td) <- zip missing datas] $ \(h, td) -> do
-            atTip <- Q.getChainSpenders r h
-            pooled <- pool.bodies [h]
-            pure (h, overlay atTip (map snd pooled) h td)
-          pure (Map.fromList overlaid)
-      pure (zipWith (\h f -> maybe (Map.lookup h fromFiles) Just f) hs found)
+          Map.fromList <$> overlaidAll spent [(h, td) | (h, Just td) <- zip missing datas]
+      pure [maybe (Map.lookup h fromFiles) Just (Map.lookup h found) | h <- hs]
+    -- settled transactions with the spenders of the tip layer laid over
+    -- theirs, read for all of them at once, then those of the pool, from
+    -- what the pool said of each
+    overlaidAll spent txs = do
+      atTip <- Q.chainSpendersOf r [(h, td.tx) | (h, td) <- txs]
+      pure
+        [ (h, overlay tip (maybe [] pure (HashMap.lookup h spent)) h td)
+        | ((h, td), tip) <- zip txs atTip
+        ]
     -- a settled transaction with the spenders of the tip layer first (rule
     -- 2), then those of the settled files, then those of the pool
     overlay atTip pooled h td =
@@ -288,11 +301,12 @@ settledRead g fold r pool =
       settled (S.blockTxBytes g (headerHash b.header)) >>= \case
         Nothing -> tipBlockTxBytes r self size b
         Just txs -> pure [(length part, pure part) | part <- chunksOf size txs]
+    -- the settled ones looked up several at once ('S.rawTxs')
     manyTxBytes hs = do
       found <- base.getManyTxBytes hs
-      forM (zip hs found) $ \case
-        (_, Just bytes) -> pure (Just bytes)
-        (h, Nothing) -> settled (S.rawTx g h)
+      let missing = nubOrd [h | (h, Nothing) <- zip hs found]
+      fromFiles <- Map.fromList . zip missing <$> settled (S.rawTxs g missing)
+      pure (zipWith (\h f -> maybe (join (Map.lookup h fromFiles)) Just f) hs found)
     spender p =
       base.getSpender p >>= \case
         Just s -> pure (Just s)

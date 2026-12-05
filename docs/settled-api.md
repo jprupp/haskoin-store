@@ -179,6 +179,16 @@ in the request (`prevsMany`). Read for each transaction, it made a
 request for many transactions of one block cost their count times the
 size of the block.
 
+What the tip layer and the pool add to them is read once for the whole
+request too. The one question to the pool that every list of ids asks
+(`knownAndSpent` of `Haskoin.Store.Database.Query.Pooled`) also says
+which outputs of the transactions that it does not have the pool
+spends: no settled transaction asks the pool again. The spenders of the
+tip layer of all of them are one multi-get (`chainSpendersOf`). Each
+settled transaction asked the pool once more and scanned the database
+once more, on its own. The raw form looks the transactions up several
+at once (`rawTxs`), where it looked them up one after the other.
+
 Measured as above, with `bootstrap-chain block-read STORE 3`, for ids of
 the settled block of 6,001 transactions:
 
@@ -190,7 +200,10 @@ the settled block of 6,001 transactions:
 How it is known: tested. `Haskoin.Store.BlockReadSpec` holds the read of
 many to the read of each alone and to the read of its whole block, for
 every settled transaction of the regtest chain at once and for random
-lists with repeats, unknown ids and ids of the tip layer.
+lists with repeats, unknown ids and ids of the tip layer. The same
+test holds the reads of a request, data and raw, to the reads of before,
+which it keeps, for such lists, and counts one question to the pool for
+any count of settled transactions.
 
 ### Transactions
 

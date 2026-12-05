@@ -47,6 +47,7 @@ module Haskoin.Store.Database.Query.Pooled
     tipBlockTxBytes,
     txSlices,
     poolSpenders,
+    knownAndSpent,
     poolBatch,
     chunksOf,
   )
@@ -534,8 +535,17 @@ getManyTxBytes r pool hs = do
 -- and the pool give to its outputs. One read of the pool, and one of the
 -- chain for what the pool does not have.
 known :: DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData)
-known _ _ [] = return Map.empty
-known r pool hs = do
+known r pool hs = fst <$> knownAndSpent r pool hs
+
+-- | 'known', with what the one read of the pool said of the spenders of
+-- the outputs of each transaction asked, by its hash, whether the pool or
+-- the database has it or not: those that neither has may be settled
+-- ("Haskoin.Store.Database.Query.Settled"), and their spenders in the
+-- pool are then at hand, with no second question to the pool for each.
+-- A transaction whose outputs the pool does not spend is not in the map.
+knownAndSpent :: DatabaseReader -> PoolReads -> [TxHash] -> IO (Map TxHash TxData, HashMap TxHash (IntMap.IntMap Spender))
+knownAndSpent _ _ [] = return (Map.empty, HashMap.empty)
+knownAndSpent r pool hs = do
   inPool <- zip hs <$> pool.bodies hs
   let unconfirmed = Map.fromList [(h, td) | (h, (Just td, _)) <- inPool]
       spent = HashMap.fromList [(h, spenders) | (h, (_, spenders)) <- inPool, not (IntMap.null spenders)]
@@ -546,7 +556,7 @@ known r pool hs = do
       found <- catMaybes . zipWith (fmap . (,)) rest <$> Q.retrieveManyCF r (txCF r.db) (map TxKey rest)
       -- with the spenders that blocks give to their outputs
       Map.fromList . zip (map fst found) <$> Q.withChainSpenders r found
-  return (Map.mapWithKey (withSpenders spent) (unconfirmed <> Map.mapMaybe notDeleted' chain))
+  return (Map.mapWithKey (withSpenders spent) (unconfirmed <> Map.mapMaybe notDeleted' chain), spent)
   where
     notDeleted' = notDeleted . Just
 

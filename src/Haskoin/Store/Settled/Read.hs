@@ -96,6 +96,7 @@ module Haskoin.Store.Settled.Read
     txDataMany,
     txRef,
     rawTx,
+    rawTxs,
     spenderOf,
     unspentAt,
 
@@ -329,6 +330,12 @@ txRef generation txid =
 -- them, or 'Nothing'.
 rawTx :: Generation -> TxHash -> IO (Either Failure (Maybe ByteString))
 rawTx generation txid = runLookup (fmap (\found -> found.raw) <$> findTx generation.chain txid)
+
+-- | Settled transactions as the bytes of the network, in the order of
+-- the ids: 'rawTx' for each, looked up several at once ('inParallel').
+rawTxs :: Generation -> [TxHash] -> IO (Either Failure [Maybe ByteString])
+rawTxs generation txids =
+  runLookup (map (fmap (\found -> found.raw)) <$> inParallel generation.index (findTx generation.chain) txids)
 
 -- | The input of a settled block that spends an output of a settled
 -- transaction, or 'Nothing'.
