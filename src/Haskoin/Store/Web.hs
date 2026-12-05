@@ -812,11 +812,12 @@ runWebSocket config sock = serveWeb config $ case config.tls of
   Just (certificate, key) -> runTLSSocket (tlsSettings certificate key) defaultSettings sock
 
 -- | Run the web server with a function of Warp that serves an application.
--- The application is the router ("Haskoin.Store.Web.Router") with the
--- routes of 'handlePaths', behind the middleware for WebSocket events, for
--- logs and for the header that lets any origin make requests.
+-- The application is made by warpy-server of the endpoint values of
+-- haskoin-core ('webRoutes'), behind the middleware for logs, the date,
+-- compression, the header that lets any origin make requests, and the
+-- counts of answers.
 serveWeb :: WebConfig -> (Application -> IO ()) -> IO ()
-serveWeb config serve = withWebApplications config (\apps -> serve apps.old)
+serveWeb config serve = withWebApplications config (\apps -> serve apps.new)
 
 -- | The two applications of one server, while the store moves onto warpy:
 -- the router of the store ('old'), and the routes that warpy-server makes

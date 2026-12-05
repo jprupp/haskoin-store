@@ -13,7 +13,7 @@
 -- method that the lists keep after the code stopped calling it.
 module Haskoin.Store.Node.RpcSpec (spec) where
 
-import Data.Char (isAlphaNum, isSpace)
+import Data.Char (isAlphaNum, isSpace, isUpper)
 import Data.List (isPrefixOf, isSuffixOf, nub, sort, (\\))
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
@@ -135,9 +135,16 @@ rpcImports = T.unlines . go . T.lines
            in (l : more) <> go rest
       | otherwise = go ls
 
--- | The words of some code that may name a value.
+-- | The words of some code that may name a value. A name qualified with a
+-- module (@Api.getBlockCount@, an endpoint of the store's API) is not one
+-- of the RPC, whose functions the store imports unqualified.
 identifiers :: Text -> [Text]
-identifiers = filter (not . T.null) . T.split (\c -> not (isAlphaNum c || c == '_' || c == '\''))
+identifiers = concatMap unqualified . filter (not . T.null) . T.split (not . named)
+  where
+    named c = isAlphaNum c || c `elem` ("_'." :: String)
+    unqualified w = case T.splitOn "." w of
+      q : _ : _ | Just (c, _) <- T.uncons q, isUpper c -> []
+      ws -> filter (not . T.null) ws
 
 -- | The methods of the RPC that some files can call.
 methodsOf :: [FilePath] -> IO [Text]

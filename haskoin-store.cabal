@@ -56,6 +56,8 @@ extra-source-files:
     test/data/regtest/blocks/rev00003.dat
     test/data/regtest/blocks/rev00004.dat
     test/data/regtest/blocks/xor.dat
+    test/data/wire/BitcoinCashNode.txt
+    test/data/wire/BitcoinCore.txt
     src/Haskoin/Store/Fleet/lua/atomic.lua
     src/Haskoin/Store/Fleet/lua/move.lua
     src/Haskoin/Store/Fleet/lua/read.lua

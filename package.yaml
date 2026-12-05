@@ -31,6 +31,9 @@ extra-source-files:
   - test/data/regtest/generate.py
   - test/data/regtest/*.json
   - test/data/regtest/blocks/*.dat
+  # the refusals of the web server that the integration specs expect
+  # (Haskoin.Store.Wire)
+  - test/data/wire/*.txt
   - src/Haskoin/Store/Fleet/lua/*.lua
   - src/Haskoin/Store/XPub/lua/*.lua
   # the entry point of the store's containers (Haskoin.Store.Container)

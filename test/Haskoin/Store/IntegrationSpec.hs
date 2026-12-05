@@ -87,6 +87,7 @@ import Data.Serialize (decode, encode)
 import Data.String.Conversions (cs)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.IO qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word32, Word64)
 import Database.Redis qualified as Redis
@@ -1475,9 +1476,11 @@ strictTest env = do
       (code, v) <- getJSON base p
       (p, code, textField "error" v) `shouldBe` (p, 400, Just "user-error")
       fmap (T.isInfixOf "too deep to derive addresses") (textField "message" v) `shouldBe` Just True
-  -- refused before anything is done: the body is not even read
+  -- a form is not a transaction: warpy-server reads a form only for the
+  -- endpoints that are also posted, and this body as what the endpoint
+  -- takes (the router named the fields of the form as unknown parameters)
   (code, v) <- postForm env.plain "/transactions" [("hex", "00")]
-  (code, textField "message" v) `shouldBe` (400, Just "Unknown parameter: hex")
+  (code, textField "message" v) `shouldBe` (400, Just "Failed to parse request body")
   forM_
     [ "/block/best?notx=true",
       "/blockchain/latestblock?format=json&txidindex=true",
@@ -1969,7 +1972,7 @@ httpTest env = do
   statusOf reference `shouldBe` 200
   -- one server, the one that served it, wherever it is mounted
   let described = BL.toStrict (reference ^. Wreq.responseBody)
-  described `shouldSatisfy` C8.isInfixOf "servers:\n  - url: './'\n"
+  described `shouldSatisfy` C8.isInfixOf "servers:\n  - url: \"./\"\n"
   described `shouldNotSatisfy` C8.isInfixOf "api.haskoin.com"
 
 -- | Transactions posted to the store. A good one is given to the node
@@ -2827,6 +2830,33 @@ wireTest env = do
   let putTx e = "PUT /transactions " `T.isPrefixOf` e && "-> POST, GET, HEAD, OPTIONS" `T.isSuffixOf` e
   approved `shouldSatisfy` any putTx
   take 20 diffs `shouldBe` []
+  refusalsTest env
+
+-- | The refusals of the corpus, against those recorded in
+-- @test\/data\/wire\/@ for the chain of the test. The corpus draws some
+-- of its values at random and the chain is new each time, so a request
+-- recorded is compared only when this run asked it too, and gave it one
+-- answer; most of them are asked every time. With HASKOIN_WIRE_RECORD set,
+-- the file is written again from this run instead.
+refusalsTest :: Env -> IO ()
+refusalsTest env = do
+  seen <- consistent <$> readIORef env.wire.refusals
+  let file = "test/data/wire/" <> show env.kind <> ".txt"
+  lookupEnv "HASKOIN_WIRE_RECORD" >>= \case
+    Just _ -> T.writeFile file (T.unlines [k <> "\n  " <> v | (k, v) <- Map.toAscList seen])
+    Nothing -> do
+      recorded <- consistent . pairs . T.lines <$> T.readFile file
+      let asked = Map.intersectionWith (,) recorded seen
+          wrong = [(k, a, b) | (k, (a, b)) <- Map.toList asked, a /= b]
+      -- most of what was recorded is asked again
+      (Map.size asked * 10) `shouldSatisfy` (> Map.size recorded * 8)
+      take 10 wrong `shouldBe` []
+  where
+    consistent kvs =
+      Map.mapMaybe id (Map.fromListWith (\a b -> if a == b then a else Nothing) [(k, Just v) | (k, v) <- kvs])
+    pairs = \case
+      k : v : rest -> (k, T.drop 2 v) : pairs rest
+      _ -> []
 
 -- | What the store has to ask about, and what it does not have.
 samplesOf :: Env -> IO Samples

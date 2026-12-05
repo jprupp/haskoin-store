@@ -1,8 +1,8 @@
 -- |
 -- The comparison of the two applications of the web server: the router of
 -- the store and the routes that warpy-server makes of the endpoint values
--- of haskoin-core. A server of the tests answers with the router, and
--- sends each request to the routes of warpy too ('shadow'); what they
+-- of haskoin-core. A server of the tests answers with the routes of warpy,
+-- and sends each request to the router too ('shadow'); what they
 -- answer differently is noted, to be read by a test. The corpus is made of
 -- the endpoint values: each with inputs rendered by its own request
 -- ('probesOf'), and each of those changed in every way that a request can
@@ -12,6 +12,7 @@ module Haskoin.Store.Wire
     Wire (..),
     newWire,
     runWebShadow,
+    expectation,
     Answer (..),
 
     -- * The corpus
@@ -33,6 +34,7 @@ import Codec.Compression.GZip qualified as GZip
 import Data.ByteString.Lazy qualified as L
 import Data.CaseInsensitive qualified as CI
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Char (isAlphaNum)
 import Data.List (sort)
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
@@ -116,11 +118,14 @@ data Wire = Wire
     -- endpoint values of haskoin-core can remove, each with its kind
     known :: IORef [(Text, Text)],
     differences :: IORef [Text]
+    , -- | each request that warpy's routes refused, with their answer, as
+    -- 'expectation' writes them
+    refusals :: IORef [(Text, Text)]
   }
 
 -- | A comparison that is off.
 newWire :: IO Wire
-newWire = Wire <$> newIORef False <*> newIORef 0 <*> newIORef [] <*> newIORef [] <*> newIORef []
+newWire = Wire <$> newIORef False <*> newIORef 0 <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef []
 
 -- | Serve a store on a socket with the router, each request also sent to
 -- the routes of warpy while the comparison is on.
@@ -140,37 +145,70 @@ data Answer = Answer
     complete :: !Bool
   }
 
--- | Answer with the first application, and compare what the second answers
--- to the same request. A request that removes what it asks for (a
--- @DELETE@ that found it) is not sent again.
+-- | Answer with the second application (warpy's routes), and compare what
+-- the first (the router) answers to the same request, asked first. The
+-- API has no request that removes what it asks for, so both see the same
+-- state.
 shadow :: Wire -> Application -> Application -> Application
 shadow w old new req respond =
   readIORef w.on >>= \case
-    False -> old req respond
+    False -> new req respond
     True
-      | isWebSocketsReq req -> old req respond
+      | isWebSocketsReq req -> new req respond
       -- the documentation is generated now, and changes on purpose
-      | rawPathInfo req `elem` ["/", "/swagger.yaml", "/openapi.json"] -> old req respond
+      | rawPathInfo req `elem` ["/", "/swagger.yaml", "/openapi.json"] -> new req respond
       -- a stream of events lasts: compared when it is refused, and
-      -- otherwise left to the router
+      -- otherwise served as it comes
       | C.filter (/= '/') (rawPathInfo req) == "events" -> do
           bytes <- strictRequestBody req
           b <- answerOf new =<< withBody bytes req
           if b.status == status200
-            then old req respond
+            then new req respond
             else do
               a <- answerOf old =<< withBody bytes req
               atomicModifyIORef' w.compared (\n -> (n + 1, ()))
               note w req bytes a b
-              respond (responseLBS a.status a.headers a.body)
+              remember w req bytes b
+              respond (responseLBS b.status b.headers b.body)
       | otherwise -> do
           bytes <- strictRequestBody req
           a <- answerOf old =<< withBody bytes req
-          unless (requestMethod req == methodDelete && a.status == status200) $ do
-            b <- answerOf new =<< withBody bytes req
-            atomicModifyIORef' w.compared (\n -> (n + 1, ()))
-            note w req bytes a b
-          respond (responseLBS a.status a.headers a.body)
+          b <- answerOf new =<< withBody bytes req
+          atomicModifyIORef' w.compared (\n -> (n + 1, ()))
+          note w req bytes a b
+          remember w req bytes b
+          respond (responseLBS b.status b.headers b.body)
+
+-- | Keep a refusal (an answer of 300 or more) as 'expectation' writes it.
+remember :: Wire -> Request -> L.ByteString -> Answer -> IO ()
+remember w req bytes b
+  -- what a node says of a transaction drawn at random depends on the draw
+  | "A node refused" `B.isInfixOf` L.toStrict b.plain = return ()
+  | statusCode b.status >= 300 && b.complete = modifyIORef' w.refusals (expectation req bytes b :)
+  | otherwise = return ()
+
+-- | A request and its answer as words, with what changes from one chain of
+-- the tests to the next taken out: a long piece of a path, a query or a
+-- body (a hash, an address, an extended key) is written @*@, and the size
+-- of a body is not given.
+expectation :: Request -> L.ByteString -> Answer -> (Text, Text)
+expectation req bytes b =
+  ( blur (T.decodeUtf8Lenient (requestMethod req <> " " <> rawPathInfo req <> rawQueryString req))
+      <> (if L.null bytes then "" else " with a body"),
+    T.unwords
+      ( T.pack (show (statusCode b.status))
+          : [T.decodeUtf8Lenient (CI.original k) <> ": " <> T.decodeUtf8Lenient v | (k, v) <- b.headers, k `elem` kept]
+      )
+      <> " "
+      <> blur (T.decodeUtf8Lenient (L.toStrict b.plain))
+  )
+  where
+    kept = ["Content-Type", "Allow", "Retry-After"]
+    blur = T.concat . map star . T.groupBy (\x y -> keep x == keep y)
+    star t
+      | T.length t > 20 && T.all keep t = "*"
+      | otherwise = t
+    keep c = isAlphaNum c || c == ':'
 
 -- | The same request, with a body that can be read again.
 withBody :: L.ByteString -> Request -> IO Request
