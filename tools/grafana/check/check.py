@@ -62,6 +62,8 @@ EXPECTED = [
     ("Blocks", "Blocks imported", "A", None, 30),
     ("Blocks", "Import time of a block, by stage", "A", None, 900),
     ("Blocks", "Import time of a block, by stage", "C", None, 300),
+    ("Blocks", "Shared mempool after a block", "A", None, 4000),
+    ("Blocks", "Shared mempool after the latest block", "B", None, 1500),
     ("Database", "Database reads by kind", "C", None, 300),
     # seven, moved up and down by one every second
     ("Database", "Open iterators", "A", None, 7),

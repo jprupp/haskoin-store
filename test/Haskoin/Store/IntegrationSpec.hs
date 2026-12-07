@@ -61,6 +61,8 @@ module Haskoin.Store.IntegrationSpec
   )
 where
 
+import Codec.Compression.GZip qualified as GZip
+import Codec.Compression.Zstd.Lazy qualified as Zstd
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.Async (async, cancel, link, wait, withAsync)
@@ -132,6 +134,7 @@ import Haskoin
     xPubAddr,
     xPubCompatWitnessAddr,
     xPubExport,
+    xPubTaprootAddr,
     xPubWitnessAddr,
   )
 import Haskoin qualified as H
@@ -200,11 +203,18 @@ import Haskoin.Store.Records (anonymous, loggingTo)
 import Haskoin.Store.Web.Publish qualified as Publish
 import Haskoin.Store.Web.ToNode (sendNode)
 import Haskoin.Store.WebClient qualified as Client
+import Haskoin.Store.Api qualified as Api
+import Haskoin.Store.Api.Binfo qualified as Api (getBinfoRawAddr)
+import Data.Text.Encoding qualified as T
+import Haskoin.Store.Web (rawAddrAt)
+import Warpy.OpenApi (Trial (..), TrialRequest (..), document, trialRequests, trialTarget)
 import Haskoin.Store.WebCommon (LimitsParam (..), NoCache (..), NoTx (..), OffsetParam (..))
 import Haskoin.Store.XPub.Indexer (Settings (..))
 import Haskoin.Store.XPub.Service (XPubConfig (..))
 import NQE (receive, withSubscription)
 import Network.HTTP.Client (Manager, ManagerSettings (..), defaultManagerSettings, newManager)
+import Network.HTTP.Client qualified as HTTP
+import Network.HTTP.Types qualified as HTTP (statusCode)
 import Network.HTTP.Client.Internal (socketConnection)
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
@@ -285,13 +295,14 @@ chainSpec kind = do
   it "counts every transaction of a multiaddr wallet" multiaddrTest
   it "answers the address, block and transaction endpoints like the node" endpointsTest
   when (kind == BitcoinCore) $ do
-    it "derives native and nested SegWit addresses" segwitTest
+    it "derives native and nested SegWit addresses and Taproot addresses" segwitTest
     it "refuses the wrong kind of address for an xpub" deriveTest
     it "answers each kind of address of an xpub apart" derivationsApartTest
   when (kind == BitcoinCashNode) $
     it "takes the kind of address of an xpub and ignores it, with one entry in the cache" deriveIgnoredTest
   it "refuses unknown parameters and values it cannot read" strictTest
   it "answers an error in JSON, whatever was asked for" errorFormatTest
+  it "answers with success what its reference sends when a reader tries an operation" trialsTest
   it "answers the Haskell client of haskoin-core" clientTest
   it "gives what it is posted to its node, and answers what the node said" publishTest
   it "publishes over the RPC of its node, refuses what the node refuses, and answers 500 without it" askTest
@@ -639,6 +650,18 @@ postForm server path params = do
 body :: BL.ByteString -> Value
 body b = either (const (String (cs b))) id (eitherDecode b)
 
+-- | A GET that offers the codings given in @Accept-Encoding@ (an empty
+-- value sends no header), and the answer as it came: its
+-- @Content-Encoding@, its @Content-Length@ and its bytes, not
+-- decompressed.
+askEncoded :: Server -> String -> [B.ByteString] -> IO (Maybe B.ByteString, Maybe B.ByteString, BL.ByteString)
+askEncoded server path offered = do
+  req <- HTTP.parseRequest (server.url <> path)
+  let asked = req {HTTP.requestHeaders = [("Accept-Encoding", o) | o <- offered], HTTP.decompress = const False}
+  r <- HTTP.httpLbs asked server.manager
+  let hs = HTTP.responseHeaders r
+  return (lookup "Content-Encoding" hs, lookup "Content-Length" hs, HTTP.responseBody r)
+
 -- | Body of a successful request to the second web server.
 plainJSON :: Env -> String -> IO Value
 plainJSON env path = do
@@ -768,6 +791,7 @@ addrOf x [m, i] = f (child (child x.spec.key m) i)
       -- the address is the same on every network that has it
       DeriveP2SH -> fromMaybe (error "No nested SegWit address") . xPubCompatWitnessAddr H.btc
       DeriveP2WPKH -> xPubWitnessAddr
+      DeriveP2TR -> either error id . xPubTaprootAddr
 addrOf _ p = error ("Bad path: " <> show p)
 
 addrText :: Env -> Address -> Text
@@ -794,6 +818,7 @@ deriveParam x = case x.spec.deriv of
   DeriveNormal -> "legacy"
   DeriveP2SH -> "compat"
   DeriveP2WPKH -> "segwit"
+  DeriveP2TR -> "taproot"
 
 -------------------------------------------------------------------------------
 -- Ledger: what the test expects the store to know
@@ -989,24 +1014,31 @@ xpubPaths x ts heights =
     q = "?derive=" <> deriveParam x
     t = b <> "/transactions" <> q
     u = b <> "/unspent" <> q
+    -- Blockchain.info names three kinds in its parameters, and no Taproot:
+    -- a Taproot key is asked for only where the store added @derive@
     active = case x.spec.deriv of
-      DeriveNormal -> "active="
-      DeriveP2SH -> "activeP2SH="
-      DeriveP2WPKH -> "activeBech32="
-    m = "/blockchain/multiaddr?" <> active <> x.text
+      DeriveNormal -> Just "active="
+      DeriveP2SH -> Just "activeP2SH="
+      DeriveP2WPKH -> Just "activeBech32="
+      DeriveP2TR -> Nothing
     binfo =
-      [ m,
-        m <> "&n=1",
-        m <> "&n=2&offset=1",
-        m <> "&filter=2",
-        m <> "&filter=5",
-        m <> "&filter=7",
-        "/blockchain/unspent?" <> active <> x.text,
-        "/blockchain/balance?" <> active <> x.text,
-        "/blockchain/rawaddr/" <> x.text <> "?derive=" <> deriveParam x,
-        "/blockchain/rawaddr/" <> x.text <> "?derive=" <> deriveParam x <> "&limit=2&offset=1",
-        "/blockchain/xpub/" <> x.text <> "?derive=" <> deriveParam x
-      ]
+      concat
+        [ [ m,
+            m <> "&n=1",
+            m <> "&n=2&offset=1",
+            m <> "&filter=2",
+            m <> "&filter=5",
+            m <> "&filter=7",
+            "/blockchain/unspent?" <> a <> x.text,
+            "/blockchain/balance?" <> a <> x.text
+          ]
+        | Just a <- [active],
+          let m = "/blockchain/multiaddr?" <> a <> x.text
+        ]
+        <> [ "/blockchain/rawaddr/" <> x.text <> "?derive=" <> deriveParam x,
+             "/blockchain/rawaddr/" <> x.text <> "?derive=" <> deriveParam x <> "&limit=2&offset=1",
+             "/blockchain/xpub/" <> x.text <> "?derive=" <> deriveParam x
+           ]
 
 -- | Block of a transaction or unspent output in a JSON answer.
 blockOf :: Value -> BlockRef
@@ -1282,6 +1314,14 @@ piecesTest env = do
   let block = "/block/" <> cs best
   forM_ [block <> "/raw", "/block/best/raw"] $ \p ->
     (field "result" <$> plainJSON env p) `shouldReturn` Just hex
+  -- the raw block and the raw transactions of the block, sent in pieces as
+  -- they are read, are compressed as they are sent: no length ahead, and
+  -- the same bytes once decompressed
+  forM_ [block <> "/raw", "/transactions/block/" <> cs best <> "/raw"] $ \p -> do
+    (_, _, plain) <- askEncoded env.plain p [""]
+    (coding, len, packed) <- askEncoded env.plain p ["zstd"]
+    (p, coding, len) `shouldBe` (p, Just "zstd", Nothing)
+    (p, Zstd.decompress packed) `shouldBe` (p, plain)
   plainJSON env ("/block/height/" <> show height <> "/raw") `shouldReturn` toJSON [hex]
   text <- Wreq.getWith (through env.plain) (env.plain.url <> "/blockchain/rawblock/" <> cs best <> "?format=hex")
   String (cs (text ^. Wreq.responseBody)) `shouldBe` hex
@@ -1401,19 +1441,26 @@ endpointsTest env = do
       "/blockchain/unconfirmed-transactions"
     ]
 
--- | Xpubs of native and nested SegWit addresses, with a spend from a native
--- SegWit address. Only Bitcoin has SegWit.
+-- | Xpubs of native and nested SegWit and of Taproot addresses, with a
+-- spend from a native SegWit address. Only Bitcoin has SegWit. The node's
+-- @signrawtransactionwithkey@ does not sign a Taproot coin from its key
+-- alone ("Witness program was passed an empty witness"), so the Taproot
+-- wallet is paid, and not spent from.
 segwitTest :: Env -> IO ()
 segwitTest env = do
   let xs = newXPub env "segwit" DeriveP2WPKH
       xc = newXPub env "compat" DeriveP2SH
+      xt = newXPub env "taproot" DeriveP2TR
   rs <- newLedger
   rc <- newLedger
+  rt <- newLedger
   void $ pay env xs rs [([0, 0], 300000), ([0, 1], 400000)]
   void $ pay env xc rc [([0, 0], 500000), ([0, 3], 600000)]
+  void $ pay env xt rt [([0, 0], 700000), ([1, 2], 800000)]
   void $ mine env 1
   checkXPub env xs rs
   checkXPub env xc rc
+  checkXPub env xt rt
   out <- getNewAddress env.node
   l <- readIORef rs
   void $ spend env xs rs [coinAt l [0, 0]] [(out, 100000), (at env xs [1, 0], 190000)]
@@ -1421,6 +1468,7 @@ segwitTest env = do
   checkXPub env xs rs
   void $ mine env 1
   checkXPub env xs rs
+  checkXPub env xt rt
   sameAnswers env ["/blockchain/multiaddr?activeBech32=" <> xs.text <> "&activeP2SH=" <> xc.text]
 
 -- | A parameter that an endpoint does not accept, or a value that it cannot
@@ -1515,34 +1563,44 @@ strictTest env = do
 -- | An xpub asked about with the wrong @derive@ must give an error that names
 -- the right one, from the database and from the cache, and from every xpub
 -- endpoint; an xpub unused with every kind must still give an empty wallet.
+-- A wallet of Taproot addresses is named as one of SegWit is, and asking one
+-- of SegWit with @derive=taproot@ is a wrong kind too.
 deriveTest :: Env -> IO ()
 deriveTest env = do
   let x = newXPub env "derive" DeriveP2WPKH
+      y = newXPub env "derive-taproot" DeriveP2TR
       fresh = newXPub env "derive-fresh" DeriveP2WPKH
   ref <- newLedger
+  reft <- newLedger
   void $ pay env x ref [([0, 0], 300000)]
+  void $ pay env y reft [([0, 0], 310000)]
   void $ mine env 1
   checkXPub env x ref
-  let b = "/xpub/" <> x.text
-      ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
-      wrong = [b <> e <> "?derive=" <> d | e <- ends, d <- ["legacy", "normal", "compat"]]
-  forM_ (wrong <> ["/blockchain/rawaddr/" <> x.text <> "?derive=normal"]) $ \p ->
+  checkXPub env y reft
+  let ends = ["", "/transactions", "/transactions/full", "/balances", "/unspent"]
+      wrong k kinds =
+        ["/xpub/" <> k.text <> e <> "?derive=" <> d | e <- ends, d <- kinds]
+          <> ["/blockchain/rawaddr/" <> k.text <> "?derive=normal"]
+      cases =
+        [(p, "derive=segwit") | p <- wrong x ["legacy", "normal", "compat", "taproot"]]
+          <> [(p, "derive=taproot") | p <- wrong y ["legacy", "compat", "segwit"]]
+  forM_ cases $ \(p, named) ->
     forM_ [env.plain, env.cached] $ \base -> do
       (code, v) <- getJSON base p
       (p, code) `shouldBe` (p, 400)
       textField "error" v `shouldBe` Just "user-error"
-      fmap (T.isInfixOf "derive=segwit") (textField "message" v) `shouldBe` Just True
+      fmap (T.isInfixOf named) (textField "message" v) `shouldBe` Just True
   -- legacy is the default, and normal its old name
   forM_ ["", "?derive=legacy", "?derive=normal"] $ \q -> do
     (code, v) <- getJSON env.plain ("/xpub/" <> fresh.text <> q)
     code `shouldBe` 200
     num "confirmed" (v ! "balance") `shouldBe` 0
 
--- | On Bitcoin the three kinds of address of one key are three wallets:
+-- | On Bitcoin the four kinds of address of one key are four wallets:
 -- each answers with the payments to its own addresses.
 derivationsApartTest :: Env -> IO ()
 derivationsApartTest env = do
-  let kinds = [(DeriveNormal, 310000), (DeriveP2SH, 320000), (DeriveP2WPKH, 330000)]
+  let kinds = [(DeriveNormal, 310000), (DeriveP2SH, 320000), (DeriveP2WPKH, 330000), (DeriveP2TR, 340000)]
   forM_ kinds $ \(d, amount) -> do
     ref <- newLedger
     void $ pay env (newXPub env "apart" d) ref [([0, 0], amount)]
@@ -1558,12 +1616,12 @@ derivationsApartTest env = do
 -- | On Bitcoin Cash the parameter @derive@ does nothing: every kind of
 -- address of a key is its legacy addresses, so every endpoint that takes
 -- an xpub gives one answer whatever the parameter says, the cache holds
--- one entry for the key, and no SegWit address, nested or native, is ever
--- derived.
+-- one entry for the key, and no SegWit address, nested, native or Taproot,
+-- is ever derived.
 deriveIgnoredTest :: Env -> IO ()
 deriveIgnoredTest env = do
   let x = newXPub env "ignored" DeriveNormal
-      kinds = ["", "?derive=legacy", "?derive=normal", "?derive=compat", "?derive=segwit"]
+      kinds = ["", "?derive=legacy", "?derive=normal", "?derive=compat", "?derive=segwit", "?derive=taproot"]
   ref <- newLedger
   void $ pay env x ref [([0, 0], 410000), ([1, 2], 420000)]
   void $ mine env 1
@@ -1583,7 +1641,7 @@ deriveIgnoredTest env = do
     forM_ (zip paths answers) $ \(p, a) -> (p, a) `shouldBe` (p, first)
   -- one entry, that of the legacy addresses
   isCached env x `shouldReturn` True
-  forM_ [DeriveP2SH, DeriveP2WPKH] $ \d ->
+  forM_ [DeriveP2SH, DeriveP2WPKH, DeriveP2TR] $ \d ->
     isCached env (newXPub env "ignored" d) `shouldReturn` False
   -- a name that is no kind of address is still refused
   (code, _) <- getJSON env.plain ("/xpub/" <> x.text <> "?derive=nested")
@@ -1875,9 +1933,76 @@ writeOldKeys url = do
   void . Redis.runRedis conn $ mapM_ (uncurry Redis.set) oldKeys
   Redis.disconnect conn
 
+-- | The page of the reference (Swagger UI, at @\/@) sends the example or
+-- the default of each parameter when a reader presses "Try it out" and
+-- "Execute" without typing: each such request (warpy's 'trialRequests')
+-- must be answered with success, on the network of the store. The
+-- operations are those of the reference that the store serves, which the
+-- test holds to its @\/openapi.json@. An operation with a required part
+-- that has no example is left out, as the page sends nothing for it until
+-- the reader types: they are counted, and named. The stream of events is
+-- read until its status, which the store sends at once.
+trialsTest :: Env -> IO ()
+trialsTest env = do
+  let described =
+        Api.storeApi env.net (apiLimits def) True
+          <> [document (rawAddrAt n (Api.getBinfoRawAddr env.net)) | n <- ["address", "xpub"]]
+      trials = trialRequests described
+  -- the operations tried are those of the reference that the store serves
+  (_, reference) <- getJSON env.plain "/openapi.json"
+  let served =
+        [ operationId
+        | Object paths <- [fromMaybe Null (lookupKey "paths" reference)],
+          Object ops <- KeyMap.elems paths,
+          Object op <- KeyMap.elems ops,
+          Just (String operationId) <- [lookupKey "operationId" (Object op)]
+        ]
+  sort served `shouldBe` sort [t.operationId | t <- trials]
+  answers <- forM [(t, r) | t <- trials, Right r <- [t.request]] $ \(t, r) -> do
+    answer <- timeout 60000000 (tried t r)
+    return (t.operationId, C8.unpack t.method <> " " <> C8.unpack (trialTarget r), answer)
+  let failed = [(o, target, a) | (o, target, a) <- answers, maybe True (\(code, _) -> code < 200 || code > 299) a]
+      blank = [(t.operationId, names) | t <- trials, Left names <- [t.request]]
+  failed `shouldBe` []
+  -- what no value serves on every network, as haskoin-core's ExamplesSpec
+  -- lists it
+  sort blank
+    `shouldBe` sort
+      [ ("getDoubleSpendProof", ["id"]),
+        ("getTokenHolders", ["category"]),
+        ("getTokenTransactions", ["category"]),
+        ("getTokenUnspent", ["category"]),
+        ("postTransaction", ["body"]),
+        ("getAddressPubKey", ["address"])
+      ]
+  (length trials, length answers) `shouldBe` (length served, length served - length blank)
+  where
+    lookupKey k = \case
+      Object o -> KeyMap.lookup (Key.fromText k) o
+      _ -> Nothing
+    tried t r = do
+      base <- HTTP.parseRequest (env.plain.url <> C8.unpack (trialTarget r))
+      let req =
+            base
+              { HTTP.method = t.method,
+                HTTP.requestHeaders =
+                  [(h, T.encodeUtf8 v) | (h, v) <- r.headers]
+                    <> [("Content-Type", ct) | Just (ct, _) <- [r.body]],
+                HTTP.requestBody = HTTP.RequestBodyLBS (maybe "" snd r.body)
+              }
+      HTTP.withResponse req env.plain.manager $ \res -> do
+        let code = HTTP.statusCode (HTTP.responseStatus res)
+        -- a stream of events never ends: its status is the answer
+        body <-
+          if t.template == "/events"
+            then return ""
+            else B.concat <$> HTTP.brConsume (HTTP.responseBody res)
+        return (code, B.take 300 body)
+
 -- | An error is answered in JSON, whatever the request asks for, and
--- every answer says that it depends on whether the client reads gzip, and
--- on nothing else.
+-- says that its form depends on the codings that the client reads
+-- (@Vary: Accept-Encoding@, which the compression puts on every answer
+-- of JSON), and on nothing else.
 errorFormatTest :: Env -> IO ()
 errorFormatTest env = do
   let unknown = "/transaction/" <> replicate 64 'a'
@@ -1939,6 +2064,11 @@ clientTest env = do
   [b.blocks | Check {detail = BlocksDetail b} <- health.checks] `shouldSatisfy` \case
     [b] -> b > 0
     _ -> False
+  -- the limit of the age of the best block is that of the chain, the
+  -- operator having given none: 4 hours on Bitcoin, 8 on Bitcoin Cash,
+  -- whose regtest chain has not switched to one-minute blocks
+  [b.maxAge | Check {detail = BlocksDetail b} <- health.checks]
+    `shouldBe` [if env.kind == BitcoinCashNode then 8 * 3600 else 4 * 3600]
   -- the store follows its node, linked by its RPC and its socket, and does
   -- not run it
   [(n.rpc, n.zmq, following n, n.embedded) | Check {detail = NodeDetail n} <- health.checks]
@@ -2028,10 +2158,22 @@ httpTest env = do
   statusOf asked `shouldBe` 204
   asked ^. Wreq.responseHeader "Access-Control-Allow-Methods" `shouldBe` "GET, HEAD, POST, DELETE, OPTIONS"
   asked ^. Wreq.responseHeader "Access-Control-Allow-Origin" `shouldBe` "*"
-  -- compressed for a client that reads it, and the same answer
+  -- compressed with zstd for a client that reads it, whatever the order
+  -- of its list, with gzip for one that reads only gzip, and the same
+  -- answer; as it is for a client that says nothing
+  (plainCoding, _, plain) <- askEncoded env.plain "/openapi.json" [""]
+  plainCoding `shouldBe` Nothing
+  (zstdCoding, zstdLength, zstd) <- askEncoded env.plain "/openapi.json" ["gzip, deflate, br, zstd"]
+  (zstdCoding, zstdLength) `shouldBe` (Just "zstd", Nothing)
+  Zstd.decompress zstd `shouldBe` plain
+  BL.length zstd `shouldSatisfy` (< BL.length plain `div` 4)
+  (gzipCoding, _, gzipped) <- askEncoded env.plain "/openapi.json" ["gzip"]
+  gzipCoding `shouldBe` Just "gzip"
+  GZip.decompress gzipped `shouldBe` plain
+  -- an answer too short to gain is sent as it is
   let balances = "/address/balances?addresses=" <> T.unpack addresses
-  packed <- Wreq.getWith (quiet & Wreq.header "Accept-Encoding" .~ ["gzip"]) (env.plain.url <> balances)
-  packed ^. Wreq.responseHeader "Content-Encoding" `shouldBe` "gzip"
+  (shortCoding, _, short) <- askEncoded env.plain balances ["zstd"]
+  (shortCoding, BL.length short < 860) `shouldBe` (Nothing, True)
   (_, inQuery) <- getJSON env.plain balances
   -- the same list in the body of a request, where it may be as long as it likes
   (posted, inBody) <- postForm env.plain "/address/balances" [("addresses", addresses)]

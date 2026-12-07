@@ -120,6 +120,32 @@ spec = do
         text `shouldSatisfy` ("which the store reads in place: it keeps no block files of its own" `isInfixOf`)
         text `shouldSatisfy` ("It must run on this machine" `isInfixOf`)
 
+  describe "The limit of the age of the best block, --block-timeout or BLOCK_TIMEOUT" $ do
+    it "is in the help, with the variable and the limit that the chain gives without it" $
+      withProgram $ \run -> do
+        (code, out, _) <- run [] ["--help"]
+        code `shouldBe` ExitSuccess
+        let text = unwords (words out)
+        mapM_
+          (\piece -> text `shouldSatisfy` (piece `isInfixOf`))
+          [ "--block-timeout SECONDS",
+            "[env: BLOCK_TIMEOUT]",
+            "without it, the limit follows the chain",
+            "4 hours on Bitcoin, 8 hours on Bitcoin Cash, 90 minutes on Bitcoin Cash once it has switched"
+          ]
+    it "is a number of seconds, as an option and as a variable, and is refused otherwise" $
+      withProgram $ \run -> do
+        (code, _, _) <- run [] ["--block-timeout", "600", "--version"]
+        code `shouldBe` ExitSuccess
+        (code', _, _) <- run [("BLOCK_TIMEOUT", "600")] ["--version"]
+        code' `shouldBe` ExitSuccess
+        (bad, _, err) <- run [] ["--block-timeout", "soon", "--version"]
+        bad `shouldBe` ExitFailure 1
+        err `shouldSatisfy` ("option --block-timeout: cannot parse value `soon'" `isInfixOf`)
+        (bad', _, err') <- run [("BLOCK_TIMEOUT", "soon")] ["--version"]
+        bad' `shouldBe` ExitFailure 1
+        err' `shouldSatisfy` ("The environment variable BLOCK_TIMEOUT cannot be read" `isInfixOf`)
+
 -- | Run an action with a way to run the program: with variables added to
 -- the environment of the tests, less any of the program's that the
 -- action does not set, and arguments. Gives how it ended, what it wrote

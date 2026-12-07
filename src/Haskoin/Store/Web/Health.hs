@@ -28,6 +28,7 @@ module Haskoin.Store.Web.Health
     gatherHealth,
     reportHealth,
     memberWellBy,
+    switchedAt,
     maxPendingTxs,
     dbStats,
     ailments,
@@ -36,14 +37,15 @@ where
 
 import Control.Concurrent.STM (STM, TVar, atomically, readTVar)
 import Control.Exception (throwIO)
-import Data.Int (Int64)
+import Data.IORef (IORef, readIORef, writeIORef)
 import Data.Maybe (maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Haskoin.Block (BlockHeader (..))
+import Haskoin.Block (BlockHash, BlockHeader (..), BlockHeight, headerHash)
 import Haskoin.Network
 import Haskoin.Store.ChainView (ChainHeader (..))
+import Haskoin.Store.Common (mainBlockTime)
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -69,7 +71,7 @@ handleHealth cfg feeds st _ =
     -- a store that follows a node looks at it, without waiting: what the
     -- look finds is in the answers of the next requests
     cfg.store.nodeHealth.asked
-    reportHealth <$> gatherHealth cfg feeds.newestTx st.prices
+    reportHealth <$> gatherHealth cfg feeds st.prices
 
 -- | What the checks of a store found, before they are judged: the data of
 -- each check of @\/health@. The fleet is there for a store that has one,
@@ -137,6 +139,24 @@ data HealthReport = HealthReport
 -- cannot import fast enough, is no walk over a reorganisation, and one
 -- whose node's best block it cannot reach stops its walk, which ends it.
 --
+-- = The limit of the age
+--
+-- @max-age@ is the operator's @--block-timeout@ when there is one, and
+-- else follows the chain ('blockTimeoutAt'): by the network, and by the
+-- interval of the block that the store waits for, which on Bitcoin Cash
+-- is one minute once the chain up to the store's best block has switched
+-- to one-minute blocks. Where it switched is found from the times of the
+-- headers ('Haskoin.Network.fasterBlocksHeight'): nothing on Bitcoin, some
+-- eleven reads before the switch and two hundred after it. That is too
+-- much for each request, so it is kept with the hash of the best block it
+-- was found for (@switched@ of t'Feeds'), and found again only when the
+-- best block is another: once for each new block, by the check that the
+-- web server runs at it. A reorganisation needs no care: the chain up to
+-- a block is fixed by the block's hash, so what was found for a hash is
+-- right whenever that hash is the best block again. The reads are of one
+-- snapshot of the database, with the best block that they start from: a
+-- reorganisation of the moment cannot take the block from under them.
+--
 -- = The check of the mempool
 --
 -- The mirror's state, the transactions of the node's mempool that it
@@ -145,10 +165,13 @@ data HealthReport = HealthReport
 -- maximums. The newest transaction is the last that the
 -- events of the fleet said entered the pool, at the time that Redis added
 -- that event (@feedEvents@).
-gatherHealth :: WebConfig -> TVar (Maybe Int64) -> Maybe (TVar PriceHealth) -> IO HealthReport
-gatherHealth cfg entered priced = do
+gatherHealth :: WebConfig -> Feeds -> Maybe (TVar PriceHealth) -> IO HealthReport
+gatherHealth cfg feeds priced = do
   now <- round <$> getPOSIXTime
-  own <- ownBest cfg.store.db
+  (own, switched) <- withSnapshotReader cfg.store.db $ \db -> do
+    best <- ownBest db
+    found <- switchedAt feeds.switched cfg.store.net (Q.getBlocksAtHeight db) (Q.getBlock db) best
+    return (best, found)
   let h = cfg.store.nodeHealth
   (node, heard, walked, database, mirror, pending, newest, fleet, pricing) <-
     atomically $
@@ -159,7 +182,7 @@ gatherHealth cfg entered priced = do
         <*> readTVar cfg.store.writes
         <*> h.mempool
         <*> h.pending
-        <*> readTVar entered
+        <*> readTVar feeds.newestTx
         -- the mempool once more, in the same transaction, for whether the
         -- pool fills again
         <*> traverse (\m -> h.mempool >>= (`fleetHealth` m)) cfg.store.fleet
@@ -177,7 +200,7 @@ gatherHealth cfg entered priced = do
             blocks = maybe own.height (max own.height) walked,
             maxLag = fromIntegral cfg.maxLaggingBlocks,
             age = ageSince now since,
-            maxAge = fromIntegral cfg.limits.blockTimeout
+            maxAge = fromIntegral (blockTimeoutAt cfg.limits cfg.store.net switched own.height)
           }
       mempool =
         MempoolHealth
@@ -214,6 +237,29 @@ reportHealth r =
     ]
       <> map fleetCheck (maybeToList r.fleet)
       <> map pricesCheck (maybeToList r.prices)
+
+-- | The height at which the chain up to a block switched to one-minute
+-- blocks, if it has ('Haskoin.Network.fasterBlocksHeight'), from the
+-- blocks at a height and the data of a block, as 'mainBlockTime' reads
+-- them. Kept in a cell with the hash of the block it was found for, and
+-- read again only for a block that is not the one kept: the cell is
+-- @switched@ of t'Feeds'. A network that never switches reads nothing.
+switchedAt ::
+  IORef (Maybe (BlockHash, Maybe BlockHeight)) ->
+  Network ->
+  (BlockHeight -> IO [BlockHash]) ->
+  (BlockHash -> IO (Maybe BlockData)) ->
+  BlockData ->
+  IO (Maybe BlockHeight)
+switchedAt cell net blocksAt blockOf best =
+  readIORef cell >>= \case
+    Just (hash, found) | hash == here -> return found
+    _ -> do
+      found <- fasterBlocksHeight net (mainBlockTime blocksAt blockOf) best.height
+      writeIORef cell (Just (here, found))
+      return found
+  where
+    here = headerHash best.header
 
 -- | The store's own best block, in its database as it is now. A database
 -- without one, or without the block of its best hash, is a corrupt one.

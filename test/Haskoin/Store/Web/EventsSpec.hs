@@ -35,7 +35,8 @@ key deriv = XPubSpec {key = deriveXPubKey (either error id (makeXPrvKey (B.repli
 
 keyAddress :: XPubSpec -> Word32 -> Word32 -> Address
 keyAddress x chain i =
-  maybe (error "No child") (deriveFunction btc x.deriv) (childKey x.key chain >>= (`childKey` i))
+  fromMaybe (error "No child, or no address") $
+    childKey x.key chain >>= (`childKey` i) >>= deriveFunction btc x.deriv
 
 -- | A balance of a key's address that has been paid to.
 used :: XPubSpec -> Word32 -> Word32 -> XPubBal
@@ -161,19 +162,26 @@ spec = do
       command btc gap unused var (EventUnwatchXPub x) `shouldReturn` Right ()
       told var (pay 0 0) `shouldReturn` False
       told var other `shouldReturn` True
-    it "watches the three types of a key as one key of legacy addresses on Bitcoin Cash" $ do
+      -- and so is its Taproot type, which a payment to it finds
+      let z = key DeriveP2TR
+          taproot = Just (paying 78 [keyAddress z 0 0])
+      told var taproot `shouldReturn` False
+      command btc gap unused var (EventWatchXPub z) `shouldReturn` Right ()
+      told var taproot `shouldReturn` True
+    it "watches the four types of a key as one key of legacy addresses on Bitcoin Cash" $ do
       var <- newTVarIO everything
       let legacy = key DeriveNormal
           toldBch seen = atomically (stateTVar var (relevant bch gap seen))
           pay x i = Just (paying (500 + i) [keyAddress x 0 i])
-      forM_ [DeriveP2SH, DeriveP2WPKH, DeriveNormal] $ \d ->
+      forM_ [DeriveP2SH, DeriveP2TR, DeriveP2WPKH, DeriveNormal] $ \d ->
         command bch gap unused var (EventWatchXPub (key d)) `shouldReturn` Right ()
       w <- readTVarIO var
       HashMap.keys w.keys `shouldBe` [legacy]
       toldBch (pay legacy 1) `shouldReturn` True
-      -- no SegWit address of the key is watched, nested or native
+      -- no SegWit address of the key is watched, nested, native or Taproot
       toldBch (pay (key DeriveP2WPKH) 2) `shouldReturn` False
       toldBch (pay (key DeriveP2SH) 2) `shouldReturn` False
+      toldBch (pay (key DeriveP2TR) 2) `shouldReturn` False
       -- and unwatching it with any type unwatches it
       command bch gap unused var (EventUnwatchXPub (key DeriveP2SH)) `shouldReturn` Right ()
       HashMap.null . (.keys) <$> readTVarIO var `shouldReturn` True

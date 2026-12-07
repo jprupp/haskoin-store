@@ -115,7 +115,7 @@ dashboard:
 | Requests | By kind of request: requests a second, time spent answering, a percentile of the response time, the mean response time; errors and reruns; clients of the event stream |
 | One kind of request | For the kind chosen at the top: requests a second; the mean, median, 90th, 95th and 99th percentiles and the longest; time spent answering |
 | Overload | The limit on long requests, those running and waiting; refusals by reason; scheduler delay; cores in use; waits; the same by route ([congestion-control.md](congestion-control.md)) |
-| Blocks | The height of the best block, blocks imported a minute, the mean import time of a block by stage, and the stages of the latest block |
+| Blocks | The height of the best block, blocks imported a minute, the mean import time of a block by stage, and the stages of the latest block; the time until the shared mempool is in step after a block, its mean and that of the latest block |
 | Database | Reads by kind, open iterators, pending compaction, whether writes are delayed or stopped |
 | Fleet cache of xpubs | Hits and misses, the share of hits, the size of the cache, builds and evictions, the time to build an entry |
 | Runtime | GHC's garbage collector: time stopped, pauses, collections, CPU, allocation, heap |
@@ -133,7 +133,7 @@ of the metric with its prefix; the store sends no StatsD sets.
 | Metrics of the store | What the store sends | What Telegraf writes | What the panel reads |
 | --- | --- | --- | --- |
 | Timings sampled one in ten: `web.<kind>`, `fleet.cache.build` | `N:12\|ms\|@0.1` for one timing in ten | `count` and `sum`, each sent timing counted ten times; `mean`, `median`, `stddev`, `upper`, `lower` and `50_percentile` to `99_percentile` of the timings sent | Requests a second from `count`; time spent from `sum`; the mean as the sum of `sum` over the sum of `count`; a percentile, and the longest sent (`upper`) |
-| Timings sent whole: `web.cap.sojourn`, `web.cap.<route>.waited`, `web.cap.<route>.held`, `store.block`, `store.block_prepare`, `_prefetch`, `_read_unspents`, `_apply`, `_write` | `N:12\|ms` for each | The same, of every timing | The same; blocks a minute from `count` of `store.block` |
+| Timings sent whole: `web.cap.sojourn`, `web.cap.<route>.waited`, `web.cap.<route>.held`, `store.block`, `store.block_prepare`, `_prefetch`, `_read_unspents`, `_apply`, `_write`, `store.block_pool`, `store.block_tip` | `N:12\|ms` for each | The same, of every timing | The same; blocks a minute from `count` of `store.block` |
 | Counters sampled one in ten: `web.server_errors`, `web.client_errors`, `web.reruns`, `fleet.cache.*`, `db.best_block`, `db.blocks`, `db.txs`, `db.balances`, `db.unspents` | `N:3\|c\|@0.1` for one increment in ten | `value`: the sum of the increments sent, each over 0.1 | So many a second |
 | Counters sent whole: `web.requests_refused`, `web.cap.refused_*`, `web.cap.<route>.refused`, `rts.gcs`, `rts.major_gcs`, `rts.gc_pause_us`, `rts.gc_cpu_us`, `rts.allocated_bytes` | `N:3\|c` for each | `value`: the sum | So many a second |
 | Gauges set: `store.blocks`, `store.last_block_*`, `web.cap.limit`, `web.cap.delay_us`, `web.cap.lateness_us`, `web.cap.used`, `web.cap.round_trip_us`, `web.cap.overloaded`, `web.requests_running`, `web.requests_waiting`, `web.cap.<route>.running`, `db.pending_compaction_bytes`, `db.write_delayed`, `fleet.cache.xpubs`, `fleet.cache.addresses`, `rts.gc_pause_mean_us`, `rts.gc_pause_percent`, `rts.live_bytes`, `rts.heap_bytes` | `N:42\|g` when it changes | `value`: the last one, written again at each interval until another comes | The last value of each bucket, for each host |
@@ -222,9 +222,9 @@ Telegraf marks every point with the name of its machine (`host`).
   store's own code for the metrics of the web server, of the database
   and of the garbage collector. Every query is run through Grafana. None
   failed, none came back empty, and the dashboard read every one of the
-  70 measurements written. `tools/grafana/check/run.sh` does all of this
+  72 measurements written. `tools/grafana/check/run.sh` does all of this
   again, in four minutes.
-- **Held to the load**, 30 figures within 3% of what was sent, among
+- **Held to the load**, 32 figures within 3% of what was sent, among
   them: 100 requests a second of one kind, sampled one in ten, and 5 of
   another; 5.05 seconds spent a second; a mean of 50.5 ms; a median of
   51, a 90th percentile of 91, a 95th of 96 and a 99th of 100 ms, for

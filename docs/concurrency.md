@@ -943,7 +943,8 @@ threads share:
    published, the node's state, its best block, whether the mirror says
    the mempool is in sync, and whether the database takes writes. After
    the check it waits for any of these to differ, or for the moment at
-   which the best block's age passes `--block-timeout` (`ageDeadline`).
+   which the best block's age passes its limit (`ageDeadline`;
+   [block-gaps.md](block-gaps.md) says what the limit is).
    A change during a check runs it again, none is lost, and nothing else
    wakes it. `/health` itself works out its answer when asked, from the
    store's own best block in RocksDB and then everything else that it

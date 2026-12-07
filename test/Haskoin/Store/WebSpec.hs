@@ -16,8 +16,9 @@ import Data.Either (isLeft)
 import Data.ByteString.Builder (Builder)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List qualified as L
-import Data.Maybe (fromJust, listToMaybe)
+import Data.Maybe (fromJust, isJust, listToMaybe)
 import Data.String (fromString)
+import Data.Word (Word32)
 import Data.Text qualified as T
 import Haskoin.Store.Follower (describeChecking)
 import Data.Text.Encoding (decodeUtf8)
@@ -25,6 +26,8 @@ import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Haskoin
   ( Address (..),
+    BlockHeader (..),
+    ChainFamily (..),
     Network (..),
     Tx (..),
     addrToText,
@@ -37,13 +40,15 @@ import Haskoin
     btcRegTest,
     btcTest4,
     decodeHex,
+    headerHash,
     ripemd160,
     txHash,
     txHashToHex,
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data
-  ( BlocksHealth (..),
+  ( BlockData (..),
+    BlocksHealth (..),
     Check (..),
     CheckStatus (..),
     DatabaseHealth (..),
@@ -71,8 +76,8 @@ import Haskoin.Store.Web
     rerunOn,
     shortBalNetwork,
   )
-import Haskoin.Store.Web.Health (HealthReport (..), reportHealth)
-import Haskoin.Store.Web.State (priceAges, priceOutcome)
+import Haskoin.Store.Web.Health (HealthReport (..), reportHealth, switchedAt)
+import Haskoin.Store.Web.State (WebLimits (..), blockTimeoutAt, blockTimeoutBy, priceAges, priceOutcome)
 import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
 import Haskoin.Store.Api.Transactions (postTx)
 import Haskoin.Store.WebCommon (PostTx (..))
@@ -80,6 +85,7 @@ import Warpy.Endpoint qualified as Warpy
 import Warpy.Request qualified as Warpy
 import Warpy.Tree (toYaml)
 import Data.Aeson (Value (..), toJSON)
+import Data.Default (def)
 import Data.Int (Int64)
 import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status200, status404, status500, status503)
@@ -88,7 +94,7 @@ import Network.Wai.Internal (ResponseReceived (..))
 import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (choose, forAll)
+import Test.QuickCheck (choose, forAll, listOf1)
 
 -- | A transaction written by hand, in the format without witness. It has
 -- version 1, one input that spends output 0 of transaction aa..aa with an
@@ -169,6 +175,51 @@ well =
 blocksAged :: Int64 -> Int64 -> BlocksHealth
 blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge}
 
+-- | The limit of the age of the best block, in seconds, that each network
+-- and interval must have: 4 hours for Bitcoin, 8 for Bitcoin Cash, and 90
+-- minutes for Bitcoin Cash once it has switched to one-minute blocks. Said
+-- here in numbers, by the name of the network, and not by 'blockTimeoutBy'.
+limitOf :: Network -> Bool -> Int64
+limitOf net switched
+  | switched = 90 * 60
+  | "bch" `L.isPrefixOf` net.name = 8 * 3600
+  | otherwise = 4 * 3600
+
+-- | The blocks of a chain of a network, at heights from 0, with the times
+-- of their headers: the main chain of a store, as 'switchedAt' reads it.
+chainTimed :: Network -> [Word32] -> [BlockData]
+chainTimed net times =
+  [ BlockData
+      { height = h,
+        main = True,
+        work = 0,
+        header = net.genesisHeader {timestamp = t, nonce = h},
+        size = 0,
+        weight = 0,
+        txs = [],
+        outputs = 0,
+        fee = 0,
+        subsidy = 0
+      }
+    | (h, t) <- zip [0 ..] times
+  ]
+
+-- | The first height of the times given at which the median time past of
+-- the block (of it and the ten before) is at or after a time, or none: the
+-- height at which a chain of Bitcoin Cash switched to one-minute blocks.
+firstMedianAtOrAfter :: Word32 -> [Word32] -> Maybe Word32
+firstMedianAtOrAfter time times =
+  listToMaybe
+    [ fromIntegral h
+      | h <- [0 .. length times - 1],
+        let window = take (min h 10 + 1) (drop (h - min h 10) times),
+        L.sort window !! (length window `div` 2) >= time
+    ]
+
+-- | How a chain stands for a test name: whether it has switched.
+how :: Maybe a -> String
+how = maybe "before its switch" (const "after its switch")
+
 -- | The mempool of a store, synced or not.
 poolOf :: Bool -> MempoolHealth
 poolOf synced =
@@ -211,6 +262,12 @@ withNode :: NodeHealth -> Health
 withNode n = reportHealth HealthReport {node = n, ..}
   where
     HealthReport {node = _, ..} = well
+
+-- | The answer of a store like 'well', with its blocks.
+withBlocks :: BlocksHealth -> Health
+withBlocks b = reportHealth HealthReport {blocks = b, ..}
+  where
+    HealthReport {blocks = _, ..} = well
 
 -- | A field of the data of a check.
 dataField :: T.Text -> Check -> Maybe Value
@@ -256,6 +313,85 @@ bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
 
 spec :: Spec
 spec = do
+  describe "the limit of the age of the best block" $ do
+    -- the check @blocks@ fails when the best block is older than the limit,
+    -- and the limit follows the chain: 'blockTimeoutAt' on a network, by
+    -- whether its chain has switched at the best block
+    let cases = [(net, sw) | net <- allNets, sw <- Nothing : [Just 50 | isJust net.fasterBlocksTime]]
+        limitIn limits (net, sw) = blockTimeoutAt limits net sw 100
+    forM_ cases $ \(net, sw) ->
+      it ("is " <> show (limitOf net (isJust sw) `div` 60) <> " minutes on " <> net.name <> ", " <> how sw) $
+        limitIn def (net, sw) `shouldBe` fromIntegral (limitOf net (isJust sw))
+    it "is the operator's, as it is, whatever the chain, when one is given" $
+      forM_ cases $ \c ->
+        forM_ [0, 7, maxBound] $ \given -> limitIn def {blockTimeout = Just given} c `shouldBe` given
+    it "scales with the interval on Bitcoin, which has no blocks of one minute" $
+      map (blockTimeoutBy Bitcoin) [600, 60] `shouldBe` [4 * 3600, 24 * 60]
+    it "is of the block that is waited for: one minute from the block after the switching one" $ do
+      -- switched at height 50: the block after block 50 is the first of one minute
+      blockTimeoutAt def bch (Just 50) 50 `shouldBe` 90 * 60
+      blockTimeoutAt def bch (Just 50) 49 `shouldBe` 8 * 3600
+    it "fails the check past it, and not at it or before" $
+      forM_ cases $ \c -> do
+        let limit = fromIntegral (limitIn def c)
+            passes age = (blocksCheck (blocksAged age limit)).status == Passing
+            failing age = fmap (.ok) (checkOf "blocks" (withBlocks (blocksAged age limit)))
+        map passes [0, limit - 1, limit, limit + 1] `shouldBe` [True, True, True, False]
+        map failing [limit, limit + 1] `shouldBe` [Just True, Just False]
+  describe "where the chain switched, for that limit" $ do
+    -- 'switchedAt' reads the headers of a chain once for each best block
+    -- and keeps what it found with that block's hash
+    let net time = bchRegTest {fasterBlocksTime = Just time}
+        -- the reads of a chain, and how many blocks were read
+        bed chain = do
+          count <- newIORef (0 :: Int)
+          let atHeight h = return [headerHash b.header | b <- chain, b.height == h]
+              byHash hash = do
+                modifyIORef' count (+ 1)
+                return (listToMaybe [b | b <- chain, headerHash b.header == hash])
+          return (atHeight, byHash, count)
+        gaps = choose (1, 3000)
+    prop "is where the times of the headers put it, for every best block of a chain" $
+      forAll ((,,) <$> listOf1 gaps <*> choose (0, 40) <*> choose (0, 600)) $ \(steps, k, extra) -> do
+        let times = scanl (+) 1000000 steps
+            time = 1000000 + fromIntegral (k * 600 + extra :: Int)
+            chain = chainTimed (net time) times
+        cell <- newIORef Nothing
+        (atHeight, byHash, _) <- bed chain
+        forM_ chain $ \best ->
+          switchedAt cell (net time) atHeight byHash best
+            `shouldReturn` firstMedianAtOrAfter time (take (fromIntegral best.height + 1) times)
+    it "reads the headers for a best block once, and again for another, a reorganisation included" $ do
+      -- two chains that part after block 20 and have as many blocks: the
+      -- second has its blocks further apart, and switches earlier
+      let slow = scanl (+) 1000000 (replicate 40 600)
+          quick = take 21 slow <> scanl (+) (slow !! 20 + 1200) (replicate 19 1200)
+          time = 1000000 + 25 * 600
+          n = net time
+          (chainA, chainB) = (chainTimed n slow, chainTimed n quick)
+          (tipA, tipB) = (last chainA, last chainB)
+          (wantA, wantB) = (firstMedianAtOrAfter time slow, firstMedianAtOrAfter time quick)
+      cell <- newIORef Nothing
+      (atA, byHashA, readsA) <- bed chainA
+      (atB, byHashB, readsB) <- bed chainB
+      wantA `shouldNotBe` wantB
+      switchedAt cell n atA byHashA tipA `shouldReturn` wantA
+      readIORef readsA >>= (`shouldSatisfy` (> 0))
+      -- the same best block again: no read at all
+      readBefore <- readIORef readsA
+      switchedAt cell n atA byHashA tipA `shouldReturn` wantA
+      readIORef readsA `shouldReturn` readBefore
+      -- the other chain's best block, of the same height: read again, and its own answer
+      switchedAt cell n atB byHashB tipB `shouldReturn` wantB
+      readIORef readsB >>= (`shouldSatisfy` (> 0))
+      -- and back to the first chain: its own answer again
+      switchedAt cell n atA byHashA tipA `shouldReturn` wantA
+    it "reads nothing on a network that never switches" $ do
+      let chain = chainTimed btcRegTest [1000000, 1000600, 1001200]
+      cell <- newIORef Nothing
+      (atHeight, byHash, count) <- bed chain
+      switchedAt cell btcRegTest atHeight byHash (last chain) `shouldReturn` Nothing
+      readIORef count `shouldReturn` 0
   describe "the deadline of an age" $ do
     -- the health check wakes when an age passes its maximum, and not
     -- before: a second after the deadline the age fails, and not at it.

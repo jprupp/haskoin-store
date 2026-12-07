@@ -332,10 +332,11 @@ extend net spec chain upto w = case HashMap.lookup spec w.keys of
     where
       have = if chain == 0 then external else change
       add m i = maybe m (\a -> HashMap.insert a (spec, chain, i) m) (derive i)
-      -- no address where BIP 32 calls the child invalid, as in
-      -- 'deriveAddresses', nor for a key that cannot derive any, which the
-      -- request refused ('xPubDerivable')
-      derive i = deriveFunction net spec.deriv <$> (childKey spec.key chain >>= (`childKey` i))
+      -- no address where BIP 32 calls the child invalid, or where the
+      -- child has no address of the kind, as in 'deriveAddresses', nor for
+      -- a key that cannot derive any, which the request refused
+      -- ('xPubDerivable')
+      derive i = childKey spec.key chain >>= (`childKey` i) >>= deriveFunction net spec.deriv
   _ -> w
 
 -- | Do what a client asked with a command, and say why not when it cannot

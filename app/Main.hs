@@ -243,7 +243,7 @@ defConfig = do
       xpubGap <-
         env "XPUB_GAP" d.xpubGap readMaybe
       blockTimeout <-
-        env "BLOCK_TIMEOUT" d.blockTimeout readMaybe
+        env "BLOCK_TIMEOUT" d.blockTimeout (fmap Just . readMaybe)
       txTimeout <-
         env "TX_TIMEOUT" d.txTimeout readMaybe
       -- the limit on long requests moves between two a core
@@ -344,12 +344,17 @@ config c = do
           <> showDefault
           <> value c.webLimits.xpubGap
     blockTimeout <-
-      option auto $
+      fmap (maybe c.webLimits.blockTimeout Just) . optional . option auto $
         metavar "SECONDS"
           <> long "block-timeout"
-          <> helpEnv "BLOCK_TIMEOUT" "Seconds since the best block past which the check blocks of /health fails"
-          <> showDefault
-          <> value c.webLimits.blockTimeout
+          <> helpEnv
+            "BLOCK_TIMEOUT"
+            ( unwords
+                [ "Seconds since the best block past which the check blocks of /health fails, as given;",
+                  "without it, the limit follows the chain: 4 hours on Bitcoin, 8 hours on Bitcoin Cash,",
+                  "90 minutes on Bitcoin Cash once it has switched to one-minute blocks"
+                ]
+            )
     txTimeout <-
       option auto $
         metavar "SECONDS"

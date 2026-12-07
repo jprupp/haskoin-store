@@ -1716,7 +1716,7 @@ corpusBed bed = do
   tip <- best bed
   tipData <- Q.getBlock bed.db tip >>= maybe (fail "No data for the best block") return
   samples <- (\s -> s {categories = category : s.categories}) <$> bedSamples bed x tipData
-  forM_ [XPubSpec k d | k <- samples.xpubs, d <- [DeriveNormal, DeriveP2SH, DeriveP2WPKH]] $ \s ->
+  forM_ [XPubSpec k d | k <- samples.xpubs, d <- [minBound .. maxBound]] $ \s ->
     xpubAsk bed.a.door s `shouldReturn` Indexed
   return (tipData, samples)
 
@@ -1751,7 +1751,7 @@ ownReport a = a.route `elem` [["health"], ["dbstats"], ["events"]]
 afterTip :: Network -> Samples -> BlockData -> [[Probe]]
 afterTip net s tipData =
   [ probe (Api.getBlockTime net) [GetBlockTime (TimeParam t) (NoTx True) | t <- times],
-    probe Api.getBinfoBlocksDay [Api.BinfoBlocksDayRequest (t * 1000) | t <- times],
+    probe (Api.getBinfoBlocksDay net) [Api.BinfoBlocksDayRequest (t * 1000) | t <- times],
     probe (Api.getBinfoHistory net) [Api.BinfoHistoryRequest wallet day day Nothing],
     probe
       (Api.getAddrTxs net lims)

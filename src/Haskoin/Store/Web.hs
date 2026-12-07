@@ -38,8 +38,9 @@
 -- = Design of the API
 --
 -- * __One encoding.__ The API speaks JSON, which any language reads, and
---   which compression makes small. A second format would have to be kept
---   in step with the first for every change.
+--   which compression makes two to six times smaller: zstd for a client
+--   that reads it, else gzip ("Warpy.Compression"). A second format would
+--   have to be kept in step with the first for every change.
 --
 -- * __Limits protect the server.__ A single request for every transaction of a
 --   busy address could take minutes and gigabytes. t'WebLimits' caps list sizes
@@ -118,6 +119,7 @@ module Haskoin.Store.Web
     runWebSocket,
     serveWeb,
     apiLimits,
+    rawAddrAt,
 
     -- * Blockchain.info
     shortBalNetwork,
@@ -266,6 +268,7 @@ import Data.Foldable qualified as Foldable
 import Warpy.Endpoint qualified as Warpy
 import Warpy.Error qualified as Warpy
 import Warpy.Request qualified as Warpy
+import Warpy.Compression qualified as Compression
 import Warpy.Server qualified as W
 import Warpy.Socket qualified as Warpy
 import Haskoin.Store.XPub (EntryMoved (..))
@@ -311,8 +314,6 @@ import Network.Wai.Handler.Warp qualified as Warp
 import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
 import Network.Wai.Handler.WebSockets (isWebSocketsReq)
 import Network.Wai.Middleware.Autohead (autohead)
-import Network.Wai.Middleware.Gzip (gzip)
-import Network.Wai.Middleware.Gzip qualified as Gzip
 import Network.WebSockets
   ( PendingConnection,
     acceptRequest,
@@ -457,7 +458,10 @@ withWebApplication config serve = do
     if config.noBlockchainInfo
       then return Nothing
       else Just <$> newTVarIO PriceHealth {ticker = PriceNotAsked, history = PriceNotAsked}
-  first <- gatherHealth config newestTx prices
+  switched <- newIORef Nothing
+  eventLog <- newEventLog
+  let feeds = Feeds {newestTx, switched, eventLog}
+  first <- gatherHealth config feeds prices
   -- A member of a fleet takes no turn before its store is known to be
   -- well: its blocks within the lag allowed of its node's best block,
   -- which it must have heard, and no more than 'F.farthest' behind it
@@ -465,8 +469,6 @@ withWebApplication config serve = do
   -- web server is what says when it is well ('setHealthy').
   let firstWell = memberWellBy first.blocks
   forM_ config.store.fleet $ \member -> atomically (setHealthy member firstWell)
-  eventLog <- newEventLog
-  let feeds = Feeds {newestTx, eventLog}
   cores <- getNumCapabilities
   admission <-
     newAdmission
@@ -636,7 +638,7 @@ withWebApplication config serve = do
   -- without its health checks, its prices or its line of requests
   let supervise = supervised config.logger
   withAsync (supervise "Prices" (priceUpdater session prices ticker)) $ \_a1 ->
-      withAsync (supervise "Health" (healthCheckLoop newestTx prices saidWell newBlock)) $ \_a2 ->
+      withAsync (supervise "Health" (healthCheckLoop feeds prices saidWell newBlock)) $ \_a2 ->
           withAsync (supervise "Admission" (admissionLoop metrics capStats admission)) $ \_a5 ->
             withAsync (supervise "Regulate" (regulate admission (reportControl metrics))) $ \_a6 ->
               withAsync (feedEvents config feeds) $ \a3 ->
@@ -679,13 +681,13 @@ withWebApplication config serve = do
     -- during the check runs it again at once, and none is lost. The store's
     -- best block is told by the follower ('StoreBestBlock'), which counts it
     -- in the same transaction. The age is the clock alone: the check wakes
-    -- when the best block will be older than @--block-timeout@
+    -- when the best block will be older than its limit ('blockTimeoutAt')
     -- ('ageDeadline'), and not before. The member's wellness depends on the
     -- blocks alone ('memberWellBy'), so it never waits for the deadline.
-    healthCheckLoop newest priced saidWell newBlock =
+    healthCheckLoop feeds priced saidWell newBlock =
       bracket (subscribe config.store.pub (heard newBlock)) (unsubscribe config.store.pub) $ \_ ->
         rerunOn (inputs newBlock) $ do
-          r <- gatherHealth config newest priced
+          r <- gatherHealth config feeds priced
           tellHealth saidWell (reportHealth r)
           -- a store whose checks fail stops taking its turns as a member
           -- of its fleet, so that it does not hold the others back
@@ -737,20 +739,22 @@ withWebApplication config serve = do
               ""
       | otherwise = inner req respond
     allowed = "GET, HEAD, POST, DELETE, OPTIONS"
-    -- answers are compressed for a client that says it reads gzip: JSON
-    -- shrinks several times over. The events are a stream that has to
-    -- leave as it is written, and are left alone.
-    compressed inner req
-      | pathInfo req == ["events"] = inner req
-      | otherwise = gzip Gzip.defaultGzipSettings inner req
-    -- any origin may ask, and whether the answer is compressed depends on
-    -- what the client said it reads, which a cache between the client and
-    -- the server has to know: it must not give gzip to a client that
-    -- cannot read it.
-    anyOrigin = modifyResponse (mapResponseHeaders varied)
-    varied headers =
-      [("Access-Control-Allow-Origin", "*"), ("Vary", "Accept-Encoding")]
-        <> filter ((/= "Vary") . fst) headers
+    -- answers are compressed with zstd for a client that says it reads
+    -- it, and with gzip for one that reads only that: JSON shrinks several
+    -- times over, and zstd takes a quarter of the time of gzip on a long
+    -- answer. The middleware also puts @Vary: Accept-Encoding@ on every
+    -- answer whose form depends on what the client reads, so that a cache
+    -- between the client and the server does not give a compressed answer
+    -- to a client that cannot read it; nothing else here touches @Vary@.
+    -- The events are left alone: a stream that stays open for hours, of
+    -- small events, which would hold a compressor (1.4 MB with zstd) for
+    -- each client and save little.
+    compressed =
+      either (error . T.unpack) id $
+        Compression.compressing
+          Compression.defaultCompression {Compression.exempt = \req -> pathInfo req == ["events"]}
+    -- any origin may ask
+    anyOrigin = modifyResponse (mapResponseHeaders (("Access-Control-Allow-Origin", "*") :))
 
 -- | Give every response the @Date@ header from the store's own clock
 -- ('dateNow'), so that Warp does not add its own.
@@ -1481,7 +1485,7 @@ webRoutes config feeds st n =
     short (Api.getBlockMTP net) handleBlockMTP,
     short (Api.getBlock net) handleBlock,
     short (Api.getTx net) handleTx,
-    pieces Short (.txRaw) Api.getTxRaw handleTxRaw,
+    pieces Short (.txRaw) (Api.getTxRaw net) handleTxRaw,
     write (Api.postTx net) publishTx,
     long (Api.getAddrTxs net lims) handleAddrTxs,
     short (Api.getAddrBalance net) handleAddrBalance,
@@ -1495,18 +1499,18 @@ webRoutes config feeds st n =
     long Api.getDsProofs dsProofs,
     short Api.getDsProof dsProof,
     long (Api.getBlocks net) handleBlocks,
-    pieces Long (.blockRaw) Api.getBlockRaw handleBlockRaw,
+    pieces Long (.blockRaw) (Api.getBlockRaw net) handleBlockRaw,
     pieces Long (.blockRaw) Api.getBlockBestRaw handleBlockBestRaw,
     long (Api.getBlockLatest net) handleBlockLatest,
     long (Api.getBlockHeights net) handleBlockHeights,
     pieces Long (.blockRaw) Api.getBlockHeightRaw handleBlockHeightRaw,
-    pieces Long (.blockRaw) Api.getBlockTimeRaw handleBlockTimeRaw,
-    pieces Long (.blockRaw) Api.getBlockMTPRaw handleBlockMTPRaw,
+    pieces Long (.blockRaw) (Api.getBlockTimeRaw net) handleBlockTimeRaw,
+    pieces Long (.blockRaw) (Api.getBlockMTPRaw net) handleBlockMTPRaw,
     long (Api.getTxs net) handleTxs,
-    pieces Long (.txRaw) Api.getTxsRaw handleTxsRaw,
+    pieces Long (.txRaw) (Api.getTxsRaw net) handleTxsRaw,
     listed (.txBlock) (Api.getTxsBlock net) handleTxsBlock,
-    pieces Long (.txBlockRaw) Api.getTxsBlockRaw handleTxsBlockRaw,
-    long Api.getTxAfter handleTxAfter,
+    pieces Long (.txBlockRaw) (Api.getTxsBlockRaw net) handleTxsBlockRaw,
+    long (Api.getTxAfter net) handleTxAfter,
     long (Api.getAddrsTxs net lims) handleAddrsTxs,
     listed (.addressTxFull) (Api.getAddrTxsFull net lims) handleAddrTxsFull,
     listed (.addressTxFull) (Api.getAddrsTxsFull net lims) handleAddrsTxsFull,
@@ -1538,7 +1542,7 @@ webRoutes config feeds st n =
         short Api.getBinfoLatest binfoLatest,
         long (Api.getBinfoMempool net) binfoMempoolTxs,
         pieces Long (.binfoBlockHeight) (Api.getBinfoBlockHeight net) binfoBlocksAt,
-        long Api.getBinfoBlocksDay binfoBlocksDay,
+        long (Api.getBinfoBlocksDay net) binfoBlocksDay,
         long (Api.getBinfoHistory net) binfoHistory,
         computed (Api.getAddressHash net) binfoAddressHash,
         computed (Api.getHashAddress net) binfoHashAddress,
@@ -1548,9 +1552,9 @@ webRoutes config feeds st n =
         short Api.getBlockCount binfoBlockCount,
         short Api.getLatestHash binfoLatestHash,
         short Api.getBlockSubsidy binfoSubsidy,
-        short Api.getTotalOutput binfoTotalOut,
-        short Api.getTotalInput binfoTotalInput,
-        short Api.getTxFee binfoTxFee,
+        short (Api.getTotalOutput net) binfoTotalOut,
+        short (Api.getTotalInput net) binfoTotalInput,
+        short (Api.getTxFee net) binfoTxFee,
         short (Api.getTxResult net) binfoTxResult,
         long (Api.getReceivedByAddress net) binfoReceived,
         long (Api.getSentByAddress net) binfoSent,

@@ -2401,19 +2401,175 @@
       ]
     },
     {
-      "type": "row",
       "id": 33,
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 74
+      },
+      "interval": "10s",
+      "type": "timeseries",
+      "title": "Shared mempool after a block",
+      "description": "The mean time, over the blocks of each bucket, from the end of the import of a block at the keeper until the shared mempool is in step with the keeper's node again (store.block_pool), and the first part of it, until the keeper moved the fleet tip to the block (store.block_tip). Only the keeper sends them, one for each move of the tip; a block that comes before the pool is in step is counted in the same sample.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "transformations": [],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${datasource}"
+          },
+          "rawQuery": true,
+          "query": "SELECT sum(\"sum\") / sum(\"count\") FROM \"${prefix}_store_block_pool\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "alias": "In step",
+          "resultFormat": "time_series",
+          "hide": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${datasource}"
+          },
+          "rawQuery": true,
+          "query": "SELECT sum(\"sum\") / sum(\"count\") FROM \"${prefix}_store_block_tip\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "alias": "Tip moved",
+          "resultFormat": "time_series",
+          "hide": false
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "datasource": {
+        "type": "influxdb",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 74
+      },
+      "interval": "10s",
+      "type": "timeseries",
+      "title": "Shared mempool after the latest block",
+      "description": "The same times of the latest block, kept until the next one (store.last_block_pool_ms and store.last_block_tip_ms), on the store that was keeper then: what the shared mempool took after the last block, at any zoom.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "transformations": [],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${datasource}"
+          },
+          "rawQuery": true,
+          "query": "SELECT last(\"value\") FROM \"${prefix}_store_last_block_pool_ms\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
+          "alias": "In step $tag_host",
+          "resultFormat": "time_series",
+          "hide": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "${datasource}"
+          },
+          "rawQuery": true,
+          "query": "SELECT last(\"value\") FROM \"${prefix}_store_last_block_tip_ms\" WHERE \"host\" =~ /^$host$/ AND $timeFilter GROUP BY time($__interval), \"host\" fill(none)",
+          "alias": "Tip moved $tag_host",
+          "resultFormat": "time_series",
+          "hide": false
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "id": 35,
       "title": "Database",
       "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 74
+        "y": 82
       },
       "panels": [
         {
-          "id": 34,
+          "id": 36,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2422,7 +2578,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 75
+            "y": 83
           },
           "interval": "10s",
           "type": "timeseries",
@@ -2532,7 +2688,7 @@
           ]
         },
         {
-          "id": 35,
+          "id": 37,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2541,7 +2697,7 @@
             "h": 8,
             "w": 4,
             "x": 12,
-            "y": 75
+            "y": 83
           },
           "interval": "10s",
           "type": "timeseries",
@@ -2599,7 +2755,7 @@
           ]
         },
         {
-          "id": 36,
+          "id": 38,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2608,7 +2764,7 @@
             "h": 8,
             "w": 4,
             "x": 16,
-            "y": 75
+            "y": 83
           },
           "interval": "10s",
           "type": "timeseries",
@@ -2665,7 +2821,7 @@
           ]
         },
         {
-          "id": 37,
+          "id": 39,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2674,7 +2830,7 @@
             "h": 8,
             "w": 4,
             "x": 20,
-            "y": 75
+            "y": 83
           },
           "interval": "10s",
           "type": "state-timeline",
@@ -2750,18 +2906,18 @@
     },
     {
       "type": "row",
-      "id": 38,
+      "id": 40,
       "title": "Fleet cache of xpubs",
       "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 83
+        "y": 91
       },
       "panels": [
         {
-          "id": 39,
+          "id": 41,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2770,7 +2926,7 @@
             "h": 8,
             "w": 8,
             "x": 0,
-            "y": 84
+            "y": 92
           },
           "interval": "10s",
           "type": "timeseries",
@@ -2839,7 +2995,7 @@
           ]
         },
         {
-          "id": 40,
+          "id": 42,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2848,7 +3004,7 @@
             "h": 8,
             "w": 8,
             "x": 8,
-            "y": 84
+            "y": 92
           },
           "interval": "10s",
           "type": "timeseries",
@@ -2940,7 +3096,7 @@
           ]
         },
         {
-          "id": 41,
+          "id": 43,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -2949,7 +3105,7 @@
             "h": 8,
             "w": 8,
             "x": 16,
-            "y": 84
+            "y": 92
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3019,7 +3175,7 @@
           ]
         },
         {
-          "id": 42,
+          "id": 44,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3028,7 +3184,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 92
+            "y": 100
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3121,7 +3277,7 @@
           ]
         },
         {
-          "id": 43,
+          "id": 45,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3130,7 +3286,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 92
+            "y": 100
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3214,18 +3370,18 @@
     },
     {
       "type": "row",
-      "id": 44,
+      "id": 46,
       "title": "Runtime: GHC's garbage collector",
       "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 100
+        "y": 108
       },
       "panels": [
         {
-          "id": 45,
+          "id": 47,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3234,7 +3390,7 @@
             "h": 8,
             "w": 6,
             "x": 0,
-            "y": 101
+            "y": 109
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3303,7 +3459,7 @@
           ]
         },
         {
-          "id": 46,
+          "id": 48,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3312,7 +3468,7 @@
             "h": 8,
             "w": 6,
             "x": 6,
-            "y": 101
+            "y": 109
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3369,7 +3525,7 @@
           ]
         },
         {
-          "id": 47,
+          "id": 49,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3378,7 +3534,7 @@
             "h": 8,
             "w": 6,
             "x": 12,
-            "y": 101
+            "y": 109
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3447,7 +3603,7 @@
           ]
         },
         {
-          "id": 48,
+          "id": 50,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3456,7 +3612,7 @@
             "h": 8,
             "w": 6,
             "x": 18,
-            "y": 101
+            "y": 109
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3514,7 +3670,7 @@
           ]
         },
         {
-          "id": 49,
+          "id": 51,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3523,7 +3679,7 @@
             "h": 8,
             "w": 12,
             "x": 0,
-            "y": 109
+            "y": 117
           },
           "interval": "10s",
           "type": "timeseries",
@@ -3580,7 +3736,7 @@
           ]
         },
         {
-          "id": 50,
+          "id": 52,
           "datasource": {
             "type": "influxdb",
             "uid": "${datasource}"
@@ -3589,7 +3745,7 @@
             "h": 8,
             "w": 12,
             "x": 12,
-            "y": 109
+            "y": 117
           },
           "interval": "10s",
           "type": "timeseries",

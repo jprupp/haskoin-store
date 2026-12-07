@@ -395,6 +395,18 @@ def build():
                 query(last(gauge("store_last_block_prefetch_ms")), "Prefetch $tag_host"),
                 query(last(gauge("store_last_block_apply_ms")), "Apply $tag_host"),
                 query(last(gauge("store_last_block_write_ms")), "Write $tag_host"), step=True), 6, 8)
+    b.add(graph("Shared mempool after a block", "The mean time, over the blocks of each bucket, from the end of "
+                "the import of a block at the keeper until the shared mempool is in step with the keeper's node "
+                "again (store.block_pool), and the first part of it, until the keeper moved the fleet tip to "
+                "the block (store.block_tip). Only the keeper sends them, one for each move of the tip; a block "
+                "that comes before the pool is in step is counted in the same sample.", "ms",
+                query(mean(timer("store_block_pool")), "In step"),
+                query(mean(timer("store_block_tip")), "Tip moved")), 6, 8)
+    b.add(graph("Shared mempool after the latest block", "The same times of the latest block, kept until the "
+                "next one (store.last_block_pool_ms and store.last_block_tip_ms), on the store that was keeper "
+                "then: what the shared mempool took after the last block, at any zoom.", "ms",
+                query(last(gauge("store_last_block_pool_ms")), "In step $tag_host"),
+                query(last(gauge("store_last_block_tip_ms")), "Tip moved $tag_host"), step=True), 6, 8)
 
     # ---- Database
     b.start_row("Database", collapsed=True)

@@ -24,6 +24,8 @@
 --
 module Haskoin.Store.Web.State
   ( WebLimits (..),
+    blockTimeoutAt,
+    blockTimeoutBy,
     maxListItems,
     maxFullListItems,
     maxListOffset,
@@ -159,8 +161,11 @@ data WebLimits = WebLimits
     -- | seconds without a new transaction before the store is reported
     -- unhealthy
     txTimeout :: !Word64,
-    -- | seconds without a new block before the store is reported unhealthy
-    blockTimeout :: !Word64,
+    -- | seconds without a new block before the store is reported
+    -- unhealthy, when the operator gave one (@--block-timeout@), used as
+    -- it is; 'Nothing' for the limit of the chain, which 'blockTimeoutBy'
+    -- works out from the network and its block interval
+    blockTimeout :: !(Maybe Word64),
     -- | most long requests answered at once: the ceiling of the limit
     -- that adapts to how busy the cores are
     -- ("Haskoin.Store.Web.Admission"); 0 is no admission control at all.
@@ -195,7 +200,8 @@ defaultListItems :: Word32
 defaultListItems = 100
 
 -- | The limits of a page of 'maxListItems' and the others, xpub gap of
--- 32, transaction timeout of 30 minutes, block timeout of four hours. No
+-- 32, transaction timeout of 30 minutes, and no block timeout of the
+-- operator's, so that the limit follows the chain ('blockTimeoutBy'). No
 -- admission control, which the executable turns on with a ceiling from
 -- the number of cores.
 instance Default WebLimits where
@@ -207,9 +213,52 @@ instance Default WebLimits where
         defItemCount = defaultListItems,
         xpubGap = 32,
         txTimeout = 3600 `div` 2,
-        blockTimeout = 4 * 3600,
+        blockTimeout = Nothing,
         maxRequests = 0
       }
+
+-- | The seconds that the best block of a chain may be older than before
+-- the check @blocks@ of @\/health@ fails, when the operator gave no
+-- @--block-timeout@: the age past which the node is stuck, by the numbers
+-- of @docs\/block-gaps.md@, which says how they were found and what they
+-- do not tell apart.
+--
+-- The question is how likely a node that works is to show such an age.
+-- The age of the best block grows until the next block is found, so it
+-- reaches the longest gap between two blocks, and the limit must be above
+-- the gaps that chance and the miners' habits give once in a thousand
+-- years. They are, by the interval at which the next block is
+-- waited for (@interval@, in seconds: 'Haskoin.Network.blockInterval' at
+-- the height of the next block):
+--
+-- * ten minutes on Bitcoin and its test networks: 4 hours, as before; the
+--   longest gap since 2012 is 2.32 hours;
+-- * ten minutes on Bitcoin Cash and its test networks: 8 hours; its
+--   difficulty rule lets miners move between chains, and two gaps of
+--   nearly 4 hours (2024) are in six years;
+-- * one minute on Bitcoin Cash, once the chain has switched: 90 minutes.
+--   There is no history of such blocks, and the figure is the ten-minute
+--   one scaled a tenth, with margin for what does not scale (the miners'
+--   clocks, a time that trails real time).
+--
+-- Bitcoin never has one-minute blocks, but if a network of it were given a
+-- switch, its 4 hours would scale with the interval, to 24 minutes.
+blockTimeoutBy :: ChainFamily -> Word32 -> Word64
+blockTimeoutBy chain interval = case (chain, interval) of
+  (BitcoinCash, 600) -> 8 * 3600
+  (BitcoinCash, 60) -> 90 * 60
+  (_, i) -> 4 * 3600 * fromIntegral i `div` 600
+
+-- | The limit of the check @blocks@ in force on a network: the operator's
+-- (@blockTimeout@ of t'WebLimits') as it is if there is one, else that of
+-- 'blockTimeoutBy' for the interval of the block that is waited for. Given
+-- the height at which the chain switched to one-minute blocks, if it has
+-- ('Haskoin.Network.fasterBlocksHeight'), and the height of the best
+-- block: the block waited for is the next one, as in
+-- 'Haskoin.Store.Common.nextSubsidy'.
+blockTimeoutAt :: WebLimits -> Network -> Maybe H.BlockHeight -> H.BlockHeight -> Word64
+blockTimeoutAt limits net switched best =
+  fromMaybe (blockTimeoutBy net.chain (blockInterval switched (best + 1))) limits.blockTimeout
 
 -- | What every handler has besides the state that it answers from: the
 -- settings of the server, its metrics, the prices, the events, and the
@@ -630,7 +679,9 @@ checkDerive st p xs had =
           ]
   where
     net = st.net
-    others = filter (/= xs.deriv) [DeriveNormal, DeriveP2SH, DeriveP2WPKH]
+    -- every kind, Taproot too: a kind left out of this list would answer
+    -- an empty wallet to a request with the wrong kind
+    others = filter (/= xs.deriv) [minBound .. maxBound]
     name = T.unpack . deriveTypeToText
     usedAs d = do
       let addrs =

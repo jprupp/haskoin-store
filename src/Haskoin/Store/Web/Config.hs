@@ -21,7 +21,9 @@ module Haskoin.Store.Web.Config
 where
 
 import Control.Concurrent.STM (TVar)
+import Data.IORef (IORef)
 import Data.Int (Int64)
+import Haskoin.Block (BlockHash, BlockHeight)
 import Haskoin.Bitcoind.Rpc (RpcConfig)
 import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Database.Query.Pooled (PoolReads)
@@ -126,6 +128,14 @@ data Feeds = Feeds
     -- 1970, as the events of the fleet tell it, for @age@ of the check
     -- @mempool@ of @\/health@; 'Nothing' until one is told
     newestTx :: !(TVar (Maybe Int64)),
+    -- | where the chain up to the store's best block switched to one-minute
+    -- blocks, kept with the hash of that block, for the limit of @max-age@
+    -- of the check @blocks@ of @\/health@ ('Haskoin.Store.Web.Health.gatherHealth'):
+    -- found when the best block changes, since finding it reads some two
+    -- hundred headers; 'Nothing' until the first is found. The pair is
+    -- right for any chain through that block, so a reorganisation needs
+    -- no care: another best block is another hash
+    switched :: !(IORef (Maybe (BlockHash, Maybe BlockHeight))),
     -- | the events that the clients of @\/events@ read
     eventLog :: !EventLog
   }

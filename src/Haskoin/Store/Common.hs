@@ -120,8 +120,14 @@ import Haskoin.Store.Web.Pieces (pieced)
 
 -- | The address of one kind of an extended public key: of its own public
 -- key, which is the key of a child when the child is derived first
--- ('childKey'). It cannot fail: the derivation, which can, is apart.
-type DeriveAddr = XPubKey -> Address
+-- ('childKey'). The derivation of the child, which can fail, is apart.
+--
+-- 'Nothing' where the kind has no address for the key: a Taproot output key
+-- that BIP 341 cannot make from it, about once in 2^128 keys
+-- ('xPubTaprootAddr'). The index of such a key is left out, as an index
+-- whose child BIP 32 calls invalid is ('deriveAddresses'): no address of
+-- another kind stands in for it, which the wallet would never use.
+type DeriveAddr = XPubKey -> Maybe Address
 
 -- | Number of items to skip.
 type Offset = Word32
@@ -305,7 +311,8 @@ childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 --
 -- An index whose child BIP 32 calls invalid is left out, and the list goes on
 -- with the next one, as BIP 32 asks of a wallet; with haskoin-core 3 the
--- derivation threw an exception there. A key at depth 255 has no child, and
+-- derivation threw an exception there. So is an index whose child has no
+-- address of the kind ('DeriveAddr'). A key at depth 255 has no child, and
 -- so an empty list: the requests refuse such a key before they read it
 -- ('xPubDerivable'), and the test of the depth keeps the list from trying
 -- two billion indices in vain.
@@ -313,9 +320,10 @@ deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
 deriveAddresses derive xpub start
   | xpub.depth == maxBound = []
   | otherwise =
-      [ (i, derive child)
+      [ (i, addr)
       | i <- [start .. 0x7fffffff],
-        Just child <- [childKey xpub i]
+        Just child <- [childKey xpub i],
+        Just addr <- [derive child]
       ]
 
 -- | Whether the store can derive the addresses of an extended public key,
@@ -338,31 +346,38 @@ xPubDerivable key = mapM_ chain [idx 0, idx 1]
 
 -- | The address of each type of a key on a network: legacy
 -- pay-to-public-key hash, pay-to-witness-public-key-hash nested in
--- pay-to-script-hash, or native pay-to-witness-public-key-hash, after the
--- type is made one that the network has ('networkDerive').
+-- pay-to-script-hash, native pay-to-witness-public-key-hash, or Taproot of
+-- a single key as BIP 86 derives it, after the type is made one that the
+-- network has ('networkDerive').
 --
 -- = Bitcoin Cash: the type is ignored
 --
--- A network without SegWit has no SegWit address, nested or native, so on
--- it every type derives the legacy addresses: the parameter @derive@ is
+-- A network without SegWit has no SegWit address, nested, native or
+-- Taproot, so on it every type derives the legacy addresses: the parameter
+-- @derive@ is
 -- taken and does nothing there. Before 3.0.0 the store made the
 -- nested address by hand on such a network, as the pay-to-script-hash
 -- address of a witness program that the network does not know: an address
 -- that no wallet of the network derives, and whose coins no rule of the
 -- network protects as SegWit. haskoin-core 4 makes none, and the store
 -- follows it.
+--
+-- Only a Taproot key can lack an address ('DeriveAddr'). The nested form
+-- has one on every network with SegWit, the only networks on which
+-- 'networkDerive' gives it. The function gave the legacy address in its
+-- place where there was none, which could not happen, and would have been
+-- an address of another kind: it now gives none.
 deriveFunction :: Network -> DeriveType -> DeriveAddr
 deriveFunction net d = case networkDerive net d of
-  DeriveNormal -> xPubAddr
-  -- always an address: a network with SegWit has the nested form, and
-  -- 'networkDerive' gives no other type on a network without it
-  DeriveP2SH -> \k -> fromMaybe (xPubAddr k) (xPubCompatWitnessAddr net k)
-  DeriveP2WPKH -> xPubWitnessAddr
+  DeriveNormal -> Just . xPubAddr
+  DeriveP2SH -> xPubCompatWitnessAddr net
+  DeriveP2WPKH -> Just . xPubWitnessAddr
+  DeriveP2TR -> either (const Nothing) Just . xPubTaprootAddr
 
 -- | The type of address that a network derives for a type asked: the same
 -- on a network with SegWit, and the legacy type on one without, where
 -- @derive@ does nothing ('deriveFunction'). Every request normalises the
--- type with this before anything uses it, so that the three types of one
+-- type with this before anything uses it, so that the four types of one
 -- key are one key on such a network: one entry of the cache, one watch of
 -- the events, the same answer.
 networkDerive :: Network -> DeriveType -> DeriveType

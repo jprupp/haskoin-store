@@ -60,13 +60,19 @@ main = do
               ("block_write", 250)
             ]
             $ \(k, v) -> (,) v <$> newStatTiming s ("store." <> k) 1
+        -- Haskoin.Store.Mirror.Run: the keeper's, every sample sent
+        poolTimings <-
+          forM [("block_pool", 4000), ("block_tip", 1500)] $ \(k, v) ->
+            (,) v <$> newStatTiming s ("store." <> k) 1
         storeGauges <-
           forM
             [ ("last_block_ms", 900),
               ("last_block_prepare_ms", 100),
               ("last_block_prefetch_ms", 300),
               ("last_block_apply_ms", 200),
-              ("last_block_write_ms", 250)
+              ("last_block_write_ms", 250),
+              ("last_block_pool_ms", 4000),
+              ("last_block_tip_ms", 1500)
             ]
             $ \(k, v) -> (,) v <$> newStatGauge s ("store." <> k) 0
         height <- newStatGauge s "store.blocks" 0
@@ -142,7 +148,7 @@ main = do
           when (within == 0 && second `mod` 10 == 5) performMajorGC
           -- a block every two seconds
           when (within == 0 && even second) $
-            forM_ blockTimings (\(v, t) -> addTiming t v)
+            forM_ (blockTimings <> poolTimings) (\(v, t) -> addTiming t v)
           -- the gauges, once a second
           when (within == 0) $ do
             setGauge height (978000 + second `div` 60)
