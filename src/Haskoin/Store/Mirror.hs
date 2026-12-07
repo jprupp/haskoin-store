@@ -65,14 +65,26 @@
 --   input.
 --
 -- * __A reading when the mirror cannot know__ (the type t'Owed'). After a
---   subscription, a lost message, a block taken back by the store, a loss
---   of the pool, or a block on Bitcoin Cash Node, the mirror reads the
---   node's mempool, takes out of the store what the node lacks, and wants
---   what the store lacks. So it does after the first message of a
---   subscription, unless a reading that comes after it is owed already,
+--   subscription, a lost message, a block taken back by the store, or a
+--   loss of the pool, the mirror reads the node's mempool, takes out of
+--   the store what the node lacks, and wants what the store lacks. So it
+--   does after the first message of a subscription, unless a reading that comes after it is owed already,
 --   since no counter shows what was lost before that message
 --   (@firstHeard@). The node is the only memory of the mempool: what it
 --   lost in a crash, the store's pool loses too, at the next reading.
+--
+-- * __A sweep at each block of Bitcoin Cash Node__ (@sweep@ of t'Owed').
+--   That node says nothing of what leaves its mempool, so each block that
+--   the store takes owes a sweep: a reading whose answer only takes out
+--   of the store what the node let go silently. A sweep makes nothing
+--   dirty and holds back no fetch, so the pool is in step with the node
+--   once the move of the tip is done, and the sweep comes after. A whole
+--   reading at each block, as before, held back for its length (0.3 to
+--   0.6 s at 90,000 transactions, and a second one when the first was
+--   made while the node was a block ahead) everything that the node took
+--   meanwhile, and held Redis for 0.3 to 0.5 s while it read the pool's
+--   ids. A sweep that finds what the machine never heard of cannot say
+--   what else is missing, and owes a whole reading.
 --
 -- * __One request of a kind at a time.__ One reading, one fetch. What
 --   comes meanwhile waits in the machine, and goes in
@@ -117,13 +129,18 @@
 --       what such a transaction does at addresses. The refused ids are
 --       kept, and wanted again when the pool takes another
 --       transaction or the store's tip moves, the two events that can
---       make room for them. A refusal also owes a reading at the next
---       move ('atMove'), once however many refusals, unless a reading
---       made on the tip comes first, which is that reading: what the machine
---       could not apply it reads again then. Tried again alone, an
---       offer that spends from what the pool lost, as when its keys
---       were deleted from Redis, would be refused at every block for
---       ever; the reading lists what the pool lacks, and takes it.
+--       make room for them. While one stays refused the mirror is dirty,
+--       and the next move owes a reading, once however many refusals,
+--       unless a reading made on the tip comes first, which is that
+--       reading: what the machine could not apply it reads again then.
+--       Tried again alone, an offer that spends from what the pool lost,
+--       as when its keys were deleted from Redis, would be refused at
+--       every block for ever; the reading lists what the pool lacks, and
+--       takes it. A refused id that the pool takes when it is tried
+--       again owes nothing: a parent that came after its child in one
+--       fetch, as after a lost message, is taken, the child is tried
+--       again at once and taken too, and the mirror is in step without
+--       waiting for a block.
 --
 -- * __The keeper writes one thing at a time.__ A move of the fleet's tip
 --   and the mirror's puts and removals are writes of the keeper, made one
@@ -191,8 +208,10 @@ module Haskoin.Store.Mirror
     -- * Reading it
     Owed (..),
     owed,
+    owesAtMove,
     isLinked,
     reading,
+    sweeping,
     fetching,
     wanted,
     isDirty,
@@ -388,9 +407,8 @@ data Input i t
     -- branch spends. The node says what it took back before the store's
     -- move, if at all, when those transactions are still confirmed for
     -- the store. Only a reading taken after the move sees what the node
-    -- has, and puts into the pool what it lacks. On Bitcoin Cash Node the
-    -- reading that every block owes is that reading: there is one, not
-    -- two.
+    -- has, and puts into the pool what it lacks. On Bitcoin Cash Node a
+    -- move back owes that reading in place of the sweep of a block taken.
     StoreMoved !Move
   | -- | the store's pool was emptied, as when it starts again: it is
     -- mirrored again from the node
@@ -471,13 +489,20 @@ data Output i t
 data Owed = Owed
   { -- | a reading at once, as soon as no other is out
     now :: !Bool,
-    -- | a reading at the next move of the store's tip: the pool
-    -- did not take a put ('NotTaken'), or a reading
+    -- | a reading at the next move of the store's tip: a reading
     -- was made while the node's chain was not the store's (@onTip@ of
     -- t'Listing'), or the store could not read its own side of a reading
     -- while its tip moved ('Unread'). What the machine could not apply,
-    -- it reads again at the next move, once however many
-    atMove :: !Bool
+    -- it reads again at the next move, once however many. An id that the
+    -- pool refused and that is still refused at the move owes that
+    -- reading too ('owesAtMove')
+    atMove :: !Bool,
+    -- | a sweep as soon as no reading is out: a forward move of the
+    -- store's tip on Bitcoin Cash Node, which says nothing of what leaves
+    -- its mempool. A sweep is a reading that only takes out what the
+    -- store keeps and the node lacks; it holds back no fetch and does not
+    -- make the mirror dirty (@sweepListed@)
+    sweep :: !Bool
   }
   deriving (Eq, Ord, Show)
 
@@ -499,6 +524,8 @@ data FirstHeard
 -- | A reading out.
 data Reading i = Reading
   { request :: !Req,
+    -- | a whole reading, or a sweep (@sweep@ of t'Owed')
+    full :: !Bool,
     -- | the first message of the subscription, if it came while this
     -- reading was out
     first :: !(Maybe FirstHeard),
@@ -613,7 +640,7 @@ start c =
 
 -- | A reading at once, and nothing else: what a new subscription owes.
 afresh :: Owed
-afresh = Owed {now = True, atMove = False}
+afresh = Owed {now = True, atMove = False, sweep = False}
 
 -- | Owe a reading at once.
 need :: Owed -> Owed
@@ -670,23 +697,28 @@ react :: (Ord i) => Input i t -> Mirror i -> (Mirror i, [Output i t])
 react input m = case input of
   Linked -> (forget True m, [])
   Unlinked -> (forget False m, [])
-  -- What the machine could not apply owes a reading at the next move,
-  -- once however many: a put that the pool did not take is also tried
-  -- again at that move, which is enough when the store was a block
-  -- behind; the reading is for a pool that lost what the put spends,
-  -- which no move gives back.
-  Offered i verdict -> offered i verdict m {named = Set.delete i m.named}
+  -- A put that the pool did not take is tried again when it takes
+  -- another, and at the next move, which is enough when the store was a
+  -- block behind; one still refused at the move owes a reading, for a
+  -- pool that lost what the put spends, which no move gives back.
+  Offered i verdict -> offered i verdict m
   _
     | not m.linked -> (m, [])
     | otherwise -> case input of
         Heard c h -> hear c h m
         StoreMoved Back -> (retry (viewMoved m) {owed = moved m.owed}, [])
         StoreMoved Forward
-          | m.settings.chain == BitcoinCashNode || m.owed.atMove ->
-              (retry (viewMoved m) {owed = moved m.owed}, [])
+          | owesAtMove m -> (retry (viewMoved m) {owed = moved m.owed}, [])
+          -- Bitcoin Cash Node says nothing of what leaves its mempool: a
+          -- block takes out of it what spent the same outputs as the
+          -- block, which the move takes out of the pool too, and what
+          -- the node let go silently meanwhile, which a sweep finds
+          | m.settings.chain == BitcoinCashNode ->
+              (retry (viewMoved m) {owed = m.owed {sweep = True}}, [])
           | otherwise -> (retry (viewMoved m), [])
         PoolLost -> (m {owed = need m.owed}, [])
         Listed r l -> case m.out of
+          Just rd | rd.request == r, not rd.full -> sweepListed rd l m
           Just rd | rd.request == r -> listed rd l m
           _ -> (m, [])
         Fetched r got -> case m.asked of
@@ -696,22 +728,28 @@ react input m = case input of
           | r `elem` outstanding m -> (forget False m, [Resubscribe])
           | otherwise -> (m, [])
         Unread r -> case m.out of
+          -- the move that the store made meanwhile owes a sweep of its own
+          Just rd | rd.request == r, not rd.full -> (m {out = Nothing}, [])
           Just rd | rd.request == r -> (m {out = Nothing, owed = needAtMove m.owed}, [])
           _ -> (m, [])
         -- the fetch says which of them the node still has; one that a
         -- message of the node took out meanwhile is wanted no more
         Dragged is -> (foldl' (flip wantId) m is, [])
 
--- | The pool's answer to an offer. The id is taken in, whatever the
--- answer: it is out of 'named'. A refusal keeps the mirror dirty until
--- the next move all the same ('atMove').
+-- | The pool's answer to an offer. An id that the pool took, or that a
+-- block of the store's view holds, is taken in: it is out of 'named'. A
+-- refused id is not: it stays named, if the last reading named it, until
+-- the pool takes it when it is tried again, or the next reading. A
+-- refusal keeps the mirror dirty for as long as the id stays refused,
+-- and owes a reading at the next move if it still is then
+-- ('owesAtMove').
 offered :: (Ord i) => i -> Verdict -> Mirror i -> (Mirror i, [Output i t])
 offered i verdict m = case verdict of
-  Taken -> (retry m, [])
+  Taken -> (retry m {named = Set.delete i m.named}, [])
   -- nothing entered the pool, so nothing refused fits better now; the
   -- id is not fetched again until the store's tip moves
-  InBlock -> (m {inBlock = Set.insert i m.inBlock}, [])
-  NotTaken -> (m {refused = addId i m.refused, owed = needAtMove m.owed}, [])
+  InBlock -> (m {inBlock = Set.insert i m.inBlock, named = Set.delete i m.named}, [])
+  NotTaken -> (m {refused = addId i m.refused}, [])
 
 -- | A message of the node.
 hear :: (Ord i) => Continuity -> Heard i -> Mirror i -> (Mirror i, [Output i t])
@@ -930,6 +968,39 @@ listed rd l m =
           }
    in (base, [Remove k LeftNode | k <- saidGone] <> [Remove k NotInNode | k <- lacking])
 
+-- | The answer to a sweep: take out of the store what it keeps and the
+-- node lacks, if the node's chain was the store's when it listed (@onTip@
+-- of t'Listing'), and nothing else. A sweep made while it was not is let
+-- be: the next move owes another.
+--
+-- A sweep does not hold back fetches, so it must hold no fetch's answer
+-- that it could take for a removal. It cannot: the runner carries out
+-- requests one at a time, in order, and reads what the store keeps right
+-- after the node's list, so every put is made either before both or after
+-- both. What was put before the list and is missing from it left the
+-- node.
+--
+-- It wants nothing: what the store lacks of the node's mempool, the
+-- machine knows already, wanted, asked for, refused or in a block of the
+-- store's view, or the node announced it and the mirror missed the
+-- message. Then, or if the first message of the subscription came while
+-- the sweep was out (@firstHeard@), the machine cannot tell what it lacks,
+-- and owes a whole reading at once, which makes it dirty.
+sweepListed :: (Ord i) => Reading i -> Listing i -> Mirror i -> (Mirror i, [Output i t])
+sweepListed rd l m
+  | not (null unknown) || isJust rd.first = (m {out = Nothing, owed = need m.owed}, [])
+  | otherwise = (m {out = Nothing}, [Remove k NotInNode | l.onTip, k <- l.kept, Set.notMember k inNode])
+  where
+    inNode = Set.fromList l.node
+    pooled = Set.fromList l.kept
+    known i =
+      hasId i m.want
+        || hasId i m.refused
+        || Set.member i m.inBlock
+        || Set.member i m.named
+        || maybe False (hasId i . (.ids)) m.asked
+    unknown = [i | i <- l.node, Set.notMember i pooled, not (known i)]
+
 -- | Ask what is wanted and owed, if the subscription is made: a fetch
 -- first, then a reading.
 --
@@ -954,21 +1025,27 @@ settle m0
           (m2, r) = readIfOwed m1
        in (m2, f <> r)
 
--- | A reading, if one is owed now and none is out.
+-- | A reading, if one is owed now and none is out, or else a sweep, if
+-- one is owed. A whole reading does all that a sweep would, and pays it.
 readIfOwed :: Mirror i -> (Mirror i, [Output i t])
 readIfOwed m
-  | isJust m.out || not m.owed.now = (m, [])
-  | otherwise =
+  | isJust m.out = (m, [])
+  | m.owed.now =
       -- what is owed at the next move stays owed: a reading now may be
       -- made while the node's chain is still not the store's, and then
       -- does none of what the reading at the move is for
+      ask True m.owed {now = False, sweep = False}
+  | m.owed.sweep = ask False m.owed {sweep = False}
+  | otherwise = (m, [])
+  where
+    ask whole o =
       let r = Req m.next
-          rd = Reading {request = r, first = Nothing, heard = []}
-       in (m {out = Just rd, owed = m.owed {now = False}, next = m.next + 1}, [Ask (ReadPool r)])
+          rd = Reading {request = r, full = whole, first = Nothing, heard = []}
+       in (m {out = Just rd, owed = o, next = m.next + 1}, [Ask (ReadPool r)])
 
 fetchIfWanted :: (Ord i) => Mirror i -> (Mirror i, [Output i t])
 fetchIfWanted m
-  | isJust m.asked || isJust m.out || m.owed.now || idCount m.want == 0 = (m, [])
+  | isJust m.asked || wholeOut m || m.owed.now || idCount m.want == 0 = (m, [])
   | otherwise =
       let (taken, rest) = takeIds m.settings.batch m.want
           r = Req m.next
@@ -982,6 +1059,19 @@ fetchIfWanted m
 -- | What the machine owes.
 owed :: Mirror i -> Owed
 owed m = m.owed
+
+-- | Whether the next move of the store's tip owes a reading: one is owed
+-- for it ('atMove'), or the pool refused an id that is still refused.
+owesAtMove :: Mirror i -> Bool
+owesAtMove m = m.owed.atMove || idCount m.refused > 0
+
+-- | Whether a whole reading is out: a sweep is not.
+wholeOut :: Mirror i -> Bool
+wholeOut m = maybe False (.full) m.out
+
+-- | Whether the reading out is a sweep (@sweep@ of t'Owed').
+sweeping :: Mirror i -> Bool
+sweeping m = maybe False (not . (.full)) m.out
 
 -- | Whether the subscription is made.
 isLinked :: Mirror i -> Bool
@@ -1006,9 +1096,9 @@ wanted m = idList m.want
 isDirty :: Mirror i -> Bool
 isDirty m =
   not m.linked
-    || isJust m.out
+    || wholeOut m
     || m.owed.now
-    || m.owed.atMove
+    || owesAtMove m
 
 -- | Whether the store's pool holds the node's mempool as the last reading
 -- showed it: the machine is not dirty, and has not been since everything
@@ -1053,6 +1143,7 @@ isIdle m =
     && isNothing m.out
     && isNothing m.asked
     && not m.owed.now
+    && not m.owed.sweep
     && idCount m.want == 0
 
 -- | How many ids the machine holds, in all its lists: the ids to fetch,

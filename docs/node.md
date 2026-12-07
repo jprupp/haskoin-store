@@ -88,8 +88,14 @@ reorganisation, and not while the node is in its initial download. The
 block and its undo data are written before the message goes out, and
 the RPC may show the new tip before the message does.
 
-The store subscribes to `hashtx` and `hashblock`, the two that both
-nodes have, and to `sequence`, which Bitcoin Cash Node does not publish.
+The store subscribes to `hashblock` on both nodes, to `hashtx` on
+Bitcoin Cash Node, and to `sequence`, which Bitcoin Cash Node does not
+publish, on Bitcoin Core. On Bitcoin Core `sequence` says all that
+`hashtx` would, and `hashtx` would cost a reading of the whole mempool at
+most blocks: the node publishes it for every transaction of a block at
+once, through the socket that carries `sequence` too, and drops what goes
+past a thousand messages waiting, of every topic of that socket. A topic
+that the store did not subscribe to is not sent to it at all.
 Of `sequence` the store reads the blocks connected (`C`) and disconnected
 (`D`): one message for each block, so a block that the node is told to
 forget is said too. The changes of the mempool that it also carries (`A`,
@@ -332,14 +338,16 @@ Start the node with its topics published, at one address or several:
 on Bitcoin Core,
 
 ```
--zmqpubhashtx=tcp://127.0.0.1:28332 -zmqpubhashblock=tcp://127.0.0.1:28332
--zmqpubsequence=tcp://127.0.0.1:28332
+-zmqpubhashblock=tcp://127.0.0.1:28332 -zmqpubsequence=tcp://127.0.0.1:28332
 ```
 
-and on Bitcoin Cash Node the first two and `-zmqpubhashds`, at which
-the store reads the node's double-spend proofs. The store needs
-`hashblock` and `hashtx` of both nodes, and `sequence` of Bitcoin Core,
-by which the mirror of the node's mempool hears what leaves it: a node
+and on Bitcoin Cash Node `-zmqpubhashblock`, `-zmqpubhashtx` and
+`-zmqpubhashds`, at which the store reads the node's double-spend
+proofs. A node that publishes `hashtx` as well is followed as it is: the
+store does not subscribe to it on Bitcoin Core. The store needs
+`hashblock` of both nodes, `hashtx` of Bitcoin Cash Node, and `sequence`
+of Bitcoin Core, by which the mirror of the node's mempool hears what
+enters and leaves it: a node
 that publishes one of them nowhere is refused at the store's start, with
 the lines to add (`zmqAdvice` of haskoin-core). `hashds` is wanted, not
 needed: a Bitcoin Cash Node without it is followed, the log says once

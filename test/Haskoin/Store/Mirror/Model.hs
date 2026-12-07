@@ -770,7 +770,7 @@ going sc w =
       [ ("node: Mine [] after a refusal", actN sc (Mine []) w)
       | null w.todo,
         not w.lost,
-        (M.owed w.store.mirror).atMove,
+        M.owesAtMove w.store.mirror,
         Seq.null w.msgs,
         Seq.null w.requests,
         Seq.null w.answers,
@@ -786,6 +786,9 @@ deliver :: Scenario -> Answer -> Set H -> World -> World
 deliver sc a u w = case a of
   AListed r ids s chain gone ->
     let taken = M.reading w.store.mirror == Just r
+        -- a sweep takes out what the node let go silently, on the tip,
+        -- and names nothing
+        sweep = taken && M.sweeping w.store.mirror
         -- what the node listed and has had ever since: one that left and
         -- came back is a new arrival, which the store hears of after the
         -- reading, and fetches as it comes
@@ -798,7 +801,10 @@ deliver sc a u w = case a of
               Set.notMember h (confirmedS w.store)
             ]
         -- a reading taken lists what the pool lost too, and touches it
-        w' = if taken then w {unseen = u, named = lacked, untouched = Set.empty} else w
+        w'
+          | sweep = if chain == w.store.taken then w {unseen = u} else w
+          | taken = w {unseen = u, named = lacked, untouched = Set.empty}
+          | otherwise = w
         -- as the runner: the node's chain when it listed, against the
         -- store's tip that the machine was last told of
         listing = M.Listing ids s (Set.toList w.store.pooled) (chain == w.store.taken)
@@ -1159,7 +1165,15 @@ scenarios =
           M.BitcoinCashNode
           line3
           [Accept 1, Accept 2, Evict 2, Mine []]
-          [(Lose, 1)]
+          [(Lose, 1)],
+        -- the sweep that a block owes may be carried out after the node
+        -- took the next block, which the store has not
+        world
+          "a sweep made after the next block, Bitcoin Cash Node"
+          M.BitcoinCashNode
+          line3
+          [Accept 1, Accept 2, Mine [], Mine [1]]
+          []
       ]
     ]
   where

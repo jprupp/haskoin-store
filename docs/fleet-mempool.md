@@ -382,8 +382,13 @@ the proof that every loss is repaired). It reads it:
 - when the store takes a block back, and when the fleet tip moves over
   abandoned blocks, since a node does not announce again the transactions
   that it puts back in its mempool;
-- on Bitcoin Cash Node, at each block, since it says nothing of the
-  transactions that it lets go.
+- not because of a block: a block that the store takes moves the fleet
+  tip, and the move takes out what the block confirmed. On Bitcoin Cash
+  Node, which says nothing of the transactions that it lets go, the keeper
+  then sweeps the pool: it reads the node's ids and the pool's, and takes
+  out what the node lacks, while the mirror goes on fetching what the
+  node takes and stays in step
+  ([mempool-mirror.md](mempool-mirror.md), "What it does").
 
 A reading asks the node for its ids, and the pool for its ids, and
 fetches only what the pool lacks. So reading a mempool that the pool
@@ -617,7 +622,7 @@ which is the only case the store is made for.
 **5. The pool follows the node's mempool, with a delay on Bitcoin Cash
 Node.** That node never says that a transaction left. A transaction that
 it evicted for a low fee, or let expire, stays in the pool until the
-reading that the store's next block causes
+sweep that the store's next block causes
 ([mempool-mirror.md](mempool-mirror.md), "How far Bitcoin Cash Node can
 differ").
 

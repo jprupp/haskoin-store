@@ -35,6 +35,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Bits (shiftR, (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.IORef (readIORef)
 import Data.List (sort)
 import Data.Set qualified as Set
 import Data.Serialize (encode)
@@ -71,7 +72,7 @@ import Haskoin.Store.MempoolSpec
     withMemberOf,
   )
 import Haskoin.Store.Log (LogLevel (..), Logger (..))
-import Haskoin.Store.Mirror.Run (runnerKeeps)
+import Haskoin.Store.Mirror.Run (Rest (..), runnerKeeps, runnerRest)
 import Haskoin.Bitcoind.Endpoint (Endpoint (..))
 import Haskoin.Bitcoind.Zmq
   ( Message (..),
@@ -122,6 +123,9 @@ spec = do
         on "when a message of ZeroMQ is lost" $
           it "has what the lost message said once the next message is heard, the first of a session too" $
             mirrored kind (lost kind)
+        on "at a block" $
+          it "is in step again without reading the node's whole mempool" $
+            mirrored kind (noReadingAtBlock kind)
       let onCore what = describe ("The mirror of the mempool of Bitcoin Core, " <> what)
       onCore "from an empty pool" $
         it "has the node's mempool, what the node takes next, and what its block leaves" $
@@ -188,6 +192,54 @@ reorganised bed = do
     replicateM_ 2 (rpc bed.node "generateblock" [String bed.miner, toJSON ([] :: [Text])])
     length <$> rawMempool bed.node `shouldReturn` 18
     converges bed server 60
+
+-- | A block of more transactions than the node's socket of ZeroMQ keeps
+-- for a subscriber (a thousand messages, @-zmqpub…hwm@ of Bitcoin Core)
+-- on Bitcoin Core, and of fewer on Bitcoin Cash Node, takes them out of
+-- the pool, and the keeper's mirror makes no whole reading of the node's
+-- mempool for it: what the block confirmed leaves at the move of the
+-- fleet tip, and nothing else is owed. Bitcoin Cash Node, which says
+-- nothing of what leaves its mempool, sweeps the pool after the move,
+-- which is not a whole reading.
+--
+-- A whole reading costs a call of the node and a read of every id of the
+-- pool, and holds back what the node takes meanwhile: with 100,000
+-- transactions on regtest it took the pool from 0.1 s after the import to
+-- 0.6 to 2 s (@docs\/mempool-mirror.md@, "The time of the pool after a
+-- block"). Before, Bitcoin Cash Node read at every block, and Bitcoin
+-- Core lost messages of @sequence@ in the burst of @hashtx@ that such a
+-- block makes on the same socket, and read then. That loss depends on the
+-- load of the machine: on an idle one the old subscription lost nothing
+-- at a block of 1,500 here, and 'neededTopics' is checked in
+-- "Haskoin.Store.Node.TopicsSpec". So the test counts the readings,
+-- rather than timing them.
+--
+-- Bitcoin Cash Node publishes the block's transactions on @hashtx@, the
+-- topic that its mirror hears, and has no setting of the limit: a block
+-- of more than a thousand loses some of them, and is read whole, so its
+-- block here is smaller.
+noReadingAtBlock :: NodeKind -> Bed -> IO ()
+noReadingAtBlock kind bed = do
+  let chains = case kind of
+        BitcoinCore -> 60
+        BitcoinCashNode -> 24
+  roots <- fund bed chains
+  withMember bed $ \_ server -> do
+    submit bed (map (chainOf 25) roots)
+    converges bed server 120
+    atRest bed server 60
+    ahead <- readings
+    void (generateTo bed.node 1 bed.miner)
+    converges bed server 60
+    rawMempool bed.node `shouldReturn` []
+    -- the sweep of Bitcoin Cash Node is over too
+    atRest bed server 60
+    behind <- readings
+    behind `shouldBe` ahead
+  where
+    readings = do
+      rests <- readIORef bed.mirrors >>= atomically . mapM (runnerRest . snd)
+      return (sum [x.readings | x <- rests, x.keeps])
 
 -- | The node's clock moves past the expiry of its mempool, and a new
 -- transaction makes it let go of all that came before (@-mempoolexpiry@,

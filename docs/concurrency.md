@@ -689,6 +689,7 @@ Each of these invariants is true in every state that the fleet reaches.
 | `built`, announcements of builds | the listener, and the requests that wait | one STM transaction per change |
 | `cleared`, the count of announcements that a move ended (`fleet:cleared`) | the listener, which only adds one | read before a look, waited on after it (1) |
 | `healthy`, `owed`, `newBest`: what wakes the member | set by the web server's health check (`setHealthy`) and the importer (`noteBest`); cleared by the member | read and cleared in one STM transaction (2) |
+| `started`, the start of the time of the pool after a block (`BlockStart`) | the importer starts it (`noteBest`), the keeper's move marks it (`moveTip`), the machine's thread ends or drops it | one STM transaction per change, with what it depends on: the keeping, the tip, the judgement of `blockTimed`. Only observation: no decision reads it |
 
 An xpub is in `built` only while a request waits for it.
 

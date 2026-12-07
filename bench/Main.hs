@@ -21,7 +21,7 @@
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Nine other things are measured without a server: @haskoin-store-bench
+-- Ten other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
 -- @haskoin-store-bench bootstrap@ the bootstrap of an empty database, step
 -- by step ("Bootstrap"),
@@ -35,7 +35,9 @@
 -- ("RawBlock"), @haskoin-store-bench xpub-page@
 -- what a page of a cached xpub costs Redis ("XPubPage"), and
 -- @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
--- to move over a block and to read ("PoolReads").
+-- to move over a block and to read ("PoolReads"), and @haskoin-store-bench
+-- pool-block@ how long a store's shared mempool takes to be in step with
+-- its node again after each block, against a real node ("PoolBlock").
 --
 -- Set @BENCH_LOG=1@ to print the log of the store.
 --
@@ -111,6 +113,7 @@ import Import (importBench)
 import Merge (mergeBench)
 import NQE (publish, withPublisher)
 import Network.Socket (close)
+import PoolBlock (poolBlockBench)
 import PoolReads (poolReadsBench)
 import RawBlock (rawBlockBench)
 import XPubPage (xpubPageBench)
@@ -131,6 +134,7 @@ main = do
     "rawblock" : more -> rawBlockBench more
     "xpub-page" : more -> xpubPageBench more
     "pool-reads" : more -> poolReadsBench more
+    "pool-block" : more -> poolBlockBench more
     _ -> server args
 
 server :: [String] -> IO ()

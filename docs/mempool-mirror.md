@@ -48,11 +48,12 @@ the store is answered, and the store has taken the node's last block. At rest, t
 store's pool is the node's mempool, whatever ZeroMQ lost on the way. No
 further event is needed for that (guarantee M2, below).
 
-On Bitcoin Cash Node the node never says that a transaction left. So the
-store reads the whole list at each block. Between two blocks, the store's
-pool may still hold what the node evicted or let expire. That is the only
-difference, and it lasts until the reading that the store's next block
-causes is answered.
+On Bitcoin Cash Node the node never says that a transaction left. So
+after each block the store **sweeps** its pool: it reads the node's list
+and takes out what the node let go, without holding back anything else.
+Between two blocks, the store's pool may still hold what the node evicted
+or let expire. That is the only difference, and it lasts until the sweep
+that the store's next block causes is answered.
 
 The pool refuses a transaction that spends from a parent which the pool
 lacks; such a transaction is an **orphan**. So
@@ -97,6 +98,7 @@ the tip, by construction, checked, sampled, tested) are in
 | **taken in** | An id is taken in once it was fetched and put (whatever the pool said), found gone by its fetch, or said gone by the node. |
 | **owed** | A reading that the machine will ask for: at once, or at the next move of the tip. |
 | **dirty** | The machine knows that the pool may be wrong beyond the few transactions on their way, and waits for a reading, now or at the next move, to mend it. |
+| **in step** | The machine is linked, in sync, and quiet: nothing is left to fetch, refused or asked for (`isQuiet`). The moment that ends the time of the pool after a block (below). |
 | **at rest** | The node does nothing more, every message is delivered, every question is answered, and the fleet tip is the node's tip. |
 | **loss behind the keeper** | Transactions that vanish from the pool in Redis without the keeper doing it, as when someone deletes its keys. |
 | **lease**, **tenure** | How the keeper holds the keeping, in [keeper.md](keeper.md#words-used-here). |
@@ -157,12 +159,28 @@ it ("takes a change numbered at the reading's sequence number as newer").
 ### Both
 
 - Each message carries a counter per topic. The node drops messages that
-  a slow reader leaves, 1000 a topic by default on Bitcoin Core. A jump
+  a slow reader leaves, 1000 by default on Bitcoin Core. A jump
   in the counter shows the loss, at the next message. The counter is the
   publisher's, not the subscriber's, so the first message that a new
   subscription hears has no number to follow: what the node published
   while the subscription was being made is lost without a trace
   (`zmqpublishnotifier.cpp`).
+- Both nodes send all the topics given one address through one socket
+  (`mapPublishNotifiers` in `zmqpublishnotifier.cpp`), so they share
+  that limit of a thousand messages waiting for a subscriber, which the
+  first topic set up there sets for all. Both publish `hashtx` for every
+  transaction of each block that they connect, all at once. A block of
+  some thousands of transactions overflows the limit, and messages of
+  every topic of that socket are lost, the one the mirror hears too. On
+  Bitcoin Core the store therefore does not subscribe to `hashtx`: the
+  node sends a subscriber only the topics it subscribed to, so the burst
+  never reaches the store's queue, and `sequence`, one message for a
+  block, keeps its own. On Bitcoin Cash Node `hashtx` is the mirror's
+  topic, and the node has no setting of the limit; its blocks hold a few
+  hundred transactions today (December 2026). Measured on regtest, with
+  blocks of 3,500, it lost messages at most blocks, even with idle
+  processors, and each loss costs a whole reading ("The time of the pool
+  after a block", below).
 - Both nodes write `mempool.dat`, the file from which a node reloads its
   mempool when it starts, only when they stop cleanly (`init.cpp`). A
   node that crashed starts with the mempool of its last clean stop, or
@@ -237,14 +255,14 @@ be the same.
 | What | What it is for |
 | --- | --- |
 | **linked** | Whether a subscription is made. Nothing is asked without it. |
-| **the reading out** | At most one, with the messages heard since it was asked, and whether the subscription's first message came meanwhile. |
+| **the reading out** | At most one, a whole reading or a sweep, with the messages heard since it was asked, and whether the subscription's first message came meanwhile. |
 | **the fetch out** | At most one, of at most a thousand ids. |
 | **wanted** | Ids to fetch, in the order they came. |
 | **refused** | Ids the pool refused, to try again. |
 | **in a block** | Ids whose put a block of the store's view held, not fetched again until the tip moves. |
 | **named** | Ids that the last reading named and that are not taken in yet. |
 | **in sync** | Whether the machine has been in sync since it was last dirty. |
-| **owed** | Whether a reading is owed at once, and whether one is owed at the next move. |
+| **owed** | Whether a reading is owed at once, whether one is owed at the next move, and whether a sweep is owed. |
 | **last sequence number** | Bitcoin Core: the number of the last reading. A change below it is in that reading already. |
 
 The messages heard during a reading are kept so that its answer can be
@@ -304,15 +322,25 @@ fetch", below).
    - if the first message of the subscription came while the reading was
      out, and the reading may have been made before it, another reading
      is owed.
+
+   A **sweep** is answered differently. It only takes out what the pool
+   holds and the node lacks, and only if the node's chain was the store's
+   while it listed; otherwise it does nothing, and the next move owes
+   another. It wants nothing and names nothing. If the list holds an id
+   that the pool lacks and that the machine does not know of (not wanted,
+   asked for, refused, named, or in a block of the store's view), or if
+   the subscription's first message came while it was out, the machine
+   cannot tell what else it lacks, and owes a whole reading at once.
 4. **A fetch is answered.** What the node still had is put, in the order
    of the question, so parents first. What it no longer had is left alone:
    a removal or a block says why. It is taken in all the same, since it is
    gone from the node.
 5. **The pool refuses a put.** The id is kept, and wanted again when the
    pool takes another transaction or the store's tip moves: those are the
-   only two events that can make the pool take it. The refusal also owes
-   a reading at the next move (below, "What the machine could not
-   apply").
+   only two events that can make the pool take it. While it stays
+   refused the machine is dirty, and the next move owes a reading; if the
+   pool takes it when it is tried again, nothing is owed (below, "What the
+   machine could not apply").
 6. **A question fails.** The machine is as after `Unlinked`, and says
    `Resubscribe`. The next `Linked` reads.
 7. **The store cannot read its side of a reading** (`Unread`). Nothing is
@@ -320,13 +348,14 @@ fetch", below).
    next move (below, "A reading that the store cannot read").
 8. **The store's tip moves.** Refused ids are wanted again. Taking a block
    back owes a reading, on both nodes (below, "After a reorganisation").
-   On Bitcoin Cash Node every block owes one, and that one is the reading:
-   there are not two. A reading owed at the next move becomes a reading
-   owed at once.
+   A reading owed at the next move becomes a reading owed at once. On
+   Bitcoin Cash Node a block taken with nothing else owed owes a sweep.
 9. **After every input**, if linked, the machine asks what it can:
-   - a fetch of what is wanted, if no fetch is out and no reading is out
-     or owed at once;
-   - then a reading, if one is owed at once and none is out.
+   - a fetch of what is wanted, if no fetch is out and no whole reading
+     is out or owed at once (a sweep out holds back nothing);
+   - then a reading, if one is owed at once and none is out, or else a
+     sweep, if one is owed and no reading is out. A whole reading does
+     all that a sweep would, and pays for it.
 
    A reading never waits for a fetch: under steady traffic a fetch is
    nearly always out, and a reading that waited for none to be out would
@@ -358,10 +387,12 @@ stateDiagram-v2
     Reading --> TakingIn: answered, names ids the pool lacks
     Reading --> InSync: answered, names nothing
     TakingIn --> InSync: the last named id is taken in
-    TakingIn --> Reading: lost message, pool lost, block taken back, block on BCHN
-    InSync --> Reading: lost message, pool lost, block taken back, block on BCHN
+    TakingIn --> Reading: lost message, pool lost, block taken back
+    InSync --> Reading: lost message, pool lost, block taken back
+    InSync --> InSync: block on BCHN, which owes a sweep
     TakingIn --> WaitingForMove: a put refused
     InSync --> WaitingForMove: a put refused
+    WaitingForMove --> TakingIn: the refused put taken when tried again
     Reading --> WaitingForMove: not on the tip and the node lacks some of the pool, or Unread
     WaitingForMove --> Reading: the store's tip moves
     note right of Unlinked
@@ -375,7 +406,7 @@ stateDiagram-v2
   asks nothing.
 - **Reading**: a reading is out, or owed at once.
 - **WaitingForMove**: something waits for the next move of the tip: a
-  refused put, a reading that could not take out what it should, or a
+  refused put that is still refused, a reading that could not take out what it should, or a
   reading that the store could not read (`Unread`). A
   reading made while the node's best block is the store's tip ends this
   wait too (below, "What the machine could not apply").
@@ -389,9 +420,9 @@ Two dirty places can hold at once: a reading can be out while a refused
 put waits for the move. The figure draws one place at a time, for
 clarity; the machine is then in both.
 
-On Bitcoin Cash Node every block leaves InSync, since every block owes a
-reading: the store says "not in sync" from the block until that reading
-is taken in. In the code,
+A sweep is not a place of its own: it makes nothing dirty, so the store
+stays in sync across a block on Bitcoin Cash Node, as on Bitcoin Core,
+while the sweep runs. In the code,
 dirty is `isDirty`, and in sync is `isSynced`.
 
 ### When the mirror is in sync
@@ -449,7 +480,9 @@ The cases that the rule has to think about:
   found gone by its fetch, and is taken in.
 
 `isSynced` is the rule that the store uses; `isQuiet` is the rule of an
-idle moment, which only the model uses, to show that it fails.
+idle moment, which the model uses to show that it fails, and which the
+store uses only to time the pool after a block (below, "The time of the
+pool after a block").
 
 A third test, `isIdle`, is for the tests of the store. It says that the
 machine waits on nothing of its own: it is linked, no question is out, no
@@ -483,10 +516,11 @@ them ("How it is known", below).
   mempool of its last clean stop, or none: the pool loses what the node
   lost. One case needs care, and one is left
   out:
-  - *A refused put.* If the pool refused a put, the store is not at rest
-    until its next move of the tip, which tries the put again and reads
-    the mempool again. Until that move the pool can lack the refused
-    transaction ("What the machine could not apply").
+  - *A refused put.* If the pool refused a put, and does not take it
+    when it is tried again, the store is not at rest until its next move
+    of the tip, which tries the put again and reads the mempool again.
+    Until that move the pool can lack the refused transaction ("What the
+    machine could not apply").
   - *A loss behind the keeper is left out.* Say someone deletes the
     keys of U from Redis. Nothing tells the machine of it, and M2 does
     not promise U back on its own. The pool lacks U for as long as
@@ -509,7 +543,7 @@ them ("How it is known", below).
     child of a transaction that a reorganisation did not bring back),
     when the node took that block back before the store took it.
 
-  These leave at the reading that the store's next block causes.
+  These leave at the sweep that the store's next block causes.
   *How it is known:* checked and sampled as M2.
 - **M4. The node is the only memory of the mempool.** After a crash of
   the node, what the node lost leaves the pool, at the next reading.
@@ -525,7 +559,8 @@ them ("How it is known", below).
   of the subscription, after which a reading comes. No loss stays unseen
   once a later message comes, on either node, the losses of a new
   subscription included. On Bitcoin Cash Node it is also repaired at the
-  store's next block, which reads the whole mempool anyway. A loss of the
+  store's next block: its sweep finds what the pool lacks, and owes a
+  whole reading. A loss of the
   last message of a topic stays unseen until a later message comes (see
   the end of "What is assumed").
   *How it is known:* checked. The model loses messages. It gives the
@@ -557,7 +592,18 @@ What a reading costs the node, in the pinned sources:
   `queryHashes` copies the ids in the order of entry under the lock, with
   no sort, and the hex strings are made after the lock is released.
 
-This was not timed on a node.
+Measured with the bench `pool-block` (below, "The time of the pool after
+a block"), on four processors, at 76,000 to 96,000 transactions: the
+node's list took 120 to 620 ms on either node, and the pool's ids 180 to
+400 ms, about ten calls of 20 to 40 ms. On Bitcoin mainnet, with about
+85,000 transactions, the slow log of Valkey showed those ten calls of the
+pool's ids in the second after every block, while the mirror still read
+the whole mempool at most blocks: 8 to 12 calls of 23 to 60 ms each,
+which held Valkey's one thread for 0.3 to 0.5 s while the requests of the
+clients waited, and nothing else over 10 ms. A block no longer causes a
+reading on Bitcoin Core, and its sweep on Bitcoin Cash Node reads the
+same ids but holds back nothing of the mirror; it still holds Valkey for
+as long.
 
 ### The first message of a subscription
 
@@ -611,7 +657,7 @@ took it out, and the node said nothing (`removeConflicts` in
 `txmempool.cpp` takes it out, and its ZeroMQ has no message for a
 removal). Nothing else differs at rest.
 
-The difference ends when the reading that the store's next block causes
+The difference ends when the sweep that the store's next block causes
 is answered. Expiry takes 336 hours by default (`DEFAULT_MEMPOOL_EXPIRY`).
 Eviction happens only when the mempool is full, which on Bitcoin Cash
 Node, whose default mempool is ten times the largest block
@@ -620,7 +666,7 @@ difference is the few transactions that a full mempool evicted since the
 last block.
 
 The store's own block is the trigger, not the node's `hashblock`: at that
-moment the store has the node's tip, so the reading compares the two at
+moment the store has the node's tip, so the sweep compares the two at
 the same block.
 
 ### After a reorganisation
@@ -746,9 +792,9 @@ Why the fetch is made this way:
 
 ### What the machine could not apply
 
-The rule: what the machine could not apply to the pool owes one reading
-at the next move of the store's tip, however many refusals came before
-it.
+The rule: what the machine could not apply to the pool, and still cannot
+when it tries again, owes one reading at the next move of the store's
+tip, however many refusals came before it.
 
 What the machine cannot apply is a put that the pool did not take. That
 happens in three cases:
@@ -776,9 +822,24 @@ removal.
   store is a block behind, which is the ordinary case: the put would be
   refused again. The next move is the import of that very block, a moment
   later.
+- **Nothing owed for what the next try takes.** A refused id is tried
+  again whenever the pool takes another transaction. If the pool takes it
+  then, nothing was missing, and nothing is owed: the mirror is in step
+  again without waiting for a block. This is the common case on Bitcoin
+  Cash Node after a lost message, measured on regtest with the bench
+  `pool-block`: one fetch held children before their parents (the
+  parents were at places 8 to 11 of a fetch of 15, the children before
+  them), the children were refused, and taken when tried again a moment
+  later. Until 2026-12-07 every refusal owed the reading at the next move
+  all the same, and kept the mirror dirty until then: the pool was in step
+  again only at the next block, 10 to 130 seconds later in the bench, a
+  whole block interval on a real chain. While an id stays refused, the
+  mirror is dirty, and a refused id that the last reading named stays
+  named, so that the mirror is not in sync until it is taken.
 - **The bound.** The pool can lack a transaction so refused until the
   store's next move: within a second when it was a block behind; until
-  the next block when the pool lost what it spends.
+  the next block when the pool lost what it spends. A transaction refused
+  for a parent that comes a moment later is taken when the parent is.
 - **Settled by a reading on the tip.** A reading made while the node's
   best block is the store's tip (`onTip`), after the refusal, is the
   reading that the move would owe: it lists what the pool lacks and takes
@@ -791,9 +852,9 @@ removal.
   `Haskoin.Store.MirrorSpec` ("a refusal of the pool after a move back"),
   and the model fails any world that comes to rest with the machine
   still dirty.
-- **The cost.** On Bitcoin Core, one reading at each block during whose
-  import something was refused; on Bitcoin Cash Node nothing more, since
-  every block owes a reading already. A reading is `getrawmempool false
+- **The cost.** One reading at each block during whose import something
+  was refused, on both nodes. None was refused in the measures of "The
+  time of the pool after a block", below. A reading is `getrawmempool false
   true`, every id of the node's mempool, about 70 bytes each in JSON
   (some megabytes for a full mempool of mainnet), and the ids of the
   store's pool.
@@ -1052,6 +1113,124 @@ It is degraded when no transaction and no block came for `max-age`, or
 when more than `max-pending` are asked and not taken in: the store works,
 and someone should look at its node or its mirror.
 
+### The time of the pool after a block
+
+The keeper measures how long the pool takes to catch up with its node
+after each block, and sends it to StatsD. The time of the import,
+`store.block`, covers the database only. The work of the pool comes after
+it, in two parts:
+
+1. The keeper moves the fleet tip to the block, at its next turn. The move
+   takes out of the pool what the block confirmed.
+2. The mirror then catches up with what the node took and let go
+   meanwhile.
+
+Two timings say this, each with a gauge that keeps the value of the latest
+block until the next one, as `store.last_block_ms` does for the import:
+
+| Timing | Gauge | From | To |
+| --- | --- | --- | --- |
+| `store.block_tip` | `store.last_block_tip_ms` | the end of the import of the block | the end of the keeper's move of the fleet tip to it |
+| `store.block_pool` | `store.last_block_pool_ms` | the same | the first moment after that move at which the machine is in step |
+
+**In step** means linked, in sync, and quiet: nothing to fetch, nothing
+refused, no fetch out (`isQuiet`). In sync alone would not do. On Bitcoin
+Core a move forward owes no reading, so the machine stays in sync across
+it, and the time would always be zero. Quiet adds that what came during
+the block is fetched and put, and what the move owed (a reading at the
+move, the ids that the pool refused) is done. The store looks for that
+moment after each step of the machine (`settled` of
+`Haskoin.Store.Mirror.Run`), which is an event it already has: the measure
+adds no thread, no timer and no question to the node.
+
+The rules of a measure (`blockTimed` of `Haskoin.Store.Mirror.Run`,
+`BlockStart` of `Haskoin.Store.Fleet.Member`):
+
+- It starts at the end of an import while the store keeps
+  (`noteBest`), on the monotonic clock of the machine. A revert starts one
+  too, so a move back is measured like a move forward.
+- A block that comes before the pool is in step starts nothing new. The
+  first start is kept, and one sample covers both blocks: it ends once the
+  fleet tip is at the newer block and the pool is in step.
+- It is dropped, and nothing is sent, when the store loses the keeping,
+  when the machine is not linked (a store still taking the node's chain is
+  not), and when the fleet tip reaches the block without this keeper's
+  move.
+- Only the keeper sends them, one sample for each move of the fleet tip
+  that its mirror sees while it is linked. A store that stops keeping
+  sends no more, and its gauges keep the values of its last sample.
+
+**Under traffic that never pauses** a fetch is out at almost every moment,
+and a quiet moment may come late ("When the mirror is in sync", above):
+the time then runs to the first pause, beyond the work of the block. How
+often a pause comes depends on the node's traffic and on how long a fetch
+takes, which was not measured. A node that takes transactions without a
+single pause would leave the measure open until the next block, which it
+would then cover too. So a long
+`store.block_pool` says that the pool was not quiet for that long, not
+that it lacked anything for all of it: `pending` and `synced` of
+`/health` say which.
+
+It only observes. Nothing that the machine, the runner or the fleet
+decides reads it. Tested: `Haskoin.Store.Mirror.RunSpec` states the start,
+the end and the drop case by case. No test reads what a store sends to
+StatsD.
+
+#### Measured
+
+The bench `haskoin-store-bench pool-block` (`bench/PoolBlock.hs`) runs
+a keeper, a real node of either kind in Podman, and a real Valkey. It
+fills the node and the pool with 100,000 transactions, then mines blocks
+of about 3,500 while 10 new transactions come each second, and prints for
+each block the time of the import, `store.block_tip`,
+`store.block_pool`, and every reading, sweep, lost message and fetch in
+between. The store ran on four processors (`taskset -c 0-3`, `+RTS -N4`)
+and its node, Valkey and the relay of the node's sockets were pinned to
+the same four after they started (rootless Podman here cannot limit a
+container's processors); other work ran on the rest of the machine.
+Medians of 5 to 8 blocks each, the pool going from 100,000 down to
+76,000:
+
+| | import | `block_tip` | `block_pool` | whole readings a block |
+| --- | --- | --- | --- | --- |
+| Bitcoin Core, before | not printed | 142 ms | 745 ms (644 to 1,986) | 1 or 2 |
+| Bitcoin Core, after | 134 ms | 146 ms | 153 ms (106 to 206) | none |
+| Bitcoin Cash Node, before | 93 ms | 150 ms | 1,489 ms (1,221 to 1,928) | 2 |
+| Bitcoin Cash Node, after, no lost message (2 blocks) | 118 ms | 252 ms | 259 ms (253 to 265) | none, one sweep |
+| Bitcoin Cash Node, after, lost messages (6 blocks) | 112 ms | 198 ms | 1,636 ms (1,309 to 2,635) | 1 or 2 |
+
+`block_tip` is the move of the fleet tip, nearly all of it the clean-up of
+the 3,500 transactions that the block confirmed (90 to 130 ms; the blocks
+read in 1 to 9 ms). Before, a block made Bitcoin Core lose messages of
+`sequence` in the burst of `hashtx` on the same socket ("What each node
+says", "Both"), and Bitcoin Cash Node read at every block by design; a
+reading answered before the move was not on the tip, and owed a second.
+After, Bitcoin Core lost no message in 8 blocks, and Bitcoin Cash Node
+is in step about 10 ms after the move, except when its node drops
+messages of `hashtx`, its own topic, in the burst of a block of more
+than about a thousand transactions: then the lost message is answered by
+a whole reading, as any loss is. That happened at most blocks of 3,500,
+even with twelve idle processors; blocks of Bitcoin Cash Node hold a few
+hundred transactions today. No put was refused in any of these blocks.
+
+The bench had no read load and no wallets in the cache of extended public
+keys, which a server has, and its blocks were smaller. On Bitcoin mainnet
+(production, the code before these changes, four processors 35 to 42%
+busy between blocks, a pool of about 85,000, about 25 requests a second,
+most of them for wallets), two blocks measured:
+
+| Block | import | `block_tip` | `block_pool` |
+| --- | --- | --- | --- |
+| 5,459 transactions | 440 ms | 1,130 ms | 3,108 ms |
+| 6,638 transactions | 303 ms | 1,037 ms | 2,632 ms |
+
+So the move takes about a second there, five to ten times the bench, and
+what came after it, the whole reading that these changes take off the
+path of a block, about two seconds more. Where the second of the move
+goes there was not measured. The parts of each move are in the line
+"Fleet tip from ... moved in ...", which the keeper writes at the level
+debug (`Haskoin.Store.Fleet.Member`, source `Fleet`).
+
 ### Double-spend proofs
 
 On Bitcoin Cash Node the keeper reads the node's proofs as the node shows
@@ -1083,7 +1262,8 @@ Bitcoin has no proofs, and the set stays empty.
 
 ### No clock
 
-The machine has no clock input. The runner reads nothing on a clock. Two
+The machine has no clock input. The runner reads nothing on a clock, but
+for the time of the pool after a block, which only observes. Two
 waits remain, neither of which reads the node: the member's two-second
 turn, which renews the lease; and the timer of a lease's length, which
 lets the keeping go when the turns stop. The link gathers the ZeroMQ
@@ -1201,10 +1381,16 @@ machine that asked on its own would make.
 
 It runs in `haskell-dev test Mirror` and `scripts/check-mirror.sh` on small
 worlds, and on worlds of five transactions with `scripts/check-mirror.sh
-longer`. On 2026-12-07 the 42 small worlds had 736,000 states in all and
-took 31 seconds; the ten larger ones had 3,177,000 and took 133 seconds.
-The eight small worlds that keep a pool across a move back, four on each
-node, are most of the small ones' states (490,000). Their scripts are
+longer`. On 2026-12-07 the 43 small worlds had 1,249,000 states in all
+and took 44 seconds on six processors; the ten larger ones had 5,193,000
+and took 234 seconds. The sweep of Bitcoin Cash Node added most of that:
+before it, run beside them the same way, the 42 small worlds had 724,000
+states and took 25 seconds, and the larger ones 3,147,000 in 134
+seconds. The largest small world, a block taken back and two blocks on
+another branch on Bitcoin Cash Node, went from 114,000 states to
+294,000. The eight small worlds that keep a pool
+across a move back, four on each node, are most of the small ones'
+states. Their scripts are
 cut to what reaches the case, and only the first of them, a block taken
 back beside a payment, has `WayUnknown`. With one more block on the new
 branch two of them went past the limit of 400,000 states of a small
@@ -1225,16 +1411,41 @@ Each rule was broken on purpose once, and a world failed:
 | a failed question not ending the subscription | 4 |
 | no reading at a block on Bitcoin Cash Node | 2 |
 | the first message of a subscription taken as following the last | 6, on both nodes |
-| a refused put owing no reading at the next move | 20 |
+| a put still refused owing no reading at the next move | 1 of the 43 small worlds (20 of 34 before) |
+| a refused id taken out of what the reading named | 10 of the 43 small worlds |
 | a reading taken while the node's chain was not the store's taking out what the node lacks | 2 and 3 |
 | a reading that the store could not read taken as a failure of the node (`Failed`) | 2 |
 | in sync without waiting for what the reading named | 35 |
 | what the reading named, less what was wanted before it | 29 |
 | a move back owing no reading, on Bitcoin Core | 5 of the 42 small worlds, 3 of them with a payment beside the block |
+| no sweep at a block on Bitcoin Cash Node | 3 of the 43 small worlds |
+| a sweep that takes nothing out | the same 3 |
+| a sweep that takes out what the node lacks while its chain is not the store's | 1, a sweep made after the next block |
 
-Every count but the last is out of 34 small worlds: the eight worlds in
+The world that a put still refused needs is "a pool that loses a parent,
+then a child and a block", on Bitcoin Core; before 2026-12-07, when every
+refusal owed the reading, breaking it failed 20 worlds. The three worlds
+that need the sweep are those in which Bitcoin Cash Node lets a
+transaction go without a word: two in which it does not take a payment
+back, and one of an eviction seen at the next block. Every count but those of refused
+puts and the last four is out of 34 small worlds: the eight worlds in
 which a move back keeps part of the pool were not run against those
-breaks.
+breaks. "No reading at a block on Bitcoin Cash Node" was broken
+before the sweep took the place of that reading.
+
+A refusal that does not make the mirror dirty fails no world either: a
+refused id that the reading named keeps the mirror out of sync on its
+own, and one that came after the reading does not count against it, as
+any arrival after a reading does. The rule stays, as before the change.
+
+Two rules of the sweep fail no world when broken. A sweep made dirty, as
+a whole reading is, is the slower rule that came before. A sweep that
+finds an id that the machine never heard of, and does not owe a whole
+reading for it, fails none either: in the model a lost message always
+shows at a later one, and a loss of the pool that nothing touched may
+stay at rest (M2). The rule stays, so that a pool that lost keys in Redis
+is mended at the next block on Bitcoin Cash Node, as it was when every
+block read the whole mempool.
 
 Breaking the rule that wants again what a withdrawal dragged fails no
 world, small or larger: no node keeps a transaction whose parent it let
@@ -1279,7 +1490,9 @@ reading's ids in its order.
 
 Named examples: the boundary of the sequence number, a change below it
 after a reading, a removal during a reading, a reading after a lost
-message and none after a block (Bitcoin Core), a reading at each block
+message and none after a block (Bitcoin Core), a sweep at each block
+that keeps the mirror in sync and lets fetches go, takes out only on the
+tip, and reads whole when it finds an id that the machine never heard of
 (Bitcoin Cash Node), a failed question, a
 reading that the store could not read (on both nodes), a
 removal that drags along what the node still has, and each case of the

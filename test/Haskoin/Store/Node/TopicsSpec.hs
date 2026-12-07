@@ -26,8 +26,8 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "The topics that a store needs" $ do
-    it "are hashblock, hashtx and sequence of Bitcoin Core" $
-      neededTopics BitcoinCore `shouldBe` HashBlock :| [HashTx, Sequence]
+    it "are hashblock and sequence of Bitcoin Core" $
+      neededTopics BitcoinCore `shouldBe` HashBlock :| [Sequence]
     it "are hashblock and hashtx of Bitcoin Cash Node, with hashds wanted" $ do
       neededTopics BitcoinCashNode `shouldBe` HashBlock :| [HashTx]
       wantedTopics BitcoinCashNode `shouldBe` [HashDs]
@@ -36,7 +36,7 @@ spec = do
       subscriptionsOf BitcoinCore Nothing (at "tcp://127.0.0.1:28332" ["hashblock", "hashtx", "sequence"])
         `shouldBe` Right
           Subscriptions
-            { addresses = (TcpEndpoint "127.0.0.1" 28332, [HashBlock, HashTx, Sequence]) :| [],
+            { addresses = (TcpEndpoint "127.0.0.1" 28332, [HashBlock, Sequence]) :| [],
               without = Nothing
             }
     it "are each address, with its topics, when the node publishes them apart" $ do
@@ -45,17 +45,17 @@ spec = do
               <> at "tcp://127.0.0.1:28333" ["hashtx", "sequence"]
       fmap (.addresses) (subscriptionsOf BitcoinCore Nothing notes)
         `shouldBe` Right
-          ((TcpEndpoint "127.0.0.1" 28332, [HashBlock]) :| [(TcpEndpoint "127.0.0.1" 28333, [HashTx, Sequence])])
+          ((TcpEndpoint "127.0.0.1" 28332, [HashBlock]) :| [(TcpEndpoint "127.0.0.1" 28333, [Sequence])])
     it "take an address that listens on every interface at the loopback" $
       fmap
         (.addresses)
         (subscriptionsOf BitcoinCashNode Nothing (at "tcp://0.0.0.0:28332" ["hashblock", "hashtx", "hashds"]))
         `shouldBe` Right ((TcpEndpoint "127.0.0.1" 28332, [HashBlock, HashTx, HashDs]) :| [])
-    it "leave out a topic that the store does not hear" $
+    it "leave out a topic that the store does not hear, hashtx of Bitcoin Core too" $
       fmap
         (.addresses)
         (subscriptionsOf BitcoinCore Nothing (at "ipc:///run/z.sock" ["hashblock", "hashtx", "sequence", "rawtx"]))
-        `shouldBe` Right ((UnixEndpoint "/run/z.sock", [HashBlock, HashTx, Sequence]) :| [])
+        `shouldBe` Right ((UnixEndpoint "/run/z.sock", [HashBlock, Sequence]) :| [])
   describe "A node without a topic that the store needs" $ do
     it "is refused, with the topic missing and the lines to add" $
       let conf = Just "/home/u/.bitcoin/bitcoin.conf"

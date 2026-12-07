@@ -293,7 +293,7 @@ withStoreNode cfg node lc files redis db pub action = do
       -- the first loss of a session is the subscription made: the node
       -- may have started again, so the follower checks the places of its
       -- chain as it walks; the mirror hears its new subscription
-      Missed -> do
+      Missed _ -> do
         new <- readIORef first
         writeIORef first False
         atomically $

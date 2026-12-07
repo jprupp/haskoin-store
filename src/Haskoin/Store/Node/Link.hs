@@ -414,9 +414,14 @@ data Heard
     -- before the message (or the run of messages) that it comes with.
     HeardFirst !ByteString
   | -- | something may not have been heard: the subscription was just
-    -- made, or the counter of a topic skipped. Only a reading of the
-    -- mempool of the node brings back what was lost.
-    Missed
+    -- made ('Nothing'), or the counter of this topic skipped. Only a
+    -- reading of the mempool of the node brings back what was lost. The
+    -- topic is said because a loss matters only to those who hear that
+    -- topic: Bitcoin Core publishes @hashtx@ for every transaction of a
+    -- block that it connects, thousands at once, more than its socket
+    -- keeps, and a loss there says nothing of @sequence@, which has a
+    -- counter of its own and is all that the mirror hears on that node
+    Missed !(Maybe ByteString)
   deriving (Eq, Show)
 
 -- | The subscription to the node ended, with how, as
@@ -432,8 +437,9 @@ instance Exception ZmqEnded
 data Item
   = -- | the first message of a topic in the subscription comes next
     FirstOf !ByteString
-  | -- | messages were lost, or the subscription was just made
-    Lost
+  | -- | messages of this topic were lost, or the subscription was just
+    -- made ('Nothing')
+    Lost !(Maybe ByteString)
   | Body !Notice
 
 -- | Subscribe to the transactions and blocks of a node (@hashtx@,
@@ -465,7 +471,8 @@ data Item
 -- ('Haskoin.Bitcoind.Zmq.Subscribed'), since what the node took before
 -- was not heard; what a connection hears before the last is made is kept
 -- and said after it, in its order. 'Missed' is said again whenever the
--- counter of a topic skipped ('Haskoin.Bitcoind.Zmq.Skipped').
+-- counter of a topic skipped ('Haskoin.Bitcoind.Zmq.Skipped'), with that
+-- topic.
 -- 'HeardFirst' comes before the first message of each topic
 -- ('Haskoin.Bitcoind.Zmq.FirstOfTopic'), whose counter has no last to
 -- follow. A message that cannot be read is counted by the subscriber, and
@@ -485,14 +492,14 @@ hearNode net addresses tell = do
           n <- (+ 1) <$> readTVar made
           writeTVar made n
           when (n == total) $ do
-            writeTQueue queue Lost
+            writeTQueue queue (Lost Nothing)
             kept <- readTVar early
             writeTVar early []
             mapM_ (writeTQueue queue) (reverse kept)
         Received m -> atomically $ do
           case m.continuity of
             FirstOfTopic -> put (FirstOf m.topic)
-            Skipped _ -> put Lost
+            Skipped _ -> put (Lost (Just m.topic))
             Follows -> return ()
           either (const (return ())) (put . Body) m.notice
         Ended _ -> return ()
@@ -522,7 +529,7 @@ hearNode net addresses tell = do
         Body (SequenceNotice e)
           | length evs >= 999 -> flush txs (e : evs) >> go [] [] items
           | otherwise -> go txs (e : evs) items
-        Lost -> flush txs evs >> tell Missed >> go [] [] items
+        Lost t -> flush txs evs >> tell (Missed t) >> go [] [] items
         Body _ -> go txs evs items
       flush txs evs = do
         unless (null txs) (tell (HeardTxs (reverse txs)))

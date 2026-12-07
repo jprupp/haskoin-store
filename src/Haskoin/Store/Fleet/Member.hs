@@ -102,6 +102,11 @@ module Haskoin.Store.Fleet.Member
     memberWriting,
     memberPoolBody,
     poolTx,
+
+    -- * The timing of the pool after a block
+    BlockStart (..),
+    startAt,
+    startMoved,
   )
 where
 
@@ -252,7 +257,8 @@ data MemberConfig = MemberConfig
     -- request waits for an xpub ("Haskoin.Store.XPub.Indexer")
     indexer :: !Settings,
     -- | StatsD client, to report what the cache of extended public keys
-    -- does, as t'CacheMetrics' lists
+    -- does, as t'CacheMetrics' lists, and, from the keeper's mirror, the
+    -- timing of the pool after a block ("Haskoin.Store.Mirror.Run")
     stats :: !(Maybe Stats),
     -- | where to say what a log should have: that the cache was emptied
     -- and why, as information, and each entry built and each move of the
@@ -400,8 +406,57 @@ data Member = Member
     parents :: !(IORef (Int, HashMap TxHash Tx)),
     -- | how many moves of the tip in a row this store tried and did not
     -- make: what it warns of ('moveTip')
-    refused :: !(TVar Int)
+    refused :: !(TVar Int),
+    -- | the start of the timing of the pool after a block, while the store
+    -- keeps: written by 'noteBest' and 'moveTip', ended or dropped by the
+    -- keeper's mirror ("Haskoin.Store.Mirror.Run")
+    started :: !(TVar (Maybe BlockStart))
   }
+
+-- | The start of the timing of the pool after a block: the measure of how
+-- long the keeper takes, from the end of the import of a block, to bring
+-- the shared mempool in step with its node again. Only observation: no
+-- decision reads it.
+--
+-- The measure starts at the end of an import while the store keeps
+-- ('startAt'). A block that comes before the measure ends keeps the start
+-- and names the newer block, so that one sample covers both: a second
+-- start would measure a time that the first one is still in. The keeper's
+-- mirror ends it once the fleet tip is at that block and the pool is in
+-- step, and drops it when the keeping or the link is lost.
+data BlockStart = BlockStart
+  { -- | the tenure in which the store imported the block: a start of
+    -- another tenure is never ended, so that a keeper that lost the
+    -- keeping and took it again measures nothing from before
+    tenure :: !Tenure,
+    -- | the end of the first import of the measure, in nanoseconds of the
+    -- monotonic clock ('getMonotonicTimeNSec')
+    since :: !Word64,
+    -- | the store's newest block since then, imported or reverted to
+    block :: !BlockHash,
+    -- | when this keeper moved the fleet tip to that block, if it did
+    -- ('startMoved'): the end of the move's write in Redis, which takes
+    -- out of the pool what the block confirmed
+    moved :: !(Maybe Word64)
+  }
+  deriving (Eq, Show)
+
+-- | The start after the import of a block, at an instant, by a store that
+-- keeps in a tenure or does not keep: the first start of the tenure is
+-- kept, and the block is the newest. A store that does not keep measures
+-- nothing.
+startAt :: Maybe Tenure -> Word64 -> BlockHash -> Maybe BlockStart -> Maybe BlockStart
+startAt keeping now block old = case (keeping, old) of
+  (Nothing, _) -> Nothing
+  (Just t, Just s) | s.tenure == t -> Just s {block, moved = Nothing}
+  (Just t, _) -> Just BlockStart {tenure = t, since = now, block, moved = Nothing}
+
+-- | The start after the keeper moved the fleet tip to a block, at an
+-- instant: a move to the block of the measure is its move.
+startMoved :: Word64 -> BlockHash -> BlockStart -> BlockStart
+startMoved now to s
+  | s.block == to = s {moved = Just now}
+  | otherwise = s
 
 -- | A member with no views yet, on a connection to the Redis of the fleet.
 newMember :: MemberConfig -> R.Connection -> DatabaseReader -> IO Member
@@ -426,6 +481,7 @@ newMember config redis db = do
   restarts <- newTVarIO Nothing
   refills <- newTVarIO 0
   refused <- newTVarIO 0
+  started <- newTVarIO Nothing
   parents <- newIORef (0, HashMap.empty)
   lock <- redisLock (defaultLockConfig (config.prefix <> "fleet:") config.name) redis xpubId
   fixIO $ \m -> do
@@ -459,13 +515,21 @@ newMember config redis db = do
 -- The block joins the recent ones before its view is taken: @prune@ runs on
 -- the member's thread too, and one that ran between the two would let go
 -- of a view whose block it did not yet count as recent.
+--
+-- The keeper starts here the timing of the pool after a block
+-- (see t'BlockStart'), at the instant that the import ended.
 noteBest :: Member -> BlockHash -> IO ()
 noteBest m block = do
+  imported <- getMonotonicTimeNSec
   atomically . modifyTVar' m.recent $ \blocks -> take m.config.depth (block : filter (/= block) blocks)
   takeView m.views block
   prune m
-  -- last, so that the turn that this wakes finds the view
-  atomically (writeTVar m.newBest True)
+  -- last, so that the turn that this wakes finds the view, and the move
+  -- that it makes finds the start
+  atomically $ do
+    keeping <- readTVar m.keeping
+    modifyTVar' m.started (startAt keeping imported block)
+    writeTVar m.newBest True
 
 -- | Say whether the store's own health checks pass. A store found unwell
 -- owes a whole turn, which its member takes as soon as it is well again
@@ -926,7 +990,11 @@ moveTip m tenure = do
           -- restarts is read before the tip is noted, as at the end of the
           -- turn ('memberTick')
           noteRestarts m
-          forM_ (decode target) (atomically . writeTVar m.tip . Just)
+          -- with the instant of the move, for the timing of the pool
+          -- after a block ('BlockStart')
+          forM_ (decode target) $ \to -> atomically $ do
+            writeTVar m.tip (Just to)
+            modifyTVar' m.started (fmap (startMoved ended to))
           case way of
             Way b
               | b.reorganised ->

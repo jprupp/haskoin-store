@@ -189,9 +189,15 @@ followHearing addresses n = setZmq (followOf n)
     setZmq f = f {Follow.zmq = Just addresses}
 
 -- | Where a node of the tests publishes, with every topic that a store
--- hears: the node publishes all of its own at its one socket.
+-- hears of it ('Haskoin.Store.Node.Topics.neededTopics' and
+-- 'Haskoin.Store.Node.Topics.wantedTopics'): the node publishes all of
+-- its own at its one socket.
 zmqOf :: Node -> NonEmpty (Bitcoind.Endpoint, [Topic])
-zmqOf n = (UnixEndpoint n.zmqSocket, [HashBlock, HashTx, Sequence, HashDs]) :| []
+zmqOf n = (UnixEndpoint n.zmqSocket, topics) :| []
+  where
+    topics = case n.kind of
+      BitcoinCore -> [HashBlock, Sequence]
+      BitcoinCashNode -> [HashBlock, HashTx, HashDs]
 
 -- | Stop node number @i@ of a pod in its tracks, with @SIGSTOP@ sent from
 -- outside its container: the node is the first process of the container,

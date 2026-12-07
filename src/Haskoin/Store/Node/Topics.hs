@@ -19,9 +19,11 @@
 --
 -- = Which topics
 --
--- * __Needed__ ('neededTopics'): @hashblock@ and @hashtx@ on both nodes,
---   and @sequence@ on Bitcoin Core, by which the mirror of the node's
---   mempool hears what leaves it (@docs\/mempool-mirror.md@). A node that
+-- * __Needed__ ('neededTopics'): @hashblock@ on both nodes, @hashtx@ on
+--   Bitcoin Cash Node, and @sequence@ on Bitcoin Core, by which the mirror
+--   of the node's mempool hears what enters and leaves it
+--   (@docs\/mempool-mirror.md@), and the follower each block connected or
+--   disconnected. A node that
 --   publishes one of them nowhere is not followed: the store stops at its
 --   start with the lines to add to the node's configuration, in that
 --   node's syntax ('Haskoin.Bitcoind.Zmq.Discover.zmqAdvice'). It never
@@ -69,9 +71,22 @@ import Haskoin.Bitcoind.Zmq (Topic (..))
 import Haskoin.Bitcoind.Zmq.Discover (MissingTopics (..), ZmqDiscovery (..), zmqAdvice, zmqSockets)
 
 -- | The topics without which a node is not followed.
+--
+-- Not @hashtx@ on Bitcoin Core: @sequence@ says all that the store needs
+-- of its mempool and its blocks, and @hashtx@ would cost the store a
+-- reading of the whole mempool at most blocks. The node publishes
+-- @hashtx@ for every transaction of each block that it connects, at
+-- once, and sends the topics given one address through one socket, which
+-- drops what goes past a thousand messages waiting
+-- (@-zmqpub…hwm@): at a block of some thousands of transactions, the
+-- burst took messages of @sequence@ with it, and a loss of the topic
+-- that the mirror hears is answered by a reading
+-- ("Haskoin.Store.Mirror.Run"). The node sends a subscriber only the
+-- topics that it subscribed to, so a topic not subscribed to never waits
+-- in its socket.
 neededTopics :: NodeKind -> NonEmpty Topic
 neededTopics = \case
-  BitcoinCore -> HashBlock :| [HashTx, Sequence]
+  BitcoinCore -> HashBlock :| [Sequence]
   BitcoinCashNode -> HashBlock :| [HashTx]
 
 -- | The topics that the store hears when the node publishes them, and

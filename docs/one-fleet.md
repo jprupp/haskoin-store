@@ -251,6 +251,20 @@ the requests that come, and answers them at the new tip when its import
 ends (`memberAwaitTip` of `Haskoin.Store.Fleet.Member`). The wait follows
 events only: the import, the member's turn, and its vote.
 
+The time of the import (`store.block`) does not count the pool's work at
+the block: the keeper times that apart, as `store.block_tip` to the move
+of the tip and `store.block_pool` until the pool is in step with its node
+again ([mempool-mirror.md](mempool-mirror.md), "The time of the pool after
+a block"). Measured on regtest, on four processors, with a pool of
+100,000 and blocks of 3,500 transactions, without read load or wallets in
+the cache, the move took 100 to 260 ms after the import (about a second
+on Bitcoin mainnet in production, before these changes), and
+the pool was in step 10 ms after the move on both nodes: a block owes no
+reading of the node's whole mempool, which took the pool to 0.6 to 2
+seconds before and held Valkey for 0.3 to 0.5 s. Bitcoin Cash Node still
+reads it whole when its node drops a message in the burst of a block of
+more than about a thousand transactions.
+
 - **What it costs.** The time of one import. The benchmark of
   [block-import.md](block-import.md) imports a block of 3,500
   transactions in about 150 ms, with its files in memory; it was not

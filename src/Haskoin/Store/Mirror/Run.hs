@@ -100,6 +100,15 @@
 -- each reading of the mempool, which a block causes, and writes them to
 -- Redis whole, as the node shows them ("Haskoin.Store.Fleet.Proofs"),
 -- where @\/dsproof@ reads them.
+--
+-- = The timing of the pool after a block
+--
+-- The keeper measures how long the pool takes to be in step with its node
+-- again after each block, and sends it to StatsD (@BlockTimings@): from
+-- the end of the import ('Haskoin.Store.Fleet.Member.noteBest') to the
+-- first state after a step at which the fleet tip is at that block and the
+-- machine is in sync and quiet ('blockTimed'). It only observes: nothing
+-- that the machine or the fleet does reads it, and it waits on nothing.
 module Haskoin.Store.Mirror.Run
   ( RunConfig (..),
     Runner,
@@ -115,6 +124,8 @@ module Haskoin.Store.Mirror.Run
     -- * For the tests
     Rest (..),
     runnerRest,
+    Timed (..),
+    blockTimed,
   )
 where
 
@@ -158,8 +169,10 @@ import Haskoin.Store.NodeHealth (MirrorHealth (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Fleet.Lease (Lease (..), Tenure, releaseLease)
+import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin.Store.Fleet.Member
   ( Between (..),
+    BlockStart (..),
     Member (..),
     MemberConfig (..),
     Way (..),
@@ -184,6 +197,7 @@ import Haskoin.Store.Mirror (Chain (..), Input (..), Listing (..), Output (..), 
 import Haskoin.Store.Mirror qualified as M
 import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, proofList, readPool, sequenceHeard)
 import Haskoin.Store.Node.Link (Heard (..), NodeLink)
+import System.Metrics.StatsD (StatGauge, StatTiming, Stats, addTiming, newStatGauge, newStatTiming, setGauge)
 
 -- | What the runner needs.
 data RunConfig = RunConfig
@@ -244,8 +258,85 @@ data Runner = Runner
     loopNow :: !(TVar (Maybe Loop)),
     taking :: !(TVar Bool),
     -- | how many events the thread has taken
-    steps :: !(TVar Word64)
+    steps :: !(TVar Word64),
+    -- | how many whole readings of the node's mempool the machine asked
+    -- for, sweeps left out ('M.sweeping')
+    readings :: !(TVar Word64),
+    -- | the timing of the pool after a block, if the member has a StatsD
+    -- client
+    timings :: !(Maybe BlockTimings)
   }
+
+-- | StatsD metrics of the pool after a block, which the keeper alone
+-- sends, one sample for each measure that it ends (see t'BlockStart'). Both
+-- start at the end of the import of the block.
+data BlockTimings = BlockTimings
+  { -- | milliseconds until the pool is in step with the node again
+    -- (@store.block_pool@)
+    pool :: !StatTiming,
+    -- | milliseconds until the keeper moved the fleet tip to the block,
+    -- which took out of the pool what the block confirmed: the first part
+    -- of the time of the pool (@store.block_tip@)
+    tip :: !StatTiming,
+    -- | the same times of the latest measure, as gauges that keep their
+    -- value until the next one (@store.last_block_pool_ms@ and
+    -- @store.last_block_tip_ms@), as @store.last_block_ms@ is to the import
+    -- ("Haskoin.Store.BlockStore.Import", @StoreMetrics@): a timing has a
+    -- value only in the second of its block
+    lastPool :: !StatGauge,
+    lastTip :: !StatGauge
+  }
+
+-- | Register the metrics of the pool after a block. Every sample is sent:
+-- there is one a block at most.
+newBlockTimings :: Stats -> IO BlockTimings
+newBlockTimings s = do
+  pool <- newStatTiming s "store.block_pool" 1
+  tip <- newStatTiming s "store.block_tip" 1
+  lastPool <- newStatGauge s "store.last_block_pool_ms" 0
+  lastTip <- newStatGauge s "store.last_block_tip_ms" 0
+  return BlockTimings {pool, tip, lastPool, lastTip}
+
+-- | What becomes of the measure of the pool after a block at a state after
+-- a step ('blockTimed').
+data Timed
+  = -- | it goes on
+    Wait
+  | -- | it is given up, and nothing is sent
+    Drop
+  | -- | it ends now, and the fleet tip moved to its block at this instant
+    -- of the monotonic clock
+    Done !Word64
+  deriving (Eq, Show)
+
+-- | What becomes of the measure of the pool after a block, at a state after
+-- a step: the tenure in which the store keeps, if it does; whether the
+-- machine is linked; whether it is in step; the fleet tip that it was
+-- last told of; and the measure.
+--
+-- * Another tenure than the measure's, or none, or a machine that is not
+--   linked, drops it: what the pool does then is not the keeper's work
+--   after a block, and a measure across it would mix the two.
+-- * Until the fleet tip is at the measure's block, it goes on.
+-- * At that block, it ends at the first state in step: linked, in sync
+--   ('Haskoin.Store.Mirror.isSynced') and quiet
+--   ('Haskoin.Store.Mirror.isQuiet'). In sync alone would end it at once
+--   on Bitcoin Core, where a forward move owes no reading; quiet adds
+--   that nothing is left to fetch, refused or asked for. Under traffic
+--   that never pauses, a fetch is out at almost every state, and the
+--   measure ends late, at the first pause.
+-- * A fleet tip at the measure's block that this keeper did not move
+--   there drops it: it was there before the import, and no move is
+--   measured.
+blockTimed :: Maybe Tenure -> Bool -> Bool -> Maybe BlockHash -> BlockStart -> Timed
+blockTimed keeping linked inStep atTip s
+  | keeping /= Just s.tenure || not linked = Drop
+  | atTip /= Just s.block = Wait
+  | otherwise = case s.moved of
+      Nothing -> Drop
+      Just t
+        | inStep -> Done t
+        | otherwise -> Wait
 
 -- | What the machine's thread keeps between two events.
 data Loop = Loop
@@ -314,6 +405,8 @@ withRunner config action = do
   loopNow <- newTVarIO Nothing
   taking <- newTVarIO False
   steps <- newTVarIO 0
+  readings <- newTVarIO 0
+  timings <- mapM newBlockTimings m.config.stats
   let r =
         Runner
           { config,
@@ -328,7 +421,9 @@ withRunner config action = do
             pending,
             loopNow,
             taking,
-            steps
+            steps,
+            readings,
+            timings
           }
   -- the keeping is given up once both threads have stopped, so that
   -- nothing of this store writes the pool after it ('releaseLease')
@@ -413,7 +508,10 @@ data Rest = Rest
     -- | the fleet tip that the machine was last told of
     tip :: !(Maybe BlockHash),
     -- | how many events the thread has taken
-    steps :: !Word64
+    steps :: !Word64,
+    -- | how many whole readings of the node's mempool the machine asked
+    -- for: a test sees by it that a block made none
+    readings :: !Word64
   }
   deriving (Eq, Show)
 
@@ -422,13 +520,14 @@ runnerRest :: Runner -> STM Rest
 runnerRest r = do
   keeps <- isJust <$> readTVar r.keeping
   steps <- readTVar r.steps
+  readings <- readTVar r.readings
   busy <- readTVar r.taking
   readTVar r.loopNow >>= \case
-    Nothing -> return Rest {keeps, quiet = False, tip = Nothing, steps}
+    Nothing -> return Rest {keeps, quiet = False, tip = Nothing, steps, readings}
     Just st -> do
       waiting <- waitingFor r st
       let quiet = not busy && not waiting && st.up && M.isIdle st.machine && not st.proofsOut
-      return Rest {keeps, quiet, tip = st.atTip, steps}
+      return Rest {keeps, quiet, tip = st.atTip, steps, readings}
 
 -------------------------------------------------------------------------------
 -- The worker
@@ -438,10 +537,27 @@ runnerRest r = do
 worker :: Runner -> IO a
 worker r = forever $ do
   job <- atomically (readTQueue r.jobs)
+  began <- getMonotonicTimeNSec
   said <- case job of
     JobRead q -> answered q (AnsListed q <$> readPool r.config.link chain)
     JobFetch q ids -> answered q (AnsFetched q <$> fetchTxs r.config.link ids)
     JobProofs -> either (AnsProofsFailed . T.pack . show) AnsProofs <$> tryAny (proofList r.config.link)
+  ended <- getMonotonicTimeNSec
+  -- what each call of the mirror costs the node: where the time of the
+  -- pool after a block goes (@docs\/mempool-mirror.md@)
+  let took = T.pack (show ((ended - began) `div` 1000000)) <> " ms"
+  case said of
+    AnsListed _ got -> say r LevelDebug . T.unwords $
+      ["The node listed", T.pack (show (length got.ids)), "transactions of its mempool in", took]
+    AnsFetched _ got -> say r LevelDebug . T.unwords $
+      [ "The node gave",
+        T.pack (show (length [() | (_, Just _) <- got])),
+        "of",
+        T.pack (show (length got)),
+        "transactions fetched in",
+        took
+      ]
+    _ -> return ()
   atomically (writeTQueue r.answers said)
   where
     chain = M.chainOf r.config.bounds
@@ -572,7 +688,11 @@ relink r st0 = do
   case (st.up, up) of
     -- what the node published before is seen by the reading that this
     -- asks for: a first message heard before it needs nothing more
-    (False, True) -> feed r st {up, firstNext = False} Linked
+    (False, True) -> do
+      -- a measure of the pool after a block that started before the link
+      -- is not the work of this link ('blockTimed')
+      atomically (writeTVar r.config.member.started Nothing)
+      feed r st {up, firstNext = False} Linked
     (True, False) -> feed r st {up} Unlinked
     _ -> return st
 
@@ -677,7 +797,18 @@ readStatus r = do
 -- | A message of the node, while the machine is linked.
 heardFrom :: Runner -> Loop -> Heard -> IO Loop
 heardFrom r st = \case
-  Missed -> do
+  -- a loss of another topic says nothing of the machine's: each topic
+  -- has its own counter, and a lost block is the follower's. A lost
+  -- proof is read again at once, without a reading of the mempool
+  Missed (Just topic)
+    | topic == "hashds" -> do
+        say r LevelDebug "Double-spend proofs of the node were lost: the mirror reads its proofs again"
+        askProofs r st
+    | topic /= ours -> do
+        say r LevelDebug . T.unwords $
+          ["Messages of the topic", T.pack (show topic), "were lost, which the mirror does not hear"]
+        return st
+  Missed _ -> do
     say r LevelDebug "A message of the node was lost: the mirror reads its mempool again"
     feed r st (M.Heard M.Broken M.Other)
   HeardFirst topic
@@ -723,8 +854,13 @@ fleetMoved r st old new = do
     _ | not keeps -> return st
     (_, Nothing) -> return st
     (Nothing, Just _) -> feed r st (StoreMoved M.Forward)
-    (Just o, Just n) ->
-      tryAny (wayBetween m.db (Just o) n) >>= \case
+    (Just o, Just n) -> do
+      began <- getMonotonicTimeNSec
+      way <- tryAny (wayBetween m.db (Just o) n)
+      ended <- getMonotonicTimeNSec
+      say r LevelDebug . T.unwords $
+        ["The mirror read the way of the fleet tip in", T.pack (show ((ended - began) `div` 1000000)), "ms"]
+      case way of
         Right (Way b) -> feed r st (StoreMoved (if b.reorganised then M.Back else M.Forward))
         Right _ -> feed r st (StoreMoved M.Back)
         Left e -> do
@@ -736,14 +872,19 @@ fleetMoved r st old new = do
 -- | An answer of the node.
 answer :: Runner -> Loop -> Answer -> IO Loop
 answer r st = \case
-  AnsListed q got ->
+  AnsListed q got -> do
+    began <- getMonotonicTimeNSec
     try (keptNow r) >>= \case
       Right kept -> do
+        ended <- getMonotonicTimeNSec
         say r LevelDebug . T.unwords $
           [ "The node lists",
             T.pack (show (length got.ids)),
             "transactions, and the store keeps",
-            T.pack (show (length kept))
+            T.pack (show (length kept)),
+            "read in",
+            T.pack (show ((ended - began) `div` 1000000)),
+            "ms"
           ]
         -- the node's chain was the store's while it listed its mempool:
         -- its best block, before and after the list, is the fleet tip
@@ -787,7 +928,16 @@ keptNow r =
       best <- Q.getBestBlock m.db
       if fleetTip /= best
         then do
+          began <- getMonotonicTimeNSec
           ahead <- forM everything $ \h -> (h,) <$> confirmedHere h
+          ended <- getMonotonicTimeNSec
+          say r LevelDebug . T.unwords $
+            [ "The store is ahead of the fleet tip: it looked up the",
+              T.pack (show (length everything)),
+              "transactions of the pool in its database in",
+              T.pack (show ((ended - began) `div` 1000000)),
+              "ms"
+            ]
           return [h | (h, False) <- ahead]
         else return everything
   where
@@ -826,9 +976,14 @@ carry r st = \case
   out : rest -> case out of
     Ask req -> do
       job <- case req of
-        ReadPool q -> do
-          say r LevelDebug "The mirror reads the mempool of the node"
-          return (JobRead q)
+        ReadPool q
+          | M.sweeping st.machine -> do
+              say r LevelDebug "The mirror sweeps the pool: it reads the mempool of the node for what left it silently"
+              return (JobRead q)
+          | otherwise -> do
+              say r LevelDebug "The mirror reads the mempool of the node"
+              atomically (modifyTVar' r.readings (+ 1))
+              return (JobRead q)
         Fetch q ids -> return (JobFetch q ids)
       atomically (writeTQueue r.jobs job)
       carry r st rest
@@ -965,9 +1120,46 @@ settled r st = do
   atomically $ do
     writeTVar r.health h
     writeTVar r.pending inFetch
+  timeBlock r st (synced && M.isQuiet mach)
   keeps <- isJust <$> readTVarIO r.keeping
   let st' = st {everSynced = primed, filling = refilling}
   if keeps then writeStatus r st' else return st'
+
+-- | End or drop the measure of the pool after a block at a state after a
+-- step, as 'blockTimed' says, given whether the machine is in step, and
+-- send what ended. The measure is read, judged and taken away in one
+-- transaction, so that an import meanwhile starts a measure of its own.
+timeBlock :: Runner -> Loop -> Bool -> IO ()
+timeBlock r st inStep = do
+  open <- isJust <$> readTVarIO m.started
+  when open $ do
+    done <- atomically $ do
+      keeping <- readTVar r.keeping
+      readTVar m.started >>= \case
+        Nothing -> return Nothing
+        Just s -> case blockTimed keeping st.up inStep st.atTip s of
+          Wait -> return Nothing
+          Drop -> Nothing <$ writeTVar m.started Nothing
+          Done moved -> Just (s, moved) <$ writeTVar m.started Nothing
+    forM_ done $ \(s, moved) -> do
+      now <- getMonotonicTimeNSec
+      let millis t = fromIntegral ((t - s.since) `div` 1000000)
+          poolMs = millis now
+          tipMs = millis moved
+      forM_ r.timings $ \t -> do
+        addTiming t.pool poolMs
+        setGauge t.lastPool poolMs
+        addTiming t.tip tipMs
+        setGauge t.lastTip tipMs
+      say r LevelDebug . T.unwords $
+        [ "The pool was in step with the node",
+          T.pack (show poolMs),
+          "ms after the import of a block, and the fleet tip moved to it after",
+          T.pack (show tipMs),
+          "ms"
+        ]
+  where
+    m = r.config.member
 
 say :: Runner -> LogLevel -> T.Text -> IO ()
 say r level = logAt level r.config.logger

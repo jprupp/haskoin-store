@@ -232,10 +232,34 @@ spec = do
           (_, out) = step (Listed r (Listing [5] Nothing [] True)) m2
       readings out `shouldBe` 1
   describe "the reading of Bitcoin Cash Node" $ do
-    it "reads at every block that the store takes" $ do
+    it "sweeps at every block that the store takes, and stays in sync" $ do
       let m = following cash [] 0
-          (_, out) = step (StoreMoved Forward) m
+          (m1, out) = step (StoreMoved Forward) m
       [() | Ask (ReadPool _) <- out] `shouldBe` [()]
+      sweeping m1 `shouldBe` True
+      isDirty m1 `shouldBe` False
+      isSynced m1 `shouldBe` True
+    it "fetches what it hears while it sweeps" $ do
+      let (m1, _) = step (StoreMoved Forward) (following cash [] 0)
+          (_, out) = step (Heard Unbroken (Announced 3)) m1
+      fetches out `shouldBe` [[3]]
+    it "takes out, at a sweep on the tip, what the store keeps and the node lacks, and nothing else" $ do
+      let (m1, _) = step (StoreMoved Forward) (following cash [] 0)
+          (m2, out) = step (Listed (readingOf m1) (Listing [1] Nothing [1, 2] True)) m1
+      out `shouldBe` [Remove 2 NotInNode]
+      isDirty m2 `shouldBe` False
+      isIdle m2 `shouldBe` True
+    it "takes out nothing at a sweep while the node's chain is not the store's" $ do
+      let (m1, _) = step (StoreMoved Forward) (following cash [] 0)
+          (m2, out) = step (Listed (readingOf m1) (Listing [1] Nothing [1, 2] False)) m1
+      out `shouldBe` []
+      isDirty m2 `shouldBe` False
+    it "reads whole when a sweep finds what the machine never heard of" $ do
+      let (m1, _) = step (StoreMoved Forward) (following cash [] 0)
+          (m2, out) = step (Listed (readingOf m1) (Listing [1, 5] Nothing [1] True)) m1
+      [() | Ask (ReadPool _) <- out] `shouldBe` [()]
+      sweeping m2 `shouldBe` False
+      isDirty m2 `shouldBe` True
     it "fetches what it hears, and takes out nothing for a fetch that finds nothing" $ do
       let m = following cash [] 0
           (m1, o1) = step (Heard Unbroken (Announced 3)) m
@@ -285,6 +309,31 @@ spec = do
         isJust (reading m5) `shouldBe` True
         [() | Resubscribe <- o4 <> o5] `shouldBe` []
         [() | Ask (ReadPool _) <- o5] `shouldBe` [()]
+  describe "a refusal of the pool that the next try settles" $
+    forM_ [core, cash] $ \c ->
+      it
+        ( unwords
+            ["is in step once the pool takes the refused id, and owes no reading at the next move:", show (chainOf c)]
+        )
+        $ do
+        -- a child offered before its parent, as in one fetch after a lost
+        -- message: refused, then tried again once the parent is taken
+        let m0 = following c [1, 2] 1
+            r0 = maybe (Req 99) fst (fetching m0)
+            (m1, _) = step (Fetched r0 [(1, Just 1), (2, Just 2)]) m0
+            (m2, _) = step (Offered 2 NotTaken) m1
+            (m3, o3) = step (Offered 1 Taken) m2
+            r3 = maybe (Req 99) fst (fetching m3)
+            (m4, _) = step (Fetched r3 [(2, Just 2)]) m3
+            (m5, _) = step (Offered 2 Taken) m4
+        isDirty m2 `shouldBe` True
+        isSynced m2 `shouldBe` False
+        owesAtMove m2 `shouldBe` True
+        fetches o3 `shouldBe` [[2]]
+        isSynced m3 `shouldBe` False
+        isDirty m5 `shouldBe` False
+        isSynced m5 `shouldBe` True
+        owesAtMove m5 `shouldBe` False
   describe "a refusal of the pool after a move back" $
     forM_ [core, cash] $ \c ->
       it ("is settled by the next reading on the tip, with no move after it: " <> show (chainOf c)) $ do
