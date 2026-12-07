@@ -32,3 +32,11 @@ spec = describe "a temporary directory" $ do
       dir <- readIORef made
       dir `shouldSatisfy` isPrefixOf (parent </> "inner")
       doesDirectoryExist dir `shouldReturn` False
+
+  it "keeps a directory for Unix sockets short, whatever TMPDIR is" $ do
+    dir <- withSocketDirectory "hss" $ \dir -> do
+      takeFileName dir `shouldSatisfy` isPrefixOf "hss"
+      length dir `shouldSatisfy` (< 50)
+      doesDirectoryExist dir `shouldReturn` True
+      return dir
+    doesDirectoryExist dir `shouldReturn` False

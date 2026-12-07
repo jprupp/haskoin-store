@@ -13,14 +13,14 @@
 -- A regtest node gives the tests a chain they fully control: they mine blocks
 -- on demand, send transactions from the wallet of the node, and sign
 -- transactions that spend from the keys of the test xpubs. The store under
--- test connects to the node over the peer-to-peer protocol, as it would to
--- the real networks.
+-- test follows the node by its RPC, its ZeroMQ messages and its block
+-- files, as it follows a node in production.
 --
 -- The node runs in a container of podman-test ("Test.Podman"), whose bridge
 -- joins its RPC and peer-to-peer ports to Unix sockets of its pod: the
--- tests call the RPC through one ('Haskoin.Store.Web.unixSocketManager'),
--- and the store connects to the node as the peer @unix:PATH@. Neither node
--- listens on a socket itself.
+-- tests and the store call the RPC through one, with the client of
+-- haskoin-core ("Haskoin.Bitcoind.Rpc"). Neither node listens on a socket
+-- itself for its RPC.
 --
 -- Only RPC calls that both nodes have are used. Bitcoin Cash Node has no
 -- @generateblock@, so the reorganisation test is built on coinbase maturity
@@ -30,9 +30,13 @@ module Haskoin.Store.Integration.Node
     Node (..),
     nodeContainer,
     nodeContainerAt,
-    strangerContainer,
+    nodePod,
     nodeOf,
     nodeAt,
+    followOf,
+    followReading,
+    followHearing,
+    zmqOf,
     freezeNode,
     thawNode,
     nodeNetwork,
@@ -42,6 +46,8 @@ module Haskoin.Store.Integration.Node
     ensureWallet,
     field,
     textField,
+    checkOf,
+    checkData,
     btc,
     sats,
     getNewAddress,
@@ -56,29 +62,41 @@ where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, throwIO)
-import Control.Lens ((&), (.~), (?~), (^.))
 import Control.Monad (void)
-import Data.Aeson (Value (..), eitherDecode, object, (.=))
+import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
+import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import Haskoin (Network, bchRegTest, btcRegTest)
 import Haskoin.Store.Exception (tryAny)
 import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
-import Haskoin.Store.Web (unixSocketManager)
-import Network.HTTP.Client (Manager, newManager)
-import Network.Wreq qualified as Wreq
+import Haskoin.Store.Integration.Wait (pollWithin)
+import Haskoin.Store.Node.Rpc (followMethods)
+import Data.List.NonEmpty (NonEmpty (..))
+import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Endpoint qualified as Bitcoind
+import Haskoin.Bitcoind.Zmq (Topic (..))
+import Haskoin.Store.Manager.Config (FollowNode (..))
+import Haskoin.Store.Manager.Config qualified as Follow
+import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), call, describeRpcError, password, rawMethod)
+import Haskoin.Bitcoind.Rpc qualified as Rpc
+import System.FilePath (takeDirectory, (</>))
 import Test.Podman
   ( Address (..),
     ContainerSpec (..),
     Endpoint (..),
     Pod,
+    PodSpec (..),
+    Readiness (..),
     address,
     container,
+    pod,
     containerName,
+    socketFolder,
     socketInside,
   )
 import Test.Podman.Command (podman)
@@ -90,22 +108,30 @@ data NodeKind = BitcoinCore | BitcoinCashNode
 -- | A node and how to reach it.
 data Node = Node
   { kind :: !NodeKind,
-    -- | URL of the JSON-RPC interface, with its user and password; its
-    -- host is not used, since every request goes through 'rpcSocket'
+    -- | URL of the JSON-RPC interface, with the user and password of the
+    -- store ('storeAccess'); its host is not used, since every request
+    -- goes through 'rpcSocket'
     url :: !String,
     -- | the Unix socket of the JSON-RPC interface
     rpcSocket :: !FilePath,
-    -- | an HTTP client whose connections go to 'rpcSocket'
-    manager :: !Manager,
+    -- | the RPC of the node as the store reaches it: 'url' and 'rpcSocket'
+    rpcConfig :: !RpcConfig,
     -- | the peer of the store: the Unix socket of the peer-to-peer
     -- interface, as @unix:PATH@
     peer :: !String,
     -- | where the node publishes what it takes over ZeroMQ, as the
     -- address that a subscriber is given: @ipc:\/\/PATH@
-    zmq :: !String
+    zmq :: !String,
+    -- | that socket's path
+    zmqSocket :: !FilePath,
+    -- | the node's blocks folder, as this machine sees it: the data
+    -- directory of the node is in the folder of its pod, which the tests
+    -- read, so that a store reads the node's block files where they are,
+    -- as it does in production
+    blocks :: !FilePath
   }
 
--- | The node of a pod that runs 'nodeContainer' or 'strangerContainer'.
+-- | The node of a pod that runs 'nodeContainer'.
 nodeOf :: NodeKind -> Pod -> IO Node
 nodeOf = nodeAt 0
 
@@ -115,20 +141,57 @@ nodeAt i kind p = do
   rpcSocket <- socketOf ("rpc" <> suffix i)
   p2pSocket <- socketOf ("p2p" <> suffix i)
   zmqSocket <- socketOf ("zmq" <> suffix i)
-  manager <- newManager (unixSocketManager rpcSocket)
   return
     Node
       { kind,
-        url = "http://test:test@localhost/",
+        url = "http://store:store@localhost/",
         rpcSocket,
-        manager,
+        rpcConfig =
+          RpcConfig
+            { endpoint = UnixEndpoint rpcSocket,
+              credentials = UserPassword "store" (password "store")
+            },
         peer = "unix:" <> p2pSocket,
-        zmq = "ipc://" <> zmqSocket
+        zmq = "ipc://" <> zmqSocket,
+        zmqSocket,
+        blocks = takeDirectory rpcSocket </> dataFolder i </> "regtest" </> "blocks"
       }
   where
     socketOf e = case address p e of
       UnixSocket path -> return path
       a -> fail ("The endpoint " <> e <> " of the node is not a socket: " <> show a)
+
+-- | The node as a store follows it ('Haskoin.Store.FollowNode'): its RPC,
+-- its socket of ZeroMQ given, so that the store asks the node nothing of
+-- where it publishes, and its blocks folder.
+followOf :: Node -> FollowNode
+followOf n =
+  FollowNode
+    { rpc = n.rpcConfig,
+      zmq = Just (zmqOf n),
+      configFile = Nothing,
+      blocks = Just n.blocks,
+      embedded = False
+    }
+
+-- | 'followOf', with the node's block files read in another folder.
+followReading :: FilePath -> Node -> FollowNode
+followReading folder n = setBlocks (followOf n)
+  where
+    setBlocks :: FollowNode -> FollowNode
+    setBlocks f = f {Follow.blocks = Just folder}
+
+-- | 'followOf', with its topics heard at other addresses.
+followHearing :: NonEmpty (Bitcoind.Endpoint, [Topic]) -> Node -> FollowNode
+followHearing addresses n = setZmq (followOf n)
+  where
+    setZmq :: FollowNode -> FollowNode
+    setZmq f = f {Follow.zmq = Just addresses}
+
+-- | Where a node of the tests publishes, with every topic that a store
+-- hears: the node publishes all of its own at its one socket.
+zmqOf :: Node -> NonEmpty (Bitcoind.Endpoint, [Topic])
+zmqOf n = (UnixEndpoint n.zmqSocket, [HashBlock, HashTx, Sequence, HashDs]) :| []
 
 -- | Stop node number @i@ of a pod in its tracks, with @SIGSTOP@ sent from
 -- outside its container: the node is the first process of the container,
@@ -157,9 +220,18 @@ nodeNetwork :: NodeKind -> Network
 nodeNetwork BitcoinCore = btcRegTest
 nodeNetwork BitcoinCashNode = bchRegTest
 
+-- | The folder of the data directory of node number @i@, in the folder of
+-- its pod.
+dataFolder :: Int -> FilePath
+dataFolder i = "chain" <> suffix i
+
 -- | Container of a regtest node, from the test image
--- ("Haskoin.Store.Integration.Image"): its chain is in a tmpfs of 512 MiB,
--- it may use 1 GiB of memory, and its caches and mempool are kept small.
+-- ("Haskoin.Store.Integration.Image"): its data directory is in the folder
+-- of its pod, where the tests read its block files (@blocks@), it may use
+-- 1 GiB of memory, and its caches and mempool are kept small. A shell
+-- makes the data directory, which the nodes do not make themselves, and
+-- gives way to the node, which is then the first process of the
+-- container and takes the signals sent to it.
 -- Its RPC and peer-to-peer ports are bridged to the sockets @rpc@ and
 -- @p2p@ of its pod: neither node listens on a Unix socket for those. It
 -- publishes over ZeroMQ on the socket @zmq@ of its pod, which it makes
@@ -186,14 +258,14 @@ nodeContainerAt i kind =
       )
       testImage
   )
-    { entrypoint = Just $ case kind of
-        BitcoinCore -> coreBin
-        BitcoinCashNode -> bchnBin,
+    { entrypoint = Just "/bin/sh",
       memory = Just "1g",
-      tmpfs = [("/chain", "512m")],
       command =
-        [ "-regtest",
-          "-datadir=/chain",
+        [ "-c",
+          "mkdir -p " <> dataDir <> " && exec " <> bin <> " \"$@\"",
+          "node",
+          "-regtest",
+          "-datadir=" <> dataDir,
           "-printtoconsole",
           "-server",
           "-rpcuser=test",
@@ -209,17 +281,31 @@ nodeContainerAt i kind =
           "-fallbackfee=0.0002",
           "-dbcache=16",
           "-maxmempool=16",
+          -- no check of its own mempool after each transaction, nor of
+          -- its block index after each block: both nodes make them by
+          -- default on regtest only, and they assert, changing nothing
+          -- that the node does. Bitcoin Core's check of the whole mempool
+          -- made a test that gives it 4,800 transactions wait 70 seconds
+          -- for it to take them, 12 a second at the end
+          "-checkmempool=0",
+          "-checkblockindex=0",
           -- the ids of the transactions that it takes and the hashes of
           -- the blocks that become its tip, published over ZeroMQ on a
           -- Unix socket that the node makes itself
           "-zmqpubhashtx=" <> zmqAddress,
           "-zmqpubhashblock=" <> zmqAddress
         ]
+          <> storeAccess kind
           <> case kind of
             -- releases of Bitcoin Cash Node stop serving RPC some months
-            -- after they come out unless told not to
-            BitcoinCashNode -> ["-expire=0"]
-            BitcoinCore -> [],
+            -- after they come out unless told not to; the transaction of
+            -- each double-spend proof that it takes, which the mirror of
+            -- its mempool reads the proofs at
+            BitcoinCashNode -> ["-expire=0", "-zmqpubhashds=" <> zmqAddress]
+            -- each block connected and disconnected, a block that it is
+            -- told to forget included, which publishes no hashblock;
+            -- Bitcoin Cash Node has no such topic
+            BitcoinCore -> ["-zmqpubsequence=" <> zmqAddress],
       endpoints =
         [ Bridged ("rpc" <> suffix i) rpcPort,
           Bridged ("p2p" <> suffix i) p2pPort,
@@ -227,6 +313,10 @@ nodeContainerAt i kind =
         ]
     }
   where
+    bin = case kind of
+      BitcoinCore -> coreBin
+      BitcoinCashNode -> bchnBin
+    dataDir = socketFolder </> dataFolder i
     rpcPort = 18443 + 10 * i
     p2pPort = 18444 + 10 * i
     -- The two nodes write a Unix socket differently. Bitcoin Core 32
@@ -237,29 +327,37 @@ nodeContainerAt i kind =
       BitcoinCore -> "unix:" <> socketInside ("zmq" <> suffix i)
       BitcoinCashNode -> "ipc://" <> socketInside ("zmq" <> suffix i)
 
--- | The same node without the whitelist: it treats the store as it treats
--- any peer that connected to it. It announces transactions on its timer
--- and not at once, and may close the connections of a peer that sends it an
--- invalid transaction.
+-- | The users of the RPC of a node of the tests, besides @test@, which the
+-- tests call as and which may call any method:
 --
--- Bitcoin Core gives the store its mempool and nothing more (the permission
--- @mempool@), which the tests tell the store (@peerPermissions@): once the
--- pool fills, the store asks the peers whose node allows it for their
--- mempools, and a node that does not allow it closes the connection, with
--- what it had in its mempool then never announced again. Bitcoin Cash Node
--- gets no permission: it serves Bloom filters, and answers the request of
--- any peer.
-strangerContainer :: NodeKind -> ContainerSpec
-strangerContainer kind =
-  spec
-    { name = spec.name <> "-stranger",
-      command = filter (/= "-whitelist=0.0.0.0/0") spec.command <> mempoolOnly
-    }
+-- * @store@, as which the store calls the node ('url'): the node lets it
+--   call the methods of the README's list for its chain, and no other.
+--   So every test of a store against a node checks that the list is
+--   whole ('Haskoin.Store.Node.Rpc.followMethods').
+-- * @narrow@, the same methods of a store but @getrawmempool@, for the
+--   test of what the store says of a method that the node refuses
+--   ("Haskoin.Store.NodeAxiomsSpec").
+--
+-- Both have the password @store@, given as a salt and its HMAC-SHA256
+-- (@-rpcauth@, as @share\/rpcauth\/rpcauth.py@ of Bitcoin Core makes it),
+-- and @-rpcwhitelistdefault=0@ leaves @test@ unrestricted.
+storeAccess :: NodeKind -> [String]
+storeAccess kind =
+  [ "-rpcauth=store:" <> storeAuth,
+    "-rpcauth=narrow:" <> storeAuth,
+    "-rpcwhitelist=store:" <> commas (followMethods chain),
+    "-rpcwhitelist=narrow:" <> commas (filter (/= "getrawmempool") (followMethods chain)),
+    "-rpcwhitelistdefault=0"
+  ]
   where
-    spec = nodeContainer kind
-    mempoolOnly = case kind of
-      BitcoinCore -> ["-whitelist=mempool@0.0.0.0/0"]
-      BitcoinCashNode -> []
+    commas = T.unpack . T.intercalate ","
+    chain = case kind of
+      BitcoinCore -> Rpc.BitcoinCore
+      BitcoinCashNode -> Rpc.BitcoinCashNode
+    -- the salt, and the HMAC-SHA256 of the password under it
+    storeAuth =
+      "5ce1e5a1c0ffee5a1d0ddba11ca5cade$\
+      \a06f97961bc5fc44b62ee4dfb78ed941734aec00f548c4c8ac5ff7f949eeeeef"
 
 -- | Error returned by a node.
 data RpcError = RpcError !Text !Value
@@ -267,40 +365,74 @@ data RpcError = RpcError !Text !Value
 
 instance Exception RpcError
 
--- | Call a method of the node and return its result.
+-- | Call a method of the node, as the user of the tests, and return its
+-- result. The error that the node gives is t'RpcError', with its code and
+-- message as the node wrote them; any other failure of the call fails.
+--
+-- The node's socket is a relay of @socat@ (podman-test's bridge), with
+-- room for five connections that it has not taken yet. A connection that
+-- finds it full fails at once (@EAGAIN@: the client's sockets do not
+-- wait), with nothing sent; it is made again, every 10 ms for a second at
+-- most, as a socket that waits would wait. The tests send transactions
+-- four at a time while the store's mirror fetches in four parts.
 rpc :: Node -> Text -> [Value] -> IO Value
-rpc node method params = do
-  let opts =
-        Wreq.defaults
-          & Wreq.auth ?~ Wreq.basicAuth "test" "test"
-          & Wreq.checkResponse ?~ (\_ _ -> return ())
-          & Wreq.manager .~ Right node.manager
-      body =
-        object
-          [ "jsonrpc" .= ("1.0" :: Text),
-            "id" .= ("test" :: Text),
-            "method" .= method,
-            "params" .= params
-          ]
-  r <- Wreq.postWith opts node.url body
-  case eitherDecode (r ^. Wreq.responseBody) of
-    Left e -> fail ("Bad answer to " <> T.unpack method <> ": " <> e)
-    Right v -> case (field "error" v, field "result" v) of
-      (Just Null, Just x) -> return x
-      (Nothing, Just x) -> return x
-      (Just e, _) -> throwIO (RpcError method e)
-      _ -> fail ("No result in answer to " <> T.unpack method)
-
--- | Wait until the node answers RPC calls, for up to 90 seconds.
-waitRpc :: Node -> IO ()
-waitRpc node = go (360 :: Int)
+rpc node method params = go (100 :: Int)
   where
     go n =
-      tryAny (rpc node "getblockchaininfo" []) >>= \case
+      call testUser (rawMethod method params) >>= \case
+        Left (Rpc.RpcCannotConnect why)
+          | n > 0,
+            "Resource temporarily unavailable" `T.isInfixOf` why ->
+              threadDelay 10000 >> go (n - 1)
+        r -> answer r
+    answer = \case
+      Right x -> return x
+      Left (Rpc.RpcNodeError c m) -> throwIO (RpcError method (object ["code" .= c, "message" .= m]))
+      Left (Rpc.RpcWarmingUp c m) -> throwIO (RpcError method (object ["code" .= c, "message" .= m]))
+      Left e -> fail (T.unpack (method <> ": " <> describeRpcError e))
+    testUser = RpcConfig {endpoint = UnixEndpoint node.rpcSocket, credentials = UserPassword "test" (password "test")}
+
+-- | A pod of nodes and other containers, such as a Valkey, that is given
+-- to the tests once the sockets of the other containers accept
+-- connections, and not the sockets of the nodes: every test then waits
+-- for its node with 'waitRpc', which a node answers only once it has
+-- bound its RPC, its peer-to-peer port and its ZeroMQ sockets.
+--
+-- The readiness of 'Test.Podman.pod' would wait for each endpoint of a
+-- node too, and the RPC and the peer-to-peer port, which a bridge joins
+-- to sockets of the pod, are tried from inside the pod with a
+-- @podman exec@ at each look, and a @podman ps@ after each look that
+-- fails. Podman takes one such command at a time for all the tests of a
+-- run: with twenty processes, each took a second or two, and the start
+-- of a pod ten to twenty. A node that stops at once is then seen when
+-- 'waitRpc' gives up, with the logs of the pod, and not at once.
+nodePod :: String -> [ContainerSpec] -> PodSpec
+nodePod name cs =
+  (pod name cs)
+    { ready = [Accepts n | c <- cs, not (isNode c), Native n <- c.endpoints],
+      readyWithin = 120
+    }
+  where
+    -- a node has the endpoint of its RPC, whatever its number
+    isNode c = any rpcEndpoint c.endpoints
+    rpcEndpoint = \case
+      Bridged n _ -> take 3 n == "rpc"
+      _ -> False
+
+-- | Wait until the node answers RPC calls, for up to 90 seconds. Nothing
+-- signals that a node in a container has bound its RPC, so the call is
+-- tried again and again ('pollWithin').
+waitRpc :: Node -> IO ()
+waitRpc node =
+  pollWithin 90 (either (const Nothing) Just) ask >>= \case
+    Just _ -> return ()
+    -- once more, for the error to give
+    Nothing ->
+      ask >>= \case
         Right _ -> return ()
-        Left e
-          | n <= 0 -> fail ("The node did not start: " <> show e)
-          | otherwise -> threadDelay 250000 >> go (n - 1)
+        Left e -> fail ("The node did not start: " <> show e)
+  where
+    ask = tryAny (rpc node "getblockchaininfo" [])
 
 -- | Make sure the node has exactly one wallet loaded, so that wallet calls
 -- need no wallet name. Bitcoin Cash Node loads a default wallet; Bitcoin Core
@@ -315,6 +447,19 @@ ensureWallet node =
 field :: Text -> Value -> Maybe Value
 field k (Object o) = KeyMap.lookup (Key.fromText k) o
 field _ _ = Nothing
+
+-- | The check of a type in an answer of @\/health@: the first of its list
+-- @checks@ whose @type@ is that. Its fields are @ok@, @degraded@, @text@
+-- and @data@.
+checkOf :: Text -> Value -> Maybe Value
+checkOf kind h = case field "checks" h of
+  Just (Array cs) -> listToMaybe [c | c <- toList cs, field "type" c == Just (String kind)]
+  _ -> Nothing
+
+-- | A field of the data of the check of a type in an answer of
+-- @\/health@.
+checkData :: Text -> Text -> Value -> Maybe Value
+checkData kind k h = checkOf kind h >>= field "data" >>= field k
 
 -- | Text field of a JSON object.
 textField :: Text -> Value -> Maybe Text

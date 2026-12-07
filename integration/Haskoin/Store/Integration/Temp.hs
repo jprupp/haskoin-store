@@ -21,10 +21,12 @@ module Haskoin.Store.Integration.Temp
   ( withSystemTempDirectory,
     withTempDirectory,
     withRamDir,
+    withSocketDirectory,
   )
 where
 
 import Control.Exception (IOException, handle)
+import Control.Monad (filterM)
 import Haskoin.Store.Exception (bracket)
 import System.Directory (doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Environment (lookupEnv)
@@ -60,3 +62,21 @@ withRamDir f = do
         | Just x <- xdg = x
         | otherwise = tmp
   withTempDirectory base "haskoin-store-test" f
+
+-- | A temporary directory whose path is short enough for the Unix sockets
+-- below it: a socket path is at most 107 bytes, and the store's own sockets
+-- add some sixty to the directory it is given. The temporary directory of
+-- the system is used when its path is short, as on a workstation. On a CI
+-- runner @TMPDIR@ can be a long path of the runner's own, so then the
+-- directory is made under @$XDG_RUNTIME_DIR@ or else @/tmp@, whichever is
+-- there and short. It is removed afterwards like any other.
+withSocketDirectory :: String -> (FilePath -> IO a) -> IO a
+withSocketDirectory template action = do
+  tmp <- getCanonicalTemporaryDirectory
+  xdg <- maybe [] pure <$> lookupEnv "XDG_RUNTIME_DIR"
+  usable <- filterM usableBase (tmp : xdg <> ["/tmp"])
+  case usable of
+    base : _ -> withTempDirectory base template action
+    [] -> ioError (userError "no temporary directory with a path short enough for Unix sockets")
+  where
+    usableBase base = (length base <= 30 &&) <$> doesDirectoryExist base

@@ -39,11 +39,63 @@ module Haskoin.Store.Integration.Image
     coreBin,
     bchnBin,
     valkeyBin,
+    podmanReady,
+    podmanProgram,
   )
 where
 
+import Control.Exception (evaluate)
 import Data.ByteString.Char8 qualified as C8
-import Test.Podman (Image (..), ImageSpec (..))
+import Data.Maybe (fromMaybe)
+import System.Environment (lookupEnv, setEnv)
+import System.FilePath (searchPathSeparator, splitSearchPath, takeDirectory)
+import System.IO.Unsafe (unsafePerformIO)
+import Test.Podman (Image (..), ImageSpec (..), podmanPath, podmanUsable)
+
+-- | Whether this machine can run the containers of the tests, and why not
+-- ('Test.Podman.podmanUsable'), asked once in a process.
+--
+-- Every module of the tests that runs containers asks it while hspec
+-- builds the tree of the tests, and every process of @haskell-dev test@
+-- builds the whole tree, whatever part of it it runs. Asked each time, it
+-- was fifteen runs of @podman info@ in each process, about four thousand
+-- in a run of the suite and a sixth of its processor time, for an answer
+-- that cannot change while the tests run.
+podmanReady :: IO (Either String ())
+podmanReady = evaluate podmanAnswer
+
+-- | The answer of 'podmanReady', worked out the first time it is needed.
+podmanAnswer :: Either String ()
+podmanAnswer = unsafePerformIO podmanUsable
+{-# NOINLINE podmanAnswer #-}
+
+-- | The @podman@ that the tests use: the one that "Test.Podman" runs, which
+-- is also the one that 'podmanReady' judged, and not the first one of the
+-- @PATH@. A shell of Nix has neither @podman@ nor @unshare@ on its @PATH@
+-- on a machine that has them in @\/usr\/bin@, and 'podmanReady' is
+-- still @Right@ there. Asked once in a process, and only after
+-- 'podmanReady' is @Right ()@.
+--
+-- Its folder is added at the end of the @PATH@ of the process, as
+-- "Test.Podman" does for the programs that it runs: the store's own
+-- search for @podman@ and the programs of the machine that Podman and the
+-- tests run (@newuidmap@, @unshare@) are then found where @podman@ is.
+podmanProgram :: IO FilePath
+podmanProgram = evaluate programAnswer
+
+-- | The answer of 'podmanProgram', worked out the first time it is needed.
+programAnswer :: FilePath
+programAnswer = unsafePerformIO $
+  podmanPath >>= \case
+    Nothing -> fail "podmanProgram is for the tests that podmanReady found able to run Podman"
+    Just path -> do
+      current <- fromMaybe "" <$> lookupEnv "PATH"
+      let folder = takeDirectory path
+      if folder `elem` splitSearchPath current
+        then return ()
+        else setEnv "PATH" (if null current then folder else current <> [searchPathSeparator] <> folder)
+      return path
+{-# NOINLINE programAnswer #-}
 
 -- | Ubuntu 26.04, by the digest of its multi-architecture index.
 base :: String
