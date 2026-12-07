@@ -1264,9 +1264,13 @@ binfoLatestHash :: WebState -> Pinned -> () -> IO H.BlockHash
 binfoLatestHash st p _ =
   withMetrics st (.binfoQlatesthash) $ H.headerHash . (.header) <$> requestBlock p
 
--- | The subsidy of the block after that of the request, in coins.
+-- | The subsidy of the block after that of the request, in coins
+-- ('Haskoin.Store.Common.nextSubsidy'): a tenth of that of a block of ten
+-- minutes once the chain of the request has switched to blocks of one
+-- minute, on Bitcoin Cash.
 binfoSubsidy :: WebState -> Pinned -> () -> IO Double
 binfoSubsidy st p _ =
   withMetrics st (.binfoQbcperblock) $ do
     b <- requestBlock p
-    return ((/ (100 * 1000 * 1000)) (fromIntegral (computeSubsidy st.net (b.height + 1))))
+    paid <- C.nextSubsidy st.net p.query b
+    return ((/ (100 * 1000 * 1000)) (fromIntegral paid))

@@ -29,8 +29,7 @@ import Haskoin.Transaction.Common (TxOut)
 
 -- | An unspent output, with where it came from, as the undo data of a node
 -- writes it: @Coin@ of @coins.h@ of the reference nodes. It is not named
--- so here because "Haskoin.Transaction.Builder" and
--- "Haskoin.Transaction.Judge" each have a @Coin@ already.
+-- so here because "Haskoin.Transaction.Builder" has a @Coin@ already.
 data Utxo = Utxo
   { -- | the output, as it is in the transaction that made it
     output :: !TxOut,

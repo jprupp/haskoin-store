@@ -46,6 +46,8 @@ module Haskoin.Store.Common
     blockAtOrAfter,
     blockAtOrBefore,
     blockAtOrAfterMTP,
+    mainBlockTime,
+    nextSubsidy,
     xPubSummary,
     deriveAddresses,
     deriveFunction,
@@ -569,6 +571,36 @@ blockAtOrAfterMTP r q =
     Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
     Right Nothing -> return Nothing
     Right (Just h) -> r.getBlock h
+
+-- | The time of the block of the main chain at a height, given how to read
+-- the blocks at a height and a block: those of a t'StoreRead', or of the
+-- batch of an import ("Haskoin.Store.Logic"). It is what
+-- 'Haskoin.Network.Ticks.fasterBlocksHeight' reads to find where a chain
+-- of Bitcoin Cash switched to one-minute blocks, for the subsidy of a
+-- block. A height without a block of the main chain, at or below the
+-- best block, means a corrupt database: this throws, rather than give a
+-- time that would move the switch.
+mainBlockTime ::
+  (BlockHeight -> IO [BlockHash]) ->
+  (BlockHash -> IO (Maybe BlockData)) ->
+  BlockHeight ->
+  IO Word32
+mainBlockTime blocksAt blockOf height = do
+  found <- mapM blockOf =<< blocksAt height
+  case [bd | Just bd <- found, bd.main] of
+    bd : _ -> return bd.header.timestamp
+    [] -> throwIO (userError ("The database has no block of the main chain at height " <> show height))
+
+-- | The subsidy of the block after a block of the main chain of a reader,
+-- in satoshi: that of the block that its miner may make next, a tenth of
+-- that of a block of ten minutes once the chain up to the block given has
+-- switched to blocks of one minute, on Bitcoin Cash. The block after the
+-- switching one is the first of one minute, so the chain up to the block
+-- given says it ('fasterBlocksHeight').
+nextSubsidy :: Network -> StoreRead -> BlockData -> IO Word64
+nextSubsidy net r b = do
+  switched <- fasterBlocksHeight net (mainBlockTime r.getBlocksAtHeight r.getBlock) b.height
+  return (blockSubsidy net switched (b.height + 1))
 
 -- | Events that the store can generate.
 data StoreEvent

@@ -137,9 +137,10 @@ import Haskoin
     TxOut (..),
     VarInt (..),
     blockHashToHex,
-    computeSubsidy,
+    blockSubsidy,
     doubleSHA256,
     eitherToMaybe,
+    fasterBlocksHeight,
     genesisBlock,
     headerHash,
     nullOutPoint,
@@ -150,7 +151,7 @@ import Haskoin
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, isGenesis)
 import Haskoin.Store.Log (LogLevel (..), logAt)
 import Data.String.Conversions (cs)
-import Haskoin.Store.Common (nub', sortTxs, sortTxsWith)
+import Haskoin.Store.Common (mainBlockTime, nub', sortTxs, sortTxsWith)
 import Haskoin.Store.BlockFiles (readUndoData)
 import Haskoin.Store.Database.Bodies (blockTxPlaces, blockTxData)
 import Haskoin.Store.Database.BlockIndex (blockFileOps, txPlacesOps)
@@ -441,7 +442,14 @@ applyBlock ::
   IO (BlockData, [TxData])
 applyBlock wr b n pb coinOf = do
   let net = writerNet wr
-      subsidy = computeSubsidy net n.height
+  -- the height at which the chain up to the parent switched to blocks of
+  -- one minute, on Bitcoin Cash: no read on Bitcoin, eleven before the
+  -- switch, some two hundred after it, all of headers that the batch has
+  switched <-
+    if isGenesis n
+      then return Nothing
+      else fasterBlocksHeight net (mainBlockTime (getBlocksAtHeight wr) (getBlock wr)) (n.height - 1)
+  let subsidy = blockSubsidy net switched n.height
   bs <- getBlocksAtHeight wr n.height
   setBlocksAtHeight wr (nub (headerHash n.header : bs)) n.height
   setBest wr (headerHash n.header)

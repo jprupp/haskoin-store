@@ -40,6 +40,7 @@ import Control.Exception (throwIO)
 import Control.Monad (forM, forM_, unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
+import Data.Functor.Identity (runIdentity)
 import Data.List (sortOn)
 import Data.Serialize
   ( Get,
@@ -56,7 +57,7 @@ import Data.Serialize
 import Data.Serialize qualified as S
 import Data.Vector qualified as V
 import Data.Word (Word32, Word64)
-import Haskoin (BlockHash, BlockHeight, Network, computeSubsidy)
+import Haskoin (BlockHash, BlockHeight, BlockHeader (..), Network, blockSubsidy, fasterBlocksHeight)
 import Haskoin.Store.BlockNode (headerWork)
 import Haskoin.Store.Bootstrap.Table (TableError (..), TableOptions, TableWriter, tablePut, withTable)
 import Haskoin.Store.Data (BlockData (..))
@@ -166,6 +167,17 @@ blockTables net options dir chain factFiles = do
   where
     -- the work of each block of the chain, up to it
     works = V.postscanl' (\w b -> w + headerWork b.block.header) 0 chain
+    -- the height at which the chain switched to blocks of one minute, on
+    -- Bitcoin Cash, from the times of its headers: that of the import of
+    -- each block, which reads the chain up to the block before it, since
+    -- no block before that height has switched
+    switched
+      | V.null chain = Nothing
+      | otherwise =
+          runIdentity $
+            fasterBlocksHeight net (\h -> pure (timeAt h)) (fromIntegral (V.length chain - 1))
+    timeAt :: BlockHeight -> Word32
+    timeAt h = (chain V.! fromIntegral h).block.header.timestamp
     blockData b f =
       BlockData
         { height = f.height,
@@ -177,7 +189,7 @@ blockTables net options dir chain factFiles = do
           txs = [h | Right h <- map (runGet S.get) (chunks32 f.txids)],
           outputs = f.outputs,
           fee = f.fee,
-          subsidy = computeSubsidy net f.height
+          subsidy = blockSubsidy net switched f.height
         }
     readFacts (Found _ file offset) =
       withBinaryFile (factFiles !! file) ReadMode $ \h -> do

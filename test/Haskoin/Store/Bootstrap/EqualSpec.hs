@@ -15,10 +15,12 @@ module Haskoin.Store.Bootstrap.EqualSpec (spec) where
 import Control.Monad (foldM, forM, forM_, replicateM_, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
-import Data.Maybe (fromJust)
+import Data.List (sort)
+import Data.Maybe (fromJust, listToMaybe)
 import Data.Serialize (encode)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word32, Word64)
 import Database.RocksDB (columnFamilies, iterEntry, iterFirst, iterNext, withIter, withIterCF)
 import Haskoin
   ( Block (..),
@@ -43,6 +45,10 @@ import Haskoin
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
 import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
 import Haskoin.Store.Bootstrap (Build (..), Bootstrapped (..), build)
+import Haskoin.Store.Data (BlockData (..))
+import Haskoin.Store.Common (nextSubsidy)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
 import Haskoin.Store.Database.Writer (getBestBlock, runWriterReport)
 import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
@@ -63,10 +69,27 @@ spec = describe "Haskoin.Store.Bootstrap" . modifyMaxSuccess (const 10) $ do
     it ("builds the database of a store that followed the chain, and takes back what it built, on " <> net.name) $
       property . forAll (chainOf net) $ \blocks ->
         forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
-          ioProperty (sameDatabases net blocks end back)
+          ioProperty (sameDatabases net 600 blocks end back)
+  it "gives each block of Bitcoin Cash the subsidy of its ticks, where the chain switches to one-minute blocks" $
+    -- the switch at the median time past of any block of the chain, or
+    -- after it; the branch of the reorganisation has blocks two hours
+    -- apart, and switches earlier than the chain that it replaces
+    property . forAll (chainOf bchRegTest) $ \blocks ->
+      forAll (choose (0, length blocks + 2)) $ \k ->
+        forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
+          let time = bchRegTest.genesisHeader.timestamp + 600 * fromIntegral k
+           in ioProperty (sameDatabases bchRegTest {fasterBlocksTime = Just time} 7200 blocks end back)
+  it "gives the subsidy that a Bitcoin Cash Node paid, on a regtest chain that it switched" $
+    pendingWith . unwords $
+      [ "no release of Bitcoin Cash Node implements CHIP-2025-03 yet: 29.2.0 has its time and none of its rules.",
+        "With one that does, start it with -upgrade2027activationtime in the past, mine blocks across the",
+        "switch, and compare the subsidy of each block of the store with the subsidy of getblockstats, and",
+        "/blockchain/q/bcperblock with that of the block that the node mines next (a store of that network",
+        "with fasterBlocksTime set to the time given to the node)"
+      ]
   it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
     once . ioProperty $
-      conjoin <$> sequence [sameDatabases bchRegTest ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
+      conjoin <$> sequence [sameDatabases bchRegTest 600 ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
 
 -- | A chain of Bitcoin Cash where the whole supply of a category, 2^63 - 1
 -- tokens, goes from one address to another and back, and comes to the first
@@ -147,9 +170,13 @@ scriptOf net = do
 -- one database, and bootstrapped into another up to the block of a height,
 -- with the blocks after it imported: every family of the two is the same.
 -- Then each takes back so many blocks, and takes in a branch of one block
--- more, of coinbases alone: every family is still the same.
-sameDatabases :: Network -> [[Tx]] -> Int -> Int -> IO Property
-sameDatabases net txss end back =
+-- more, of coinbases alone, its blocks so many seconds apart: every family
+-- is still the same. The blocks of the chain are ten minutes apart. The
+-- subsidy of each block of the followed chain, at its tip and after the
+-- reorganisation, is the one that its ticks give ('expectedSubsidies'), and
+-- so is that of the block after its best block, whatever its time.
+sameDatabases :: Network -> Word32 -> [[Tx]] -> Int -> Int -> IO Property
+sameDatabases net branchStep txss end back =
   withSystemTempDirectory "haskoin-store-equal-" $ \dir -> do
     let folder = dir </> "blocks"
     writer <- newChainWriter net folder maxBlockFileSize
@@ -218,7 +245,7 @@ sameDatabases net txss end back =
                       0x20000000
                       (headerHash parent.header)
                       (merkle [coinbase])
-                      (parent.header.timestamp + 600)
+                      (parent.header.timestamp + branchStep)
                       parent.header.bits
                 block = Block header [coinbase]
                 node = BlockNode {header, height, work = parent.work + headerWork header}
@@ -228,15 +255,16 @@ sameDatabases net txss end back =
         (forkNode, [])
         (replicate (back + 1) ())
     reader <- openNodeReader net folder >>= either (fail . show) pure
-    let open path action =
+    let open :: FilePath -> (DatabaseReader -> IO a) -> IO a
+        open path action =
           withLayeredReader net 20 path Nothing Nothing $ \db ->
             action db {blockFiles = Just reader}
-    (followed, followedAfter) <- open (dir </> "followed") $ \db -> do
+    ((followed, paidAtTip), (followedAfter, paidAfter)) <- open (dir </> "followed") $ \db -> do
       _ <- runWriterReport net db quiet initBest
       importAll db written
-      atTip <- families db
+      atTip <- (,) <$> families db <*> subsidies net db
       reorganise branch db
-      (atTip,) <$> families db
+      (atTip,) <$> ((,) <$> families db <*> subsidies net db)
     built <- do
       done.height `shouldBe` endNode.height
       open (dir </> "built") $ \db -> do
@@ -256,10 +284,53 @@ sameDatabases net txss end back =
         .&&. counterexample
           ("after the reorganisation:\n" <> firstDifference followedAfter builtAfter)
           (followedAfter == builtAfter)
+        .&&. paidAtTip === expectedSubsidies net (timesOf (genesisNode net : [n | (_, n, _) <- written]) <> [maxBound])
+        .&&. counterexample
+          "after the reorganisation"
+          ( paidAfter
+              === expectedSubsidies
+                net
+                ( timesOf (genesisNode net : [n | (_, n, _) <- take forkAt written] <> [n | (_, n, _) <- branch])
+                    <> [maxBound]
+                )
+          )
   where
     merkle txs = either error id (buildMerkleRoot (map txHash txs))
+    timesOf nodes = [n.header.timestamp | n <- nodes]
     quiet = Logger {level = LevelError, source = "", push = \_ -> pure ()}
     pkh = "\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac"
+
+-- | The subsidy of each block of the main chain of a database, from the
+-- genesis block to its best block, then that of the block after it, which
+-- @\/blockchain\/q\/bcperblock@ gives ('nextSubsidy').
+subsidies :: Network -> DatabaseReader -> IO [Word64]
+subsidies net db = do
+  best <- Q.getBestBlock db >>= maybe (error "no best block") (fmap fromJust . Q.getBlock db)
+  paid <- forM [0 .. best.height] $ \h -> do
+    found <- mapM (Q.getBlock db) =<< Q.getBlocksAtHeight db h
+    case [bd.subsidy | Just bd <- found, bd.main] of
+      [one] -> pure one
+      other -> error ("blocks of the main chain at height " <> show h <> ": " <> show (length other))
+  next <- nextSubsidy net (chainRead db) best
+  pure (paid <> [next])
+
+-- | The subsidy of each block of a chain of regtest, from the times of its
+-- blocks, stated without the functions of haskoin-core: 50 coins up to the
+-- first block whose median time past (of the eleven blocks up to it) is at
+-- or after the switch of the network, that one included, and 5 coins, a
+-- tenth, after it. A chain of the tests is shorter than the 150 blocks of a
+-- halving of regtest.
+expectedSubsidies :: Network -> [Word32] -> [Word64]
+expectedSubsidies net times
+  | length times > 150 = error "a chain longer than a halving of regtest"
+  | otherwise = [if maybe False (h >) switched then 500000000 else 5000000000 | h <- [0 .. length times - 1]]
+  where
+    mtp h =
+      let window = take (min h 10 + 1) (drop (h - min h 10) times)
+       in sort window !! (length window `div` 2)
+    switched = case net.fasterBlocksTime of
+      Nothing -> Nothing
+      Just time -> listToMaybe [h | h <- [0 .. length times - 1], mtp h >= time]
 
 -- | Every key and value of every column family, the default one too, but
 -- for three keys of the default family that the import does not write:
