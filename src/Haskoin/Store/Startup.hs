@@ -24,7 +24,7 @@
 -- failed, deep down, but not what it was for: the operator has to guess
 -- which of the store's connections it was, and how to fix it.
 --
--- This module turns each of those failures into a 'StartupError': one
+-- This module turns each of those failures into a t'StartupError': one
 -- paragraph that names the thing that is missing, the setting that points
 -- at it (option and environment variable), and the usual fix. The program
 -- prints it and exits with status 1, without the backtrace of an uncaught
@@ -44,9 +44,9 @@
 -- * The web server: 'explainListen', around the binding of its port, and
 --   'checkReadable' for the files of HTTPS.
 --
--- Errors while the store runs are not stopped here: a Redis that goes
--- away later is logged by the health check with its reason
--- ('redisProblem'), and the store answers 503 until it is back.
+-- Errors while the store runs are not stopped here. A Redis that goes away
+-- later ends the store: its exception reaches the program, which says
+-- that it is Redis's, and whatever runs the store starts it again.
 module Haskoin.Store.Startup
   ( -- * The error
     StartupError (..),
@@ -54,7 +54,7 @@ module Haskoin.Store.Startup
     -- * Redis
     connectRedis,
     redisConnectInfo,
-    redisProblem,
+    evictionProblem,
 
     -- * Files and directories
     makeDataDirectory,
@@ -66,7 +66,7 @@ module Haskoin.Store.Startup
   )
 where
 
-import Control.Exception (Exception (..), IOException, SomeException, catch, handle, throwIO, try)
+import Control.Exception (Exception (..), IOException, SomeException, catch, throwIO, try)
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -93,7 +93,7 @@ newtype StartupError = StartupError Text
 instance Exception StartupError where
   displayException (StartupError t) = T.unpack t
 
--- | Throw a 'StartupError' made of these lines, joined with spaces.
+-- | Throw a t'StartupError' made of these lines, joined with spaces.
 failWith :: [Text] -> IO a
 failWith = throwIO . StartupError . T.unwords
 
@@ -125,13 +125,24 @@ redisConnectInfo = \case
     | otherwise -> Right R.defaultConnectInfo {R.connectAddr = R.ConnectAddrUnixSocket path}
   url -> R.parseConnectInfo url
 
+-- | The microseconds that the start gives Redis to answer a command: six
+-- seconds, one more than the bound of the connection (five, the
+-- @connectTimeout@ that 'connectRedis' gives hedis). hedis connects at the
+-- first command, so the first answer includes the connection: a server
+-- that does not accept it is told as such, by hedis's bound, before this
+-- one ends.
+redisAnswerWait :: Int
+redisAnswerWait = 6000000
+
 -- | Connect to the Redis of the fleet at this URL (empty for the default,
 -- @redis:\/\/localhost:6379@, and @unix:PATH@ for a Unix socket, as
 -- 'redisConnectInfo' reads it), and make sure that it answers: a ping must
--- come back as @PONG@. Throws a 'StartupError' that says what went wrong:
+-- come back as @PONG@. Throws a t'StartupError' that says what went wrong:
 -- the URL is not one of Redis, nothing listens there, the name of the host
--- is unknown, Redis wants a password or another one, or it does not answer
--- within five seconds.
+-- is unknown, Redis wants a password or another one, or it does not accept
+-- the connection within five seconds or answer within six
+-- (@redisAnswerWait@), or it may evict the store's keys
+-- ('evictionProblem').
 --
 -- The check of the answer is the point: @checkedConnect@ of hedis only
 -- makes sure that a reply came, and a Redis that wants a password replies
@@ -145,13 +156,29 @@ connectRedis url = do
   let info' = info {R.connectTimeout = Just (fromMaybe 5 info.connectTimeout)}
   conn <- R.connect info' `catch` \(e :: IOException) -> unreachable (show e)
   answer <-
-    try (timeout 6000000 (R.runRedis conn R.ping)) >>= \case
+    try (timeout redisAnswerWait (R.runRedis conn R.ping)) >>= \case
       Left e -> failed e
       Right r -> return r
   case answer of
     Nothing ->
-      failWith ["Redis at", shown, "did not answer within five seconds.", redisHint]
-    Just (Right R.Pong) -> return conn
+      failWith ["Redis at", shown, "did not answer within six seconds.", redisHint]
+    Just (Right R.Pong) -> do
+      -- a server that may evict the pool's keys is refused before use
+      memory <- try (timeout redisAnswerWait (R.runRedis conn (R.sendRequest ["INFO", "memory"])))
+      case memory of
+        Right (Just (Right text)) ->
+          either (failWith . (["Redis at", shown] <>) . pure) (const (return conn)) (evictionProblem text)
+        Right (Just (Left reply)) ->
+          failWith
+            [ "Redis at",
+              shown,
+              "refused INFO memory:",
+              replyText reply <> ".",
+              "The store reads it to make sure that the server never evicts a key of the store's:",
+              "let the store's user run INFO (the ACL category @dangerous holds it)."
+            ]
+        Right Nothing -> failWith ["Redis at", shown, "did not answer INFO memory within six seconds.", redisHint]
+        Left e -> failed e
     Just (Right other) ->
       failWith ["Redis at", shown, "answered a ping with", T.pack (show other) <> ".", redisHint]
     Just (Left reply) -> replied reply
@@ -206,6 +233,43 @@ connectRedis url = do
       where
         msg = replyText reply
 
+-- | Why the store cannot use a Redis whose @INFO memory@ says this, if
+-- it cannot: a server that may evict a key that has no expiry. The
+-- store's keys have none, and the shared mempool and the cache of xpubs
+-- would lose keys in silence, which the store sees only when the whole
+-- pool is gone ("Haskoin.Store.Fleet.Member"). Such are the policies
+-- @allkeys-lru@, @allkeys-lfu@ and @allkeys-random@ (and any other
+-- @allkeys-@ of a later release). They are refused whatever @maxmemory@
+-- is now, also @0@, no bound: a bound set later, by @CONFIG SET@, would
+-- start the evictions while the store runs, and nothing tells it. The
+-- @volatile-@ policies evict only keys with an expiry, and with none
+-- they refuse writes as @noeviction@ does: the store sees the error.
+-- A text without the policy is refused too: nothing then says what the
+-- server does.
+evictionProblem :: C.ByteString -> Either Text ()
+evictionProblem info = case policies of
+  [] ->
+    Left
+      "does not say its maxmemory-policy in INFO memory, \
+      \so nothing says that it never evicts a key of the store's."
+  policy : _
+    | "allkeys-" `T.isPrefixOf` policy ->
+        Left . T.unwords $
+          [ "has the maxmemory-policy",
+            policy <> ",",
+            "which lets it evict any key when it is full, the keys of the shared mempool and of the xpub cache",
+            "among them, with nothing to say so. Set the policy to noeviction (maxmemory-policy noeviction",
+            "in its configuration, or CONFIG SET maxmemory-policy noeviction), or a volatile- policy,",
+            "or give the store another Redis with --redis-url."
+          ]
+    | otherwise -> Right ()
+  where
+    policies =
+      [ T.strip (T.pack (C.unpack v))
+      | l <- C.lines info,
+        Just v <- [C.stripPrefix "maxmemory_policy:" l]
+      ]
+
 -- | The text of a reply of Redis, for a message.
 replyText :: R.Reply -> Text
 replyText =
@@ -214,32 +278,8 @@ replyText =
     R.SingleLine s -> T.pack (C.unpack s)
     other -> T.pack (show other)
 
--- | Why Redis does not answer a ping right now, if it does not: for the
--- health check of a store that runs, which logs it. Nothing if it answers
--- @PONG@ within two seconds.
-redisProblem :: R.Connection -> IO (Maybe Text)
-redisProblem conn =
-  handle (\(e :: SomeException) -> return (Just (described e))) $
-    timeout 2000000 (R.runRedis conn R.ping) >>= \case
-      Nothing -> return (Just "no answer within two seconds")
-      Just (Right R.Pong) -> return Nothing
-      Just (Right other) -> return (Just ("it answered " <> T.pack (show other)))
-      Just (Left reply) -> return (Just (replyText reply))
-
--- | A failure to reach Redis in a few words: the reason of a refused
--- connection or an unknown host, rather than the text of the socket's
--- exception.
-described :: SomeException -> Text
-described e
-  | "refused" `isInfixOf` why = "connection refused"
-  | "does not exist" `isInfixOf` why || "Name or service not known" `isInfixOf` why = "host name unknown"
-  | Just R.ConnectionLost <- fromException e = "connection lost"
-  | otherwise = T.pack why
-  where
-    why = displayException e
-
 -- | Make the data directory of the store, and its parents, if they are not
--- there. Throws a 'StartupError' that names the directory and the option
+-- there. Throws a t'StartupError' that names the directory and the option
 -- (@--dir@, @DIR@) if it cannot be made.
 makeDataDirectory :: FilePath -> IO ()
 makeDataDirectory dir =

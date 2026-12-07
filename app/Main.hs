@@ -6,49 +6,54 @@ module Main (main) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
-import Control.Exception (SomeException, fromException, handle, throwIO)
+import Database.Redis qualified as Redis
+import Control.Exception (SomeException, bracket, displayException, fromException, handle, throwIO)
 import Control.Monad (when)
 import Data.Char (toLower)
+import Data.Maybe (isJust)
 import Data.Default (Default (..))
-import Data.List (intercalate)
-import Data.Maybe (fromMaybe)
-import Data.Set qualified as Set
+import Data.List (intercalate, isInfixOf)
 import Data.String.Conversions (cs)
+import Data.Text (Text)
 import Data.Text qualified as T
-import GHC.Conc (getNumProcessors)
 import Haskoin
   ( Network (..),
     allNets,
     netByName,
   )
-import Haskoin.Node
-  ( LogLevel (..),
-    Permission (..),
-    logInfo,
-    withConnection,
-    withLogger,
-    withSource,
-  )
+import Haskoin.Store.Log (LogLevel (..), logInfo, withLogger, withSource)
 import Haskoin.Store
-  ( Store (..),
+  ( FollowNode (..),
+    Store (..),
+    StoreClocks (..),
     StoreConfig (..),
+    defaultClocks,
     WebConfig (..),
     WebLimits (..),
-    XPubConfig (..),
     defaultXPubConfig,
-    runWeb,
+    laggingBlocks,
     runWebSocket,
     withStore,
   )
 import Haskoin.Store.Common (loopForever)
-import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
-import Haskoin.Store.NodeZmq (parseZmqAddress)
+import Haskoin.Bitcoind.Local (currentEnvironment)
+import Haskoin.Store.Container.Node (RpcCredentials (..), parsePeer)
+import Haskoin.Store.Container.RedisChoice (redisPort)
+import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
+import Haskoin.Store.Start (ContainerStopped, StartConfig (..), Started (..), StoreLocked, withStart)
+import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
+import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, prepare)
+import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
+import Data.Streaming.Network (bindPortTCP)
+import Data.String (fromString)
+import Network.Socket (close)
 import Haskoin.Store.Runtime (runtimeMetrics)
-import Haskoin.Store.Startup (StartupError (..), checkReadable, makeDataDirectory)
-import Haskoin.Store.Web.Listen (parseMode, systemdSocket, withUnixSocket)
-import Haskoin.Store.XPub.Indexer (Settings (..))
+import Haskoin.Store.Settled.Build.Machine (raiseOpenFiles)
+import Haskoin.Store.Startup (StartupError (..), checkReadable, explainListen)
+import Haskoin.Store.Web.Listen (systemdSocket, withUnixSocket)
 import NQE (receive, withSubscription)
-import Numeric (showOct)
 import Options.Applicative
   ( Mod,
     Parser,
@@ -56,20 +61,18 @@ import Options.Applicative
     execParser,
     flag,
     fullDesc,
+    many,
+    optional,
     header,
     help,
     helper,
-    hidden,
     info,
     long,
-    many,
-    maybeReader,
     metavar,
     option,
     progDesc,
     short,
     showDefault,
-    showDefaultWith,
     strOption,
     switch,
     value,
@@ -90,7 +93,6 @@ import System.Metrics.StatsD
     defStatConfig,
     withStats,
   )
-import System.Posix.Types (FileMode)
 import Text.Read (readMaybe)
 
 -- | Version of the package, set at build time.
@@ -104,69 +106,72 @@ haskoinStoreVersion = "Unavailable"
 
 -- | Command line configuration. Each field has a command line option and an
 -- environment variable that sets its default; run @haskoin-store --help@ for
--- the list.
+-- the list. What has no option is fixed, by a constant of the module that
+-- uses it (the README's Configuration names them).
 data Config = Config
   { dir :: !FilePath,
     host :: !String,
     port :: !Int,
     socketPath :: !FilePath,
-    socketMode :: !FileMode,
-    net :: !String,
-    discover :: !Bool,
-    peers :: ![String],
-    peerPermissions :: ![Permission],
-    foreignPeers :: !Bool,
+    -- | the network, or none: then that of the node that the store
+    -- follows, or the default of "Haskoin.Store.Resolve"
+    net :: !(Maybe String),
     version :: !Bool,
     debug :: !Bool,
-    maxPendingTxs :: !Int,
-    maxLaggingBlocks :: !Int,
-    minPeers :: !Int,
     webLimits :: !WebLimits,
-    redisURL :: !String,
-    redisMaxXPubs :: !Int,
-    xpubWorkers :: !Int,
-    xpubWait :: !Int,
-    xpubHorizon :: !Int,
-    xpubQueue :: !Int,
-    blockWindow :: !Int,
-    peerTimeout :: !Int,
-    blockStall :: !Int,
-    blockPing :: !Int,
-    maxPeerLife :: !Int,
-    mempoolWait :: !Int,
-    mempoolTimeout :: !Int,
-    maxPeers :: !Int,
-    statsd :: !Bool,
-    statsdHost :: !String,
+    redisURL :: !(Maybe String),
+    redisMaxXPubMB :: !Int,
+    -- | where to send metrics, if anywhere: none are sent without it
+    statsdHost :: !(Maybe String),
     statsdPort :: !Int,
-    statsdPrefix :: !String,
-    statsdNoEvents :: Bool,
-    statsdAggregates :: Bool,
-    tickerRefresh :: !Int,
     tickerURL :: !String,
     priceHistoryURL :: !String,
     noBlockchainInfo :: !Bool,
-    healthCheckInterval :: !Int,
     accessLog :: !Bool,
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
-    nodeZmq :: !String,
+    nodeBlocks :: !String,
+    ownNode :: !Bool,
+    peers :: ![String],
+    nodeRpcUser :: !(Maybe String),
+    nodeRpcPassword :: !(Maybe String),
     tlsCert :: !String,
     tlsKey :: !String,
-    bloom :: !Bool,
     noWeb :: !Bool,
-    maxOpenFiles :: !Int,
-    writeBufferMB :: !Int,
-    maxWalMB :: !Int,
-    backgroundJobs :: !Int,
     blockCacheMB :: !Int
   }
 
--- | Read an environment variable with a parser, or return the default if it is unset or invalid.
+-- | Read an environment variable with a parser, or give the default if it
+-- is unset or empty. A value that the parser refuses stops the store with
+-- the name of the variable and the value: a mistyped port or size is the
+-- operator's mistake, and the default in its place would run a store that
+-- they did not configure (@PORT=abc@ once served on 3000 without a word).
+-- The value of a variable that can hold a secret ('secretVariables') is
+-- not shown.
 env :: String -> a -> (String -> Maybe a) -> IO a
-env e d p = do
-  ms <- lookupEnv e
-  return $ fromMaybe d $ p =<< ms
+env e d p =
+  lookupEnv e >>= \case
+    Nothing -> return d
+    Just "" -> return d
+    Just text -> maybe (throwIO (StartupError (badVariable e text))) return (p text)
+
+-- | The message for a value of an environment variable that cannot be
+-- read.
+badVariable :: String -> String -> Text
+badVariable name text =
+  T.pack . unwords $
+    [ "The environment variable",
+      name,
+      "cannot be read:",
+      if name `elem` secretVariables then "its value, not shown here," else show text,
+      "is not a value of the option that it sets (see --help). Correct it, or unset it for the default."
+    ]
+
+-- | The variables that can hold a password: the URL of the node's RPC,
+-- the password of the published RPC of the store's own node, and the URL
+-- of Redis.
+secretVariables :: [String]
+secretVariables = ["NODE_RPC", "NODE_RPC_PASSWORD", "REDIS_URL"]
 
 -- | Default configuration, taken from environment variables where set.
 defConfig :: IO Config
@@ -179,105 +184,49 @@ defConfig = do
     env "PORT" 3000 readMaybe
   socketPath <-
     env "SOCKET" "" pure
-  socketMode <-
-    env "SOCKET_MODE" 0o660 parseMode
   net <-
-    env "NET" "bch" pure
-  discover <-
-    env "DISCOVER" False parseBool
-  peers <-
-    env "PEER" [] (pure . words)
-  peerPermissions <-
-    env "PEER_PERMISSIONS" [] (mapM parsePermission . words . map (\x -> if x == ',' then ' ' else x))
-  foreignPeers <-
-    env "FOREIGN_PEERS" False parseBool
+    lookupEnv "NET"
   debug <-
     env "DEBUG" False parseBool
-  maxPendingTxs <-
-    env "MAX_PENDING_TXS" 10000 readMaybe
-  maxLaggingBlocks <-
-    env "MAX_LAGGING_BLOCKS" 3 readMaybe
-  minPeers <-
-    env "MIN_PEERS" 1 readMaybe
   webLimits <-
     getWebLimits
   redisURL <-
-    env "REDIS_URL" "redis://localhost:6379" pure
-  redisMaxXPubs <-
-    env "REDIS_MAX_XPUBS" 10000 readMaybe
-  xpubWorkers <-
-    env "XPUB_WORKERS" 0 readMaybe
-  xpubWait <-
-    env "XPUB_WAIT" 10 readMaybe
-  xpubHorizon <-
-    env "XPUB_HORIZON" 30 readMaybe
-  xpubQueue <-
-    env "XPUB_QUEUE" 1000 readMaybe
-  blockWindow <-
-    env "BLOCK_WINDOW" 64 readMaybe
-  mempoolTimeout <-
-    env "MEMPOOL_TIMEOUT" 14 readMaybe
-  peerTimeout <-
-    env "PEER_TIMEOUT" 30 readMaybe
-  blockStall <-
-    env "BLOCK_STALL" 10 readMaybe
-  blockPing <-
-    env "BLOCK_PING" 5 readMaybe
-  maxPeerLife <-
-    env "MAX_PEER_LIFE" (48 * 3600) readMaybe
-  mempoolWait <-
-    env "MEMPOOL_WAIT" 20 readMaybe
-  maxPeers <-
-    env "MAX_PEERS" 20 readMaybe
-  statsd <-
-    env "STATSD" False parseBool
+    lookupEnv "REDIS_URL"
+  redisMaxXPubMB <-
+    env "REDIS_MAX_XPUB_MB" 2048 readMaybe
   statsdHost <-
-    env "STATSD_HOST" "localhost" pure
+    env "STATSD_HOST" Nothing (Just . Just)
   statsdPort <-
     env "STATSD_PORT" 8125 readMaybe
-  statsdNoEvents <-
-    env "STATSD_NO_EVENTS" False parseBool
-  statsdAggregates <-
-    env "STATSD_AGGREGATES" False parseBool
-  statsdPrefix <-
-    env "STATSD_PREFIX" "haskoin_store" pure
-  tickerRefresh <-
-    env "TICKER_REFRESH" (90 * 1000 * 1000) readMaybe
   tickerURL <-
     env "TICKER_URL" tickerString pure
   priceHistoryURL <-
     env "PRICE_HISTORY_URL" priceHistoryString pure
   noBlockchainInfo <-
     env "NO_BLOCKCHAIN_INFO" False parseBool
-  healthCheckInterval <-
-    env "HEALTH_CHECK_INTERVAL" 1 readMaybe
   accessLog <-
     env "ACCESS_LOG" False parseBool
   nodeRpc <-
     env "NODE_RPC" "" pure
   nodeRpcSocket <-
     env "NODE_RPC_SOCKET" "" pure
-  nodeZmq <-
-    env "NODE_ZMQ" "" pure
-  bloom <-
-    env "BLOOM" True parseBool
+  nodeBlocks <-
+    env "NODE_BLOCKS" "" pure
+  ownNode <-
+    env "OWN_NODE" False parseBool
+  -- several, apart by commas or spaces
+  peers <-
+    maybe [] (words . map (\ch -> if ch == ',' then ' ' else ch)) <$> lookupEnv "PEERS"
+  nodeRpcUser <-
+    lookupEnv "NODE_RPC_USER"
+  nodeRpcPassword <-
+    lookupEnv "NODE_RPC_PASSWORD"
   noWeb <-
     env "NO_WEB" False parseBool
   tlsCert <-
     env "TLS_CERT" "" pure
   tlsKey <-
     env "TLS_KEY" "" pure
-  maxOpenFiles <-
-    env "MAX_OPEN_FILES" 0 readMaybe
-  writeBufferMB <-
-    env "WRITE_BUFFER_MB" 256 readMaybe
-  maxWalMB <-
-    env "MAX_WAL_MB" 1024 readMaybe
-  -- one RocksDB background job a core, from 2 to 16: RocksDB's own two
-  -- let compactions fall behind a fresh sync until it stopped writes
-  processors <- getNumProcessors
-  backgroundJobs <-
-    env "BACKGROUND_JOBS" (defaultBackgroundJobs processors) readMaybe
   blockCacheMB <-
     env "BLOCK_CACHE_MB" 1024 readMaybe
   return Config {version = False, ..}
@@ -291,42 +240,21 @@ defConfig = do
         env "DIR" d pure
     getWebLimits = do
       let d = def :: WebLimits
-      maxItemCount <-
-        env "MAX_ITEM_COUNT" d.maxItemCount readMaybe
-      maxFullItemCount <-
-        env "MAX_FULL_ITEM_COUNT" d.maxFullItemCount readMaybe
-      maxOffset <-
-        env "MAX_OFFSET" d.maxOffset readMaybe
-      defItemCount <-
-        env "DEF_ITEM_COUNT" d.defItemCount readMaybe
       xpubGap <-
         env "XPUB_GAP" d.xpubGap readMaybe
-      xpubGapInit <-
-        env "XPUB_GAP_INIT" d.xpubGapInit readMaybe
       blockTimeout <-
         env "BLOCK_TIMEOUT" d.blockTimeout readMaybe
       txTimeout <-
         env "TX_TIMEOUT" d.txTimeout readMaybe
-      slowRequest <-
-        env "SLOW_REQUEST" d.slowRequest readMaybe
-      -- the limit on long requests moves between two a core and sixteen a
-      -- core, for requests that wait for the disk: 64 on four cores, twice
-      -- the 32 reads in flight at which the disk of a production store gave
-      -- its most (README, Overload). Two a core, not one: a request spends
-      -- part of its time in RocksDB and Redis, off its core, and a slot
-      -- handed to a thread that has yet to run is idle until it does.
+      -- the limit on long requests moves between two a core
+      -- ('Haskoin.Store.Web.minRequestsPerCore') and sixteen a core, for
+      -- requests that wait for the disk: 64 on four cores, twice the 32
+      -- reads in flight at which the disk of a production store gave its
+      -- most (README, Overload)
       cores <- getNumCapabilities
       maxRequests <-
         env "MAX_REQUESTS" (fromIntegral (16 * cores)) readMaybe
-      minRequests <-
-        env "MIN_REQUESTS" (fromIntegral (2 * cores)) readMaybe
-      targetDelay <-
-        env "TARGET_DELAY" d.targetDelay readMaybe
-      requestQueue <-
-        env "REQUEST_QUEUE" d.requestQueue readMaybe
-      requestWait <-
-        env "REQUEST_WAIT" d.requestWait readMaybe
-      return WebLimits {..}
+      return d {xpubGap = xpubGap, blockTimeout = blockTimeout, txTimeout = txTimeout, maxRequests = maxRequests}
 
 -- | Names of the supported networks, separated by pipes.
 netNames :: String
@@ -343,19 +271,6 @@ parseBool str = case map toLower str of
   "false" -> Just False
   "off" -> Just False
   "0" -> Just False
-  _ -> Nothing
-
--- | A permission that a node grants with @-whitelist@ or @-whitebind@, by
--- the name that Bitcoin Core and Bitcoin Cash Node give it there.
-parsePermission :: String -> Maybe Permission
-parsePermission str = case map toLower str of
-  "bloomfilter" -> Just PermBloomFilter
-  "relay" -> Just PermRelay
-  "forcerelay" -> Just PermForceRelay
-  "download" -> Just PermDownload
-  "noban" -> Just PermNoBan
-  "mempool" -> Just PermMempool
-  "addr" -> Just PermAddr
   _ -> Nothing
 
 -- | The help of an option, with the environment variable that sets its
@@ -395,60 +310,16 @@ config c = do
         <> long "socket"
         <> helpEnv "SOCKET" "Listen on a Unix socket at this path instead of host and port"
         <> value c.socketPath
-  socketMode <-
-    option (maybeReader parseMode) $
-      metavar "MODE"
-        <> long "socket-mode"
-        <> helpEnv "SOCKET_MODE" "Permissions of the Unix socket, in octal"
-        <> showDefaultWith (\m -> '0' : showOct m "")
-        <> value c.socketMode
   net <-
-    strOption $
+    fmap (maybe c.net Just) . optional . strOption $
       metavar netNames
         <> long "net"
         <> short 'n'
-        <> helpEnv "NET" "Network to connect to"
-        <> showDefault
-        <> value c.net
-  discover <-
-    flag c.discover True $
-      long "discover"
-        <> helpEnv "DISCOVER" "Peer discovery"
-  peers <-
-    fmap (mappend c.peers) $
-      many $
-        strOption $
-          metavar "HOSTNAME[:PORT]"
-            <> long "peer"
-            <> short 'p'
-            <> helpEnv
-              "PEER"
-              ( unwords
-                  [ "Network peer (as many as required); a node that whitelists the store here says so",
-                    "with --peer-permission"
-                  ]
-              )
-  peerPermissions <-
-    fmap (mappend c.peerPermissions) $
-      many $
-        option (maybeReader parsePermission) $
-          metavar "PERMISSION"
-            <> long "peer-permission"
-            <> helpEnv
-              "PEER_PERMISSIONS"
-              ( unwords
-                  [ "A permission that the nodes of --peer grant the store with -whitelist or -whitebind,",
-                    "as they name it (as many as they grant): mempool to ask them for their mempools"
-                  ]
-              )
-  foreignPeers <-
-    flag c.foreignPeers True $
-      long "foreign-peers"
         <> helpEnv
-          "FOREIGN_PEERS"
+          "NET"
           ( unwords
-              [ "The nodes of --peer are not the operator's own: a transaction that only they name",
-                "and that the store cannot verify is not taken"
+              [ "Network to index. Without it, that of the node that the store follows, as the node says;",
+                "with no node to follow, the store's own node runs btc, the largest network"
               ]
           )
   version <-
@@ -460,62 +331,11 @@ config c = do
     flag c.debug True $
       long "debug"
         <> helpEnv "DEBUG" "Show debug messages"
-  maxPendingTxs <-
-    option auto $
-      metavar "COUNT"
-        <> long "max-pending-txs"
-        <> helpEnv
-          "MAX_PENDING_TXS"
-          "Most transactions requested from peers and not received yet, or the health check fails"
-        <> showDefault
-        <> value c.maxPendingTxs
-  maxLaggingBlocks <-
-    option auto $
-      metavar "COUNT"
-        <> long "max-lagging-blocks"
-        <> helpEnv "MAX_LAGGING_BLOCKS" "Maximum number of unindexed blocks"
-        <> showDefault
-        <> value c.maxLaggingBlocks
-  minPeers <-
-    option auto $
-      metavar "COUNT"
-        <> long "min-peers"
-        <> helpEnv "MIN_PEERS" "Minimum number of connected peers for health check"
-        <> showDefault
-        <> value c.minPeers
   noWeb <-
     flag c.noWeb True $
       long "noweb"
         <> helpEnv "NO_WEB" "Disable web server"
   webLimits <- do
-    maxItemCount <-
-      option auto $
-        metavar "COUNT"
-          <> long "max-item-count"
-          <> helpEnv "MAX_ITEM_COUNT" "Hard limit for simple listings (0 = inf)"
-          <> showDefault
-          <> value c.webLimits.maxItemCount
-    maxFullItemCount <-
-      option auto $
-        metavar "COUNT"
-          <> long "max-full-item-count"
-          <> helpEnv "MAX_FULL_ITEM_COUNT" "Hard limit for full listings (0 = inf)"
-          <> showDefault
-          <> value c.webLimits.maxFullItemCount
-    maxOffset <-
-      option auto $
-        metavar "OFFSET"
-          <> long "max-offset"
-          <> helpEnv "MAX_OFFSET" "Hard limit for offsets (0 = inf)"
-          <> showDefault
-          <> value c.webLimits.maxOffset
-    defItemCount <-
-      option auto $
-        metavar "COUNT"
-          <> long "def-item-count"
-          <> helpEnv "DEF_ITEM_COUNT" "Soft default limit (0 = inf)"
-          <> showDefault
-          <> value c.webLimits.defItemCount
     xpubGap <-
       option auto $
         metavar "GAP"
@@ -523,34 +343,22 @@ config c = do
           <> helpEnv "XPUB_GAP" "Max gap for xpub queries"
           <> showDefault
           <> value c.webLimits.xpubGap
-    xpubGapInit <-
-      option auto $
-        metavar "GAP"
-          <> long "xpub-gap-init"
-          <> helpEnv "XPUB_GAP_INIT" "Max gap for empty xpubs"
-          <> showDefault
-          <> value c.webLimits.xpubGapInit
     blockTimeout <-
       option auto $
         metavar "SECONDS"
           <> long "block-timeout"
-          <> helpEnv "BLOCK_TIMEOUT" "Block lag health timeout"
+          <> helpEnv "BLOCK_TIMEOUT" "Seconds since the best block past which the check blocks of /health fails"
           <> showDefault
           <> value c.webLimits.blockTimeout
     txTimeout <-
       option auto $
         metavar "SECONDS"
           <> long "tx-timeout"
-          <> helpEnv "TX_TIMEOUT" "Last tx received health timeout"
+          <> helpEnv
+            "TX_TIMEOUT"
+            "Seconds without a transaction or a block past which the check mempool of /health is degraded"
           <> showDefault
           <> value c.webLimits.txTimeout
-    slowRequest <-
-      option auto $
-        metavar "SECONDS"
-          <> long "slow-request"
-          <> helpEnv "SLOW_REQUEST" "Warn in the log of requests that take this long (0 = never)"
-          <> showDefault
-          <> value c.webLimits.slowRequest
     maxRequests <-
       option auto $
         metavar "INT"
@@ -559,165 +367,36 @@ config c = do
             "MAX_REQUESTS"
             ( unwords
                 [ "Most long requests (lists, whole blocks, xpubs) answered at once;",
-                  "the limit adapts below this; the default is sixteen a core (0 = no limit)"
+                  "the limit adapts below this, from two a core; the default is sixteen a core (0 = no limit)"
                 ]
             )
           <> showDefault
           <> value c.webLimits.maxRequests
-    minRequests <-
-      option auto $
-        metavar "INT"
-          <> long "min-requests"
-          <> helpEnv
-            "MIN_REQUESTS"
-            "Fewest long requests answered at once, where the limit starts; the default is two a core"
-          <> showDefault
-          <> value c.webLimits.minRequests
-    targetDelay <-
-      option auto $
-        metavar "MILLISECONDS"
-          <> long "target-delay"
-          <> helpEnv
-            "TARGET_DELAY"
-            "Lower the limit on long requests when threads wait longer than this for a core"
-          <> showDefault
-          <> value c.webLimits.targetDelay
-    requestQueue <-
-      option auto $
-        metavar "INT"
-          <> long "request-queue"
-          <> helpEnv "REQUEST_QUEUE" "Long requests that may wait for a slot; more are refused"
-          <> showDefault
-          <> value c.webLimits.requestQueue
-    requestWait <-
-      option auto $
-        metavar "SECONDS"
-          <> long "request-wait"
-          <> helpEnv "REQUEST_WAIT" "Refuse a long request that has waited this long for a slot"
-          <> showDefault
-          <> value c.webLimits.requestWait
-    return WebLimits {..}
+    return
+      c.webLimits {xpubGap = xpubGap, blockTimeout = blockTimeout, txTimeout = txTimeout, maxRequests = maxRequests}
   redisURL <-
-    strOption $
+    fmap (maybe c.redisURL Just) . optional . strOption $
       metavar "URL"
         <> long "redis-url"
-        <> helpEnv "REDIS_URL" "Redis of the fleet: its tip, mempool and xpub cache"
-        <> showDefault
-        <> value c.redisURL
-  redisMaxXPubs <-
-    option auto $
-      metavar "COUNT"
-        <> long "redis-max-xpubs"
-        <> helpEnv "REDIS_MAX_XPUBS" "Size of the xpub cache in Redis, at least 1"
-        <> showDefault
-        <> value c.redisMaxXPubs
-  xpubWorkers <-
-    option auto $
-      metavar "COUNT"
-        <> long "xpub-workers"
-        <> helpEnv "XPUB_WORKERS" "Threads that index xpubs into the cache (0 for one per core)"
-        <> showDefault
-        <> value c.xpubWorkers
-  xpubWait <-
-    option auto $
-      metavar "SECONDS"
-        <> long "xpub-wait"
-        <> helpEnv "XPUB_WAIT" "Most seconds a request waits for an xpub to be indexed"
-        <> showDefault
-        <> value c.xpubWait
-  xpubHorizon <-
-    option auto $
-      metavar "SECONDS"
-        <> long "xpub-horizon"
-        <> helpEnv "XPUB_HORIZON" "Take no job for an xpub that would be indexed later than this"
-        <> showDefault
-        <> value c.xpubHorizon
-  xpubQueue <-
-    option auto $
-      metavar "COUNT"
-        <> long "xpub-queue"
-        <> helpEnv "XPUB_QUEUE" "Most xpubs that requests wait for in the queue of the indexer"
-        <> showDefault
-        <> value c.xpubQueue
-  blockWindow <-
-    option auto $
-      metavar "COUNT"
-        <> long "block-window"
-        <> helpEnv "BLOCK_WINDOW" "Blocks to request from the syncing peer at a time"
-        <> showDefault
-        <> value c.blockWindow
-  mempoolTimeout <-
-    option auto $
-      metavar "DAYS"
-        <> long "mempool-timeout"
-        <> helpEnv "MEMPOOL_TIMEOUT" "Cull old mempool transactions"
-        <> showDefault
-        <> value c.mempoolTimeout
-  peerTimeout <-
-    option auto $
-      metavar "SECONDS"
-        <> long "peer-timeout"
-        <> helpEnv "PEER_TIMEOUT" "Disconnect a peer that is silent, or owes blocks, for this long"
-        <> showDefault
-        <> value c.peerTimeout
-  blockStall <-
-    option auto $
-      metavar "SECONDS"
-        <> long "block-stall"
         <> helpEnv
-          "BLOCK_STALL"
+          "REDIS_URL"
           ( unwords
-              [ "Longest wait for a block from the syncing peer before another is asked too;",
-                "shorter for a quick peer"
+              [ "Redis of the fleet: its tip, mempool and xpub cache. Without it, the Redis that answers on",
+                "port 6379 of this machine, or, when nothing listens there, the store's own Valkey in Podman"
               ]
           )
-        <> showDefault
-        <> value c.blockStall
-  blockPing <-
+  redisMaxXPubMB <-
     option auto $
-      metavar "SECONDS"
-        <> long "block-ping"
-        <> helpEnv "BLOCK_PING" "Ask a peer for blocks if it answers a ping within this long, or if none does"
+      metavar "MB"
+        <> long "redis-max-xpub-mb"
+        <> helpEnv "REDIS_MAX_XPUB_MB" "Memory of Redis that the xpub cache may take, in megabytes, at least 1"
         <> showDefault
-        <> value c.blockPing
-  maxPeerLife <-
-    option auto $
-      metavar "SECONDS"
-        <> long "max-peer-life"
-        <> helpEnv "MAX_PEER_LIFE" "Longest connection to a peer found by discovery; the peers of --peer are kept"
-        <> showDefault
-        <> value c.maxPeerLife
-  mempoolWait <-
-    option auto $
-      metavar "SECONDS"
-        <> long "mempool-wait"
-        <> helpEnv
-          "MEMPOOL_WAIT"
-          ( unwords
-              [ "How long a peer asked for its mempool is given to name all of it, before the store",
-                "says that its mempool is in sync; the node of --node-rpc says when it has, and is not waited for"
-              ]
-          )
-        <> showDefault
-        <> value c.mempoolWait
-  maxPeers <-
-    option auto $
-      metavar "COUNT"
-        <> long "max-peers"
-        <> helpEnv "MAX_PEERS" "Do not connect to more than this many peers"
-        <> showDefault
-        <> value c.maxPeers
-  statsd <-
-    flag c.statsd True $
-      long "statsd"
-        <> helpEnv "STATSD" "Enable statsd metrics"
+        <> value c.redisMaxXPubMB
   statsdHost <-
-    strOption $
+    fmap (maybe c.statsdHost Just) . optional . strOption $
       metavar "HOSTNAME"
         <> long "statsd-host"
-        <> helpEnv "STATSD_HOST" "Host to send statsd metrics"
-        <> showDefault
-        <> value c.statsdHost
+        <> helpEnv "STATSD_HOST" "Send metrics to StatsD on this host; none are sent without it"
   statsdPort <-
     option auto $
       metavar "PORT"
@@ -725,28 +404,6 @@ config c = do
         <> helpEnv "STATSD_PORT" "Port to send statsd metrics"
         <> showDefault
         <> value c.statsdPort
-  statsdPrefix <-
-    strOption $
-      metavar "PREFIX"
-        <> long "statsd-prefix"
-        <> helpEnv "STATSD_PREFIX" "Prefix for statsd metrics"
-        <> showDefault
-        <> value c.statsdPrefix
-  statsdNoEvents <-
-    flag c.statsdNoEvents True $
-      long "statsd-no-events"
-        <> helpEnv "STATSD_NO_EVENTS" "Do not report individual events to statsd"
-  statsdAggregates <-
-    flag c.statsdAggregates True $
-      long "statsd-aggregates"
-        <> helpEnv "STATSD_AGGREGATES" "Send statistical aggregate reports to statsd every second"
-  tickerRefresh <-
-    option auto $
-      metavar "MICROSECONDS"
-        <> long "ticker-refresh"
-        <> helpEnv "TICKER_REFRESH" "How often to retrieve price information"
-        <> showDefault
-        <> value c.tickerRefresh
   tickerURL <-
     strOption $
       metavar "URL"
@@ -765,13 +422,6 @@ config c = do
     flag c.noBlockchainInfo True $
       long "no-blockchain-info"
         <> helpEnv "NO_BLOCKCHAIN_INFO" "Disable Blockchain.info-style API endpoints"
-  healthCheckInterval <-
-    option auto $
-      metavar "SECONDS"
-        <> long "health-check-interval"
-        <> helpEnv "HEALTH_CHECK_INTERVAL" "Seconds between health checks; there is one at each new block too"
-        <> showDefault
-        <> value c.healthCheckInterval
   accessLog <-
     flag c.accessLog True $
       long "access-log"
@@ -783,9 +433,10 @@ config c = do
         <> helpEnv
           "NODE_RPC"
           ( unwords
-              [ "Publish transactions over the JSON-RPC of this full node, and through the peers when it fails;",
-                "have the node as a peer over it, for headers, blocks, transactions and the mempool.",
-                "Give --node-zmq with it: without it the node is asked every five seconds, with a warning"
+              [ "Follow this full node over its JSON-RPC, http://USER:PASSWORD@HOST:PORT/: take its best chain",
+                "and its mempool, unchecked, and publish transactions through it. It must run on this machine,",
+                "with files that the store can read, and publish over ZeroMQ: the store asks it where. Without",
+                "it, the store follows the node that bitcoin-cli would reach, or runs its own"
               ]
           )
         <> value c.nodeRpc
@@ -797,19 +448,41 @@ config c = do
           "NODE_RPC_SOCKET"
           "Send the requests of --node-rpc through this Unix socket, in place of the host and port of its URL"
         <> value c.nodeRpcSocket
-  nodeZmq <-
+  nodeBlocks <-
     strOption $
-      metavar "ADDRESS"
-        <> long "node-zmq"
+      metavar "DIR"
+        <> long "node-blocks"
         <> helpEnv
-          "NODE_ZMQ"
+          "NODE_BLOCKS"
           ( unwords
-              [ "Where the node of --node-rpc publishes over ZeroMQ (its -zmqpubhashtx and -zmqpubhashblock),",
-                "such as tcp://127.0.0.1:28332 or ipc:///run/node/zmq.sock: the store hears of a transaction",
-                "and of a block as the node takes them. Expected with --node-rpc"
+              [ "The blocks folder of the node that the store follows, which the store reads in place: it keeps no",
+                "block files of its own and writes none. Without it, the folder of the node's configuration,",
+                "or that of its log path. The store refuses to start if it cannot read the node's files"
               ]
           )
-        <> value c.nodeZmq
+        <> value c.nodeBlocks
+  ownNode <-
+    flag c.ownNode True $
+      long "own-node"
+        <> helpEnv
+          "OWN_NODE"
+          ( unwords
+              [ "Run the store's own node in Podman, and look for no node of the user's: for a network other",
+                "than that of the node that runs in the default data directory"
+              ]
+          )
+  peers <-
+    fmap (\given -> if null given then c.peers else given) . many . strOption $
+      metavar "HOST[:PORT]"
+        <> long "peer"
+        <> helpEnv
+          "PEERS"
+          ( unwords
+              [ "A peer of the store's own node, which then connects to its peers alone, finds no other and",
+                "takes no connection: no port of the machine is published. Repeat it for more; the variable",
+                "takes several, apart by commas. Refused with a node of the user's, whose peers are its own"
+              ]
+          )
   tlsCert <-
     strOption $
       metavar "FILE"
@@ -822,53 +495,6 @@ config c = do
         <> long "tls-key"
         <> helpEnv "TLS_KEY" "Private key of the certificate of --tls-cert, in PEM"
         <> value c.tlsKey
-  noBloom <-
-    switch $
-      long "no-bloom"
-        <> helpEnv "BLOOM=false" "No RocksDB Bloom filters on the data that is read by key, which are on by default"
-  -- it was the way to turn them on, and commands that have it must still
-  -- start
-  _ <- switch (long "bloom" <> hidden)
-  maxOpenFiles <-
-    option auto $
-      metavar "COUNT"
-        <> long "max-open-files"
-        <> helpEnv "MAX_OPEN_FILES" "Table files that RocksDB keeps open (0 = all of them)"
-        <> showDefault
-        <> value c.maxOpenFiles
-  writeBufferMB <-
-    option auto $
-      metavar "MB"
-        <> long "write-buffer-mb"
-        <> helpEnv "WRITE_BUFFER_MB" "RocksDB memtable budget across all column families in MiB (0 = unlimited)"
-        <> showDefault
-        <> value c.writeBufferMB
-  maxWalMB <-
-    option auto $
-      metavar "MB"
-        <> long "max-wal-mb"
-        <> helpEnv
-          "MAX_WAL_MB"
-          ( unwords
-              [ "RocksDB write-ahead log size in MiB that forces flushes so old",
-                "log files can be deleted (0 = RocksDB default)"
-              ]
-          )
-        <> showDefault
-        <> value c.maxWalMB
-  backgroundJobs <-
-    option auto $
-      metavar "COUNT"
-        <> long "background-jobs"
-        <> helpEnv
-          "BACKGROUND_JOBS"
-          ( unwords
-              [ "RocksDB threads for flushes and compactions together",
-                "(default: one a core, from 2 to 16; 0 = RocksDB default of two)"
-              ]
-          )
-        <> showDefault
-        <> value c.backgroundJobs
   blockCacheMB <-
     option auto $
       metavar "MB"
@@ -883,7 +509,12 @@ config c = do
           )
         <> showDefault
         <> value c.blockCacheMB
-  pure Config {bloom = c.bloom && not noBloom, ..}
+  pure
+    Config
+      { nodeRpcUser = c.nodeRpcUser,
+        nodeRpcPassword = c.nodeRpcPassword,
+        ..
+      }
 
 -- | Network by name.
 networkReader :: String -> Either String Network
@@ -892,60 +523,81 @@ networkReader s =
     Just net -> Right net
     Nothing -> Left ("--net " <> s <> ": unknown network; use one of " <> intercalate ", " (map (.name) allNets))
 
--- | Parse the command line and run the store. If no peers are given and discovery
--- is off, discovery is turned on, unless the store has its node as a peer
--- through its RPC (@--node-rpc@, which is meant to come with
--- @--node-zmq@).
+-- | What the name of every metric that the store sends to StatsD starts
+-- with, before the network: @haskoin_store.btc@ on Bitcoin.
+statsdPrefix :: String
+statsdPrefix = "haskoin_store"
+
+-- | Whether the store sends each sample of a metric to StatsD as it is
+-- taken: yes, and the StatsD server works out the statistics.
+statsdSamples :: Bool
+statsdSamples = True
+
+-- | Whether the store also works out statistics of each metric every
+-- second and sends them to StatsD (@reportStats@ of statsd-rupp): no.
+statsdAggregates :: Bool
+statsdAggregates = False
+
+-- | Parse the command line and run the store. What the store follows and
+-- where it keeps its fleet's data is found or started at its start
+-- ("Haskoin.Store.Start"): with no argument at all, the user's node and
+-- Redis if they run, else its own in Podman.
 --
 -- A mistake of configuration, or something that the store needs and does
--- not find (Redis, a free port, a database that no other store holds), is
--- printed as one message that says what to do, and the program exits with
--- status 1 ("Haskoin.Store.Startup").
+-- not find (a node, Redis, a free port, a database that no other store
+-- holds), is printed as one message that says what to do, and the program
+-- exits with status 1 ("Haskoin.Store.Startup"). So is the loss of the
+-- connection to Redis while the store runs, and a Redis that refuses a
+-- write because it is full, with what to do about it.
 main :: IO ()
 main = handle startupError $ do
+  -- the most open files that the system allows, before anything is open:
+  -- the reader of the node's files and the database keep theirs open
+  _ <- raiseOpenFiles
   c <- execParser . opts =<< defConfig
   when c.version $ do
     putStrLn haskoinStoreVersion
     exitSuccess
-  -- the cache of xpubs cannot be turned off: its size is all that is set
-  when (c.redisMaxXPubs < 1) $
-    misconfigured "--redis-max-xpubs (or REDIS_MAX_XPUBS) must be at least 1"
-  -- a peer that is given no time has named nothing
-  when (c.mempoolWait < 1) $
-    misconfigured "--mempool-wait (or MEMPOOL_WAIT) must be at least 1 second"
-  -- the ZeroMQ socket announces, and what it announces is fetched over
-  -- the RPC: one without the other is no peer
-  when (not (null c.nodeZmq) && null c.nodeRpc) $
-    misconfigured . T.unwords $
-      [ "--node-zmq (or NODE_ZMQ) needs --node-rpc (or NODE_RPC):",
-        "what the node publishes is fetched over its RPC"
-      ]
-  when (not (null c.nodeZmq)) $
-    either (misconfigured . T.pack) (const (return ())) (parseZmqAddress c.nodeZmq)
+  -- the cache of xpubs cannot be turned off: the memory that it may take
+  -- is all that is set
+  when (c.redisMaxXPubMB < 1) $
+    misconfigured "--redis-max-xpub-mb (or REDIS_MAX_XPUB_MB) must be at least 1"
   case (c.tlsCert, c.tlsKey) of
     ("", "") -> return ()
     ("", _) -> misconfigured "--tls-key needs --tls-cert: give both, or neither for plain HTTP"
     (_, "") -> misconfigured "--tls-cert needs --tls-key: give both, or neither for plain HTTP"
     (certificate, key) -> checkReadable "--tls-cert" certificate >> checkReadable "--tls-key" key
-  -- a store that has its node through its RPC has a peer, and needs no
-  -- other
-  if null c.peers && not c.discover && null c.nodeRpc
-    then run $ let Config {..} = c in Config {discover = True, ..}
-    else run c
+  run c
   where
     misconfigured = throwIO . StartupError
     -- also from a thread linked to this one, which wraps what it throws
     startupError e = case startupOf e of
-      Just (StartupError msg) -> do
-        hPutStrLn stderr ("haskoin-store: " <> T.unpack msg)
+      Just msg -> do
+        hPutStrLn stderr ("haskoin-store: " <> msg)
         exitWith (ExitFailure 1)
       Nothing -> throwIO e
-    startupOf :: SomeException -> Maybe StartupError
-    startupOf e = case fromException e of
-      Just s -> Just s
-      Nothing -> case fromException e of
-        Just (ExceptionInLinkedThread _ inner) -> startupOf inner
-        Nothing -> Nothing
+    startupOf :: SomeException -> Maybe String
+    startupOf e
+      | Just (StartupError msg) <- fromException e = Just (T.unpack msg)
+      | Just (s :: StoreLocked) <- fromException e = Just (displayException s)
+      | Just (s :: ContainerStopped) <- fromException e = Just (displayException s)
+      | Just (s :: PrepareFailed) <- fromException e = Just (displayException s)
+      -- Redis is a hard dependency: a store that loses it stops, and
+      -- whatever runs it starts it again
+      | Just Redis.ConnectionLost <- fromException e =
+          Just "Redis closed its connection to the store: the store stops, and runs again once started with Redis"
+      | Just (ExceptionInLinkedThread _ inner) <- fromException e = startupOf inner
+      -- a Redis at its maxmemory refuses the writes of every store of the
+      -- fleet, and none frees memory then: a person must
+      | "OOM command not allowed" `isInfixOf` show e =
+          Just . unwords $
+            [ "Redis is full: it refused a write of the store, being at its maxmemory.",
+              "Raise its maxmemory, or lower --redis-max-xpub-mb (REDIS_MAX_XPUB_MB) so that the xpub cache",
+              "takes less of it. In an emergency, delete the keys hs3:<network>:fx:* and hs3:<network>:areas:fx:,",
+              "the xpub cache, which the stores build again. Redis said:",
+              show e
+            ]
+      | otherwise = Nothing
     opts c =
       info (helper <*> config c) $
         fullDesc
@@ -953,87 +605,152 @@ main = handle startupError $ do
           <> Options.Applicative.header
             ("haskoin-store version " <> haskoinStoreVersion)
 
--- | Run the store with the web server, or without it if disabled, until killed.
--- Data goes in a directory named after the network inside the data directory.
+-- | What the user gave that decides what the store follows, from the
+-- command line: each value checked, with what is wrong said in words.
+givenOf :: Config -> Either Text Given
+givenOf c = do
+  network <- case c.net of
+    Nothing -> Right Nothing
+    Just name -> do
+      net <- either (Left . T.pack) Right (networkReader name)
+      maybe (Left ("--net " <> T.pack name <> ": no node of the store runs that network")) (Right . Just) $
+        nodeNetworkFor net
+  node <-
+    if null c.nodeRpc
+      then Right Nothing
+      else Just <$> parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
+  peers <- mapM (either (Left . T.pack . show) Right . parsePeer . T.pack) c.peers
+  Right Given {network, node, ownNode = c.ownNode, peers, published = isJust c.nodeRpcUser || isJust c.nodeRpcPassword}
+
+-- | The credentials of the user's tools on the RPC of the store's own
+-- node: both variables, or neither.
+publishedOf :: Config -> Either Text (Maybe RpcCredentials)
+publishedOf c = case (c.nodeRpcUser, c.nodeRpcPassword) of
+  (Nothing, Nothing) -> Right Nothing
+  (Just user, Just pass)
+    | null user || null pass -> Left "NODE_RPC_USER and NODE_RPC_PASSWORD must not be empty"
+    | otherwise -> Right (Just RpcCredentials {user = T.pack user, password = T.pack pass})
+  _ -> Left "NODE_RPC_USER and NODE_RPC_PASSWORD go together: set both, or neither"
+
+-- | Run the store with the web server, or without it if disabled, until
+-- killed, on what its start found or started. Its data goes in a folder of
+-- the data directory named after the network.
 run :: Config -> IO ()
 run cfg =
   withLogger level $ \logger -> do
-    net <- either (throwIO . StartupError . T.pack) return $ networkReader cfg.net
-    with_stats logger net $ \stats -> do
-      let dir = cfg.dir </> net.name
-      logInfo (withSource "haskoin-store" logger) $
-        "Creating working directory (if not found): " <> cs dir
-      makeDataDirectory dir
-      run_store logger net stats dir $ \store ->
-        if cfg.noWeb
-          then withSubscription store.pub $ \sub ->
-            loopForever (receive sub)
-          else run_web logger stats store
+    given <- either (throwIO . StartupError) return (givenOf cfg)
+    published <- either (throwIO . StartupError) return (publishedOf cfg)
+    environment <- currentEnvironment
+    let start =
+          StartConfig
+            { given,
+              redisUrl = T.pack <$> cfg.redisURL,
+              redisPort = redisPort,
+              environment,
+              dir = cfg.dir,
+              nodeBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
+              p2pPort = Nothing,
+              rpcPublished = published,
+              rpcWait = defaultClocks.rpcWait,
+              logger
+            }
+    withStart start $ \started ->
+      with_stats logger started.network $ \stats ->
+        listening logger $ \listener -> do
+          -- with an empty database, the node's initial download first,
+          -- while the socket of the web server answers that the store is
+          -- not ready
+          preparing started listener logger
+          run_store logger started stats $ \store -> case listener of
+            Nothing -> withSubscription store.pub $ \sub -> loopForever (receive sub)
+            Just sock -> run_web logger stats started store sock
   where
-    run_store logger net stats dir =
+    -- The socket of the web server, which listens from before the
+    -- preparation to the end: passed by systemd, a Unix socket, or the
+    -- host and port. Nothing with --no-web.
+    listening logger go
+      | cfg.noWeb = go Nothing
+      | otherwise =
+          systemdSocket >>= \case
+            Just sock -> do
+              logInfo logger "Web server on the socket that systemd passed"
+              go (Just sock)
+            Nothing
+              | null cfg.socketPath ->
+                  explainListen address $ \bound ->
+                    bracket (bindPortTCP cfg.port (fromString cfg.host)) close $ \sock -> do
+                      bound
+                      logInfo logger ("Web server on " <> address)
+                      go (Just sock)
+              | otherwise -> withUnixSocket cfg.socketPath $ \sock -> do
+                  logInfo logger $ "Web server on the Unix socket " <> T.pack cfg.socketPath
+                  go (Just sock)
+      where
+        address = T.pack cfg.host <> ":" <> T.pack (show cfg.port)
+    preparing started listener logger = do
+      state <-
+        newTVarIO
+          PreparationHealth
+            { phase = PrepareStarting,
+              embedded = started.follow.embedded,
+              rpc = False,
+              synced = False,
+              headers = Nothing,
+              blocks = Nothing,
+              index = Nothing,
+              step = Nothing,
+              problem = Nothing,
+              rebuild = Nothing
+            }
+      let serve = case listener of
+            Nothing -> pure ()
+            Just sock ->
+              servePreparing
+                PreparingWeb
+                  { net = started.network,
+                    version = haskoinStoreVersion,
+                    tls = tlsOf
+                  }
+                sock
+                state
+          said p = do
+            before <- readTVarIO state
+            atomically (writeTVar state p)
+            -- the log has what the store does at each change of phase, and
+            -- not each count or step: the bootstrap logs its steps itself
+            when (before.phase /= p.phase) $
+              logInfo prepLogger (preparationCheck p).text
+          prepLogger = withSource "Prepare" logger
+      withAsync serve $ \_ ->
+        prepare
+          PrepareConfig
+            { net = started.network,
+              folder = started.folder,
+              node = started.follow,
+              cached = cfg.blockCacheMB > 0,
+              rpcWait = defaultClocks.rpcWait,
+              logger = prepLogger,
+              report = said
+            }
+    run_store logger started stats =
       withStore
         StoreConfig
-          { maxPeers = cfg.maxPeers,
-            initPeers = cfg.peers,
-            peerPermissions = Set.fromList cfg.peerPermissions,
-            foreignPeers = cfg.foreignPeers,
-            discover = cfg.discover,
-            db = dir </> "db",
-            net = net,
-            redis = Just cfg.redisURL,
+          { db = started.folder </> "db",
+            net = started.network,
+            redis = Just started.redis,
             gap = cfg.webLimits.xpubGap,
-            initGap = cfg.webLimits.xpubGapInit,
-            redisMaxXPubs = cfg.redisMaxXPubs,
-            xpubs =
-              defaultXPubConfig
-                { indexer =
-                    defaultXPubConfig.indexer
-                      { workers = cfg.xpubWorkers,
-                        wait = cfg.xpubWait * 1000000,
-                        horizon = cfg.xpubHorizon * 1000000,
-                        room = cfg.xpubQueue
-                      }
-                },
-            blockWindow = cfg.blockWindow,
-            mempoolTimeout = cfg.mempoolTimeout,
-            peerTimeout = fromIntegral cfg.peerTimeout,
-            blockStall = fromIntegral cfg.blockStall,
-            blockPing = fromIntegral cfg.blockPing,
-            maxPeerLife = fromIntegral cfg.maxPeerLife,
-            mempoolWait = fromIntegral cfg.mempoolWait,
-            connect = withConnection,
-            nodePeerRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
-            nodePeerRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
-            nodePeerZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
+            redisMaxXPubBytes = toInteger cfg.redisMaxXPubMB * 1048576,
+            xpubs = defaultXPubConfig,
+            follow = Just started.follow,
+            clocks = defaultClocks,
             stats = stats,
-            bloom = cfg.bloom,
-            maxOpenFiles = if cfg.maxOpenFiles > 0 then Just cfg.maxOpenFiles else Nothing,
-            writeBufferSize =
-              if cfg.writeBufferMB > 0
-                then Just (cfg.writeBufferMB * 1024 * 1024)
-                else Nothing,
-            maxWalSize =
-              if cfg.maxWalMB > 0
-                then Just (cfg.maxWalMB * 1024 * 1024)
-                else Nothing,
-            backgroundJobs = if cfg.backgroundJobs > 0 then Just cfg.backgroundJobs else Nothing,
             blockCache =
               if cfg.blockCacheMB > 0
                 then Just (cfg.blockCacheMB * 1024 * 1024)
                 else Nothing,
             logger = logger
           }
-    run_web logger stats store = do
-      activated <- systemdSocket
-      case activated of
-        Just sock -> do
-          logInfo logger "Web server on the socket that systemd passed"
-          runWebSocket conf sock
-        Nothing
-          | null cfg.socketPath -> runWeb conf
-          | otherwise -> withUnixSocket cfg.socketPath cfg.socketMode $ \sock -> do
-              logInfo logger $ "Web server on the Unix socket " <> T.pack cfg.socketPath
-              runWebSocket conf sock
+    run_web logger stats started store sock = runWebSocket conf sock
       where
         conf =
           WebConfig
@@ -1041,47 +758,45 @@ run cfg =
               port = cfg.port,
               store = store,
               limits = cfg.webLimits,
-              maxPendingTxs = cfg.maxPendingTxs,
-              maxLaggingBlocks = cfg.maxLaggingBlocks,
-              minPeers = cfg.minPeers,
+              maxLaggingBlocks = laggingBlocks,
               version = haskoinStoreVersion,
               stats = stats,
-              tickerRefresh = cfg.tickerRefresh,
               tickerURL = cfg.tickerURL,
               priceHistoryURL = cfg.priceHistoryURL,
               noBlockchainInfo = cfg.noBlockchainInfo,
-              healthCheckInterval = cfg.healthCheckInterval,
               accessLog = cfg.accessLog,
-              nodeRpc = if null cfg.nodeRpc then Nothing else Just cfg.nodeRpc,
-              nodeRpcSocket = if null cfg.nodeRpcSocket then Nothing else Just cfg.nodeRpcSocket,
-              nodeZmq = if null cfg.nodeZmq then Nothing else Just cfg.nodeZmq,
-              -- both or neither, which 'main' checked
-              tls = case (cfg.tlsCert, cfg.tlsKey) of
-                ("", _) -> Nothing
-                (_, "") -> Nothing
-                (certificate, key) -> Just (certificate, key),
-              logger = withSource "Web" logger
+              nodeRpc = Just started.follow.rpc,
+              tls = tlsOf,
+              -- Warp's own default
+              idleTimeout = 30,
+              logger = withSource "Web" logger,
+              wrapReads = return
             }
-    with_stats logger net go
-      | cfg.statsd = do
-          logInfo (withSource "Main" logger) $
-            "Sending stats to "
-              <> T.pack cfg.statsdHost
-              <> ":"
-              <> cs (show cfg.statsdPort)
-              <> " with prefix: "
-              <> T.pack cfg.statsdPrefix
-          withStats
-            defStatConfig
-              { statsdServer = cfg.statsdHost,
-                statsdPort = cfg.statsdPort,
-                namespace = cfg.statsdPrefix <> "." <> net.name,
-                reportSamples = not cfg.statsdNoEvents,
-                reportStats = cfg.statsdAggregates
-              }
-            -- the metrics of the garbage collector, beside those of the store
-            (\stats -> withAsync (runtimeMetrics (withSource "Runtime" logger) stats) (\_ -> go (Just stats)))
-      | otherwise = go Nothing
+    -- both or neither, which 'main' checked
+    tlsOf = case (cfg.tlsCert, cfg.tlsKey) of
+      ("", _) -> Nothing
+      (_, "") -> Nothing
+      (certificate, key) -> Just (certificate, key)
+    with_stats logger net go = case cfg.statsdHost of
+      Nothing -> go Nothing
+      Just statsdHost -> do
+        logInfo (withSource "Main" logger) $
+          "Sending stats to "
+            <> T.pack statsdHost
+            <> ":"
+            <> cs (show cfg.statsdPort)
+            <> " with prefix: "
+            <> T.pack statsdPrefix
+        withStats
+          defStatConfig
+            { statsdServer = statsdHost,
+              statsdPort = cfg.statsdPort,
+              namespace = statsdPrefix <> "." <> net.name,
+              reportSamples = statsdSamples,
+              reportStats = statsdAggregates
+            }
+          -- the metrics of the garbage collector, beside those of the store
+          (\stats -> withAsync (runtimeMetrics (withSource "Runtime" logger) stats) (\_ -> go (Just stats)))
     level
       | cfg.debug = LevelDebug
       | otherwise = LevelInfo
