@@ -8,8 +8,9 @@
 --
 -- Every change to the cache of extended public keys of a fleet, as
 -- decisions of "Haskoin.Store.Fleet.Atomic": building an entry, moving
--- the chain's layer of the entries with the tip, in pieces, and dropping
--- and evicting entries. "Haskoin.Store.Fleet.XPub" says what an entry is
+-- the chain's layer of the entries with the tip, in pieces, dropping
+-- and evicting entries, and remembering that a key was refused as too
+-- large ('refuse'). "Haskoin.Store.Fleet.XPub" says what an entry is
 -- and why, and calls these.
 --
 -- = Why it is here and not in a script
@@ -54,7 +55,11 @@ module Haskoin.Store.Fleet.XPub.Decide
     piece,
     abort,
     drop,
+    refuse,
+    mostRefused,
     evict,
+    sized,
+    entryBytes,
   )
 where
 
@@ -85,6 +90,9 @@ data Keys = Keys
     level :: !(K 'Number),
     -- | how many addresses the entries have between them
     addrs :: !(K 'Number),
+    -- | the bytes that the entries take in Redis between them, as
+    -- 'entryBytes' estimates them: the sum of the @size@ of every entry
+    bytes :: !(K 'Number),
     -- | the entries that have each address
     watchers :: !(Family 'Group),
     -- | the keys of the pool, for those of each entry (@entryOf@)
@@ -95,17 +103,15 @@ data Keys = Keys
     beat :: !(K 'Number),
     -- | the entries that the move under way wrote
     marked :: !(K 'Group),
-    -- | the transactions of the pool at each address, the outputs that it
-    -- pays to each, and what it keeps for each output
-    atx :: !(Family 'Sorted),
-    aout :: !(Family 'Sorted),
-    aval :: !(Family 'Hash)
+    -- | the keys whose entry was last refused as too large, each with the
+    -- bytes that it would have taken ('refuse')
+    refused :: !(K 'Counts)
   }
 
 -- | The keys under a prefix. Those that the pool has too, the tip, the
--- count of its moves, the version of the entries, the move under way, the
--- entries that have each address and what the pool holds at each, are
--- taken from the keys of the pool: each has one name and one kind.
+-- count of its moves, the version of the entries, the move under way and
+-- the entries that have each address, are taken from the keys of the
+-- pool: each has one name and one kind.
 cacheKeys :: ByteString -> Keys
 cacheKeys p =
   Keys
@@ -113,41 +119,42 @@ cacheKeys p =
       moves = pool.moves,
       xver = pool.xver,
       place = pool.xtip,
-      prio = named (p <> "fx:prio"),
-      level = named (p <> "fx:level"),
-      addrs = named (p <> "fx:addrs"),
+      prio = inArea (cacheArea p) "prio",
+      level = inArea (cacheArea p) "level",
+      addrs = inArea (cacheArea p) "addrs",
+      bytes = inArea (cacheArea p) "bytes",
       watchers = pool.watchers,
       pool,
       moving = pool.moving,
       beat = pool.beat,
       marked = pool.marked,
-      atx = pool.atx,
-      aout = pool.aout,
-      aval = pool.aval
+      refused = inArea (cacheArea p) "refused"
     }
   where
     -- the size of a transaction id is not asked of these keys
-    pool = P.poolKeys p 0
+    pool = P.poolKeys p
 
 -- | The keys of one entry: its addresses, each with its path and its
--- balance in the chain; its numbers, which are how many addresses it has
--- in each chain of the key, its version and what it cost; its
--- transactions and its outputs, in the order of the lists; and what it
--- keeps for each output.
+-- balance in the chain; the same addresses as a set, which the reads
+-- intersect with the addresses of the pool (@SINTER@ in @xpub.lua@); its
+-- numbers, which are how many addresses it has in each chain of the key,
+-- its version and what it cost; its transactions and its outputs, in the
+-- order of the lists; and what it keeps for each output.
 data Entry = Entry
   { addrs :: !(K 'Hash),
+    aset :: !(K 'Group),
     meta :: !(K 'Counts),
     txs :: !(K 'Sorted),
     outs :: !(K 'Sorted),
     oval :: !(K 'Hash)
   }
 
--- | The keys of the entry of a key. The pool writes four of them too, and
--- they are its keys.
+-- | The keys of the entry of a key.
 entryOf :: Keys -> ByteString -> Entry
 entryOf k i =
   Entry
     { addrs = P.entryKey k.pool (i <> ":addrs"),
+      aset = P.entryKey k.pool (i <> ":aset"),
       meta = P.entryMeta k.pool i,
       txs = P.entryTxs k.pool i,
       outs = P.entryOuts k.pool i,
@@ -177,8 +184,6 @@ data Piece = Piece
   { address :: !ByteString,
     -- | its balance in the chain at the new block, or nothing
     balance :: !ByteString,
-    -- | the transactions of the abandoned blocks
-    abandoned :: ![ByteString],
     -- | those of the new blocks, each with its place in the list
     added :: ![(ByteString, Score)],
     -- | the outputs that are no longer unspent in the chain
@@ -210,7 +215,32 @@ data Step
     StepChanged
   | -- | a move of the tip is under way
     StepBusy
+  | -- | the entry would take more than the whole cache may: it was
+    -- dropped, and the key is not cached
+    StepTooLarge
   deriving (Eq, Show)
+
+-- | The bytes that an entry takes in Redis, about, by what it holds: its
+-- addresses, its rows of transactions (one for each transaction at each
+-- of its addresses) and its unspent outputs. Measured in Valkey 9 with
+-- @MEMORY USAGE@ (@Haskoin.Store.Fleet.FullSpec@ of the tests holds it
+-- to five shapes of entries): about 300 bytes for an address (its row,
+-- its member of the set of the entry, its set of the entries of the
+-- address and that set's member of the index of the area), 110 for a row
+-- of a transaction and 260 for an unspent output, and some 700 for the
+-- keys of an entry, each times 1.5 for what Redis takes beside its keys,
+-- so that the limit of the cache is memory of Redis.
+--
+-- It counts a transaction once for each address of the entry that it
+-- touches, and does not count down what a block spends: it errs above,
+-- never below, and an entry that a block changes only grows until it is
+-- dropped or built again.
+entryBytes :: Integer -> Integer -> Integer -> Integer
+entryBytes addresses rows outputs = 450 * addresses + 165 * rows + 390 * outputs
+
+-- | What the keys of an entry take, beside what it holds ('entryBytes').
+entryBase :: Integer
+entryBase = 1000
 
 num :: (Show a) => a -> ByteString
 num = C.pack . show
@@ -220,28 +250,64 @@ num = C.pack . show
 keptFor :: ByteString -> ByteString -> ByteString -> ByteString
 keptFor a amount script = amount <> " " <> num (B.length a) <> " " <> a <> script
 
--- | Delete the entry of a key, unless a store is moving the tip: the
--- entry stays then, and whoever wanted it gone finds it there and asks
--- again ('Haskoin.Store.Fleet.Pool.Decide.floorHeld').
+-- | Delete the entry of a key, and the record of its refusal ('refuse'),
+-- unless a store is moving the tip: the entry stays then, and whoever
+-- wanted it gone finds it there and asks again
+-- ('Haskoin.Store.Fleet.Pool.Decide.floorHeld').
 drop :: (Monad m) => Keys -> ByteString -> Atomic m ()
 drop k i = do
   held <- P.floorHeld k.pool
-  busy <- P.leavingHeld k.pool
-  unless (held || busy) (dropped k i)
+  unless held (dropped k i >> hdelCount k.refused i)
+
+-- | Remember that the entry of a key would take so many bytes, more than
+-- the whole cache of the store that built it may: a read that misses the
+-- key gives that size (@xpub.lua@), and a store whose own bound is below
+-- it refuses the request at once, without reading the wallet from the
+-- database again. A wallet only grows, so the record does not go stale:
+-- it goes with the next build that adds addresses to the key ('build'),
+-- with a drop of the key ('drop') and with the cache ('wipe').
+--
+-- Past 'mostRefused' keys, a new one is not remembered, and its requests
+-- are built and refused as if nothing were: the record is a saving, never
+-- needed for an answer. Not while a store is moving the tip.
+refuse :: (Monad m) => Keys -> ByteString -> Integer -> Atomic m ()
+refuse k i size = do
+  held <- P.floorHeld k.pool
+  unless held (refusing k i size)
+
+-- | 'refuse', whoever has the floor.
+refusing :: (Monad m) => Keys -> ByteString -> Integer -> Atomic m ()
+refusing k i size = do
+  known <- hcountFields k.refused
+  when (Set.size known < mostRefused || Set.member i known) (hsetNumber k.refused i size)
+
+-- | The most keys whose refusal is remembered ('refuse'): some 100 bytes
+-- of Redis each, half a megabyte in all. A refusal reads their names, so
+-- they are kept few: a refusal follows a read of a whole wallet from the
+-- database, and is rare.
+mostRefused :: Int
+mostRefused = 5000
 
 -- | Delete the entry of a key, whoever has the floor.
 dropped :: (Monad m) => Keys -> ByteString -> Atomic m ()
 dropped k i = do
   let e = entryOf k i
+  size <- fromMaybe 0 <$> hgetNumber e.meta "size"
   had <- Set.toList <$> hkeys e.addrs
+  -- deletions first: a Redis at its limit carries out a script whose first
+  -- write deletes, and refuses one whose first write needs memory
+  -- ('evict'); the commands of a decision go in the order in which their
+  -- keys are first written to ("Haskoin.Store.Fleet.Atomic.Redis")
   forM_ had $ \a -> srem (k.watchers `under` a) i
-  unless (null had) (incrBy k.addrs (negate (toInteger (length had))))
   del e.addrs
+  del e.aset
   del e.meta
   del e.txs
   del e.outs
   del e.oval
   zrem k.prio i
+  unless (null had) (incrBy k.addrs (negate (toInteger (length had))))
+  when (size /= 0) (incrBy k.bytes (negate size))
 
 -- | End a move of the tip that did not finish: what its pieces wrote is
 -- dropped, entry by entry.
@@ -297,25 +363,53 @@ used k i cost = do
   lowest <- getNumber k.level
   zadd k.prio (fromIntegral (lowest + cost)) i
 
--- | Delete the entries of the lowest priority past so many, raising the
--- level to that of each: how many were deleted. None while a store is
--- moving the tip.
-evict :: (Monad m) => Keys -> Int -> Atomic m Integer
-evict k most = do
+-- | Delete the entries of the lowest priority while there are more than
+-- so many, or while they take more than so many bytes between them
+-- ('entryBytes'), raising the level to that of each: how many were
+-- deleted. None while a store is moving the tip.
+--
+-- Each entry is dropped before the level is raised: a Redis at its
+-- @maxmemory@ refuses a script at its first write that needs memory, and
+-- lets one that has deleted go on to its end, so an eviction frees memory
+-- even then.
+evict :: (Monad m) => Keys -> Int -> Integer -> Atomic m Integer
+evict k most limit = do
   held <- P.floorHeld k.pool
-  busy <- P.leavingHeld k.pool
   n <- zcard k.prio
-  if held || busy || n <= toInteger most
+  total <- getNumber k.bytes
+  if held || (n <= toInteger most && total <= limit)
     then return 0
     else do
-      lowest <- zrangeByScore k.prio MinusInf PlusInf (Just (fromInteger n - most))
       start <- fromIntegral <$> getNumber k.level
-      let go bar (i, p) = do
-            when (p > bar) (setNumber k.level (round p))
-            dropped k i
-            return (max bar p)
-      _ <- foldM go (start :: Score) lowest
-      return (toInteger (length lowest))
+      -- the lowest past the count, or all of them when the bytes are over
+      -- too: a range is read once, before the entries are dropped
+      lowest <-
+        zrangeByScore k.prio $
+          if total > limit then Nothing else Just (fromInteger n - most)
+      drops start (0 :: Integer) n total lowest
+  where
+    drops bar gone n total = \case
+      (i, p) : more | n > toInteger most || total > limit -> do
+        size <- fromMaybe 0 <$> hgetNumber (entryOf k i).meta "size"
+        dropped k i
+        drops (max bar p) (gone + 1) (n - 1) (total - size) more
+      _ -> do
+        level <- getNumber k.level
+        when (bar > fromIntegral level) (setNumber k.level (round bar))
+        return gone
+
+-- | Empty a cache that stores built before entries had sizes: one that
+-- has entries and no count of bytes, which a store of this version never
+-- leaves. Whether it emptied it; not while a store is moving the tip. The
+-- entries are built again on demand, each with its size.
+sized :: (Monad m) => Keys -> Atomic m Bool
+sized k = do
+  has <- exists k.bytes
+  n <- zcard k.prio
+  held <- P.floorHeld k.pool
+  if has || n == 0 || held
+    then return False
+    else True <$ wipe (cacheArea k.pool.prefix)
 
 -- | End the move of a token, if it is the one under way: for a store
 -- whose commit was refused.
@@ -327,13 +421,6 @@ abort k token = do
 -- | Begin a move of the tip under a token, from the tip that the store
 -- saw. Builds wait until it is done, so that every entry is one that the
 -- move brings along or one built after it.
---
--- It does not begin while the pool has what the move before it marked as
--- leaving ('Haskoin.Store.Fleet.Pool.Decide.leavingHeld'), and says that another store is moving the
--- tip, which is what the store has to do then: wait a turn. The pieces
--- of a move write to the entries, and nothing but the taking out writes
--- to the pool or to the cache until everything is out. The move would be
--- refused at its end anyway, and its pieces dropped.
 begin :: (Monad m) => Keys -> ByteString -> ByteString -> Atomic m Began
 begin k token saw = do
   at <- fromMaybe "" <$> get k.fleet
@@ -341,8 +428,7 @@ begin k token saw = do
     then return TipElsewhere
     else do
       under' <- moving k
-      busy <- P.leavingHeld k.pool
-      if busy || (isJust under' && under' /= Just token)
+      if isJust under' && under' /= Just token
         then return OtherMoving
         else do
           set k.moving token
@@ -351,10 +437,9 @@ begin k token saw = do
 
 -- | Write what a move of the tip does at addresses into every entry that
 -- has one of them, and mark those entries: whether it was written, which
--- it is not if the tip is another block or the move another.
---
--- What is taken out of an entry is only what has a score of the chain, at
--- or above zero, so that the pool's layer stays as it is.
+-- it is not if the tip is another block or the move another. An entry
+-- holds the chain alone: what the pool adds is read with it, at the
+-- version of the request (@xpub.lua@).
 piece :: (Monad m) => Keys -> ByteString -> ByteString -> [Piece] -> Atomic m Bool
 piece k token saw pieces = do
   at <- fromMaybe "" <$> get k.fleet
@@ -369,47 +454,55 @@ piece k token saw pieces = do
         ids <- smembers (k.watchers `under` p.address)
         forM_ (Set.toList ids) $ \i -> do
           let e = entryOf k i
+              grown = entryBytes 0 (toInteger (length p.added)) (toInteger (length p.unspent))
           sadd k.marked i
           hsetNumber e.meta "ver" version
+          when (grown > 0) $ do
+            hincrBy e.meta "size" grown
+            incrBy k.bytes grown
           row <- hget e.addrs p.address
           forM_ row $ \r -> hset e.addrs p.address (B.take 5 r <> p.balance)
-          forM_ p.abandoned $ \t -> do
-            ours <- chained e.txs t
-            when ours (zrem e.txs t)
           forM_ p.added $ \(t, s) -> zadd e.txs s t
           forM_ p.gone $ \o -> do
-            ours <- chained e.outs o
-            when ours $ do
-              zrem e.outs o
-              hdel e.oval o
+            zrem e.outs o
+            hdel e.oval o
           forM_ p.unspent $ \(o, s, amount, script) -> do
             zadd e.outs s o
             hset e.oval o (keptFor p.address amount script)
       return True
-  where
-    chained z x = maybe False (>= 0) <$> zscore z x
 
--- | Add addresses to the entry of a key, with what the chain has for each
--- and what the pool has for it now, which the pool keeps up from here on.
+-- | Add addresses to the entry of a key, with what the chain has for each.
 --
 -- Given are the tip that the store answers from, the key, the numbers of
 -- addresses that the entry is to have before, in each of the two chains
--- of the key, what the addresses cost to read, and the addresses. It is
--- for a request that missed, and so a use of the key, at the cost so far.
+-- of the key, what the addresses cost to read, the most bytes that the
+-- whole cache may take, and the addresses. It is for a request that
+-- missed, and so a use of the key, at the cost so far.
+--
+-- The entry's size grows by what the addresses take ('entryBytes'), and
+-- the count of bytes of the cache with it. An entry that would take more
+-- than the whole cache may is dropped, and is not cached: no eviction
+-- could make room for it. Its refusal is remembered ('refuse'); a build
+-- that adds addresses forgets it.
 --
 -- A cache with nothing in it starts at the place of the tip, here.
-build :: (Monad m) => Keys -> ByteString -> ByteString -> (Integer, Integer) -> Integer -> [Addition] -> Atomic m Step
-build k tip i expected cost additions = do
+build ::
+  (Monad m) =>
+  Keys ->
+  ByteString ->
+  ByteString ->
+  (Integer, Integer) ->
+  Integer ->
+  Integer ->
+  [Addition] ->
+  Atomic m Step
+build k tip i expected cost limit additions = do
   at <- fromMaybe "" <$> get k.fleet
   if at /= tip
     then return StepRaced
     else do
       under' <- moving k
-      -- nor while the pool has what the last move marked as leaving:
-      -- nothing but the taking out writes to the pool or to the cache
-      -- until it is out ('P.leavingHeld')
-      busy <- P.leavingHeld k.pool
-      if isJust under' || busy
+      if isJust under'
         then return StepBusy
         else do
           count <- getNumber k.moves
@@ -421,9 +514,16 @@ build k tip i expected cost additions = do
             else do
               n0 <- fromMaybe 0 <$> hgetNumber e.meta "n0"
               n1 <- fromMaybe 0 <$> hgetNumber e.meta "n1"
+              size <- fromMaybe 0 <$> hgetNumber e.meta "size"
+              let grown = (if size == 0 then entryBase else 0) + additionBytes additions
               if (n0, n1) /= expected
                 then return StepChanged
+                else if size + grown > limit
+                then StepTooLarge <$ (dropped k i >> refusing k i (size + grown))
                 else do
+                  hdelCount k.refused i
+                  hincrBy e.meta "size" grown
+                  incrBy k.bytes grown
                   spent <- (+ cost) . fromMaybe 0 <$> hgetNumber e.meta "cost"
                   hincrBy e.meta "cost" cost
                   used k i spent
@@ -437,21 +537,17 @@ build k tip i expected cost additions = do
                   return StepAdded
   where
     e = entryOf k i
+    additionBytes as =
+      entryBytes
+        (toInteger (length as))
+        (toInteger (sum [length a.txs | a <- as]))
+        (toInteger (sum [length a.outs | a <- as]))
     add (n0, n1) a = do
       hset e.addrs a.address (a.path <> a.balance)
+      sadd e.aset a.address
       sadd (k.watchers `under` a.address) i
       forM_ a.txs $ \(t, s) -> zadd e.txs s t
       forM_ a.outs $ \(o, s, amount, script) -> do
         zadd e.outs s o
         hset e.oval o (keptFor a.address amount script)
-      -- what the pool has for the address
-      theirs <- zrangeByScore (k.atx `under` a.address) MinusInf PlusInf Nothing
-      forM_ theirs $ \(t, s) -> zadd e.txs s t
-      paid <- zrangeByScore (k.aout `under` a.address) MinusInf PlusInf Nothing
-      forM_ paid $ \(o, s) -> do
-        value <- hget (k.aval `under` a.address) o
-        forM_ value $ \v -> do
-          let (amount, script) = B.breakSubstring " " v
-          zadd e.outs s o
-          hset e.oval o (keptFor a.address amount (B.drop 1 script))
       return (if B.take 1 a.path == "\0" then (n0 + 1, n1) else (n0, n1 + 1))

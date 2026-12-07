@@ -26,14 +26,18 @@
 --   one block, which is the same for every entry and is written next to
 --   them;
 --
--- * __the pool's layer__: the transactions of the shared pool that touch
---   those addresses and the outputs that it pays to them. The pool puts
---   them in and takes them out in the step in which it changes, so this
---   layer is the pool, always.
+-- * __its addresses again, as a set__, so that a read finds the addresses
+--   of the entry that the pool touches with one intersection with the set
+--   of the addresses of the pool (@SINTER@).
 --
--- Transactions and outputs of both layers are in one list each, ordered as
--- the API orders them, so a page is a range of a sorted set. A balance is
--- the chain's with the summary that the pool keeps for the address.
+-- The entry holds nothing of the pool. Each read makes the pool's part,
+-- in the same script, from the postings of those addresses at the version
+-- of the pool that the request took ("Haskoin.Store.Fleet.Pool.Layout"):
+-- what the pool does there is put before the lists of the chain, and its
+-- sums on the balances. Until 3.0.0 the pool wrote its part into every
+-- entry that had one of its addresses, in the step in which it changed,
+-- which cost every put and every move writes for each cached wallet that
+-- it touched, and a request read the pool of the moment of each read.
 --
 -- = Why it cannot give another answer than the database
 --
@@ -55,21 +59,23 @@
 --   tip first writes what the blocks in between did at the addresses that
 --   entries have ('tipMoves'), in pieces that mark the entries they touch
 --   ('cachePieces'); readers wait for a marked entry. Then one step moves
---   the pool, the fleet tip and the cache together, gives each marked entry
---   a new version and clears the marks ('Haskoin.Store.Fleet.Redis.fleetCommit').
+--   the fleet tip and the cache together and publishes the pool, gives
+--   each marked entry a new version and clears the marks
+--   ('Haskoin.Store.Fleet.Redis.fleetCommitTelling').
 --   No request finds the tip without its cache, or an entry half moved.
 --
--- * __A reorganisation is undone address by address__ ('tipMoves'), from
---   the views of the database at the old tip and the new one, and never
---   empties the cache. Only a move that empties the pool, or one whose
---   store cannot say what the abandoned blocks held, empties it too.
+-- * __A reorganisation empties the cache__, with the pool: a move over a
+--   way that abandons blocks starts both again, and entries are built
+--   again on demand. A move over new blocks alone writes them into the
+--   entries ('tipMoves').
 --
 -- * __The addresses of a key depend on which are used__, and the pool
---   counts. So every read of balances runs the scan again over what the
---   entry has ('window'). An entry also has its lookahead, the next gap's
---   worth of addresses, indexed at build time ('lookahead'), so that a
---   payment that moves the gap is in the entry at once, through the pool,
---   and the entry still answers. A read misses only when the scan needs an
+--   counts. So every read of an entry runs the scan again over what the
+--   entry has, with the pool at the version of the request, in the script
+--   that reads it (@xpub.lua@). An entry also has its lookahead, the next
+--   gap's worth of addresses, indexed at build time ('lookahead'), so that
+--   a payment to one of them is read at once, through the pool, and the
+--   entry still answers. A read misses only when the scan needs an
 --   address that the entry lacks; when the lookahead runs low, the indexer
 --   is asked to extend it, and reads go on meanwhile. The other reads say
 --   how many addresses the entry has, and miss if it has another number.
@@ -96,10 +102,13 @@ module Haskoin.Store.Fleet.XPub
     Cached (..),
     Entry (..),
     cachedEntry,
+    Outline (..),
+    cachedOutline,
     cachedTxs,
+    cachedTxsWith,
     cachedUnspents,
+    cachedUnspentsWith,
     cachedCount,
-    window,
 
     -- * Writing
     Built (..),
@@ -108,12 +117,10 @@ module Haskoin.Store.Fleet.XPub
     cacheDrop,
     cacheHave,
     cacheEvict,
+    cacheSized,
     cacheSize,
 
     -- * Moving the tip
-    AddressChange (..),
-    blockChanges,
-    cacheTracked,
     Begun (..),
     cacheBegin,
     cacheBeat,
@@ -129,8 +136,7 @@ module Haskoin.Store.Fleet.XPub
   )
 where
 
-import Control.Concurrent (threadDelay)
-import Control.Monad (forM)
+import Control.Monad (forM, when)
 import Data.Bits (shift, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
@@ -143,8 +149,9 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Serialize (decode, encode, runPut)
+import Data.Set qualified as Set
 import Data.Serialize.Put (putWord32be, putWord8)
 import Data.Text.Encoding (encodeUtf8)
 import Data.Word (Word32, Word64)
@@ -158,14 +165,13 @@ import Haskoin
     TxHash,
     TxIn (..),
     TxOut (..),
-    addressHash,
     encodeHex,
     nullOutPoint,
     scriptToAddressBS,
     sha256,
     txHash,
   )
-import Haskoin.Store.Common (Limits (..), StoreRead (..), nub', scanXPubBals)
+import Haskoin.Store.Common (Limits (..), StoreRead (..), nub')
 import Haskoin.Store.Data
   ( Balance (..),
     BlockRef (..),
@@ -182,11 +188,25 @@ import Haskoin.Store.Data
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Query.Pooled (From (..), PoolReads (..), applySummary, emptyPool, pooledRead)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), Derived (..), derivedAddrs)
-import Haskoin.Store.Database.Types (MemSummary (..))
 import Haskoin.Store.Fleet.Atomic (Atomic)
 import Haskoin.Store.Fleet.Atomic.Redis (insist, transact)
-import Haskoin.Store.Fleet.Pool.Decide qualified as P
-import Haskoin.Store.Fleet.Redis (FleetKeys (..), Script, evalScript, script)
+import Haskoin.Store.Fleet.Pool.Layout (poolLua)
+import Haskoin.Store.Fleet.Pool.Layout qualified as L
+import Haskoin.Store.Fleet.Pool.Types (PoolEntry (..))
+import Haskoin.Store.Fleet.Redis
+  ( Cleared,
+    FleetKeys (..),
+    Pin,
+    Script,
+    announceCleared,
+    awaitCleared,
+    clearedCount,
+    evalScript,
+    markedWait,
+    micros,
+    pinned,
+    script,
+  )
 import Haskoin.Store.Fleet.XPub.Decide qualified as X
 import Haskoin.Store.XPub (greedyLua, indexCost)
 
@@ -238,103 +258,226 @@ data Cached a
   | -- | the fleet tip is another block than the one that the request
     -- answers from: answer again from the new tip
     Moved
+  | -- | a miss of a key whose last build was refused for an entry of so
+    -- many bytes, more than the cache of the store that built it may take
+    -- ('Haskoin.Store.Fleet.XPub.Decide.refuse'): a store whose own bound
+    -- is below it refuses the request, and one whose bound is above asks
+    -- the indexer. Only 'cachedEntry' and 'cachedOutline' say it
+    MissTooLarge !Integer
   deriving (Eq, Show, Functor)
 
 -- | The balances of a cached key, and what the other reads need of them.
 data Entry = Entry
   { -- | the balances, as 'Haskoin.Store.Common.StoreRead' gives them
     balances :: ![XPubBal],
-    -- | the number of addresses in each of the two chains of the key
+    outline :: !Outline
+  }
+  deriving (Eq, Show)
+
+-- | What the reads of the lists of a cached key need of its entry, without
+-- the balances ('cachedOutline').
+data Outline = Outline
+  { -- | the number of addresses in each of the two chains of the key
     sizes :: !(Int, Int),
-    -- | where each address is in the key. It is worked out when it is
-    -- asked for, which only a list of unspent outputs does.
-    paths :: HashMap Address [Word32],
     -- | the version of the entry: every change of it stamps a new one
     version :: !ByteString,
     -- | whether the lookahead of the entry is less than half the gap in a
     -- chain: payments used it up, and the indexer is to extend it
-    short :: !Bool
+    short :: !Bool,
+    -- | whether an address that a scan of the key reads has a transaction,
+    -- which the check of the kind of its addresses needs (@checkDerive@ of
+    -- "Haskoin.Store.Web.State")
+    had :: !Bool
   }
   deriving (Eq, Show)
 
--- | The balances of a key at the fleet tip, with the pool applied, if the
--- cache has the key with exactly the addresses that a scan of it reads
--- now. Arguments: the tip that the request answers from, the initial gap
--- and the gap of the store, and whether the read is a use of the key,
--- which renews its priority in the cache (GreedyDual).
-cachedEntry :: Connection -> FleetKeys -> ByteString -> Word32 -> Word32 -> Bool -> XPubSpec -> IO (Cached Entry)
-cachedEntry conn keys tip igap gap used spec =
-  ask conn keys "bals" [tip, xpubId spec, if used then "1" else ""] <&> \case
-    Hit (ver : rows) -> maybe Miss Hit (entry ver (mapMaybe row (groups 3 rows)))
-    Hit [] -> Miss
+-- | The balances of a key at the fleet tip, with the pool at the version
+-- of the request applied, if the cache has the key with exactly the
+-- addresses that a scan of it reads now. Arguments: the state that the
+-- request answers from, the initial gap and the gap of the store, and
+-- whether the read is a use of the key, which renews its priority in the
+-- cache (GreedyDual).
+cachedEntry ::
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  Pin ->
+  Word32 ->
+  Word32 ->
+  Bool ->
+  XPubSpec ->
+  IO (Cached Entry)
+cachedEntry conn keys cleared pin igap gap used spec =
+  ask conn keys cleared pin "bals" (reading igap gap used spec) <&> \case
+    -- the script ran the scan, and gives the addresses that it reads; it
+    -- takes an address for used if the entry keeps a balance for it, which
+    -- relies on a balance that is not null having a transaction
+    Hit (ver : n0 : n1 : short : had : rows) ->
+      maybe Miss (\balances -> Hit Entry {balances, outline = outlineOf ver n0 n1 short had}) $
+        sortOn (.path) <$> (addresses rows >>= mapM row)
+    Hit _ -> Miss
     Miss -> Miss
     Moved -> Moved
+    MissTooLarge n -> MissTooLarge n
   where
-    row [a, kept, sums] = do
-      address <- either (const Nothing) Just (decode a)
-      let (path, bal) = B.splitAt 5 kept
-      [m, _, _, _, _] <- Just (B.unpack path)
-      n <- either (const Nothing) Just (decode (B.drop 1 path)) :: Maybe Word32
-      let stored = if B.null bal then Nothing else either (const Nothing) Just (decode bal)
+    addresses = \case
+      [] -> Just []
+      rows -> do
+        (one, rest) <- pooledAddress rows
+        (one :) <$> addresses rest
+    row (a, kept, postings) = do
+      (address, path) <- pathOf a kept
+      let bal = B.drop 5 kept
+          stored = if B.null bal then Nothing else either (const Nothing) Just (decode bal)
           chain = fromMaybe (zeroBalance address) stored
-      return (fromIntegral m, n, maybe chain (applySummary chain) (summary sums))
-    row _ = Nothing
-    summary sums = case map number (C.words sums) of
-      [txs, paid, paidCount, spent, spentCount, both, bothCount] -> Just MemSummary {..}
-      _ -> Nothing
-    entry version rows = do
-      balances <- window igap gap rows
-      -- the numbers of the entry, its lookahead included, which the other
-      -- reads check
-      let held m = length [() | (m', _, _) <- rows, m' == m]
-          scanned m = length [() | XPubBal {path = m' : _} <- balances, m' == m]
-          ahead m = held m - scanned m
-      return
-        Entry
-          { balances,
-            sizes = (held 0, held 1),
-            paths = HashMap.fromList [(b.balance.address, b.path) | b <- balances],
-            version,
-            short = any (\m -> ahead m < fromIntegral gap `div` 2) [0, 1]
-          }
+      return XPubBal {path, balance = maybe chain (applySummary chain) (L.summarise postings)}
 
--- | The balances of a key as a scan of it gives them, from the balances of
--- the addresses that an entry has, each with the chain that it is in and
--- its number there: if the scan, run over them, reads none that the entry
--- lacks, and every address of the entry that it does not read is unused.
--- 'Nothing' otherwise.
---
--- This is what makes an entry safe against the gap. The addresses of a key
--- are those up to the last one that is used and so many more, and a
--- payment in the pool counts as use. An entry is built with the addresses
--- of one moment and its lookahead, the next gap's worth after them in each
--- chain ('lookahead'), indexed as the others are, so that the pool puts a
--- payment to one of them in the entry at once. After such a payment the
--- key has more addresses, and the entry still has them; after a payment
--- is dropped it has fewer, and the rest are unused. Only a key that needs
--- more than the entry has, or an entry with a used address past what the
--- scan reads, gives 'Nothing', and the entry is built again.
-window :: Word32 -> Word32 -> [(Word32, Word32, Balance)] -> Maybe [XPubBal]
-window igap gap rows
-  | not (contiguous ext && contiguous chg) = Nothing
-  | otherwise = do
-      found <- scanXPubBals (traverse (`HashMap.lookup` known)) igap gap (ext <> [beyond]) (chg <> [beyond])
-      let read' = HashMap.fromList [(b.balance.address, ()) | b <- found]
-          unread = [b | (_, _, b) <- rows, not (HashMap.member b.address read')]
-      if all ((== 0) . (.txs)) unread then Just found else Nothing
+-- | An address with what an entry keeps for it, the number of its
+-- postings in the pool and the postings, as @xpub.lua@ gives them, and
+-- the rows after it.
+pooledAddress :: [ByteString] -> Maybe ((ByteString, ByteString, [L.Posting]), [ByteString])
+pooledAddress = \case
+  a : kept : n : rows -> do
+    (count, "") <- C.readInt n
+    let (these, rest) = splitAt count rows
+    postings <- either (const Nothing) Just (mapM (L.readAddressPosting 32) these)
+    return ((a, kept, postings), rest)
+  _ -> Nothing
+
+-- | What the pool has at the addresses of an entry, as @xpub.lua@ gives
+-- it: the number of those addresses, then each ('pooledAddress'); and
+-- the rows after it.
+pooledAddresses :: [ByteString] -> Maybe ([(ByteString, ByteString, [L.Posting])], [ByteString])
+pooledAddresses = \case
+  n : rows -> C.readInt n >>= \case
+    (count, "") -> go count rows
+    _ -> Nothing
+  [] -> Nothing
   where
-    chain m = sortOn fst [(n, b.address) | (m', n, b) <- rows, m' == m]
-    ext = chain 0
-    chg = chain 1
-    contiguous as = map fst as == take (length as) [0 ..]
-    known = HashMap.fromList [(b.address, b) | (_, _, b) <- rows]
-    -- an address that the entry does not have, after the last of each
-    -- chain: a scan that wants more than the entry has asks for it
-    beyond = (maxBound, other 0)
-    other :: Word32 -> Address
-    other i =
-      let a = PubKeyAddress (addressHash (encode i))
-       in if HashMap.member a known then other (i + 1) else a
+    go 0 rows = Just ([], rows)
+    go count rows = do
+      (one, rest) <- pooledAddress rows
+      (others, after) <- go (count - 1 :: Int) rest
+      return (one : others, after)
+
+-- | An address and its path in the key, from what an entry keeps for it.
+pathOf :: ByteString -> ByteString -> Maybe (Address, [Word32])
+pathOf a kept = do
+  address <- either (const Nothing) Just (decode a)
+  m : n@[_, _, _, _] <- Just (B.unpack (B.take 5 kept))
+  return (address, [fromIntegral m, foldl (\x y -> x * 256 + fromIntegral y) 0 n])
+
+-- | What the two reads of an entry give for 'cachedEntry' and
+-- 'cachedOutline': the key, whether it is a use of the key, and the gaps
+-- with which the script scans the key.
+reading :: Word32 -> Word32 -> Bool -> XPubSpec -> [ByteString]
+reading igap gap used spec = [xpubId spec, if used then "1" else "", num igap, num gap]
+
+-- | The outline of an entry as the script gives it: its version, its two
+-- numbers of addresses, and the flags short and had.
+outlineOf :: ByteString -> ByteString -> ByteString -> ByteString -> ByteString -> Outline
+outlineOf version n0 n1 short had =
+  Outline {sizes = (number n0, number n1), version, short = short == "1", had = had == "1"}
+
+-- | What 'cachedEntry' says of a key but its balances (the mode @page@ of
+-- @xpub.lua@), so that a page of the lists of a key of 5,000 used
+-- addresses moves a few bytes rather than half a megabyte. It takes the
+-- arguments of 'cachedEntry', and a page needs no more.
+cachedOutline ::
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  Pin ->
+  Word32 ->
+  Word32 ->
+  Bool ->
+  XPubSpec ->
+  IO (Cached Outline)
+cachedOutline conn keys cleared pin igap gap used spec =
+  ask conn keys cleared pin "page" (reading igap gap used spec) <&> \case
+    Hit [version, n0, n1, short, had] -> Hit (outlineOf version n0 n1 short had)
+    Hit _ -> Miss
+    Miss -> Miss
+    Moved -> Moved
+    MissTooLarge n -> MissTooLarge n
+
+-- | A page of a list of a cached key, newest first: what the pool has
+-- comes first, made here from its postings at the version of the request,
+-- then the list of the chain from the entry.
+--
+-- The script cannot tell how many items of a page the pool fills, or
+-- which outputs of the chain it spends: those are worked out here, from
+-- the postings. So the first call gives what the pool has at the
+-- addresses of the key, and the page of the chain only when that is
+-- nothing, as for most keys; otherwise a second call asks for the chain
+-- past the offset less what the pool has, without the outputs that the
+-- pool spends. Both read the state that the request took, so they are one
+-- state; an entry that changed between them has the request answered
+-- again. Until 3.0.0 the script sent the whole list of the chain up to
+-- the page, half a megabyte at the last page of a key of 5,000 addresses.
+listed ::
+  -- | the order of an item of the pool among the others: its score and
+  -- its bytes, as Redis orders the lists of an entry
+  (a -> (Int64, ByteString)) ->
+  -- | the items of the pool, from what the pool has at the addresses
+  ([(ByteString, ByteString, [L.Posting])] -> [a]) ->
+  -- | what of the chain the pool leaves out of the list, from the same
+  ([(ByteString, ByteString, [L.Posting])] -> [ByteString]) ->
+  -- | an item of the chain, from its rows
+  ([ByteString] -> Maybe a) ->
+  -- | how many rows an item of the chain has
+  Int ->
+  -- | the bytes of the start of a page in the pool, for its transaction
+  (TxHash -> ByteString) ->
+  From ->
+  Limits ->
+  -- | ask the script: whether again, how many of the chain to skip and to
+  -- give, and what to leave out
+  (Bool -> Int -> Int -> [ByteString] -> IO (Cached [ByteString])) ->
+  IO (Cached (ByteString, [a]))
+listed order items hidden chain width bytes from limits asked =
+  asked False offset limit [] >>= \case
+    Hit (v : rows)
+      | Just (pooled, rest) <- pooledAddresses rows,
+        Just chained <- mapM chain (groups width rest) ->
+          if null pooled
+            then return (Hit (v, page chained))
+            else do
+              let mine = filter fresh (sortOn order (items pooled))
+                  p = length mine
+                  skip = max 0 (offset - p)
+                  needed = offset + limit - p - skip
+              if limit > 0 && needed <= 0
+                then return (Hit (v, page (drop offset mine)))
+                else again v mine skip <$> asked True skip (if limit == 0 then 0 else needed) (hidden pooled)
+    Hit _ -> return Miss
+    Miss -> return Miss
+    Moved -> return Moved
+    MissTooLarge n -> return (MissTooLarge n)
+  where
+    offset = fromIntegral limits.offset
+    limit = fromIntegral limits.limit
+    page = if limit == 0 then id else take limit
+    fresh = case from of
+      Top -> const True
+      InMempool time h -> \x -> order x >= (score (MemRef time), bytes h)
+      InChain _ -> const False
+    -- the second call, which must read the same version of the entry
+    again v mine skip = \case
+      Hit (v' : rows)
+        | v' /= v -> Moved
+        | Just ([], rest) <- pooledAddresses rows,
+          Just chained <- mapM chain (groups width rest) ->
+            Hit (v, page (drop (offset - skip) (mine <> chained)))
+      Hit _ -> Miss
+      Miss -> Miss
+      Moved -> Moved
+      MissTooLarge n -> MissTooLarge n
+
+-- | What a page asks the script for, after where it starts: whether again,
+-- how many of the chain to skip and to give, and what to leave out.
+listArgs :: Bool -> Int -> Int -> [ByteString] -> [ByteString]
+listArgs second skip many out = [if second then "again" else "first", num skip, num many] <> out
 
 -- | A page of the transactions of a cached key, newest first, from where
 -- the page starts, given the numbers of addresses that the caller has for
@@ -342,73 +485,135 @@ window igap gap rows
 cachedTxs ::
   Connection ->
   FleetKeys ->
-  ByteString ->
+  Cleared ->
+  Pin ->
   XPubSpec ->
   (Int, Int) ->
   From ->
   Limits ->
   IO (Cached (ByteString, [TxRef]))
-cachedTxs conn keys tip spec (n0, n1) from limits =
-  ask conn keys "txs" (who <> place from encode <> [num limits.offset, num limits.limit]) <&> \case
-    Hit (v : rows) -> Hit (v, refs rows)
-    Hit [] -> Miss
-    Miss -> Miss
-    Moved -> Moved
+cachedTxs = cachedTxsWith (return ())
+
+-- | 'cachedTxs', running an action before the second call of a page, as
+-- 'cachedUnspentsWith' does.
+cachedTxsWith ::
+  IO () ->
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  Pin ->
+  XPubSpec ->
+  (Int, Int) ->
+  From ->
+  Limits ->
+  IO (Cached (ByteString, [TxRef]))
+cachedTxsWith between conn keys cleared pin spec (n0, n1) from limits =
+  listed order pooled (const []) chain 2 encode from limits $ \second skip many out -> do
+    when second between
+    ask conn keys cleared pin "txs" (who <> place from encode <> listArgs second skip many out)
   where
-    who = [tip, xpubId spec, num n0, num n1]
-    refs rows =
-      [ TxRef {block = position s, txid = h}
-      | [m, sc] <- groups 2 rows,
-        Right h <- [decode m],
-        Just s <- [integer sc]
+    who = [xpubId spec, num n0, num n1]
+    order t = (score t.block, encode t.txid)
+    pooled hits = map snd (HashMap.toList (HashMap.fromList (concatMap refs hits)))
+    refs (_, _, postings) =
+      [ (p.txid, TxRef {block = MemRef p.time, txid = h})
+      | p <- postings,
+        Right h <- [decode p.txid]
       ]
+    chain = \case
+      [m, sc] -> TxRef <$> (position <$> integer sc) <*> either (const Nothing) Just (decode m)
+      _ -> Nothing
 
 -- | A page of the unspent outputs of a cached key, newest first, each with
--- where its address is in the key ('paths').
+-- where its address is in the key, given the numbers of addresses that the
+-- caller has for the key ('sizes').
 cachedUnspents ::
   Connection ->
   FleetKeys ->
-  ByteString ->
+  Cleared ->
+  Pin ->
   XPubSpec ->
-  Entry ->
+  (Int, Int) ->
   From ->
   Limits ->
   IO (Cached (ByteString, [XPubUnspent]))
-cachedUnspents conn keys tip spec e from limits =
-  ask conn keys "outs" (who <> place from first <> [num limits.offset, num limits.limit]) <&> \case
-    Hit (v : rows) -> maybe Miss (Hit . (v,)) (mapM output (groups 3 rows))
-    Hit [] -> Miss
-    Miss -> Miss
-    Moved -> Moved
+cachedUnspents = cachedUnspentsWith (return ())
+
+-- | 'cachedUnspents', running an action before the second call of a page,
+-- when there is one: the tests change the entry there, to see that the
+-- page is then 'Moved' and not made of two states.
+cachedUnspentsWith ::
+  IO () ->
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  Pin ->
+  XPubSpec ->
+  (Int, Int) ->
+  From ->
+  Limits ->
+  IO (Cached (ByteString, [XPubUnspent]))
+cachedUnspentsWith between conn keys cleared pin spec (n0, n1) from limits =
+  listed order pooled spentHere output 4 first from limits $ \second skip many out -> do
+    when second between
+    ask conn keys cleared pin "outs" (who <> place from first <> listArgs second skip many out)
   where
-    (n0, n1) = e.sizes
-    who = [tip, xpubId spec, num n0, num n1]
+    who = [xpubId spec, num n0, num n1]
+    order x = (score x.unspent.block, encode x.unspent.outpoint)
     -- the outputs of the transaction that a page starts at come first
     -- among those of its second
     first h = encode (OutPoint h 0)
-    output [o, sc, kept] = do
-      outpoint <- either (const Nothing) Just (decode o)
-      s <- integer sc
-      let (value, more) = C.break (== ' ') kept
-          (size, rest) = C.break (== ' ') (B.drop 1 more)
-          (a, script) = B.splitAt (number size) (B.drop 1 rest)
-      address <- either (const Nothing) Just (decode a)
-      path <- HashMap.lookup address e.paths
-      return
-        XPubUnspent
+    -- the outputs that the pool spends at the addresses: what spends an
+    -- output spends from its address, so its posting is there
+    spentHere hits = [o | (_, _, postings) <- hits, p <- postings, PoolSpends _ o _ <- p.entries]
+    -- what the pool pays to each address and does not spend: what spends
+    -- an output of an address spends from it, so its posting is there
+    pooled hits =
+      [ XPubUnspent
           { path,
-            unspent = Unspent {block = position s, outpoint, value = number value, script, address = Just address}
+            unspent = Unspent {block = MemRef time, outpoint, value, script = pk, address = Just address}
           }
-    output _ = Nothing
+      | (a, kept, postings) <- hits,
+        Just (address, path) <- [pathOf a kept],
+        (time, o, value, pk, False) <- L.paidOutputs postings,
+        Right outpoint <- [decode o]
+      ]
+    output = \case
+      [o, sc, kept, at] -> do
+        outpoint <- either (const Nothing) Just (decode o)
+        s <- integer sc
+        let (value, more) = C.break (== ' ') kept
+            (size, rest) = C.break (== ' ') (B.drop 1 more)
+            (a, pk) = B.splitAt (number size) (B.drop 1 rest)
+        (address, path) <- pathOf a at
+        return
+          XPubUnspent
+            { path,
+              unspent =
+                Unspent {block = position s, outpoint, value = number value, script = pk, address = Just address}
+            }
+      _ -> Nothing
 
--- | The number of transactions of a cached key.
-cachedCount :: Connection -> FleetKeys -> ByteString -> XPubSpec -> (Int, Int) -> IO (Cached (ByteString, Word32))
-cachedCount conn keys tip spec (n0, n1) =
-  ask conn keys "count" [tip, xpubId spec, num n0, num n1] <&> \case
-    Hit [v, n] -> Hit (v, number n)
+-- | The number of transactions of a cached key: those of the chain, and
+-- those of the pool at the version of the request.
+cachedCount ::
+  Connection ->
+  FleetKeys ->
+  Cleared ->
+  Pin ->
+  XPubSpec ->
+  (Int, Int) ->
+  IO (Cached (ByteString, Word32))
+cachedCount conn keys cleared pin spec (n0, n1) =
+  ask conn keys cleared pin "count" [xpubId spec, num n0, num n1] <&> \case
+    Hit (v : rows)
+      | Just (pooled, [n]) <- pooledAddresses rows ->
+          let mine = Set.size (Set.fromList [p.txid | (_, _, ps) <- pooled, p <- ps])
+           in Hit (v, number n + fromIntegral mine)
     Hit _ -> Miss
     Miss -> Miss
     Moved -> Moved
+    MissTooLarge n -> MissTooLarge n
 
 -- | Where a page starts, as the arguments of the script, given the bytes
 -- that the members of the score of a transaction are to be no smaller
@@ -422,25 +627,29 @@ place from bytes = case from of
 -- | Ask the script something that it answers with rows.
 --
 -- An entry that a move of the tip is writing ('cachePieces') is read when
--- the move is done: the read waits a few milliseconds at a time, for two
--- seconds at most, and then says that the tip moved, which has the request
--- answered again.
-ask :: Connection -> FleetKeys -> ByteString -> [ByteString] -> IO (Cached [ByteString])
-ask conn keys what args = go (400 :: Int)
+-- the move is done: the read waits for the end of a move to be announced
+-- ('Haskoin.Store.Fleet.Redis.awaitCleared'), and asks again, for two
+-- seconds at most ('markedWait'), and then says that the tip moved, which
+-- has the request answered again. The count of announcements is read
+-- before each look, so one that comes between the look and the wait ends
+-- the wait at once.
+ask :: Connection -> FleetKeys -> Cleared -> Pin -> ByteString -> [ByteString] -> IO (Cached [ByteString])
+ask conn keys cleared pin what args = do
+  deadline <- (+ markedWait) <$> micros
+  go deadline
   where
-    go tries =
-      run conn (evalScript xpubScript [] (what : keys.prefix : "32" : args)) >>= \case
-        "ok" : rows -> return (Hit rows)
+    go deadline = do
+      heard <- clearedCount cleared
+      pinned pin (\state -> run conn (evalScript xpubScript [] (what : keys.prefix : "32" : state <> args))) >>= \case
+        "hit" : rows -> return (Hit rows)
         ["miss"] -> return Miss
-        ["raced"] -> return Moved
-        ["marked"]
-          | tries > 0 -> threadDelay 5000 >> go (tries - 1)
-          | otherwise -> return Moved
-        -- the entry has transactions that a move of the tip marked as
-        -- leaving the pool: they are taken out, and it is read again
-        "leaving" : ts
-          | tries > 0 -> insist conn (P.takeOut (P.poolKeys keys.prefix 32) ts) >> go (tries - 1)
-          | otherwise -> return Moved
+        ["miss", n] -> return (MissTooLarge (number n))
+        ["moved"] -> return Moved
+        ["marked"] -> do
+          left <- subtract <$> micros <*> pure deadline
+          if left <= 0
+            then return Moved
+            else awaitCleared cleared heard left >> go deadline
         other -> fail ("Unexpected answer of the xpub script: " <> show (take 1 other))
 
 -------------------------------------------------------------------------------
@@ -458,6 +667,10 @@ data Built
   | -- | a move of the tip is under way: the build is to be tried again
     -- when it is done
     Busy
+  | -- | the entry would take more than the whole cache may
+    -- ('Haskoin.Store.Fleet.XPub.Decide.entryBytes'), with this many bytes
+    -- of addresses that it lacked: it is not cached
+    TooLarge !Integer
   deriving (Eq, Show)
 
 -- | The numbers of addresses that the cache has for a key in each of its
@@ -473,8 +686,10 @@ cacheDrop :: Connection -> FleetKeys -> XPubSpec -> IO ()
 cacheDrop conn keys spec = insist conn (X.drop (X.cacheKeys keys.prefix) (xpubId spec))
 
 -- | Build the entry of a key, or add to it the addresses that the key has
--- gained: given the tip that the fleet is at, the database as it was at
--- that block, and the pool. A build is for a request that missed, and is a
+-- gained, or say that it would take more than the whole cache may and
+-- remember that ('Haskoin.Store.Fleet.XPub.Decide.refuse'): given the
+-- tip that the fleet is at, the database as it was at that block, and the
+-- pool. A build is for a request that missed, and is a
 -- use of the key: its priority in the cache becomes the level plus what the
 -- entry cost to read, its addresses, transactions and outputs at the
 -- prices of 'Haskoin.Store.XPub.indexCost', added up over its writes.
@@ -489,9 +704,11 @@ cacheDrop conn keys spec = insist conn (X.drop (X.cacheKeys keys.prefix) (xpubId
 --
 -- Each write is taken only while the fleet tip, the block of the cache
 -- and the addresses of the entry are what this store found.
-cacheBuild :: Connection -> FleetKeys -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO Built
-cacheBuild conn keys tip r pool spec = do
-  bals <- (pooledRead r pool).xPubBals spec >>= lookahead r pool spec
+cacheBuild :: Connection -> FleetKeys -> Integer -> ByteString -> DatabaseReader -> PoolReads -> XPubSpec -> IO Built
+cacheBuild conn keys limit tip r pool spec = do
+  let pooled = pooledRead r pool
+      chain = pooledRead r emptyPool
+  bals <- pooled.xPubBals spec >>= lookahead r pool spec
   let wanted m = [b | b@XPubBal {path = m' : _} <- bals, m' == m]
       (w0, w1) = (length (wanted 0), length (wanted 1))
   (h0, h1) <- cacheHave conn keys spec
@@ -500,12 +717,21 @@ cacheBuild conn keys tip r pool spec = do
       then cacheDrop conn keys spec >> return (0, 0)
       else return (h0, h1)
   let new = drop n0 (wanted 0) <> drop n1 (wanted 1)
-  go (n0, n1) 0 =<< mapM chainOf new
+  read' <- mapM (chainOf chain) new
+  -- a new entry that would take more than the whole cache may is not
+  -- written at all; one that grows past it is dropped by its write
+  let whole =
+        X.entryBytes
+          (toInteger (length read'))
+          (toInteger (sum [length txs | (_, _, txs, _) <- read']))
+          (toInteger (sum [length outs | (_, _, _, outs) <- read']))
+  if (n0, n1) == (0, 0) && whole > limit
+    then TooLarge whole <$ transact conn 5 (X.refuse (X.cacheKeys keys.prefix) (xpubId spec) whole)
+    else go whole (n0, n1) 0 read'
   where
-    chain = pooledRead r emptyPool
-    chainOf b = do
+    chainOf chain b = do
       let a = b.balance.address
-      bal <- Q.getBalance r a
+      bal <- chain.getBalance a
       txs <- chain.getAddressTxs a def
       outs <- chain.getAddressUnspents a def
       return (b, bal, txs, outs)
@@ -515,8 +741,8 @@ cacheBuild conn keys tip r pool spec = do
     batch room (x : xs)
       | room <= 0 = ([], x : xs)
       | otherwise = let (now', later) = batch (room - weight x) xs in (x : now', later)
-    go _ added [] = return (Built added)
-    go (n0, n1) added todo = do
+    go _ _ added [] = return (Built added)
+    go whole (n0, n1) added todo = do
       let (now', later) = batch chunk todo
           cost =
             indexCost
@@ -534,12 +760,14 @@ cacheBuild conn keys tip r pool spec = do
               (xpubId spec)
               (toInteger n0, toInteger n1)
               (toInteger cost)
+              limit
               additions
       -- one that other stores change the ground of five times is given up,
       -- as one that found the entry changed
       transact conn 5 step >>= \case
-        Just X.StepAdded -> go (n0 + count 0, n1 + count 1) (added + length now') later
+        Just X.StepAdded -> go whole (n0 + count 0, n1 + count 1) (added + length now') later
         Just X.StepBusy -> return Busy
+        Just X.StepTooLarge -> return (TooLarge whole)
         _ -> return Abandoned
     address (b, bal, txs, outs) =
       X.Addition
@@ -558,8 +786,9 @@ cacheBuild conn keys tip r pool spec = do
 -- each chain, the next gap's worth of addresses after them, up to the first
 -- that is used. Those are indexed with the others, so that a payment in the
 -- pool to one of them is in the entry at once, and the entry still answers
--- when the payment moves the gap ('window'). A used address past the gap
--- is not one that the key has, and stops the lookahead.
+-- when the payment moves the gap (the scan of a read, in @xpub.lua@). A
+-- used address past the gap is not one that the key has, and stops the
+-- lookahead.
 lookahead :: DatabaseReader -> PoolReads -> XPubSpec -> [XPubBal] -> IO [XPubBal]
 lookahead r pool spec bals = do
   Derived ext chg <- derivedAddrs r spec
@@ -635,7 +864,7 @@ data Begun
   deriving (Eq, Show)
 
 -- | Begin a move of the tip with the cache, under a token, from the tip
--- that the store saw: from here until the commit ('fleetCommit' in
+-- that the store saw: from here until the commit (@fleetCommitTelling@ in
 -- "Haskoin.Store.Fleet.Redis") or 'cacheAbort', builds wait, so that every
 -- entry is either one that the move brings along or one built after it. A
 -- move whose store said nothing for ten seconds ('cacheBeat') is aborted
@@ -659,18 +888,21 @@ cacheBeat conn keys token = fromMaybe False <$> transact conn 3 (X.beat (X.cache
 
 -- | End a move of the cache that will not be committed, dropping the
 -- entries that its pieces wrote, to be built again.
+--
+-- The end of the move is announced ('Haskoin.Store.Fleet.Redis.announceCleared').
 cacheAbort :: Connection -> FleetKeys -> ByteString -> IO ()
-cacheAbort conn keys token = insist conn (X.abort (X.cacheKeys keys.prefix) token)
+cacheAbort conn keys token = do
+  insist conn (X.abort (X.cacheKeys keys.prefix) token)
+  announceCleared conn keys
 
 -- | What a move of the tip does to the chain's layer of an address that
 -- entries have: its balance in the chain at the new tip, the transactions
--- of the abandoned blocks that touch it, those of the new blocks with
--- where they are, and, of the outputs that either touches, those that are
--- not unspent in the chain at the new tip and those that are.
+-- of the new blocks that touch it with where they are, and, of the
+-- outputs that they touch, those that are not unspent in the chain at the
+-- new tip and those that are.
 data AddressMove = AddressMove
   { address :: !Address,
     balance :: !(Maybe Balance),
-    abandoned :: ![TxHash],
     added :: ![(TxHash, BlockRef)],
     gone :: ![OutPoint],
     unspent :: ![Unspent]
@@ -678,37 +910,29 @@ data AddressMove = AddressMove
   deriving (Eq, Show)
 
 -- | What a move of the tip does at the addresses that entries have, worked
--- out from the view of the database at the new tip, the transactions of
--- the abandoned blocks as the view at the old tip had them, and those of
--- the new blocks, both in the order of their blocks.
+-- out from the view of the database at the new tip and the transactions
+-- of the new blocks, in the order of their blocks. A move over a way that
+-- abandons blocks empties the cache instead
+-- ('Haskoin.Store.Fleet.Pool.Decide.TooLong').
 --
--- = Undone address by address
---
--- A reorganisation is undone at each address as it was done: the
--- transactions of the abandoned blocks come out, the new ones go in, and
--- every output that either touches is looked up at the new tip, so that
--- what the abandoned blocks paid goes, what they spent comes back unless
--- the new blocks spend it, and what the new blocks pay and do not spend
--- comes in. The balance is read at the new tip. Nothing else of an entry
--- changes, so no entry has to be emptied or built again.
-tipMoves :: Connection -> FleetKeys -> DatabaseReader -> [TxData] -> [TxData] -> IO [AddressMove]
-tipMoves conn keys r old new = do
-  let undone = blockChanges r.net old
-      done = blockChanges r.net new
-      touched = HashMap.keys (HashMap.union (() <$ undone) (() <$ done))
+-- The new transactions go in, and every output that they touch is looked
+-- up at the new tip, so that what they pay and do not spend comes in, and
+-- what they spend goes. The balance is read at the new tip. Nothing else
+-- of an entry changes, so no entry has to be emptied or built again.
+tipMoves :: Connection -> FleetKeys -> DatabaseReader -> [TxData] -> IO [AddressMove]
+tipMoves conn keys r new = do
+  let done = blockChanges r.net new
+      touched = HashMap.keys done
   flags <- cacheTracked conn keys touched
   forM [a | (a, True) <- zip touched flags] $ \a -> do
-    let none = AddressChange [] [] []
-        u = HashMap.lookupDefault none a undone
-        d = HashMap.lookupDefault none a done
-        outs = nub' ([p | (p, _, _, _) <- u.paid <> d.paid] <> u.spent <> d.spent)
+    let d = HashMap.lookupDefault (AddressChange [] [] []) a done
+        outs = nub' ([p | (p, _, _, _) <- d.paid] <> d.spent)
     bal <- Q.getBalance r a
     found <- forM outs $ \p -> (p,) <$> Q.getUnspent r p
     return
       AddressMove
         { address = a,
           balance = bal,
-          abandoned = map fst u.txs,
           added = d.txs,
           gone = [p | (p, Nothing) <- found],
           unspent = [x | (_, Just x) <- found]
@@ -732,7 +956,7 @@ cachePieces conn keys token seen = go
       transact conn 5 written >>= \case
         Just True -> go later
         _ -> return False
-    weight x = 1 + length x.abandoned + length x.added + length x.gone + length x.unspent
+    weight x = 1 + length x.added + length x.gone + length x.unspent
     batch _ [] = ([], [])
     batch room (x : xs)
       | room <= 0 = ([], x : xs)
@@ -741,20 +965,26 @@ cachePieces conn keys token seen = go
       X.Piece
         { address = encode x.address,
           balance = maybe "" encode (x.balance >>= real),
-          abandoned = map encode x.abandoned,
           added = [(encode h, fromIntegral (score ref)) | (h, ref) <- x.added],
           gone = map encode x.gone,
           unspent = [(encode o.outpoint, fromIntegral (score o.block), num o.value, o.script) | o <- x.unspent]
         }
     real b = if nullBalance b then Nothing else Just b
 
--- | Delete entries past so many by GreedyDual, those of the lowest priority
--- first, raising the level to each ('Haskoin.Store.Fleet.XPub.Decide.evict').
--- A use of an entry gave it the level plus its cost, so a large key
--- outlives small ones used as recently, and any key goes once it is not
--- used for long enough. Says how many it deleted.
-cacheEvict :: Connection -> FleetKeys -> Int -> IO Int
-cacheEvict conn keys most = fromInteger <$> insist conn (X.evict (X.cacheKeys keys.prefix) most)
+-- | Delete entries past so many, or past so many bytes between them, by
+-- GreedyDual, those of the lowest priority first, raising the level to
+-- each ('Haskoin.Store.Fleet.XPub.Decide.evict'). A use of an entry gave
+-- it the level plus its cost, so a large key outlives small ones used as
+-- recently, and any key goes once it is not used for long enough. Says
+-- how many it deleted.
+cacheEvict :: Connection -> FleetKeys -> Int -> Integer -> IO Int
+cacheEvict conn keys most limit = fromInteger <$> insist conn (X.evict (X.cacheKeys keys.prefix) most limit)
+
+-- | Empty a cache that stores before this version built, whose entries
+-- have no size ('Haskoin.Store.Fleet.XPub.Decide.sized'), once, as a
+-- store starts: whether it did.
+cacheSized :: Connection -> FleetKeys -> IO Bool
+cacheSized conn keys = insist conn (X.sized (X.cacheKeys keys.prefix))
 
 -- | How large the cache is: the number of its entries, one for each
 -- extended public key, and the number of addresses that they have between
@@ -773,8 +1003,11 @@ cacheSize conn keys =
 num :: (Show a) => a -> ByteString
 num = C.pack . show
 
+-- | A number of an answer of the script, which never gives another.
 number :: (Num a) => ByteString -> a
-number = maybe 0 (fromInteger . fst) . C.readInteger
+number b = case C.readInteger b of
+  Just (x, "") -> fromInteger x
+  _ -> error ("Not a number in an answer of the xpub script: " <> show b)
 
 -- | A score as Redis prints it: a whole number, which every score of an
 -- entry is, or, should Redis ever print a large one that way, a number in
@@ -804,5 +1037,6 @@ run conn f =
 -- takes and gives. What writes the cache is
 -- "Haskoin.Store.Fleet.XPub.Decide".
 xpubScript :: Script
-xpubScript = script (greedyLua <> $(makeRelativeToProject "src/Haskoin/Store/Fleet/lua/xpub.lua" >>= embedFile))
+xpubScript =
+  script (greedyLua <> poolLua <> $(makeRelativeToProject "src/Haskoin/Store/Fleet/lua/xpub.lua" >>= embedFile))
 {-# NOINLINE xpubScript #-}

@@ -50,16 +50,13 @@
 -- late, it let several stores read the same xpub for requests that came at
 -- the same time.
 --
--- Every store is a member of a fleet and takes its locks in Redis. The
--- tests of the indexer use 'noLock', which always gives the lock.
+-- Every store is a member of a fleet and takes its locks in Redis.
 module Haskoin.Store.XPub.Lock
   ( Lock (..),
     Taken (..),
-    noLock,
     LockConfig (..),
     defaultLockConfig,
     redisLock,
-    lockKey,
   )
 where
 
@@ -101,17 +98,6 @@ data Taken
     -- microseconds, zero or less if it is late
     Held !Int
   deriving (Eq, Show)
-
--- | A lock that is always given, never held by another: for the tests.
-noLock :: Lock k
-noLock =
-  Lock
-    { acquire = \_ _ -> return Took,
-      renew = \_ -> return 0,
-      release = \_ -> return (),
-      holder = \_ -> return Nothing,
-      every = 10000000
-    }
 
 -- | Settings of the lock in Redis.
 data LockConfig = LockConfig
