@@ -1,14 +1,13 @@
 -- | How long a full block takes to import, in stages with its reads made
--- ahead, and with every read made when the rules come to it.
+-- ahead.
 --
 -- > haskoin-store-bench import [OUTPUTS [TXS [BLOCKS [CACHE_MIB [DIR]]]]] +RTS -N4
 --
 -- It builds a regtest database with OUTPUTS unspent outputs (a million by
 -- default) over half as many addresses, with the rules of the store,
--- closes it so that RocksDB writes it all to table files, and makes two
--- copies. It then imports the same blocks of TXS transactions (3,500) into
--- each: into one with 'importBlock' and no read cache ('withoutReadCache'),
--- which reads every key when the rules ask for it; and into the other with 'importBlock' as the store runs it.
+-- closes it so that RocksDB writes it all to table files. It then imports
+-- blocks of TXS transactions (3,500) into it with 'importBlock' as the
+-- store runs it.
 --
 -- BLOCKS blocks (5) of two kinds are imported, in this order: blocks whose
 -- inputs spend outputs spread over the set, and blocks of chains
@@ -51,12 +50,12 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.HashSet qualified as HashSet
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find)
-import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
 import Data.Word (Word64)
 import Haskoin
-import Haskoin.Node (LogLevel (..), Logger (..))
+import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
 import Haskoin.Store.Data (BlockData (..))
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
@@ -68,15 +67,12 @@ import Haskoin.Store.Database.Writer
     BlockTimes (..),
     ReadTimes (..),
     Writer,
-    noReads,
-    runWriter,
     runWriterReport,
     stopwatch,
-    withoutReadCache,
   )
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory, withTempDirectory)
 import Haskoin.Store.Logic (importBlock, initBest)
-import System.Directory (copyFile, createDirectory, listDirectory)
+import System.Directory (createDirectory)
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
@@ -120,14 +116,11 @@ run plan dir = do
   printf "cores used: %d\n" cores
   printf "building a database with %d unspent outputs at %d addresses\n" plan.outputs (addresses plan)
   hFlush stdout
-  let before = dir </> "before"
-      after = dir </> "after"
-  createDirectory before
-  (tip, took) <- stopwatch (build plan before)
+  let base = dir </> "base"
+  createDirectory base
+  (tip, took) <- stopwatch (build plan base)
   printf "built in %.1f s\n" took
-  copyDirectory before after
-  -- the blocks to measure, the same for both databases, each kind with
-  -- outputs of the set of its own
+  -- the blocks to measure, each kind with outputs of the set of its own
   let n = plan.blocks
       (tip1, empty) = measured plan Spread tip 0 n
       (tip2, emptyChained) = measured plan Chained tip1 n n
@@ -142,25 +135,15 @@ run plan dir = do
       (insideOf blocks)
   putStrLn ""
   hFlush stdout
-  (old, oldBest) <- open plan before $ \db -> do
-    a <- mapM (measure db plain) empty
-    b <- mapM (measure db plain) emptyChained
-    ((a, b),) <$> Q.getBestBlock db
-  (new, newBest) <- open plan after $ \db -> do
+  ((spread, chained), best) <- open plan base $ \db -> do
     a <- mapM (measure db importBlock) empty
     b <- mapM (measure db importBlock) emptyChained
     ((a, b),) <$> Q.getBestBlock db
-  when (oldBest /= newBest || oldBest /= Just (headerHash (fst tip2))) $
-    fail "the two databases did not end at the last block"
-  let (oldEmpty, oldEmptyChained) = old
-      (newEmpty, newEmptyChained) = new
-  report "outputs spread over the set" oldEmpty newEmpty
-  report
-    "a block of chains: three inputs in four spend an output of the block"
-    oldEmptyChained
-    newEmptyChained
+  when (best /= Just (headerHash (fst tip2))) $
+    fail "the database did not end at the last block"
+  report "outputs spread over the set" spread
+  report "a block of chains: three inputs in four spend an output of the block" chained
   where
-    plain w = importBlock (withoutReadCache w)
     inputsOf bs = sum [length tx.inputs | (b, _) <- take 1 bs, tx <- b.txs]
     outputsOf bs = sum [length tx.outputs | (b, _) <- take 1 bs, tx <- b.txs]
     -- inputs of the first block that spend an output of the block itself
@@ -174,44 +157,38 @@ run plan dir = do
           i.outpoint.hash `HashSet.member` made
         ]
 
--- | Print the mean time of a block, before and after, and the stages.
-report :: String -> [(BlockTimes, BatchReport)] -> [(BlockTimes, BatchReport)] -> IO ()
-report title before after = do
-  let batches = map snd after
+-- | Print the mean time of a block, and of its stages.
+report :: String -> [(BlockTimes, BatchReport)] -> IO ()
+report title results = do
+  let batches = map snd results
       average f = sum (map f batches) `div` max 1 (length batches)
-  when (map ((.operations) . snd) before /= map (.operations) batches) $
-    fail "the two imports did not write the same number of keys"
-  printf "%s (milliseconds a block, mean of %d)\n" title (length new)
+  printf "%s (milliseconds a block, mean of %d)\n" title (length times)
   printf "  one batch a block: %d keys set or deleted, %d bytes\n" (average (.operations)) (average (.bytes))
-  printf "  %-40s %10s %10s\n" ("" :: String) ("no cache" :: String) ("in stages" :: String)
   line "prepare" (.prepare)
   line "read ahead" (.prefetch)
   line "  unspent outputs" (.reads.unspentReads)
-  line "  groups of spenders" (.reads.spenderReads)
-  line "  balances" (.reads.balanceReads)
-  line "apply the rules (no cache: reads too)" (.apply)
+  line "apply the rules" (.apply)
   line "write the batch" (.write)
   line "whole block" total
-  printf "  %-40s %20.1fx\n\n" ("faster by" :: String) (mean total old / mean total new)
+  putStrLn ""
   hFlush stdout
   where
-    old = map fst before
-    new = map fst after
+    times = map fst results
     total t = t.prepare + t.prefetch + t.apply + t.write
-    mean f ts = 1000 * sum (map f ts) / fromIntegral (max 1 (length ts))
+    mean f = 1000 * sum (map f times) / fromIntegral (max 1 (length times))
     line :: String -> (BlockTimes -> Double) -> IO ()
-    line name f = printf "  %-40s %10.1f %10.1f\n" name (mean f old) (mean f new)
+    line name f = printf "  %-40s %10.1f\n" name (mean f)
 
 -- | Open a database as the store does, with a block cache of the size of
 -- the plan and Bloom filters.
 open :: Plan -> FilePath -> (DatabaseReader -> IO a) -> IO a
-open plan dir = withLayeredReader net 20 32 dir True Nothing Nothing Nothing Nothing (Just plan.cache) Nothing
+open plan dir = withLayeredReader net 32 dir (Just plan.cache) Nothing
 
 -- | Import a block and say how long each stage took.
 measure ::
   DatabaseReader ->
-  (Writer -> Block -> BlockNode -> IO (BlockData, [a])) ->
-  (Block, BlockNode) ->
+  (Writer -> Block -> Store.BlockNode -> IO (BlockData, [a])) ->
+  (Block, Store.BlockNode) ->
   IO (BlockTimes, BatchReport)
 measure db rules (block, node) = do
   inside <- newIORef 0
@@ -221,17 +198,18 @@ measure db rules (block, node) = do
   applied <- readIORef inside
   return . (,batch) $ case batch.block of
     Just t -> t
-    Nothing -> BlockTimes {prepare = 0, prefetch = 0, reads = noReads, apply = applied, write = whole - applied}
+    Nothing ->
+      BlockTimes
+        { prepare = 0,
+          prefetch = 0,
+          reads = ReadTimes {unspentReads = 0},
+          apply = applied,
+          write = whole - applied
+        }
 
 chunks :: Int -> [a] -> [[a]]
 chunks _ [] = []
 chunks n xs = let (a, b) = splitAt n xs in a : chunks n b
-
-copyDirectory :: FilePath -> FilePath -> IO ()
-copyDirectory from to = do
-  createDirectory to
-  names <- listDirectory from
-  forM_ names $ \name -> copyFile (from </> name) (to </> name)
 
 -------------------------------------------------------------------------------
 -- The database to start from
@@ -297,7 +275,7 @@ spendable plan =
 -- last block.
 build :: Plan -> FilePath -> IO (BlockHeader, BlockHeight)
 build plan dir = open plan dir $ \db -> do
-  runWriter net db quiet initBest
+  void (runWriterReport net db quiet initBest)
   let first = mine net.genesisHeader 1 []
       go parent [] = return parent
       go (header, height) (txs : more) = do
@@ -307,20 +285,20 @@ build plan dir = open plan dir $ \db -> do
   add db first
   go (tipOf first) (chunks perBlock (funding plan))
   where
-    add db (block, node) = void (runWriter net db quiet (\w -> importBlock w block node))
+    add db (block, node) = void (runWriterReport net db quiet (\w -> importBlock w block node))
 
-tipOf :: (Block, BlockNode) -> (BlockHeader, BlockHeight)
+tipOf :: (Block, Store.BlockNode) -> (BlockHeader, BlockHeight)
 tipOf (block, node) = (block.header, node.height)
 
 -- | A block on a parent, with a coinbase in front of the transactions.
-mine :: BlockHeader -> BlockHeight -> [Tx] -> (Block, BlockNode)
-mine parent height txs = (Block header all', BlockNode header height 0 prev)
+mine :: BlockHeader -> BlockHeight -> [Tx] -> (Block, Store.BlockNode)
+mine parent height txs = (Block header all', Store.BlockNode header height 0)
   where
     prev = headerHash parent
     all' = coinbase height : txs
     merkle = either error id (buildMerkleRoot (map txHash all'))
     candidate = BlockHeader 0x20000000 prev merkle (parent.timestamp + 600) parent.bits
-    header = fromMaybe (error "no nonce") (find (isValidPOW net) (map candidate [0 ..]))
+    header = mineHeader candidate
 
 -------------------------------------------------------------------------------
 -- The blocks to measure
@@ -349,7 +327,7 @@ measured ::
   (BlockHeader, BlockHeight) ->
   Int ->
   Int ->
-  ((BlockHeader, BlockHeight), [(Block, BlockNode)])
+  ((BlockHeader, BlockHeight), [(Block, Store.BlockNode)])
 measured plan shape tip done count = foldl' step (tip, []) [done .. done + count - 1]
   where
     coins = spendable plan

@@ -10,13 +10,13 @@
 --
 -- Interfaces shared by every part of the store.
 --
--- 'StoreRead' is the queries that the web server asks about blocks,
+-- t'StoreRead' is the queries that the web server asks about blocks,
 -- transactions, addresses and extended public keys, as a record of functions
 -- in 'IO': "Haskoin.Store.Database.Query.Pooled" gives them for the RocksDB
 -- database with the fleet's pool on top, and the web server puts the cache
 -- of xpubs in front of some.
 --
--- This module also has helpers for pagination ('Limits'), for deriving
+-- This module also has helpers for pagination (the type t'Limits'), for deriving
 -- addresses from extended public keys ('scanXPubBals'), for the order of
 -- transactions and outputs ('txRefKey', 'unspentKey'), and for merging sorted
 -- streams.
@@ -29,36 +29,38 @@
 -- it saw: the store seeks straight to it, and new arrivals do not move the page.
 module Haskoin.Store.Common
   ( Limits (..),
+    Limit,
+    DeriveAddr,
     Start (..),
     StoreRead (..),
     StoreEvent (..),
-    Replaced (..),
-    replacedKept,
-    getActiveBlock,
-    getActiveTxData,
     notDeleted,
     getDefaultBalance,
     getTransaction,
     getTransactions,
+    blockTxPieces,
+    blockBytePieces,
+    sharesCoinbaseId,
     getNumTransaction,
+    chainOf,
     blockAtOrAfter,
     blockAtOrBefore,
     blockAtOrAfterMTP,
     xPubSummary,
     deriveAddresses,
     deriveFunction,
+    networkDerive,
+    networkXPubSpec,
+    childKey,
+    xPubDerivable,
     scanXPubBals,
     txRefKey,
     unspentKey,
     deOffset,
-    applyLimits,
     applyLimitsC,
-    applyLimit,
-    applyLimitC,
     sortTxs,
     sortTxsWith,
     nub',
-    microseconds,
     streamThings,
     joinDescStreams,
     mergeDescGroups,
@@ -70,34 +72,29 @@ import Conduit
   ( ConduitT,
     await,
     dropC,
+    lift,
     mapC,
     sealConduitT,
     takeC,
     yield,
     ($$++),
   )
-import Control.Monad.Trans (lift)
+import Control.Exception (throwIO)
+import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Default (Default (..))
-import Data.Functor ((<&>))
 import Data.Graph qualified as G
 import Data.HashMap.Strict qualified as M
 import Data.HashSet qualified as H
 import Data.Hashable (Hashable)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
-import Data.Serialize (Serialize (..), encode)
-import Data.Time.Clock.System
-  ( getSystemTime,
-    systemNanoseconds,
-    systemSeconds,
-  )
+import Data.Serialize (encode)
 import Data.Word (Word32, Word64)
-import GHC.Generics (Generic)
 import Haskoin
-import Haskoin.Node (Chain, Peer, chainRunHeaders)
+import Haskoin.Store.ChainView (ChainHeader (..), ChainView (..), headerChainView)
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData (..),
@@ -119,9 +116,12 @@ import Haskoin.Store.Data
     toTransactionWithId,
     zeroBalance,
   )
+import Haskoin.Store.Web.Pieces (pieced)
 
--- | Function to derive the address at an index of an extended public key.
-type DeriveAddr = XPubKey -> KeyIndex -> Address
+-- | The address of one kind of an extended public key: of its own public
+-- key, which is the key of a child when the child is derived first
+-- ('childKey'). It cannot fail: the derivation, which can, is apart.
+type DeriveAddr = XPubKey -> Address
 
 -- | Number of items to skip.
 type Offset = Word32
@@ -191,6 +191,23 @@ data StoreRead = StoreRead
     -- 'getManyTxData' leaves them out. Nothing of them is decoded, and the
     -- spenders of their outputs are not read: this is for raw answers
     getManyTxBytes :: [TxHash] -> IO [Maybe ByteString],
+    -- | a block as the bytes of the network, as the block files of the
+    -- store hold it, if they do ("Haskoin.Store.BlockFiles"): one read,
+    -- for raw answers
+    getBlockBytes :: BlockHash -> IO (Maybe ByteString),
+    -- | the transactions of a block, in its order, in pieces of at most
+    -- the size given, each with how many hashes it has: what 'pieced'
+    -- gives, for an answer written as it is read
+    -- ("Haskoin.Store.Web.Pieces"). A piece leaves out what
+    -- 'getTransactions' leaves out. The outer action does what has to
+    -- be done before the first piece: the one read of the whole block
+    -- from the node's files ('blockTxPieces' says when a store reads by
+    -- key)
+    getBlockTransactions :: Int -> BlockData -> IO [(Int, IO [Transaction])],
+    -- | the transactions of a block as stored, in the format of the
+    -- network, in pieces as 'getBlockTransactions' has them, each
+    -- leaving out what 'getManyTxBytes' leaves out
+    getBlockTxBytes :: Int -> BlockData -> IO [(Int, IO [ByteString])],
     -- | transaction input that spends an output, if it is spent
     getSpender :: OutPoint -> IO (Maybe Spender),
     -- | balance of an address, or 'Nothing' if it was never used
@@ -200,7 +217,7 @@ data StoreRead = StoreRead
     -- | whole mempool, newest first
     getMempool :: IO [(UnixTime, TxHash)],
     -- | page of the mempool, newest first, from the offset and limit of the
-    -- 'Limits'; its start is ignored
+    -- t'Limits'; its start is ignored
     getMempoolPage :: Limits -> IO [(UnixTime, TxHash)],
     -- | transactions involving any of the addresses, newest first, without
     -- duplicates
@@ -241,59 +258,18 @@ data StoreRead = StoreRead
     getAddressesTxCount :: [Address] -> IO Word32,
     -- | the token balances of an address, one per category (CashTokens)
     getAddressTokens :: Address -> IO [TokenBalance],
-    -- | the holders of a category, one token balance per address
-    getTokenHolders :: TxHash -> Limits -> IO [TokenBalance],
+    -- | the holders of a category now, one token balance per address, in
+    -- the order of the addresses' bytes: those that hold fungible tokens
+    -- or a non-fungible token of it, in the chain or in the mempool. The
+    -- offset and the limit count holders. It reads at most so many records
+    -- of the chain, which keeps one for every address that ever held the
+    -- category: 'Nothing' if the page needs more
+    getTokenHolders :: TxHash -> Word32 -> Limits -> IO (Maybe [TokenBalance]),
     -- | transactions that moved tokens of a category, newest first
     getTokenTxs :: TxHash -> Limits -> IO [TxRef],
     -- | unspent outputs that hold tokens of a category, newest first
-    getTokenUnspents :: TxHash -> Limits -> IO [Unspent],
-    -- | what is kept of a transaction that a block of the main chain
-    -- replaced, if it did in the last 'replacedKept' blocks
-    getReplaced :: TxHash -> IO (Maybe Replaced)
+    getTokenUnspents :: TxHash -> Limits -> IO [Unspent]
   }
-
--- | What the store keeps of a mempool transaction that a block replaced:
--- the block confirmed a transaction that spends an output that it spent,
--- or that one of its unconfirmed ancestors spent.
---
--- The store keeps nothing else of a transaction that leaves the mempool
--- unconfirmed, and a wallet that asked for it got a 404, as for a
--- transaction that never was: it could not tell a payment that lost to
--- another from one that it mistyped. With this it is told which
--- transaction won, and in which block.
---
--- The pool that the stores of a fleet share keeps it as the tip moves past
--- the block, for 'replacedKept' blocks, the same for all of them
--- ("Haskoin.Store.Fleet.Pool".'Haskoin.Store.Fleet.Pool.advanceReplacing').
--- Stores before version 1.16.0 kept it with the chain, from their own
--- mempools: nothing writes those records any more, and the import and the
--- revert of blocks delete them as they did.
-data Replaced = Replaced
-  { -- | the transaction of the block that spends what it, or an ancestor,
-    -- spent
-    by :: !TxHash,
-    -- | the height of the block
-    height :: !BlockHeight
-  }
-  deriving (Eq, Show, Generic)
-
-instance Serialize Replaced where
-  put r = put r.by >> put r.height
-  get = Replaced <$> get <*> get
-
--- | Blocks for which a 'Replaced' is kept: 2016, two weeks of blocks of ten
--- minutes, as long as a mempool keeps a transaction by default
--- (@--mempool-timeout@). A wallet that has not looked for two weeks finds
--- the transaction unknown.
-replacedKept :: BlockHeight
-replacedKept = 2016
-
--- | Data of a block, or 'Nothing' if it is unknown or not in the main chain.
-getActiveBlock :: StoreRead -> BlockHash -> IO (Maybe BlockData)
-getActiveBlock r bh =
-  r.getBlock bh <&> \case
-    Just b | b.main -> Just b
-    _ -> Nothing
 
 -- | Leave out a transaction that was deleted: replaced, dropped from the
 -- mempool, or the coinbase of a block that left the main chain.
@@ -301,39 +277,103 @@ getActiveBlock r bh =
 -- The store used to answer with such transactions, marked as deleted, so
 -- that a wallet could say what became of a payment. Some clients do not
 -- look at the mark, and took a payment that will never happen for one that
--- is pending. So every 'StoreRead' leaves them out, and to the API a
--- deleted transaction is one that the store does not know. Since database
--- version 22 nothing is kept of them at all; this is for the bodies that
--- version 20 left in a database that was migrated.
+-- is pending. So every t'StoreRead' leaves them out, and to the API a
+-- deleted transaction is one that the store does not know. Nothing in the
+-- store writes the mark: every record that it makes says not
+-- deleted, and a database of another version, which could hold marked
+-- records, is refused ("Haskoin.Store.Database.Version"). The filter
+-- stays as the rule of every reader, so that a record with the mark, which
+-- the type of haskoin-core can still carry, is never answered.
 notDeleted :: Maybe TxData -> Maybe TxData
 notDeleted (Just td) | td.deleted = Nothing
 notDeleted found = found
-
--- | Data of a transaction, or 'Nothing' if it is unknown or was deleted.
--- The same as the query of a 'StoreRead' now that it leaves deleted
--- transactions out.
-getActiveTxData :: StoreRead -> TxHash -> IO (Maybe TxData)
-getActiveTxData r th =
-  r.getTxData th <&> \case
-    Just td | not td.deleted -> Just td
-    _ -> Nothing
 
 -- | Balance of an address, or a zero balance if the address was never used.
 getDefaultBalance :: StoreRead -> Address -> IO Balance
 getDefaultBalance r a = fromMaybe (zeroBalance a) <$> r.getBalance a
 
--- | Infinite list of the addresses of an extended public key, with their
--- indices, from the given index on.
-deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
-deriveAddresses derive xpub start = map (\i -> (i, derive xpub i)) [start ..]
+-- | The child of an extended public key at an index, or 'Nothing' where
+-- it has none: the index is 2^31 or more, which would be a hardened child,
+-- the key is at depth 255, or BIP 32 calls the child invalid, less than once
+-- in 2^127 derivations. haskoin-core 3 threw an exception in each case.
+childKey :: XPubKey -> Word32 -> Maybe XPubKey
+childKey key i = pathIndex i >>= either (const Nothing) Just . pubSubKey key
 
--- | Address derivation function for a type of address: legacy pay-to-public-key
--- hash, pay-to-witness-public-key-hash nested in pay-to-script-hash, or native
--- pay-to-witness-public-key-hash.
-deriveFunction :: DeriveType -> DeriveAddr
-deriveFunction DeriveNormal i = fst . deriveAddr i
-deriveFunction DeriveP2SH i = fst . deriveCompatWitnessAddr i
-deriveFunction DeriveP2WPKH i = fst . deriveWitnessAddr i
+-- | The addresses of an extended public key, with their indices, from the
+-- given index on, up to the last index of a child that is not hardened,
+-- 2^31 - 1: a list that no query reads to the end.
+--
+-- An index whose child BIP 32 calls invalid is left out, and the list goes on
+-- with the next one, as BIP 32 asks of a wallet; with haskoin-core 3 the
+-- derivation threw an exception there. A key at depth 255 has no child, and
+-- so an empty list: the requests refuse such a key before they read it
+-- ('xPubDerivable'), and the test of the depth keeps the list from trying
+-- two billion indices in vain.
+deriveAddresses :: DeriveAddr -> XPubKey -> Word32 -> [(Word32, Address)]
+deriveAddresses derive xpub start
+  | xpub.depth == maxBound = []
+  | otherwise =
+      [ (i, derive child)
+      | i <- [start .. 0x7fffffff],
+        Just child <- [childKey xpub i]
+      ]
+
+-- | Whether the store can derive the addresses of an extended public key,
+-- and why not when it cannot. The store derives an address two levels below
+-- the key, chain then index (@m\/0\/i@ and @m\/1\/i@), so each of the two
+-- chains must have a key, below depth 255. A key at depth 254 or 255 does
+-- not; nor does one of the keys for which BIP 32 calls a chain invalid, too
+-- rare to meet.
+--
+-- haskoin-core 3 threw an exception when the store first derived from such
+-- a key, and the request failed with it. The requests that take an xpub
+-- now refuse it as they refuse any key that they cannot read, with 400.
+xPubDerivable :: XPubKey -> Either String ()
+xPubDerivable key = mapM_ chain [idx 0, idx 1]
+  where
+    chain m = do
+      c <- pubSubKey key m
+      when (c.depth == maxBound) $
+        Left "The extended public key is too deep to derive addresses: depth 254 at most"
+
+-- | The address of each type of a key on a network: legacy
+-- pay-to-public-key hash, pay-to-witness-public-key-hash nested in
+-- pay-to-script-hash, or native pay-to-witness-public-key-hash, after the
+-- type is made one that the network has ('networkDerive').
+--
+-- = Bitcoin Cash: the type is ignored
+--
+-- A network without SegWit has no SegWit address, nested or native, so on
+-- it every type derives the legacy addresses: the parameter @derive@ is
+-- taken and does nothing there. Before 3.0.0 the store made the
+-- nested address by hand on such a network, as the pay-to-script-hash
+-- address of a witness program that the network does not know: an address
+-- that no wallet of the network derives, and whose coins no rule of the
+-- network protects as SegWit. haskoin-core 4 makes none, and the store
+-- follows it.
+deriveFunction :: Network -> DeriveType -> DeriveAddr
+deriveFunction net d = case networkDerive net d of
+  DeriveNormal -> xPubAddr
+  -- always an address: a network with SegWit has the nested form, and
+  -- 'networkDerive' gives no other type on a network without it
+  DeriveP2SH -> \k -> fromMaybe (xPubAddr k) (xPubCompatWitnessAddr net k)
+  DeriveP2WPKH -> xPubWitnessAddr
+
+-- | The type of address that a network derives for a type asked: the same
+-- on a network with SegWit, and the legacy type on one without, where
+-- @derive@ does nothing ('deriveFunction'). Every request normalises the
+-- type with this before anything uses it, so that the three types of one
+-- key are one key on such a network: one entry of the cache, one watch of
+-- the events, the same answer.
+networkDerive :: Network -> DeriveType -> DeriveType
+networkDerive net d
+  | net.segWit = d
+  | otherwise = DeriveNormal
+
+-- | An extended public key with its type normalised for the network
+-- ('networkDerive').
+networkXPubSpec :: Network -> XPubSpec -> XPubSpec
+networkXPubSpec net spec = spec {deriv = networkDerive net spec.deriv}
 
 -- | Balances of the addresses of an extended public key, derived up to the
 -- gap: every address of each chain up to the last used one, followed by
@@ -435,48 +475,85 @@ getTransaction r h = fmap (toTransactionWithId r.net h) <$> r.getTxData h
 getTransactions :: StoreRead -> [TxHash] -> IO [Maybe Transaction]
 getTransactions r hs = zipWith (fmap . toTransactionWithId r.net) hs <$> r.getManyTxData hs
 
+-- | The transactions of a block in pieces of at most the size given, each
+-- read by key with 'getTransactions' when it is run: one multi-get of the
+-- database, and one read of the pool, a piece. This is how a store reads
+-- a block that it cannot read whole from the node's files: a block off
+-- the main chain, one of the four of 'sharesCoinbaseId', or any block of
+-- a store without block files.
+--
+-- It holds nothing of the block until a piece is run, and a piece is let
+-- go once it is written, so a slow client of a large block costs a few
+-- pieces of memory.
+blockTxPieces :: StoreRead -> Int -> BlockData -> [(Int, IO [Transaction])]
+blockTxPieces r size b = pieced size (fmap catMaybes . getTransactions r) b.txs
+
+-- | The transactions of a block as stored, in pieces as 'blockTxPieces'
+-- reads them, each with 'getManyTxBytes'.
+blockBytePieces :: StoreRead -> Int -> BlockData -> [(Int, IO [ByteString])]
+blockBytePieces r size b = pieced size (fmap catMaybes . r.getManyTxBytes) b.txs
+
+-- | Whether a block of the main chain of Bitcoin, which Bitcoin Cash
+-- shares up to its fork, has a coinbase whose id is the id of the
+-- coinbase of another (BIP 30): blocks 91,722 and 91,880, and 91,812 and
+-- 91,842. The database keeps one transaction of such an id, of the later
+-- block; a block read whole has its own. So the queries of the transactions of these four blocks read
+-- them by key, as for every block before, and answer as before.
+sharesCoinbaseId :: Network -> BlockHeight -> Bool
+sharesCoinbaseId net height = net.name `elem` ["btc", "bch"] && height `elem` [91722, 91812, 91842, 91880]
+
 -- | Transactions that match a short numeric identifier; see 'getNumTxData'.
 getNumTransaction :: StoreRead -> Word64 -> IO [Transaction]
 getNumTransaction r i = map (toTransaction r.net) <$> r.getNumTxData i
 
--- | First block in the main chain whose timestamp is at or after the given time,
--- or 'Nothing' if there is none.
-blockAtOrAfter :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
-blockAtOrAfter r ch q =
-  chainRunHeaders ch (firstGreaterOrEqual r.net f) >>= \case
-    Nothing -> return Nothing
-    Just x -> r.getBlock (headerHash x.header)
+-- | The chain of a reader: its best block, where the searches end, and the
+-- block of its main chain at a height, both read through the reader. A
+-- request makes it of the reader of its view ("Haskoin.Store.ChainView"),
+-- so that a search finds a block of that view, never one that the store
+-- imported after it.
+--
+-- A reader without a best block, or whose best block it does not have,
+-- is a corrupt database, and the search fails with what is missing.
+chainOf :: StoreRead -> ChainView
+chainOf r = headerChainView top headerAt
   where
-    f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x =
-      let t = fromIntegral x.header.timestamp
-       in return $ t `compare` q
+    top =
+      r.getBestBlock >>= \case
+        Nothing -> throwIO (userError "The view of the database has no best block")
+        Just h ->
+          r.getBlock h >>= \case
+            Just bd -> return (ChainHeader bd.header bd.height)
+            Nothing -> throwIO (userError "The view of the database lacks its best block")
+    headerAt height = do
+      bds <- mapM r.getBlock =<< r.getBlocksAtHeight height
+      return (listToMaybe [ChainHeader bd.header bd.height | Just bd <- bds, bd.main])
 
--- | Last block in the main chain whose timestamp is at or before the given time,
--- or 'Nothing' if there is none.
-blockAtOrBefore :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
-blockAtOrBefore r ch q =
-  chainRunHeaders ch (lastSmallerOrEqual r.net f) >>= \case
-    Nothing -> return Nothing
-    Just x -> r.getBlock (headerHash x.header)
-  where
-    f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x =
-      let t = fromIntegral x.header.timestamp
-       in return $ t `compare` q
+-- | First block in the main chain of the reader whose timestamp is at or
+-- after the given time, or 'Nothing' if there is none: the block that its
+-- chain names ('firstAtOrAfter', 'chainOf').
+blockAtOrAfter :: StoreRead -> UnixTime -> IO (Maybe BlockData)
+blockAtOrAfter r q = (chainOf r).firstAtOrAfter q >>= maybe (return Nothing) r.getBlock
 
--- | First block in the main chain whose median time past is at or after the given
--- time, or 'Nothing' if there is none.
-blockAtOrAfterMTP :: StoreRead -> Chain -> UnixTime -> IO (Maybe BlockData)
-blockAtOrAfterMTP r ch q =
-  chainRunHeaders ch (firstGreaterOrEqual r.net f) >>= \case
-    Nothing -> return Nothing
-    Just x -> r.getBlock (headerHash x.header)
-  where
-    f :: (BlockHeaders n) => BlockNode -> n Ordering
-    f x = do
-      t <- fromIntegral <$> mtp x
-      return $ t `compare` q
+-- | Last block in the main chain of the reader whose timestamp is at or
+-- before the given time, or 'Nothing' if there is none: the block that its
+-- chain names ('lastAtOrBefore', 'chainOf').
+blockAtOrBefore :: StoreRead -> UnixTime -> IO (Maybe BlockData)
+blockAtOrBefore r q = (chainOf r).lastAtOrBefore q >>= maybe (return Nothing) r.getBlock
+
+-- | First block in the main chain of the reader whose median time past is
+-- at or after the given time, or 'Nothing' if there is none.
+--
+-- The median time past of a block is read from the eleven blocks up to it,
+-- and the search reads the blocks it halves on ('firstMtpAtOrAfter'). A
+-- block missing there means a corrupt chain, and this raises an error that
+-- names the missing block, rather than count the block as before or after
+-- the time: an answer from such a chain could be any block.
+blockAtOrAfterMTP :: StoreRead -> UnixTime -> IO (Maybe BlockData)
+blockAtOrAfterMTP r q =
+  (chainOf r).firstMtpAtOrAfter q >>= \case
+    Left e -> error ("blockAtOrAfterMTP: the database of headers is corrupt: " <> e)
+    Right Nothing -> return Nothing
+    Right (Just h) -> r.getBlock h
 
 -- | Events that the store can generate.
 data StoreEvent
@@ -487,29 +564,6 @@ data StoreEvent
   | -- | a transaction left the mempool without being confirmed, for example
     -- because it was replaced or a conflicting transaction was confirmed
     StoreMempoolDelete !TxHash
-  | -- | a peer connected
-    StorePeerConnected !Peer
-  | -- | a peer disconnected
-    StorePeerDisconnected !Peer
-  | -- | a peer answered a ping with this nonce
-    StorePeerPong !Peer !Word64
-  | -- | a peer announced transactions
-    StoreTxAnnounce !Peer ![TxHash]
-  | -- | a peer rejected a transaction, with a code and a reason
-    StoreTxReject !Peer !TxHash !RejectCode !ByteString
-
--- | Apply the offset and limit of 'Limits' to a list. The start is ignored.
-applyLimits :: Limits -> [a] -> [a]
-applyLimits Limits {..} = applyLimit limit . applyOffset offset
-
--- | Drop the first items of a list.
-applyOffset :: Offset -> [a] -> [a]
-applyOffset = drop . fromIntegral
-
--- | Keep the first items of a list; @0@ keeps them all.
-applyLimit :: Limit -> [a] -> [a]
-applyLimit 0 = id
-applyLimit l = take (fromIntegral l)
 
 -- | Fold the offset into the limit, so that a query returns enough results to
 -- apply the offset afterwards, for example when merging results from several
@@ -523,15 +577,15 @@ deOffset l = case l.limit of
   0 -> l {offset = 0}
   _ -> l {limit = l.limit + l.offset, offset = 0}
 
--- | Conduit version of 'applyLimits'.
+-- | Apply the offset and limit of t'Limits' to a stream. The start is ignored.
 applyLimitsC :: (Monad m) => Limits -> ConduitT i i m ()
 applyLimitsC Limits {..} = applyOffsetC offset >> applyLimitC limit
 
--- | Conduit version of 'applyOffset'.
+-- | Drop the offset of t'Limits' from a stream.
 applyOffsetC :: (Monad m) => Offset -> ConduitT i i m ()
 applyOffsetC = dropC . fromIntegral
 
--- | Conduit version of 'applyLimit'.
+-- | Keep the first items of a stream; a limit of @0@ keeps them all.
 applyLimitC :: (Monad m) => Limit -> ConduitT i i m ()
 applyLimitC 0 = mapC id
 applyLimitC l = takeC (fromIntegral l)
@@ -571,8 +625,8 @@ nub' = H.toList . H.fromList
 
 -- | A 'Control.Monad.forever' that stays a flat loop in any monad.
 -- 'Control.Monad.forever' sequences with @*>@; monad-logger's @LoggingT@ leaves @*>@ at its default
--- @(id <$ a) <*> b@ and @ReaderT@ defines @>>@ as @*>@, so a loop that is
--- polymorphic in its monad and not specialised by GHC keeps an @<*>@
+-- @(id \<$ a) \<*> b@ and @ReaderT@ defines @>>@ as @*>@, so a loop that is
+-- polymorphic in its monad and not specialised by GHC keeps an @\<*>@
 -- continuation frame and two thunks per iteration for its whole lifetime.
 -- Sequencing with @>>=@ only is a tail call in all these stacks.
 loopForever :: (Monad m) => m a -> m b
@@ -580,14 +634,6 @@ loopForever action = go
   where
     go = action >>= \_ -> go
 {-# INLINE loopForever #-}
-
--- | Current time in microseconds since the Unix epoch.
-microseconds :: IO Integer
-microseconds =
-  let f t =
-        toInteger (systemSeconds t) * 1000000
-          + toInteger (systemNanoseconds t) `div` 1000
-   in f <$> getSystemTime
 
 -- | Stream every result of a paged query, fetching one page at a time.
 --
@@ -663,7 +709,7 @@ joinDescStreams key xs = do
 -- order: by block position, and between mempool transactions that arrived in
 -- the same second, by the bytes of their hashes in increasing order.
 --
--- The tie order is not the derived 'Ord' of 'TxRef', which would sort the
+-- The tie order is not the derived 'Ord' of t'TxRef', which would sort the
 -- hashes in decreasing order. It is the order of the database keys, which
 -- serialize the hash after the block position, and of the Redis sorted sets
 -- of the cache, which break ties between equal scores by the bytes of the

@@ -1,28 +1,30 @@
 # Importing a block in stages
 
-How the store writes a block to its database, and why it is built this
-way. The code is `Haskoin.Store.Logic` (`importBlock`) and
-`Haskoin.Store.Database.Writer` (the read cache and the reads ahead).
+How the store writes a block that its node gave it to its database, and
+why it is built this way. The code is `Haskoin.Store.Logic`
+(`importBlock`, and `revertBlock` for the way back) and
+`Haskoin.Store.Database.Writer` (the read cache and the reads ahead). The
+follower that calls them is described in [node.md](node.md).
 This page describes the code; it is not part of the package.
 
 ## In short
 
-A full block used to take a store many seconds to write to its database,
-while its disk and half its cores sat idle. The time went into tens of
-thousands of small reads, made one at a time. Now a block goes through
+Written the simple way, a full block takes a store many seconds, while
+its disk and half its cores sit idle: the time goes into tens of
+thousands of small reads, made one at a time. So a block goes through
 four stages: work out what the block alone tells, read what it needs
 many keys at a time, apply the rules in memory, and write every change
-at once. Balances and spenders are changed without being read, and a
-mined block is not checked again: the node did that. The cost: a balance
-that recent blocks changed takes a few microseconds more to read, an
-older store cannot open the database, and a block that is not valid is
-promised only that it is written whole or not at all.
+at once. Balances and spenders are changed without being read. The
+store checks no rule of the network: the node that gave the block judged
+it, so the indexes read nothing to check a block. The cost: a balance
+that recent blocks changed takes a few microseconds more to read, and a block that breaks what the
+node promises is promised only that it is written whole or not at all.
 
 The database holds the chain and nothing else. The mempool is the pool in
-Redis ([one-fleet.md](one-fleet.md)), so the import never meets an
+Redis ([fleet-mempool.md](fleet-mempool.md)), so the import never meets an
 unconfirmed transaction. When the tip moves past a block, the pool gives
-way to it ([fleet-mempool.md](fleet-mempool.md),
-[tip-first.md](tip-first.md)).
+way to it in the same step ([fleet-mempool.md](fleet-mempool.md), "In one
+step").
 
 ## Words used here
 
@@ -37,7 +39,7 @@ The shared words (store, node, the chain, the pool, the tip) are in
 | **multi-get** | One call to RocksDB that reads many keys. |
 | **read ahead** | To read with multi-gets, before the rules run, the keys that the rules will ask for. |
 | **read cache** | What a batch has read from the database, kept in memory until the batch is written. It remembers "not there" too. |
-| **spender** | The transaction and input that spend an output. The store keeps the spenders of neighbouring outputs of one transaction under one key: a **group**. |
+| **spender** | The transaction and input that spend an output. Each spent output has a key of its own: the place in the chain of its transaction and its number. The value is the place of the spending transaction and the number of its input. |
 | **merge record** | A note in RocksDB that says how a value changes ("5,000 more"), not what it becomes. Writing one needs no read. |
 | **merge operator** | The function that RocksDB runs to turn a value and its merge records into the new value. |
 | **compaction** | RocksDB's own tidying of its files, in the background. |
@@ -48,7 +50,8 @@ The shared words (store, node, the chain, the pool, the tip) are in
 
 ## The problem
 
-Measured on a store of Bitcoin mainnet, before this design:
+Measured on a store of Bitcoin mainnet that imported a block the simple
+way (version 1.15):
 
 | What | Figure |
 | --- | --- |
@@ -131,9 +134,10 @@ busy. Only a batch of fewer than 256 keys is handed over key by key.
 ## Balances and spenders, without a read
 
 A block changes the balance of every address that it pays or spends
-from. It also adds a spender to the group of every output that it
-spends. Reading each of them only to write it back was most of the reads
-of a block on a store of mainnet: 370 to 1,150 ms of a block.
+from. It also notes the spender of every output that it spends. Reading
+the balances and the spenders only to write them back was most of the
+reads of a block on a store of mainnet: 370 to 1,150 ms of a block, when
+the spenders of sixteen outputs shared a key (as in 2.2.0).
 
 So the block writes how they change, and reads neither.
 
@@ -141,35 +145,39 @@ So the block writes how they change, and reads neither.
   pays 5,000 satoshis to an address writes: 5,000 more confirmed, one
   more unspent output, one more transaction. All that a block does to an
   address is summed into that record.
-- **A group of spenders** gets a merge record with the spenders to add.
-- **RocksDB works out the values** when they are read, and when a
-  compaction brings the records and the value together. It uses two
-  merge operators written in C (`Haskoin.Store.Database.Merge`).
+- **A spender** is a put of the key of its output, which no other spend
+  touches: there is nothing to read and nothing to merge. (In 2.2.0 a
+  group of sixteen got a merge record with the spenders to add.)
+- **RocksDB works out the balances** when they are read, and when a
+  compaction brings the records and the value together. It uses a merge
+  operator written in C (`Haskoin.Store.Database.Merge`).
 - **A revert reads.** Taking a block out checks that nothing goes below
   zero, and deletes a balance that goes back to nothing.
 
 The cost: a reader pays a few microseconds for a key whose merge records
-are not compacted yet (`haskoin-store-bench merge` measures it), and an
-older store cannot open the database. The formats are in the Haddock of
+are not compacted yet (`haskoin-store-bench merge` measures it). The
+formats are in the Haddock of
 `Haskoin.Store.Database.Merge`.
 
-## What a mined block is not checked for
+## What the indexes do not check
 
-A block that reaches the store was mined: it passed proof of work, and
-the node took it. So the store assumes that its transactions are valid:
+The store validates nothing. The blocks that it imports are those of the
+node that it follows, which judged them ([node.md](node.md)): no stage
+runs the rules of the network on a block, and the store keeps no state of
+those rules. So the rules of the indexes can take it that the
+transactions of a block are valid:
 
 - every output that the block spends is unspent in the chain, or made by
   a transaction of the block itself;
 - no output is spent twice.
 
-Checking that is the work of the node. Here, each check was a read of
-the database for every input. The worst were blocks of mainnet whose
-inputs mostly spend outputs of the same block. Those outputs are not in
-the database, and looking for them took up to ten seconds of one block.
-So:
+An import that checked that itself would read the database for every
+input. The worst were blocks of mainnet whose inputs mostly spend outputs
+of the same block. Those outputs are not in the database, and looking
+for them took up to ten seconds of one block. So:
 
-- **No spender of the chain is read.** Spenders are written as merge
-  records.
+- **No spender of the chain is read.** A spender is a put of a key of
+  its own.
 - **An output that the block makes is not read from the database.**
 - **Only a coinbase is looked up in the chain**, in case it is confirmed
   already. That happened to two coinbases of 2010; the later one takes
@@ -182,7 +190,9 @@ what it needs:
 
 - An input that does not exist, that the chain has spent, or that an
   earlier transaction of the block spent, is not there to read. The
-  block is an orphan.
+  block is an orphan (`Orphan`). For the follower that means that the
+  store's coins are not the node's chain: it stops, and only a new
+  bootstrap mends them ([node.md](node.md), "What stops the store").
 - A transaction that spends one output twice stops the batch when it
   comes to spend what it just spent. That look is in memory, and the
   benchmark took as long without it.
@@ -195,8 +205,10 @@ Everything that keeps the store's own data right:
   scripts and positions make the balances and the address indexes.
 - **The order of the transactions**, as in stage 1. The sort takes 3 ms.
 - **Reverts** check all that they did. A reverted block's transactions
-  leave the database, and the move of the tip gives them back to the
-  pool.
+  leave the database. The move of the fleet tip that abandons the block
+  takes out of the pool what spends its outputs, and the keeper reads
+  its node's mempool again, where the node took them back
+  ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)).
 - **That the block builds on the best block.** This is about the store's
   own chain, not about the block.
 
@@ -205,7 +217,7 @@ Everything that keeps the store's own data right:
 | Test | What it holds |
 | --- | --- |
 | `Haskoin.Store.LogicSpec` | A revert takes out exactly what the import of a block put in, key for key, on random chains. And `prepareBlock` gives the hashes, addresses and sizes that the block gives. |
-| `Haskoin.Store.Database.WriterSpec` | The read cache of a batch never hides a change, and a batch answers the same without it. |
+| `Haskoin.Store.Database.WriterSpec` | The read cache of a batch never hides a change. |
 | `Haskoin.Store.Database.MergeSpec` | Merge records add up to the whole values. |
 
 ## The benchmark
@@ -214,11 +226,8 @@ Everything that keeps the store's own data right:
 
 1. It builds a database with a million unspent outputs at half a million
    addresses.
-2. It closes the database, so that RocksDB writes it to table files, and
-   copies it.
-3. It imports the same blocks into each copy: once with the read cache,
-   and once without it (`withoutReadCache`), which reads every key when
-   the rules ask for it.
+2. It closes the database, so that RocksDB writes it to table files.
+3. It imports blocks into it, as the store does.
 
 A block has 3,500 transactions, 7,000 inputs and 7,000 outputs. Blocks
 are of two kinds. Some spend outputs spread over the set. Others are

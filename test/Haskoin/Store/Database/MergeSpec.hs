@@ -1,7 +1,7 @@
--- | The merge operators of the database against what they are meant to
--- do, said in Haskell.
+-- | The merge operator of the database against what it is meant to do,
+-- said in Haskell.
 --
--- The operators are C functions that RocksDB calls on its own threads
+-- The operator is C functions that RocksDB calls on its own threads
 -- ("Haskoin.Store.Database.Merge"). They are tested twice. First by
 -- calling them directly, as RocksDB would, with random values and merge
 -- records: the result must be the bytes of the Haskell fold of the same,
@@ -9,15 +9,14 @@
 -- that is not of the format must be refused. Then through a database:
 -- merge records, puts and deletes written in any order, in memtables and
 -- in table files, must read as the same fold, before and after a
--- compaction.
+-- compaction. The operator of the token balances is tested the same way,
+-- with its amount received that stops at 2^64 - 1.
 module Haskoin.Store.Database.MergeSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Serialize (encode)
@@ -30,6 +29,7 @@ import Database.RocksDB
     compactRange,
     deleteCF,
     flush,
+    getCF,
     mergeCF,
     putCF,
   )
@@ -44,21 +44,24 @@ import Foreign.Storable (peek)
 import Haskoin
   ( Address,
     TxHash (..),
+    bchRegTest,
     btcRegTest,
     eitherToMaybe,
     scriptToAddressBS,
     sha256,
   )
-import Haskoin.Store.Data (Spender (..))
-import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
+import Haskoin.Store.Database.Merge (balanceOperator, tokenOperator)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Database.Reader (DatabaseReader (..), balanceCF, spenderCF)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), balanceCF, holderCF, tokBalCF)
 import Haskoin.Store.Database.Types
   ( BalKey (..),
     BalVal (..),
-    SpenderKey (..),
-    SpenderVal (..),
+    HolderKey (..),
+    TokBalKey (..),
+    TokBalVal (..),
     addBalVal,
+    addReceived,
+    addTokBalVal,
     valToBalance,
   )
 import Haskoin.Store.Histories (openLayered)
@@ -69,35 +72,21 @@ import Test.QuickCheck
   ( Gen,
     arbitrary,
     choose,
-    elements,
     forAll,
     frequency,
     ioProperty,
     listOf,
     listOf1,
     oneof,
-    vectorOf,
+    (===),
   )
 
 spec :: Spec
-spec = describe "the merge operators of the database" $ do
-  describe "the formats that they read and write" $ do
-    it "are those of the values: forty bytes for a balance, a count and forty bytes for each spender" $ do
+spec = describe "the merge operator of the database" $ do
+  describe "the format that it reads and writes" $
+    it "is that of the values: forty bytes for a balance" $
       encode (BalVal 1 2 3 4 0x0102030405060708)
         `shouldBe` B.pack (concat [[0, 0, 0, 0, 0, 0, 0, n] | n <- [1 .. 4]] <> [1 .. 8])
-      let spender = Spender (TxHash (sha256 ("spender" :: ByteString))) 0x0a0b0c0d
-          two = SpenderVal (IntMap.fromList [(0x01020304, spender), (2, spender)])
-      encode two
-        `shouldBe` B.concat
-          [ B.pack [2],
-            B.pack [0, 0, 0, 2],
-            encode (sha256 ("spender" :: ByteString)),
-            B.pack [0x0a, 0x0b, 0x0c, 0x0d],
-            B.pack [1, 2, 3, 4],
-            encode (sha256 ("spender" :: ByteString)),
-            B.pack [0x0a, 0x0b, 0x0c, 0x0d]
-          ]
-      B.length (encode two) `shouldBe` 1 + 2 * 40
 
   describe "of balances" $ do
     prop "adds the differences to the balance, each number modulo 2^64, from zero if there is none" $
@@ -127,29 +116,43 @@ spec = describe "the merge operators of the database" $ do
       fullOf balanceOperator (Just "") [good] `shouldReturn` Nothing
       partialOf balanceOperator [good, B.take 8 good] `shouldReturn` Nothing
 
-  describe "of groups of spenders" $ do
-    prop "joins the records with the group, the newest winning for an output, in the order of the outputs" $
-      forAll ((,) <$> oneof [pure Nothing, Just <$> genGroup] <*> listOf genGroup) $ \(existing, records) ->
+  describe "of token balances" $ do
+    prop "adds the differences as for a balance, but stops the amount received at 2^64 - 1" $
+      forAll ((,) <$> oneof [pure Nothing, Just <$> genTokBalVal] <*> listOf genTokBalVal) $ \(existing, records) ->
         ioProperty $
-          fullOf spenderOperator (group <$> existing) (map group records)
-            `shouldReturn` Just (group (joined (fromMaybe IntMap.empty existing) records))
+          fullOf tokenOperator (encode <$> existing) (map encode records)
+            `shouldReturn` Just (encode (foldl addTokBalVal (fromMaybe def existing) records))
     prop "makes one record of several, which does what they did" $
-      forAll ((,) <$> oneof [pure Nothing, Just <$> genGroup] <*> listOf1 (listOf1 genGroup)) $
+      forAll ((,) <$> oneof [pure Nothing, Just <$> genTokBalVal] <*> listOf1 (listOf1 genTokBalVal)) $
         \(existing, parts) -> ioProperty $ do
-          combined <- mapM (partialOf spenderOperator . map group) parts
-          combined `shouldBe` map (Just . group . joined IntMap.empty) parts
-          one <- fullOf spenderOperator (group <$> existing) (map group (concat parts))
-          fullOf spenderOperator (group <$> existing) [r | Just r <- combined] `shouldReturn` one
-    it "refuses a group whose length is not that of its count" $ do
-      let good = group (IntMap.fromList [(1, spenderOf 1), (2, spenderOf 2)])
-      fullOf spenderOperator (Just good) [good] `shouldReturn` Just good
-      fullOf spenderOperator (Just (B.init good)) [good] `shouldReturn` Nothing
-      fullOf spenderOperator (Just good) [good <> "\0"] `shouldReturn` Nothing
-      fullOf spenderOperator Nothing [""] `shouldReturn` Nothing
-      fullOf spenderOperator Nothing [B.pack [3] <> B.drop 1 good] `shouldReturn` Nothing
-      partialOf spenderOperator [good, B.take 41 good] `shouldReturn` Nothing
-    it "takes a group with no entries for what it is" $
-      fullOf spenderOperator (Just "\0") ["\0"] `shouldReturn` Just "\0"
+          combined <- mapM (partialOf tokenOperator . map encode) parts
+          combined `shouldBe` map (Just . encode . foldl1 addTokBalVal) parts
+          one <- fullOf tokenOperator (encode <$> existing) (map encode (concat parts))
+          fullOf tokenOperator (encode <$> existing) [r | Just r <- combined] `shouldReturn` one
+    prop "gives an amount received that is the true sum, or 2^64 - 1 if that is smaller, in any grouping" $
+      forAll (listOf1 (listOf1 received)) $ \parts ->
+        let true = sum (map toInteger (concat parts))
+            capped = fromInteger (min true (toInteger (maxBound :: Word64)))
+         in foldl addReceived 0 (map (foldl addReceived 0) parts) === capped
+    prop "never lowers the amount received when tokens come in, and never wraps around" $
+      forAll ((,) <$> received <*> received) $ \(had, more) ->
+        let now = addReceived had more
+         in (now >= had && now >= more, toInteger now)
+              === (True, min (toInteger had + toInteger more) (toInteger (maxBound :: Word64)))
+    it "stops at 2^64 - 1 when the whole supply of a category comes in three times" $ do
+      let supply = TokBalVal 0 0 0 0 (2 ^ (63 :: Int) - 1)
+          ceiling' = TokBalVal 0 0 0 0 maxBound
+      fullOf tokenOperator Nothing (replicate 3 (encode supply)) `shouldReturn` Just (encode ceiling')
+      partialOf tokenOperator (replicate 3 (encode supply)) `shouldReturn` Just (encode ceiling')
+      -- the balances in satoshis keep the sum modulo 2^64
+      let coins = BalVal 0 0 0 0 (2 ^ (63 :: Int) - 1)
+      fullOf balanceOperator Nothing (replicate 3 (encode coins))
+        `shouldReturn` Just (encode (BalVal 0 0 0 0 (2 ^ (63 :: Int) - 3)))
+    it "takes the other numbers down by their two's complement" $ do
+      let had = TokBalVal {amount = 50, nfts = 1, outputs = 2, count = 3, received = maxBound}
+          spent = (def :: TokBalVal) {amount = negate 20, outputs = negate 1, count = 1}
+      fullOf tokenOperator (Just (encode had)) [encode spent]
+        `shouldReturn` Just (encode TokBalVal {amount = 30, nfts = 1, outputs = 1, count = 4, received = maxBound})
 
   describe "in a database" $
     modifyMaxSuccess (const 25) $ do
@@ -171,34 +174,23 @@ spec = describe "the merge operators of the database" $ do
           agree
           compactRange db.db (Just cf) Nothing Nothing
           agree
-      prop "give the groups of spenders that the same writes give when each is read and written whole" $
-        forAll (listOf (genStep genGroup)) $ \steps -> ioProperty . withDB $ \db -> do
-          let cf = spenderCF db.db
-              wanted = model (flip IntMap.union) IntMap.empty steps
-              -- the groups of one transaction, sixteen outputs apart, and
-              -- one of another
-              key k = if k == 0 then SpenderKey (made 0) 7 else SpenderKey (made 1) (fromIntegral k)
-              agree = do
-                forM_ [0 .. keys - 1] $ \k ->
-                  retrieveCF db.db cf (key k) `shouldReturn` (SpenderVal <$> Map.lookup k wanted)
-                -- and as the queries read them, with a scan of the
-                -- transaction
-                Q.getChainSpenders db (made 0) `shouldReturn` fromMaybe IntMap.empty (Map.lookup 0 wanted)
-                Q.getChainSpenders db (made 1)
-                  `shouldReturn` IntMap.unions [m | (k, m) <- Map.toList wanted, k /= 0]
-          forM_ steps $ \case
-            Whole k v -> putCF db.db cf (encode (key k)) (group v)
-            Gone k -> deleteCF db.db cf (encode (key k))
-            Change k v -> mergeCF db.db cf (encode (key k)) (group v)
+      prop "give the token balances that the same writes give when each is read and written whole" $
+        forAll (listOf (genStep genTokBalVal)) $ \steps -> ioProperty . withTokenDB $ \db -> do
+          let wanted = model addTokBalVal def steps
+              families = [(tokBalCF db.db, encode . tokKey), (holderCF db.db, encode . holderKey)]
+              agree = forM_ families $ \(cf, keyOf) -> forM_ [0 .. keys - 1] $ \k ->
+                getCF db.db cf (keyOf k) `shouldReturn` (encode <$> Map.lookup k wanted)
+          forM_ families $ \(cf, keyOf) -> forM_ steps $ \case
+            Whole k v -> putCF db.db cf (keyOf k) (encode v)
+            Gone k -> deleteCF db.db cf (keyOf k)
+            Change k v -> mergeCF db.db cf (keyOf k) (encode v)
             ToFile -> flush db.db (Just cf)
           agree
-          flush db.db (Just cf)
+          forM_ families $ \(cf, _) -> flush db.db (Just cf) >> compactRange db.db (Just cf) Nothing Nothing
           agree
-          compactRange db.db (Just cf) Nothing Nothing
-          agree
-      it "has the operators on their column families, the one that keeps older stores out, and those of the tokens" $
+      it "has the operator on its column families, the one that keeps older stores out, and those of the tokens" $
         withDB $
-          \db -> length (columnFamilies db.db) `shouldBe` 15
+          \db -> length (columnFamilies db.db) `shouldBe` 13
 
 -------------------------------------------------------------------------------
 -- Calling the operators as RocksDB does
@@ -257,15 +249,6 @@ operands records call =
 -- What they are meant to do
 -------------------------------------------------------------------------------
 
--- | A group with these records joined to it, oldest first: a newer entry
--- takes the place of an older one for the same output.
-joined :: IntMap Spender -> [IntMap Spender] -> IntMap Spender
-joined = foldl (flip IntMap.union)
-
--- | The bytes of a group of spenders.
-group :: IntMap Spender -> ByteString
-group = encode . SpenderVal
-
 -- | A write to one of a few keys: a whole value, a delete, a merge record,
 -- or a flush of the memtable to a table file.
 data Step v
@@ -306,21 +289,41 @@ genBalVal = BalVal <$> number <*> number <*> number <*> number <*> number
   where
     number = oneof [arbitrary, fromIntegral <$> choose (0, 3 :: Int), negate . fromIntegral <$> choose (1, 3 :: Int)]
 
--- | A few spenders, of outputs that other groups often have too.
-genGroup :: Gen (IntMap Spender)
-genGroup = do
-  n <- choose (0, 5)
-  IntMap.fromList <$> vectorOf n ((,) <$> output <*> (spenderOf <$> arbitrary))
+-- | Numbers as 'genBalVal' has them, and an amount received that is large
+-- or small but never a two's complement: no record takes from it.
+genTokBalVal :: Gen TokBalVal
+genTokBalVal = TokBalVal <$> number <*> number <*> number <*> number <*> received
   where
-    -- most in the sixteen outputs of a group, and some whose number takes
-    -- all four bytes
-    output = frequency [(8, choose (0, 15)), (1, elements [255, 256, 65536, 16777216, 2000000000])]
+    number = oneof [arbitrary, fromIntegral <$> choose (0, 3 :: Int), negate . fromIntegral <$> choose (1, 3 :: Int)]
 
-spenderOf :: Word32 -> Spender
-spenderOf n = Spender (TxHash (sha256 (encode n))) (n `mod` 7)
+-- | An amount of tokens received: any number, small ones, and amounts near
+-- the largest supply of a category, 2^63 - 1, so that sums pass 2^64 - 1.
+received :: Gen Word64
+received =
+  oneof
+    [ arbitrary,
+      fromIntegral <$> choose (0, 3 :: Int),
+      (2 ^ (63 :: Int) -) . fromIntegral <$> choose (1, 3 :: Int),
+      pure maxBound
+    ]
 
-made :: Word64 -> TxHash
-made n = TxHash (sha256 (encode n))
+-- | The category of the token balances of the tests.
+category :: TxHash
+category = TxHash (sha256 ("category" :: ByteString))
+
+tokKey :: Int -> TokBalKey
+tokKey k = TokBalKey (tokenAddress (fromIntegral k)) category
+
+holderKey :: Int -> HolderKey
+holderKey k = HolderKey category (tokenAddress (fromIntegral k))
+
+tokenAddress :: Word32 -> Address
+tokenAddress i =
+  fromMaybe (error "no address") . eitherToMaybe . scriptToAddressBS bchRegTest $
+    "\x76\xa9\x14" <> B.take 20 (encode (sha256 (encode i))) <> "\x88\xac"
+
+withTokenDB :: (DatabaseReader -> IO a) -> IO a
+withTokenDB action = withSystemTempDirectory "haskoin-store-merge-" $ \dir -> openLayered bchRegTest dir action
 
 address :: Word32 -> Address
 address i =

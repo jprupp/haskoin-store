@@ -16,59 +16,35 @@
 -- have short variants (suffixed @A@, @B@ or @S@) that serialize to a prefix of
 -- the full key, for use with the prefix queries of "Database.RocksDB.Query".
 --
--- +-----------+--------------+----------------------------------------+
--- | Prefix    | Key          | Value                                  |
--- +===========+==============+========================================+
--- | 32 x 0x00 | 'BestKey'    | hash of the best block                 |
--- +-----------+--------------+----------------------------------------+
--- | 0x01      | 'BlockKey'   | 'BlockData'                            |
--- +-----------+--------------+----------------------------------------+
--- | 0x02      | 'TxKey'      | 'TxData'                               |
--- +-----------+--------------+----------------------------------------+
--- | 0x03      | 'HeightKey'  | hashes of the blocks at a height       |
--- +-----------+--------------+----------------------------------------+
--- | 0x04      | 'BalKey'     | 'BalVal'                               |
--- +-----------+--------------+----------------------------------------+
--- | 0x05      | 'AddrTxKey'  | nothing                                |
--- +-----------+--------------+----------------------------------------+
--- | 0x06      | 'AddrOutKey' | 'OutVal'                               |
--- +-----------+--------------+----------------------------------------+
--- | 0x07      | @MemKey@     | whole mempool (legacy)                 |
--- +-----------+--------------+----------------------------------------+
--- | 0x08      | 'MemTxKey'   | time a transaction entered the mempool |
--- +-----------+--------------+----------------------------------------+
--- | 0x09      | 'UnspentKey' | 'UnspentVal'                           |
--- +-----------+--------------+----------------------------------------+
--- | 0x0a      | 'VersionKey' | database version                       |
--- +-----------+--------------+----------------------------------------+
--- | 0x0b      | @MemTimeKey@ | nothing                                |
--- +-----------+--------------+----------------------------------------+
+-- +-----------+---------------+----------------------------------------+
+-- | Prefix    | Key           | Value                                  |
+-- +===========+===============+========================================+
+-- | 32 x 0x00 | t'BestKey'    | hash of the best block                 |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x01      | t'BlockKey'   | t'BlockData'                           |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x02      | t'TxKey'      | t'BlockRef': where it is in the chain  |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x03      | t'HeightKey'  | hashes of the blocks at a height       |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x04      | t'BalKey'     | t'BalVal'                              |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x05      | t'AddrTxKey'  | nothing                                |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x06      | t'AddrOutKey' | t'OutVal'                              |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x09      | t'UnspentKey' | t'UnspentVal'                          |
+-- +-----------+---------------+----------------------------------------+
+-- | 0x0a      | t'VersionKey' | database version                       |
+-- +-----------+---------------+----------------------------------------+
 --
--- = Keys of the old mempool, and later ones
---
--- They are the keys of the two column families that held the mempool of
--- the store until version 1.16.0, when the mempool moved to the pool of the
--- fleet, in Redis. Nothing reads or writes them any more; they are kept to
--- say what such a database holds. t'MemSummary' lives on as what the pool
--- says of an address ("Haskoin.Store.Database.Query.Pooled").
+-- = Later keys
 --
 -- +-----------+------------------+-------------------------------------------+
 -- | Prefix    | Key              | Value                                     |
 -- +===========+==================+===========================================+
--- | 0x0c      | @MemSpenderKey@  | 'Spender': mempool input that spends an   |
--- |           |                  | output                                    |
--- +-----------+------------------+-------------------------------------------+
--- | 0x0d      | @MemAddrKey@     | @MemAddrVal@: what the mempool did at an  |
--- |           |                  | address                                   |
--- +-----------+------------------+-------------------------------------------+
--- | 0x0e      | @MemDeletedKey@  | 'TxData' of a transaction that left the   |
--- |           |                  | mempool unconfirmed: not written any more |
--- +-----------+------------------+-------------------------------------------+
--- | 0x0f      | t'MigrationKey'  | version a migration in progress started   |
--- |           |                  | from                                      |
--- +-----------+------------------+-------------------------------------------+
--- | 0x10      | t'SpenderKey'    | t'SpenderVal': inputs of blocks that      |
--- |           |                  | spend outputs of a transaction            |
+-- | 0x10      | t'SpenderKey'    | t'SpenderVal': the input of a block that  |
+-- |           |                  | spends an output of the chain             |
 -- +-----------+------------------+-------------------------------------------+
 -- | 0x13      | t'TokBalKey'     | t'TokBalVal': tokens of a category at an  |
 -- |           |                  | address                                   |
@@ -80,11 +56,41 @@
 -- | 0x16      | t'CatOutKey'     | t'OutVal': an unspent output of a         |
 -- |           |                  | category                                  |
 -- +-----------+------------------+-------------------------------------------+
+-- | 0x17      | t'BlockFileKey'  | t'BlockFileVal': where the records of a   |
+-- |           |                  | block are in the block files              |
+-- +-----------+------------------+-------------------------------------------+
+-- | 0x1a      | t'BlockModeKey'  | t'BlockMode': where the node's files are  |
+-- +-----------+------------------+-------------------------------------------+
+-- | 0x1b      | t'TxPlacesKey'   | t'TxPlaces': where each transaction of a  |
+-- |           |                  | block starts in its records               |
+-- +-----------+------------------+-------------------------------------------+
+-- | 0x1d      | t'LeftForGoodKey'| the first block file of the node that is  |
+-- |           |                  | not left for good (4 bytes)               |
+-- +-----------+------------------+-------------------------------------------+
 --
--- Since version 23 the values of 'BalKey' and of t'SpenderKey' can also
--- be written as merge records, which RocksDB combines into the value:
+-- The prefixes @0x07@, @0x08@, @0x0b@ to @0x0e@, @0x18@, @0x19@,
+-- @0x1c@ and @0x40@ to @0x48@ held keys of earlier versions of the
+-- database, and are not used again.
+--
+-- Since version 23 the values of t'BalKey' can also be written as merge
+-- records, which RocksDB combines into the value:
 -- "Haskoin.Store.Database.Merge". Since version 24 those of t'TokBalKey'
--- and t'HolderKey' too, with the operator of the balances.
+-- and t'HolderKey' too, with an operator of the same format whose amount
+-- received stops at 2^64 - 1 ('addTokBalVal').
+--
+-- Since version 25 the database says where each block is in block files:
+-- t'BlockFileKey' in the column family of the blocks, written in the
+-- batch of the import of a block. Since version 26 those are the files of
+-- the node that the store follows, read where they are
+-- (@docs\/shared-files.md@), and t'BlockModeKey' says where they are.
+--
+-- The database holds no transaction: the record of a
+-- confirmed transaction under t'TxKey' says where it is in the chain, and
+-- its bytes and the outputs that it spends are read in the node's block
+-- and undo files, where t'TxPlacesKey' says that they start
+-- ("Haskoin.Store.Database.Bodies"). The history of an address
+-- (under t'AddrTxKey') and the spenders (under t'SpenderKey') name a transaction by
+-- its place in the chain alone.
 module Haskoin.Store.Database.Types
   ( AddrTxKey (..),
     AddrOutKey (..),
@@ -95,24 +101,28 @@ module Haskoin.Store.Database.Types
     HolderKey (..),
     TokBalVal (..),
     addTokBalVal,
+    addReceived,
     CatTxKey (..),
     CatOutKey (..),
     HeightKey (..),
-    MemTxKey (..),
     MemSummary (..),
     PoolTokens (..),
     CategorySummary (..),
-    MigrationKey (..),
-    ReplacedKey (..),
-    ReplacedAtKey (..),
     SpenderKey (..),
     SpenderVal (..),
-    spenderGroup,
-    spenderKey,
     TxKey (..),
     decodeTxKey,
     UnspentKey (..),
     VersionKey (..),
+    BlockFileKey (..),
+    BlockFileVal (..),
+    BlockModeKey (..),
+    LeftForGoodKey (..),
+    BlockMode (..),
+    TxPlacesKey (..),
+    TxPlaces (..),
+    txPlaces,
+    txPlace,
     BalVal (..),
     valToBalance,
     balanceToVal,
@@ -126,7 +136,7 @@ module Haskoin.Store.Database.Types
 where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (forM_, guard, replicateM)
+import Control.Monad (forM_, guard)
 import Data.Bits
   ( shift,
     (.&.),
@@ -135,21 +145,23 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Default (Default (..))
 import Data.Hashable (Hashable)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
 import Data.Serialize
-  ( Get,
-    Serialize (..),
+  ( Serialize (..),
+    getByteString,
     getBytes,
     getWord16be,
     getWord32be,
     getWord8,
+    putByteString,
+    remaining,
     putWord32be,
     putWord64be,
     putWord8,
     runGet,
     runPut,
   )
+import Data.Text qualified as T
+import Data.Text.Encoding (decodeUtf8', encodeUtf8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Database.RocksDB.Query (Key, KeyValue)
 import GHC.Generics (Generic)
@@ -163,53 +175,48 @@ import Haskoin
     eitherToMaybe,
     scriptToAddressBS,
   )
-import Haskoin.Store.Common (Replaced)
+import Haskoin.Store.NodeFiles (Place (..))
 import Haskoin.Store.Data
   ( Balance (..),
     BlockData,
     BlockRef,
-    Spender,
-    TxData,
     TxRef (..),
-    UnixTime,
     Unspent (..),
   )
 
--- | Database key for an address transaction.
+-- | Key of a transaction of the chain that touches an address, in the
+-- @addr-tx@ column family: the address and where the transaction is in
+-- the chain, with no value. Newest first, as the block reference sorts.
+--
+-- In 2.2.0 the key ended with the id of the transaction too, 32 bytes of
+-- a key of about 64. The id is left out: a block reference names one
+-- transaction of the main chain, and the id is in the row of its block
+-- ('Haskoin.Store.Database.Query.getTxIdsAt'), so a page of a history
+-- reads the ids of its own rows only, after it is cut.
 data AddrTxKey
-  = -- | key for a transaction affecting an address
-    AddrTxKey !Address !TxRef
+  = -- | key for a transaction affecting an address, which is also where a
+    -- scan of the address starts at a position in the chain
+    AddrTxKey !Address !BlockRef
   | -- | short key that matches all entries
     AddrTxKeyA !Address
-  | -- | short key that matches the entries of an address at a position in
-    -- the chain
-    AddrTxKeyB !Address !BlockRef
   | -- | short key that matches the entries of every address
     AddrTxKeyS
   deriving (Show, Eq, Ord, Generic, Hashable)
 
 instance Serialize AddrTxKey where
-  -- 0x05 · Address · BlockRef · TxHash
-
-  put (AddrTxKey a TxRef {block = b, txid = t}) = do
-    put (AddrTxKeyB a b)
-    put t
+  -- 0x05 · Address · BlockRef
+  put (AddrTxKey a b) = do
+    put (AddrTxKeyA a)
+    put b
   -- 0x05 · Address
   put (AddrTxKeyA a) = do
     put AddrTxKeyS
     put a
-  -- 0x05 · Address · BlockRef
-  put (AddrTxKeyB a b) = do
-    put (AddrTxKeyA a)
-    put b
   -- 0x05
   put AddrTxKeyS = putWord8 0x05
   get = do
     guard . (== 0x05) =<< getWord8
-    a <- get
-    b <- get
-    t <- get
-    return $ AddrTxKey a TxRef {block = b, txid = t}
+    AddrTxKey <$> get <*> get
 
 instance Key AddrTxKey
 
@@ -299,16 +306,17 @@ decodeTxKey i =
 
 instance Key TxKey
 
-instance KeyValue TxKey TxData
+-- | The record of a confirmed transaction is where it is in the chain: the
+-- height of its block and its position there. Its bytes, and the outputs
+-- that it spends, are in the node's files ("Haskoin.Store.Database.Bodies").
+-- It is written when a block confirms the transaction, and deleted when
+-- the block is reverted.
+instance KeyValue TxKey BlockRef
 
 -- | Unspent output database key.
 data UnspentKey
   = -- | key of an unspent output
     UnspentKey !OutPoint
-  | -- | short key that matches the unspent outputs of a transaction
-    UnspentKeyS !TxHash
-  | -- | short key that matches every unspent output
-    UnspentKeyB
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
 instance Serialize UnspentKey where
@@ -317,12 +325,6 @@ instance Serialize UnspentKey where
     putWord8 0x09
     put h
     put i
-  -- 0x09 · TxHash
-  put (UnspentKeyS t) = do
-    putWord8 0x09
-    put t
-  -- 0x09
-  put UnspentKeyB = putWord8 0x09
   get = do
     guard . (== 0x09) =<< getWord8
     h <- get
@@ -333,7 +335,7 @@ instance Key UnspentKey
 
 instance KeyValue UnspentKey UnspentVal
 
--- | Build an 'Unspent' from an address output entry. Returns 'Nothing' for a short key.
+-- | Build an t'Unspent' from an address output entry. Returns 'Nothing' for a short key.
 toUnspent :: Network -> AddrOutKey -> OutVal -> Maybe Unspent
 toUnspent net (AddrOutKey _address block outpoint) (OutVal value script) =
   Just
@@ -346,39 +348,14 @@ toUnspent net (AddrOutKey _address block outpoint) (OutVal value script) =
       }
 toUnspent _ _ _ = Nothing
 
--- | Key of one mempool transaction in the mempool column family, with the
--- time it entered the mempool as its value. Replaces @MemKey@, which kept
--- the whole mempool in a single value.
-data MemTxKey
-  = -- | key of a mempool transaction
-    MemTxKey !TxHash
-  | -- | short key that matches every mempool transaction
-    MemTxKeyS
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
-
-instance Serialize MemTxKey where
-  -- 0x08 · TxHash
-  put (MemTxKey h) = do
-    put MemTxKeyS
-    put h
-  -- 0x08
-  put MemTxKeyS = putWord8 0x08
-  get = do
-    guard . (== 0x08) =<< getWord8
-    MemTxKey <$> get
-
-instance Key MemTxKey
-
-instance KeyValue MemTxKey UnixTime
-
 -- | What the mempool does at an address, added up: what the pool of the
--- fleet gives for an address ("Haskoin.Store.Fleet.Pool"), so that its
+-- fleet gives for an address ("Haskoin.Store.Fleet.Pool.Decide"), so that its
 -- balance is one read however many transactions touch it.
 --
 -- It is a function of the transactions of the pool that touch the address,
 -- and of nothing else: not of the chain. Whether an output that the pool
 -- spends is one of the chain or one that the pool made is the difference
--- between 'spent' and 'both', and 'both' only changes when one of the two
+-- between @spent@ and @both@, and @both@ only changes when one of the two
 -- transactions enters or leaves the pool. So the summary stays right when
 -- a block confirms some transactions and not others.
 data MemSummary = MemSummary
@@ -448,155 +425,66 @@ data CategorySummary = CategorySummary
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
 
--- | Key that is present while a migration of the database is under way,
--- with the version that it started from. A migration that works in several
--- batches sets it with the first and removes it with the last, so that a
--- store that finds it knows to carry on, whatever the version says.
-data MigrationKey = MigrationKey
-  deriving (Eq, Show, Read, Ord, Generic, Hashable)
-
-instance Serialize MigrationKey where
-  -- 0x0f
-  put MigrationKey = putWord8 0x0f
-  get = do
-    guard . (== 0x0f) =<< getWord8
-    return MigrationKey
-
-instance Key MigrationKey
-
-instance KeyValue MigrationKey Word32
-
--- | Key of what is kept of a mempool transaction that a block replaced
--- ('Replaced'), in the @block@ column family, since haskoin-store 1.13.0.
--- It is part of the chain: written by the import of blocks until version
--- 1.16.0, when the shared pool took this over, and deleted by the import
--- and the revert of blocks.
-data ReplacedKey = ReplacedKey !TxHash
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
-
-instance Serialize ReplacedKey where
-  -- 0x11 · TxHash
-  put (ReplacedKey h) = putWord8 0x11 >> put h
-  get = do
-    guard . (== 0x11) =<< getWord8
-    ReplacedKey <$> get
-
-instance Key ReplacedKey
-
-instance KeyValue ReplacedKey Replaced
-
--- | The transactions replaced by the block at a height, in the @height@
--- column family, which the revert of the block forgets, and which are
--- forgotten 'Haskoin.Store.Common.replacedKept' blocks later. The height comes first, written
--- big-endian, so that a scan of one height finds them all. The column
--- family has no prefix extractor, which a scan by five bytes needs.
-data ReplacedAtKey
-  = -- | a transaction replaced at a height
-    ReplacedAtKey !BlockHeight !TxHash
-  | -- | short key that matches the transactions replaced at a height
-    ReplacedAtKeyH !BlockHeight
-  deriving (Show, Read, Eq, Ord, Generic, Hashable)
-
-instance Serialize ReplacedAtKey where
-  -- 0x12 · height · TxHash
-  put (ReplacedAtKey h t) = put (ReplacedAtKeyH h) >> put t
-  -- 0x12 · height
-  put (ReplacedAtKeyH h) = putWord8 0x12 >> putWord32be h
-  get = do
-    guard . (== 0x12) =<< getWord8
-    ReplacedAtKey <$> getWord32be <*> get
-
-instance Key ReplacedAtKey
-
-instance KeyValue ReplacedAtKey ()
-
--- | Key of the inputs of blocks that spend some outputs of a transaction,
--- in the @spender@ column family, since database version 22: the
--- transaction, and the number of a group of 'spenderGroup' of its outputs
--- that follow each other. The value has the spender of each output of the
--- group that is spent in a t'SpenderVal'.
+-- | Key of the input of a block that spends an output of the chain, in
+-- the @spender@ column family: the place in the chain of the transaction
+-- that made the output, and the number of the output. The value, a
+-- t'SpenderVal', is the input. An output that no block spends has no key.
 --
--- Until then the spenders of the outputs of a confirmed transaction were in
--- its own record, 'TxData', which was read and written whole again every
--- time a block spent one of them or was reverted: once for each of its
--- outputs, over years, for a record of any size. Now the record of a
--- transaction is written when a block confirms it and never again, and
--- spending an output reads and writes a value of a few dozen bytes.
+-- = Why by places
 --
--- = Why groups
+-- In 2.2.0 the key was the id of the transaction and a group of
+-- sixteen of its outputs, and the value the id of each spending
+-- transaction with its input, written as merge records that a C operator
+-- joined ("Haskoin.Store.Database.Merge"). A place in the chain is 9 bytes
+-- where an id is 32, and names one transaction of the main chain, whose
+-- id is in the row of its block
+-- ('Haskoin.Store.Database.Query.getTxIdsAt'). With a key for each output,
+-- a spend is one put and a revert one delete, and nothing is merged.
 --
--- A key for each spent output would make a spend one write that reads
--- nothing. But a transaction is read far more often than it is spent
--- from, and has to be read with its spenders: that would take a key for
--- each of its outputs, with each read of it. One value
--- for all the outputs of a transaction would cost one key to read, and
--- bring back the trouble with large transactions: a payout to ten
--- thousand would rewrite half a megabyte ten thousand times. With groups
--- of sixteen nearly every transaction has one key, and no value is larger
--- than sixteen spenders.
+-- The import of a block knows the place of the transaction of each output
+-- that it spends: the unspent output has it. A reader that has an id reads
+-- its place first, under t'TxKey'.
 --
--- The groups of a transaction are next to each other, so all its spenders
--- can also be read with one scan of their common prefix, which is what the
--- prefix of the column family is.
+-- The keys of the outputs of a transaction are next to each other, so all
+-- its spenders can also be read with one scan of their common prefix,
+-- which is what the prefix of the column family is.
 data SpenderKey
-  = -- | spenders of a group of outputs of a transaction
-    SpenderKey !TxHash !Word32
-  | -- | short key that matches the groups of a transaction
-    SpenderKeyS !TxHash
+  = -- | the spender of an output: the place of its transaction, and its
+    -- number
+    SpenderKey !BlockRef !Word32
+  | -- | short key that matches the spent outputs of a transaction
+    SpenderKeyS !BlockRef
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
 instance Serialize SpenderKey where
-  -- 0x10 · TxHash · group
-  put (SpenderKey h g) = do
-    put (SpenderKeyS h)
-    put g
-  -- 0x10 · TxHash
-  put (SpenderKeyS h) = do
+  -- 0x10 · BlockRef · output
+  put (SpenderKey b i) = do
+    put (SpenderKeyS b)
+    putWord32be i
+  -- 0x10 · BlockRef
+  put (SpenderKeyS b) = do
     putWord8 0x10
-    put h
+    put b
   get = do
     guard . (== 0x10) =<< getWord8
-    h <- get
-    SpenderKey h <$> get
+    SpenderKey <$> get <*> getWord32be
 
 instance Key SpenderKey
 
 instance KeyValue SpenderKey SpenderVal
 
--- | The number of outputs whose spenders are under one t'SpenderKey'.
-spenderGroup :: Word32
-spenderGroup = 16
-
--- | The key that has the spender of an output.
-spenderKey :: OutPoint -> SpenderKey
-spenderKey p = SpenderKey p.hash (p.index `div` spenderGroup)
-
--- | The inputs of blocks that spend outputs of a group, by the number of
--- the output in its transaction. A group none of whose outputs is spent
--- has no key.
---
--- The value is one byte with the number of entries, then the entries in
--- ascending order of output, each of forty bytes: the number of the output
--- (four bytes, most significant first), the hash of the transaction that
--- spends it (32) and the number of the input that does (four, most
--- significant first).
---
--- Since database version 23 the column family has merge records too, which
--- the import of a block writes instead of reading a group to add to it
--- ("Haskoin.Store.Database.Merge"). A merge record is of this type and
--- these bytes, with the spenders to add. RocksDB joins them with the group
--- when it is read, the newest entry winning for an output that several
--- have, and a reader never sees one.
-newtype SpenderVal = SpenderVal (IntMap Spender)
-  deriving (Show, Eq)
+-- | The input of a block that spends an output: the place in the chain of
+-- its transaction (nine bytes), and its number (four, most significant
+-- first).
+data SpenderVal = SpenderVal
+  { block :: !BlockRef,
+    index :: !Word32
+  }
+  deriving (Show, Eq, Generic)
 
 instance Serialize SpenderVal where
-  put (SpenderVal m) = do
-    putWord8 (fromIntegral (IntMap.size m))
-    forM_ (IntMap.toAscList m) $ \(i, spender) -> put (fromIntegral i :: Word32) >> put spender
-  get = do
-    n <- getWord8
-    SpenderVal . IntMap.fromList <$> replicateM (fromIntegral n) ((,) . fromIntegral <$> (get :: Get Word32) <*> get)
+  put v = put v.block >> putWord32be v.index
+  get = SpenderVal <$> get <*> getWord32be
 
 -- | Block entry database key.
 newtype BlockKey = BlockKey BlockHash
@@ -615,6 +503,180 @@ instance Serialize BlockKey where
 instance Key BlockKey
 
 instance KeyValue BlockKey BlockData
+
+-- | Key of the places of the records of a block in the block files
+-- ("Haskoin.Store.BlockFiles"), in the column family of the blocks.
+data BlockFileKey
+  = -- | the key of a block
+    BlockFileKey !BlockHash
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize BlockFileKey where
+  -- 0x17 · BlockHash
+  put (BlockFileKey h) = putWord8 0x17 >> put h
+  get = do
+    guard . (== 0x17) =<< getWord8
+    BlockFileKey <$> get
+
+instance Key BlockFileKey
+
+instance KeyValue BlockFileKey BlockFileVal
+
+-- | Where the records of a block are, as @CBlockIndex@ of Bitcoin Core
+-- keeps it (@nFile@, @nDataPos@, @nUndoPos@): the place of its block
+-- record, and of its undo record if it has one, which is in the undo file
+-- of the same number. Each place starts after the frame of its record,
+-- and the size of an undo record does not count its checksum. The genesis
+-- block has no undo record.
+data BlockFileVal = BlockFileVal
+  { block :: !Place,
+    undo :: !(Maybe Place)
+  }
+  deriving stock (Show, Eq, Generic)
+
+instance Serialize BlockFileVal where
+  put v = do
+    putPlace v.block
+    case v.undo of
+      Nothing -> putWord8 0
+      Just u -> putWord8 1 >> putWord32be (fromIntegral u.offset) >> putWord32be (fromIntegral u.size)
+    where
+      putPlace p = mapM_ (putWord32be . fromIntegral) [p.file, p.offset, p.size]
+  get = do
+    file <- int
+    block <- Place file <$> int <*> int
+    getWord8 >>= \case
+      0 -> return BlockFileVal {block, undo = Nothing}
+      1 -> (\o n -> BlockFileVal {block, undo = Just (Place file o n)}) <$> int <*> int
+      _ -> fail "Not a place of an undo record"
+    where
+      int = fromIntegral <$> getWord32be
+
+-- | Key of where the store reads its blocks from, t'BlockMode', in the
+-- default column family. Written once, by the first start of a store or
+-- by the bootstrap that filled the database.
+data BlockModeKey = BlockModeKey
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize BlockModeKey where
+  -- 0x1a
+  put BlockModeKey = putWord8 0x1a
+  get = do
+    guard . (== 0x1a) =<< getWord8
+    return BlockModeKey
+
+instance Key BlockModeKey
+
+instance KeyValue BlockModeKey BlockMode
+
+-- | Key of the first block file of the node that may not be left for
+-- good, in the default column family: the node writes no block in any
+-- file below it, even after an unclean stop, and every place below it is
+-- durable ("Haskoin.Store.Node.Watch"). The value is the number of the
+-- file, 4 bytes, most significant first. Written by the bootstrap and by
+-- the follower as the watch of the node's files sees flushes; read at a
+-- start, so that the watch walks only the files from it, and the check of
+-- the store's chain looks only at the blocks that may be above it. A
+-- database without it has every file walked and every block checked.
+data LeftForGoodKey = LeftForGoodKey
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize LeftForGoodKey where
+  -- 0x1d
+  put LeftForGoodKey = putWord8 0x1d
+  get = do
+    guard . (== 0x1d) =<< getWord8
+    return LeftForGoodKey
+
+instance Key LeftForGoodKey
+
+instance KeyValue LeftForGoodKey Word32
+
+-- | Where the store reads its blocks from: the files of the node that it
+-- follows, read where they are, its blocks folder, then its block index,
+-- as absolute paths. Every place of t'BlockFileKey' is in that folder: a
+-- store cannot change it without building its database again
+-- (@docs\/shared-files.md@).
+--
+-- The first byte of the value is 1: a 0 marked block files of the store's
+-- own, which no version that was released wrote and this one refuses.
+data BlockMode
+  = SharedFilesMode !FilePath !FilePath
+  deriving stock (Show, Eq, Generic)
+
+instance Serialize BlockMode where
+  put = \case
+    SharedFilesMode blocks index -> putWord8 1 >> path blocks >> path index
+    where
+      path p = do
+        let bytes = encodeUtf8 (T.pack p)
+        putWord32be (fromIntegral (BS.length bytes))
+        putByteString bytes
+  get =
+    getWord8 >>= \case
+      1 -> SharedFilesMode <$> path <*> path
+      _ -> fail "Not the place of a node's block files"
+    where
+      path = getWord32be >>= getByteString . fromIntegral >>= either (fail . show) (return . T.unpack) . decodeUtf8'
+
+-- | Key of where each transaction of a block starts in the records of the
+-- block in the node's files, t'TxPlaces', in the column family of the
+-- blocks. Written in the batch of the import of the block, beside its
+-- t'BlockFileKey' ('Haskoin.Store.Logic.importBlockAt'), and left as it
+-- is when the block is reverted, as the records are.
+data TxPlacesKey
+  = -- | the key of a block
+    TxPlacesKey !BlockHash
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (Hashable)
+
+instance Serialize TxPlacesKey where
+  -- 0x1b · BlockHash
+  put (TxPlacesKey h) = putWord8 0x1b >> put h
+  get = do
+    guard . (== 0x1b) =<< getWord8
+    TxPlacesKey <$> get
+
+instance Key TxPlacesKey
+
+instance KeyValue TxPlacesKey TxPlaces
+
+-- | Where each transaction of a block starts: in the bytes of the block,
+-- and in the undo data of the block, the list of the coins that it spends.
+-- With the places of the two records, a t'BlockFileVal', the bytes of one
+-- transaction and its coins are one read each, of their own size: the
+-- next one starts where they end, and the last ones end with their record.
+--
+-- The value is eight bytes a transaction, in the order of the block: the
+-- offset in the block (four bytes, most significant first), then the
+-- offset in the undo data (four, the same). The coinbase spends nothing:
+-- its offset in the undo data is where the list of the second transaction
+-- starts, or the end of the undo data, so that it has no bytes there. The
+-- value is read where it is ('txPlace'), not decoded whole: a block of
+-- thousands of transactions is read for one of them.
+newtype TxPlaces = TxPlaces ByteString
+  deriving stock (Show, Eq, Generic)
+
+instance Serialize TxPlaces where
+  put (TxPlaces bytes) = putByteString bytes
+  get = TxPlaces <$> (remaining >>= getBytes)
+
+-- | The places of the transactions of a block, in its order: the offset
+-- of each in the block, and of its coins in the undo data.
+txPlaces :: [(Word32, Word32)] -> TxPlaces
+txPlaces offsets = TxPlaces (runPut (forM_ offsets (\(t, c) -> putWord32be t >> putWord32be c)))
+
+-- | The places of the transaction of a position in its block: its offset
+-- in the block, and the offset of its coins in the undo data.
+txPlace :: TxPlaces -> Int -> Maybe (Word32, Word32)
+txPlace (TxPlaces bytes) i
+  | i < 0 || 8 * i + 8 > BS.length bytes = Nothing
+  | otherwise = Just (word (8 * i), word (8 * i + 4))
+  where
+    word at = BS.foldl' (\acc w -> acc * 256 + fromIntegral w) 0 (BS.take 4 (BS.drop at bytes))
 
 -- | Block height database key.
 newtype HeightKey = HeightKey BlockHeight
@@ -638,8 +700,6 @@ instance KeyValue HeightKey [BlockHash]
 data BalKey
   = -- | key of the balance of an address
     BalKey !Address
-  | -- | short key that matches every balance
-    BalKeyS
   deriving (Show, Read, Eq, Ord, Generic, Hashable)
 
 instance Serialize BalKey where
@@ -647,8 +707,6 @@ instance Serialize BalKey where
   put (BalKey a) = do
     putWord8 0x04
     put a
-  -- 0x04
-  put BalKeyS = putWord8 0x04
   get = do
     guard . (== 0x04) =<< getWord8
     BalKey <$> get
@@ -705,7 +763,7 @@ instance Key HolderKey
 instance KeyValue HolderKey TokBalVal
 
 -- | The tokens of a category that an address holds in the chain: five
--- numbers, as a t'BalVal' has, so that the merge operator of the balances
+-- numbers, as a t'BalVal' has, so that a merge operator of the same format
 -- adds them ("Haskoin.Store.Database.Merge"). The tokens in the mempool are
 -- in the pool that the fleet shares, not here.
 data TokBalVal = TokBalVal
@@ -718,7 +776,11 @@ data TokBalVal = TokBalVal
     -- | transactions that moved tokens of the category to or from the
     -- address
     count :: !Word64,
-    -- | fungible tokens that the outputs of the address ever received
+    -- | fungible tokens that the outputs of the address ever received,
+    -- counted again each time they come back. Exact up to 2^64 - 1, where
+    -- it stops ('addReceived'): from then on it is a lower bound, never a
+    -- sum that wrapped around to a small number. The amounts held cannot
+    -- pass it, since a category has at most 2^63 - 1 tokens; this one can.
     received :: !Word64
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
@@ -726,8 +788,17 @@ data TokBalVal = TokBalVal
 instance Default TokBalVal where
   def = TokBalVal {amount = 0, nfts = 0, outputs = 0, count = 0, received = 0}
 
--- | The sum of two token balances, each number modulo 2^64, as the merge
--- operator adds them.
+-- | The sum of two token balances, or of a balance and its differences, or
+-- of two sets of differences, as the merge operator of the tokens adds them
+-- ('Haskoin.Store.Database.Merge.tokenOperator'): the first four numbers
+-- modulo 2^64, so that a number goes down by adding its two's complement,
+-- and the amount received with 'addReceived', which stops at 2^64 - 1.
+--
+-- No difference ever takes from the amount received: the import adds an
+-- output's amount and nothing else, and a revert reads the value and writes
+-- it whole. So the amount received is a sum of numbers that are none of
+-- them below zero, and a sum that stops at a ceiling gives the same however
+-- the records are grouped and ordered, as RocksDB may group them.
 addTokBalVal :: TokBalVal -> TokBalVal -> TokBalVal
 addTokBalVal a b =
   TokBalVal
@@ -735,8 +806,33 @@ addTokBalVal a b =
       nfts = a.nfts + b.nfts,
       outputs = a.outputs + b.outputs,
       count = a.count + b.count,
-      received = a.received + b.received
+      received = addReceived a.received b.received
     }
+
+-- | Add to an amount of tokens received, stopping at 2^64 - 1 instead of
+-- wrapping around.
+--
+-- = Why
+--
+-- A category of tokens has at most 2^63 - 1 of them, but the amount that
+-- an address received counts them again each time they come back: the
+-- whole supply received three times is more than 64 bits hold. Wrapping
+-- around would give a small number that looks right and is not. Stopping
+-- at the ceiling keeps the figure exact below it and makes it a lower bound
+-- (\"at least this much\") above, with no change to the format of the
+-- database or of the API. A wider number or a flag that says \"stopped\"
+-- would change both, for amounts that no real category has moved.
+--
+-- It is associative and commutative, with 0 as its unit: the sum of any
+-- numbers, grouped and ordered in any way, is their true sum or the
+-- ceiling, whichever is smaller. The merge operator of the tokens, in C,
+-- does the same (@cbits\/haskoin_store_merge.c@).
+addReceived :: Word64 -> Word64 -> Word64
+addReceived a b
+  | s < a = maxBound
+  | otherwise = s
+  where
+    s = a + b
 
 -- | Database key of a transaction that moved tokens of a category, in the
 -- column family @cat-tx@: as t'AddrTxKey', with the category in place of
@@ -803,7 +899,7 @@ data BestKey = BestKey
 
 instance Serialize BestKey where
   -- 0x00 × 32
-  put BestKey = put (BS.replicate 32 0x00)
+  put BestKey = putByteString (BS.replicate 32 0x00)
   get = do
     guard . (== BS.replicate 32 0x00) =<< getBytes 32
     return BestKey
@@ -854,12 +950,12 @@ data BalVal = BalVal
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
 
--- | Build a 'Balance' from an address and its stored value.
+-- | Build a t'Balance' from an address and its stored value.
 valToBalance :: Address -> BalVal -> Balance
 valToBalance address BalVal {..} =
   Balance {..}
 
--- | Stored value of a 'Balance'.
+-- | Stored value of a t'Balance'.
 balanceToVal :: Balance -> BalVal
 balanceToVal Balance {..} =
   BalVal {..}
@@ -900,11 +996,11 @@ data UnspentVal = UnspentVal
   }
   deriving (Show, Read, Eq, Ord, Generic, Hashable, Serialize, NFData)
 
--- | Split an 'Unspent' into its key and its stored value.
+-- | Split an t'Unspent' into its key and its stored value.
 unspentToVal :: Unspent -> (OutPoint, UnspentVal)
 unspentToVal Unspent {..} = (outpoint, UnspentVal {..})
 
--- | Build an 'Unspent' from its outpoint and stored value, decoding the address from the script.
+-- | Build an t'Unspent' from its outpoint and stored value, decoding the address from the script.
 valToUnspent :: Network -> OutPoint -> UnspentVal -> Unspent
 valToUnspent net outpoint UnspentVal {..} =
   Unspent {..}

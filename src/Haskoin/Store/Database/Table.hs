@@ -92,15 +92,13 @@ instance TableKey Address where
     WitnessScriptAddress h -> hashWithSalt (salt + 3) h
     a -> hashWithSalt (salt + 4) a
 
--- | A group of outputs of a transaction: its hash and the number of the
--- group.
-instance TableKey (TxHash, Word32) where
-  tableHash salt (h, g) = salt `hashWithSalt` h `hashWithSalt` g
+-- | An output of the chain: the place of its transaction and its number.
+instance TableKey (BlockRef, Word32) where
+  tableHash salt (b, i) = salt `hashWithSalt` b `hashWithSalt` i
 
--- | The address and the hash of the transaction. The position of the
--- transaction is left out: a transaction has one at a time.
-instance TableKey (Address, TxRef) where
-  tableHash salt (a, t) = tableHash salt a `hashWithSalt` t.txid
+-- | The address and the place of a transaction in the chain.
+instance TableKey (Address, BlockRef) where
+  tableHash salt (a, b) = tableHash salt a `hashWithSalt` b
 
 -- | The address and the output, without the position of its transaction.
 instance TableKey (Address, BlockRef, OutPoint) where

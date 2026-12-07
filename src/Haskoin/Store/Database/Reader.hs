@@ -9,14 +9,14 @@
 -- Portability : POSIX
 --
 -- The RocksDB database of the store: opening it ('withLayeredReader'), which
--- also creates or migrates it, its column families, its metrics, and the
+-- also creates it, its column families, its metrics, and the
 -- memo of the addresses of extended public keys. The queries are in
 -- "Haskoin.Store.Database.Query".
 --
--- Two of the column families, the balances and the spenders, are opened
--- with a merge operator ("Haskoin.Store.Database.Merge"): what a reader
--- gets from them is always a value, which RocksDB may have worked out from
--- merge records on the way.
+-- The column families of the balances are opened with a merge operator
+-- ("Haskoin.Store.Database.Merge"): what a reader gets from them is always
+-- a value, which RocksDB may have worked out from merge records on the
+-- way.
 --
 -- Data is split across column families by kind; see 'addrTxCF' and the other
 -- column family accessors. The keys stored in each are described in
@@ -30,15 +30,11 @@
 -- its own key prefix length for filters and seeks, and keep scans over one kind
 -- of data from wading through another.
 --
--- = The column families of the old mempool
+-- = No column family for the mempool
 --
--- Two column families, @mempool@ and @mempool-addr@, held the mempool of
--- the store until version 1.16.0. The mempool is now the pool that the
--- fleet shares in Redis, and nothing reads or writes them, but for the
--- migration of a database of version 20 ("Haskoin.Store.Database.Migrate"),
--- which reads the list of its mempool there. They are still opened:
--- RocksDB opens a database only with all of its column families, and
--- keeping them lets an older store open the database again.
+-- The mempool is the pool that the fleet shares in Redis, not a part of
+-- the database. 2.2.0 still had two empty column families, @mempool@ and
+-- @mempool-addr@, left from before version 1.16.0; this layout has none.
 --
 -- = Why addresses of xpubs are cached
 --
@@ -51,6 +47,7 @@ module Haskoin.Store.Database.Reader
     DatabaseReader (..),
     DataMetrics (..),
     Derived (..),
+    DerivedCache,
     derivedAddrs,
     createDataMetrics,
     withLayeredReader,
@@ -59,7 +56,11 @@ module Haskoin.Store.Database.Reader
     layeredFamilyConfig,
     tokenFamilyConfig,
     mergeGuardFamily,
-    memoryReport,
+    readDbStats,
+    maxOpenFiles,
+    writeBufferBytes,
+    maxWalBytes,
+    xpubGapInit,
     addrTxCF,
     addrOutCF,
     txCF,
@@ -68,7 +69,6 @@ module Haskoin.Store.Database.Reader
     blockCF,
     heightCF,
     balanceCF,
-    mempoolCF,
     tokBalCF,
     holderCF,
     catTxCF,
@@ -81,22 +81,25 @@ module Haskoin.Store.Database.Reader
 where
 
 import Control.Monad (forM)
-import Data.ByteString.Char8 qualified as BS8
 import Data.Default (def)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 import Database.RocksDB hiding (withDB)
+import GHC.Conc (getNumProcessors)
 import Haskoin
+import Haskoin.Store.BlockFiles (BlockReader)
 import Haskoin.Store.Common
 import Haskoin.Store.Data
-import Haskoin.Store.Database.Merge (balanceOperator, spenderOperator)
+import Haskoin.Store.Database.Merge (balanceOperator, tokenOperator)
+import Haskoin.Store.Database.Properties (Properties (..), properties, summed)
+import Haskoin.Store.Database.Stalls (defaultBackgroundJobs)
+import Haskoin.Store.Database.Types (BlockFileVal)
 import System.Metrics.StatsD
-import Text.Read (readMaybe)
 
 -- | Open database and its settings.
 data DatabaseReader = DatabaseReader
@@ -111,7 +114,28 @@ data DatabaseReader = DatabaseReader
     -- | StatsD metrics, if enabled
     metrics :: !(Maybe DataMetrics),
     -- | addresses derived from recently queried xpubs
-    derived :: !(IORef DerivedCache)
+    derived :: !(IORef DerivedCache),
+    -- | where raw blocks and undo records are read, once opened: the
+    -- node's block files, which the store only reads
+    -- ("Haskoin.Store.BlockFiles", @docs\/shared-files.md@); 'Nothing'
+    -- before, and for the tests and benchmarks that do without them
+    blockFiles :: !(Maybe BlockReader),
+    -- | where a block is now, asked when the bytes at the places that the
+    -- database recorded for it are not the block: the node's files may
+    -- have changed under a store that shares them (@docs\/shared-files.md@).
+    -- A store that follows its node puts the question to the follower
+    -- here ("Haskoin.Store.Follower.followerRelocate"), which also checks
+    -- its chain at once; until then, and for block files of the
+    -- store's own, which nothing moves, the answer is that the block is
+    -- not in the files
+    relocate :: !(IORef (BlockHash -> IO (Maybe BlockFileVal))),
+    -- | the names of the column families after @default@, in the order of
+    -- 'columnFamilies' of 'db', for 'readDbStats'
+    familyNames :: ![Text],
+    -- | the bytes of the block cache that every column family shares;
+    -- 'Nothing' when the store set none, and each column family has a
+    -- cache of RocksDB's default size of its own
+    blockCacheSize :: !(Maybe Int)
   }
 
 -- | Addresses of an xpub, external then change, in order of index. Each
@@ -123,7 +147,7 @@ data Derived = Derived ![(Word32, Address)] ![(Word32, Address)]
 
 -- | Recently used xpubs and their addresses. When the newer generation is
 -- full it becomes the older one, so the cache holds at most twice
--- 'derivedCacheSize' xpubs, and an xpub stays while it is in use.
+-- @derivedCacheSize@ (512) xpubs, and an xpub stays while it is in use.
 data DerivedCache = DerivedCache
   { newer :: !(HashMap XPubSpec Derived),
     older :: !(HashMap XPubSpec Derived)
@@ -137,12 +161,12 @@ derivedCacheSize = 512
 derivedAddrs :: DatabaseReader -> XPubSpec -> IO Derived
 derivedAddrs r xpub = do
   let ref = r.derived
+      -- none for a key that cannot derive its addresses, which the
+      -- requests refuse first ('xPubDerivable')
       fresh =
         let addrs m =
-              deriveAddresses
-                (deriveFunction xpub.deriv)
-                (pubSubKey xpub.key m)
-                0
+              maybe [] (\c -> deriveAddresses (deriveFunction r.net xpub.deriv) c 0) $
+                childKey xpub.key m
          in Derived (addrs 0) (addrs 1)
   atomicModifyIORef' ref $ \c ->
     case HashMap.lookup xpub c.newer of
@@ -167,16 +191,6 @@ data DataMetrics = DataMetrics
     dataBalanceCount :: !StatCounter,
     -- | unspent outputs read (@db.unspents@)
     dataUnspentCount :: !StatCounter,
-    -- | address transactions read (@db.address_txs@)
-    dataAddrTxCount :: !StatCounter,
-    -- | xpub balances read (@db.xpub_balances@)
-    dataXPubBals :: !StatCounter,
-    -- | xpub unspent outputs read (@db.xpub_unspents@)
-    dataXPubUnspents :: !StatCounter,
-    -- | xpub transactions read (@db.xpub_txs@)
-    dataXPubTxs :: !StatCounter,
-    -- | xpub transaction counts (@db.xpub_tx_count@)
-    dataXPubTxCount :: !StatCounter,
     -- | open iterators (@db.iterators@)
     dataIters :: !StatGauge
   }
@@ -189,11 +203,6 @@ createDataMetrics s = do
   dataTxCount <- newStatCounter s "db.txs" n
   dataBalanceCount <- newStatCounter s "db.balances" n
   dataUnspentCount <- newStatCounter s "db.unspents" n
-  dataAddrTxCount <- newStatCounter s "db.address_txs" n
-  dataXPubBals <- newStatCounter s "db.xpub_balances" n
-  dataXPubUnspents <- newStatCounter s "db.xpub_unspents" n
-  dataXPubTxs <- newStatCounter s "db.xpub_txs" n
-  dataXPubTxCount <- newStatCounter s "db.xpub_tx_count" n
   dataIters <- newStatGauge s "db.iterators" 0
   return DataMetrics {..}
   where
@@ -202,16 +211,19 @@ createDataMetrics s = do
 -- | Open the database and run an action with it. Creates the database and
 -- its column families if missing ('layeredFamilyConfig').
 --
--- Arguments, in order: network, initial xpub gap, maximum xpub gap, directory,
--- whether to use Bloom filters, maximum open files, total memtable size in
--- bytes, write-ahead log size in bytes after which column families are
--- flushed, threads for flushes and compactions together, block cache size in
--- bytes, and metrics. 'Nothing' leaves a setting to RocksDB.
+-- Arguments, in order: network, maximum xpub gap, directory, block cache
+-- size in bytes ('Nothing' for RocksDB's own cache of each column family),
+-- and metrics. The rest of the tuning of RocksDB is fixed: Bloom filters
+-- ('columnFamilyConfig'), 'maxOpenFiles', 'writeBufferBytes',
+-- 'maxWalBytes' and the background jobs
+-- ('Haskoin.Store.Database.Stalls.defaultBackgroundJobs'); a builder who
+-- wants other values changes them here.
 --
 -- It neither checks nor sets the version of the database:
--- 'Haskoin.Store.Database.Migrate.upgradeDatabase' does, and has to be
--- called before anything reads the database. The store opens its database
--- with the two.
+-- 'Haskoin.Store.Database.Version.checkVersion' does, and has to be
+-- called before anything reads the database. Nor does it open the block
+-- files: "Haskoin.Store.Database.BlockIndex" does, after the version.
+-- The store opens its database with the three ("Haskoin.Store.Manager").
 --
 -- Opening a database this way adds the column families of the layout to
 -- it. RocksDB only opens a database when given all its column families, so
@@ -223,21 +235,15 @@ createDataMetrics s = do
 withLayeredReader ::
   Network ->
   Word32 ->
-  Word32 ->
   FilePath ->
-  Bool ->
-  Maybe Int ->
-  Maybe Int ->
-  Maybe Int ->
-  Maybe Int ->
   Maybe Int ->
   Maybe DataMetrics ->
   (DatabaseReader -> IO a) ->
   IO a
 withLayeredReader = withReader layeredFamilyConfig (\_ -> return ())
 
--- | Open a database with these column families, given whether to use Bloom
--- filters and whether there is a shared block cache, and run a check on it
+-- | Open a database with these column families, given whether there is a
+-- shared block cache, and run a check on it
 -- before anything else. The other arguments are those of
 -- 'withLayeredReader'.
 --
@@ -249,44 +255,44 @@ withLayeredReader = withReader layeredFamilyConfig (\_ -> return ())
 -- 'layeredFamilyConfig' in their order, since the column families are
 -- found by their place ('balanceCF' and the others).
 withReader ::
-  (Bool -> Bool -> [(String, Config)]) ->
+  (Bool -> [(String, Config)]) ->
   (DatabaseReader -> IO ()) ->
   Network ->
   Word32 ->
-  Word32 ->
   FilePath ->
-  Bool ->
-  Maybe Int ->
-  Maybe Int ->
-  Maybe Int ->
-  Maybe Int ->
   Maybe Int ->
   Maybe DataMetrics ->
   (DatabaseReader -> IO a) ->
   IO a
-withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWal jobs blockCache stats m =
-  withDBCF dir cfg (families bloom False) $ \db -> do
+withReader families check net gap dir blockCache stats m = do
+  jobs <- defaultBackgroundJobs <$> getNumProcessors
+  withDBCF dir (cfg jobs) (families False) $ \db -> do
     derived <- newIORef (DerivedCache HashMap.empty HashMap.empty)
+    relocate <- newIORef (\_ -> return Nothing)
     let bdb =
           DatabaseReader
             { db = db,
               maxGap = gap,
               net = net,
-              initGap = igap,
+              initGap = xpubGapInit,
               metrics = stats,
-              derived = derived
+              derived = derived,
+              blockFiles = Nothing,
+              relocate,
+              familyNames = map (T.pack . fst) (families False),
+              blockCacheSize = blockCache
             }
     check bdb
     m bdb
   where
-    cfg =
+    cfg jobs =
       def
         { createIfMissing = True,
           createMissingColumnFamilies = True,
           maxFiles = maxOpenFiles,
-          dbWriteBufferSize = writeBuffers,
-          maxTotalWalSize = maxWal,
-          maxBackgroundJobs = jobs,
+          dbWriteBufferSize = Just writeBufferBytes,
+          maxTotalWalSize = Just maxWalBytes,
+          maxBackgroundJobs = Just jobs,
           blockCacheSize = blockCache,
           -- index and filter blocks stay with their open tables, outside the
           -- block cache, where data blocks cannot push them out: about 0.9%
@@ -295,44 +301,133 @@ withReader families check net igap gap dir bloom maxOpenFiles writeBuffers maxWa
           partitionIndexAndFilters = False
         }
 
--- | Memory that RocksDB uses outside the GHC heap, per column family:
--- memtables and table readers (index and filter blocks of open files),
--- then the block cache shared by all of them. Values are in bytes.
-memoryReport :: DB -> IO Text
-memoryReport db = do
-  rows <- forM cfs $ \(name, cf) -> do
-    mem <- prop cf CurSizeAllMemTables
-    readers <- prop cf EstimateTableReadersMem
-    return (name, mem, readers)
-  cache <- prop Nothing BlockCacheUsage
-  let total f = sum (mapMaybe f rows)
-      line (name, mem, readers) =
-        T.justifyLeft 10 ' ' name
-          <> T.justifyRight 16 ' ' (num mem)
-          <> T.justifyRight 16 ' ' (num readers)
-  return . T.unlines $
-    [ "** RocksDB memory (bytes) **",
-      T.justifyLeft 10 ' ' "family"
-        <> T.justifyRight 16 ' ' "memtables"
-        <> T.justifyRight 16 ' ' "table readers"
-    ]
-      <> map line rows
-      <> [ line ("total", Just (total (\(_, m, _) -> m)), Just (total (\(_, _, r) -> r))),
-           "block cache: " <> num cache,
-           ""
-         ]
-  where
-    cfs =
-      ("default", Nothing)
-        : zip (map (T.pack . fst) (columnFamilyConfig False False)) (map Just (columnFamilies db))
-    prop cf p = do
-      v <- maybe (getProperty db p) (\c -> getPropertyCF db c p) cf
-      return (v >>= readMaybe . BS8.unpack)
-    num :: Maybe Integer -> Text
-    num = maybe "?" (T.pack . show)
+-- | The most table files that RocksDB keeps open: 'Nothing', all of them,
+-- RocksDB's own default. A lookup in a file that is not open opens it
+-- first, which reads its footer and properties again: a store of Bitcoin
+-- Cash with 8,357 files and a limit of 2,000 opened some 70,000 files to
+-- send one block of 166,739 transactions. An open file costs a file
+-- descriptor and a few kilobytes, and keeps its index and filter in
+-- memory, outside the block cache (README, RocksDB).
+maxOpenFiles :: Maybe Int
+maxOpenFiles = Nothing
 
--- | Column families, with Bloom filters or not, and with their index and
--- filter blocks in the block cache or not.
+-- | The bytes of the memtables of all the column families together, 256
+-- MiB: with the block cache, what the memory of RocksDB fills up to and
+-- then stays at (README, Memory).
+writeBufferBytes :: Int
+writeBufferBytes = 256 * 1024 * 1024
+
+-- | The bytes of write-ahead log, 1 GiB, past which RocksDB flushes the
+-- column families that hold the oldest log files, so that those files can
+-- be deleted.
+maxWalBytes :: Int
+maxWalBytes = 1024 * 1024 * 1024
+
+-- | The addresses of each chain of an xpub looked at when it has no
+-- transactions, 20: an xpub with none used among them counts as unused
+-- (README, Extended public keys).
+xpubGapInit :: Word32
+xpubGapInit = 20
+
+-- | The state of the database, for @\/dbstats@, as a t'DbStats': its
+-- memory, its size on disk, the work that it waits for, and its limit of
+-- open files, read from RocksDB's properties.
+--
+-- = What a call costs
+--
+-- The endpoint is polled by monitoring, so every property read here is
+-- one that RocksDB answers from what it keeps up to date, or by a walk of
+-- the list of the table files that the database reads now, in memory.
+-- The documentation of the properties (@rocksdb\/db.h@ of RocksDB 11)
+-- warns of the cost of one only, which is left out; the rest is how
+-- RocksDB computes them (its @db\/internal_stats.cc@), not measured here:
+--
+-- * __At once,__ from counters: the sizes and counts of the memtables, the
+--   bytes to compact, the bytes of the table files
+--   (@rocksdb.live-sst-files-size@, 6 microseconds for 3,000 files), the
+--   estimated keys, the files at a level, the compactions and flushes
+--   running, the state of writes, the background errors, and the capacity,
+--   use and pinned bytes of the block cache (summed over the shards of the
+--   cache).
+-- * __By a walk of the table files of the present version__, with no read
+--   of a file: the memory of the table readers
+--   (@rocksdb.estimate-table-readers-mem@) and the live data
+--   (@rocksdb.estimate-live-data-size@), about 0.3 microseconds a file:
+--   0.9 and 0.8 ms for a column family of 3,000 files, measured on
+--   RocksDB 11.
+--
+-- Left out: @rocksdb.total-sst-files-size@, which walks the files of every
+-- version that an iterator or a compaction still holds, and which RocksDB
+-- warns may slow queries down when there are many files (the live size is
+-- the same while no old version is held), and @rocksdb.stats@ and the
+-- other reports in text, which format tables and histograms.
+--
+-- A property that RocksDB does not give, or gives as something other than
+-- a whole number, is 'Nothing': not known, never 0
+-- ("Haskoin.Store.Database.Properties", which the check of the database in
+-- @\/health@ reads through too).
+--
+-- The block cache is read from the @default@ column family when the store
+-- set one that every column family shares (@blockCacheSize@ of the
+-- reader). Without one, each column family has its own, and the caches
+-- are added up.
+readDbStats :: DatabaseReader -> IO DbStats
+readDbStats r = do
+  families <- forM cfs $ \(name, cf) -> do
+    memtableBytes <- number cf "rocksdb.size-all-mem-tables"
+    tableReaderBytes <- number cf "rocksdb.estimate-table-readers-mem"
+    immutableMemtables <- number cf "rocksdb.num-immutable-mem-table"
+    pendingCompactionBytes <- number cf "rocksdb.estimate-pending-compaction-bytes"
+    liveDataBytes <- number cf "rocksdb.estimate-live-data-size"
+    sstFileBytes <- number cf "rocksdb.live-sst-files-size"
+    filesPerLevel <- levels cf
+    estimatedKeys <- number cf "rocksdb.estimate-num-keys"
+    return DbFamilyStats {..}
+  capacityBytes <- cache "rocksdb.block-cache-capacity"
+  usageBytes <- cache "rocksdb.block-cache-usage"
+  pinnedBytes <- cache "rocksdb.block-cache-pinned-usage"
+  runningCompactions <- number Nothing "rocksdb.num-running-compactions"
+  runningFlushes <- number Nothing "rocksdb.num-running-flushes"
+  writeStopped <- fmap (/= 0) <$> number Nothing "rocksdb.is-write-stopped"
+  delayedWriteRate <- number Nothing "rocksdb.actual-delayed-write-rate"
+  backgroundErrors <- number Nothing "rocksdb.background-errors"
+  return
+    DbStats
+      { blockCache = DbBlockCache {..},
+        openFilesLimit = maybe OpenFilesUnlimited (OpenFilesAtMost . fromIntegral) maxOpenFiles,
+        ..
+      }
+  where
+    cfs = ("default", Nothing) : zip r.familyNames (map Just (columnFamilies r.db))
+    ps = properties r.db
+    cache name = case r.blockCacheSize of
+      Just _ -> number Nothing name
+      Nothing -> summed ps (PropertyName name)
+    number :: Maybe ColumnFamily -> String -> IO (Maybe Word64)
+    number cf = ps.number cf . PropertyName
+    -- the files at each level, from level 0 to the last that RocksDB
+    -- answers for: it refuses a level past its @num_levels@ (7 unless set,
+    -- and the store does not set it). 'Nothing' when it does not answer
+    -- for level 0. At most 'maxLevels', so that the walk ends whatever
+    -- RocksDB answers
+    levels cf = do
+      counts <- walk 0
+      return (if null counts then Nothing else Just counts)
+      where
+        walk n
+          | n >= maxLevels = return []
+          | otherwise = do
+              v <- ps.number cf (NumFilesAtLevel n)
+              case v of
+                Nothing -> return []
+                Just k -> (k :) <$> walk (n + 1)
+    maxLevels = 100 :: Int
+
+-- | Column families, with their index and filter blocks in the block cache
+-- or not. Those that are read by key have Bloom filters, always: they let
+-- RocksDB skip the table files that cannot have a key, which is most of
+-- what a lookup of a transaction, an output or a balance would otherwise
+-- read, for about 1.25 bytes of memory a key (README, RocksDB).
 --
 -- = Why the indices by address never have filters
 --
@@ -351,63 +446,30 @@ memoryReport db = do
 -- address that has nothing took 810 microseconds with filters on these
 -- indices, and 13 without, in the layout of version 20. No filter was ever
 -- built before rocksdb-haskell-jprupp 2.6.2, so it never happened to a
--- store, and filters are on by default now for everything else.
+-- store, and filters are on for everything else.
 --
--- = The two that merge
+-- = The one that merges
 --
--- The column families of the balances and of the spenders have a merge
--- operator each ("Haskoin.Store.Database.Merge"), since database version
--- 23: the import of a block writes merge records to them, and RocksDB
--- works out the values. They are set here, in the one place that every
--- way of opening the database goes through, because a database with merge
--- records must never be opened without them.
-columnFamilyConfig :: Bool -> Bool -> [(String, Config)]
-columnFamilyConfig bloom cached =
+-- The column family of the balances has a merge operator
+-- ("Haskoin.Store.Database.Merge"), since database version 23: the import
+-- of a block writes merge records to it, and RocksDB works out the values.
+-- It is set here, in the one place that every way of opening the database
+-- goes through, because a database with merge records must never be
+-- opened without it. In 2.2.0 the spenders had one too.
+--
+-- The prefix of a family is what its scans share: the address of a
+-- history, the place of a transaction (ten bytes) for its spenders.
+columnFamilyConfig :: Bool -> [(String, Config)]
+columnFamilyConfig cached =
   [ ("addr-tx", scanned (Just 22)),
     ("addr-out", scanned (Just 22)),
     ("tx", c (Just 33)),
-    ("spender", (c (Just 33)) {mergeOperator = Just spenderOperator}),
+    ("spender", c (Just 10)),
     ("unspent", c (Just 37)),
     ("block", c (Just 33)),
     ("height", c Nothing),
-    ("balance", (c (Just 22)) {mergeOperator = Just balanceOperator}),
-    ("mempool", c Nothing)
+    ("balance", (c (Just 22)) {mergeOperator = Just balanceOperator})
   ]
-  where
-    c p =
-      def
-        { prefixLength = p,
-          bloomFilter = bloom,
-          cacheIndexAndFilterBlocks = cached,
-          partitionIndexAndFilters = cached
-        }
-    scanned p = (c p) {bloomFilter = False}
-
--- | Column families of the layout that the store runs on: those of
--- 'columnFamilyConfig', one that held the entries of the old mempool by
--- address, and one that is empty and keeps older versions out. The two of
--- the old mempool have nothing written to them any more (see the head of
--- this module).
---
--- = The empty one
---
--- Since database version 23 the balances and the spenders have merge
--- records, which only RocksDB's merge operators can read. A store of an
--- older version does not set them, and RocksDB opens the database for it
--- all the same: it then drops, without a word, the merge records that are
--- still in the write-ahead log, which is the balances and the spenders of
--- the last blocks, and the store finds out about the version afterwards.
---
--- RocksDB does refuse to open a database when it is not given all of its
--- column families, and it does so before it reads the write-ahead log. So
--- the layout has a column family that those versions do not know of,
--- 'mergeGuardFamily', with nothing in it. They fail to open the database,
--- with an error that names it, and leave the database as it was.
-layeredFamilyConfig :: Bool -> Bool -> [(String, Config)]
-layeredFamilyConfig bloom cached =
-  map mempool (columnFamilyConfig bloom cached)
-    <> [("mempool-addr", c (Just 22)), (mergeGuardFamily, def)]
-    <> tokenFamilyConfig bloom cached
   where
     c p =
       def
@@ -416,21 +478,51 @@ layeredFamilyConfig bloom cached =
           cacheIndexAndFilterBlocks = cached,
           partitionIndexAndFilters = cached
         }
-    mempool (name, cfg)
-      | name == "mempool" = (name, c Nothing)
-      | otherwise = (name, cfg)
+    scanned p = (c p) {bloomFilter = False}
+
+-- | Column families of the layout that the store runs on: those of
+-- 'columnFamilyConfig', one that is empty and keeps older versions out,
+-- and those of the tokens.
+--
+-- = The empty one
+--
+-- Since database version 23 the balances have merge records (and in
+-- 2.2.0 the spenders too), which only RocksDB's merge operators can
+-- read. A store of an older version does not set them, and RocksDB opens
+-- the database for it all the same: it then drops, without a word, the
+-- merge records that are still in the write-ahead log, which is the
+-- balances of the last blocks, and the store finds out about the version
+-- afterwards.
+--
+-- RocksDB does refuse to open a database when it is not given all of its
+-- column families, and it does so before it reads the write-ahead log. So
+-- the layout has a column family that those versions do not know of,
+-- 'mergeGuardFamily', with nothing in it. They fail to open the database,
+-- with an error that names it, and leave the database as it was.
+--
+-- Its name is not the one that 2.2.0 knows: a store of database version
+-- 23 or 24 would otherwise open the database, create the two column
+-- families of the old mempool again, and leave a database that this
+-- store does not open, since it has families that it does not know of.
+-- Under the new name the database stays closed to them.
+layeredFamilyConfig :: Bool -> [(String, Config)]
+layeredFamilyConfig cached =
+  columnFamilyConfig cached
+    <> [(mergeGuardFamily, def)]
+    <> tokenFamilyConfig cached
 
 -- | The column families of the tokens of Bitcoin Cash, since database
 -- version 24 (@docs\/cashtokens.md@): token balances by address and by
--- category, with the merge operator of the balances, since their values are
--- five numbers too; and the transactions and the unspent outputs of each
+-- category, with a merge operator of the format of the balances, since their
+-- values are five numbers too, whose amount received stops at 2^64 - 1
+-- ('tokenOperator'); and the transactions and the unspent outputs of each
 -- category. Every network has them, empty where there are no tokens, so
 -- that a database has one layout. Like 'mergeGuardFamily', they keep a
 -- store that does not know them from opening a database that has them.
-tokenFamilyConfig :: Bool -> Bool -> [(String, Config)]
-tokenFamilyConfig bloom cached =
-  [ ("tok-bal", (c (Just 22)) {mergeOperator = Just balanceOperator}),
-    ("holder", (c (Just 33)) {mergeOperator = Just balanceOperator}),
+tokenFamilyConfig :: Bool -> [(String, Config)]
+tokenFamilyConfig cached =
+  [ ("tok-bal", (c (Just 22)) {mergeOperator = Just tokenOperator}),
+    ("holder", (c (Just 33)) {mergeOperator = Just tokenOperator}),
     ("cat-tx", scanned (Just 33)),
     ("cat-out", scanned (Just 33))
   ]
@@ -440,32 +532,36 @@ tokenFamilyConfig bloom cached =
     c p =
       def
         { prefixLength = p,
-          bloomFilter = bloom,
+          bloomFilter = True,
           cacheIndexAndFilterBlocks = cached,
           partitionIndexAndFilters = cached
         }
     scanned p = (c p) {bloomFilter = False}
 
 -- | The name of the column family that has nothing in it, and is there so
--- that a store older than database version 23 cannot open the database:
+-- that an older store, such as one of 2.2.0, cannot open the database:
 -- see 'layeredFamilyConfig'. The name is what the error of such a store
--- says is missing.
+-- says is missing. It was @merge-operators@ in 2.2.0.
 mergeGuardFamily :: String
-mergeGuardFamily = "merge-operators"
+mergeGuardFamily = "layout-27"
 
--- | Column family for transactions by address ('AddrTxKey').
+-- | Column family for transactions by address, keyed by
+-- t'Haskoin.Store.Database.Types.AddrTxKey'.
 addrTxCF :: DB -> ColumnFamily
 addrTxCF db = columnFamilies db !! 0
 
--- | Column family for unspent outputs by address ('AddrOutKey').
+-- | Column family for unspent outputs by address, keyed by
+-- t'Haskoin.Store.Database.Types.AddrOutKey'.
 addrOutCF :: DB -> ColumnFamily
 addrOutCF db = columnFamilies db !! 1
 
--- | Column family for transactions ('TxKey').
+-- | Column family for transactions, keyed by
+-- t'Haskoin.Store.Database.Types.TxKey'.
 txCF :: DB -> ColumnFamily
 txCF db = columnFamilies db !! 2
 
--- | Column family for unspent outputs ('UnspentKey').
+-- | Column family for unspent outputs, keyed by
+-- t'Haskoin.Store.Database.Types.UnspentKey'.
 unspentCF :: DB -> ColumnFamily
 unspentCF db = columnFamilies db !! 4
 
@@ -474,38 +570,40 @@ unspentCF db = columnFamilies db !! 4
 spenderCF :: DB -> ColumnFamily
 spenderCF db = columnFamilies db !! 3
 
--- | Column family for blocks ('BlockKey').
+-- | Column family for blocks, keyed by
+-- t'Haskoin.Store.Database.Types.BlockKey'.
 blockCF :: DB -> ColumnFamily
 blockCF db = columnFamilies db !! 5
 
--- | Column family for block hashes by height ('HeightKey').
+-- | Column family for block hashes by height, keyed by
+-- t'Haskoin.Store.Database.Types.HeightKey'.
 heightCF :: DB -> ColumnFamily
 heightCF db = columnFamilies db !! 6
 
--- | Column family for address balances ('BalKey').
+-- | Column family for address balances, keyed by
+-- t'Haskoin.Store.Database.Types.BalKey'.
 balanceCF :: DB -> ColumnFamily
 balanceCF db = columnFamilies db !! 7
 
--- | Column family of the old mempool: the list of a database of version
--- 20 ('MemTxKey'), which only its migration reads.
-mempoolCF :: DB -> ColumnFamily
-mempoolCF db = columnFamilies db !! 8
-
--- | Column family of the token balances by address ('TokBalKey').
+-- | Column family of the token balances by address, keyed by
+-- t'Haskoin.Store.Database.Types.TokBalKey'.
 tokBalCF :: DB -> ColumnFamily
-tokBalCF db = columnFamilies db !! 11
+tokBalCF db = columnFamilies db !! 9
 
--- | Column family of the token balances by category ('HolderKey').
+-- | Column family of the token balances by category, keyed by
+-- t'Haskoin.Store.Database.Types.HolderKey'.
 holderCF :: DB -> ColumnFamily
-holderCF db = columnFamilies db !! 12
+holderCF db = columnFamilies db !! 10
 
--- | Column family of the transactions of each category ('CatTxKey').
+-- | Column family of the transactions of each category, keyed by
+-- t'Haskoin.Store.Database.Types.CatTxKey'.
 catTxCF :: DB -> ColumnFamily
-catTxCF db = columnFamilies db !! 13
+catTxCF db = columnFamilies db !! 11
 
--- | Column family of the unspent outputs of each category ('CatOutKey').
+-- | Column family of the unspent outputs of each category, keyed by
+-- t'Haskoin.Store.Database.Types.CatOutKey'.
 catOutCF :: DB -> ColumnFamily
-catOutCF db = columnFamilies db !! 14
+catOutCF db = columnFamilies db !! 12
 
 -- | A reader of a snapshot of the database of another reader: the same
 -- in everything, but that it reads the snapshot.

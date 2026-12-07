@@ -7,7 +7,7 @@
 -- Portability : POSIX
 --
 -- Queries against the RocksDB database, as plain functions in 'IO' that take
--- the 'DatabaseReader' as their first argument.
+-- the t'DatabaseReader' as their first argument.
 --
 -- They read the chain, which is all that the database has: the mempool is
 -- the pool that the fleet shares in Redis. "Haskoin.Store.Database.Query.Pooled"
@@ -30,40 +30,25 @@ module Haskoin.Store.Database.Query
     getBestBlock,
     getBlocksAtHeight,
     getBlock,
-    getReplaced,
-    getReplacedAt,
 
     -- * Transactions
-    getTxData,
-    getTxRecord,
-    getManyTxData,
-    getManyTxBytes,
-    liveTxBytes,
+    getTxRef,
+    getTxRefs,
+    getTxIdsAt,
+    PlaceUnknown (..),
     getChainSpender,
-    getChainSpenders,
+    chainSpendersOf,
     withChainSpenders,
-    getNumTxData,
-    getSpender,
 
     -- * Addresses
     getBalance,
     getTokBal,
     getAddressTokens,
-    getCategoryHolders,
-    getCategoryTxs,
-    getCategoryUnspents,
+    withCategoryHolders,
     getBalances,
     getUnspent,
-    getAddressTxs,
-    getAddressesTxs,
-    getAddressUnspents,
-    getAddressesUnspents,
 
     -- * Extended public keys
-    xPubBals,
-    xPubUnspents,
-    xPubTxs,
-    xPubTxCount,
     getAddressesTxCount,
 
     -- * Building blocks
@@ -84,31 +69,25 @@ where
 
 import Conduit
   ( ConduitT,
-    concatC,
     concatMapC,
-    dropWhileC,
-    lift,
     liftIO,
-    mapC,
     runConduit,
     sinkList,
     yield,
     (.|),
   )
-import Control.Exception (mask_)
+import Control.Exception (Exception (..), mask_, throwIO)
 import Control.Monad (forM, forM_, when, (>=>))
-import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Default (def)
-import Data.Functor ((<&>))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, listToMaybe)
-import Data.Ord (Down (..))
+import Data.Maybe (catMaybes)
+import Data.Set qualified as Set
 import Data.Serialize (Serialize, decode, encode)
-import Data.Word (Word32, Word64)
+import Data.Word (Word32)
 import Database.RocksDB
   ( ChunkConfig (..),
     ColumnFamily,
@@ -134,24 +113,15 @@ import Haskoin
     OutPoint (..),
     Tx (..),
     TxHash,
-    eitherToMaybe,
-    scriptToAddressBS,
   )
 import Haskoin.Store.Common
   ( Limits (..),
-    Replaced,
-    Start (..),
     applyLimitsC,
-    deOffset,
     joinDescStreams,
-    mergeDescGroups,
-    scanXPubBals,
-    txRefKey,
-    unspentKey,
   )
 import Haskoin.Store.Data
 import Haskoin.Store.Database.Reader
-import Haskoin.Store.Database.Slices (blockData, txBytes)
+import Haskoin.Store.Database.Slices (blockData, blockTxIds)
 import Haskoin.Store.Database.Types
 import Haskoin.Store.Exception (bracket, bracket_)
 import System.Metrics.StatsD (decrementGauge, incrementCounter, incrementGauge)
@@ -179,16 +149,6 @@ getBlocksAtHeight r h =
       count r $ \s -> incrementCounter s.dataBlockCount (length ls)
       return ls
 
--- | What is kept of a transaction that a block replaced ('Replaced').
-getReplaced :: DatabaseReader -> TxHash -> IO (Maybe Replaced)
-getReplaced r h = retrieveCF r.db (blockCF r.db) (ReplacedKey h)
-
--- | The transactions that the block at a height replaced.
-getReplacedAt :: DatabaseReader -> BlockHeight -> IO [TxHash]
-getReplacedAt r h = do
-  rows <- matchingAsListCF r.db (heightCF r.db) (ReplacedAtKeyH h)
-  return [t | (ReplacedAtKey _ t, ()) <- rows]
-
 -- | Data of a block. Its list of transactions is decoded when it is used,
 -- as "Haskoin.Store.Database.Slices" explains: most reads of a block want
 -- its height or its header.
@@ -204,131 +164,150 @@ getBlock r h =
 -- Transactions
 -------------------------------------------------------------------------------
 
--- | Data of a transaction, including deleted ones, with the inputs of
--- blocks that spend its outputs.
-getTxData :: DatabaseReader -> TxHash -> IO (Maybe TxData)
-getTxData r th =
-  getTxRecord r th >>= \case
-    Nothing -> return Nothing
-    Just t -> do
-      count r $ \s -> incrementCounter s.dataTxCount 1
-      listToMaybe <$> withChainSpenders r [(th, t)]
+-- | Where a confirmed transaction is in the chain, if it is: its record,
+-- under t'TxKey'. Its body is in the node's files
+-- ("Haskoin.Store.Database.Bodies").
+getTxRef :: DatabaseReader -> TxHash -> IO (Maybe BlockRef)
+getTxRef r th = do
+  count r $ \s -> incrementCounter s.dataTxCount 1
+  retrieveCF r.db (txCF r.db) (TxKey th)
 
--- | The record of a transaction as the database has it, including deleted
--- ones. Since version 22 the spenders of its outputs are not in it
--- ('getChainSpenders'); a database of version 20 or 21 has them there.
--- This is what the rules that write the database read: they must not
--- write back what was read from somewhere else.
-getTxRecord :: DatabaseReader -> TxHash -> IO (Maybe TxData)
-getTxRecord r th = retrieveCF r.db (txCF r.db) (TxKey th)
+-- | A place in the chain where the database has a row, of the history of
+-- an address or of a spender, and where the main chain has no
+-- transaction: the database contradicts itself.
+newtype PlaceUnknown = PlaceUnknown BlockRef
+  deriving (Eq, Show)
 
--- | Data of many transactions, in the order of the hashes, read with one
--- multi-get, with the inputs of blocks that spend their outputs.
-getManyTxData :: DatabaseReader -> [TxHash] -> IO [Maybe TxData]
-getManyTxData r ths = do
-  found <- retrieveManyCF r (txCF r.db) (map TxKey ths)
-  count r $ \s -> incrementCounter s.dataTxCount (length (catMaybes found))
-  spent <- withChainSpenders r [(h, td) | (h, Just td) <- zip ths found]
-  return (fill found spent)
+instance Exception PlaceUnknown where
+  displayException (PlaceUnknown ref) =
+    "The database has a row of the chain at " <> show ref <> ", where no block of the main chain has a transaction"
+
+-- | The ids of the transactions of the main chain at some places, in the
+-- same order: the rows of the history of an address and of the spenders
+-- name a transaction by its place alone (under t'AddrTxKey'). Each block is read
+-- once, and only the ids asked for are decoded ('blockTxIds'). Throws
+-- t'PlaceUnknown' for a place where the main chain has no transaction.
+--
+-- The blocks at the heights are one multi-get, and the first block of
+-- each height another: a page of a hundred rows in a hundred blocks is
+-- two reads, not two hundred.
+getTxIdsAt :: DatabaseReader -> [BlockRef] -> IO [TxHash]
+getTxIdsAt _ [] = return []
+getTxIdsAt r refs = do
+  let asked = Map.toList (Map.fromListWith (<>) [(height, [position]) | BlockRef {height, position} <- refs])
+  -- the blocks at each height, and the first of each, in one multi-get
+  -- each: the first is nearly always the block of the main chain
+  lists <- retrieveManyCF r (heightCF r.db) [HeightKey height | (height, _) <- asked]
+  let wanted = [(height, Set.toList (Set.fromList ps), hs) | ((height, ps), Just hs@(_ : _)) <- zip asked lists]
+  rows <- retrieveManyBytesCF r (blockCF r.db) [BlockKey h | (_, _, h : _) <- wanted]
+  count r $ \s -> incrementCounter s.dataBlockCount (length rows)
+  found <- forM (zip wanted rows) $ \((height, ps, hs), row) -> do
+    ids <- case row of
+      Just bytes | Right (True, ids) <- blockTxIds bytes (map fromIntegral ps) -> return ids
+      _ -> idsAt ps (drop 1 hs)
+    return [((height, p), h) | (p, Just h) <- zip ps ids]
+  let byPlace = Map.fromList (concat found)
+  forM refs $ \case
+    ref@BlockRef {height, position}
+      | Just h <- Map.lookup (height, position) byPlace -> return h
+      | otherwise -> throwIO (PlaceUnknown ref)
+    ref -> throwIO (PlaceUnknown ref)
   where
-    fill (Just _ : more) (td : tds) = Just td : fill more tds
-    fill (Nothing : more) tds = Nothing : fill more tds
-    fill _ _ = []
+    idsAt ps = \case
+      [] -> return []
+      b : bs ->
+        getCF r.db (blockCF r.db) (encode (BlockKey b)) >>= \case
+          Just bytes | Right (True, ids) <- blockTxIds bytes (map fromIntegral ps) -> do
+            count r $ \s -> incrementCounter s.dataBlockCount 1
+            return ids
+          _ -> idsAt ps bs
 
--- | Transactions as stored, in the format of the network, without the
--- deleted ones: slices of their values ("Haskoin.Store.Database.Slices"),
--- without the spenders of their outputs.
-getManyTxBytes :: DatabaseReader -> [TxHash] -> IO [Maybe ByteString]
-getManyTxBytes r ths = do
-  found <- map (>>= liveTxBytes) <$> retrieveManyBytesCF r (txCF r.db) (map TxKey ths)
+-- | Where each of some transactions is in the chain, in their order, read
+-- with one multi-get.
+getTxRefs :: DatabaseReader -> [TxHash] -> IO [Maybe BlockRef]
+getTxRefs r ths = do
+  found <- retrieveManyCF r (txCF r.db) (map TxKey ths)
   count r $ \s -> incrementCounter s.dataTxCount (length (catMaybes found))
   return found
 
--- | The transaction of a stored 'TxData', unless it is deleted.
-liveTxBytes :: ByteString -> Maybe ByteString
-liveTxBytes value = case txBytes value of
-  Right (bytes, False) -> Just bytes
-  Right (_, True) -> Nothing
-  Left e -> error ("liveTxBytes: " <> e)
-
--- | The input of a block that spends an output, if one does: one read by
--- key, of the group of outputs that it is in, in a database of version 22.
+-- | The input of a block that spends an output, if one does: the place of
+-- its transaction (under t'TxKey'), the key of the output (under t'SpenderKey'), and
+-- the id of the spender in the row of its block.
 getChainSpender :: DatabaseReader -> OutPoint -> IO (Maybe Spender)
 getChainSpender r p =
-  retrieveCF r.db (spenderCF r.db) (spenderKey p) <&> \case
-    Just (SpenderVal m) -> IntMap.lookup (fromIntegral p.index) m
-    Nothing -> Nothing
+  getTxRef r p.hash >>= \case
+    Nothing -> return Nothing
+    Just ref ->
+      retrieveCF r.db (spenderCF r.db) (SpenderKey ref p.index) >>= \case
+        Nothing -> return Nothing
+        Just v -> Just . head' <$> spendersOf r [v]
+  where
+    head' = \case
+      [s] -> s
+      _ -> error "One spender read for one place"
 
--- | The inputs of blocks that spend the outputs of a transaction, by
--- output, read with one scan of the keys of the transaction.
-getChainSpenders :: DatabaseReader -> TxHash -> IO (IntMap.IntMap Spender)
-getChainSpenders r h = do
-  rows <- matchingAsListCF r.db (spenderCF r.db) (SpenderKeyS h)
-  return (IntMap.unions [m | (_ :: SpenderKey, SpenderVal m) <- rows])
+-- | The inputs of blocks that spend the outputs of the transaction at a
+-- place, by output, read with one scan.
+spendersAt :: DatabaseReader -> BlockRef -> IO (IntMap.IntMap Spender)
+spendersAt r ref = do
+  rows <- matchingAsListCF r.db (spenderCF r.db) (SpenderKeyS ref)
+  let outs = [(fromIntegral i, v) | (SpenderKey _ i, v) <- rows]
+  IntMap.fromList . zip (map fst outs) <$> spendersOf r (map snd outs)
+
+-- | The spenders of some inputs of blocks, in the same order, with the ids
+-- of their transactions read in the rows of their blocks ('getTxIdsAt').
+spendersOf :: DatabaseReader -> [SpenderVal] -> IO [Spender]
+spendersOf r vs = zipWith (\v h -> Spender h v.index) vs <$> getTxIdsAt r [v.block | v <- vs]
 
 -- | Records of transactions, with the inputs of blocks that spend their
--- outputs added to whatever spenders the records have themselves, which
--- those of a database older than version 22 do.
---
--- The spenders are read by the keys of the groups of outputs, all the
--- groups of all the transactions in one multi-get. A group is sixteen
--- outputs, so nearly every transaction is one key, and a page of a
--- hundred transactions is one more read of a hundred keys. A scan would
--- need an iterator for each transaction, at ten microseconds apiece. Only
--- a transaction with more groups than 'wideTx' is scanned, so that a
--- payout to thousands is not hundreds of keys to ask for.
+-- outputs added to whatever spenders the records have already
+-- ('chainSpendersOf').
 --
 -- Each record comes with the hash of its transaction, which whoever read
 -- it by its key has: working it out again from the record is two rounds
--- of SHA-256 over the whole transaction, and cost more than everything
--- else here together when this was first written without it.
+-- of SHA-256 over the whole transaction.
 withChainSpenders :: DatabaseReader -> [(TxHash, TxData)] -> IO [TxData]
-withChainSpenders _ [] = return []
 withChainSpenders r tds = do
-  let groups td = (fromIntegral (length td.tx.outputs) + spenderGroup - 1) `div` spenderGroup
-      keys (h, td) = [SpenderKey h g | g <- take (fromIntegral (groups td)) [0 ..]]
-      narrow (_, td) = groups td <= wideTx
+  chains <- chainSpendersOf r [td | (_, td) <- tds]
+  return
+    [ TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders chain)
+    | ((_, td), chain) <- zip tds chains
+    ]
+
+-- | The inputs of blocks that spend the outputs of each transaction, by
+-- output, in the order of the transactions: what @spendersAt@ gives
+-- for each. The place of a transaction and the number of its outputs give
+-- the keys of its outputs, all of which are read in one multi-get, and
+-- the ids of all the spenders in one more read of their blocks. A scan
+-- would need an iterator for each transaction, at ten microseconds
+-- apiece. Only a transaction with more outputs than @wideTx@ is scanned,
+-- so that a payout to thousands is not thousands of keys to ask for. A
+-- transaction of the pool has no spender in the chain.
+chainSpendersOf :: DatabaseReader -> [TxData] -> IO [IntMap.IntMap Spender]
+chainSpendersOf _ [] = return []
+chainSpendersOf r tds = do
+  let keys td = case td.block of
+        ref@BlockRef {} -> [SpenderKey ref i | i <- take (length td.tx.outputs) [0 ..]]
+        MemRef {} -> []
+      narrow td = length td.tx.outputs <= wideTx
       asked = concatMap keys (filter narrow tds)
   found <- case asked of
     [] -> return []
     _ -> retrieveManyCF r (spenderCF r.db) asked
-  let byKey = Map.fromList [(k, m) | (k, Just (SpenderVal m)) <- zip asked found]
-      keyed x = IntMap.unions [m | k <- keys x, Just m <- [Map.lookup k byKey]]
-  forM tds $ \x@(h, td) -> do
-    chain <- if narrow x then return (keyed x) else getChainSpenders r h
-    return (td :: TxData) {spenders = IntMap.union td.spenders chain}
+  let spent = [(k, v) | (k, Just v) <- zip asked found]
+  spenders <- spendersOf r (map snd spent)
+  let byKey = Map.fromList (zip (map fst spent) spenders)
+      keyed td = IntMap.fromList [(fromIntegral i, s) | k@(SpenderKey _ i) <- keys td, Just s <- [Map.lookup k byKey]]
+  forM tds $ \td -> case td.block of
+    MemRef {} -> return IntMap.empty
+    ref
+      | narrow td -> return (keyed td)
+      | otherwise -> spendersAt r ref
 
--- | The number of groups of outputs above which the spenders of a
--- transaction are read with a scan instead of by key.
-wideTx :: Word32
-wideTx = 16
-
--- | Transactions whose hash, read as a number, matches a short identifier of
--- the Blockchain.info API. There may be more than one.
-getNumTxData :: DatabaseReader -> Word64 -> IO [TxData]
-getNumTxData r i = do
-  let (sk, w) = decodeTxKey i
-  ls <- matchingAsListCF r.db (txCF r.db) (TxKeyS sk)
-  let f h =
-        let bs = encode h
-            b = BS.head (BS.drop 6 bs)
-            w' = b .&. 0xf8
-         in w == w'
-      txs = [(h, td) | (TxKey h, td) <- ls, f h]
-  count r $ \s -> incrementCounter s.dataTxCount (length txs)
-  withChainSpenders r txs
-
--- | Transaction that spends an output, if any: by its key, or, in a
--- database older than version 22, from the record of the transaction that
--- made the output.
-getSpender :: DatabaseReader -> OutPoint -> IO (Maybe Spender)
-getSpender r op =
-  getChainSpender r op >>= \case
-    Just s -> return (Just s)
-    Nothing ->
-      getTxRecord r op.hash <&> \case
-        Nothing -> Nothing
-        Just td -> IntMap.lookup (fromIntegral op.index) td.spenders
+-- | The number of outputs above which the spenders of a transaction are
+-- read with a scan instead of by key.
+wideTx :: Int
+wideTx = 256
 
 -------------------------------------------------------------------------------
 -- Addresses
@@ -366,106 +345,6 @@ getUnspent r p =
       count r $ \s -> incrementCounter s.dataUnspentCount 1
       return (Just (valToUnspent r.net p val))
 
--- | Transactions of an address, newest first.
-getAddressTxs :: DatabaseReader -> Address -> Limits -> IO [TxRef]
-getAddressTxs r a limits = do
-  txs <- withIterCFStat r (addrTxCF r.db) (AddrTxKeyA a) $ \it ->
-    runConduit $
-      addressConduit r a limits.start it
-        .| applyLimitsC limits
-        .| sinkList
-  count r $ \s -> incrementCounter s.dataAddrTxCount (length txs)
-  return txs
-
--- | Transactions of any of the addresses, newest first, each once.
-getAddressesTxs :: DatabaseReader -> [Address] -> Limits -> IO [TxRef]
-getAddressesTxs r addrs limits =
-  withManyIters r (addrTxCF r.db) (map AddrTxKeyA addrs) $ \its -> do
-    txs <- joinConduits txRefKey (zipWith (\a -> addressConduit r a limits.start) addrs its) limits
-    count r $ \s -> incrementCounter s.dataAddrTxCount (length txs)
-    return txs
-
--- | Unspent outputs of an address, newest first.
-getAddressUnspents :: DatabaseReader -> Address -> Limits -> IO [Unspent]
-getAddressUnspents r a limits = do
-  us <- withIterCFStat r (addrOutCF r.db) (AddrOutKeyA a) $ \it ->
-    runConduit $
-      unspentConduit r a limits.start it
-        .| applyLimitsC limits
-        .| sinkList
-  count r $ \s -> incrementCounter s.dataUnspentCount (length us)
-  return us
-
--- | Unspent outputs of any of the addresses, newest first.
-getAddressesUnspents :: DatabaseReader -> [Address] -> Limits -> IO [Unspent]
-getAddressesUnspents r addrs limits =
-  withManyIters r (addrOutCF r.db) (map AddrOutKeyA addrs) $ \its -> do
-    uns <- joinConduits unspentKey (zipWith (\a -> unspentConduit r a limits.start) addrs its) limits
-    count r $ \s -> incrementCounter s.dataUnspentCount (length uns)
-    return uns
-
--- | Stream the transactions of an address, newest first, from a starting point.
--- If the start is a transaction that is not found, nothing is streamed.
-addressConduit ::
-  DatabaseReader ->
-  Address ->
-  Maybe Start ->
-  Iterator ->
-  ConduitT i TxRef IO ()
-addressConduit r a s it =
-  pipe .| mapC (uncurry f)
-  where
-    f (AddrTxKey _ t) () = t
-    f _ _ = undefined
-    pipe = case s of
-      Nothing ->
-        scan it (AddrTxKeyA a)
-      Just (AtBlock bh) ->
-        scanFrom it (AddrTxKeyA a) (AddrTxKeyB a (BlockRef bh maxBound))
-      Just (AtTx txh) ->
-        lift (getTxRecord r txh) >>= \case
-          Just TxData {block = b@BlockRef {}} ->
-            scanFrom it (AddrTxKeyA a) (AddrTxKeyB a b)
-          Just TxData {block = b@MemRef {}} ->
-            -- Mempool transactions that arrived in the same second are
-            -- keyed by hash, so seek to the time and drop those before it.
-            let start = txRefKey (TxRef b txh)
-                before (AddrTxKey _ t, ()) = txRefKey t > start
-                before _ = undefined
-             in scanFrom it (AddrTxKeyA a) (AddrTxKeyB a b)
-                  .| (dropWhileC before >> mapC id)
-          Nothing -> return ()
-
--- | Stream the unspent outputs of an address, newest first, from a starting
--- point. If the start is a transaction that is not found, nothing is streamed.
-unspentConduit ::
-  DatabaseReader ->
-  Address ->
-  Maybe Start ->
-  Iterator ->
-  ConduitT i Unspent IO ()
-unspentConduit r a s it =
-  x .| mapC (uncurry (toUnspent r.net)) .| concatC
-  where
-    x = case s of
-      Nothing ->
-        scan it (AddrOutKeyA a)
-      Just (AtBlock h) ->
-        scanFrom it (AddrOutKeyA a) (AddrOutKeyB a (BlockRef h maxBound))
-      Just (AtTx txh) ->
-        lift (getTxRecord r txh) >>= \case
-          Just TxData {block = b@BlockRef {}} ->
-            scanFrom it (AddrOutKeyA a) (AddrOutKeyB a b)
-          Just TxData {block = b@MemRef {}} ->
-            -- The outputs of the start transaction come first among those
-            -- of the same second whose hashes are not smaller.
-            let start = (b, Down (encode (OutPoint txh 0)))
-                before (AddrOutKey _ ref p, _) = (ref, Down (encode p)) > start
-                before _ = undefined
-             in scanFrom it (AddrOutKeyA a) (AddrOutKeyB a b)
-                  .| (dropWhileC before >> mapC id)
-          Nothing -> return ()
-
 -------------------------------------------------------------------------------
 -- Tokens of Bitcoin Cash
 -------------------------------------------------------------------------------
@@ -477,115 +356,26 @@ getAddressTokens r a =
   withIterCFStat r (tokBalCF r.db) (TokBalKeyA a) $ \it ->
     runConduit $ scan it (TokBalKeyA a) .| concatMapC (\case (TokBalKey _ c, v) -> [(c, v)]; _ -> []) .| sinkList
 
--- | The holders of a category in the chain, one token balance per address,
--- in the order of the addresses' bytes, with an offset and a limit.
-getCategoryHolders :: DatabaseReader -> TxHash -> Limits -> IO [(Address, TokBalVal)]
-getCategoryHolders r c limits =
+-- | The records of the holders of a category in the chain, one token
+-- balance per address, in the order of the addresses' bytes, as a stream
+-- that the consumer reads as far as it needs. A record stays when its
+-- tokens are gone, so the stream has every address that ever held the
+-- category: the consumer tells the present holders from the past ones
+-- (@getTokenHolders@ of "Haskoin.Store.Database.Query.Pooled").
+withCategoryHolders :: DatabaseReader -> TxHash -> (ConduitT () (Address, TokBalVal) IO () -> IO a) -> IO a
+withCategoryHolders r c f =
   withIterCFStat r (holderCF r.db) (HolderKeyC c) $ \it ->
-    runConduit $
-      scan it (HolderKeyC c)
-        .| concatMapC (\case (HolderKey _ a, v) -> [(a, v)]; _ -> [])
-        .| applyLimitsC limits
-        .| sinkList
-
--- | Transactions that moved tokens of a category, in the chain, newest
--- first, from a block or a transaction as for an address.
-getCategoryTxs :: DatabaseReader -> TxHash -> Limits -> IO [TxRef]
-getCategoryTxs r c limits =
-  withIterCFStat r (catTxCF r.db) (CatTxKeyC c) $ \it ->
-    runConduit $
-      from it .| concatMapC (\case (CatTxKey _ t, ()) -> [t]; _ -> []) .| applyLimitsC limits .| sinkList
-  where
-    from it = case limits.start of
-      Nothing -> scan it (CatTxKeyC c)
-      Just (AtBlock bh) -> scanFrom it (CatTxKeyC c) (CatTxKeyB c (BlockRef bh maxBound))
-      Just (AtTx txh) ->
-        lift (getTxRecord r txh) >>= \case
-          Just TxData {block = b@BlockRef {}} -> scanFrom it (CatTxKeyC c) (CatTxKeyB c b)
-          _ -> return ()
-
--- | Unspent outputs that hold tokens of a category, in the chain, newest
--- first, from a block or a transaction as for an address.
-getCategoryUnspents :: DatabaseReader -> TxHash -> Limits -> IO [Unspent]
-getCategoryUnspents r c limits =
-  withIterCFStat r (catOutCF r.db) (CatOutKeyC c) $ \it ->
-    runConduit $
-      from it .| concatMapC (\case (CatOutKey _ b p, v) -> [unspent b p v]; _ -> []) .| applyLimitsC limits .| sinkList
-  where
-    unspent block outpoint (OutVal value script) =
-      Unspent {block, outpoint, value, script, address = eitherToMaybe (scriptToAddressBS r.net script)}
-    from it = case limits.start of
-      Nothing -> scan it (CatOutKeyC c)
-      Just (AtBlock bh) -> scanFrom it (CatOutKeyC c) (CatOutKeyB c (BlockRef bh maxBound))
-      Just (AtTx txh) ->
-        lift (getTxRecord r txh) >>= \case
-          Just TxData {block = b@BlockRef {}} -> scanFrom it (CatOutKeyC c) (CatOutKeyB c b)
-          _ -> return ()
+    f (scan it (HolderKeyC c) .| concatMapC (\case (HolderKey _ a, v) -> [(a, v)]; _ -> []))
 
 -------------------------------------------------------------------------------
 -- Extended public keys
 -------------------------------------------------------------------------------
 
--- | Balances of the addresses of an extended public key, derived up to the
--- exact gap (see 'scanXPubBals').
-xPubBals :: DatabaseReader -> XPubSpec -> IO [XPubBal]
-xPubBals r xpub = do
-  Derived ext chg <- derivedAddrs r xpub
-  bals <- scanXPubBals (getBalances r) r.initGap r.maxGap ext chg
-  count r $ \s -> incrementCounter s.dataXPubBals (length bals)
-  return bals
-
--- | Unspent outputs of an extended public key, newest first, given its
--- balances from 'xPubBals'.
---
--- The first unspent outputs of each address, at most offset plus limit of
--- them, sorted together. The addresses are read in step, so that each is
--- read only as far as the page needs, rather than decoding the whole quota
--- of every address to keep one page of it.
-xPubUnspents :: DatabaseReader -> [XPubBal] -> Limits -> IO [XPubUnspent]
-xPubUnspents r xbals limits = do
-  let quota = case (deOffset limits).limit of
-        0 -> Nothing
-        l -> Just l
-      stream b it =
-        unspentConduit r b.balance.address limits.start it
-          .| mapC (\u -> XPubUnspent {path = b.path, unspent = u})
-  us <- withManyIters r (addrOutCF r.db) (map (AddrOutKeyA . (.balance.address)) cs) $ \its ->
-    runConduit $
-      mergeDescGroups (.unspent.block) (unspentKey . (.unspent)) quota (zipWith stream cs its)
-        .| applyLimitsC limits
-        .| sinkList
-  count r $ \s -> incrementCounter s.dataXPubUnspents (length us)
-  return us
-  where
-    cs = filter ((> 0) . (.balance.utxo)) xbals
-
--- | Transactions of an extended public key, newest first, given its balances
--- from 'xPubBals'.
-xPubTxs :: DatabaseReader -> [XPubBal] -> Limits -> IO [TxRef]
-xPubTxs r xbals limits = do
-  txs <- getAddressesTxs r (usedAddresses xbals) limits
-  count r $ \s -> incrementCounter s.dataXPubTxs (length txs)
-  return txs
-
--- | Number of transactions of an extended public key, given its balances
--- from 'xPubBals'.
---
--- Each transaction is counted once even when it touches several addresses.
--- The entries of an address are sorted, and the same transaction has the same
--- key after the address prefix in every address, so the addresses are merged
--- by those raw key bytes and the distinct ones counted, without decoding any
--- key or reading any value.
-xPubTxCount :: DatabaseReader -> [XPubBal] -> IO Word32
-xPubTxCount r xbals = do
-  count r $ \s -> incrementCounter s.dataXPubTxCount 1
-  getAddressesTxCount r (usedAddresses xbals)
-
 -- | Number of distinct transactions of a set of addresses: each transaction
 -- is counted once even when it touches several of them. It reads only the
--- keys of the index, once each, as 'xPubTxCount' does, so it costs about as
--- much as reading the references of the transactions once, and much less
--- than paging through them.
+-- keys of the index, once each, so it costs about as much as reading the
+-- references of the transactions once, and much less than paging through
+-- them.
 getAddressesTxCount :: DatabaseReader -> [Address] -> IO Word32
 getAddressesTxCount _ [] = return 0
 getAddressesTxCount r as =
@@ -645,7 +435,7 @@ countDistinctSuffixes streams = do
 -- metrics.
 --
 -- The iterator is for the keys that start with a prefix, and RocksDB
--- stops it where they end ('scanOf').
+-- stops it where they end (@scanOf@).
 withIterCFStat :: (Serialize k) => DatabaseReader -> ColumnFamily -> k -> (Iterator -> IO a) -> IO a
 withIterCFStat r cf prefix f =
   bracket_ (gauge r 1) (gauge r (-1)) $ withIterConfig r.db (Just cf) (scanOf prefix) f
@@ -669,7 +459,7 @@ scanOf prefix = def {upperBound = prefixUpperBound (encode prefix)}
 -- hundred addresses made each step of each iterator a hundred times slower.
 --
 -- There is one iterator for each of the prefixes given, in their order,
--- and each is bounded to the keys of its prefix ('scanOf').
+-- and each is bounded to the keys of its prefix (@scanOf@).
 withManyIters :: (Serialize k) => DatabaseReader -> ColumnFamily -> [k] -> ([Iterator] -> IO a) -> IO a
 withManyIters r cf prefixes f =
   bracket_ (gauge r i) (gauge r (negate i)) $

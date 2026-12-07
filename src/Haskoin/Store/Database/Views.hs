@@ -28,42 +28,40 @@
 -- A request may be reading through one at that moment. Releasing it then
 -- would hand RocksDB freed memory, so each view counts its readers, and one
 -- that is let go while it is read is released when the last reader is done.
+-- That count is a pure machine of its own, whose types keep it from going
+-- below zero or leaving a doomed view with no reader
+-- ("Haskoin.Store.Database.Views.Readers").
 --
 -- The blocks can be of any type that can be compared, as in
 -- "Haskoin.Store.Fleet".
 module Haskoin.Store.Database.Views
   ( Views,
     newViews,
-    closeViews,
     takeView,
     heldViews,
+    hasView,
     keepViews,
     withViewAt,
   )
 where
 
-import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
+import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, readTVarIO, stateTVar)
 import Control.Exception (mask_)
-import Control.Monad (forM_, when)
-import Data.Map.Strict (Map)
+import Control.Monad (forM_)
 import Data.Map.Strict qualified as Map
 import Database.RocksDB (DB, Snapshot, createSnapshot, releaseSnapshot)
 import Haskoin.Store.Database.Reader (DatabaseReader (..), snapshotReader)
+import Haskoin.Store.Database.Views.Readers qualified as R
 import Haskoin.Store.Exception (bracket)
 
 -- | The views of a database, by block.
 data Views b = Views
   { reader :: !DatabaseReader,
-    held :: !(TVar (Map b Held))
+    held :: !(TVar (R.Views b Held))
   }
 
--- | A snapshot, the number of readers that are using it, and whether it is
--- to be released when the last of them is done.
-data Held = Held
-  { snapshot :: !(DB, Snapshot),
-    readers :: !Int,
-    doomed :: !Bool
-  }
+-- | A snapshot of the database.
+newtype Held = Held {snapshot :: (DB, Snapshot)}
 
 -- | No views yet, of a database.
 newViews :: DatabaseReader -> IO (Views b)
@@ -74,22 +72,29 @@ newViews reader = Views reader <$> newTVarIO Map.empty
 -- and its next write, so that the view is of that block and nothing else.
 -- A view that the block already has is kept, and is no longer to be
 -- released: a block that comes back after a reorganisation is the same
--- block.
+-- block ('Haskoin.Store.Database.Views.Readers.took').
 takeView :: (Ord b) => Views b -> b -> IO ()
 takeView views block = mask_ $ do
-  fresh <- createSnapshot views.reader.db
-  spare <- atomically . stateTVar views.held $ \m -> case Map.lookup block m of
-    Just old -> (True, Map.insert block old {doomed = False} m)
-    Nothing -> (False, Map.insert block Held {snapshot = fresh, readers = 0, doomed = False} m)
-  when spare (releaseSnapshot fresh)
+  snapshot <- createSnapshot views.reader.db
+  let fresh = Held {snapshot}
+  spare <- atomically . stateTVar views.held $ R.took block fresh
+  forM_ spare (releaseSnapshot . (.snapshot))
 
 -- | The blocks that there is a view of and that is not on its way out.
 heldViews :: Views b -> IO [b]
-heldViews views = Map.keys . Map.filter (not . (.doomed)) <$> readTVarIO views.held
+heldViews views = R.held <$> readTVarIO views.held
+
+-- | Whether there is a view of a block that is not on its way out, in a
+-- transaction: what a request that waits for its store to import the
+-- block of the fleet tip waits on
+-- ("Haskoin.Store.Fleet.Member", @memberAwaitTip@). A view is taken right
+-- after its block is imported ('takeView'), so the import wakes it.
+hasView :: (Ord b) => Views b -> b -> STM Bool
+hasView views block = elem block . R.held <$> readTVar views.held
 
 -- | Let go of every view but those of the blocks that a transaction gives.
 -- A view that is being read is released when its last reader is done, and
--- counts as gone from now on.
+-- counts as gone from now on ('Haskoin.Store.Database.Views.Readers.letGo').
 --
 -- The blocks to keep are read in the same transaction that lets the others
 -- go, so that two threads that prune at once cannot let go of a view on
@@ -100,37 +105,21 @@ keepViews :: (Ord b) => Views b -> STM [b] -> IO ()
 keepViews views keep = mask_ $ do
   free <- atomically $ do
     blocks <- keep
-    stateTVar views.held $ \m ->
-      let (stay, go) = Map.partitionWithKey (\b _ -> b `elem` blocks) m
-          (idle, busy) = Map.partition ((== 0) . (.readers)) go
-       in (Map.elems idle, stay <> Map.map (\h -> h {doomed = True}) busy)
+    stateTVar views.held $ R.letGo (`elem` blocks)
   forM_ free (releaseSnapshot . (.snapshot))
 
 -- | Run an action with the database as it was at a block, if there is a
 -- view of it: a reader whose every read goes through the snapshot. The
--- reader must not be used after the action returns.
+-- reader must not be used after the action returns. The count of readers
+-- is 'Haskoin.Store.Database.Views.Readers.enter' and 'Haskoin.Store.Database.Views.Readers.leave'.
 withViewAt :: (Ord b) => Views b -> b -> (DatabaseReader -> IO a) -> IO (Maybe a)
 withViewAt views block action = bracket enter leave (mapM run)
   where
-    enter = atomically $ do
-      m <- readTVar views.held
-      case Map.lookup block m of
-        Just h | not h.doomed -> do
-          writeTVar views.held (Map.insert block h {readers = h.readers + 1} m)
-          return (Just h)
-        _ -> return Nothing
-    run h = snapshotReader views.reader (fst h.snapshot) >>= action
+    enter = atomically . stateTVar views.held $ \m -> case R.enter block m of
+      Just (taken, m') -> (Just taken, m')
+      Nothing -> (Nothing, m)
+    run taken = snapshotReader views.reader (fst taken.snapshot) >>= action
     leave Nothing = return ()
     leave (Just _) = do
-      free <- atomically . stateTVar views.held $ \m -> case Map.lookup block m of
-        Just h
-          | h.readers <= 1 && h.doomed -> (Just h, Map.delete block m)
-          | otherwise -> (Nothing, Map.insert block h {readers = h.readers - 1} m)
-        Nothing -> (Nothing, m)
+      free <- atomically . stateTVar views.held $ R.leave block
       forM_ free (releaseSnapshot . (.snapshot))
-
--- | Release every view. None may be in use.
-closeViews :: Views b -> IO ()
-closeViews views = mask_ $ do
-  m <- atomically (stateTVar views.held (,Map.empty))
-  forM_ m (releaseSnapshot . (.snapshot))

@@ -61,7 +61,7 @@ static void *ring(void *arg)
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     while (!__atomic_load_n(&ps->stop, __ATOMIC_ACQUIRE)) {
-        add_nanos(&next, (int64_t)ps->period_us * 1000);
+        add_nanos(&next, (int64_t)__atomic_load_n(&ps->period_us, __ATOMIC_ACQUIRE) * 1000);
         /* a bell that fell behind starts again from now, rather than
          * ringing many times at once to catch up */
         int64_t now = monotonic();

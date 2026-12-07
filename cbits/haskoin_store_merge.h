@@ -1,18 +1,18 @@
 /*
- * The merge operators of haskoin-store: the C functions that RocksDB calls
- * to work out an address balance and a group of spenders from the merge
- * records that the import of a block writes.
+ * The merge operator of haskoin-store: the C functions that RocksDB calls
+ * to work out an address balance from the merge records that the import of
+ * a block writes.
  *
  * Why: importing a block changes the balance of every address that it pays
- * or spends from, and adds a spender to the group of every output that it
- * spends. Each of those was read from the database, changed and written
- * back, and on a store of Bitcoin those reads were most of the time of a
- * block. A merge record says how a value changes and is written without
+ * or spends from. Each balance was read from the database, changed and
+ * written back, and on a store of Bitcoin those reads, with those of the
+ * groups of spenders of database versions 22 to 29, were most of the time
+ * of a block. A merge record says how a value changes and is written without
  * reading it. RocksDB works out the value later, when it is read or when a
  * compaction brings the records and the value together, with the functions
  * below. They run on the threads of RocksDB, so they are C.
  *
- * Both formats are made so that a merge record looks like a value. Then
+ * The format is made so that a merge record looks like a value. Then
  * applying records to a value and combining records with each other are
  * the same operation, and a record that is merged with no value is the
  * value.
@@ -34,13 +34,6 @@
 
 /* Bytes of an address balance: five numbers of eight bytes. */
 #define HASKOIN_STORE_BALANCE_SIZE 40
-
-/*
- * Bytes of an entry of a group of spenders: the number of the output in
- * its transaction (4), the hash of the transaction that spends it (32) and
- * the number of the input that does (4).
- */
-#define HASKOIN_STORE_SPENDER_SIZE 40
 
 /*
  * Address balances: the values of the "balance" column family.
@@ -81,25 +74,22 @@ char *haskoin_store_balance_partial_merge(
     size_t *new_value_length);
 
 /*
- * Groups of spenders: the values of the "spender" column family.
+ * Token balances: the values of the "tok-bal" and "holder" column
+ * families (TokBalVal). The same forty bytes and the same sums as a
+ * balance, but for the last number, the amount of tokens received, which
+ * stops at 2^64 - 1 instead of wrapping around.
  *
- * A value is one byte with the number of its entries, then the entries in
- * ascending order of their first field, each of
- * HASKOIN_STORE_SPENDER_SIZE bytes: the number of an output in its
- * transaction, the hash of the transaction that spends it, and the number
- * of the input that does, the two numbers of 32 bits with the most
- * significant byte first. It is what the store has written since database
- * version 22 (SpenderVal).
+ * Why: a category has at most 2^63 - 1 tokens, but the amount received
+ * counts them each time they come back to the address, and can pass 64
+ * bits. Stopped at the ceiling, it is exact below it and a lower bound
+ * from then on, never a small number that wrapped around.
  *
- * A merge record is a value of the same format, with the entries to add.
- * Merging is the union: every entry of the value and of the records, and
- * for an output that several have, the entry of the newest. The result is
- * in ascending order of output again.
- *
- * The full merge and the partial merge are the same union, the first with
- * the value as the oldest of what it is given.
+ * No merge record takes from the amount received (a revert reads the
+ * value and puts it whole), so its numbers are all at or above zero, and
+ * a sum that stops at a ceiling is then still the same in any order and
+ * grouping: the smaller of the true sum and the ceiling.
  */
-char *haskoin_store_spender_full_merge(
+char *haskoin_store_token_full_merge(
     void *state,
     const char *key,
     size_t key_length,
@@ -111,7 +101,7 @@ char *haskoin_store_spender_full_merge(
     unsigned char *success,
     size_t *new_value_length);
 
-char *haskoin_store_spender_partial_merge(
+char *haskoin_store_token_partial_merge(
     void *state,
     const char *key,
     size_t key_length,

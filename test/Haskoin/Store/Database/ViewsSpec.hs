@@ -21,7 +21,7 @@ spec = describe "views of the database by block" $ do
                   takeView views b
                   return b
             go db views best next `shouldReturn` ()
-            closeViews views
+            keepViews views (return [])
 
   it "answer from the block that each was taken at, whatever came after" $
     withChain $ \db views best next -> do
