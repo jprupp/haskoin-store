@@ -1,0 +1,414 @@
+-- |
+-- Module      : Haskoin.Store.Prepare
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- What a store does between finding its node ("Haskoin.Store.Start") and
+-- following it ("Haskoin.Store.Manager"): with an empty database, it waits
+-- until its node has the chain, then builds the database by the bootstrap
+-- ("Haskoin.Store.Bootstrap") or follows from the genesis block.
+--
+-- = The problem
+--
+-- A store that follows its node from the genesis block indexes the blocks
+-- one by one: on the main network, a million of them, for days. The
+-- bootstrap builds the same database from the node's block files in about
+-- an hour, and checks its coins against the node's count of its own. It
+-- needs a node that has the whole chain, and that can count its coins at
+-- a height of the past: its index of coin statistics
+-- (@coinstatsindex=1@, in both nodes).
+--
+-- = The decision ('prepareStep')
+--
+-- Pure, and tested whole:
+--
+-- * __The database has data__ (a best block): the store follows its node.
+-- * __The database is empty and the node is in its initial block
+--   download__: the store waits for the download to end. It is the case of
+--   the store's own node, which starts with nothing.
+-- * __The database is empty, and the node has the genesis block alone__:
+--   the bootstrap would build nothing, and the store follows from the
+--   genesis block.
+-- * __The database is empty, the chain is longer, and the node's index of
+--   coin statistics has the chain__: the bootstrap, then the store
+--   follows the blocks that came meanwhile one by one.
+-- * __The index is still being built__: the store waits, and says so.
+-- * __The node has no such index__: on regtest the store follows from the
+--   genesis block, which takes seconds there, and is what most tests do.
+--   On any other network it stops at once with what to add to the node's
+--   configuration ('needsIndex'): a sync of days behind a line of the log
+--   is no default that an operator would choose.
+--
+-- = A bootstrap that did not end
+--
+-- A bootstrap is never resumed: one that stops, or a process killed in
+-- the middle of one, starts again from nothing. So it writes a marker
+-- before it starts and deletes it at its end ('bootstrapMarker'). At the
+-- next start, the marker makes the store delete its database and its
+-- temporary files, and prepare again: a bootstrap, on its own.
+--
+-- = The wait, by events
+--
+-- The node says nothing when its download ends. It says when it takes a
+-- block (@hashblock@ over ZeroMQ), and its download ends only with a block.
+-- So the store subscribes to that topic and asks @getblockchaininfo@
+-- once, then again after each block that it hears, one call at a time
+-- however many blocks came meanwhile. While the node does not answer, or
+-- its socket is closed, it asks again every @rpcWait@, as
+-- @bitcoin-cli -rpcwait@ does ("Haskoin.Store.Node.Link"). The download
+-- also ends when the node finishes loading blocks from its own files
+-- (@-reindex@), with no new block: the store then waits for the next one.
+-- An index of coin statistics that is being built is waited for alike:
+-- the store asks again at the next block.
+--
+-- = What the store says meanwhile
+--
+-- What the store does is a 'Haskoin.Store.Data.PreparationHealth' of
+-- haskoin-core, the data of the check @preparation@, which the caller
+-- serves on @\/health@ ("Haskoin.Store.Web.Preparing") and logs, the steps
+-- of a bootstrap too. Nothing else is served. The member of the store's fleet
+-- does not exist yet, and so takes no turn.
+module Haskoin.Store.Prepare
+  ( -- * The decision
+    DatabaseState (..),
+    NodeState (..),
+    IndexState (..),
+    PrepareStep (..),
+    prepareStep,
+    needsIndex,
+
+    -- * Running it
+    PrepareConfig (..),
+    PrepareFailed (..),
+    databaseState,
+    prepare,
+
+    -- * The marker
+    bootstrapMarker,
+    clearMarked,
+  )
+where
+
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Control.Exception (Exception (..), throwIO, try)
+import Control.Monad (forever, void)
+import Data.Foldable (find)
+import Data.List.NonEmpty qualified as NE
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.IO qualified as T
+import GHC.Conc (getNumProcessors)
+import Haskoin (BlockHeight, Network (..))
+import Haskoin.Bitcoind.Endpoint (Endpoint)
+import Haskoin.Bitcoind.Rpc (ChainInfo (..), RpcError (..), call, getBlockchainInfo)
+import Haskoin.Bitcoind.Rpc.Protocol (Method (..))
+import Haskoin.Store.Node.Rpc (IndexState (..), describeCallFailure, describeDiscovery, getCoinStatsIndex)
+import Haskoin.Bitcoind.Zmq (Topic (..), zmqConnect)
+import Haskoin.Bitcoind.Zmq.Discover (ZmqDiscovery (..))
+import Haskoin.Store.Bootstrap (Bootstrapped (..), BootstrapFailed (..), Settings (..), bootstrap)
+import Haskoin.Store.Bootstrap.Node (nodeFolder)
+import Haskoin.Store.Common (StoreRead (..))
+import Haskoin.Store.Data (PreparationHealth (..), PreparePhase (..))
+import Haskoin.Store.Database.Query.Pooled (chainRead)
+import Haskoin.Store.Database.Reader (withLayeredReader)
+import Haskoin.Store.Log (Logger, logInfo, logWarn)
+import Haskoin.Store.Manager.Config (FollowNode (..))
+import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
+import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly)
+import System.FilePath ((</>))
+
+-- | Whether the database of a store holds anything.
+data DatabaseState
+  = -- | no best block: no database, or one that the store never followed
+    -- a block into
+    EmptyDatabase
+  | -- | a best block
+    HasData
+  deriving (Eq, Show, Enum, Bounded)
+
+-- | What the node said of its chain (@getblockchaininfo@).
+data NodeState = NodeState
+  { initialDownload :: !Bool,
+    -- | the height of its best block
+    height :: !BlockHeight
+  }
+  deriving (Eq, Show)
+
+-- | What the store does before it follows its node: see the head of the
+-- module.
+data PrepareStep
+  = -- | follow its node now: the database has data
+    FollowData
+  | -- | follow its node now, from the genesis block
+    FollowFromGenesis
+  | -- | wait for the node's initial block download to end, and decide again
+    WaitForNode
+  | -- | wait for the node's index of coin statistics to have the chain
+    WaitForIndex
+  | -- | build the database by the bootstrap, then follow
+    Bootstrap
+  | -- | stop: the node has no index of coin statistics, on a network that
+    -- is not regtest ('needsIndex')
+    NeedsIndex
+  deriving (Eq, Show)
+
+-- | The decision, from whether the network is regtest, the state of the
+-- database, what the node last said of its chain and of its index. Pure:
+-- see the head of the module.
+prepareStep :: Bool -> DatabaseState -> NodeState -> IndexState -> PrepareStep
+prepareStep regtest database node index = case database of
+  HasData -> FollowData
+  EmptyDatabase
+    | node.initialDownload -> WaitForNode
+    | node.height == 0 -> FollowFromGenesis
+    | otherwise -> case index of
+        IndexReady -> Bootstrap
+        IndexAt _ -> WaitForIndex
+        NoIndex
+          | regtest -> FollowFromGenesis
+          | otherwise -> NeedsIndex
+
+-- | What an operator reads when the node has no index of coin
+-- statistics: what is missing, and the line to add.
+needsIndex :: Text
+needsIndex =
+  T.unwords
+    [ "The database of the store is empty, and the store builds it by the bootstrap, which checks its coins",
+      "against the node's index of coin statistics: the node keeps none.",
+      "Add the line coinstatsindex=1 to the node's configuration file (bitcoin.conf, for Bitcoin Core",
+      "and Bitcoin Cash Node alike) and start the node again: it builds the index in the background,",
+      "and the store waits for it."
+    ]
+
+-- | Why the store does not start, in a sentence for the operator: its
+-- node publishes no block, has no index of coin statistics, or the
+-- bootstrap stopped.
+newtype PrepareFailed = PrepareFailed Text
+  deriving (Eq, Show)
+
+instance Exception PrepareFailed where
+  displayException (PrepareFailed why) = T.unpack why
+
+-- | What 'prepare' needs.
+data PrepareConfig = PrepareConfig
+  { net :: !Network,
+    -- | the folder of the network in the data directory (@DIR\/NET@)
+    folder :: !FilePath,
+    -- | the node, as the start found or started it
+    node :: !FollowNode,
+    -- | whether the store opens its database with its index and filter
+    -- blocks in a shared cache: the table files of a bootstrap are written
+    -- with the same options
+    cached :: !Bool,
+    -- | the wait between two calls while the node does not answer
+    rpcWait :: !Int,
+    logger :: !Logger,
+    -- | told each change of what the store does
+    report :: !(PreparationHealth -> IO ())
+  }
+
+-- | The marker of a bootstrap that started and has not ended, in the
+-- folder of a network.
+bootstrapMarker :: FilePath -> FilePath
+bootstrapMarker folder = folder </> "bootstrap-started"
+
+-- | Whether the database in the folder of a network has data: see the
+-- head of the module. The database is opened and closed again, before the
+-- store opens it.
+databaseState :: Network -> FilePath -> IO DatabaseState
+databaseState net folder = do
+  let dir = folder </> "db"
+  exists <- doesDirectoryExist dir
+  if not exists
+    then pure EmptyDatabase
+    else
+      withLayeredReader net 20 dir Nothing Nothing $ \reader ->
+        maybe EmptyDatabase (const HasData) <$> (chainRead reader).getBestBlock
+
+-- | Delete the database and the temporary files of a bootstrap that did
+-- not end, as its marker says, with a warning that says why: gives why,
+-- if the marker was there.
+clearMarked :: Logger -> FilePath -> IO [Text]
+clearMarked logger folder = do
+  let marker = bootstrapMarker folder
+      why = "A bootstrap started and did not end"
+  there <- doesFileExist marker
+  if not there
+    then pure []
+    else do
+      logWarn logger . T.unwords $
+        [why <> ":", "the store deletes its database and builds it again, by the bootstrap"]
+      removePathForcibly (folder </> "db")
+      removePathForcibly (folder </> "bootstrap")
+      removeFile marker
+      pure [why]
+
+-- | Make the database of the store ready to follow its node: nothing when
+-- it has data; otherwise wait for the node's download to end, then build
+-- it by the bootstrap or follow from the genesis block. Throws
+-- t'PrepareFailed', with what to do.
+prepare :: PrepareConfig -> IO ()
+prepare cfg = do
+  -- why the database is built again, which every report of the
+  -- preparation says
+  again <- clearMarked cfg.logger cfg.folder
+  let rebuild = case again of
+        [] -> Nothing
+        whys -> Just (T.intercalate "; " whys)
+  databaseState cfg.net cfg.folder >>= \case
+    HasData -> logInfo cfg.logger "The database has data: the store follows its node from its best block"
+    EmptyDatabase -> do
+      logInfo cfg.logger "The database is empty: the store asks its node whether it has the chain"
+      cfg.report (preparing cfg rebuild PrepareAsking)
+      endpoint <- hashBlockAt cfg rebuild
+      fresh <- newTVarIO True
+      withAsync (hear endpoint fresh) $ \_ -> decide rebuild fresh
+  where
+    -- every block that the node takes, and every new subscription, makes
+    -- the store ask again
+    hear endpoint fresh = forever $ do
+      void (zmqConnect cfg.net endpoint [HashBlock] (\_ -> atomically (writeTVar fresh True)))
+      threadDelay cfg.rpcWait
+    regtest = cfg.net.name `elem` ["btcreg", "bchreg"]
+    decide rebuild fresh = do
+      atomically (readTVar fresh >>= check >> writeTVar fresh False)
+      answers <- (,) <$> call cfg.node.rpc getBlockchainInfo <*> indexState cfg
+      case answers of
+        (Left e, _) -> notAnswering rebuild fresh (describeCallFailure [getBlockchainInfo.name] e)
+        (_, Left why) -> notAnswering rebuild fresh why
+        (Right info, Right index) -> do
+          let state = NodeState {initialDownload = info.initialBlockDownload, height = info.blocks}
+              -- what the node said, in a phase; the height of its index of
+              -- coin statistics while the store waits for it
+              said phase =
+                PreparationHealth
+                  { phase,
+                    embedded = cfg.node.embedded,
+                    rpc = True,
+                    synced = not info.initialBlockDownload,
+                    headers = Just info.headers,
+                    blocks = Just info.blocks,
+                    index = case index of
+                      IndexAt h | phase == PrepareWaitingForIndex -> Just h
+                      _ -> Nothing,
+                    step = Nothing,
+                    problem = Nothing,
+                    rebuild
+                  }
+          case prepareStep regtest EmptyDatabase state index of
+            FollowData -> pure ()
+            WaitForNode -> do
+              cfg.report (said PrepareWaitingForDownload)
+              decide rebuild fresh
+            WaitForIndex -> do
+              cfg.report (said PrepareWaitingForIndex)
+              decide rebuild fresh
+            NeedsIndex -> throwIO (PrepareFailed needsIndex)
+            FollowFromGenesis ->
+              logInfo cfg.logger . T.unwords $
+                [ "The node's chain has",
+                  T.pack (show info.blocks),
+                  "blocks: the store follows it from the genesis block"
+                ]
+            Bootstrap -> build (said PrepareBootstrap)
+    notAnswering rebuild fresh why = do
+      cfg.report (unanswered cfg rebuild why)
+      threadDelay cfg.rpcWait
+      atomically (writeTVar fresh True)
+      decide rebuild fresh
+    build said = do
+      cfg.report said
+      shared <- nodeFolder cfg.net cfg.node.rpc cfg.node.blocks >>= either (throwIO . PrepareFailed . T.pack) pure
+      processors <- getNumProcessors
+      let settings =
+            Settings
+              { net = cfg.net,
+                shared,
+                rpc = cfg.node.rpc,
+                dbDir = cfg.folder </> "db",
+                buildDir = cfg.folder </> "bootstrap",
+                cached = cfg.cached,
+                processors,
+                logger = cfg.logger
+              }
+      T.writeFile (bootstrapMarker cfg.folder) "A bootstrap started and did not end"
+      -- each step in the log too: a bootstrap of Bitcoin takes hours, and
+      -- the report of the step is only on /health
+      let step what = do
+            logInfo cfg.logger ("The bootstrap is " <> what)
+            cfg.report (stepped said what)
+      try (bootstrap settings step) >>= \case
+        Left (BootstrapFailed why) ->
+          throwIO . PrepareFailed . T.unwords $
+            ["The bootstrap stopped:", why, "The next start deletes what it wrote and starts it again."]
+        Right done -> do
+          removeFile (bootstrapMarker cfg.folder)
+          logInfo cfg.logger . T.unwords $
+            [ "The bootstrap ended at block",
+              T.pack (show done.height) <> ",",
+              "with",
+              T.pack (show done.coins),
+              "coins, counted alike by the node: the store follows it from there"
+            ]
+
+-- | What the node says of its index of coin statistics, or why it said
+-- nothing, with the method named: a node whose @-rpcwhitelist@ leaves it
+-- out answers HTTP 403 with no body.
+indexState :: PrepareConfig -> IO (Either Text IndexState)
+indexState cfg =
+  either (Left . describeCallFailure [getCoinStatsIndex.name]) Right <$> call cfg.node.rpc getCoinStatsIndex
+
+-- | Where the node publishes @hashblock@: from the addresses that the
+-- start found, or asked of the node as the store asks it when it follows
+-- ("Haskoin.Store.Node.Topics"). A node that publishes no block is refused
+-- here as it would be there; one that does not answer is asked again
+-- every @rpcWait@.
+hashBlockAt :: PrepareConfig -> Maybe Text -> IO Endpoint
+hashBlockAt cfg rebuild = case cfg.node.zmq of
+  Just addresses -> pick addresses
+  Nothing ->
+    discoverSubscriptions cfg.node.rpc cfg.node.configFile >>= \case
+      Right subs -> pick subs.addresses
+      Left e@(ZmqRpcFailed (RpcCannotConnect _)) -> again (describeDiscovery e)
+      Left e@(ZmqRpcFailed (RpcWarmingUp _ _)) -> again (describeDiscovery e)
+      Left e ->
+        throwIO . PrepareFailed $
+          "The store cannot ask its node where it publishes over ZeroMQ: " <> describeDiscovery e
+  where
+    pick addresses = case find ((HashBlock `elem`) . snd) (NE.toList addresses) of
+      Just (endpoint, _) -> pure endpoint
+      Nothing -> throwIO (PrepareFailed "The node publishes no hashblock over ZeroMQ, which the store needs")
+    again why = do
+      cfg.report (unanswered cfg rebuild why)
+      threadDelay cfg.rpcWait
+      hashBlockAt cfg rebuild
+
+-- | What the store says in a phase before its node has answered, with why
+-- the database is built again, if it is.
+preparing :: PrepareConfig -> Maybe Text -> PreparePhase -> PreparationHealth
+preparing cfg rebuild phase =
+  PreparationHealth
+    { phase,
+      embedded = cfg.node.embedded,
+      rpc = False,
+      synced = False,
+      headers = Nothing,
+      blocks = Nothing,
+      index = Nothing,
+      step = Nothing,
+      problem = Nothing,
+      rebuild
+    }
+
+-- | What the store says while its node does not answer its RPC, and why.
+unanswered :: PrepareConfig -> Maybe Text -> Text -> PreparationHealth
+unanswered cfg rebuild why = (preparing cfg rebuild PrepareWaitingForNode) {problem = Just why}
+
+-- | What the store says at a step of the bootstrap.
+stepped :: PreparationHealth -> Text -> PreparationHealth
+stepped p what = p {step = Just what}

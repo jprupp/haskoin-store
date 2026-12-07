@@ -1,0 +1,117 @@
+-- | The tokens of Bitcoin Cash in a bootstrap: what the transactions of
+-- the chain leave in the four token indexes, as the import of the blocks
+-- leaves it ("Haskoin.Store.Logic").
+module Haskoin.Store.Bootstrap.TokensSpec (spec) where
+
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
+import Data.Word (Word64)
+import Haskoin
+  ( Address,
+    NFToken (..),
+    OutPoint (..),
+    TokenCapability (..),
+    TokenData (..),
+    Tx (..),
+    TxHash,
+    TxIn (..),
+    TxOut (..),
+    bchRegTest,
+    btcRegTest,
+    encodeTokenPrefix,
+    scriptToAddressBS,
+    txHash,
+  )
+import Haskoin.Store.Bootstrap.Tokens
+import Haskoin.Store.Data (BlockRef (..), TxRef (..))
+import Haskoin.Store.Database.Types (OutVal (..), TokBalVal (..))
+import Test.Hspec
+
+category :: TxHash
+category = "1111111111111111111111111111111111111111111111111111111111111111"
+
+-- | A script that pays to a key hash of 20 bytes of this value.
+payTo :: Int -> ByteString
+payTo n = B.pack ([0x76, 0xa9, 0x14] <> replicate 20 (fromIntegral n) <> [0x88, 0xac])
+
+addressOf :: Int -> Address
+addressOf n = either error id (scriptToAddressBS bchRegTest (payTo n))
+
+-- | An output of 1,000 satoshis with these tokens, to this script.
+withTokens :: TokenData -> ByteString -> TxOut
+withTokens t script = TxOut 1000 (fromMaybe (error "invalid tokens") (encodeTokenPrefix t) <> script)
+
+fungible :: Word -> TokenData
+fungible n = TokenData {category, amount = fromIntegral n, nft = Nothing}
+
+fungible' :: Word64 -> TokenData
+fungible' n = TokenData {category, amount = n, nft = Nothing}
+
+minting :: TokenData
+minting = TokenData {category, amount = 0, nft = Just (NFToken MintingCapability "")}
+
+txOf :: Int -> [TxOut] -> Tx
+txOf n outputs =
+  Tx
+    { version = 2,
+      inputs = [TxIn (OutPoint category (fromIntegral n)) "" 0],
+      outputs,
+      witness = [],
+      locktime = 0
+    }
+
+ref :: Tx -> TxRef
+ref tx = TxRef {block = BlockRef 5 1, txid = txHash tx}
+
+balance :: Address -> Tokens -> Maybe TokBalVal
+balance a tokens = Map.lookup (a, category) tokens.balances
+
+spec :: Spec
+spec = describe "txTokens" $ do
+  let genesis = txOf 0 [withTokens (fungible 100) (payTo 1), withTokens minting (payTo 1), TxOut 5 (payTo 2)]
+      -- the first output is still unspent, the second was spent later
+      made = txTokens bchRegTest (== 0) (BlockRef 5 1) genesis [] noTokens
+  it "indexes an output that makes tokens, and counts the transaction once for its address" $ do
+    Set.toList made.txs `shouldBe` [(category, ref genesis)]
+    made.outputs `shouldBe` [(category, BlockRef 5 1, OutPoint (txHash genesis) 0, OutVal 1000 (outScript genesis 0))]
+    balance (addressOf 1) made
+      `shouldBe` Just TokBalVal {amount = 100, nfts = 0, outputs = 1, count = 1, received = 100}
+    balance (addressOf 2) made `shouldBe` Nothing
+  it "counts what a transfer spends and pays, once for each address" $ do
+    let transfer = txOf 1 [withTokens (fungible 30) (payTo 2), withTokens (fungible 70) (payTo 1)]
+        spent = [withTokens (fungible 100) (payTo 1)]
+        later = txTokens bchRegTest (const True) (BlockRef 6 2) transfer spent made
+    Set.size later.txs `shouldBe` 2
+    balance (addressOf 1) later
+      `shouldBe` Just TokBalVal {amount = 170, nfts = 0, outputs = 2, count = 2, received = 170}
+    balance (addressOf 2) later
+      `shouldBe` Just TokBalVal {amount = 30, nfts = 0, outputs = 1, count = 1, received = 30}
+    length later.outputs `shouldBe` 3
+  it "counts a non-fungible token that is unspent" $ do
+    let held = txTokens bchRegTest (const True) (BlockRef 5 1) genesis [] noTokens
+    fmap (.nfts) (balance (addressOf 1) held) `shouldBe` Just 1
+  it "keeps an unspent output with tokens and no address in cat-out only" $ do
+    let burn = txOf 2 [withTokens (fungible 5) (B.pack [0x6a])]
+        burnt = txTokens bchRegTest (const True) (BlockRef 7 1) burn [] noTokens
+    (Set.size burnt.txs, length burnt.outputs, Map.size burnt.balances) `shouldBe` (1, 1, 0)
+  it "stops the amount received at 2^64 - 1 when the whole supply comes in three times, however it is joined" $ do
+    let supply = 2 ^ (63 :: Int) - 1
+        receipt n = txOf (10 + n) [withTokens (fungible' supply) (payTo 1)]
+        one n = txTokens bchRegTest (const False) (BlockRef (10 + fromIntegral n) 1) (receipt n) []
+        folded = foldr one noTokens [0 .. 2]
+        joined = joinTokens (one 0 noTokens) (joinTokens (one 1 noTokens) (one 2 noTokens))
+        twice = joinTokens (one 0 noTokens) (one 1 noTokens)
+    fmap (.received) (balance (addressOf 1) twice) `shouldBe` Just (2 * supply)
+    fmap (.received) (balance (addressOf 1) folded) `shouldBe` Just maxBound
+    fmap (.received) (balance (addressOf 1) joined) `shouldBe` Just maxBound
+  it "leaves a transaction without tokens, and every transaction of Bitcoin, out" $ do
+    let plain = txOf 3 [TxOut 5 (payTo 1)]
+        none = txTokens bchRegTest (const True) (BlockRef 8 1) plain [TxOut 5 (payTo 2)] made
+        bitcoin = txTokens btcRegTest (const True) (BlockRef 5 1) genesis [] noTokens
+    (Set.size none.txs, length none.outputs, Map.size none.balances) `shouldBe` (1, 1, 1)
+    (Set.size bitcoin.txs, length bitcoin.outputs, Map.size bitcoin.balances) `shouldBe` (0, 0, 0)
+  where
+    outScript tx i = (tx.outputs !! i).script

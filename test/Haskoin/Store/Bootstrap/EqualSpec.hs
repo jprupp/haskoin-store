@@ -1,0 +1,295 @@
+-- | A database built by the bootstrap ("Haskoin.Store.Bootstrap") is the
+-- database of a store that followed the same chain from the genesis
+-- block, key for key and value for value, in every column family: on
+-- made-up chains of block files, of Bitcoin and of Bitcoin Cash, with
+-- coinbases and payments to every kind of script, outputs spent in their
+-- own block and later, and addresses paid and spent many times. The
+-- bootstrap ends at any block, the tip too, and the blocks after it are
+-- imported one by one, as the follower does. Then a reorganisation of any
+-- depth takes blocks back, those that the bootstrap wrote too, and takes
+-- in a branch: the two databases are still the same, also for an amount
+-- of tokens received that passes 2^64 - 1. The tests against
+-- real nodes are in "Haskoin.Store.StartSpec".
+module Haskoin.Store.Bootstrap.EqualSpec (spec) where
+
+import Control.Monad (foldM, forM, forM_, replicateM_, void)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.Maybe (fromJust)
+import Data.Serialize (encode)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Database.RocksDB (columnFamilies, iterEntry, iterFirst, iterNext, withIter, withIterCF)
+import Haskoin
+  ( Block (..),
+    BlockHeader (..),
+    Network (..),
+    OutPoint (..),
+    TokenData (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    bchRegTest,
+    btcRegTest,
+    buildMerkleRoot,
+    encodeTokenPrefix,
+    genesisBlock,
+    headerHash,
+    nullOutPoint,
+    sha256,
+    ripemd160,
+    txHash,
+  )
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader)
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
+import Haskoin.Store.Bootstrap (Build (..), Bootstrapped (..), build)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Writer (getBestBlock, runWriterReport)
+import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Logic (importBlockAt, initBest, revertBlock)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Integration.Work (mineHeader)
+import System.Directory (createDirectory)
+import System.FilePath ((</>))
+import Test.Hspec
+import Test.Hspec.QuickCheck (modifyMaxSuccess)
+import Test.QuickCheck
+
+spec :: Spec
+spec = describe "Haskoin.Store.Bootstrap" . modifyMaxSuccess (const 10) $ do
+  forM_ [btcRegTest, bchRegTest] $ \net ->
+    it ("builds the database of a store that followed the chain, and takes back what it built, on " <> net.name) $
+      property . forAll (chainOf net) $ \blocks ->
+        forAll (choose (1, length blocks)) $ \end -> forAll (choose (0, length blocks)) $ \back ->
+          ioProperty (sameDatabases net blocks end back)
+  it "gives the amount of tokens received that the import gives when it passes 2^64 - 1, and after a revert" $
+    once . ioProperty $
+      conjoin <$> sequence [sameDatabases bchRegTest ceilingChain end back | end <- [1, 4, 7], back <- [0, 2, 7]]
+
+-- | A chain of Bitcoin Cash where the whole supply of a category, 2^63 - 1
+-- tokens, goes from one address to another and back, and comes to the first
+-- three times in all: its amount received stops at 2^64 - 1 in the sixth
+-- block. Every coinbase pays an address.
+ceilingChain :: [[Tx]]
+ceilingChain = [coinbase h : maybe [] pure (lookup h moves) | h <- [1 .. 7]]
+  where
+    coinbase :: Int -> Tx
+    coinbase h = Tx 1 [TxIn nullOutPoint (encode h <> "\x00") maxBound] [TxOut 5000000000 (pay 0x77)] [] 0
+    pay n = "\x76\xa9\x14" <> B.replicate 20 n <> "\x88\xac"
+    category = txHash (coinbase 1)
+    token = TokenData category (2 ^ (63 :: Int) - 1) Nothing
+    holding n = fromJust (encodeTokenPrefix token) <> pay n
+    move p n = Tx 2 [TxIn p "" maxBound] [TxOut 4000000000 (holding n)] [] 0
+    genesis = move (OutPoint category 0) 0x11
+    chain = scanl (\prev n -> move (OutPoint (txHash prev) 0) n) genesis [0x22, 0x11, 0x22, 0x11]
+    moves = zip [2 ..] chain
+
+-- | The made-up chain: the transactions of each block after the genesis
+-- block, the coinbase first.
+chainOf :: Network -> Gen [[Tx]]
+chainOf net = do
+  count <- choose (8, 30)
+  -- a script that has an address on every network, for the last coinbase
+  pkh <- ("\x76\xa9\x14" <>) . (<> "\x88\xac") . B.pack <$> vectorOf 20 arbitrary
+  scripts <- (pkh :) <$> vectorOf 5 (scriptOf net)
+  let go _ 0 = pure []
+      go (height, coins) n = do
+        -- the last coinbase, never spent, pays an address, so that the
+        -- unspent outputs of an address (addr-out) are never empty; the
+        -- others pay any script but a null data one
+        reward <- if n == 1 then pure pkh else elements (filter ((/= "\x6a") . B.take 1) scripts)
+        let coinbase =
+              Tx 1 [TxIn nullOutPoint (encode (height :: Int) <> "\x00") maxBound] [TxOut 5000000000 reward] [] 0
+        -- the outputs of the coinbase are spent in later blocks only
+        (txs, left) <- payments scripts coins (3 :: Int)
+        rest <- go (height + 1, left <> outputsOf coinbase) (n - 1 :: Int)
+        pure ((coinbase : txs) : rest)
+  go (1, []) count
+  where
+    outputsOf tx = [(OutPoint (txHash tx) i, o.value) | (i, o) <- zip [0 ..] tx.outputs, B.take 1 o.script /= "\x6a"]
+    payments _ coins 0 = pure ([], coins)
+    payments scripts coins n = do
+      let usable = filter (\(_, v) -> v > 10000) coins
+      if null usable
+        then pure ([], coins)
+        else do
+          k <- choose (1, min 3 (length usable))
+          spent <- take k <$> shuffle usable
+          outs <- choose (1, 4)
+          paid <- vectorOf outs (elements scripts)
+          let paidIn = sum (map snd spent)
+              each = (paidIn - 1000) `div` fromIntegral outs
+              tx = Tx 2 [TxIn p "" maxBound | (p, _) <- spent] [TxOut each s | s <- paid] [] 0
+              left = filter (`notElem` spent) coins
+          (more, final) <- payments scripts (left <> outputsOf tx) (n - 1)
+          pure (tx : more, final)
+
+-- | An output script: of every kind that has an address on the network,
+-- and some that have none.
+scriptOf :: Network -> Gen ByteString
+scriptOf net = do
+  bytes <- B.pack <$> vectorOf 32 arbitrary
+  let h20 = encode (ripemd160 bytes)
+      h32 = encode (sha256 bytes)
+  elements $
+    [ "\x76\xa9\x14" <> h20 <> "\x88\xac",
+      "\xa9\x14" <> h20 <> "\x87",
+      "\x21\x02" <> h32 <> "\xac",
+      "\x6a\x04" <> B.take 4 bytes
+    ]
+      <> case net.bech32Prefix of
+        Just _ -> ["\x00\x14" <> h20, "\x00\x20" <> h32, "\x51\x20" <> h32]
+        Nothing -> ["\xaa\x20" <> h32 <> "\x87"]
+
+-- | The chain written to block files, followed from the genesis block into
+-- one database, and bootstrapped into another up to the block of a height,
+-- with the blocks after it imported: every family of the two is the same.
+-- Then each takes back so many blocks, and takes in a branch of one block
+-- more, of coinbases alone: every family is still the same.
+sameDatabases :: Network -> [[Tx]] -> Int -> Int -> IO Property
+sameDatabases net txss end back =
+  withSystemTempDirectory "haskoin-store-equal-" $ \dir -> do
+    let folder = dir </> "blocks"
+    writer <- newChainWriter net folder maxBlockFileSize
+    let genesis = genesisBlock net
+    _ <- writeChainBlock writer 0 genesis
+    (_, written) <-
+      foldM
+        ( \(parent, acc) txs -> do
+            let header =
+                  mineHeader $
+                    BlockHeader
+                      0x20000000
+                      (headerHash parent.header)
+                      (merkle txs)
+                      (parent.header.timestamp + 600)
+                      parent.header.bits
+                block = Block header txs
+                node = BlockNode {header, height = parent.height + 1, work = parent.work + headerWork header}
+            places <- writeChainBlock writer node.height block
+            pure (node, acc <> [(block, node, places)])
+        )
+        (genesisNode net, [])
+        txss
+    createDirectory (dir </> "index")
+    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (dir </> "index" </> "000003.log") "log"
+    let importAll db blocks = forM_ blocks $ \(block, node, places) ->
+          runWriterReport net db quiet (\wr -> void (importBlockAt wr block node places))
+        (early, late) = splitAt end written
+        (_, endNode, _) = last early
+        -- take back so many blocks, and take in a branch
+        reorganise branch db = do
+          replicateM_ back $ runWriterReport net db quiet $ \wr ->
+            getBestBlock wr >>= maybe (error "no best block") (revertBlock wr)
+          importAll db branch
+    -- the bootstrap, before the node writes the branch
+    done <-
+      build
+        Build
+          { net,
+            shared = SharedFolder {blocks = folder, index = dir </> "index"},
+            end = headerHash endNode.header,
+            dbDir = dir </> "built",
+            buildDir = dir </> "build",
+            cached = False,
+            processors = 2,
+            memory = 256 * 1024 * 1024,
+            checkCoins = \_ _ _ -> pure (Right ()),
+            tell = \_ -> pure ()
+          }
+    -- the branch: blocks that build on the block below the last so many,
+    -- written after the chain, as a node writes the blocks of a branch
+    let forkAt = length written - back
+        forkNode = case drop (forkAt - 1) written of
+          (_, n, _) : _ | forkAt > 0 -> n
+          _ -> genesisNode net
+    (_, branch) <-
+      foldM
+        ( \(parent, acc) () -> do
+            let height = parent.height + 1
+                tag = encode (fromIntegral height :: Int) <> "\x01"
+                coinbase = Tx 1 [TxIn nullOutPoint tag maxBound] [TxOut 5000000000 pkh] [] 0
+                header =
+                  mineHeader $
+                    BlockHeader
+                      0x20000000
+                      (headerHash parent.header)
+                      (merkle [coinbase])
+                      (parent.header.timestamp + 600)
+                      parent.header.bits
+                block = Block header [coinbase]
+                node = BlockNode {header, height, work = parent.work + headerWork header}
+            places <- writeChainBlock writer node.height block
+            pure (node, acc <> [(block, node, places)])
+        )
+        (forkNode, [])
+        (replicate (back + 1) ())
+    reader <- openNodeReader net folder >>= either (fail . show) pure
+    let open path action =
+          withLayeredReader net 20 path Nothing Nothing $ \db ->
+            action db {blockFiles = Just reader}
+    (followed, followedAfter) <- open (dir </> "followed") $ \db -> do
+      _ <- runWriterReport net db quiet initBest
+      importAll db written
+      atTip <- families db
+      reorganise branch db
+      (atTip,) <$> families db
+    built <- do
+      done.height `shouldBe` endNode.height
+      open (dir </> "built") $ \db -> do
+        importAll db late
+        atTip <- families db
+        reorganise branch db
+        (atTip,) <$> families db
+    closeBlockReader reader
+    -- the chain fills every family of the chain, so that none is equal
+    -- because both are empty
+    let filled = ["tx", "addr-tx", "addr-out", "balance", "unspent", "spender", "block", "height"]
+    let (builtBefore, builtAfter) = built
+    pure $
+      counterexample ("an empty family: " <> show [n | (n, rows) <- builtBefore, n `elem` filled, null rows])
+        (all (\(n, rows) -> n `notElem` filled || not (null rows)) builtBefore)
+        .&&. counterexample (firstDifference followed builtBefore) (followed == builtBefore)
+        .&&. counterexample
+          ("after the reorganisation:\n" <> firstDifference followedAfter builtAfter)
+          (followedAfter == builtAfter)
+  where
+    merkle txs = either error id (buildMerkleRoot (map txHash txs))
+    quiet = Logger {level = LevelError, source = "", push = \_ -> pure ()}
+    pkh = "\x76\xa9\x14" <> B.replicate 20 0x77 <> "\x88\xac"
+
+-- | Every key and value of every column family, the default one too, but
+-- for three keys of the default family that the import does not write:
+-- the version of the database and the folder of the node's files, which
+-- the start of a store writes, and the first block file that is not left
+-- for good, which the follower writes as the watch sees flushes and the
+-- bootstrap at its end.
+families :: DatabaseReader -> IO [(Text, [(ByteString, ByteString)])]
+families db = do
+  defaults <- filter ((`notElem` started) . fst) <$> withIter db.db (\iter -> iterFirst iter >> go iter)
+  named <- forM (zip db.familyNames (columnFamilies db.db)) $ \(name, cf) ->
+    (name,) <$> withIterCF db.db cf (\iter -> iterFirst iter >> go iter)
+  pure (("default", defaults) : named)
+  where
+    started = map B.singleton [0x0a, 0x1a, 0x1d]
+    go iter =
+      iterEntry iter >>= \case
+        Nothing -> pure []
+        Just e -> iterNext iter >> (e :) <$> go iter
+
+-- | What differs first between the families of two databases.
+firstDifference :: [(Text, [(ByteString, ByteString)])] -> [(Text, [(ByteString, ByteString)])] -> String
+firstDifference a b =
+  case [(name, x, y) | ((name, xs), (_, ys)) <- zip a b, xs /= ys, let (x, y) = differ xs ys] of
+    [] -> "no difference"
+    (name, x, y) : _ -> unlines ["family " <> T.unpack name, "followed: " <> show x, "built:    " <> show y]
+  where
+    differ xs ys = case dropWhile (uncurry (==)) (zip xs ys) of
+      (x, y) : _ -> (Just x, Just y)
+      [] -> (drop (length ys) xs `at` 0, drop (length xs) ys `at` 0)
+    at l i = case drop i l of
+      e : _ -> Just e
+      [] -> Nothing
