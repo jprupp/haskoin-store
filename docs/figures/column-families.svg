@@ -1,0 +1,332 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1414" viewBox="0 0 1240 1414" role="img" aria-label="The keys and values of each column family of the RocksDB database">
+<title>The keys and values of each column family of the RocksDB database</title>
+<rect width="1240" height="1414" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">The RocksDB database: each column family, its keys and its values (database version 31)</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Haskoin.Store.Database.Types and Database.Reader. Each box is a field; a dashed box has no fixed size.</text>
+<text x="20" y="68" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The bracket under a key is the prefix of its family: what its Bloom filter and its seeks look at.</text>
+<rect x="20" y="83" width="16" height="14" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="42" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">kind byte of a key</text>
+<rect x="176.39999999999998" y="83" width="16" height="14" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="198.39999999999998" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">address type byte</text>
+<rect x="326.0" y="83" width="16" height="14" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="348.0" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">address hash</text>
+<rect x="441.6" y="83" width="16" height="14" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="463.6" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">place in the chain</text>
+<rect x="598.0" y="83" width="16" height="14" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="620.0" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">hash (id)</text>
+<rect x="693.2" y="83" width="16" height="14" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="715.2" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">number</text>
+<rect x="768.0" y="83" width="16" height="14" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="790.0" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">amount (satoshis)</text>
+<rect x="917.6" y="83" width="16" height="14" rx="3" fill="#f8d3d4" stroke="#a32a2c" stroke-width="1.2"/>
+<text x="939.6" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">output script</text>
+<rect x="1040.0" y="83" width="16" height="14" rx="3" fill="#e8dcd3" stroke="#6d4c3d" stroke-width="1.2"/>
+<text x="1062.0" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">token category</text>
+<rect x="1169.2" y="83" width="16" height="14" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2"/>
+<text x="1191.2" y="94" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">raw bytes</text>
+<text x="110" y="124" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:bold">KEY</text>
+<text x="640" y="124" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:bold">VALUE</text>
+<text x="20" y="144" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">addr-tx</text>
+<text x="110" y="144" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the history of an address</text>
+<rect x="110" y="152" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="171.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x05</text>
+<rect x="152" y="152" width="42" height="30" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="173.0" y="171.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type</text>
+<rect x="194" y="152" width="103" height="30" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="245.5" y="165.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">address hash</text>
+<text x="245.5" y="179.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">20 or 32 bytes</text>
+<rect x="297" y="152" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="346.5" y="165.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="346.5" y="179.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<path d="M110,184 L110,190 L297,190 L297,184" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="203.5" y="205" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<line x1="400" y1="167.0" x2="634" y2="167.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="152" width="92" height="30" rx="3" fill="#ffffff" stroke="#9e9e9e" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="686.0" y="171.0" text-anchor="middle" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">no value</text>
+<text x="640" y="196" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">newest first; a page is cut, then its ids are read in the rows of their blocks</text>
+<text x="20" y="220" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">addr-out</text>
+<text x="110" y="220" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the unspent outputs of an address</text>
+<rect x="110" y="228" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="247.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x06</text>
+<rect x="152" y="228" width="42" height="30" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="173.0" y="247.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type</text>
+<rect x="194" y="228" width="103" height="30" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="245.5" y="241.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">address hash</text>
+<text x="245.5" y="255.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">20 or 32 bytes</text>
+<rect x="297" y="228" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="346.5" y="241.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="346.5" y="255.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<rect x="396" y="228" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="451.5" y="241.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<text x="451.5" y="255.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<rect x="507" y="228" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="545.0" y="241.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">index</text>
+<text x="545.0" y="255.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes, LE</text>
+<path d="M110,260 L110,266 L297,266 L297,260" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="203.5" y="281" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<line x1="587" y1="243.0" x2="634" y2="243.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="228" width="88" height="30" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="684.0" y="241.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">amount</text>
+<text x="684.0" y="255.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8 bytes</text>
+<rect x="728" y="228" width="88" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="772.0" y="241.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">length</text>
+<text x="772.0" y="255.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8 bytes</text>
+<rect x="816" y="228" width="92" height="30" rx="3" fill="#f8d3d4" stroke="#a32a2c" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="862.0" y="247.0" text-anchor="middle" fill="#a32a2c" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">script</text>
+<text x="640" y="272" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">deleted when the output is spent</text>
+<text x="20" y="296" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">tx</text>
+<text x="110" y="296" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">where each confirmed transaction is</text>
+<rect x="110" y="304" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="323.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x02</text>
+<rect x="152" y="304" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="207.5" y="317.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<text x="207.5" y="331.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<path d="M110,336 L110,342 L263,342 L263,336" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="186.5" y="357" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 33 bytes</text>
+<line x1="267" y1="319.0" x2="634" y2="319.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="304" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="689.5" y="317.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="689.5" y="331.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<text x="640" y="348" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">the bytes of the transaction are read in the node&#x27;s files</text>
+<text x="20" y="372" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">spender</text>
+<text x="110" y="372" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">who spends an output</text>
+<rect x="110" y="380" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="399.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x10</text>
+<rect x="152" y="380" width="118" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="211.0" y="393.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="211.0" y="407.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">of the output&#x27;s tx</text>
+<rect x="270" y="380" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="308.0" y="393.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">output</text>
+<text x="308.0" y="407.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes, BE</text>
+<path d="M110,412 L110,418 L270,418 L270,412" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="190.0" y="433" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 10 bytes</text>
+<line x1="350" y1="395.0" x2="634" y2="395.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="380" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="689.5" y="393.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="689.5" y="407.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">of the spender</text>
+<rect x="739" y="380" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="777.0" y="393.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">input</text>
+<text x="777.0" y="407.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes, BE</text>
+<text x="640" y="424" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">no key for an output that nothing spends</text>
+<text x="20" y="448" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">unspent</text>
+<text x="110" y="448" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">every unspent output</text>
+<rect x="110" y="456" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="475.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x09</text>
+<rect x="152" y="456" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="207.5" y="469.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<text x="207.5" y="483.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<rect x="263" y="456" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="301.0" y="469.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">index</text>
+<text x="301.0" y="483.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes, LE</text>
+<path d="M110,488 L110,494 L339,494 L339,488" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="224.5" y="509" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 37 bytes</text>
+<line x1="343" y1="471.0" x2="634" y2="471.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="456" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="689.5" y="469.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="689.5" y="483.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<rect x="739" y="456" width="88" height="30" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="783.0" y="469.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">amount</text>
+<text x="783.0" y="483.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8 bytes</text>
+<rect x="827" y="456" width="88" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="871.0" y="469.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">length</text>
+<text x="871.0" y="483.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8 bytes</text>
+<rect x="915" y="456" width="92" height="30" rx="3" fill="#f8d3d4" stroke="#a32a2c" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="961.0" y="475.0" text-anchor="middle" fill="#a32a2c" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">script</text>
+<text x="640" y="500" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">what the import of a block reads to spend an output</text>
+<text x="20" y="524" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">balance</text>
+<text x="110" y="524" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the balance of an address</text>
+<rect x="110" y="532" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="551.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x04</text>
+<rect x="152" y="532" width="42" height="30" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="173.0" y="551.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type</text>
+<rect x="194" y="532" width="103" height="30" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="245.5" y="545.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">address hash</text>
+<text x="245.5" y="559.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">20 or 32 bytes</text>
+<path d="M110,564 L110,570 L297,570 L297,564" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="203.5" y="585" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<line x1="301" y1="547.0" x2="634" y2="547.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="532" width="149" height="30" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="714.5" y="545.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">balance: 5 numbers</text>
+<text x="714.5" y="559.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">40 bytes, merged</text>
+<text x="640" y="576" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">merge records add to it (see the figure of a balance)</text>
+<text x="20" y="600" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">height</text>
+<text x="110" y="600" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the blocks at a height</text>
+<rect x="110" y="608" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="627.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x03</text>
+<rect x="152" y="608" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="190.0" y="621.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">height</text>
+<text x="190.0" y="635.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes, BE</text>
+<line x1="232" y1="623.0" x2="634" y2="623.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="608" width="88" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="684.0" y="621.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">count</text>
+<text x="684.0" y="635.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8 bytes</text>
+<rect x="728" y="608" width="103" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="779.5" y="621.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hashes</text>
+<text x="779.5" y="635.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes each</text>
+<text x="640" y="652" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">stale blocks too; the block row says which is on the main chain</text>
+<text x="20" y="668" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">block</text>
+<text x="110" y="668" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the blocks: three kinds of key, each a kind byte and a block hash (prefix: 33 bytes)</text>
+<rect x="110" y="680" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="699.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x01</text>
+<rect x="152" y="680" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="207.5" y="693.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<text x="207.5" y="707.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<line x1="267" y1="695.0" x2="634" y2="695.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="680" width="298" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="789.0" y="693.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockData</text>
+<text x="789.0" y="707.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">height, main?, work, header, sizes, tx ids, sums</text>
+<text x="640" y="724" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">the block row; its list of ids gives a tx id from a position</text>
+<rect x="110" y="736" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="755.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x17</text>
+<rect x="152" y="736" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="207.5" y="749.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<text x="207.5" y="763.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<line x1="267" y1="751.0" x2="634" y2="751.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="736" width="44" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="662.0" y="755.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">file</text>
+<rect x="684" y="736" width="58" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="713.0" y="755.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">offset</text>
+<rect x="742" y="736" width="44" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="764.0" y="755.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">size</text>
+<rect x="786" y="736" width="40" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="806.0" y="749.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">1</text>
+<text x="806.0" y="763.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">undo?</text>
+<rect x="826" y="736" width="96" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="874.0" y="755.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">undo offset</text>
+<rect x="922" y="736" width="80" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="962.0" y="755.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">undo size</text>
+<text x="640" y="780" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">BlockFileVal: where the node&#x27;s files hold the block and its undo record</text>
+<rect x="110" y="792" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="811.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x1b</text>
+<rect x="152" y="792" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="207.5" y="805.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<text x="207.5" y="819.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<line x1="267" y1="807.0" x2="634" y2="807.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="792" width="88" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="684.0" y="805.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 0</text>
+<text x="684.0" y="819.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">block, undo</text>
+<rect x="728" y="792" width="88" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="772.0" y="805.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 1</text>
+<text x="772.0" y="819.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">block, undo</text>
+<rect x="816" y="792" width="92" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="862.0" y="805.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">…</text>
+<text x="862.0" y="819.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8 bytes a tx</text>
+<text x="640" y="836" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">TxPlaces: where each transaction starts in the two records</text>
+<text x="20" y="852" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">default</text>
+<text x="110" y="852" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">single values of the whole database, each under a key of its own</text>
+<rect x="110" y="864" width="111" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="165.5" y="877.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">32 × 0x00</text>
+<text x="165.5" y="891.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">BestKey</text>
+<line x1="225" y1="879.0" x2="634" y2="879.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="864" width="126" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="703.0" y="877.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">best block hash</text>
+<text x="703.0" y="891.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<text x="640" y="908" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">the best block of the database</text>
+<rect x="110" y="920" width="70" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="145.0" y="933.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x0a</text>
+<text x="145.0" y="947.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">VersionKey</text>
+<line x1="184" y1="935.0" x2="634" y2="935.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="920" width="52" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="666.0" y="933.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">31</text>
+<text x="666.0" y="947.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes</text>
+<text x="640" y="964" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">a database of another version is refused, with no migration</text>
+<rect x="110" y="976" width="82" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="151.0" y="989.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x1a</text>
+<text x="151.0" y="1003.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">BlockModeKey</text>
+<line x1="196" y1="991.0" x2="634" y2="991.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="976" width="34" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="657.0" y="995.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">1</text>
+<rect x="674" y="976" width="111" height="30" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="729.5" y="995.0" text-anchor="middle" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">blocks folder</text>
+<rect x="785" y="976" width="149" height="30" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="859.5" y="995.0" text-anchor="middle" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block index folder</text>
+<text x="640" y="1020" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">where the node&#x27;s files are: absolute paths, fixed for the life of the database</text>
+<rect x="110" y="1032" width="94" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="157.0" y="1045.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x1d</text>
+<text x="157.0" y="1059.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">LeftForGoodKey</text>
+<line x1="208" y1="1047.0" x2="634" y2="1047.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="1032" width="52" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="666.0" y="1045.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">file</text>
+<text x="666.0" y="1059.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes</text>
+<text x="640" y="1076" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">the first block file of the node that is not final</text>
+<text x="20" y="1092" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">tokens</text>
+<text x="110" y="1092" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">CashTokens, the tokens of Bitcoin Cash: four more families (empty on Bitcoin)</text>
+<text x="20" y="1126" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">tok-bal</text>
+<rect x="110" y="1104" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="1123.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x13</text>
+<rect x="152" y="1104" width="42" height="30" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="173.0" y="1123.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type</text>
+<rect x="194" y="1104" width="103" height="30" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="245.5" y="1117.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">address hash</text>
+<text x="245.5" y="1131.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">20 or 32 bytes</text>
+<rect x="297" y="1104" width="111" height="30" rx="3" fill="#e8dcd3" stroke="#6d4c3d" stroke-width="1.2"/>
+<text x="352.5" y="1117.0" text-anchor="middle" fill="#6d4c3d" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">category</text>
+<text x="352.5" y="1131.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<path d="M110,1136 L110,1142 L297,1142 L297,1136" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="203.5" y="1157" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<line x1="412" y1="1119.0" x2="634" y2="1119.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="1104" width="124" height="30" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="702.0" y="1117.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">5 numbers</text>
+<text x="702.0" y="1131.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">merged, as balances</text>
+<text x="20" y="1190" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">holder</text>
+<rect x="110" y="1168" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="1187.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x14</text>
+<rect x="152" y="1168" width="111" height="30" rx="3" fill="#e8dcd3" stroke="#6d4c3d" stroke-width="1.2"/>
+<text x="207.5" y="1181.0" text-anchor="middle" fill="#6d4c3d" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">category</text>
+<text x="207.5" y="1195.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<rect x="263" y="1168" width="42" height="30" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="284.0" y="1187.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type</text>
+<rect x="305" y="1168" width="103" height="30" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="356.5" y="1181.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">address hash</text>
+<text x="356.5" y="1195.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">20 or 32 bytes</text>
+<path d="M110,1200 L110,1206 L263,1206 L263,1200" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="186.5" y="1221" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 33 bytes</text>
+<line x1="412" y1="1183.0" x2="634" y2="1183.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="1168" width="154" height="30" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="717.0" y="1181.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">5 numbers</text>
+<text x="717.0" y="1195.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">the same, category first</text>
+<text x="20" y="1254" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">cat-tx</text>
+<rect x="110" y="1232" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="1251.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x15</text>
+<rect x="152" y="1232" width="111" height="30" rx="3" fill="#e8dcd3" stroke="#6d4c3d" stroke-width="1.2"/>
+<text x="207.5" y="1245.0" text-anchor="middle" fill="#6d4c3d" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">category</text>
+<text x="207.5" y="1259.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<rect x="263" y="1232" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="312.5" y="1245.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="312.5" y="1259.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<rect x="362" y="1232" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="417.5" y="1245.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<text x="417.5" y="1259.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<path d="M110,1264 L110,1270 L263,1270 L263,1264" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="186.5" y="1285" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 33 bytes</text>
+<line x1="477" y1="1247.0" x2="634" y2="1247.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="1232" width="92" height="30" rx="3" fill="#ffffff" stroke="#9e9e9e" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="686.0" y="1251.0" text-anchor="middle" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">no value</text>
+<text x="20" y="1318" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">cat-out</text>
+<rect x="110" y="1296" width="42" height="30" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="131.0" y="1315.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x16</text>
+<rect x="152" y="1296" width="111" height="30" rx="3" fill="#e8dcd3" stroke="#6d4c3d" stroke-width="1.2"/>
+<text x="207.5" y="1309.0" text-anchor="middle" fill="#6d4c3d" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">category</text>
+<text x="207.5" y="1323.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<rect x="263" y="1296" width="99" height="30" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="312.5" y="1309.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="312.5" y="1323.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<rect x="362" y="1296" width="111" height="30" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="417.5" y="1309.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<text x="417.5" y="1323.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32 bytes</text>
+<rect x="473" y="1296" width="76" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="511.0" y="1309.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">index</text>
+<text x="511.0" y="1323.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4 bytes, LE</text>
+<path d="M110,1328 L110,1334 L263,1334 L263,1328" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="186.5" y="1349" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 33 bytes</text>
+<line x1="553" y1="1311.0" x2="634" y2="1311.0" stroke="#9e9e9e" stroke-width="1.3" marker-end="url(#arrow)" stroke-dasharray="2,3"/>
+<rect x="640" y="1296" width="88" height="30" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="684.0" y="1315.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">amount</text>
+<rect x="728" y="1296" width="88" height="30" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="772.0" y="1315.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">length</text>
+<rect x="816" y="1296" width="92" height="30" rx="3" fill="#f8d3d4" stroke="#a32a2c" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="862.0" y="1315.0" text-anchor="middle" fill="#a32a2c" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">script</text>
+<text x="20" y="1368" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">layout-27: an empty family. A version of the store that does not know the merge operator of the balances does not know this family either,</text>
+<text x="20" y="1384" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">and so refuses to open the database, instead of losing the merge records (mergeGuardFamily of Database.Reader).</text>
+</svg>

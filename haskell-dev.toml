@@ -1,6 +1,18 @@
 # What sets haskoin-store apart for haskell-dev, the development loop of
 # https://github.com/jprupp/tools: `haskell-dev build`, `test` and `docs`.
 
+# The test processes run at once, where `--jobs` is not given, and never
+# more than the machine has processors. Most of these tests drive nodes and
+# a Redis in containers, and a whole run on the build that is released was
+# measured on 12 cores (24 threads), back to back on 2026-12-08, once each
+# test against a node ran on one node unless the nodes differ: 133 and 135
+# seconds with 12 processes, 140 to 146 with 8, 147 to 151 with 20 (before
+# that cut, 20 was the best). On a quieter machine the same evening, after
+# fewer pods: 75 and 77 s with 12, 77 and 92 with 8. Measure again before
+# changing it: the count that is best depends on what the tests cost, not
+# on the machine alone.
+test-jobs = 12
+
 # The spec modules that take most of the time of the tests. Each of their
 # groups is run apart, so that the test processes share them evenly.
 #
@@ -9,17 +21,33 @@
 # sockets of the pod, and a store, so the groups run at the same time.
 slow-specs = [
   "Haskoin.Store.Integration",
-  # each download test is a group with a pod of its own
-  "Haskoin.Store.Download",
   # and each test of the mempool against a node
   "Haskoin.Store.Mempool",
-  # each world of the model checker is a group
-  "Haskoin.Store.Ingest",
   # each test of what a node does has a pod of its own
   "Haskoin.Store.NodeAxioms",
-  # the decisions of the pool: two groups in the model of Redis and two
-  # against a Redis of their own, each a minute or more
+  # each start of a store on a node of the user's: a pod for each node
+  # configuration, which the examples of a group share
+  "Haskoin.Store.Start",
+  # the decisions of the pool: groups in the model of Redis, and parts of
+  # the property against a Redis, each part with a Redis of its own
   "Haskoin.Store.Fleet.Decide",
-  # each world of the checker of the pool after a move is a group
-  "Haskoin.Store.Fleet.Leaving",
+  # the fleet tip and the shared mempool against a Redis each
+  "Haskoin.Store.Fleet.Redis",
+  # each test of a store that shares a node's files: a pod each, a node
+  # killed and started again in one, with a watch of its files beside
+  "Haskoin.Store.SharedNode",
+  # each test of the mirror of a node's mempool has a pod of its own
+  "Haskoin.Store.MirrorNode",
+  # each world of the checker of the mirror is a group, the longest 12 s
+  "Haskoin.Store.Mirror",
+  # each world of the checker of the keeping is a group, the longest 40 s
+  "Haskoin.Store.Fleet.Keeping",
+  # the decisions in the model of Redis, of the monad, and in a Valkey
+  "Haskoin.Store.Fleet.Atomic",
+  # the xpub cache of a fleet, in groups with a Redis each: one alone,
+  # 26 to 30 s, was the longest share of a whole run
+  "Haskoin.Store.Fleet.Cache",
+  # each test of the bootstrap writes two databases a case: alone, 9 s in
+  # all, but the longest share of a whole run, 76 to 79 s, when one group
+  "Haskoin.Store.Bootstrap.Equal",
 ]

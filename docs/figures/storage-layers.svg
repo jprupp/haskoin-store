@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="420" viewBox="0 0 1100 420" role="img" aria-label="The three places where data lives">
+<title>The three places where data lives</title>
+<rect width="1100" height="420" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">Three storage layers, and who writes each</text>
+<rect x="30" y="60" width="330" height="270" rx="10" fill="#f7f7f7" stroke="#424242" stroke-width="2"/>
+<text x="195" y="92" text-anchor="middle" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">The node&#x27;s files</text>
+<text x="195" y="112" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">written by the node only; read-only for the store</text>
+<text x="52" y="148" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">blocks/blk*.dat: every block, as received</text>
+<text x="52" y="176" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">blocks/rev*.dat: the undo records,</text>
+<text x="52" y="204" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">the outputs that each block spends</text>
+<text x="52" y="232" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">blocks/index: the node&#x27;s own index,</text>
+<text x="52" y="260" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">watched for flushes, never read</text>
+<text x="52" y="288" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">chainstate: the node&#x27;s coins, not read</text>
+<rect x="390" y="60" width="330" height="270" rx="10" fill="#f7f7f7" stroke="#424242" stroke-width="2"/>
+<text x="555" y="92" text-anchor="middle" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">RocksDB</text>
+<text x="555" y="112" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">written by this store only: DIR/NETWORK/db</text>
+<text x="412" y="148" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">every index of the whole chain:</text>
+<text x="412" y="176" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">addresses, balances, coins, spenders,</text>
+<text x="412" y="204" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">where each block and transaction is</text>
+<text x="412" y="232" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">no transaction bytes, but a copy</text>
+<text x="412" y="260" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">of the records of the 7 newest blocks</text>
+<text x="412" y="288" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">no mempool</text>
+<rect x="750" y="60" width="330" height="270" rx="10" fill="#f7f7f7" stroke="#424242" stroke-width="2"/>
+<text x="915" y="92" text-anchor="middle" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">Redis or Valkey</text>
+<text x="915" y="112" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">shared by every store of a fleet</text>
+<text x="772" y="148" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fleet:tip: the block to answer from</text>
+<text x="772" y="176" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">pool:*: the mirror of the mempool</text>
+<text x="772" y="204" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fx:*: the cache of xpubs</text>
+<text x="772" y="232" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fleet:events: the stream of /events</text>
+<text x="772" y="260" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">fleet:keeper: the keeper&#x27;s lease</text>
+<text x="772" y="288" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:normal">every key starts hs3:NETWORK:</text>
+<text x="30" y="356" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">A database deleted is built again by a bootstrap from the node&#x27;s files. A Redis lost stops the stores;</text>
+<text x="30" y="374" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">after their restart, the keeper fills the pool from its node&#x27;s mempool.</text>
+<text x="30" y="396" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The store writes nothing in the node&#x27;s folder.</text>
+</svg>

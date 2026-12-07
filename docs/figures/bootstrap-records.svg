@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="560" viewBox="0 0 1160 560" role="img" aria-label="The records that the scan of the bootstrap writes">
+<title>The records that the scan of the bootstrap writes</title>
+<rect width="1160" height="560" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">The bootstrap&#x27;s records: fixed size, written by its scanner in C</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">To scale: 15 pixels a byte. Every number of a sort key is big-endian, so sorting the bytes sorts the records (cbits/haskoin_store_scan.h).</text>
+<rect x="20" y="65" width="16" height="14" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="42" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">hash (id)</text>
+<rect x="115.19999999999999" y="65" width="16" height="14" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="137.2" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">place in the chain</text>
+<rect x="271.59999999999997" y="65" width="16" height="14" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="293.59999999999997" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">number</text>
+<rect x="346.4" y="65" width="16" height="14" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="368.4" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">amount (satoshis)</text>
+<rect x="496.0" y="65" width="16" height="14" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="518.0" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">address hash</text>
+<text x="40" y="108" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">transaction row</text>
+<text x="240" y="108" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">40 bytes, one per transaction: the key and the value of the tx family</text>
+<rect x="40" y="118" width="480" height="36" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="280.0" y="134.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">id</text>
+<text x="280.0" y="148.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32</text>
+<rect x="520" y="118" width="60" height="36" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="550.0" y="134.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">height</text>
+<text x="550.0" y="148.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">inv.</text>
+<rect x="580" y="118" width="60" height="36" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="610.0" y="134.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">position</text>
+<text x="610.0" y="148.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">inv.</text>
+<text x="40" y="186" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">spend</text>
+<text x="240" y="186" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">24 bytes, one per input; joined to the output that it spends</text>
+<rect x="40" y="196" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="70.0" y="212.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">height</text>
+<text x="70.0" y="226.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">of output</text>
+<rect x="100" y="196" width="120" height="36" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="160.0" y="212.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">start of id</text>
+<text x="160.0" y="226.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8</text>
+<rect x="220" y="196" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="250.0" y="212.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">output</text>
+<text x="250.0" y="226.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4</text>
+<rect x="280" y="196" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="310.0" y="212.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx no.</text>
+<text x="310.0" y="226.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">spender</text>
+<rect x="340" y="196" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="370.0" y="212.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">input</text>
+<text x="370.0" y="226.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4</text>
+<path d="M40,234 L40,240 L220,240 L220,234" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="130.0" y="255" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">sort key: the first 12 bytes</text>
+<text x="40" y="286" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">address record</text>
+<text x="240" y="286" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">68 bytes, one per output that pays an address</text>
+<rect x="40" y="296" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="70.0" y="312.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">route</text>
+<text x="70.0" y="326.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">bucket</text>
+<rect x="100" y="296" width="660" height="36" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="430.0" y="312.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">compact address: type and hash</text>
+<text x="430.0" y="326.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">44</text>
+<rect x="760" y="296" width="60" height="36" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="790.0" y="312.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">height</text>
+<text x="790.0" y="326.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">inv.</text>
+<rect x="820" y="296" width="60" height="36" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="850.0" y="312.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">position</text>
+<text x="850.0" y="326.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">inv.</text>
+<rect x="880" y="296" width="120" height="36" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="940.0" y="312.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">amount</text>
+<text x="940.0" y="326.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">8</text>
+<rect x="1000" y="296" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="1030.0" y="312.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">output</text>
+<text x="1030.0" y="326.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">in block</text>
+<path d="M40,334 L40,340 L880,340 L880,334" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="460.0" y="355" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">sort key: the first 56 bytes</text>
+<text x="40" y="386" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">spender (spenders.dat)</text>
+<text x="240" y="386" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">8 bytes, one per output, at offset 8 × the output&#x27;s number in the chain</text>
+<rect x="40" y="396" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="70.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx no.</text>
+<text x="70.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">ffff…: none</text>
+<rect x="100" y="396" width="60" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="130.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">input</text>
+<text x="130.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">unspent</text>
+<text x="40" y="460" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">route: which bucket (temporary file) the record goes to. tx no.: the number of the spending transaction, the count of transactions before it in the chain, 4 bytes.</text>
+<text x="40" y="478" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">inv.: 0xffffffff less the number, as in a BlockRef, so the transaction row is the tx key&#x27;s id and its value as they are.</text>
+</svg>

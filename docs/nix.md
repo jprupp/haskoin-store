@@ -347,8 +347,9 @@ nixpkgs is the branch `nixos-26.11`, with GHC 9.12.4, the compiler of
 
 | Package | Why |
 | --- | --- |
-| haskoin-core, warpy, warpy-server | from their repositories, at the commits of `stack.yaml` (flake inputs) |
-| base16, statsd-rupp, secp256k1-haskell, rocksdb-haskell-jprupp, rocksdb-query, nqe, podman-test, time-manager | the versions of `stack.yaml`'s extra-deps; nixpkgs has older ones or none |
+| haskoin-core, warpy, warpy-server, secp256k1-haskell | at the commits of `stack.yaml` (flake inputs) |
+| statsd-rupp, rocksdb-haskell-jprupp, rocksdb-query | the extra-deps of `stack.yaml`; nixpkgs has older or none |
+| nqe, podman-test, time-manager | the same |
 | warp 3.4.17, fast-logger 3.2.9, network 3.2.12.0 | the store's lower bounds, and the snapshot's versions; nixpkgs has 3.4.15, 3.2.7 and 3.2.9.0 |
 | http2 5.4.9, http-semantics 0.4.2, network-run 0.6.0 (revision 2) | the snapshot's versions of the first two: nixpkgs' http2 5.4.4 refuses time-manager 0.4; and the network-run that the tests of http2 need with it (nixpkgs' 0.5.0 refuses it; Stack, which runs no test of a library, does not build it) |
 | warp, tls | without their tests (below) |
@@ -928,15 +929,16 @@ malloc on `/health` and `addr-txs`.
 
 ## Pins in two places
 
-The commits of haskoin-core, warpy and warpy-server are in `stack.yaml`
-and in `flake.nix` (and `flake.lock`); the versions and revisions of the
+The commits of haskoin-core, warpy, warpy-server and secp256k1-haskell
+are in `stack.yaml` and in `flake.nix` (and `flake.lock`); the versions
+and revisions of the
 extra-deps in `stack.yaml` and `flake.nix`; the versions of the nodes in
 the Containerfiles of `containers/` and in the flake.
 `scripts/check-nix-pins` compares them, and exits 1 with a line for each
 difference:
 
-1. the three commits, in `stack.yaml`, the URLs of `flake.nix` and
-   `flake.lock`;
+1. the four commits, in `stack.yaml`, the URLs of `flake.nix` and
+   `flake.lock` (`GIT_INPUTS` of the script);
 2. each Hackage version that `flake.nix` builds, against Stack's plan
    (`stack ls dependencies`, with the lock file read only); one that
    Stack does not build at all, such as network-run, is a note;
@@ -948,8 +950,15 @@ difference:
 5. Bitcoin Core and Bitcoin Cash Node, against their Containerfiles.
 
 It needs `stack` and `nix`, and takes about 15 s. Run it after any change
-of a pin on either side: a new commit of haskoin-core, warpy or
-warpy-server (then `nix flake update haskoin-core` and the like after
-the URL in `flake.nix`), a new extra-dep, a new node at a release
-(CLAUDE.md, "The nodes at a release"). CI does not run it: the one job
-of CI has no Nix.
+of a pin on either side: a new commit of haskoin-core, warpy,
+warpy-server or secp256k1-haskell (then `nix flake update haskoin-core`
+and the like after the URL in `flake.nix`), a new extra-dep, a new node at
+a release (CLAUDE.md, "The nodes at a release"). CI does not run it: the
+one job of CI has no Nix.
+
+secp256k1-haskell 3.1.2, which haskoin-core needs, is not on Hackage yet,
+so both sides take it by the commit of its repository. At its release, the
+entry of `stack.yaml` becomes `secp256k1-haskell-3.1.2`, the flake input
+becomes `hackage "secp256k1-haskell" "3.1.2"` with the hash of its archive
+(still given nixpkgs' C library, "The flake"), and it leaves `GIT_INPUTS`. The
+same holds for haskoin-core 4.0.0, warpy and warpy-server at theirs.

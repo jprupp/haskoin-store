@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1150" height="800" viewBox="0 0 1150 800" role="img" aria-label="How the bytes of a confirmed transaction are found in the node&#x27;s files">
+<title>How the bytes of a confirmed transaction are found in the node&#x27;s files</title>
+<rect width="1150" height="800" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">Reading a confirmed transaction: the database says where, the node&#x27;s files hold the bytes</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Haskoin.Store.Database.Bodies. A few reads of RocksDB, then two reads of the node&#x27;s files.</text>
+<rect x="20" y="65" width="16" height="14" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="42" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">kind byte of a key</text>
+<rect x="176.39999999999998" y="65" width="16" height="14" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="198.39999999999998" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">hash (id)</text>
+<rect x="271.59999999999997" y="65" width="16" height="14" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="293.59999999999997" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">place in the chain</text>
+<rect x="427.99999999999994" y="65" width="16" height="14" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="449.99999999999994" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">number</text>
+<rect x="502.79999999999995" y="65" width="16" height="14" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2"/>
+<text x="524.8" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">raw bytes</text>
+<text x="40" y="112" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">1. tx: the id gives the place</text>
+<rect x="40" y="120" width="50" height="36" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="65.0" y="142.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x02</text>
+<rect x="90" y="120" width="160" height="36" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="170.0" y="142.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<line x1="256" y1="138" x2="296" y2="138" stroke="#424242" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="302" y="120" width="150" height="36" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="377.0" y="142.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">height 800,000</text>
+<rect x="452" y="120" width="110" height="36" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="507.0" y="142.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">position 5</text>
+<text x="40" y="204" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">2. height: the height gives the block</text>
+<rect x="40" y="212" width="50" height="36" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="65.0" y="234.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x03</text>
+<rect x="90" y="212" width="110" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="145.0" y="234.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">800,000</text>
+<line x1="206" y1="230" x2="246" y2="230" stroke="#424242" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="252" y="212" width="210" height="36" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="357.0" y="228.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<text x="357.0" y="242.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">the one whose block row says main</text>
+<text x="40" y="296" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">3. block: where its records are (0x17)</text>
+<rect x="40" y="304" width="50" height="36" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="65.0" y="326.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x17</text>
+<rect x="90" y="304" width="160" height="36" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="170.0" y="326.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<line x1="256" y1="322" x2="296" y2="322" stroke="#424242" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="302" y="304" width="100" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="352.0" y="326.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">file 3412</text>
+<rect x="402" y="304" width="90" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="447.0" y="326.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">offset B</text>
+<rect x="492" y="304" width="70" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="527.0" y="326.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">size</text>
+<rect x="562" y="304" width="110" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="617.0" y="326.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">undo offset U</text>
+<rect x="672" y="304" width="90" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="717.0" y="326.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">undo size</text>
+<text x="40" y="388" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">4. block: where each transaction starts (0x1b)</text>
+<rect x="40" y="396" width="50" height="36" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="65.0" y="418.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x1b</text>
+<rect x="90" y="396" width="160" height="36" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="170.0" y="418.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">block hash</text>
+<line x1="256" y1="414" x2="296" y2="414" stroke="#424242" stroke-width="1.3" marker-end="url(#arrow)"/>
+<rect x="302" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="333.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 0</text>
+<text x="333.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="364" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="395.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 1</text>
+<text x="395.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="426" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="457.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 2</text>
+<text x="457.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="488" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="519.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 3</text>
+<text x="519.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="550" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="581.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 4</text>
+<text x="581.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="612" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="3"/>
+<text x="643.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 5</text>
+<text x="643.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="674" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="705.0" y="412.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx 6</text>
+<text x="705.0" y="426.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">t, c</text>
+<rect x="736" y="396" width="62" height="36" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="767.0" y="418.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">…</text>
+<text x="302" y="448" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal;font-style:italic">8 bytes a transaction, thousands in a real block: t = where it starts in the block, c = where its coins start in the undo data</text>
+<text x="40" y="488" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">5. Two reads in the node&#x27;s files, each of the transaction&#x27;s own size</text>
+<text x="40" y="518" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">blk03412.dat</text>
+<rect x="150" y="496" width="900" height="34" rx="3" fill="#fafafa" stroke="#9e9e9e" stroke-width="1.2"/>
+<rect x="330" y="496" width="520" height="34" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2"/>
+<text x="340" y="517" text-anchor="start" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:bold">block record at offset B</text>
+<rect x="630" y="500" width="80" height="26" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="3"/>
+<text x="670" y="518" text-anchor="middle" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:bold">tx 5</text>
+<text x="160" y="518" text-anchor="start" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">other blocks …</text>
+<text x="860" y="518" text-anchor="start" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">… other blocks</text>
+<text x="630" y="488" text-anchor="start" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">from B + t₅ to B + t₆</text>
+<text x="40" y="574" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">rev03412.dat</text>
+<rect x="150" y="552" width="900" height="34" rx="3" fill="#fafafa" stroke="#9e9e9e" stroke-width="1.2"/>
+<rect x="330" y="552" width="520" height="34" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="1.2"/>
+<text x="340" y="573" text-anchor="start" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:bold">undo record at offset U</text>
+<rect x="630" y="556" width="80" height="26" rx="3" fill="#dde3ea" stroke="#455a64" stroke-width="3"/>
+<text x="670" y="574" text-anchor="middle" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:bold">coins</text>
+<text x="160" y="574" text-anchor="start" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">other blocks …</text>
+<text x="860" y="574" text-anchor="start" fill="#9e9e9e" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">… other blocks</text>
+<text x="630" y="602" text-anchor="start" fill="#455a64" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">from U + c₅ to U + c₆: the coins that tx 5 spends</text>
+<text x="40" y="636" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">6. The check</text>
+<text x="60" y="656" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The bytes must hash to the id, and the coins be as many as the inputs. Otherwise the node wrote over the place after a crash:</text>
+<text x="60" y="674" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">the store asks where the block is now and reads there, or the request fails (BodyMissing).</text>
+</svg>

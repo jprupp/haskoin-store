@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="700" viewBox="0 0 1100 700" role="img" aria-label="How an address is written in a key, and the three keys that start with one">
+<title>How an address is written in a key, and the three keys that start with one</title>
+<rect width="1100" height="700" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">An address in a key: a type byte, then its hash</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The Serial Address of haskoin-core (Haskoin.Address), only for keys. The kinds of address are named for reference: the names do not matter here.</text>
+<rect x="20" y="65" width="16" height="14" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="42" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">kind byte of a key</text>
+<rect x="176.39999999999998" y="65" width="16" height="14" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="198.39999999999998" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">address type byte</text>
+<rect x="326.0" y="65" width="16" height="14" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="348.0" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">address hash</text>
+<rect x="441.6" y="65" width="16" height="14" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="463.6" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">place in the chain</text>
+<rect x="598.0" y="65" width="16" height="14" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="620.0" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">hash (id)</text>
+<rect x="693.2" y="65" width="16" height="14" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="715.2" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">number</text>
+<rect x="40" y="100" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="117.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x00</text>
+<rect x="90" y="100" width="180" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="180.0" y="117.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 20 bytes</text>
+<text x="528" y="117" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">pays to a public key hash (P2PKH, legacy)</text>
+<rect x="40" y="132" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="149.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x01</text>
+<rect x="90" y="132" width="180" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="180.0" y="149.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 20 bytes</text>
+<text x="528" y="149" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">pays to a script hash (P2SH)</text>
+<rect x="40" y="164" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="181.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x02</text>
+<rect x="90" y="164" width="180" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="180.0" y="181.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 20 bytes</text>
+<text x="528" y="181" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">segwit, public key hash (P2WPKH)</text>
+<rect x="40" y="196" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="213.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x03</text>
+<rect x="90" y="196" width="288" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="234.0" y="213.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 32 bytes</text>
+<text x="528" y="213" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">segwit, script hash (P2WSH)</text>
+<rect x="40" y="228" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="245.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x04</text>
+<rect x="90" y="228" width="46" height="26" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="113.0" y="245.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">ver</text>
+<rect x="136" y="228" width="110" height="26" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="191.0" y="245.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">length, 8 B</text>
+<rect x="246" y="228" width="92" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="292.0" y="245.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">program</text>
+<text x="528" y="245" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">segwit of another version, as Taproot (P2TR: 1, 32)</text>
+<rect x="40" y="260" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="277.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x05</text>
+<rect x="90" y="260" width="288" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="234.0" y="277.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 32 bytes</text>
+<text x="528" y="277" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">CashAddr, 32-byte script hash (P2SH32)</text>
+<rect x="40" y="292" width="50" height="26" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="65.0" y="309.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0x06</text>
+<rect x="90" y="292" width="46" height="26" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="113.0" y="309.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">ver</text>
+<rect x="136" y="292" width="110" height="26" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="191.0" y="309.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">length, 8 B</text>
+<rect x="246" y="292" width="92" height="26" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="292.0" y="309.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash</text>
+<text x="528" y="309" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">CashAddr of another type</text>
+<text x="20" y="352" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:15px;font-weight:bold">The three keys of an address, for a P2PKH address</text>
+<text x="40" y="390" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">addr-tx</text>
+<rect x="130" y="370" width="80" height="34" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="170.0" y="391.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">kind 0x05</text>
+<rect x="210" y="370" width="80" height="34" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="250.0" y="391.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type 0x00</text>
+<rect x="290" y="370" width="138" height="34" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="359.0" y="391.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 20 bytes</text>
+<rect x="428" y="370" width="126" height="34" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="491.0" y="385.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="491.0" y="399.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<text x="566" y="385" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">31 bytes, no value</text>
+<text x="566" y="401" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">one row for each transaction that pays to the address or spends from it</text>
+<path d="M130,406 L130,412 L428,412 L428,406" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="279.0" y="427" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<text x="40" y="466" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">addr-out</text>
+<rect x="130" y="446" width="80" height="34" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="170.0" y="467.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">kind 0x06</text>
+<rect x="210" y="446" width="80" height="34" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="250.0" y="467.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type 0x00</text>
+<rect x="290" y="446" width="138" height="34" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="359.0" y="467.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 20 bytes</text>
+<rect x="428" y="446" width="126" height="34" rx="3" fill="#fde0c5" stroke="#b35900" stroke-width="1.2"/>
+<text x="491.0" y="461.0" text-anchor="middle" fill="#b35900" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">BlockRef</text>
+<text x="491.0" y="475.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">9 bytes</text>
+<rect x="554" y="446" width="138" height="34" rx="3" fill="#d4ecd0" stroke="#2e7d32" stroke-width="1.2"/>
+<text x="623.0" y="461.0" text-anchor="middle" fill="#2e7d32" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">tx id</text>
+<text x="623.0" y="475.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">32</text>
+<rect x="692" y="446" width="56" height="34" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="720.0" y="461.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">index</text>
+<text x="720.0" y="475.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">4</text>
+<text x="760" y="461" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">67 bytes; value: amount, script</text>
+<text x="760" y="477" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">one row for each unspent output of the address</text>
+<path d="M130,482 L130,488 L428,488 L428,482" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="279.0" y="503" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<text x="40" y="542" text-anchor="start" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">balance</text>
+<rect x="130" y="522" width="80" height="34" rx="3" fill="#e0e0e0" stroke="#616161" stroke-width="1.2"/>
+<text x="170.0" y="543.0" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">kind 0x04</text>
+<rect x="210" y="522" width="80" height="34" rx="3" fill="#9fc2e7" stroke="#1f4e79" stroke-width="1.2"/>
+<text x="250.0" y="543.0" text-anchor="middle" fill="#1f4e79" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">type 0x00</text>
+<rect x="290" y="522" width="138" height="34" rx="3" fill="#d6e6f5" stroke="#2f5f8f" stroke-width="1.2"/>
+<text x="359.0" y="543.0" text-anchor="middle" fill="#2f5f8f" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">hash, 20 bytes</text>
+<text x="440" y="537" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">22 bytes; value: 40 bytes</text>
+<text x="440" y="553" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">one row for each address ever used</text>
+<path d="M130,558 L130,564 L428,564 L428,558" fill="none" stroke="#0d47a1" stroke-width="1.3"/>
+<text x="279.0" y="579" text-anchor="middle" fill="#0d47a1" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">prefix: 22 bytes</text>
+<text x="40" y="598" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">The 22-byte prefix is the kind byte, the type byte and 20 bytes of hash: every row of one address shares it,</text>
+<text x="40" y="616" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">so a list of an address is one seek to its first row and a scan on, newest first.</text>
+<text x="40" y="634" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">A 32-byte hash shares the prefix with any other that starts with the same 20 bytes; the scan stops at the first key of another address.</text>
+</svg>

@@ -8,7 +8,8 @@ flake.lock, nix/), for the image of the pod, the static build and
 Each names the same dependencies in its own files, and nothing but this
 check keeps them in step. It compares:
 
-  1. the commits of haskoin-core, warpy and warpy-server: stack.yaml,
+  1. the commits of haskoin-core, warpy, warpy-server and
+     secp256k1-haskell (by commit until its release on Hackage): stack.yaml,
      the URLs of flake.nix and flake.lock must name the same;
   2. each Hackage version that flake.nix builds (`hackage "NAME" "VER"`)
      with the version of Stack's plan (stack ls dependencies); one that
@@ -37,7 +38,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-GIT_INPUTS = ["haskoin-core", "warpy", "warpy-server"]
+# secp256k1-haskell leaves the list when both sides take it from Hackage
+GIT_INPUTS = ["haskoin-core", "warpy", "warpy-server", "secp256k1-haskell"]
 
 
 def cannot(message):

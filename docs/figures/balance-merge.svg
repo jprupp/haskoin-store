@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="640" viewBox="0 0 1080 640" role="img" aria-label="A balance and its merge records">
+<title>A balance and its merge records</title>
+<rect width="1080" height="640" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#424242"/></marker></defs>
+<text x="20" y="30" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:17px;font-weight:bold">A balance (BalVal) and the merge records that change it</text>
+<text x="20" y="52" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Haskoin.Store.Database.Types.BalVal, Database.Merge, cbits/haskoin_store_merge.c. Five numbers of 8 bytes, most significant byte first: 40 bytes.</text>
+<rect x="20" y="65" width="16" height="14" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="42" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">amount (satoshis)</text>
+<rect x="169.6" y="65" width="16" height="14" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="191.6" y="76" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">number</text>
+<text x="330" y="76" text-anchor="start" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">A merge record has the same format; its boxes are dashed. 1 BTC = 100,000,000 satoshis.</text>
+<rect x="180" y="108" width="124" height="38" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="242.0" y="125.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">confirmed</text>
+<text x="242.0" y="139.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">satoshis</text>
+<text x="242.0" y="102" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">bytes 0–7</text>
+<rect x="304" y="108" width="124" height="38" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="366.0" y="125.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">unconfirmed</text>
+<text x="366.0" y="139.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">always 0 here</text>
+<text x="366.0" y="102" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">bytes 8–15</text>
+<rect x="428" y="108" width="124" height="38" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="490.0" y="125.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">utxo</text>
+<text x="490.0" y="139.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">unspent outputs</text>
+<text x="490.0" y="102" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">bytes 16–23</text>
+<rect x="552" y="108" width="124" height="38" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="614.0" y="125.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">txs</text>
+<text x="614.0" y="139.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">transactions</text>
+<text x="614.0" y="102" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">bytes 24–31</text>
+<rect x="676" y="108" width="124" height="38" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="738.0" y="125.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">received</text>
+<text x="738.0" y="139.0" text-anchor="middle" fill="#424242" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">satoshis, ever</text>
+<text x="738.0" y="102" text-anchor="middle" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:10px;font-weight:normal">bytes 32–39</text>
+<text x="168" y="200" text-anchor="end" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">value on disk</text>
+<rect x="180" y="178" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="242.0" y="198.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">150,000,000</text>
+<rect x="304" y="178" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="366.0" y="198.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0</text>
+<rect x="428" y="178" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="490.0" y="198.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">2</text>
+<rect x="552" y="178" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="614.0" y="198.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">3</text>
+<rect x="676" y="178" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="738.0" y="198.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">250,000,000</text>
+<text x="812" y="198" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">as a put or a compaction left it</text>
+<text x="168" y="246" text-anchor="end" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">merge record 1</text>
+<rect x="180" y="224" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="242.0" y="244.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">+50,000,000</text>
+<rect x="304" y="224" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="366.0" y="244.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0</text>
+<rect x="428" y="224" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="490.0" y="244.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">+1</text>
+<rect x="552" y="224" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="614.0" y="244.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">+1</text>
+<rect x="676" y="224" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="738.0" y="244.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">+50,000,000</text>
+<text x="812" y="244" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">block 800,001 pays it 0.5 BTC</text>
+<text x="168" y="292" text-anchor="end" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">merge record 2</text>
+<rect x="180" y="270" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="242.0" y="290.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">−100,000,000</text>
+<rect x="304" y="270" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="366.0" y="290.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0</text>
+<rect x="428" y="270" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="490.0" y="290.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">−1</text>
+<rect x="552" y="270" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="614.0" y="290.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">+1</text>
+<rect x="676" y="270" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="738.0" y="290.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0</text>
+<text x="812" y="290" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">block 800,002 spends its 1 BTC output</text>
+<line x1="180" y1="316" x2="800" y2="316" stroke="#212121" stroke-width="2"/>
+<text x="168" y="346" text-anchor="end" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">what a read sees</text>
+<rect x="180" y="324" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="242.0" y="344.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">100,000,000</text>
+<rect x="304" y="324" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="366.0" y="344.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">0</text>
+<rect x="428" y="324" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="490.0" y="344.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">2</text>
+<rect x="552" y="324" width="124" height="32" rx="3" fill="#ead9e6" stroke="#7b3f73" stroke-width="1.2"/>
+<text x="614.0" y="344.0" text-anchor="middle" fill="#7b3f73" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">5</text>
+<rect x="676" y="324" width="124" height="32" rx="3" fill="#fbf1c8" stroke="#8a6d00" stroke-width="1.2"/>
+<text x="738.0" y="344.0" text-anchor="middle" fill="#8a6d00" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:bold">300,000,000</text>
+<text x="812" y="344" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:11px;font-weight:normal">the sum, by the merge operator</text>
+<text x="40" y="386" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:13px;font-weight:bold">How a number goes down: it is added modulo 2^64, as its two&#x27;s complement.</text>
+<text x="60" y="408" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">−1  is written  ff ff ff ff ff ff ff ff</text>
+<text x="60" y="426" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">−100,000,000  is written  ff ff ff ff fa 0a 1f 00</text>
+<text x="60" y="444" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">2 + (2^64 − 1) = 1  (mod 2^64)</text>
+<text x="40" y="476" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">Why: the import of a block writes a merge record for each address that it touches, and reads no balance.</text>
+<text x="40" y="494" text-anchor="start" fill="#212121" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">RocksDB adds the records when the key is read, and when a compaction meets them. Taking a block back, which is rare, reads the balance and writes it whole.</text>
+<text x="40" y="512" text-anchor="start" fill="#616161" style="font-family:DejaVu Sans,Verdana,sans-serif;font-size:12px;font-weight:normal">unconfirmed is always 0 in the database: what the mempool adds comes from the pool in Redis. The token balances use the same operator.</text>
+</svg>

@@ -3,17 +3,17 @@
     "haskoin-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1796742001,
-        "narHash": "sha256-XbxQlBxyh0yR+XH/1j+qqhTrSSpIXJC6/UxBzKx0v28=",
+        "lastModified": 1796892448,
+        "narHash": "sha256-yrF44BNMSzTJ8z7ou7sNVBw0JFME0Hn5JvF6YB78PGY=",
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "f91c5f952dbecd74c726ee8f19366c7d0baf361f",
+        "rev": "e3e8e97bade5bd6a7680082c5c6f61dabfe26a53",
         "type": "github"
       },
       "original": {
         "owner": "jprupp",
         "repo": "haskoin-core",
-        "rev": "f91c5f952dbecd74c726ee8f19366c7d0baf361f",
+        "rev": "e3e8e97bade5bd6a7680082c5c6f61dabfe26a53",
         "type": "github"
       }
     },
@@ -37,8 +37,26 @@
       "inputs": {
         "haskoin-core": "haskoin-core",
         "nixpkgs": "nixpkgs",
+        "secp256k1-haskell": "secp256k1-haskell",
         "warpy": "warpy",
         "warpy-server": "warpy-server"
+      }
+    },
+    "secp256k1-haskell": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796748355,
+        "narHash": "sha256-RE4Ly7YO2j4flOLglitIRB6uaC9SjIxaDfkqjkGxU+Q=",
+        "owner": "jprupp",
+        "repo": "secp256k1-haskell",
+        "rev": "4a8910257e40e1b371964a7c82ce0c4e7bfe8da4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jprupp",
+        "repo": "secp256k1-haskell",
+        "rev": "4a8910257e40e1b371964a7c82ce0c4e7bfe8da4",
+        "type": "github"
       }
     },
     "warpy": {

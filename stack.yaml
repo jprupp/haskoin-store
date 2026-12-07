@@ -5,8 +5,6 @@ ghc-options:
   # loops already use loopForever, which stays flat in any monad; this keeps
   # any loop that still goes through a dictionary from leaking too.
   haskoin-store: -fspecialise-aggressively -fexpose-all-unfoldings
-  haskoin-store-data: -fspecialise-aggressively -fexpose-all-unfoldings
-  haskoin-node: -fspecialise-aggressively -fexpose-all-unfoldings
   nqe: -fspecialise-aggressively -fexpose-all-unfoldings
 nix:
   packages:
@@ -23,17 +21,36 @@ nix:
 packages:
   - .
 extra-deps:
-  - base16-2.0
   - hashtables-1.4.2
   - statsd-rupp-0.6.0
-  - secp256k1-haskell-3.0.0
-  - rocksdb-haskell-jprupp-2.8.0
+  # haskoin-core 4.0.0 needs secp256k1-haskell 3.1.2 or later, which has no
+  # dependency on base16 and is not on Hackage yet: taken by commit until its
+  # release, which must replace this entry by the Hackage version
+  # (secp256k1-haskell-3.1.2)
+  - git: https://github.com/jprupp/secp256k1-haskell.git
+    commit: 4a8910257e40e1b371964a7c82ce0c4e7bfe8da4
+  # table files written apart and ingested, for the load of the bootstrap
+  # build
+  - rocksdb-haskell-jprupp-2.8.1
   - rocksdb-query-0.7.0
   - nqe-0.7.0
-  - haskoin-core-3.0.0
   - podman-test-0.1.0
-  - haskoin-node-2.7.0
-  - haskoin-store-data-4.0.0
+  # haskoin-core 4.0.0 (branch haskoin-lite), which holds the data types
+  # and the client of the API and the clients of the node's RPC and ZeroMQ,
+  # is not on Hackage yet: this commit stands in for it. haskoin-core-4.0.0 must be
+  # released on Hackage, and put here in place of the commit, before this
+  # package is released.
+  - github: jprupp/haskoin-core
+    commit: e3e8e97bade5bd6a7680082c5c6f61dabfe26a53
+  # warpy and warpy-server 0.1.0, the descriptions of the endpoints of the
+  # API (which haskoin-core holds) and the server that serves them, are not
+  # on Hackage yet: these commits stand in for them. Their Hackage releases
+  # (warpy-0.1.0, warpy-server-0.1.0) must replace them before this package
+  # is released.
+  - git: https://github.com/jprupp/warpy.git
+    commit: ab324f8c24c709c10fca48224f66a9689355ec5c
+  - git: https://github.com/jprupp/warpy-server.git
+    commit: fab7e0ef3262493bd6b6f5f5dd68768f88588d37
   # Warp keeps the timeout of each connection in time-manager. From 0.3 to
   # 0.3.2, the version in the snapshot, every pause, resume and tickle edits
   # GHC's one timer queue, and Warp does a pause and a resume around every

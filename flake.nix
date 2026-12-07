@@ -5,7 +5,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # The owner's libraries at the commits that stack.yaml pins.
     haskoin-core = {
-      url = "github:jprupp/haskoin-core/f91c5f952dbecd74c726ee8f19366c7d0baf361f";
+      url = "github:jprupp/haskoin-core/e3e8e97bade5bd6a7680082c5c6f61dabfe26a53";
       flake = false;
     };
     warpy = {
@@ -16,9 +16,15 @@
       url = "github:jprupp/warpy-server/fab7e0ef3262493bd6b6f5f5dd68768f88588d37";
       flake = false;
     };
+    # secp256k1-haskell 3.1.2 is not on Hackage yet: its release must
+    # replace this input by `hackage "secp256k1-haskell" "3.1.2"` below
+    secp256k1-haskell = {
+      url = "github:jprupp/secp256k1-haskell/4a8910257e40e1b371964a7c82ce0c4e7bfe8da4";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server }:
+  outputs = { self, nixpkgs, haskoin-core, warpy, warpy-server, secp256k1-haskell }:
     let
       inherit (nixpkgs) lib;
       # The systems of the outputs. x86_64-linux is the one built, tested
@@ -53,12 +59,9 @@
         haskoin-core = hl.dontCheck (final.callCabal2nix "haskoin-core" haskoin-core { });
         warpy = final.callCabal2nix "warpy" warpy { };
         warpy-server = final.callCabal2nix "warpy-server" warpy-server { };
-        base16 = hackage "base16" "2.0"
-          "sha256-AoULXmdCvse8VnPdgsojb+FuZsBwKEx8NZymLJRkfto=";
         statsd-rupp = hackage "statsd-rupp" "0.6.0"
           "sha256-2h5rpryiLeTrwBxwUKBFjhim+mvRseJTlDmfzxI+vXM=";
-        secp256k1-haskell = (hackage "secp256k1-haskell" "3.1.1"
-          "sha256-AuFJfJsjKn603i40nReVLEpKpyJ0WdKF6nk3o7MYihY=").override c;
+        secp256k1-haskell = final.callCabal2nix "secp256k1-haskell" secp256k1-haskell c;
         rocksdb-haskell-jprupp = hackage "rocksdb-haskell-jprupp" "2.8.1"
           "sha256-nJSUTBRnpUCUoESBUfMzT3HJrWQdaaMGawin3PdrzZI=";
         rocksdb-query = hackage "rocksdb-query" "0.7.0"

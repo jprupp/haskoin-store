@@ -26,4 +26,9 @@ TAGS
 .idea/
 *.iml
 
-.liquid/
+# The work folder of scripts/coverage.sh
+.stack-work-cov/
+.stack-work-release/
+.stack-work-bench/
+# the bytecode that Python writes beside tools/hsq
+__pycache__/
