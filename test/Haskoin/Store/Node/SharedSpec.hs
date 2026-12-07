@@ -1,0 +1,545 @@
+-- | The watch of a node's files as a store that shares them holds it
+-- ("Haskoin.Store.Node.Shared"), on copies of the regtest folder of
+-- Bitcoin Core (@test\/data\/regtest@), with a block index made here as in
+-- "Haskoin.Store.Node.WatchSpec": a block read where the node wrote it,
+-- the bytes that are not the block, an undo record whose checksum fails,
+-- what a recorded place is to the watch before and after a start of the
+-- node, when the places count as checked, and what stops the follower; and
+-- the check of the places of a bootstrapped chain in many small files,
+-- written out of order as a node writes them in its first download. The
+-- store following real nodes is in "Haskoin.Store.SharedNodeSpec".
+module Haskoin.Store.Node.SharedSpec (spec) where
+
+import Control.Concurrent.MVar (readMVar)
+import Control.Exception (Exception (..), evaluate, finally, try)
+import Control.Monad (forM, forM_, void)
+import Data.ByteString qualified as B
+import Data.Either (isLeft)
+import Data.List (sort)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, isJust)
+import Data.Serialize (decode, encode)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Word (Word32)
+import Haskoin
+  ( Block (..),
+    BlockHash,
+    BlockHeader (..),
+    Tx (..),
+    TxIn (..),
+    TxOut (..),
+    OutPoint (..),
+    btcRegTest,
+    buildMerkleRoot,
+    genesisBlock,
+    headerHash,
+    hexToBlockHash,
+    nullOutPoint,
+    txHash,
+  )
+import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes)
+import Haskoin.Store.BlockNode (BlockNode (..), genesisNode, headerWork)
+import Haskoin.Store.Bootstrap (Build (..), build)
+import Haskoin.Store.Database.BlockIndex (blockFileOps, getBlockFileVal, getRawBlock)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Reader qualified as Reader
+import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Histories (openLayered)
+import Haskoin.Store.Integration.BlockWriter (newChainWriter, writeChainBlock, writeConnected, writeRecords)
+import Haskoin.Store.Integration.Spends (folderSpends, writeSiblings)
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Logic (importBlockAt)
+import Database.RocksDB.Query (writeBatch)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Haskoin.Store.Database.Types (BlockFileVal (..))
+import Haskoin.Store.Follower (StopKind (..), StopWitness (..), filesStopKind, walkDue)
+import Haskoin.Store.Manager.Files (startShared)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Node.Shared
+import Haskoin.Store.Node.Watch
+  ( Located (..),
+    NotYet (..),
+    PlaceProblem (..),
+    StampChange (..),
+    Watch (..),
+    WatchFailure (..),
+    WatchFolder (..),
+    describeWatchFailure,
+    openWatchFolder,
+  )
+import Haskoin.Store.NodeFiles (GenesisMismatch (..), Place (..))
+import Haskoin.Store.Settled.RegtestData
+import Data.Time (addUTCTime)
+import System.Directory (createDirectory, getModificationTime, listDirectory, renameFile, setModificationTime)
+import System.FilePath ((</>))
+import System.Timeout (timeout)
+import Test.Hspec
+import Text.Printf (printf)
+
+spec :: Spec
+spec = describe "The node's files shared by a store" $ do
+  chain <- runIO (map (hashOf . (.hash)) <$> loadChain)
+  describe "fetchBlock" $ do
+    it "reads every block of the chain where the node wrote it, and changes nothing in the folder" $
+      withShared $ \dir shared -> do
+        earlier <- snapshot dir
+        fetched <- forM chain $ \h ->
+          fetchBlock shared 0 Nothing h >>= \case
+            Fetched blk located -> return (headerHash blk.header == h && located.hash == h)
+            other -> expectationFailure (T.unpack (describeFetched h other)) >> return False
+        and fetched `shouldBe` True
+        _ <- refresh shared
+        snapshot dir `shouldReturn` earlier
+    it "asks for the coins of a block on the tip once, for the two answers of its look" $
+      withShared $ \_ shared0 -> do
+        -- every block is new to the watch, as each block on the tip is
+        -- to the follower: its look walks the gaps and answers twice, and
+        -- the second answer reads nothing that the first read (@Memo@
+        -- of "Haskoin.Store.Node.Watch")
+        asked <- newIORef (0 :: Int)
+        let shared = shared0 {spends = \parent ops -> modifyIORef' asked (+ 1) >> shared0.spends parent ops}
+        counts <- forM chain $ \h -> do
+          writeIORef asked 0
+          fetchBlock shared 0 Nothing h >>= \case
+            Fetched blk _ | headerHash blk.header == h -> readIORef asked
+            other -> expectationFailure (T.unpack (describeFetched h other)) >> return 0
+        filter (> 1) counts `shouldBe` []
+        -- the blocks that spend something asked
+        length (filter (== 1) counts) `shouldSatisfy` (> 0)
+    it "refuses a block whose transactions changed at its place" $
+      withShared $ \dir shared -> do
+        let h = chain !! 120
+        val <- valIn shared h
+        let place = val.block
+        -- a byte of the transactions, after the header and the count
+        changeByte (dir </> printf "blk%05d.dat" place.file) (place.offset + 100)
+        fetchBlock shared 0 (Just val) h >>= \case
+          OtherBytes at what -> (at, what) `shouldBe` (place, merkleWords)
+          NotInFiles (BlockNotWhole at _) -> at `shouldBe` place
+          other -> expectationFailure ("changed bytes were taken: " <> T.unpack (describeFetched h other))
+    it "refuses a block whose undo record has a checksum that fails" $
+      withFolder $ \dir -> do
+        let h = chain !! 77
+        undo <- withSharedIn dir $ \shared -> do
+          located <- either (fail . show) return =<< placeOf shared 0 Nothing h
+          maybe (fail "no undo record") return located.undo
+        changeByte (dir </> printf "rev%05d.dat" undo.file) (undo.offset + 3)
+        withSharedIn dir $ \shared ->
+          fetchBlock shared 0 Nothing h >>= \case
+            NotInFiles (NoUndoYet _) -> return ()
+            other -> expectationFailure ("a broken undo record was taken: " <> T.unpack (describeFetched h other))
+  describe "startShared" $
+    it "keeps every record of every file, from the first block" $
+      withFolder $ \dir -> do
+        reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
+        flip finally (closeBlockReader reader) . withSystemTempDirectory "haskoin-store-start-" $ \out -> do
+          let files = SharedFolder {blocks = dir, index = dir </> "index"}
+          openLayered btcRegTest (out </> "db") $ \db0 -> do
+            let db = db0 {Reader.blockFiles = Just reader}
+            held <- heldBy =<< startShared btcRegTest files db
+            filter (`notElem` held) chain `shouldBe` []
+  describe "a raw block read through the database" $
+    it "is never other bytes: a place that holds another block asks where the block is, or gives nothing" $
+      withShared $ \_ shared -> do
+        let h = chain !! 120
+            other = chain !! 121
+        right <- either (fail . show) return =<< placeOf shared 0 Nothing h
+        wrong <- either (fail . show) return =<< placeOf shared 0 Nothing other
+        let val l = BlockFileVal {block = l.block, undo = l.undo}
+        expected <- readBlockBytes shared.reader right.block
+        withSystemTempDirectory "haskoin-store-raw-" $ \out ->
+          openLayered btcRegTest out $ \db0 -> do
+            let db :: DatabaseReader
+                db = db0 {Reader.blockFiles = Just shared.reader}
+            writeBatch db.db [blockFileOps db.db h (val wrong)]
+            asked <- newIORef (0 :: Int)
+            -- nobody to ask: the block is not in the files
+            getRawBlock db h `shouldReturn` Nothing
+            -- the follower finds it at its place
+            writeIORef db.relocate (\_ -> modifyIORef' asked (+ 1) >> return (Just (val right)))
+            getRawBlock db h `shouldReturn` expected
+            readIORef asked `shouldReturn` 1
+            -- a follower that is wrong too: still nothing
+            writeIORef db.relocate (\_ -> return (Just (val wrong)))
+            getRawBlock db h `shouldReturn` Nothing
+            -- the place recorded right: read at once, nobody asked
+            writeBatch db.db [blockFileOps db.db h (val right)]
+            writeIORef db.relocate (\_ -> fail "asked for a block at its place")
+            getRawBlock db h `shouldReturn` expected
+        expected `shouldSatisfy` isJust
+  describe "checkBytes" $ do
+    blocks <- runIO (mapM (fmap (decode . snd) . loadBlockAt) [1, 2, 120])
+    it "takes the bytes of the block of the hash, and only those" $
+      case blocks of
+        [Right one, Right two, Right many] -> do
+          let hashOfBlock b = headerHash b.header
+          forM_ [one, two, many] $ \b ->
+            (headerHash . (.header) <$> checkBytes (hashOfBlock b) (Just (encode b))) `shouldBe` Right (hashOfBlock b)
+          checkBytes (hashOfBlock one) (Just (encode two)) `shouldSatisfy` isLeft
+          checkBytes (hashOfBlock one) Nothing `shouldSatisfy` isLeft
+          checkBytes (hashOfBlock one) (Just "not a block") `shouldBe` Left "are no block"
+          -- the header of a block with the transactions of another, or
+          -- with one more
+          checkBytes (hashOfBlock one) (Just (encode one {txs = two.txs})) `shouldBe` Left merkleWords
+          checkBytes (hashOfBlock many) (Just (encode many {txs = many.txs <> two.txs})) `shouldBe` Left merkleWords
+        _ -> expectationFailure "the regtest blocks"
+  describe "checkRecorded" $ do
+    it "takes a place that the node vouches for where it is, and looks again for one it no longer does" $
+      withShared $ \dir shared -> do
+        vals <- mapM (valIn shared) chain
+        forM_ (zip chain vals) $ \(h, val) -> checkRecorded shared 0 h (Just val) `shouldReturn` Holds
+        -- a place of another block, which the node vouches for: the block
+        -- is looked for, and was given before
+        checkRecorded shared 0 (chain !! 10) (Just (vals !! 11)) `shouldReturn` Lost NotWritten
+        -- after a start of the node, each is walked again and found
+        reopen dir
+        refresh shared `shouldReturn` Reopened
+        isChecked shared `shouldReturn` False
+        since <- startsSeen shared
+        forM_ (zip chain vals) $ \(h, val) -> checkRecorded shared since h (Just val) `shouldReturn` Holds
+    it "fails when a durable place changed, once the places were checked since the node started" $
+      withShared $ \dir shared -> do
+        vals <- mapM (valIn shared) chain
+        _ <- refresh shared
+        flush dir
+        refresh shared `shouldReturn` Flushed
+        let h = chain !! 150
+            val = vals !! 150
+        changeByte (dir </> printf "blk%05d.dat" val.block.file) (val.block.offset + 4)
+        -- not checked yet since the store started: it may be a place of a
+        -- past instance of the node, and the block is looked for, at its
+        -- place in a file that the flush left for good
+        checkRecorded shared 0 h (Just val) >>= \case
+          Lost (BlockNotWhole at _) -> at `shouldBe` val.block
+          other -> expectationFailure ("a changed block was found: " <> show other)
+        markChecked shared =<< startsSeen shared
+        try (checkRecorded shared 0 h (Just val)) >>= \case
+          Left (SharedFailed (DurableMoved moved _)) -> moved `shouldBe` h
+          Left (SharedFailed other) -> expectationFailure (describeWatchFailure other)
+          Right recorded -> expectationFailure ("a durable place changed silently: " <> show recorded)
+  describe "compareRecorded" $ do
+    let here = Place 1 100 80
+        there = Place 2 8 80
+        undo = Place 1 8 40
+        located = Located {hash = chain !! 3, parent = chain !! 2, block = here, undo = Just undo, txCount = 1}
+    it "says that a block is where the database recorded it" $
+      compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Right located) `shouldBe` Holds
+    it "says where a block moved, its block or its undo record, and where one with no places is" $ do
+      let moved = BlockFileVal {block = there, undo = Just undo}
+          noUndo = BlockFileVal {block = here, undo = Nothing}
+      compareRecorded (Just moved) (Right located) `shouldBe` Moved moved located
+      compareRecorded (Just noUndo) (Right located) `shouldBe` Moved noUndo located
+      compareRecorded Nothing (Right located) `shouldBe` Unrecorded located
+    it "says that a block is lost, and why" $
+      compareRecorded (Just BlockFileVal {block = here, undo = Just undo}) (Left NotWritten)
+        `shouldBe` Lost NotWritten
+  describe "checkRecorded after a reorganisation between blocks of one parent of the same shape" $ do
+    -- at a start of the store, nothing is vouched, and each block of its
+    -- chain is looked for again
+    let checkedIn spent action =
+          withSystemTempDirectory "haskoin-store-shared-siblings-" $ \dir -> do
+            made <- writeSiblings dir spent
+            withSharedIn dir $ \shared -> do
+              since <- startsSeen shared
+              action shared (\(h, val) -> checkRecorded shared since h (Just val)) made
+    it "holds the places of a block whose undo record comes after a stale sibling's" $
+      checkedIn [0, 1] $ \_ check made -> case made of
+        [_, block] -> check block `shouldReturn` Holds
+        _ -> fail "not two siblings"
+    it "says that twin undo records are twins, not that the block moved" $
+      checkedIn [0, 0] $ \_ check made -> case made of
+        [(_, first), block@(_, own)] ->
+          check block >>= \case
+            Twin was located -> (was, located.block, located.undo) `shouldBe` (own, own.block, first.undo)
+            other -> expectationFailure ("twins were not taken as twins: " <> show other)
+        _ -> fail "not two siblings"
+    it "still says that a block moved when its recorded undo record is gone" $
+      checkedIn [0, 1] $ \_ check made -> case made of
+        [_, (h, own)] -> do
+          let gone = BlockFileVal {block = own.block, undo = Just Place {file = 0, offset = 900000, size = 40}}
+          check (h, gone) >>= \case
+            Moved was located -> (was, located.block, located.undo) `shouldBe` (gone, own.block, own.undo)
+            other -> expectationFailure ("a lost undo record was not seen: " <> show other)
+        _ -> fail "not two siblings"
+  describe "checkRecorded after a bootstrap on many block files written out of order" $
+    it "finds every block of the chain, those in the files left for good too" $
+      withBootstrapped $ \db shared blocks -> do
+        low <- leftForGoodNow shared
+        vals <- forM blocks $ \h -> maybe (fail "a block with no places") return =<< getBlockFileVal db h
+        let order v = (v.block.file, v.block.offset)
+        -- what the test is about: blocks of the chain in the files left for
+        -- good and in the others, and blocks before their parents
+        (any ((< low) . (.block.file)) vals, any ((>= low) . (.block.file)) vals) `shouldBe` (True, True)
+        or (zipWith (\a b -> order b < order a) vals (drop 1 vals)) `shouldBe` True
+        since <- startsSeen shared
+        found <- forM (zip blocks vals) $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
+        [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+  describe "the first check after a bootstrap on files of thousands of blocks" $
+    it "costs time linear in the blocks checked, not in the records of their undo files" $
+      withBootstrappedOf 6100 (5000 * 179) (\height _ -> [coinbaseOf height 1]) $ \db shared blocks -> do
+        low <- leftForGoodNow shared
+        vals <- forM blocks $ \h -> maybe (fail "a block with no places") return =<< getBlockFileVal db h
+        -- the blocks that the follower checks (@checkChain@): from a window
+        -- of 1,024 below the first in a file that is not left for good
+        let from = length (takeWhile ((< low) . (.block.file)) vals) - 1024
+            checked = drop from (zip blocks vals)
+        -- what the test is about: blocks of a file left for good, whose
+        -- undo file holds the records of thousands of blocks below them,
+        -- each a coinbase alone, all of one count of entries
+        (low, from > 3500, any ((< low) . (.block.file) . snd) checked) `shouldBe` (1, True, True)
+        since <- startsSeen shared
+        done <- timeout checkLimit $ do
+          found <- forM checked $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
+          _ <- evaluate (length [() | (_, Holds) <- found])
+          return found
+        case done of
+          Nothing -> expectationFailure ("the check took more than " <> show checkLimit <> " microseconds")
+          Just found -> [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+  describe "the first check after a bootstrap on blocks of many inputs" $
+    it "finds each undo record by the one recorded, and asks the database for no coin" $
+      withBootstrappedOf 1200 (512 * 1024) (heavyBlocks 200) $ \db shared0 blocks -> do
+        low <- leftForGoodNow shared0
+        vals <- forM blocks $ \h -> maybe (fail "a block with no places") return =<< getBlockFileVal db h
+        -- blocks in files left for good and in the others, and blocks that
+        -- spend 200 outputs each
+        (any ((< low) . (.block.file)) vals, any ((>= low) . (.block.file)) vals) `shouldBe` (True, True)
+        let shared = shared0 {spends = \_ _ -> fail "the check asked the database for the coins of a block"}
+        since <- startsSeen shared
+        found <- forM (zip blocks vals) $ \(h, val) -> (h,) <$> checkRecorded shared since h (Just val)
+        [r | r@(_, recorded) <- found, recorded /= Holds] `shouldBe` []
+  describe "markChecked and isChecked" $
+    it "count a check of the places only if no start of the node was seen during it" $
+      withShared $ \dir shared -> do
+        isChecked shared `shouldReturn` False
+        since <- startsSeen shared
+        markChecked shared since
+        isChecked shared `shouldReturn` True
+        -- a start of the node: the places are to be checked again
+        reopen dir
+        refresh shared `shouldReturn` Reopened
+        isChecked shared `shouldReturn` False
+        -- a check that began before that start does not count
+        markChecked shared since
+        isChecked shared `shouldReturn` False
+        markChecked shared =<< startsSeen shared
+        isChecked shared `shouldReturn` True
+  describe "filesWitness" $
+    it "changes with a record written, a flush, a start of the node and a file written over, and only then" $
+      withShared $ \dir shared -> do
+        let now = maybe (fail "the files cannot be read") return =<< filesWitness shared
+            last' = dir </> "blk00004.dat"
+        w0 <- now
+        now `shouldReturn` w0
+        flush dir
+        w1 <- now
+        w1 `shouldNotBe` w0
+        B.appendFile last' "\0"
+        w2 <- now
+        w2 `shouldNotBe` w1
+        reopen dir
+        w3 <- now
+        w3 `shouldNotBe` w2
+        -- the same size, a later time: written over in place
+        setModificationTime last' . addUTCTime 1 =<< getModificationTime last'
+        w4 <- now
+        w4 `shouldNotBe` w3
+        now `shouldReturn` w4
+  describe "walkDue" $
+    it "walks after a stop only once the node or its files changed, or at a new session of the link" $ do
+      let seen = StopWitness {best = Just (chain !! 1), files = Nothing}
+          moved = seen {best = Just (chain !! 2)}
+      walkDue False Nothing seen `shouldBe` True
+      walkDue False (Just seen) seen `shouldBe` False
+      walkDue True (Just seen) seen `shouldBe` True
+      walkDue False (Just seen) moved `shouldBe` True
+  describe "a failure of the watch" $ do
+    it "stops the follower for good when the folder was replaced or cut, and until a walk when unread" $ do
+      let h = chain !! 0
+      let replaced =
+            [ GenesisDiffers "f" (FirstRecordShort 0),
+              DurableMoved h ChecksumWrong,
+              FileShrank "f" 0 9
+            ]
+      map filesStopKind replaced `shouldBe` replicate 3 Lasting
+      map filesStopKind [NodeUnreadable "denied", IndexUnreadable "i" "denied"] `shouldBe` [Walked, Walked]
+    it "names what to do, for the log and /health" $ do
+      let said = displayException (SharedFailed (DurableMoved (chain !! 0) ChecksumWrong))
+      said `shouldSatisfy` T.isInfixOf "bootstrap the store again" . T.pack
+  where
+    merkleWords = "are its header with transactions that do not hash to its Merkle root"
+
+-- | A block hash of the regtest data.
+hashOf :: Text -> BlockHash
+hashOf text = fromMaybe (error ("not a block hash: " <> T.unpack text)) (hexToBlockHash text)
+
+-- | A copy of the regtest folder with a block index.
+withFolder :: (FilePath -> IO a) -> IO a
+withFolder action =
+  withFolderOf regtestFiles $ \dir -> do
+    createDirectory (dir </> "index")
+    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (dir </> "index" </> "000003.log") "log"
+    action dir
+
+-- | The blocks that the watch of shared files holds.
+heldBy :: Shared -> IO [BlockHash]
+heldBy shared = Map.keys . (.seen) <$> readMVar shared.watch
+
+-- | The shared files of a folder.
+withSharedIn :: FilePath -> (Shared -> IO a) -> IO a
+withSharedIn dir action = do
+  folder <- either (fail . describeWatchFailure) return =<< openWatchFolder btcRegTest dir (dir </> "index")
+  reader <- either (fail . displayException) return =<< openNodeReader btcRegTest dir
+  shared <- either (fail . describeWatchFailure) return =<< openShared folder 0 reader (folderSpends folder.blocks)
+  action shared `finally` closeBlockReader reader
+
+-- | The shared files of a new copy of the regtest folder.
+withShared :: (FilePath -> Shared -> IO a) -> IO a
+withShared action = withFolder $ \dir -> withSharedIn dir (action dir)
+
+-- | Where the node wrote a block and its undo record, as the database
+-- records them: a block that the node has, in its instance of the last
+-- update.
+valIn :: Shared -> BlockHash -> IO BlockFileVal
+valIn shared h = do
+  since <- startsSeen shared
+  either (fail . show) (\l -> return BlockFileVal {block = l.block, undo = l.undo}) =<< placeOf shared since Nothing h
+
+-- | What a flush of the node does to its block index: its log grows.
+flush :: FilePath -> IO ()
+flush dir = B.appendFile (dir </> "index" </> "000003.log") "+"
+
+-- | What a start of the node does to its block index: a new manifest.
+reopen :: FilePath -> IO ()
+reopen dir = do
+  renameFile (dir </> "index" </> "MANIFEST-000002") (dir </> "index" </> "MANIFEST-000004")
+  flush dir
+
+-- | The time that the check of 2,124 blocks of a coinbase alone may take,
+-- 1,024 of them after about 4,000 records of their undo file: 6 seconds.
+-- The check that tried those records for each block took 33 seconds on
+-- the release build of the tests; finding a record by the checksum of the
+-- one recorded takes 0.37 seconds there, and 1.2 on the development
+-- build.
+checkLimit :: Int
+checkLimit = 6 * 1000 * 1000
+
+-- | A database bootstrapped from block files as a node writes them in its
+-- first download, with the watch of a store that starts on it, and the
+-- blocks of its chain after the genesis block. The chain is 1,100 blocks
+-- of a coinbase each, in files of 4 kB, about 20 blocks a file, so that
+-- the last 1,025 blocks below the end of the bootstrap, which the files
+-- left for good hold none of, do not start in the first file
+-- ('withBootstrappedOf' for other sizes). The blocks
+-- come in windows of 16, each written from its top down, as a node stores
+-- the blocks of its download window as they come. The bootstrap ends six
+-- blocks below the top, and the last six are imported with their places,
+-- as the follower imports them, so that the database holds blocks of both.
+withBootstrapped :: (DatabaseReader -> Shared -> [BlockHash] -> IO a) -> IO a
+withBootstrapped = withBootstrappedOf 1100 4096 (\height _ -> [coinbaseOf height 1])
+
+-- | 'withBootstrapped' with a chain of so many blocks, in block files of
+-- at most so many bytes, each block with the transactions given for its
+-- height and parent: a block of a coinbase alone of one output takes 179
+-- bytes.
+withBootstrappedOf ::
+  Int -> Int -> (Word32 -> Block -> [Tx]) -> (DatabaseReader -> Shared -> [BlockHash] -> IO a) -> IO a
+withBootstrappedOf count fileSize txsOf action =
+  withSystemTempDirectory "haskoin-store-shared-bootstrap-" $ \dir -> do
+    let net = btcRegTest
+        folder = dir </> "blocks"
+        genesis = genesisBlock net
+        next (parentBlock, parent) =
+          let height = parent.height + 1
+              txs = txsOf height parentBlock
+              header =
+                mineHeader $
+                  BlockHeader
+                    0x20000000
+                    (headerHash parent.header)
+                    (either error id (buildMerkleRoot (map txHash txs)))
+                    (parent.header.timestamp + 600)
+                    parent.header.bits
+           in (Block header txs, BlockNode {header, height, work = parent.work + headerWork header})
+        chain = take count (drop 1 (iterate next (genesis, genesisNode net)))
+        windows = \case
+          [] -> []
+          blocks -> let (window, rest) = splitAt 16 blocks in window : windows rest
+        quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
+    writer <- newChainWriter net folder fileSize
+    _ <- writeChainBlock writer 0 genesis
+    placed <- fmap concat . forM (windows chain) $ \window -> do
+      -- the blocks of a window come from the top down, and are connected
+      -- from the bottom up once they are all there
+      arrived <- forM (reverse window) $ \(block, _) -> (.block) <$> writeRecords writer block Nothing
+      forM (zip window (reverse arrived)) $ \((block, node), place) -> do
+        undo <- writeConnected writer place.file node.height block
+        return (headerHash block.header, BlockFileVal {block = place, undo = Just undo})
+    createDirectory (dir </> "index")
+    B.writeFile (dir </> "index" </> "MANIFEST-000002") "manifest"
+    B.writeFile (dir </> "index" </> "000003.log") "log"
+    let shared = SharedFolder {blocks = folder, index = dir </> "index"}
+        (early, late) = splitAt (length chain - 6) chain
+    _ <-
+      build
+        Build
+          { net,
+            shared,
+            end = headerHash (fst (last early)).header,
+            dbDir = dir </> "db",
+            buildDir = dir </> "build",
+            cached = False,
+            processors = 2,
+            memory = 256 * 1024 * 1024,
+            checkCoins = \_ _ _ -> pure (Right ()),
+            tell = \_ -> pure ()
+          }
+    reader <- either (fail . displayException) return =<< openNodeReader net folder
+    flip finally (closeBlockReader reader) $
+      withLayeredReader net 20 (dir </> "db") Nothing Nothing $ \db0 -> do
+        let db = db0 {Reader.blockFiles = Just reader}
+        forM_ late $ \(block, node) -> do
+          places <- maybe (fail "a block not written") return (lookup (headerHash block.header) placed)
+          void (runWriterReport net db quiet (\wr -> importBlockAt wr block node places))
+        started <- startShared net shared db
+        action db started (map (headerHash . (.header) . fst) chain)
+
+-- | The coinbase of a block of a height, of so many outputs of one script,
+-- which make 50 coins between them.
+coinbaseOf :: Word32 -> Int -> Tx
+coinbaseOf height outputs =
+  Tx 1 [TxIn nullOutPoint (encode height <> "\x00") maxBound] (replicate outputs (TxOut each pkh)) [] 0
+  where
+    each = 5000000000 `div` fromIntegral outputs
+
+-- | Blocks of many inputs, as those of a main network: a block at an even
+-- height has a coinbase of so many outputs,
+-- and the block after it, but the first, spends them all, in transactions of 10 inputs
+-- and one output each.
+heavyBlocks :: Int -> Word32 -> Block -> [Tx]
+heavyBlocks outputs height parent
+  | even height = [coinbaseOf height outputs]
+  | height == 1 = [coinbaseOf height 1]
+  | otherwise = coinbaseOf height 1 : map spend (chunks [0 .. fromIntegral outputs - 1])
+  where
+    made = case parent.txs of
+      t : _ -> txHash t
+      [] -> error "a block with no coinbase"
+    spend indices = Tx 1 [TxIn (OutPoint made i) "" maxBound | i <- indices] [TxOut 1000 pkh] [] 0
+    chunks = \case
+      [] -> []
+      xs -> let (a, b) = splitAt 10 xs in a : chunks b
+
+-- | The script of every output of the made-up chains.
+pkh :: B.ByteString
+pkh = "\x76\xa9\x14" <> B.replicate 20 7 <> "\x88\xac"
+
+-- | The names and the bytes of the files of a folder, its block index
+-- apart.
+snapshot :: FilePath -> IO [(FilePath, B.ByteString)]
+snapshot dir = do
+  names <- sort . filter (/= "index") <$> listDirectory dir
+  forM names $ \n -> (n,) <$> B.readFile (dir </> n)

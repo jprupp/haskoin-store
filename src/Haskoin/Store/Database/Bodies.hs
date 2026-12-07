@@ -1,0 +1,383 @@
+-- |
+-- Module      : Haskoin.Store.Database.Bodies
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The bodies of confirmed transactions, read in the node's block and undo
+-- files: the bytes of a transaction, and the outputs that it spends.
+--
+-- = Why the database holds no transaction
+--
+-- The node keeps every block in its block files, and the outputs that each
+-- block spends in its undo files ("Haskoin.Store.BlockFiles"). A copy of
+-- every transaction in the database was the largest part of it: 895 GiB of
+-- a store of Bitcoin of 1,521 GiB, on 5 December 2026, as Store 2 kept it.
+-- So the record of a confirmed transaction says
+-- only where it is in the chain, under a key
+-- t'Haskoin.Store.Database.Types.TxKey', and its body is read where the node keeps it.
+--
+-- = How one transaction is read
+--
+-- 1. Its record gives the height of its block and its position there.
+-- 2. The block of the main chain at that height gives the places of its
+--    records in the node's files, a t'BlockFileVal', and where each of its
+--    transactions starts in them, a t'TxPlaces', which the import of the
+--    block wrote ('blockTxPlaces').
+-- 3. The bytes of the transaction are one read of their own size in the
+--    block file, and the coins that it spends one more in the undo file.
+--
+-- That is a few reads of the database and two of the files, of a few
+-- hundred bytes each, where the record of the transaction was one read of
+-- the database. A block read whole is two reads of the files
+-- ('blockTxData').
+--
+-- = Never other bytes
+--
+-- The node may write other records over the places of a block after a
+-- crash (@docs\/shared-files.md@). So the bytes of a transaction are taken
+-- only if they hash to its id, and its coins only if they decode to as
+-- many coins as it has inputs. Otherwise the store asks where the block is
+-- now, as for a raw block ('Haskoin.Store.Database.BlockIndex.getRawBlock'),
+-- and reads there. A transaction that the files no longer hold throws
+-- t'BodyMissing': the database says that it is in the chain, and an answer
+-- without it would be wrong.
+--
+-- = The genesis block
+--
+-- The genesis block is imported without places ('Haskoin.Store.Logic.initBest'):
+-- its one transaction comes from the network's constants.
+module Haskoin.Store.Database.Bodies
+  ( -- * Writing
+    blockTxPlaces,
+
+    -- * Reading
+    chainTxData,
+    chainTxDataHere,
+    chainTxBytes,
+    blockTxData,
+    blockTxDataOrKeys,
+    BodyMissing (..),
+  )
+where
+
+import Control.Exception (Exception (..), throwIO)
+import Control.Monad (forM, guard, unless)
+import Data.Bifunctor qualified as Bifunctor
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.IORef (readIORef)
+import Data.IntMap.Strict qualified as IntMap
+import Data.List (zip4)
+import Data.Map.Strict qualified as Map
+import Data.Functor ((<&>))
+import Data.Bytes.Put (runPutS)
+import Data.Bytes.Serial (serialize)
+import Data.Serialize (decode, encode)
+import Data.Set qualified as Set
+import Database.RocksDB (multiGetCF)
+import Haskoin
+  ( Block (..),
+    BlockHash,
+    BlockHeader (..),
+    BlockHeight,
+    Network,
+    Tx (..),
+    TxHash,
+    TxOut (..),
+    blockHashToHex,
+    eitherToMaybe,
+    genesisBlock,
+    headerHash,
+    txHash,
+    txHashToHex,
+  )
+import Haskoin.Store.BlockFiles (BlockReader, readBlockBytes, readUndoBytes, readUndoData)
+import Haskoin.Store.Common (sharesCoinbaseId)
+import Haskoin.Store.Data (BlockData (..), BlockRef (..), Prev (..), TxData (..))
+import Haskoin.Store.Database.BlockIndex (getBlockFileVal, getTxPlaces)
+import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Database.Reader (DatabaseReader (..), blockCF, heightCF)
+import Haskoin.Store.Database.Slices (blockData)
+import Haskoin.Store.Database.Types
+  ( BlockFileKey (..),
+    BlockFileVal (..),
+    BlockKey (..),
+    HeightKey (..),
+    TxPlaces,
+    TxPlacesKey (..),
+    txPlace,
+    txPlaces,
+  )
+import Haskoin.Store.NodeFiles (Place (..), UndoError (..), Utxo (..), decodeUndo, decodeUndoCoins, undoListOffsets)
+
+-------------------------------------------------------------------------------
+-- Writing
+-------------------------------------------------------------------------------
+
+-- | Where each transaction of a block starts, for its t'TxPlaces': the
+-- offset of the first transaction in the block (after the header and the
+-- count), the size of each transaction with its witness, in the order of
+-- the block, and the undo data of the block without its checksum, which a
+-- block of only a coinbase may lack. 'Left' for undo data that does not
+-- decode, or that has not one list of coins for each transaction but the
+-- coinbase.
+blockTxPlaces :: Network -> Int -> [Int] -> Maybe ByteString -> Either String TxPlaces
+blockTxPlaces net first sizes undo = do
+  let starts = take (length sizes) (scanl (+) first sizes)
+  coins <- case undo of
+    Nothing
+      | length sizes <= 1 -> return [0]
+      | otherwise -> Left "a block that spends coins has no undo data"
+    Just bytes -> do
+      lists <- Bifunctor.first (\(BadUndoData e) -> e) (undoListOffsets net bytes)
+      unless (length lists + 1 == length sizes) $
+        Left "the undo data has not one list of coins for each transaction but the coinbase"
+      -- the coinbase has none: its list ends where it starts
+      return (take 1 (lists <> [B.length bytes]) <> lists)
+  return (txPlaces (zip (map fromIntegral starts) (map fromIntegral coins)))
+
+-------------------------------------------------------------------------------
+-- Reading
+-------------------------------------------------------------------------------
+
+-- | A transaction that the database has in the chain and that the node's
+-- files do not hold, or not where the database says: its id, and where it
+-- is in the chain, with what was wrong.
+data BodyMissing = BodyMissing !TxHash !BlockRef !String
+  deriving (Eq, Show)
+
+instance Exception BodyMissing where
+  displayException (BodyMissing h ref e) =
+    unwords
+      [ "The node's files do not hold transaction",
+        show (txHashToHex h),
+        "of the chain, at",
+        show ref <> ":",
+        e
+      ]
+
+-- | A block of the main chain at a height, with what a read of its
+-- transactions needs: its data, and the places of its records and of its
+-- transactions in the node's files.
+data Held = Held
+  { hash :: !BlockHash,
+    block :: !BlockData,
+    places :: !(Maybe (BlockReader, BlockFileVal, TxPlaces))
+  }
+
+-- | The block of the main chain at a height, as the reader sees it, if any.
+held :: DatabaseReader -> BlockHeight -> IO (Maybe Held)
+held r height = do
+  found <- mainAt =<< Q.getBlocksAtHeight r height
+  forM found $ \(hash, block) -> do
+    files <- getBlockFileVal r hash
+    tx <- getTxPlaces r hash
+    return Held {hash, block, places = (,,) <$> r.blockFiles <*> files <*> tx}
+  where
+    mainAt = \case
+      [] -> return Nothing
+      h : hs ->
+        Q.getBlock r h >>= \case
+          Just b | b.main -> return (Just (h, b))
+          _ -> mainAt hs
+
+-- | The data of confirmed transactions, each given with its id and where
+-- its record says that it is, in the same order, with no spenders: their
+-- bytes and coins read in the node's files, as the head of the module
+-- says. The blocks that they are in are each looked up once.
+chainTxData :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [TxData]
+chainTxData r txs = do
+  blocks <- heldBlocks r (map snd txs)
+  forM txs $ \(h, ref) ->
+    readTx r blocks True True h ref >>= \case
+      Right (_, tx, coins) -> return (txData blocks ref tx coins)
+      Left e -> throwIO (BodyMissing h ref e)
+
+-- | 'chainTxData' where the places of the blocks hold the transactions,
+-- and 'Nothing' where they do not, without asking where a block is now:
+-- for the watch of the node's files ("Haskoin.Store.Node.Spends"), which
+-- is what finds that out.
+chainTxDataHere :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [Maybe TxData]
+chainTxDataHere r txs = do
+  blocks <- heldBlocks r (map snd txs)
+  forM txs $ \(h, ref) ->
+    readTx r blocks False True h ref <&> \case
+      Right (_, tx, coins) -> Just (txData blocks ref tx coins)
+      Left _ -> Nothing
+
+-- | The data of a confirmed transaction, from its place, its bytes and
+-- the coins that it spends.
+txData :: Map.Map BlockHeight Held -> BlockRef -> Tx -> [Utxo] -> TxData
+txData blocks ref tx coins = TxData ref tx prevs False False time IntMap.empty
+  where
+    time = fromIntegral (blockOf blocks ref).block.header.timestamp
+    prevs = IntMap.fromList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- coins])
+
+-- | The bytes of confirmed transactions in the format of the network, as
+-- 'chainTxData' reads them, without their coins.
+chainTxBytes :: DatabaseReader -> [(TxHash, BlockRef)] -> IO [ByteString]
+chainTxBytes r txs = do
+  blocks <- heldBlocks r (map snd txs)
+  forM txs $ \(h, ref) ->
+    readTx r blocks True False h ref >>= \case
+      Right (bytes, _, _) -> return bytes
+      Left e -> throwIO (BodyMissing h ref e)
+
+-- | The blocks of the main chain at the heights of some places in the
+-- chain, each looked up once: the blocks at the heights in one multi-get,
+-- and the data and places of the first block of each height in another,
+-- which is nearly always the block of the main chain ('held' otherwise).
+heldBlocks :: DatabaseReader -> [BlockRef] -> IO (Map.Map BlockHeight Held)
+heldBlocks r refs = do
+  let heights = Set.toList (Set.fromList [height | BlockRef {height} <- refs])
+  lists <- Q.retrieveManyCF r (heightCF r.db) (map HeightKey heights)
+  let firsts = [(height, h) | (height, Just (h : _)) <- zip heights lists]
+      keys h = [encode (BlockKey h), encode (BlockFileKey h), encode (TxPlacesKey h)]
+  rows <- case firsts of
+    [] -> return []
+    _ -> multiGetCF r.db (blockCF r.db) (concatMap (keys . snd) firsts)
+  found <- forM (zip firsts (triples rows)) $ \((height, hash), (row, files, tx)) ->
+    case eitherToMaybe . blockData =<< row of
+      Just block | block.main -> do
+        let places = (,,) <$> r.blockFiles <*> (eitherToMaybe . decode =<< files) <*> (eitherToMaybe . decode =<< tx)
+        return [(height, Held {hash, block, places})]
+      _ -> maybe [] (\b -> [(height, b)]) <$> held r height
+  return (Map.fromList (concat found))
+  where
+    triples (a : b : c : more) = (a, b, c) : triples more
+    triples _ = []
+
+-- | The block of a place in the chain among those looked up.
+blockOf :: Map.Map BlockHeight Held -> BlockRef -> Held
+blockOf blocks ref = case ref of
+  BlockRef {height} | Just b <- Map.lookup height blocks -> b
+  _ -> error ("No block of the main chain for " <> show ref)
+
+-- | The bytes of a confirmed transaction, the transaction, and, if asked
+-- (the second flag), the coins that it spends, read at the places of its
+-- block, or, if asked (the first flag), where the block is now if those
+-- do not hold it. 'Left' with what was wrong otherwise.
+readTx ::
+  DatabaseReader ->
+  Map.Map BlockHeight Held ->
+  Bool ->
+  Bool ->
+  TxHash ->
+  BlockRef ->
+  IO (Either String (ByteString, Tx, [Utxo]))
+readTx r blocks relocating coins h ref = case ref of
+  BlockRef {height = 0, position = 0}
+    | [tx] <- (genesisBlock r.net).txs,
+      txHash tx == h ->
+        return (Right (runPutS (serialize tx), tx, []))
+  BlockRef {height, position} -> case Map.lookup height blocks of
+    Nothing -> missing "no block of the main chain at its height"
+    Just b -> case b.places of
+      Nothing -> missing ("the database has no places for block " <> show (blockHashToHex b.hash))
+      Just (bf, files, places) ->
+        readAt bf files places (fromIntegral position) >>= \case
+          Right found -> return (Right found)
+          Left e
+            | not relocating -> missing e
+            | otherwise ->
+                readIORef r.relocate >>= ($ b.hash) >>= \case
+                  Nothing -> missing "the block is not in the node's files"
+                  Just moved -> readAt bf moved places (fromIntegral position)
+  MemRef {} -> missing "not a place in the chain"
+  where
+    missing = return . Left
+    readAt bf files places i = case txPlace places i of
+      Nothing -> return (Left "no place for its position")
+      Just (start, coinStart) -> do
+        let end = maybe files.block.size (fromIntegral . fst) (txPlace places (i + 1))
+            at = files.block {offset = files.block.offset + fromIntegral start, size = end - fromIntegral start}
+        readBlockBytes bf at >>= \case
+          Nothing -> return (Left "the block file does not hold it")
+          Just bytes -> case decode bytes of
+            Right tx | txHash tx == h ->
+              if not coins || i == 0
+                then return (Right (bytes, tx, []))
+                else fmap (\cs -> (bytes, tx, cs)) <$> readCoins bf files places i (fromIntegral coinStart) tx
+            _ -> return (Left "the bytes at its place are not the transaction")
+    readCoins bf files places i start tx = case files.undo of
+      Nothing -> return (Left "its block has no undo record")
+      Just undo -> do
+        let end = maybe undo.size (fromIntegral . snd) (txPlace places (i + 1))
+        readUndoBytes bf undo {offset = undo.offset + start, size = end - start} <&&> \case
+          Nothing -> Left "the undo file does not hold its coins"
+          Just bytes -> case decodeUndoCoins r.net bytes of
+            Right cs | length cs == length tx.inputs -> Right cs
+            _ -> Left "the bytes at the place of its coins are not its coins"
+    (<&&>) m f = f <$> m
+
+-- | The transactions of a block of the main chain, read whole from the
+-- node's files with two reads, of its record and of its undo record, as
+-- 'chainTxData' would give them one by one, with their ids, or 'Nothing'
+-- if the files do not hold the block. Its ids come from its data, with no
+-- hash computed.
+--
+-- It gives 'Nothing' too for a block that is not of the main chain, whose
+-- transactions are not under their keys any more, and for the blocks
+-- whose coinbase has the id of another ('sharesCoinbaseId'): the database
+-- keeps the place of the later one, which a read by key gives for both.
+--
+-- Bytes that are not the block (another header, or an undo record whose
+-- checksum over the hash of the parent fails) are never used: the store
+-- asks where the block is now, as 'Haskoin.Store.Database.BlockIndex.getRawBlock' does, and reads it
+-- there, or gives 'Nothing'.
+--
+-- It is how a block is read to be taken back ('Haskoin.Store.Logic.revertBlock'):
+-- the database keeps no copy of any block, the newest neither.
+blockTxData :: DatabaseReader -> BlockData -> IO (Maybe [(TxHash, TxData)])
+blockTxData r b
+  | not b.main || sharesCoinbaseId r.net b.height = return Nothing
+  | otherwise = case r.blockFiles of
+      Nothing -> return Nothing
+      Just bf ->
+        getBlockFileVal r h >>= \case
+          -- the genesis block has no undo data
+          Just v@BlockFileVal {undo = Just _} ->
+            readAt bf v >>= \case
+              Just txs -> return (Just txs)
+              Nothing -> readIORef r.relocate >>= ($ h) >>= maybe (return Nothing) (readAt bf)
+          _ -> return Nothing
+  where
+    readAt bf v = case v.undo of
+      Nothing -> return Nothing
+      Just undoPlace -> fromRecords <$> readBlockBytes bf v.block <*> readUndoData bf undoPlace b.header.prev
+    fromRecords raw undo = do
+      block :: Block <- eitherToMaybe . decode =<< raw
+      coins <- eitherToMaybe (Bifunctor.first show . decodeUndo r.net =<< undo)
+      guard (block.header == b.header && length block.txs == length b.txs)
+      guard (length coins + 1 == length block.txs)
+      prevs <- sequence (zipWith prevsOf block.txs ([] : coins))
+      return
+        [ (txid, TxData (BlockRef b.height i) tx ps False False time IntMap.empty)
+        | (i, txid, tx, ps) <- zip4 [0 ..] b.txs block.txs prevs
+        ]
+    h = headerHash b.header
+    time = fromIntegral b.header.timestamp
+    prevsOf tx coins
+      | null coins = Just IntMap.empty
+      | length coins == length tx.inputs =
+          Just (IntMap.fromList (zip [0 ..] [Prev coin.output.script coin.output.value | coin <- coins]))
+      | otherwise = Nothing
+
+-- | The transactions of a block of the main chain, as 'blockTxData' reads
+-- them, or else one by one, by their keys ('chainTxData'): for the blocks
+-- that 'blockTxData' does not read, and for one whose records cannot be
+-- read whole. Throws t'BodyMissing' for a transaction of the block that
+-- the database does not have, or that the files do not hold.
+blockTxDataOrKeys :: DatabaseReader -> BlockData -> IO [TxData]
+blockTxDataOrKeys r b =
+  blockTxData r b >>= \case
+    Just tds -> return (map snd tds)
+    Nothing -> do
+      refs <- Q.getTxRefs r b.txs
+      placed <- forM (zip b.txs refs) $ \case
+        (h, Just ref) -> return (h, ref)
+        (h, Nothing) -> throwIO (BodyMissing h (BlockRef b.height 0) "the database has no record of it")
+      chainTxData r placed

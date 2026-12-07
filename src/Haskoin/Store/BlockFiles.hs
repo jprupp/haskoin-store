@@ -1,0 +1,388 @@
+{-# LANGUAGE CApiFFI #-}
+
+-- |
+-- Module      : Haskoin.Store.BlockFiles
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The one reader of a node's @blocks@ folder: the @blk*.dat@ and
+-- @rev*.dat@ files, read where they are (@docs\/shared-files.md@,
+-- @docs\/block-files.md@). Every part of the store that opens the folder
+-- opens it here: the follower and the request handlers, the watch of the
+-- node's files ("Haskoin.Store.Node.Watch"), the check of a folder
+-- ("Haskoin.Store.Node.Locate") and the bootstrap
+-- ("Haskoin.Store.Bootstrap", whose map of the folder is
+-- "Haskoin.Store.Bootstrap.Survey"). So a change of the files of a node is
+-- a change of this module alone. What the bytes of a record mean is in
+-- the pure modules of "Haskoin.Store.NodeFiles"; here are only the opening
+-- of the folder, its key, and the reads.
+--
+-- = Read, never written: a rule of the whole program
+--
+-- The store keeps no block files of its own, and never writes to a
+-- node's. No module of the program creates, extends, cuts or removes a
+-- @blk@, @rev@ or @xor.dat@ file; a t'BlockReader' is all there is, and
+-- it reads records and does nothing else. The node's files are the node's:
+-- it writes them, prunes them, reindexes them, and a byte that the store
+-- changed would be a block that the node no longer has, or a chain that
+-- it cannot start from. A store that kept a second copy would keep the
+-- chain twice on the machine: hundreds of gigabytes, for bytes that the
+-- node already has. So a store needs a node on its machine whose files it
+-- can read ("Haskoin.Store.Node.Locate"), and refuses to start otherwise.
+-- No lock is taken either: the node runs and writes while its files are
+-- read.
+--
+-- The tests and the benchmarks that need block files of a made-up chain
+-- write them with a writer of their own, in their code
+-- (@Haskoin.Store.Integration.BlockWriter@ of the internal library of the
+-- tests), and read them through this reader, as the store reads a node's.
+--
+-- = What the files hold
+--
+-- * @blkNNNNN.dat@: block records, each the disk magic, the length, the
+--   block, in the order the node wrote them.
+-- * @revNNNNN.dat@: undo records, each the disk magic, the length, the
+--   undo data and a checksum. The undo record of a block is in the undo
+--   file of the number of its block file.
+-- * @xor.dat@, on Bitcoin only: a key of 8 bytes that masks every byte
+--   of both kinds of file, which Bitcoin Core 28 and later make. Bitcoin
+--   Cash Node does not know the file, and an @xor.dat@ in its folder is
+--   ignored ('openNodeReader').
+--
+-- The place of each block and of its undo record is in the database of
+-- the store ("Haskoin.Store.Database.BlockIndex"), as the watch of the
+-- node's files found it.
+--
+-- = Two ways to read
+--
+-- * __A record at a known place__ ('readBlockBytes', 'readUndoData',
+--   'readUndoBytes'): a block, an undo record, or a slice of one, such as
+--   the bytes of one transaction. The follower, the request handlers and
+--   the bootstrap read so, many threads at once. The descriptor of each
+--   file is opened the first time that one of its records is read, and
+--   kept: every thread shares it, and reads with @pread@, at an offset,
+--   so no lock is held across a read of the disk and no thread moves what
+--   another reads. A mainnet node has about 11,000 files, so a reader can
+--   hold that many descriptors in the end. The program raises its limit
+--   of open files at its start, and a store that follows its node refuses
+--   to start under a limit that cannot hold them
+--   ('Haskoin.Store.Settled.Build.Machine.raiseOpenFiles',
+--   'Haskoin.Store.Settled.Build.Machine.roomForFolder').
+-- * __A walk of a whole file__ ('withNodeFile'): the watch, the check of
+--   a folder and the bootstrap's map step through every record of a file.
+--   They open the file anew each time and close it after: they must see
+--   what the name holds now, a file that the node has just started, or a
+--   folder that was replaced, and not the file that a kept descriptor
+--   still holds open.
+--
+-- = Failures
+--
+-- * A file that does not hold the whole of a record, which the node may
+--   still be writing, is a value: 'Nothing', or 'Left' for an undo record.
+--   The caller decides what that means.
+-- * An undo record whose checksum is not the one of its data and of the
+--   hash of the parent of its block is a 'Left' ('readUndoData').
+-- * A failure of the system, such as a file that is not there or a read
+--   that the system refuses, throws an 'IOError', as any other.
+--
+-- The size of the file is looked at before each read of a record: a place
+-- that a damaged record of an index names can be gigabytes long, more
+-- than any file of the node, and the memory taken for it would stop the
+-- program. That is one @fstat@ for each read, and no lock.
+module Haskoin.Store.BlockFiles
+  ( -- * Opening a folder
+    BlockReader (path, network, magic, key),
+    OpenError (..),
+    openNodeReader,
+    closeBlockReader,
+    Kind (..),
+    fileName,
+    fileNumbers,
+
+    -- * A record at a known place
+    readBlockBytes,
+    readUndoData,
+    readUndoBytes,
+    checksumSize,
+
+    -- * A walk of a whole file
+    withNodeFile,
+  )
+where
+
+import Control.Exception (Exception (..), bracket)
+import Control.Monad (guard, when)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.ByteString.Internal (createAndTrim)
+import Data.Char (isDigit)
+import Data.Functor ((<&>))
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.List (sort, stripPrefix)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
+import Data.Word (Word32, Word8)
+import Foreign.C.Error (throwErrnoIfMinus1Retry)
+import Foreign.C.Types (CInt (..), CSize (..))
+import Foreign.Ptr (Ptr, plusPtr)
+import Haskoin (BlockHash, ChainFamily (..), Network (..))
+import Haskoin.Store.NodeFiles
+  ( File (..),
+    Place (..),
+    XorKey,
+    checkUndo,
+    diskMagic,
+    noXorKey,
+    xorKey,
+  )
+import Haskoin.Store.NodeFiles qualified as NodeFiles
+import Haskoin.Store.Settled.Kernel.Scan (unmaskInPlace)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.FilePath (stripExtension, (</>))
+import System.Posix.Files (fileSize, getFdStatus)
+import System.Posix.IO
+  ( OpenMode (..),
+    closeFd,
+    defaultFileFlags,
+    openFd,
+  )
+import System.Posix.Types (COff (..), CSsize (..), Fd (..))
+import Text.Printf (printf)
+import Text.Read (readMaybe)
+
+-------------------------------------------------------------------------------
+-- The folder
+-------------------------------------------------------------------------------
+
+-- | The two kinds of file that hold records.
+data Kind
+  = -- | @blk*.dat@
+    BlockFile
+  | -- | @rev*.dat@
+    UndoFile
+  deriving (Eq, Ord, Show)
+
+-- | The start of the name of the files of a kind.
+prefix :: Kind -> String
+prefix BlockFile = "blk"
+prefix UndoFile = "rev"
+
+-- | The name of a file of a kind and a number, as the nodes name it:
+-- @blk00012.dat@, @rev00012.dat@.
+fileName :: Kind -> Int -> FilePath
+fileName kind = printf "%s%05d.dat" (prefix kind)
+
+-- | A node's @blocks@ folder, opened for reading only, with what it takes
+-- to read its files. Nothing that takes it writes.
+data BlockReader = BlockReader
+  { -- | the folder: @blocks@ in the data directory of the node for
+    -- mainnet, and in a folder of that directory for another network
+    path :: !FilePath,
+    -- | the network of the node, for the magic bytes of its records and
+    -- for its first block
+    network :: !Network,
+    -- | the four bytes that start each record of the files: those of the
+    -- messages of the network on Bitcoin, and others on Bitcoin Cash
+    -- ('Haskoin.Store.NodeFiles.diskMagic')
+    magic :: !Word32,
+    -- | the key that masks the files
+    key :: !XorKey,
+    -- | whether the key masks anything: a key of zeros leaves the bytes
+    -- as they are read
+    masked :: !Bool,
+    -- | descriptors open for reading, shared by every reader of a record
+    descriptors :: !(IORef (Map (Kind, Int) Fd))
+  }
+
+-- | Why the folder cannot be opened.
+data OpenError
+  = -- | the folder is not there
+    FolderMissing !FilePath
+  | -- | a folder of Bitcoin without its key
+    KeyMissing !FilePath
+  | -- | a key of the wrong size, on Bitcoin: the file, and what is wrong
+    BadKey !String
+  | -- | a network of Bitcoin Cash made by hand, whose disk magic is not
+    -- known
+    NoDiskMagic !String
+  deriving (Eq, Show)
+
+instance Exception OpenError where
+  displayException = \case
+    FolderMissing d -> "The folder of block files " <> d <> " is not there."
+    KeyMissing d -> "The folder of block files " <> d <> " has no xor.dat: its files cannot be read."
+    BadKey e -> "The key of the block files: " <> e
+    NoDiskMagic n -> "The disk magic of the files of network " <> n <> " is not known."
+
+-- | Open the blocks folder of a node for reading only: its disk magic,
+-- and on Bitcoin its key (@xor.dat@), which must be there: a node of
+-- Bitcoin Core 28 or later always makes one, with zeros for a folder that
+-- an older node began.
+--
+-- On Bitcoin Cash the key is zeros, which masks nothing, and an
+-- @xor.dat@ in the folder is ignored. The store reads the files as the
+-- node does, and Bitcoin Cash Node (29.2) does not know the file: it
+-- writes and reads its files unmasked whatever lies in the folder. If a
+-- later Bitcoin Cash Node adopts the key, every read fails its check of a
+-- hash or of a checksum, loudly, and this is the place to change.
+--
+-- Nothing in the folder is written, cut, removed or locked, now or later:
+-- a t'BlockReader' cannot. No file is opened yet: a file is opened the
+-- first time that it is read, so the files that the node makes later are
+-- read as well as those that it had. The folder is the one that
+-- "Haskoin.Store.Node.Locate" checked to be the node's.
+openNodeReader :: Network -> FilePath -> IO (Either OpenError BlockReader)
+openNodeReader net dir = case diskMagic net of
+  Nothing -> pure (Left (NoDiskMagic net.name))
+  Just magic -> do
+    exists <- doesDirectoryExist dir
+    have <- doesFileExist file
+    case (exists, net.chain, have) of
+      (False, _, _) -> pure (Left (FolderMissing dir))
+      (True, BitcoinCash, _) -> Right <$> make magic noXorKey
+      (True, Bitcoin, False) -> pure (Left (KeyMissing dir))
+      (True, Bitcoin, True) ->
+        B.readFile file >>= either (pure . Left . BadKey . ((file <> ": ") <>)) (fmap Right . make magic) . xorKey
+  where
+    file = dir </> "xor.dat"
+    make magic key = do
+      descriptors <- newIORef Map.empty
+      -- the key masks nothing if it turns zeros into zeros
+      let masked = B.any (/= 0) (NodeFiles.unmask key 0 (B.replicate 8 0))
+      pure BlockReader {path = dir, network = net, magic, key, masked, descriptors}
+
+-- | Close every descriptor that the reads of records kept. The reader
+-- must not be used after.
+closeBlockReader :: BlockReader -> IO ()
+closeBlockReader r = readIORef r.descriptors >>= mapM_ closeFd . Map.elems
+
+-- | The numbers of the files of a kind in the folder, rising. An undo
+-- file has the number of its block file.
+fileNumbers :: BlockReader -> Kind -> IO [Int]
+fileNumbers r kind = sort . mapMaybe number <$> listDirectory r.path
+  where
+    number name = do
+      digits <- stripPrefix (prefix kind) =<< stripExtension "dat" name
+      guard (length digits >= 5 && all isDigit digits)
+      readMaybe digits
+
+-------------------------------------------------------------------------------
+-- A record at a known place
+-------------------------------------------------------------------------------
+
+-- | The block at a place, as the bytes of the network, unmasked, or
+-- 'Nothing' if the file does not have all of them. Its hash is not
+-- checked: the node can still be writing the last block of a file, and
+-- after a crash it writes other blocks over the newest ones, so the
+-- caller checks that the header has the hash of the block that it expects
+-- ("Haskoin.Store.Node.Shared").
+readBlockBytes :: BlockReader -> Place -> IO (Maybe ByteString)
+readBlockBytes r = readRecord r BlockFile 0
+
+-- | The undo data at a place, checked against its checksum and the hash
+-- of the parent of its block ('checkUndo'). 'Left' says why it is not:
+-- the file does not hold the whole record, or the checksum differs.
+readUndoData :: BlockReader -> Place -> BlockHash -> IO (Either String ByteString)
+readUndoData r place parent =
+  readRecord r UndoFile checksumSize place <&> \case
+    Just bytes -> checkUndo parent bytes
+    Nothing -> Left "the undo record is not whole in the file"
+
+-- | Bytes of an undo file at a place, unmasked, or 'Nothing' if the file
+-- does not have all of them: a part of an undo record, such as the coins
+-- of one transaction ("Haskoin.Store.Database.Bodies"). Nothing is
+-- checked: the checksum is over the whole record, and the caller checks
+-- what it reads.
+readUndoBytes :: BlockReader -> Place -> IO (Maybe ByteString)
+readUndoBytes r = readRecord r UndoFile 0
+
+-- | Bytes of the checksum that follows the undo data of a record.
+checksumSize :: Int
+checksumSize = 32
+
+-- | The bytes at a place of a file, and some more after them, unmasked,
+-- or 'Nothing' if the file does not hold them all. The size of the file
+-- is looked at first: see the head of the module.
+readRecord :: BlockReader -> Kind -> Int -> Place -> IO (Maybe ByteString)
+readRecord r kind more place = do
+  fd <- descriptor r kind place.file
+  size <- fromIntegral . fileSize <$> getFdStatus fd
+  if place.offset < 0 || place.size < 0 || place.offset + wanted > size
+    then pure Nothing
+    else do
+      bytes <- preadBytes fd place.offset wanted (unmasking r place.offset)
+      pure (if B.length bytes == wanted then Just bytes else Nothing)
+  where
+    wanted = place.size + more
+
+-- | What takes the mask off the bytes read at an offset, where they were
+-- read: no copy. Nothing for a key of zeros.
+unmasking :: BlockReader -> Int -> Ptr Word8 -> Int -> IO ()
+unmasking r offset buffer count = when r.masked (unmaskInPlace r.key offset buffer count)
+
+-- | The descriptor open for reading of a file, shared by every reader.
+-- Two readers that open it at once keep one, and the other closes its own.
+descriptor :: BlockReader -> Kind -> Int -> IO Fd
+descriptor r kind n =
+  Map.lookup (kind, n) <$> readIORef r.descriptors >>= \case
+    Just fd -> pure fd
+    Nothing -> do
+      fd <- openFd (r.path </> fileName kind n) ReadOnly defaultFileFlags
+      (kept, extra) <- atomicModifyIORef' r.descriptors $ \m -> case Map.lookup (kind, n) m of
+        Just other -> (m, (other, Just fd))
+        Nothing -> (Map.insert (kind, n) fd m, (fd, Nothing))
+      mapM_ closeFd extra
+      pure kept
+
+-------------------------------------------------------------------------------
+-- A walk of a whole file
+-------------------------------------------------------------------------------
+
+-- | Opens a file of the folder for reading and runs an action on it, then
+-- closes it. The bytes that the action reads are those of the disk, still
+-- masked: the walks of "Haskoin.Store.NodeFiles" take the key themselves.
+--
+-- The file is opened anew, and not through a kept descriptor: see the
+-- head of the module. It is read through its descriptor, and not through
+-- a 'System.IO.Handle': a walk reads about 100 bytes at each of a million
+-- places, and a handle makes a new buffer of 2 kB or more at each place.
+withNodeFile :: BlockReader -> Kind -> Int -> (File IO -> IO a) -> IO a
+withNodeFile r kind number action =
+  bracket (openFd (r.path </> fileName kind number) ReadOnly defaultFileFlags) closeFd $ \fd ->
+    action
+      File
+        { size = fromIntegral . fileSize <$> getFdStatus fd,
+          range = \offset count -> preadBytes fd offset count (\_ _ -> pure ())
+        }
+
+-------------------------------------------------------------------------------
+-- The system
+-------------------------------------------------------------------------------
+
+foreign import capi safe "unistd.h pread"
+  c_pread :: CInt -> Ptr Word8 -> CSize -> COff -> IO CSsize
+
+-- | At most so many bytes of a file from an offset: fewer at its end, and
+-- none past it or for a negative offset. The last argument is run on the
+-- bytes read, in the buffer, before it is given out.
+preadBytes :: Fd -> Int -> Int -> (Ptr Word8 -> Int -> IO ()) -> IO ByteString
+preadBytes (Fd fd) offset count after
+  | count <= 0 || offset < 0 = pure B.empty
+  | otherwise = createAndTrim count $ \buffer -> do
+      got <- go 0 buffer
+      after buffer got
+      pure got
+  where
+    -- A read may give fewer bytes than it was asked for before the end of
+    -- the file: only a read that gives none says that the file ends
+    go got buffer
+      | got == count = pure got
+      | otherwise = do
+          n <-
+            throwErrnoIfMinus1Retry "pread" $
+              c_pread fd (buffer `plusPtr` got) (fromIntegral (count - got)) (fromIntegral (offset + got))
+          if n == 0 then pure got else go (got + fromIntegral n) buffer
