@@ -5,6 +5,14 @@
 # chain, waits until it serves, then runs wrk against a fixed list of
 # endpoints and prints requests per second and latency percentiles for each.
 #
+# The chain is made up, and no node would take it: the server writes its
+# blocks to block files as a node writes them, with the writer of the
+# tests, and imports them with the import that a store runs for the blocks
+# of its node, then serves them through the store's own web server and
+# readers, which read those files as a node's, with no node behind it. /health answers 503 there: the blocks of the
+# made-up chain are years old, and a store whose last block is that old is
+# not healthy.
+#
 #   scripts/bench-web.sh [BLOCKS] [DURATION] [CONNECTIONS] [-- RTS flags]
 #
 # The server runs on CPUs 0-2 and wrk on CPU 3, so that they do not compete
@@ -18,6 +26,19 @@
 # Warp server fell from 53,000 to 8,600 requests per second when going from
 # 4 to 32 connections, with about ten context switches per request, while
 # -N1 served 84,000. Hence the default of 8 connections.
+#
+# Figures to compare with, from 2026-12-04 (branch haskoin-lite, two runs
+# of "scripts/bench-web.sh 1000 10s 8"; Valkey in Podman): 1,000 blocks of
+# eleven transactions, the best one of 3,017. Requests per second vary by
+# 10 to 20% from run to run; the CPU time per request does not.
+#
+#   block-txs (the block of 3,017)  47.5 req/s   47.6 ms of CPU a request
+#   the same for a block of 11     7,529 req/s   0.32 ms
+#   xpub-summary            3,306 and 3,606 req/s   0.57 and 0.54 ms
+#   addr-balance          13,902 and 16,494 req/s   0.150 and 0.147 ms
+#
+# Figures from before 2026-11-14 are not comparable: the best block then
+# held eleven transactions, and the mempool was not in Redis.
 set -euo pipefail
 
 BLOCKS=${1:-1000}

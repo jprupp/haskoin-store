@@ -12,7 +12,7 @@
 -- ("Haskoin.Store.Web.Admission"), cut by a quarter when the cores do not
 -- keep up and raised while they have room, as TCP CUBIC does with its
 -- window.
--- @docs/congestion-control.md@ explains the signal and the controller for a
+-- @docs\/congestion-control.md@ explains the signal and the controller for a
 -- reader new to congestion control.
 --
 -- No fixed number is right. A request that waits for RocksDB on the disk
@@ -26,8 +26,10 @@
 -- = The signal: how late a thread that the network woke runs
 --
 -- A probe on each capability waits for a bell, rung every 10 ms from
--- outside GHC, the way a connection waits for its socket, and notes how
--- late it ran ('withProbes'). GHC's manager of input and output wakes it,
+-- outside GHC while long requests run (none rings while none does:
+-- "Haskoin.Store.Web.Admission" starts the probes at the first), the
+-- way a connection waits for its socket, and notes how late it ran
+-- ('withProbes'). GHC's manager of input and output wakes it,
 -- and it goes to the back of its capability's queue of threads that are
 -- ready, each of which runs for up to GHC's timeslice of 20 ms; when the
 -- manager itself is in that queue rather than waiting in epoll, its turn
@@ -106,14 +108,14 @@
 -- The target cannot be much lower than GHC's timeslice: a thread that
 -- wakes behind one other that computes waits up to 20 ms, which is normal
 -- scheduling and not congestion. Measured with requests that compute, on
--- four cores (@bench/Admission.hs@), a target of 10 ms held the limit at
+-- four cores (@bench\/Admission.hs@), a target of 10 ms held the limit at
 -- the floor, where the probes still read 17 ms; 50 ms let a light request
 -- wait 83 ms at the 99th percentile, where 25 ms had it at 53.
 --
 -- = Not done here
 --
--- * The requests for one thing by its key (@Short@, in
---   "Haskoin.Store.Web.Router") are not limited, and are answered before
+-- * The requests for one thing by its key (@Short@, a t'Haskoin.Store.Web.Cost')
+--   are not limited, and are answered before
 --   the long ones. The same control could hold them too, with a limit of
 --   their own.
 --
@@ -134,6 +136,7 @@ module Haskoin.Store.Web.Congestion
     -- * The probes
     Probe,
     withProbes,
+    nap,
     Delays (..),
     delays,
     lateness,
@@ -301,8 +304,8 @@ collectorTime =
     True -> return (fromIntegral . (.gc_elapsed_ns) <$> getRTSStats)
     False -> return (return 0)
 
--- | Microseconds that a probe sleeps: a hundred samples a second from each
--- capability, and a thread that wakes that often costs nothing to notice.
+-- | Microseconds that a probe sleeps while requests come: a hundred
+-- samples a second from each capability.
 nap :: Int
 nap = 10000
 
@@ -320,7 +323,7 @@ foreign import ccall safe "usleep" c_usleep :: CUInt -> IO CInt
 snooze :: Int -> IO ()
 snooze us = void (c_usleep (fromIntegral (max 0 (min 999999 us))))
 
--- | The bell of the probes, in C (@cbits/haskoin_store_probe.c@).
+-- | The bell of the probes, in C (@cbits\/haskoin_store_probe.c@).
 data Bell
 
 foreign import ccall unsafe "haskoin_probes_start"
@@ -358,6 +361,15 @@ foreign import ccall unsafe "close"
 -- sleep was: every timer of a program goes through one thread of GHC, its
 -- timer manager, which a busy capability can hold back, and a probe that
 -- used one would measure that.
+--
+-- The bell rings every 'nap', only while the action runs: the bell is gone
+-- after. A probe that wakes a hundred times a second was thought to cost
+-- nothing to notice. It costs a wake of GHC's manager of input and output,
+-- a turn of the probe and a read of the collector's statistics, on each
+-- capability: a store on regtest with no request and no transaction, with
+-- 24 capabilities, used 11 % of a core, and 1.4 % with the probes off
+-- (@--max-requests 0@). So the controller runs them only while long
+-- requests run ('Haskoin.Store.Web.Admission.regulate').
 withProbes :: ([Probe] -> IO a) -> IO a
 withProbes act = do
   n <- getNumCapabilities
@@ -365,11 +377,11 @@ withProbes act = do
   t <- nanos
   gc <- collectorTime
   g <- gc
-  ps <- replicateM n ((`Probe` gc) <$> newIORef (Wakes t g t []))
-  bracket (start n counted) stop $ \(bell, fds) ->
+  bracket (start n counted) stop $ \(bell, fds) -> do
+    ps <- replicateM n ((`Probe` gc) <$> newIORef (Wakes t g t []))
     let listening [] = act ps
         listening ((i, p, fd) : rest) = withAsyncOn i (listen bell i p fd) $ \_ -> listening rest
-     in listening (zip3 [0 ..] ps fds)
+    listening (zip3 [0 ..] ps fds)
   where
     start n counted = allocaArray n $ \arr -> do
       bell <- c_probesStart (fromIntegral n) (fromIntegral nap) (if counted then 1 else 0) arr
@@ -398,7 +410,7 @@ withProbes act = do
            in (Wakes t g t (sample : w.samples), ())
 
 -- | Microseconds late, at the given time, of a probe that last ran at the
--- other; zero or less is not late.
+-- first time, with a bell every 'nap'; zero or less is not late.
 overdue :: Int -> Int -> Int
 overdue slept t = (t - slept) `div` 1000 - nap
 

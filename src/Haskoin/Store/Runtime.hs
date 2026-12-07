@@ -25,6 +25,14 @@
 --
 -- The statistics come as totals since the start, and are sent as what
 -- changed in the second: counters, which StatsD sums and turns into rates.
+--
+-- The live heap (@rts.live_bytes@) is that of the major collections only,
+-- the mean of those of the second, and stays as it was in a second
+-- without one. GHC's figure for the last collection
+-- (@gcdetails_live_bytes@) counts, after a minor collection, the whole
+-- old generation as live, its garbage too: a quiet store collects its
+-- old generation seldom, and that figure then said 1.2 GB where 13 MB
+-- were live.
 -- The last collection's details would have given a pause time for each
 -- collection; read once a second, they would have shown one collection in
 -- hundreds, and not the longest. The mean pause of the second is sent
@@ -37,7 +45,7 @@ where
 import Control.Concurrent (threadDelay)
 import Control.Monad (forever, unless)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats, getRTSStatsEnabled)
-import Haskoin.Node (Logger, logInfo)
+import Haskoin.Store.Log (Logger, logInfo)
 import System.Metrics.StatsD
   ( StatCounter,
     StatGauge,
@@ -102,7 +110,7 @@ runtimeMetrics logger stats = do
 report :: Metrics -> RTSStats -> RTSStats -> IO ()
 report m before now = do
   add m.gcs collections
-  add m.majorGcs (delta (.major_gcs))
+  add m.majorGcs majors
   add m.paused (micros (.gc_elapsed_ns))
   setGauge m.pauseMean (if collections > 0 then micros (.gc_elapsed_ns) `div` collections else 0)
   setGauge m.pausePercent (if wall > 0 then 100 * delta (.gc_elapsed_ns) `div` wall else 0)
@@ -110,7 +118,9 @@ report m before now = do
   add m.syncs (micros (.nonmoving_gc_sync_elapsed_ns))
   add m.marking (micros (.nonmoving_gc_elapsed_ns))
   add m.allocated (delta (.allocated_bytes))
-  setGauge m.live (fromIntegral now.gc.gcdetails_live_bytes)
+  -- the live heap of the major collections of the second: unchanged
+  -- in a second without one
+  unless (majors <= 0) (setGauge m.live (delta (.cumulative_live_bytes) `div` majors))
   setGauge m.heap (fromIntegral now.gc.gcdetails_mem_in_use_bytes)
   where
     delta :: (Integral a) => (RTSStats -> a) -> Int
@@ -118,6 +128,7 @@ report m before now = do
     micros :: (Integral a) => (RTSStats -> a) -> Int
     micros f = delta f `div` 1000
     collections = delta (.gcs)
+    majors = delta (.major_gcs)
     wall = delta (.elapsed_ns)
     -- a counter that did not move is not sent
     add c n = unless (n <= 0) (incrementCounter c n)

@@ -1,22 +1,43 @@
 -- | Load-test server for the web API.
 --
--- Syncs a synthetic regtest chain from an in-process mock peer into a fresh
--- database, then serves the web API on it until killed, so that a load
--- generator such as wrk can be pointed at it. See @scripts/bench-web.sh@.
+-- Imports a synthetic regtest chain into a fresh database, then serves the
+-- web API on it until killed, so that a load generator such as wrk can be
+-- pointed at it. See @scripts/bench-web.sh@.
+--
+-- The chain is made up: its blocks have no work and its transactions no
+-- signatures, so no node would take it, and the store, which follows a
+-- node, cannot be given it as it runs. The server writes each block to
+-- block files as a node writes them, with the writer of the tests
+-- ("Haskoin.Store.Integration.BlockWriter": the store itself writes no
+-- block file), and imports it with the places of its records, with the
+-- import that the follower of a store runs
+-- ('Haskoin.Store.Logic.importBlockAt'). It serves through a t'Store'
+-- that it puts together from the parts that 'Haskoin.Store.withStore'
+-- starts: the same database, the same reader of the node's block files,
+-- member of the fleet and its events, with a node whose health is always
+-- up. A request goes through the same web server and the same
+-- readers as in a store that follows a node. The genesis block is not in
+-- the files, and its raw block is not served.
 --
 -- > haskoin-store-bench PORT BLOCKS [REDIS_URL]
 --
--- Five other things are measured without a server: @haskoin-store-bench
+-- Nine other things are measured without a server: @haskoin-store-bench
 -- micro@ times the pure functions that encode a response,
+-- @haskoin-store-bench bootstrap@ the bootstrap of an empty database, step
+-- by step ("Bootstrap"),
 -- @haskoin-store-bench import@ the import of full blocks ("Import"),
+-- @haskoin-store-bench catchup@ the import of a chain of heavy blocks from
+-- a node's files, as the follower takes them in ("Catchup"),
 -- @haskoin-store-bench merge@ what the merge records of those blocks cost
 -- the readers of the database ("Merge"), @haskoin-store-bench
 -- admission@ how the limit on long requests behaves under load
--- ("Admission"), and @haskoin-store-bench decide@ what the move of the
--- fleet tip over a block costs to decide ("Decide").
+-- ("Admission"), @haskoin-store-bench rawblock@ a raw block from the node's block files
+-- ("RawBlock"), @haskoin-store-bench xpub-page@
+-- what a page of a cached xpub costs Redis ("XPubPage"), and
+-- @haskoin-store-bench pool-reads@ what the shared mempool costs to fill,
+-- to move over a block and to read ("PoolReads").
 --
--- Set @BENCH_LOG=1@ to print the log of the store, such as to see why it
--- does not sync.
+-- Set @BENCH_LOG=1@ to print the log of the store.
 --
 -- Every block holds a coinbase and ten transactions. The coinbase and one
 -- output of each transaction pay the "hot" address, so it gains eleven
@@ -26,8 +47,9 @@
 -- also holds 3,000 transactions that spend outputs of the hot address.
 --
 -- While it serves, the server reads commands from its standard input, each
--- of which mines blocks on its chain and announces them, to measure how
--- the store keeps up with what comes after the xpub is cached:
+-- of which mines blocks on its chain and imports them, as the store
+-- imports what its node announces, to measure how the store keeps up
+-- with what comes after the xpub is cached:
 --
 -- * @idle N@: N blocks with nothing but their coinbase, which touch no
 --   address of the xpub;
@@ -38,47 +60,63 @@
 --   brings it in.
 --
 -- It prints @mined H@ with the height of the last block once it has
--- announced them.
+-- imported them.
 module Main (main) where
 
 import Admission (admissionBench)
-import Conduit
-import Control.Applicative ((<|>))
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
+import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (evaluate)
-import Control.Monad (forM_, forever, unless)
+import Control.Exception (bracket, evaluate)
+import Control.Monad (forM_, unless)
 import Data.Aeson (toEncoding)
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.Default (def)
-import Data.HashMap.Strict qualified as HashMap
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (find)
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
-import Data.Serialize (decode, encode, runGet, runPut)
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Serialize (decode, encode)
+import Data.Streaming.Network (bindPortTCP)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Vector qualified as V
 import Data.Word (Word32)
-import Decide (decideBench)
 import GHC.Clock (getMonotonicTimeNSec)
 import Haskoin
-import Haskoin.Node
-import Haskoin.Node.Address (peerHostAddress)
 import Haskoin.Store
+import Haskoin.Store.BlockNode qualified as Store
+import Haskoin.Store.Common (childKey)
 import Haskoin.Store.Database.Query qualified as Q
+import Haskoin.Store.Fleet.Member (noteBest)
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import Haskoin.Store.Integration.Work (mineHeader)
+import Haskoin.Store.Log (LogLevel (..), Logger (..), withLogger)
+import Haskoin.Store.Integration.BlockWriter (maxBlockFileSize, newChainWriter, writeChainBlock)
+import Haskoin.Store.Logic (importBlockAt, initBest)
+import Haskoin.Store.Node.Locate (SharedFolder (..))
+import Haskoin.Store.Manager.Fleet (connectDB, storeMember, withFleetEvents, withStalls, withStoreFleet)
+import Haskoin.Store.Database.Writer (runWriterReport)
+import Haskoin.Store.Startup (connectRedis)
+import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..))
+import Haskoin.Bitcoind.Zmq (Topic (..))
+import Haskoin.Store.Node.Link (LinkConfig (..), newNodeLink)
+import Data.List.NonEmpty qualified as NonEmpty
+import Bootstrap (bootstrapBench)
+import Catchup (catchupBench)
 import Import (importBench)
 import Merge (mergeBench)
-import NQE
-import Network.Socket (SockAddr (..))
+import NQE (publish, withPublisher)
+import Network.Socket (close)
+import PoolReads (poolReadsBench)
+import RawBlock (rawBlockBench)
+import XPubPage (xpubPageBench)
 import System.Environment (getArgs, lookupEnv)
+import System.FilePath ((</>))
 import System.IO (hFlush, isEOF, stdout)
-import System.Random (randomIO)
 
 main :: IO ()
 main = do
@@ -86,9 +124,13 @@ main = do
   case args of
     ["micro"] -> micro
     "import" : more -> importBench more
+    "catchup" : more -> catchupBench more
+    "bootstrap" : more -> bootstrapBench more
     "merge" : more -> mergeBench more
     "admission" : more -> admissionBench more
-    "decide" : more -> decideBench more
+    "rawblock" : more -> rawBlockBench more
+    "xpub-page" : more -> xpubPageBench more
+    "pool-reads" : more -> poolReadsBench more
     _ -> server args
 
 server :: [String] -> IO ()
@@ -100,53 +142,130 @@ server args = do
   withSystemTempDirectory "haskoin-store-bench-" $ \dir -> do
     let net = bchRegTest
         blocks = chain net nblocks
-    mock <- Mock <$> newTVarIO [] <*> newTVarIO []
     logged <- maybe False (`notElem` ["", "0"]) <$> lookupEnv "BENCH_LOG"
-    -- MAX_REQUESTS and MIN_REQUESTS: the ceiling and floor of the limit on
-    -- the long requests answered at once; no limit by default.
-    -- TARGET_DELAY: the scheduler's delay, in milliseconds, over which the
-    -- limit comes down; the store's default otherwise.
+    -- MAX_REQUESTS: the ceiling of the limit on the long requests answered
+    -- at once, whose other inputs are the store's; no limit by default
     capped <- maybe 0 read <$> lookupEnv "MAX_REQUESTS"
-    floored <- maybe 1 read <$> lookupEnv "MIN_REQUESTS"
-    delay <- maybe (def :: WebLimits).targetDelay read <$> lookupEnv "TARGET_DELAY"
-    -- BLOCK_CACHE_MB and WRITE_BUFFER_MB: RocksDB's block cache and write
-    -- buffer, for a store whose reads go to the disk; 1024 MB and RocksDB's
-    -- default otherwise
+    -- BLOCK_CACHE_MB: RocksDB's block cache, for a store whose reads go to
+    -- the disk; 1024 MB otherwise
     cache <- maybe 1024 read <$> lookupEnv "BLOCK_CACHE_MB"
-    buffer <- fmap read <$> lookupEnv "WRITE_BUFFER_MB"
     let withLog f = if logged then withLogger LevelDebug f else f quiet
-    withLog $ \logger -> withStore (storeConfig net dir redis blocks mock logger cache buffer) $ \store -> do
-      withSubscription store.pub $ \sub -> waitHeight store sub nblocks
-      T.putStrLn $ "hot address: " <> addrText net hotAddr
-      T.putStrLn $ "xpub: " <> xPubExport net benchXPub
-      T.putStrLn $ "xpub address: " <> addrText net (xpubAddr 0 0)
-      bh <- Q.getBestBlock store.db
-      T.putStrLn $ "best block: " <> maybe "" blockHashToHex bh
-      putStrLn $ "serving on port " <> show port
-      hFlush stdout
-      let limits = def {maxRequests = capped, minRequests = floored, targetDelay = delay}
-      -- with BENCH_LOG=1 the web server logs each request too
-      withAsync (commands net blocks mock) $ \_ ->
-        runWeb ((webConfig store port) {limits = limits, logger = if logged then logger else quiet} :: WebConfig)
+    withLog $ \logger ->
+      benchStore (dir </> "blocks") (storeConfig net (dir </> "db") redis logger cache) $ \store add -> do
+        mapM_ add blocks
+        T.putStrLn $ "hot address: " <> addrText net hotAddr
+        T.putStrLn $ "xpub: " <> xPubExport net benchXPub
+        T.putStrLn $ "xpub address: " <> addrText net (xpubAddr 0 0)
+        bh <- Q.getBestBlock store.db
+        T.putStrLn $ "best block: " <> maybe "" blockHashToHex bh
+        putStrLn $ "serving on port " <> show port
+        hFlush stdout
+        let limits = def {maxRequests = capped}
+        -- with BENCH_LOG=1 the web server logs each request too
+        withAsync (commands blocks add) $ \_ ->
+          bracket (bindPortTCP port "127.0.0.1") close $
+            runWebSocket
+              ((webConfig store port) {limits = limits, logger = if logged then logger else quiet} :: WebConfig)
 
--- | What the mock peers share: the blocks mined after the chain, oldest
--- first, and where to announce new ones.
-data Mock = Mock
-  { extra :: !(TVar [Block]),
-    peers :: !(TVar [Mailbox ByteString])
-  }
+-- | A link to a node that is not there, for the member of the fleet
+-- ('storeMember'), which asks a node for the work of a block: the
+-- benchmark has none, so each call fails at once and the member hears
+-- nothing from it.
+noNode :: StoreConfig -> FilePath -> LinkConfig
+noNode cfg folder =
+  LinkConfig
+    { net = cfg.net,
+      rpc =
+        RpcConfig
+          { endpoint = UnixEndpoint (folder </> "no-node.sock"),
+            credentials = CookieFile (folder </> "no-cookie")
+          },
+      zmq = NonEmpty.singleton (UnixEndpoint (folder </> "no-zmq.sock"), [HashBlock]),
+      rpcWait = 1000000,
+      rpcServerTimeout = 1000000,
+      logger = cfg.logger
+    }
+
+-- | The store of the benchmark, with a way to import a block of the chain
+-- after its best block: the parts that 'withStore' starts, but the node
+-- and its follower, with a node whose health is always up (see the head
+-- of the module). A block is written to the block files of the folder
+-- given, which the store reads as a node's, and imported with its places;
+-- it is then the best block of the store, of its member of the fleet and
+-- of its events, as one that the follower imports.
+benchStore :: FilePath -> StoreConfig -> (Store -> (Block -> IO ()) -> IO a) -> IO a
+benchStore folder cfg action = do
+  redis <- mapM connectRedis cfg.redis
+  writer <- newChainWriter cfg.net folder maxBlockFileSize
+  connectDB cfg SharedFolder {blocks = folder, index = folder </> "index"} $ \db ->
+    withStalls cfg db $ \writes ->
+      withPublisher $ \pub -> do
+        lk <- newNodeLink (noNode cfg folder)
+        member <- storeMember cfg lk redis db
+        _ <- runWriterReport cfg.net db cfg.logger initBest
+        own <-
+          Q.getBestBlock db
+            >>= maybe (fail "The database has no best block") (Q.getBlock db)
+            >>= maybe (fail "The database lacks its best block") (\bd -> return (ChainHeader bd.header bd.height))
+        heard <- newTVarIO (own, fromIntegral own.header.timestamp)
+        let add b = do
+              best <-
+                Q.getBestBlock db
+                  >>= maybe (fail "The database has no best block") (Q.getBlock db)
+                  >>= maybe (fail "The database lacks its best block") return
+              let node = Store.BlockNode b.header (best.height + 1) (best.work + Store.headerWork b.header)
+                  h = headerHash b.header
+              places <- writeChainBlock writer node.height b
+              _ <- runWriterReport cfg.net db cfg.logger (\w -> importBlockAt w b node places)
+              atomically (writeTVar heard (ChainHeader b.header node.height, fromIntegral b.header.timestamp))
+              forM_ member (`noteBest` h)
+              publish (StoreBestBlock h) pub
+        withStoreFleet member . withFleetEvents cfg pub member $ \events ->
+          action
+            Store
+              { db,
+                fleet = member,
+                events,
+                pub,
+                net = cfg.net,
+                writes,
+                nodeHealth = alwaysWell heard,
+                mirror = Nothing
+              }
+            add
+
+-- | The health of a node that is always up, which the store follows, and
+-- whose mempool the store has.
+--
+-- Its best block is the store's own, heard as each block is imported:
+-- the benchmark's member takes its turns, and the age of the best block
+-- is that of its time.
+alwaysWell :: TVar (ChainHeader, Int64) -> HealthReads
+alwaysWell heard =
+  HealthReads
+    { node =
+        return
+          NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False, reorganising = False},
+      mempool =
+        return MirrorHealth {dirty = False, known = 0, held = 0, synced = True, primed = True, refilling = False},
+      pending = return 0,
+      asked = return (),
+      nodeBest = Just <$> readTVar heard,
+      reorganising = return False,
+      walkedFrom = return Nothing
+    }
 
 -- | Mine the blocks that the commands on the standard input ask for, on top
--- of the chain and of those mined before, and announce them to every peer.
-commands :: Network -> [Block] -> Mock -> IO ()
-commands net blocks mock = loop
+-- of the chain and of those mined before, and import them.
+commands :: [Block] -> (Block -> IO ()) -> IO ()
+commands blocks add = newIORef [] >>= loop
   where
-    loop =
+    loop mined =
       isEOF >>= \case
         True -> return ()
         False -> do
           ws <- words <$> getLine
-          more <- readTVarIO mock.extra
+          more <- readIORef mined
           let tip = last (blocks <> more)
               h0 = length blocks + length more
               new = case ws of
@@ -155,16 +274,14 @@ commands net blocks mock = loop
                 ["addr", m, i] -> grow tip (h0 + 1) [\h -> [toAddr (read m) (read i) (txHash (coinbase (h - 1)))]]
                 _ -> []
           unless (null new) $ do
-            atomically $ modifyTVar' mock.extra (<> new)
-            ps <- readTVarIO mock.peers
-            let announce = MHeaders (Headers [(b.header, VarInt (fromIntegral (length b.txs))) | b <- new])
-            forM_ ps $ \s -> runPut (putMessage net announce) `send` s
+            modifyIORef' mined (<> new)
+            mapM_ add new
             putStrLn ("mined " <> show (h0 + length new))
             hFlush stdout
-          loop
+          loop mined
     grow _ _ [] = []
     grow parent h (f : fs) =
-      let b = mine net parent.header (coinbase h : f h)
+      let b = mine parent.header (coinbase h : f h)
        in b : grow b (h + 1) fs
     toAddr m i cb =
       Tx
@@ -177,60 +294,22 @@ commands net blocks mock = loop
 addrText :: Network -> Address -> T.Text
 addrText net = fromMaybe (error "address") . addrToText net
 
-waitHeight :: Store -> Inbox StoreEvent -> Int -> IO ()
-waitHeight store sub n = do
-  h <-
-    Q.getBestBlock store.db >>= \case
-      Nothing -> return 0
-      Just bh -> maybe 0 (.height) <$> Q.getBlock store.db bh
-  unless (fromIntegral h >= n) $ do
-    _ <- receiveMatch sub $ \case
-      StoreBestBlock b -> Just b
-      _ -> Nothing
-    waitHeight store sub n
-
--- | The store of the benchmark, with the megabytes of its block cache and
--- of its write buffer, if not RocksDB's default.
-storeConfig ::
-  Network -> FilePath -> Maybe String -> [Block] -> Mock -> Logger -> Int -> Maybe Int -> StoreConfig
-storeConfig net dir redis blocks mock logger cache buffer =
+-- | The store of the benchmark, with the megabytes of its block cache.
+storeConfig :: Network -> FilePath -> Maybe String -> Logger -> Int -> StoreConfig
+storeConfig net dir redis logger cache =
   StoreConfig
-    { maxPeers = 20,
-      -- the mock peer, which lives in memory ('mockPeer'), by a name: a Unix
-      -- socket, so that no address or port of the machine is named
-      initPeers = ["unix:mock-peer"],
-      peerPermissions = mempty,
-      foreignPeers = False,
-      discover = False,
-      db = dir,
+    { db = dir,
       net = net,
       redis = redis,
       gap = 32,
-      initGap = 20,
-      redisMaxXPubs = 10000,
+      redisMaxXPubBytes = 2048 * 1048576,
       xpubs = defaultXPubConfig,
-      blockWindow = 64,
-      mempoolTimeout = 14,
-      peerTimeout = 60,
-      blockStall = 10,
-      blockPing = 5,
-      mempoolWait = 20,
-      maxPeerLife = 48 * 3600,
-      connect = mockPeer blocks mock net ad,
-      nodePeerRpc = Nothing,
-      nodePeerRpcSocket = Nothing,
-      nodePeerZmq = Nothing,
+      clocks = defaultClocks,
+      follow = Nothing,
       stats = Nothing,
-      bloom = True,
-      maxOpenFiles = Nothing,
-      writeBufferSize = (* (1024 * 1024)) <$> buffer,
-      maxWalSize = Nothing,
-      backgroundJobs = Nothing,
       blockCache = Just (cache * 1024 * 1024),
       logger = logger
     }
-  where
-    ad = NetworkAddress nodeNetwork (sockToHostAddress (SockAddrInet 0 0))
 
 quiet :: Logger
 quiet = Logger {level = LevelError, source = "", push = \_ -> return ()}
@@ -242,22 +321,18 @@ webConfig store port =
       port = port,
       store = store,
       maxLaggingBlocks = 1000000,
-      maxPendingTxs = 1000000,
-      minPeers = 0,
       limits = def,
       version = "bench",
       stats = Nothing,
-      tickerRefresh = 90 * 1000 * 1000,
       tickerURL = "",
       priceHistoryURL = "",
       noBlockchainInfo = False,
-      healthCheckInterval = 30,
       accessLog = False,
       tls = Nothing,
       nodeRpc = Nothing,
-      nodeRpcSocket = Nothing,
-      nodeZmq = Nothing,
-      logger = quiet
+      idleTimeout = 30,
+      logger = quiet,
+      wrapReads = return
     }
 
 ---------------------
@@ -265,10 +340,10 @@ webConfig store port =
 ---------------------
 
 benchXPub :: XPubKey
-benchXPub = deriveXPubKey (makeXPrvKey "haskoin-store benchmark seed")
+benchXPub = deriveXPubKey (either error id (makeXPrvKey "haskoin-store benchmark seed"))
 
-xpubAddr :: KeyIndex -> KeyIndex -> Address
-xpubAddr m i = fst (deriveAddr (pubSubKey benchXPub m) i)
+xpubAddr :: Word32 -> Word32 -> Address
+xpubAddr m i = maybe (error "No child key") xPubAddr (childKey benchXPub m >>= (`childKey` i))
 
 hotAddr :: Address
 hotAddr = pubKeyAddr (derivePublicKey (wrapSecKey True key))
@@ -294,7 +369,7 @@ chain net n = go 1 net.genesisHeader
       | h > n = []
       | otherwise =
           let extra = if h == n && n >= 400 then wide else []
-              block = mine net parent (coinbase h : regular h <> extra)
+              block = mine parent (coinbase h : regular h <> extra)
            in block : go (h + 1) block.header
     -- the outputs to the hot address of the transactions of blocks 2 to
     -- 335, nine a block, each spent by a transaction of its own
@@ -329,14 +404,12 @@ spends h cb =
               0
    in t1 : map tk [0 .. 8]
 
-mine :: Network -> BlockHeader -> [Tx] -> Block
-mine net parent txs = Block header txs
+mine :: BlockHeader -> [Tx] -> Block
+mine parent txs = Block header txs
   where
     merkle = either error id (buildMerkleRoot (map txHash txs))
     candidate = BlockHeader 0x20000000 (headerHash parent) merkle (parent.timestamp + 600) parent.bits
-    header =
-      fromMaybe (error "no nonce") $
-        find (isValidPOW net) (map candidate [0 ..])
+    header = mineHeader candidate
 
 -----------------------
 -- Microbenchmarks --
@@ -370,7 +443,7 @@ micro = do
   _ <- evaluate (force (tds, tdbytes, ts, addrs))
   bench "addrToText cashaddr" (addrToText net . pick addrs)
   bench "addrToText base58" (addrToText btc . pick addrs)
-  bench "Address JSON (cashaddr)" (encodingToLazyByteString . marshalEncoding net . pick addrs)
+  bench "Address JSON (cashaddr)" (fmap encodingToLazyByteString . addrToEncoding net . pick addrs)
   bench "txHash" (txHash . pick txs)
   bench "TxData decode" (\i -> either error id (decode (pick tdbytes i)) :: TxData)
   bench "toTransaction" (toTransaction net . pick tds)
@@ -392,60 +465,3 @@ micro = do
       go 0
       t1 <- getMonotonicTimeNSec
       putStrLn $ name <> ": " <> show (fromIntegral (t1 - t0) / fromIntegral n / 1000 :: Double) <> " us"
-
----------------
--- Mock peer --
----------------
-
-mockPeer :: [Block] -> Mock -> Network -> NetworkAddress -> SockAddr -> WithConnection
-mockPeer blocks mock net ad sa f = do
-  r <- newInbox
-  s <- newInbox
-  let s' = inboxToMailbox s
-  atomically $ modifyTVar' mock.peers (s' :)
-  withAsync (go r s') $ \_ -> do
-    let o = conduitMailbox r
-        i = repeatMC (receive s)
-    f (Conduits i o) :: IO ()
-  where
-    heights = HashMap.fromList (zip (map (headerHash . (.header)) blocks) [1 :: Int ..])
-    byHash = HashMap.fromList [(headerHash b.header, b) | b <- blocks]
-    go :: Inbox ByteString -> Mailbox ByteString -> IO ()
-    go r s = do
-      nonce <- randomIO
-      now <- round <$> getPOSIXTime
-      let rmt = NetworkAddress 0 (peerHostAddress sa)
-          ver = buildVersion net nonce 0 ad rmt now
-      runPut (putMessage net (MVersion ver)) `send` s
-      runConduit $
-        repeatMC (receive r)
-          .| inc
-          .| concatMapMC (liftIO . react)
-          .| mapC (runPut . putMessage net)
-          .| conduitMailbox s
-    inc = forever $ do
-      x <- takeCE 24 .| foldC
-      case decode x of
-        Left _ -> error "mock peer: bad message header"
-        Right (MessageHeader _ _ len _) -> do
-          y <- takeCE (fromIntegral len) .| foldC
-          case runGet (getMessage net) (x <> y) of
-            Right m -> yield m
-            Left e -> error ("mock peer: " <> e)
-    -- the blocks mined after the chain are few: they are looked up in a list
-    react :: Message -> IO [Message]
-    react (MPing (Ping n)) = return [MPong (Pong n)]
-    react (MVersion _) = return [MVerAck]
-    react (MGetHeaders (GetHeaders _ locator _)) = do
-      more <- atomically (readTVar mock.extra)
-      let later = HashMap.fromList (zip (map (headerHash . (.header)) more) [length blocks + 1 ..])
-          at l = HashMap.lookup l heights <|> HashMap.lookup l later
-          start = fromMaybe 0 (listToMaybe (mapMaybe at locator))
-          hdr :: Block -> (BlockHeader, VarInt)
-          hdr b = (b.header, VarInt (fromIntegral (length b.txs)))
-      return [MHeaders (Headers (map hdr (take 2000 (drop start (blocks <> more)))))]
-    react (MGetData (GetData ivs)) = do
-      more <- atomically (readTVar mock.extra)
-      let found h = HashMap.lookup h byHash <|> find ((== h) . headerHash . (.header)) more
-      return [MBlock b | InvVector InvBlock h <- ivs, Just b <- [found (BlockHash h)]]
-    react _ = return []

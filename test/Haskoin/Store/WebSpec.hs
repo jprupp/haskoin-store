@@ -1,30 +1,94 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE RecordWildCards #-}
 module Haskoin.Store.WebSpec (spec) where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (ErrorCall (..), throwIO, try)
-import Data.Aeson qualified as A
-import Data.Aeson.KeyMap qualified as KeyMap
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryReadMVar)
+import Control.Concurrent.Async (withAsync)
+import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Exception (ErrorCall (..), finally, throwIO, try)
+import Control.Monad (forM_, forever, void, when)
 import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as C
+import Data.ByteString.Lazy qualified as BL
 import Data.Either (isLeft)
-import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Maybe (fromJust)
+import Data.ByteString.Builder (Builder)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List qualified as L
+import Data.Maybe (fromJust, listToMaybe)
+import Data.String (fromString)
 import Data.Text qualified as T
+import Haskoin.Store.Follower (describeChecking)
 import Data.Text.Encoding (decodeUtf8)
-import Haskoin (Tx (..), bch, btc, decodeHex, txHash, txHashToHex)
-import Haskoin.Node (LogLevel (..), Logger (..))
-import Haskoin.Store.Data
-  ( BlockHealth (..),
-    CountHealth (..),
-    HealthCheck (..),
-    MaxHealth (..),
-    TimeHealth (..),
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
+import Haskoin
+  ( Address (..),
+    Network (..),
+    Tx (..),
+    addrToText,
+    allNets,
+    bch,
+    bchRegTest,
+    bchTest3,
+    bchTest4,
+    btc,
+    btcRegTest,
+    btcTest4,
+    decodeHex,
+    ripemd160,
+    txHash,
+    txHashToHex,
   )
-import Haskoin.Store.Web (ailments, decodeTxBody, logIt)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Data
+  ( BlocksHealth (..),
+    Check (..),
+    CheckStatus (..),
+    DatabaseHealth (..),
+    DatabaseWrites (..),
+    FleetHealth (..),
+    Health (..),
+    MempoolHealth (..),
+    NodeHealth (..),
+    PriceHealth (..),
+    PriceService (..),
+    ServiceHealth (..),
+    blocksCheck,
+    checkType,
+  )
+import Haskoin.Store.Web
+  ( AfterMove (..),
+    untilBodyEnds,
+    afterMove,
+    ageDeadline,
+    ailments,
+    dateNow,
+    logIt,
+    newDated,
+    onChange,
+    rerunOn,
+    shortBalNetwork,
+  )
+import Haskoin.Store.Web.Health (HealthReport (..), reportHealth)
+import Haskoin.Store.Web.State (priceAges, priceOutcome)
+import Haskoin.Store.Api (ApiLimits (..), storeOpenApi)
+import Haskoin.Store.Api.Transactions (postTx)
+import Haskoin.Store.WebCommon (PostTx (..))
+import Warpy.Endpoint qualified as Warpy
+import Warpy.Request qualified as Warpy
+import Warpy.Tree (toYaml)
+import Data.Aeson (Value (..), toJSON)
+import Data.Int (Int64)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Network.HTTP.Types (status200, status404, status500, status503)
-import Network.Wai (Request (..), defaultRequest, responseLBS)
+import Network.Wai (Request (..), Response, defaultRequest, responseLBS, responseStream, responseToStream)
 import Network.Wai.Internal (ResponseReceived (..))
 import System.Log.FastLogger (fromLogStr)
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (choose, forAll)
 
 -- | A transaction written by hand, in the format without witness. It has
 -- version 1, one input that spends output 0 of transaction aa..aa with an
@@ -75,26 +139,278 @@ loggedSending send access path status wait = do
 levels :: [T.Text] -> [T.Text]
 levels = map (T.takeWhile (`notElem` ['#', ']']) . T.drop 1)
 
--- | A health check that passes.
-well :: HealthCheck
+-- | A report of the checks of a store that passes, as the store reads
+-- it: its node passes its checks, and the store follows it.
+well :: HealthReport
 well =
-  HealthCheck
-    { blocks = BlockHealth {headers = 100, blocks = 100, max = 3},
-      lastBlock = TimeHealth {age = 60, max = 14400},
-      lastTx = TimeHealth {age = 5, max = 1800},
-      pendingTxs = MaxHealth {count = 0, max = 10000},
-      peers = CountHealth {count = 8, min = 1},
-      network = "btc",
-      version = "0",
-      time = 0,
-      redis = Nothing,
-      database = Nothing,
-      mempool = Nothing,
-      warnings = []
+  HealthReport
+    { service = ServiceHealth {version = "0", net = "btc", time = 0},
+      node = up,
+      blocks = blocksAged 60 14400,
+      database =
+        DatabaseHealth
+          { writes = Just WritesFlowing,
+            pendingCompaction = Just 0,
+            delayedWriteRate = Just 0,
+            compactions = Just 0,
+            flushes = Just 0,
+            memtables = Just 0,
+            size = Just 1000000,
+            liveData = Just 1000000,
+            errors = Just 0
+          },
+      mempool = poolOf True,
+      fleet = Just FleetHealth {rebuilding = False, keeper = True, conflict = False, behind = False},
+      prices = Nothing
     }
+
+-- | The blocks of a store at height 100 of its node, 100 too, with the age
+-- of the best header and its maximum.
+blocksAged :: Int64 -> Int64 -> BlocksHealth
+blocksAged age maxAge = BlocksHealth {headers = Just 100, blocks = 100, maxLag = 3, age, maxAge}
+
+-- | The mempool of a store, synced or not.
+poolOf :: Bool -> MempoolHealth
+poolOf synced =
+  MempoolHealth
+    { synced,
+      primed = True,
+      dirty = False,
+      known = 2,
+      held = 1,
+      pending = 0,
+      maxPending = 10000,
+      age = 5,
+      maxAge = 1800
+    }
+
+-- | The check of a type of an answer.
+checkOf :: T.Text -> Health -> Maybe Check
+checkOf kind h = listToMaybe [c | c <- h.checks, checkType c.detail == kind]
+
+-- | The node of a store: whether its RPC answers, its ZeroMQ messages
+-- arrive, it is out of its initial download, why the store stopped
+-- following it, and whether the store runs it.
+nodeOf :: Bool -> Bool -> Bool -> Maybe T.Text -> Bool -> NodeHealth
+nodeOf rpc zmq synced stop embedded = NodeHealth {rpc, zmq, synced, stop, embedded, reorganising = False}
+
+-- | A node that passes its checks, and that the store follows.
+up :: NodeHealth
+up = nodeOf True True True Nothing False
+
+-- | A node that the store stopped following, for this reason.
+stoppedBy :: T.Text -> NodeHealth
+stoppedBy why = nodeOf True True True (Just why) False
+
+-- | A node in its initial block download.
+downloading :: NodeHealth
+downloading = nodeOf True True False Nothing False
+
+-- | The answer of a store like 'well', with its node.
+withNode :: NodeHealth -> Health
+withNode n = reportHealth HealthReport {node = n, ..}
+  where
+    HealthReport {node = _, ..} = well
+
+-- | A field of the data of a check.
+dataField :: T.Text -> Check -> Maybe Value
+dataField k c = field "data" (toJSON c) >>= field k
+
+-- | A field of a JSON object.
+field :: T.Text -> Value -> Maybe Value
+field k = \case
+  Object o -> KeyMap.lookup (fromString (T.unpack k)) o
+  _ -> Nothing
+
+-- | The lines of a YAML file that hold a plain scalar that a reader of
+-- YAML 1.1 takes for a Boolean other than @true@ and @false@ (@y@, @n@,
+-- @yes@, @no@, @on@, @off@, in any case), as a key, a value or an item of
+-- a list, with their numbers. The Haskell @yaml@ package is one such
+-- reader: a parameter written @name: n@ is named @false@ to it.
+--
+-- It reads the file line by line, not as YAML: the prose of block scalars
+-- (@description: |@) is skipped, and a quoted scalar is never one of the
+-- words. That is enough for @swagger.yaml@, which is checked with it.
+bareBooleans :: ByteString -> [(Int, T.Text)]
+bareBooleans = go Nothing . zip [1 ..] . T.lines . decodeUtf8
+  where
+    go _ [] = []
+    go block ((i, l) : ls)
+      | Just k <- block, T.null (T.strip l) || indent l > k = go block ls
+      | otherwise =
+          [(i, l) | any boolean (scalars item)] <> go (if opens then Just (indent l) else Nothing) ls
+      where
+        item = dashes (T.strip l)
+        (key, rest) = T.breakOn ":" item
+        value = T.strip (T.drop 1 rest)
+        opens = not (T.null rest) && T.take 1 value `elem` ["|", ">"]
+        scalars t
+          | T.null rest = flow t
+          | otherwise = T.strip key : flow value
+    indent = T.length . T.takeWhile (== ' ')
+    dashes t = maybe t (dashes . T.strip) (T.stripPrefix "- " t)
+    flow t = case T.stripSuffix "]" =<< T.stripPrefix "[" t of
+      Just inner -> map T.strip (T.splitOn "," inner)
+      Nothing -> [t]
+    boolean t = T.toLower t `elem` ["y", "n", "yes", "no", "on", "off"]
 
 spec :: Spec
 spec = do
+  describe "the deadline of an age" $ do
+    -- the health check wakes when an age passes its maximum, and not
+    -- before: a second after the deadline the age fails, and not at it.
+    -- Ages and maximums are seconds, up to a hundred years here
+    let seconds = choose (0, 100 * 365 * 86400 :: Int64)
+    prop "is when an age that passes will be over its maximum" $
+      forAll ((,) <$> seconds <*> seconds) $ \(age, extra) -> do
+        let later s = blocksAged (age + s) (age + extra)
+            passes b = (blocksCheck b).status == Passing
+        case ageDeadline (later 0) of
+          Just us -> do
+            us `shouldBe` fromIntegral (extra + 1) * 1000000
+            passes (later (fromIntegral (us `div` 1000000))) `shouldBe` False
+            passes (later (fromIntegral (us `div` 1000000) - 1)) `shouldBe` True
+          Nothing -> expectationFailure "no deadline for an age that passes"
+    prop "is none for an age that fails already" $ forAll ((,) <$> seconds <*> seconds) $ \(most, over) ->
+      ageDeadline (blocksAged (most + over + 1) most) `shouldBe` Nothing
+    it "is as far as it can be for a maximum beyond what a wait can hold" $
+      ageDeadline (blocksAged 0 maxBound) `shouldBe` Just maxBound
+  -- the library http2 runs a streamed body in a thread of its own, and
+  -- returns from respond once the stream is closed, body or no body: here
+  -- a respond that does the same, and returns at once
+  describe "a streamed answer" $ do
+    it "has its body stopped and ended before its handler returns" $ do
+      ended <- newEmptyMVar
+      running <- newEmptyMVar
+      let body _ _ = (putMVar running () >> forever (threadDelay maxBound)) `finally` putMVar ended ()
+          closing res = do
+            _ <- forkIO (bodyOf res (\_ -> return ()) (return ()))
+            takeMVar running
+      untilBodyEnds closing (responseStream status200 [] body)
+      tryReadMVar ended `shouldReturn` Just ()
+    it "never begins a body that had not begun when its handler returned" $ do
+      gate <- newEmptyMVar
+      done <- newEmptyMVar
+      began <- newIORef False
+      let body _ _ = writeIORef began True
+          closing res = void . forkIO $ do
+            readMVar gate
+            bodyOf res (\_ -> return ()) (return ()) `finally` putMVar done ()
+      untilBodyEnds closing (responseStream status200 [] body)
+      putMVar gate ()
+      takeMVar done
+      readIORef began `shouldReturn` False
+  describe "a request whose state moved" $
+    it "is answered again only while its answer has not begun, and a few times" $
+      [(started, tries, afterMove started tries) | started <- [False, True], tries <- [0, 1]]
+        `shouldBe` [ (False, 0, GiveUp),
+                     (False, 1, Replay),
+                     (True, 0, Abort),
+                     (True, 1, Abort)
+                   ]
+  describe "the health check of the web server" $ do
+    -- it runs at a change of what it depends on and at its deadline, and
+    -- not otherwise
+    it "runs once, then at each change, and not while nothing changes" $ do
+      v <- newTVarIO (0 :: Int)
+      runs <- newTVarIO (0 :: Int)
+      withAsync (rerunOn (readTVar v) (atomically (modifyTVar' runs (+ 1)) >> return Nothing)) $ \_ -> do
+        atomically (readTVar runs >>= check . (== 1))
+        threadDelay 300000
+        first <- readTVarIO runs
+        atomically (writeTVar v 1)
+        atomically (readTVar runs >>= check . (== 2))
+        -- and nothing more while it stays
+        threadDelay 300000
+        second <- readTVarIO runs
+        (first, second) `shouldBe` (1, 2)
+    it "runs again for a change that came while it ran" $ do
+      v <- newTVarIO (0 :: Int)
+      runs <- newTVarIO (0 :: Int)
+      let run = do
+            n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
+            -- the first run sees the state change under it
+            when (n == 1) (atomically (writeTVar v 1))
+            return Nothing
+      withAsync (rerunOn (readTVar v) run) $ \_ -> do
+        atomically (readTVar runs >>= check . (== 2))
+        threadDelay 300000
+        readTVarIO runs `shouldReturn` 2
+    it "runs at the deadline that it gave, with nothing changed" $ do
+      runs <- newTVarIO (0 :: Int)
+      let run = do
+            n <- atomically (modifyTVar' runs (+ 1) >> readTVar runs)
+            return (if n == 1 then Just 200000 else Nothing)
+      withAsync (rerunOn (return ()) run) $ \_ -> do
+        threadDelay 50000
+        early <- readTVarIO runs
+        atomically (readTVar runs >>= check . (== 2))
+        threadDelay 300000
+        late <- readTVarIO runs
+        (early, late) `shouldBe` (1, 2)
+  describe "the reports of the gauges" $
+    -- sent when they change, at most once a gap, and never while they stay
+    it "gives the first value at once, a change after the gap, and nothing while it stays" $ do
+      v <- newTVarIO (0 :: Int)
+      sent <- newIORef []
+      withAsync (onChange 200000 (readTVar v) (\x -> modifyIORef' sent (x :))) $ \_ -> do
+        threadDelay 100000
+        first <- readIORef sent
+        -- two changes within the gap are one, given at its end
+        atomically (writeTVar v 1)
+        atomically (writeTVar v 2)
+        threadDelay 50000
+        within <- readIORef sent
+        threadDelay 300000
+        after' <- readIORef sent
+        threadDelay 500000
+        still <- readIORef sent
+        (first, within, after', still) `shouldBe` ([0], [0], [2, 0], [2, 0])
+  describe "the Date header" $
+    -- no thread makes it: the first response of each second does
+    it "is the date of the response's second, made again in the next second" $ do
+      ref <- newDated
+      let header = formatTime defaultTimeLocale "%a, %d %b %Y %H:%M:%S GMT"
+          -- the header of the time, read before and after it, which may fall
+          -- in two seconds
+          within = do
+            t0 <- getCurrentTime
+            d <- dateNow ref
+            t1 <- getCurrentTime
+            return (d, [C.pack (header t0), C.pack (header t1)])
+      (d0, around0) <- within
+      d0 `shouldSatisfy` (`elem` around0)
+      threadDelay 1100000
+      (d1, around1) <- within
+      d1 `shouldSatisfy` (`elem` around1)
+      d1 `shouldNotBe` d0
+  describe "shortBalNetwork" $ do
+    -- each network of Bitcoin Cash, with a network of Bitcoin that has its
+    -- legacy prefixes: every test network has the same
+    let pairs = [(bch, btc), (bchTest3, btcTest4), (bchTest4, btcTest4), (bchRegTest, btcRegTest)]
+        a = PubKeyAddress (ripemd160 ("shortBalNetwork" :: ByteString))
+        written cashaddr net = addrToText (shortBalNetwork cashaddr net) a
+    it "names every network of Bitcoin Cash" $
+      map (.name) [n | n <- allNets, n.chain == bch.chain] `shouldMatchList` map ((.name) . fst) pairs
+    it "writes the legacy form on every network of Bitcoin Cash, CashAddr when asked" $
+      mapM_
+        ( \(cash, legacy) -> do
+            (cash.name, written False cash) `shouldBe` (cash.name, addrToText legacy a)
+            (cash.name, written True cash) `shouldBe` (cash.name, addrToText cash a)
+        )
+        pairs
+    it "writes the addresses of Bitcoin as they are, whatever is asked" $
+      mapM_
+        ( \net -> do
+            (net.name, written False net) `shouldBe` (net.name, addrToText net a)
+            (net.name, written True net) `shouldBe` (net.name, addrToText net a)
+        )
+        [btc, btcTest4, btcRegTest]
+  describe "swagger.yaml" $
+    it "has no bare y, n, yes, no, on or off, which YAML 1.1 reads as Booleans" $
+      case storeOpenApi btc (ApiLimits (Just 20000) (Just 500) (Just 100) (Just 50000)) True of
+        Left e -> expectationFailure (show e)
+        Right t -> bareBooleans (BL.toStrict (toYaml t)) `shouldBe` []
   describe "log of requests" $ do
     it "has an error only for an error of the server" $ do
       levels <$> logged False ["block", "best"] 200 0 `shouldReturn` ["Debug"]
@@ -128,18 +444,135 @@ spec = do
       last lines' `shouldSatisfy` T.isSuffixOf " ms\n"
       levels <$> logged True ["block", "best"] 500 0 `shouldReturn` ["Error"]
   describe "ailments" $ do
-    it "names what fails of a health check" $ do
-      ailments well `shouldBe` ""
-      let behind = well {blocks = BlockHealth {headers = 105, blocks = 100, max = 3}} :: HealthCheck
-          alone = behind {peers = CountHealth {count = 0, min = 1}} :: HealthCheck
-      ailments behind `shouldBe` "5 blocks behind the headers"
-      ailments alone `shouldBe` "5 blocks behind the headers, 0 peers"
-  describe "decodeTxBody" $ do
+    it "says what fails of a health check, in the order of the checks" $ do
+      ailments (reportHealth well) `shouldBe` ""
+      let HealthReport {blocks = _, node = _, ..} = well
+          late = BlocksHealth {headers = Just 105, blocks = 100, maxLag = 3, age = 60, maxAge = 14400}
+          behind = reportHealth HealthReport {blocks = late, node = up, ..}
+          stopped = reportHealth HealthReport {blocks = late, node = stoppedBy "its files moved.", ..}
+          lateText = (blocksCheck late).text
+      lateText `shouldSatisfy` T.isPrefixOf "The database is 5 blocks behind the best header"
+      ailments behind `shouldBe` lateText
+      ailments stopped
+        `shouldBe` T.unwords
+          [ "The store no longer follows the node's chain: its follower has stopped, and it takes no new block.",
+            "Reason: its files moved. The node runs apart from the store.",
+            lateText
+          ]
+      ailments (withNode (nodeOf False False True Nothing False))
+        `shouldSatisfy` T.isPrefixOf "The node does not answer its RPC"
+      ailments (withNode downloading) `shouldSatisfy` T.isPrefixOf "The node is in its initial block download"
+      let unheard = reportHealth HealthReport {blocks = late {headers = Nothing}, node = up, ..}
+      ailments unheard `shouldSatisfy` T.isPrefixOf "The best block of the node is not known yet"
+      -- the first check of the store's chain, before it asks for the node's
+      -- best block: the stop says so
+      let checking = describeChecking (500, 2100)
+      ailments (withNode (stoppedBy checking)) `shouldSatisfy` T.isInfixOf checking
+      checking `shouldSatisfy` T.isInfixOf "where the node's files hold the blocks of its chain, at block 500 of 2100"
+  describe "the body of /health" $ do
+    it "has ok, degraded, text and the checks of the store in order, and nothing of peers or warnings" $ do
+      let body = toJSON (reportHealth well)
+      case body of
+        Object o -> L.sort (KeyMap.keys o) `shouldBe` ["checks", "degraded", "ok", "text"]
+        _ -> expectationFailure "not an object"
+      map (checkType . (.detail)) (reportHealth well).checks
+        `shouldBe` ["service", "node", "blocks", "database", "mempool", "fleet"]
+      field "ok" body `shouldBe` Just (Bool True)
+      field "text" body `shouldBe` Just (String "Healthy. It has every block of its node up to height 100.")
+    -- requests go on while the store walks: each reads the view at the
+    -- fleet tip, which the walk does not change
+    it "says that the store reorganises its chain, with requests going on, and stays healthy" $ do
+      let HealthReport {node = _, ..} = well
+          walking =
+            NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False, reorganising = True}
+          busy = reportHealth HealthReport {node = walking, ..}
+      busy.ok `shouldBe` True
+      ailments busy `shouldBe` ""
+      busy.text `shouldBe` "Healthy. It has every block of its node up to height 100. It is reorganising its chain."
+      (checkOf "node" busy >>= dataField "reorganising") `shouldBe` Just (Bool True)
+      fmap (.text) (checkOf "node" busy) `shouldSatisfy` maybe False (T.isInfixOf "requests go on, from the fleet tip")
+      fmap (.text) (checkOf "node" busy) `shouldSatisfy` maybe False (not . T.isInfixOf "wait")
+    -- the fleet answers while its pool fills again after it was emptied,
+    -- from the part that the keeper put back: degraded, and healthy
+    it "is degraded while the fleet's shared mempool fills again, and stays healthy" $ do
+      let HealthReport {fleet = _, ..} = well
+          refill = FleetHealth {rebuilding = True, keeper = False, conflict = False, behind = False}
+          filling = reportHealth HealthReport {fleet = Just refill, ..}
+          fleet = checkOf "fleet" filling
+      filling.ok `shouldBe` True
+      fmap (.status) fleet `shouldBe` Just Degraded
+      (fleet >>= dataField "rebuilding") `shouldBe` Just (Bool True)
+      (fleet >>= dataField "keeper") `shouldBe` Just (Bool False)
+      fmap (.text) fleet `shouldSatisfy` maybe False (T.isInfixOf "answers show only part of the mempool")
+      filling.text `shouldSatisfy` T.isPrefixOf "Healthy, degraded (fleet)."
+    it "fails a store whose node is in conflict with the keeper's next block, or behind it" $ do
+      let HealthReport {fleet = _, ..} = well
+          astray f = reportHealth HealthReport {fleet = Just f, ..}
+          fleetOf c b = FleetHealth {rebuilding = False, keeper = False, conflict = c, behind = b}
+      forM_ [("conflict", fleetOf True False), ("behind", fleetOf False True)] $ \(name, f) -> do
+        (astray f).ok `shouldBe` False
+        (checkOf "fleet" (astray f) >>= dataField name) `shouldBe` Just (Bool True)
+        ailments (astray f) `shouldSatisfy` T.isInfixOf "keeper of its fleet holds next"
+    it "says how the store stands with its node, and why it stopped following it" $ do
+      let node = checkOf "node" (reportHealth well)
+      (node >>= dataField "following") `shouldBe` Just (Bool True)
+      (node >>= dataField "stop") `shouldBe` Just Null
+      mapM (\k -> node >>= dataField k) ["rpc", "zmq", "synced", "embedded"]
+        `shouldBe` Just (map Bool [True, True, True, False])
+      -- the store always reads its node's block files: no field says so
+      (node >>= dataField "shared") `shouldBe` Nothing
+      let why = "the node's chain left block 100 of the store's chain."
+          off = checkOf "node" (withNode (stoppedBy why))
+      (off >>= dataField "following") `shouldBe` Just (Bool False)
+      (off >>= dataField "stop") `shouldBe` Just (String why)
+    it "fails the health when the node fails a check, and says why" $ do
+      (reportHealth well).ok `shouldBe` True
+      mapM_
+        (\n -> (withNode n).ok `shouldBe` False)
+        [nodeOf False True True Nothing False, nodeOf True False True Nothing False, downloading, stoppedBy "x"]
+      -- how the store is set up with its node decides nothing
+      (withNode (nodeOf True True True Nothing True)).ok `shouldBe` True
+      let body = toJSON (withNode (nodeOf False True True Nothing False))
+      field "ok" body `shouldBe` Just (Bool False)
+      case field "text" body of
+        Just (String t) -> t `shouldSatisfy` T.isInfixOf "does not answer its RPC"
+        other -> expectationFailure ("No text: " <> show other)
+    it "says how the mempool stands, without its sources, and never fails for it" $ do
+      let HealthReport {mempool = _, ..} = well
+          unsynced = reportHealth HealthReport {mempool = poolOf False, ..}
+          pool = checkOf "mempool" unsynced
+      (pool >>= dataField "sources") `shouldBe` Nothing
+      mapM (\k -> pool >>= dataField k) ["dirty", "known", "held", "synced", "primed"]
+        `shouldBe` Just [Bool False, toJSON (2 :: Int), toJSON (1 :: Int), Bool False, Bool True]
+      unsynced.ok `shouldBe` True
+      fmap (.status) pool `shouldBe` Just Passing
+  describe "the price service in /health" $ do
+    it "is not asked, up, or down since its last success, if any" $ do
+      priceOutcome 100 True PriceNotAsked `shouldBe` PriceUp 100
+      priceOutcome 100 False PriceNotAsked `shouldBe` PriceDown Nothing
+      priceOutcome 160 False (PriceUp 100) `shouldBe` PriceDown (Just 100)
+      priceOutcome 200 False (PriceDown (Just 100)) `shouldBe` PriceDown (Just 100)
+      priceOutcome 200 False (PriceDown Nothing) `shouldBe` PriceDown Nothing
+      priceOutcome 200 True (PriceDown (Just 100)) `shouldBe` PriceUp 200
+    it "writes ages, from the times that the store keeps" $
+      priceAges 250 PriceHealth {ticker = PriceUp 200, history = PriceDown (Just 100)}
+        `shouldBe` PriceHealth {ticker = PriceUp 50, history = PriceDown (Just 150)}
+    it "never fails the health, whatever its state, and is degraded when a last request failed" $
+      forM_ [PriceNotAsked, PriceUp 5, PriceDown Nothing, PriceDown (Just 600)] $ \st -> do
+        let HealthReport {prices = _, ..} = well
+            h = reportHealth HealthReport {prices = Just PriceHealth {ticker = st, history = PriceDown Nothing}, ..}
+        h.ok `shouldBe` True
+        fmap (.status) (checkOf "prices" h) `shouldBe` Just Degraded
+  -- the body of POST /transactions, as the endpoint of haskoin-core reads it
+  describe "the body of a transaction posted" $ do
     -- The id is the double SHA-256 of the bytes of plainTxHex, reversed. It
     -- was computed outside this library. The witness is not part of the id,
     -- so both formats of the transaction have this id.
     let txid = "deca6f028918fa8d8c0efc66f2015cd5a2b5d42c8352a7e07468983f988900c9"
         idOf = fmap (txHashToHex . txHash)
+        decodeTxBody net body =
+          (\(PostTx t) -> t)
+            <$> Warpy.parseRequest (postTx net).request (Warpy.Incoming [] [] [] (Just (BL.fromStrict body)))
     it "reads a transaction given as hex" $
       idOf (decodeTxBody btc plainTxHex) `shouldBe` Right txid
     it "refuses a transaction given as raw bytes" $ do
@@ -157,3 +590,7 @@ spec = do
       idOf (decodeTxBody bch plainTxHex) `shouldBe` Right txid
     it "refuses the SegWit format on Bitcoin Cash, which has no SegWit" $
       decodeTxBody bch segwitTxHex `shouldSatisfy` isLeft
+
+-- | Run the body of an answer, as the sender of http2 does.
+bodyOf :: Response -> (Builder -> IO ()) -> IO () -> IO ()
+bodyOf res write flush = let (_, _, withBody) = responseToStream res in withBody (\b -> b write flush)

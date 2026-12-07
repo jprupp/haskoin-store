@@ -25,7 +25,7 @@ The shared words, such as store and xpub, are in [README.md](README.md).
 | --- | --- |
 | **long request** | A request for a list, a whole block or an xpub. Only these are limited. |
 | **slot** | The right to run one long request. A request holds its slot until its last byte is sent. |
-| **the limit** | How many slots there are now. It moves between the **floor** and the **ceiling**. |
+| **the limit** | How many slots there are now. It moves between the **minimum** and the **ceiling**. |
 | **the line** | The long requests that wait for a slot, first come first. |
 | **admission** | Letting a long request in: it gets a slot, at once or after a wait in the line. |
 | **capability** | GHC's word for a core that runs Haskell threads. |
@@ -40,7 +40,9 @@ The shared words, such as store and xpub, are in [README.md](README.md).
 
 ## What is limited
 
-Each route has a cost (`Haskoin.Store.Web.Router.Cost`):
+Each route has a cost (`Cost` in `Haskoin.Store.Web`), and warpy-server's
+`around` admits a request by it, once its route is found and before its
+parameters are read:
 
 | Cost | Routes | Held? |
 | --- | --- | --- |
@@ -59,7 +61,7 @@ No fixed number suits both, and the mix changes with the clients.
 
 ## An example
 
-A store on four cores. Its limit starts at the floor, 8 slots, and may
+A store on four cores. Its limit starts at the minimum, 8 slots, and may
 reach the ceiling, 64. The figures follow from the rules below. They are
 an illustration, not a measurement.
 
@@ -79,10 +81,20 @@ an illustration, not a measurement.
 ## The signal: how late a woken thread runs
 
 Each capability of GHC has a probe that waits for a bell. The bell rings
-every 10 ms. It is rung from outside GHC, through an eventfd, so the
-probe waits as a connection waits for its socket. The probe notes how
-late it ran. That lateness is the length of the capability's queue of
-ready threads, in time, as a request woken by the network finds it.
+every 10 ms while long requests run, and not at all while none does.
+It is rung from outside GHC, through an eventfd, so the probe waits as a
+connection waits for its socket. The probe notes how late it ran. That
+lateness is the length of the capability's queue of ready threads, in
+time, as a request woken by the network finds it.
+
+No bell rings on an idle store. Each ring wakes a thread on every
+capability. At a hundred a second, a store on regtest with 24
+capabilities, no request and no transaction used 11 % of a core, against
+1.4 % with no probe (`--max-requests 0`); a server with more cores used
+more. Nothing is decided from the probes while nothing is admitted. So
+after a step of the controller in which no long request ran, waited or
+ended, the probes and the controller stop, and wait for the next long
+request to take a slot or wait for one: an event, not a timer.
 
 - It rises only when the cores have more to do than they can.
 - A thread that waits for the disk in a safe foreign call is not in the
@@ -115,23 +127,17 @@ moment, while the cores are idle the rest of the time. Cutting on those
 bursts held the limit under the number of clients on a slow disk, and
 cost answers. A store that is really behind uses its cores to the full.
 
-**The bounds.** The limit stays between a floor (two a core) and a
-ceiling (sixteen a core). A floor equal to the ceiling is a fixed cap.
+**The bounds.** The limit stays between a minimum (two a core) and a
+ceiling (sixteen a core). A minimum equal to the ceiling is a fixed cap.
 
 **The target** cannot be much lower than GHC's time slice of 20 ms. A
 thread behind one other that computes waits that long, which is normal
 scheduling.
 
-**Rejected: one slot more a step, and a cut whenever the delay is over
-the target.** That controller was tried on two cores of a production
-store, with sixteen clients that each sent one request after another. It
-answered a fifth to a third fewer requests than no limit. Each cut left
-the cores idle, and one slot a step took seconds to fill them again.
-
 ## Requests that wait for the xpub indexer
 
 A request for an xpub that is not in the cache waits for the indexer, up
-to `--xpub-wait`. It gives its slot back while it waits. When the xpub is
+to the wait of the indexer, ten seconds. It gives its slot back while it waits. When the xpub is
 in the cache it takes a slot again, past the limit if need be, without
 the line.
 
@@ -159,8 +165,8 @@ the limit to catch up with the load, as after a quiet spell. It does not
 mean that the store is behind. Refused, each client would wait a second
 for nothing.
 
-**Otherwise a request waits until it gets a slot**, for at most
-`--request-wait`, and a line of `--request-queue` takes no more.
+**Otherwise a request waits until it gets a slot**, for at most a
+second, and a line of 64 requests takes no more.
 
 **A refused request gets 429** with `{"error":"server-busy"}` and
 `Retry-After: 1`. It costs the store almost nothing, and a load balancer
@@ -175,17 +181,51 @@ second.
 for seconds under load. So a sweep enforces the waits, ten times a
 second. A slot that comes free goes straight to the first in line.
 
+## Reorganisations, and the block of the fleet tip
+
+A reorganisation is the node replacing the newest blocks of its chain
+with others. Nothing here changes for it: the slots, the line and its
+429 are the same as at any other moment.
+
+- **The store's own walk** holds nothing back. Each request reads the view
+  of the database at the fleet tip, which the walk does not change, with
+  the pool at one version on top ([one-fleet.md](one-fleet.md)).
+  `/health` says `"reorganising": true` in its check `node` meanwhile, a
+  fact: the check passes.
+- **The move of the fleet tip over the abandoned blocks** is a move like
+  any other ([fleet-mempool.md, "When the tip moves"](fleet-mempool.md#when-the-tip-moves)).
+- **A request that finds the fleet tip at a block that its store has not
+  imported yet** waits for the import (`memberAwaitTip` of
+  `Haskoin.Store.Fleet.Member`), in its slot if it is a long one, as a
+  slow request does. The requests after it wait for the same block, or in
+  the line by its usual rules. The wait is that of the store's own import
+  of one block, which every store but the keeper makes after the tip moved
+  ([one-fleet.md, "At each block"](one-fleet.md#at-each-block)). A store
+  that is unwell by the rules of the keeper's next block (in conflict, or two blocks behind) does not wait:
+  it answers 503 `behind-fleet`, and the load balancer sends the request
+  elsewhere.
+
 ## Configuration
 
 | Option | Variable | Default | Meaning |
 | --- | --- | --- | --- |
 | `--max-requests` | `MAX_REQUESTS` | 16 a core | Ceiling of the limit; 0 turns the control off |
-| `--min-requests` | `MIN_REQUESTS` | 2 a core | Floor of the limit, where it starts |
-| `--target-delay` | `TARGET_DELAY` | 25 ms | Delay of the scheduler that counts as congestion |
-| `--request-queue` | `REQUEST_QUEUE` | 64 | Most requests that may wait |
-| `--request-wait` | `REQUEST_WAIT` | 1 s | Longest wait while the line moves |
 
-Two sets of figures are fixed in the code: the step of the controller
+That is the one setting. The other inputs of the controller are
+constants of `Haskoin.Store.Web`, which a builder who wants other values
+changes there:
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `minRequestsPerCore` | 2 a core | Minimum of the limit, where it starts; never above the ceiling |
+| `targetDelay` | 25 ms | Delay of the scheduler that counts as congestion |
+| `requestQueue` | 64 | Most requests that may wait |
+| `requestWait` | 1 s | Longest wait while the line moves |
+
+Version 2.2.0 had an option for each (`--min-requests`, `--target-delay`,
+`--request-queue`, `--request-wait`); 3.0.0 has none of them.
+
+Two more sets of figures are fixed in the code: the step of the controller
 (half a second, a quarter down, CUBIC's curve up, 90% of the cores) and
 CoDel's (5 ms over 100 ms). They are the usual values of these
 algorithms, and none depends on the machine.
@@ -196,7 +236,7 @@ StatsD gauges and counters under `web.cap.`:
 
 | Name | What it shows |
 | --- | --- |
-| `limit` | The limit: a sawtooth under load, the floor when idle |
+| `limit` | The limit: a sawtooth under load, the minimum when idle |
 | `delay_us`, `lateness_us` | The signal, without and with the collector's pauses |
 | `used`, `round_trip_us` | The use of the cores and the round trip that the controller sees |
 | `overloaded` | 1 while CoDel refuses |
@@ -205,13 +245,13 @@ StatsD gauges and counters under `web.cap.`:
 | `<route>.running`, `<route>.waited`, `<route>.held`, `<route>.refused` | For each long route: slots held now, the wait for a slot, the time a slot was held, and refusals |
 
 - A limit stuck at the ceiling with long waits points at the disk.
-- A limit stuck at the floor with a high delay points at work that is not
+- A limit stuck at the minimum with a high delay points at work that is not
   limited, such as short requests or another process.
 
 ## What it does not do
 
-- **Short requests are not limited.** A flood of balances is answered as it
-  comes.
+- **Short requests are not limited.** A flood of balances is answered as
+  it comes.
 - **A full disk is not seen** by the signal. The ceiling bounds it.
 - **It does not keep clients apart.** Limits per client belong in the proxy
   in front, such as nginx.
@@ -252,6 +292,20 @@ waits while the limit may rise. Without them, the disk-bound closed loop
 answered 33–42/s, with the cores at 63%. The limit was under the number
 of clients a third of the time. The line refused about two requests a
 second, and each refusal kept its client away for a second.
+
+## Designs that were rejected
+
+- **One slot more a step, and a cut whenever the delay is over the
+  target.** On two cores of a production store, with sixteen clients that
+  each sent one request after another, it answered a fifth to a third
+  fewer requests than no limit. Each cut left the cores idle, and one slot
+  a step took seconds to fill them again.
+- **A bell that rings while the store is idle**, even four times a
+  second: GHC collects the memory of an idle program only after 0.3 s of
+  quiet, so the store kept for good the heap of its start.
+- **Holding back every long request while the store or its fleet
+  reorganises**: a reorganisation does not empty the pool, so there is
+  nothing to wait for.
 
 ## Further reading
 

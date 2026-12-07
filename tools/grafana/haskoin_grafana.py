@@ -2,7 +2,7 @@
 """Build the Grafana dashboard for haskoin-store: haskoin-store.json, beside this file.
 
   haskoin_grafana.py [OUT.json]     write the dashboard
-  haskoin_grafana.py --metrics      list the metrics that it reads, a kind and a key on each line
+  haskoin_grafana.py --metrics      list the metrics that it reads: a kind and a pattern on each line
 
 The dashboard is generated: change this script and run it, never the JSON. docs/grafana.md says
 what the dashboard needs, how to install it, and why its queries are written as they are.
@@ -10,57 +10,36 @@ what the dashboard needs, how to install it, and why its queries are written as 
 What it reads
 -------------
 
-A store started with --statsd-aggregates --statsd-no-events sends no single samples. Every second
-it sends statistics of the second, in the StatsD protocol, named as a StatsD daemon names them:
+A store sends each sample of a metric as it is taken (statsdSamples of app/Main.hs), and no
+statistics of its own (statsdAggregates). Telegraf's statsd input, with the settings of
+check/telegraf.conf, sums the samples up over its interval of ten seconds and writes one point a
+metric to InfluxDB: the measurement is the metric's name, dots as underscores
+(PREFIX_NET_web_address_balance), with the tags host and metric_type. The fields:
 
-  PREFIX.NET.stats.counters.KEY.count          increments in the second
-  PREFIX.NET.stats.gauges.KEY                  the value
-  PREFIX.NET.stats.timers.KEY.count            timings in the second
-  PREFIX.NET.stats.timers.KEY.sum              their sum, in milliseconds
-  PREFIX.NET.stats.timers.KEY.upper, .lower    the longest and the shortest
-  PREFIX.NET.stats.timers.KEY.upper_90, _95    the longest of the fastest 90%, 95%
-
-Telegraf's statsd input takes them and, with its default settings, writes one measurement for each
-to InfluxDB every ten seconds, the dots as underscores, with the tags host and metric_type.
-
-The statistics are aggregated twice
------------------------------------
-
-The store sends a count as a StatsD counter and a timing statistic as a StatsD timing. Telegraf
-aggregates what it is sent over its own interval. So a measurement holds a statistic, over ten
-seconds, of a statistic of one second. Some survive that, and some do not:
-
-  count       field `value`: the sum of the counts. Exact.
-  sum         field `sum`: the sum of the sums. Exact.
-  upper       field `upper`: the longest of the longest. Exact.
-  lower       field `lower`: the shortest of the shortest. Exact.
-  gauge       field `value`: the last value sent. Exact.
-  mean        field `mean`: the mean of the means of the seconds, each second counting the same
-              whether it had one timing or a thousand. Wrong. The mean is the sum over the count.
-  rate,       field `value`: the sum of ten rates, ten times the rate. Wrong. A rate is the count
-  count_ps    over the time.
-  upper_90    no percentile of ten seconds can be made of ten percentiles of a second. What can
-              be said is the mean of them, a typical second, or the highest, the worst second.
-              And a second with a single timing has no upper_90 at all: the fastest 90% of one
-              is none.
-
-So this dashboard reads counts, sums, the longest, and gauges, and works the rest out from those.
-A percentile is shown as what it is: of a typical second, or of the worst second.
+  counter   value       the increments of the interval, scaled back up by the sampling rate
+  gauge     value       the last value; kept from interval to interval (delete_gauges = false)
+  timing    count, sum  the timings of the interval and their sum, scaled back up by the rate
+            mean        their mean
+            upper       the longest of those sent: of a sample, for a metric sampled at one in ten
+            50_percentile, 90_percentile, 95_percentile, 99_percentile
+                        the percentiles of the interval, of the timings sent
 
 How the queries are written
 ---------------------------
 
-A rate a second is `derivative(cumulative_sum(sum("value")), 1s)`: the running total, and how fast
-it grows. Dividing a sum by the width of a bucket would be wrong whenever Grafana's buckets are
-narrower than Telegraf's interval, which they are on a short time range.
+A rate is the total of a bucket over its width: `sum(F) * 1000 / $__interval_ms`. Every panel has a
+minimum interval of ten seconds, Telegraf's, so that no bucket is narrower than an interval of
+Telegraf, and a bucket with no point is a rate of zero (fill(0)): one server error in a day shows.
+A Telegraf with another interval needs INTERVAL changed to it.
 
-InfluxQL cannot divide one measurement by another, and a mean is a sum over a count, each in a
-measurement of its own. So a mean is a Grafana expression over two queries. That works for one
-series and not for one of each kind of request: the row "One kind of request" has the mean of
-the kind chosen at the top.
+A mean over a bucket is `sum("sum") / sum("count")`, which counts every request once whatever the
+interval it fell in; the mean of the intervals' means would count a quiet interval as much as a
+busy one. A percentile over a bucket of several intervals is the highest of theirs: no percentile
+of a longer time can be made of percentiles, and the highest is the cautious choice.
 
-The names of the series of a panel by kind of request are measurements, and the kind is taken out
-of the name by a transformation.
+The measurements of every kind of request are found by a regular expression, and the tag
+metric_type keeps the counters and gauges of web.* out of them. The kind is taken out of the name
+of the measurement by a transformation.
 """
 import json
 import sys
@@ -69,53 +48,57 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent / "haskoin-store.json"
 DS = {"type": "influxdb", "uid": "${datasource}"}
 EXPR = {"type": "__expr__", "uid": "__expr__"}
-P = "${prefix}_stats"
+P = "${prefix}"
 WHERE = 'WHERE "host" =~ /^$host$/ AND $timeFilter'
 BY = "GROUP BY time($__interval)"
+# Telegraf's interval: no bucket of a graph is narrower
+INTERVAL = "10s"
 
 # A kind of request that is not one of the admission control: no lookahead in InfluxDB's regexes.
 KIND = "([^c]|c[^a]|ca[^p]|cap[^_])[a-z0-9_]*"
 
-# Every metric that the dashboard reads, a kind and a key: for --metrics, and for whoever checks
-# them against the store.
+# Every metric that the dashboard reads, a kind and the pattern of its measurement after the
+# prefix: for --metrics, and for the check, which holds them to what a store sends.
 METRICS = set()
 
 
+def metric(kind, key):
+    """The measurement of one metric of the store: its name with underscores, as web_reruns."""
+    METRICS.add((kind, key))
+    return f'"{P}_{key}"'
+
+
 def counter(key):
-    METRICS.add(("counter", key))
-    return f'"{P}_counters_{key}_count"'
+    return metric("counter", key)
 
 
 def gauge(key):
-    METRICS.add(("gauge", key))
-    return f'"{P}_gauges_{key}"'
+    return metric("gauge", key)
 
 
-def timer(key, stat):
-    METRICS.add(("timing", key))
-    return f'"{P}_timers_{key}_{stat}"'
+def timer(key):
+    return metric("timing", key)
 
 
-def counters(pattern):
-    """The counters whose key matches a pattern with one group, and what takes the group out."""
-    METRICS.add(("counter", pattern))
-    return f"/^{P}_counters_{pattern}_count$/", f"^.*_stats_counters_{pattern}_count$"
+def many(kind, pattern):
+    """The measurements of the metrics of one kind whose names match a pattern with one group, and
+    the regex that takes the group out of the name of a series."""
+    METRICS.add((kind, pattern))
+    return f"/^{P}_{pattern}$/", f"^.*_{pattern}$"
 
 
-def gauges(pattern):
-    METRICS.add(("gauge", pattern))
-    return f"/^{P}_gauges_{pattern}$/", f"^.*_stats_gauges_{pattern}$"
+def where(kind=None):
+    """Of the hosts chosen, in the time shown; of one kind of metric when a regex names several."""
+    return WHERE + (f" AND \"metric_type\" = '{kind}'" if kind else "")
 
 
-def timers(pattern, stat):
-    METRICS.add(("timing", pattern))
-    return f"/^{P}_timers_{pattern}_{stat}$/", f"^.*_stats_timers_{pattern}_{stat.replace('$pct', '[0-9]+')}$"
-
-
-def rate(measurement, field="value", scale=None):
-    """So many a second: how fast the running total of a count, or of a sum, grows."""
+def rate(measurement, field="value", scale=None, kind=None, per=1000):
+    """So many a second, or a `per` milliseconds: the total of each bucket over its width. A bucket
+    with nothing is a rate of zero, but for the last twenty seconds, whose points Telegraf may not
+    have written yet."""
     over = f" / {scale}" if scale else ""
-    return f'SELECT derivative(cumulative_sum(sum("{field}")), 1s){over} FROM {measurement} {WHERE} {BY} fill(none)'
+    return (f'SELECT sum("{field}") * {per} / $__interval_ms{over} FROM {measurement} '
+            f"{where(kind)} AND time < now() - 20s {BY} fill(0)")
 
 
 def total(measurement, field="value"):
@@ -129,18 +112,19 @@ def last(measurement, scale=None):
     return f'SELECT last("value"){over} FROM {measurement} {WHERE} {BY}, "host" fill(none)'
 
 
-def longest(measurement):
-    return f'SELECT max("upper") FROM {measurement} {WHERE} {BY} fill(none)'
+def mean(measurement, kind=None):
+    """The mean of the timings in each bucket, each counted once."""
+    return f'SELECT sum("sum") / sum("count") FROM {measurement} {where(kind)} {BY} fill(none)'
 
 
-def typical(measurement):
-    """A percentile of a typical second: the mean of the percentiles of the seconds."""
-    return f'SELECT mean("mean") FROM {measurement} {WHERE} {BY} fill(none)'
+def highest(measurement, field, kind=None):
+    """A percentile, or the longest: the highest of the intervals of each bucket."""
+    return f'SELECT max("{field}") FROM {measurement} {where(kind)} {BY} fill(none)'
 
 
-def chosen(measurement):
-    """A percentile as chosen at the top: of a typical second, or of the worst."""
-    return f"SELECT ${{how:raw}} FROM {measurement} {WHERE} {BY} fill(none)"
+def pct(n):
+    """The field of a percentile, as Telegraf names it."""
+    return f"{n}_percentile"
 
 
 class Board:
@@ -167,7 +151,7 @@ class Board:
 
     def add(self, panel, w, h):
         self.id += 1
-        panel = {"id": self.id, "datasource": DS, "gridPos": self._place(w, h), **panel}
+        panel = {"id": self.id, "datasource": DS, "gridPos": self._place(w, h), "interval": INTERVAL, **panel}
         (self.row["panels"] if self.row else self.panels).append(panel)
 
 
@@ -260,85 +244,82 @@ def states(title, description, measurement, names):
             "targets": lettered([query(last(measurement), "$tag_host")])}
 
 
-EXACT = " Exact: Telegraf adds the store's counts up."
-PERCENTILE = (" The store works a percentile out for each second, and no percentile of a longer time can "
-              "be made of those. Shown is the one chosen at the top: of a typical second (the mean of the "
-              "seconds) or of the worst second. A second with fewer than ten requests of a kind has no "
-              "90th percentile to speak of: look at the longest then.")
+SCALED = (" The store sends one in ten of these samples, and Telegraf counts each of them ten times: a "
+          "close estimate, not an exact count.")
+PERCENTILE = (" Telegraf works the percentile out over each of its intervals of ten seconds, from the "
+              "timings that the store sent: one in ten of the requests of a kind. Over a bucket of several "
+              "intervals, the highest of them. A kind asked less than once a second has few timings in "
+              "an interval: read its percentile as a rough one.")
+EVERY = (" Every timing of a long route is sent: the percentile is of every request of an interval of "
+         "Telegraf, and over a bucket of several intervals the highest of them.")
 
 
 def build():
     b = Board()
-    web_counts, web_count_name = timers(f"web_({KIND})", "count")
-    web_sums, web_sum_name = timers(f"web_({KIND})", "sum")
-    web_uppers, web_upper_name = timers(f"web_({KIND})", "upper")
-    web_pcts, web_pct_name = timers(f"web_({KIND})", "upper_$pct")
+    kinds, kind_name = many("timing", f"web_({KIND})")
 
     # ---- Overview
     b.start_row("Overview")
     b.add(stat("Block height", "Height of the best block that the store has imported (store.blocks).", "none",
-               query(last(gauge("store_blocks")), "$tag_host")), 4, 4)
-    b.add(stat("Blocks behind", "Best header minus best block (store.headers - store.blocks). More than a few "
-               "for long means that the store is not keeping up with the chain.", "none",
-               part(last(gauge("store_headers")), "$tag_host"), part(last(gauge("store_blocks")), "$tag_host"),
-               math("$A - $B"),
-               steps=[("green", None), ("yellow", 2), ("red", 6)]), 4, 4)
-    b.add(stat("Peers", "Peers online (store.peers). At zero the store hears of no new blocks or transactions.",
-               "none", query(last(gauge("store_peers")), "$tag_host"), steps=[("red", None), ("green", 1)]), 4, 4)
+               query(last(gauge("store_blocks")), "$tag_host")), 6, 4)
     b.add(stat("Requests", "Requests answered a second, every kind together: the counts of the web.* timings, "
-               "added up." + EXACT, "reqps", query(rate(web_counts), "$measurement"), decimals=1,
-               transformations=[summed("Requests")]), 4, 4)
-    b.add(stat("Server errors", "Requests that failed with a server error, a second (web.server_errors).", "reqps",
-               query(rate(counter("web_server_errors")), "Server errors"),
-               steps=[("green", None), ("red", 0.001)], decimals=2), 4, 4)
+               "added up." + SCALED, "reqps", query(rate(kinds, "count", kind="timing"), "$measurement"),
+               decimals=1, transformations=[summed("Requests")]), 6, 4)
+    b.add(stat("Server errors", "Requests that failed with a server error, a second (web.server_errors)." + SCALED,
+               "reqps", query(rate(counter("web_server_errors")), "Server errors"),
+               steps=[("green", None), ("red", 0.001)], decimals=2), 6, 4)
     b.add(stat("Requests refused", "Requests refused with server-busy, a second, for any reason "
-               "(web.requests_refused). See the Overload row for why.", "reqps",
+               "(web.requests_refused). Every one is sent. See the Overload row for why.", "reqps",
                query(rate(counter("web_requests_refused")), "Refused"),
-               steps=[("green", None), ("yellow", 0.001)], decimals=2), 4, 4)
+               steps=[("green", None), ("yellow", 0.001)], decimals=2), 6, 4)
 
     # ---- Requests
     b.start_row("Requests")
     b.add(graph("Requests by kind", "Requests answered a second, by kind of request (the count of each web.* "
-                "timing)." + EXACT, "reqps", query(rate(web_counts), "$measurement"), stack=True, legend="table",
-                transformations=[renamed(web_count_name)]), 12, 9)
+                "timing)." + SCALED, "reqps", query(rate(kinds, "count", kind="timing"), "$measurement"),
+                stack=True, legend="table", transformations=[renamed(kind_name)]), 12, 9)
     b.add(graph("Time spent answering, by kind", "Seconds spent answering each kind of request, for each second "
                 "that passes: 1 is one core busy with it all the time. It says where the time of the store goes, "
-                "which neither the rate nor the response time does alone. Exact: Telegraf adds the store's sums "
-                "up.", "none", query(rate(web_sums, "sum", 1000), "$measurement"), stack=True, legend="table",
-                decimals=2, transformations=[renamed(web_sum_name)]), 12, 9)
+                "which neither the rate nor the response time does alone, and it adds up across kinds." + SCALED,
+                "none", query(rate(kinds, "sum", 1000, kind="timing"), "$measurement"), stack=True, legend="table",
+                decimals=2, transformations=[renamed(kind_name)]), 12, 9)
     b.add(graph("Response time by kind, percentile $pct",
                 "The time within which $pct in a hundred requests of each kind were answered (web.* timings)."
-                + PERCENTILE, "ms", query(chosen(web_pcts), "$measurement"), legend="table",
-                transformations=[renamed(web_pct_name)]), 12, 9)
-    b.add(graph("Longest response by kind", "The longest that a request of each kind took. Exact: the longest "
-                "of the longest of each second.", "ms", query(longest(web_uppers), "$measurement"),
-                legend="table", transformations=[renamed(web_upper_name)]), 12, 9)
+                + PERCENTILE, "ms", query(highest(kinds, pct("${pct}"), kind="timing"), "$measurement"),
+                legend="table", transformations=[renamed(kind_name)]), 12, 9)
+    b.add(graph("Mean response time by kind", "The mean time to answer a request of each kind: the sum of the "
+                "times over their count, so that every request counts once.", "ms",
+                query(mean(kinds, kind="timing"), "$measurement"), legend="table",
+                transformations=[renamed(kind_name)]), 12, 9)
     b.add(graph("Errors and reruns", "Requests that failed, a second: server errors (web.server_errors) and client "
                 "errors (web.client_errors). Reruns (web.reruns) are requests answered again because a cached xpub "
-                "that they read changed meanwhile.", "reqps",
+                "that they read changed meanwhile." + SCALED, "reqps",
                 query(rate(counter("web_server_errors")), "Server errors"),
                 query(rate(counter("web_client_errors")), "Client errors"),
                 query(rate(counter("web_reruns")), "Reruns")), 12, 8)
-    b.add(graph("Event stream clients", "Clients connected to the stream of events (web.events_connected).",
-                "none", query(last(gauge("web_events_connected")), "$tag_host"), step=True, decimals=0), 12, 8)
+    b.add(graph("Event stream clients", "Clients connected to the stream of events (web.events_connected). The "
+                "store sends each connection as +1 and each end as -1, and Telegraf adds them up: a datagram "
+                "lost, or a store started again while clients were connected, leaves this off until Telegraf "
+                "starts again.", "none", query(last(gauge("web_events_connected")), "$tag_host"), step=True,
+                decimals=0), 12, 8)
 
     # ---- One kind of request
     b.start_row("One kind of request: $route")
-    one = "web_${route}"
-    b.add(graph("Requests", "Requests of the kind chosen at the top, a second." + EXACT, "reqps",
-                query(rate(timer(one, "count")), "Requests")), 8, 8)
-    b.add(graph("Response time", "Of the kind chosen at the top. The mean is exact: the sum of the times over "
-                "the count of the requests, and not the mean that Telegraf makes of the means of the seconds, "
-                "which counts a second with one request as much as one with a thousand. The percentiles are "
-                "those of a typical second. The longest is exact.", "ms",
-                part(total(timer(one, "sum"), "sum")), part(total(timer(one, "count"))), math("$A / $B"),
-                query(typical(timer(one, "upper_90")), "90%, typical second"),
-                query(typical(timer(one, "upper_95")), "95%, typical second"),
-                query(longest(timer(one, "upper")), "Longest"), names={"C": "Mean"}), 8, 8)
-    b.add(graph("Seconds with requests", "Of each ten seconds, in how many the store answered a request of this "
-                "kind. Below ten, the kind is quiet, and its percentiles are of few requests.", "none",
-                query(f'SELECT mean("count") FROM {timer(one, "upper")} {WHERE} {BY} fill(none)', "Seconds"),
-                decimals=1), 8, 8)
+    one = timer("web_${route}")
+    b.add(graph("Requests", "Requests of the kind chosen at the top, a second." + SCALED, "reqps",
+                query(rate(one, "count"), "Requests")), 8, 8)
+    b.add(graph("Response time", "Of the kind chosen at the top: the mean, over every request; the median and "
+                "the percentiles of each interval of Telegraf; and the longest of the requests whose timing the "
+                "store sent, which is one in ten: a longer one may have been missed." + PERCENTILE, "ms",
+                query(mean(one), "Mean"),
+                query(highest(one, pct(50)), "Median"),
+                query(highest(one, pct(90)), "90%"),
+                query(highest(one, pct(95)), "95%"),
+                query(highest(one, pct(99)), "99%"),
+                query(highest(one, "upper"), "Longest sent")), 8, 8)
+    b.add(graph("Time spent answering", "Seconds spent answering this kind of request, for each second that "
+                "passes: 1 is one core busy with it all the time." + SCALED, "none",
+                query(rate(one, "sum", 1000), "Busy"), decimals=2), 8, 8)
 
     # ---- Overload
     b.start_row("Overload: admission control of long requests")
@@ -352,7 +333,7 @@ def build():
                 query(last(gauge("web_requests_waiting")), "Waiting $tag_host"), decimals=0), 12, 8)
     b.add(graph("Requests refused, by reason", "Requests refused a second: because the line was full "
                 "(web.cap.refused_full), after waiting too long (web.cap.refused_waited), or by CoDel "
-                "(web.cap.refused_codel).", "reqps",
+                "(web.cap.refused_codel). Every one is sent.", "reqps",
                 query(rate(counter("web_cap_refused_full")), "Line full"),
                 query(rate(counter("web_cap_refused_waited")), "Waited too long"),
                 query(rate(counter("web_cap_refused_codel")), "CoDel"), stack=True), 12, 8)
@@ -364,56 +345,67 @@ def build():
     b.add(graph("Cores in use", "Use of the cores that the controller sees, smoothed over two seconds "
                 "(web.cap.used, here in cores).", "none", query(last(gauge("web_cap_used"), 100), "$tag_host"),
                 decimals=1), 6, 7)
+    sojourn = timer("web_cap_sojourn")
     b.add(graph("Wait for a slot, and time holding it", "How long an admitted long request waited for its slot "
-                "(web.cap.sojourn: the 90th percentile of a typical second, and the longest), and the smoothed "
-                "time that a long request holds its slot (web.cap.round_trip_us).", "ms",
-                query(typical(timer("web_cap_sojourn", "upper_90")), "Wait, 90%, typical second"),
-                query(longest(timer("web_cap_sojourn", "upper")), "Wait, longest"),
+                "(web.cap.sojourn: the 90th percentile of each interval of Telegraf, and the longest; every "
+                "timing is sent), and the smoothed time that a long request holds its slot "
+                "(web.cap.round_trip_us).", "ms",
+                query(highest(sojourn, pct(90)), "Wait, 90%"),
+                query(highest(sojourn, "upper"), "Wait, longest"),
                 query(last(gauge("web_cap_round_trip_us"), 1000), "Slot held $tag_host")), 6, 7)
     b.add(states("Overloaded", "Whether CoDel finds the line of long requests overloaded (web.cap.overloaded).",
                  gauge("web_cap_overloaded"), {0: ("No", "green"), 1: ("Overloaded", "red")}), 6, 7)
-    running, running_name = gauges("web_cap_(.+)_running")
-    waited, waited_name = timers("web_cap_(.+)_waited", "upper_$pct")
-    held, held_name = timers("web_cap_(.+)_held", "upper_$pct")
-    refused, refused_name = counters("web_cap_(.+)_refused")
+    running, running_name = many("gauge", "web_cap_(.+)_running")
+    waited, waited_name = many("timing", "web_cap_(.+)_waited")
+    held, held_name = many("timing", "web_cap_(.+)_held")
+    refused, refused_name = many("counter", "web_cap_(.+)_refused")
     b.add(graph("Slots held, by long route", "Slots that each long route holds (web.cap.<route>.running).", "none",
                 query(f'SELECT last("value") FROM {running} {WHERE} {BY} fill(none)', "$measurement"), stack=True,
                 decimals=0, transformations=[renamed(running_name)]), 6, 8)
     b.add(graph("Wait for a slot by long route, percentile $pct", "The time that a request of each long route "
-                "waited for its slot (web.cap.<route>.waited)." + PERCENTILE, "ms",
-                query(chosen(waited), "$measurement"), transformations=[renamed(waited_name)]), 6, 8)
+                "waited for its slot (web.cap.<route>.waited)." + EVERY, "ms",
+                query(highest(waited, pct("${pct}")), "$measurement"), transformations=[renamed(waited_name)]), 6, 8)
     b.add(graph("Slot held by long route, percentile $pct", "The time that a request of each long route held its "
-                "slot, to the last byte (web.cap.<route>.held)." + PERCENTILE, "ms",
-                query(chosen(held), "$measurement"), transformations=[renamed(held_name)]), 6, 8)
+                "slot, to the last byte (web.cap.<route>.held)." + EVERY, "ms",
+                query(highest(held, pct("${pct}")), "$measurement"), transformations=[renamed(held_name)]), 6, 8)
     b.add(graph("Requests refused, by long route", "Requests of each long route refused a second "
-                "(web.cap.<route>.refused).", "reqps", query(rate(refused), "$measurement"), stack=True,
-                transformations=[renamed(refused_name)]), 6, 8)
+                "(web.cap.<route>.refused). Every one is sent.", "reqps", query(rate(refused), "$measurement"),
+                stack=True, transformations=[renamed(refused_name)]), 6, 8)
 
     # ---- Blocks
-    b.start_row("Blocks and peers")
-    b.add(graph("Heights", "Height of the best block (store.blocks) and of the best header (store.headers).", "none",
-                query(last(gauge("store_blocks")), "Blocks $tag_host"),
-                query(last(gauge("store_headers")), "Headers $tag_host"), minimum=None, decimals=0), 8, 8)
-    b.add(graph("Import of the latest block, by stage", "Milliseconds that the latest block took to import, by "
-                "stage: working out what the import needs (prepare), reading ahead what the rules will read "
-                "(prefetch), the rules in memory (apply) and writing the batch to RocksDB (write). A slow prefetch "
-                "is the disk or RocksDB's cache; the other stages are mostly CPU. (store.last_block_*_ms)", "ms",
+    b.start_row("Blocks")
+    b.add(graph("Block height", "Height of the best block that the store has imported (store.blocks).", "none",
+                query(last(gauge("store_blocks")), "$tag_host"), minimum=None, decimals=0), 6, 8)
+    b.add(graph("Blocks imported", "Blocks imported a minute (the count of store.block): high while the store "
+                "catches up, one in ten minutes or so on Bitcoin once it has.", "none",
+                query(rate(timer("store_block"), "count", per=60000), "Blocks a minute"), decimals=1), 6, 8)
+    stages = [("block_prepare", "Prepare"), ("block_prefetch", "Prefetch"),
+              ("block_read_unspents", "of which unspent outputs"), ("block_apply", "Apply"), ("block_write", "Write")]
+    b.add(graph("Import time of a block, by stage", "The mean time that a block took to import (store.block), "
+                "over the blocks of each bucket, and its stages: working out what the import needs (prepare), "
+                "reading ahead what the rules will read (prefetch, and of that the unspent outputs that the block "
+                "spends), the rules in memory (apply) and writing the batch to RocksDB (write). A slow prefetch "
+                "is the disk or RocksDB's cache; the other stages are mostly CPU. Every block is sent "
+                "(store.block_*).", "ms", query(mean(timer("store_block")), "Whole block"),
+                *[query(mean(timer("store_" + k)), label) for k, label in stages]), 6, 8)
+    b.add(graph("Import of the latest block, by stage", "The same times of the latest block, kept until the next "
+                "one (store.last_block_ms and store.last_block_*_ms): what the last block took, at any zoom.", "ms",
+                query(last(gauge("store_last_block_ms")), "Whole $tag_host"),
                 query(last(gauge("store_last_block_prepare_ms")), "Prepare $tag_host"),
                 query(last(gauge("store_last_block_prefetch_ms")), "Prefetch $tag_host"),
                 query(last(gauge("store_last_block_apply_ms")), "Apply $tag_host"),
-                query(last(gauge("store_last_block_write_ms")), "Write $tag_host"), stack=True, step=True), 8, 8)
-    b.add(graph("Peers", "Peers online (store.peers).", "none", query(last(gauge("store_peers")), "$tag_host"),
-                step=True, decimals=0), 8, 8)
+                query(last(gauge("store_last_block_write_ms")), "Write $tag_host"), step=True), 6, 8)
 
     # ---- Database
     b.start_row("Database", collapsed=True)
     reads = [("best_block", "Best block"), ("blocks", "Blocks"), ("txs", "Transactions"), ("balances", "Balances"),
-             ("unspents", "Unspent outputs"), ("address_txs", "Address transactions"),
-             ("xpub_balances", "Xpub balances"), ("xpub_unspents", "Xpub unspent outputs"),
-             ("xpub_txs", "Xpub transactions"), ("xpub_tx_count", "Xpub transaction counts")]
-    b.add(graph("Database reads by kind", "Reads of the database a second, by what was read (db.*).", "ops",
-                *[query(rate(counter("db_" + k)), label) for k, label in reads], stack=True, legend="table"), 12, 8)
-    b.add(graph("Open iterators", "Iterators open on RocksDB (db.iterators).", "none",
+             ("unspents", "Unspent outputs")]
+    b.add(graph("Database reads by kind", "Items read from the database a second, by what was read (db.*)."
+                + SCALED, "ops", *[query(rate(counter("db_" + k)), label) for k, label in reads], stack=True,
+                legend="table"), 12, 8)
+    b.add(graph("Open iterators", "Iterators open on RocksDB (db.iterators). The store sends each change as "
+                "+n or -n and Telegraf adds them up: a datagram lost, or a store started again with iterators "
+                "open, leaves this off until Telegraf starts again.", "none",
                 query(last(gauge("db_iterators")), "$tag_host"), decimals=0), 4, 8)
     b.add(graph("Pending compaction", "Bytes that RocksDB has to compact, over every column family "
                 "(db.pending_compaction_bytes).", "bytes",
@@ -422,32 +414,14 @@ def build():
                  "writes mean that compaction is not keeping up.", gauge("db_write_delayed"),
                  {0: ("Flowing", "green"), 1: ("Delayed", "yellow"), 2: ("Stopped", "red")}), 4, 8)
 
-    # ---- Mempool ingestion
-    b.start_row("Mempool ingestion", collapsed=True)
-    b.add(graph("Transactions settled and messages dropped", "Transactions that peers named and that the pool "
-                "decided on, or already had (ingest.settled), and messages of peers dropped because the path into "
-                "the pool was behind (ingest.dropped), a second.", "ops",
-                query(rate(counter("ingest_settled")), "Settled"),
-                query(rate(counter("ingest_dropped")), "Dropped")), 8, 8)
-    given, given_name = counters("ingest_given_up_(.+)")
-    b.add(graph("Transactions given up, by reason", "Transactions given up on their way to the pool, a second, by "
-                "reason (ingest.given_up.*). Every reason but node_has_not makes the store read its sources "
-                "again.", "ops", query(rate(given), "$measurement"), stack=True,
-                transformations=[renamed(given_name)]), 8, 8)
-    b.add(graph("Transactions on their way", "Transaction ids on their way to the pool (ingest.ids), those asked of "
-                "peers and not received, which /health counts (ingest.pending), and those held (ingest.held).",
-                "none", query(last(gauge("ingest_ids")), "On their way $tag_host"),
-                query(last(gauge("ingest_pending")), "Asked, not received $tag_host"),
-                query(last(gauge("ingest_held")), "Held $tag_host"), decimals=0), 8, 8)
-
     # ---- Fleet cache
     b.start_row("Fleet cache of xpubs", collapsed=True)
     hits, misses = counter("fleet_cache_hits"), counter("fleet_cache_misses")
     b.add(graph("Hits and misses", "Requests about an xpub whose balances the cache gave (fleet.cache.hits) and that "
-                "the cache did not have (fleet.cache.misses), a second. Misses include xpubs being built.", "reqps",
-                query(rate(hits), "Hits"), query(rate(misses), "Misses"), stack=True), 8, 8)
-    b.add(graph("Share of hits", "Hits over hits and misses: how much of the load the cache takes. Exact: a ratio "
-                "of two counts.", "percentunit", part(total(hits)), part(total(misses)),
+                "the cache did not have (fleet.cache.misses), a second. Misses include xpubs being built."
+                + SCALED, "reqps", query(rate(hits), "Hits"), query(rate(misses), "Misses"), stack=True), 8, 8)
+    b.add(graph("Share of hits", "Hits over hits and misses: how much of the load the cache takes.",
+                "percentunit", part(total(hits)), part(total(misses)),
                 math("$A / ($A + $B)"), names={"C": "Hits"}), 8, 8)
     b.add(graph("Cache size", "Xpubs in the cache, whichever store cached them (fleet.cache.xpubs), and the "
                 "addresses that they have between them (fleet.cache.addresses).", "none",
@@ -455,24 +429,27 @@ def build():
                 query(last(gauge("fleet_cache_addresses")), "Addresses $tag_host"), decimals=0), 8, 8)
     b.add(graph("Cache builds and evictions", "A second: entries that this store built or added addresses to "
                 "(fleet.cache.builds), builds given up (fleet.cache.abandoned), entries evicted "
-                "(fleet.cache.evictions) and times that this store emptied the cache (fleet.cache.emptied).", "ops",
+                "(fleet.cache.evictions) and times that this store emptied the cache (fleet.cache.emptied)."
+                + SCALED, "ops",
                 query(rate(counter("fleet_cache_builds")), "Builds"),
                 query(rate(counter("fleet_cache_abandoned")), "Abandoned"),
                 query(rate(counter("fleet_cache_evictions")), "Evictions"),
                 query(rate(counter("fleet_cache_emptied")), "Emptied")), 12, 8)
-    b.add(graph("Time to build an entry", "The time to build an entry (fleet.cache.build). The mean is exact: the "
-                "sum of the times over the count of the builds. The longest is exact. Builds are few, so no "
-                "percentile is shown.", "ms",
-                part(total(timer("fleet_cache_build", "sum"), "sum")),
-                part(total(timer("fleet_cache_build", "count"))), math("$A / $B"),
-                query(longest(timer("fleet_cache_build", "upper")), "Longest"), names={"C": "Mean"}), 12, 8)
+    build_time = timer("fleet_cache_build")
+    b.add(graph("Time to build an entry", "The time to build an entry (fleet.cache.build): the mean over every "
+                "build, the 90th percentile of each interval of Telegraf, and the longest of the builds whose "
+                "timing the store sent, which is one in ten. Builds are few: the percentile is a rough one.", "ms",
+                query(mean(build_time), "Mean"), query(highest(build_time, pct(90)), "90%"),
+                query(highest(build_time, "upper"), "Longest sent")), 12, 8)
 
     # ---- Runtime
     b.start_row("Runtime: GHC's garbage collector", collapsed=True)
-    b.add(graph("Time stopped for the collector", "Share of each second that every thread was stopped "
-                "(rts.gc_pause_percent). While stopped the store answers nothing, so a high share shows up as slow "
-                "answers everywhere. A gauge: the last second of each ten.", "percent",
-                query(last(gauge("rts_gc_pause_percent")), "$tag_host")), 6, 8)
+    b.add(graph("Time stopped for the collector", "Share of the time that every thread was stopped: over every "
+                "second, from the microseconds stopped (rts.gc_pause_us), and the last second of each ten "
+                "(rts.gc_pause_percent). While stopped the store answers nothing, so a high share shows up as "
+                "slow answers everywhere.", "percent",
+                query(rate(counter("rts_gc_pause_us"), scale=10000), "Every second"),
+                query(last(gauge("rts_gc_pause_percent")), "Last second $tag_host")), 6, 8)
     b.add(graph("Mean pause", "Mean pause of a collection in the last second (rts.gc_pause_mean_us).", "µs",
                 query(last(gauge("rts_gc_pause_mean_us")), "$tag_host")), 6, 8)
     b.add(graph("Collections", "Collections a second (rts.gcs), and those of the whole heap (rts.major_gcs).", "ops",
@@ -493,13 +470,13 @@ def build():
                 "query": ",".join(f"{text} : {value}" for text, value in choices),
                 "current": next(o for o in options if o["selected"]), "options": options}
 
-    route_query = f"SHOW MEASUREMENTS WITH MEASUREMENT =~ /^{P}_timers_web_{KIND}_count$/"
-    host_query = f'SHOW TAG VALUES FROM "{P}_gauges_store_blocks" WITH KEY = "host"'
+    route_query = f"SHOW MEASUREMENTS WITH MEASUREMENT =~ /^{P}_web_{KIND}$/ WHERE \"metric_type\" = 'timing'"
+    host_query = f'SHOW TAG VALUES FROM "{P}_store_blocks" WITH KEY = "host"'
     return {
         "title": "Haskoin Store", "uid": "haskoin-store", "tags": ["haskoin", "haskoin-store"],
-        "description": "haskoin-store's metrics, read from InfluxDB as Telegraf's statsd input writes them, for "
-                       "a store that sends its own statistics (--statsd-aggregates --statsd-no-events). See "
-                       "docs/grafana.md of haskoin-store.",
+        "description": "haskoin-store's metrics, read from InfluxDB as Telegraf's statsd input writes them from "
+                       "the samples that a store sends. docs/grafana.md of haskoin-store has the settings of "
+                       "Telegraf that it needs.",
         "schemaVersion": 39, "version": 1, "editable": True, "graphTooltip": 1,
         "time": {"from": "now-6h", "to": "now"}, "refresh": "30s", "timezone": "",
         "links": [{"title": "Metrics reference (haskoin-store README)", "type": "link", "icon": "doc",
@@ -517,11 +494,9 @@ def build():
              "definition": host_query, "includeAll": True, "allValue": ".*", "multi": True, "refresh": 2, "sort": 1,
              "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "options": [], "hide": 0},
             {"name": "route", "label": "Kind of request", "type": "query", "datasource": DS, "query": route_query,
-             "definition": route_query, "regex": "/^.*_stats_timers_web_(.*)_count$/", "includeAll": False,
+             "definition": route_query, "regex": "/^.*_web_(.*)$/", "includeAll": False,
              "multi": False, "refresh": 2, "sort": 1, "current": {}, "options": [], "hide": 0},
-            custom("pct", "Percentile", [("90", "90"), ("95", "95")], "95"),
-            custom("how", "Percentile of", [("a typical second", 'mean("mean")'),
-                                            ("the worst second", 'max("upper")')], "a typical second"),
+            custom("pct", "Percentile", [("50", "50"), ("90", "90"), ("95", "95"), ("99", "99")], "95"),
         ]},
         "panels": b.panels,
     }

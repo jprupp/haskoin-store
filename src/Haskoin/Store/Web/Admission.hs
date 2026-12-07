@@ -15,7 +15,7 @@
 -- with more work than it can do stays quick at what is quick. The limit
 -- moves with how busy the cores are ("Haskoin.Store.Web.Congestion"); the
 -- requests over it wait in a line that refuses them when it stops moving
--- (CoDel). @docs/congestion-control.md@ explains the design for a reader
+-- (CoDel). @docs\/congestion-control.md@ explains the design for a reader
 -- new to congestion control.
 --
 -- The web server answers each request in a thread of its own, and GHC gives
@@ -40,7 +40,7 @@
 --
 -- = What is limited
 --
--- Each route has a cost ('Haskoin.Store.Web.Router.Cost'), and only the
+-- Each route has a cost, a t'Haskoin.Store.Web.Cost', and only the
 -- long ones take a slot. Those that answer from memory, like the health
 -- check, and those that look up one thing by its key, like a transaction or
 -- a balance, are answered at once: they are what tells an operator, or a
@@ -86,7 +86,8 @@
 --
 -- A request that waits sets no timer of its own: those that have waited
 -- too long are at the front of the line, and are refused there at each
--- request, and ten times a second ('regulate'). Every timer of the program,
+-- request, and ten times a second while long requests run or wait
+-- ('regulate'). Every timer of the program,
 -- @threadDelay@ and @registerDelay@ included, goes through one thread of
 -- GHC, its timer manager, and with a timer for each request in line, on
 -- four cores kept busy, that thread was found blocked for seconds on a
@@ -105,12 +106,12 @@
 --   scheduler has none, and a queue of our own in front of it would be this
 --   module with more than one line.
 --
--- * /A limit in the proxy/, on connections or on the rate of requests,
+-- * __A limit in the proxy__, on connections or on the rate of requests,
 --   protects the server from one client and belongs there too. It does not
 --   know what a request costs, nor how many cores the server has.
 --
--- * /Refusing at once/, with no line, turns every burst into errors that a
---   wait of a few milliseconds would have absorbed. /A fixed wait/, the
+-- * __Refusing at once__, with no line, turns every burst into errors that a
+--   wait of a few milliseconds would have absorbed. __A fixed wait__, the
 --   five seconds of the first version, keeps every request of a line that
 --   stands waiting for its whole length before refusing it.
 --
@@ -129,7 +130,7 @@
 -- gives to every thread alike.
 --
 -- That turn is the price of a limit. With requests that compute for 10 ms,
--- on four cores (@bench/Admission.hs@), a fixed limit of sixteen answered
+-- on four cores (@bench\/Admission.hs@), a fixed limit of sixteen answered
 -- 2% fewer than no limit, and the limit that adapts, at about six slots,
 -- 8% fewer: a slot handed to a thread that has yet to run is idle until it
 -- does, and fewer slots leave less to fill the gap.
@@ -153,7 +154,6 @@ module Haskoin.Store.Web.Admission
     Admission,
     Settings (..),
     newAdmission,
-    admitted,
     admittedAside,
     Aside (..),
     aside,
@@ -161,6 +161,7 @@ module Haskoin.Store.Web.Admission
 
     -- * The controller
     regulate,
+    awaitLong,
     Report (..),
     setLimit,
     setClimbing,
@@ -169,6 +170,7 @@ module Haskoin.Store.Web.Admission
     Load (..),
     Refusals (..),
     load,
+    loadNow,
 
     -- * Time, for tests and tools
     newAdmissionWith,
@@ -346,11 +348,7 @@ data Entry = Enter | Refuse !Refusal | Wait !Waiter
 -- it is refused, do the first action instead, which should cost little: it
 -- runs without a slot. The slot is given back when the second action ends,
 -- however it ends, and a request that is stopped while it waits leaves the
--- line.
-admitted :: Admission -> (Refusal -> IO a) -> IO a -> IO a
-admitted a refused = admittedAside a refused . const
-
--- | 'admitted', with an action that may step 'aside' from its slot.
+-- line. The action may step 'aside' from its slot.
 admittedAside :: Admission -> (Refusal -> IO a) -> (Aside -> IO a) -> IO a
 admittedAside a refused action
   | a.settings.ceiling <= 0 = action (Aside id)
@@ -454,7 +452,6 @@ handOff :: Admission -> Int -> STM ()
 handOff a t = do
   c <- readTVar a.codel
   (Seq.viewl <$> readTVar a.line) >>= \case
-    EmptyL -> modifyTVar' a.running (subtract 1)
     w :< rest -> do
       writeTVar a.line rest
       -- the clock of another thread may have been read a moment after
@@ -464,6 +461,7 @@ handOff a t = do
       if c.overloaded && sojourn > 2 * sojournTarget
         then writeTVar w.verdict Shed >> refuse a Overloaded >> handOff a t
         else writeTVar w.verdict Given
+    _ -> modifyTVar' a.running (subtract 1)
 
 -- | A request was let in after waiting so many nanoseconds.
 seen :: Admission -> Int -> STM ()
@@ -488,7 +486,8 @@ tick a t = do
             w :< _ -> max 0 (t - w.arrived)
             EmptyL -> 0
     up <- readTVar a.climbing
-    writeTVar a.codel Codel {ends = t + interval, least = maxBound, overloaded = shortest > sojournTarget && not up}
+    let stood = shortest > sojournTarget && not up
+    writeTVar a.codel Codel {ends = t + interval, least = maxBound, overloaded = stood}
   readTVar a.codel >>= front . (.overloaded)
   where
     -- the line is in the order of arrival, so those who waited longest
@@ -505,9 +504,16 @@ tick a t = do
     waited w = max 0 (t - w.arrived)
     out w rest verdict why = writeTVar a.line rest >> writeTVar w.verdict verdict >> refuse a why
 
+-- | Wait until a long request runs or waits for a slot.
+awaitLong :: Admission -> STM ()
+awaitLong a = do
+  busy <- readTVar a.running
+  waiting <- readTVar a.line
+  when (busy <= 0 && Seq.null waiting) retry
+
 -- | End the interval of CoDel if its time has come, and refuse those that
 -- have waited too long, as every request does, and 'regulate' ten times a
--- second.
+-- second while long requests run or wait.
 sweep :: Admission -> IO ()
 sweep a = a.clock >>= atomically . tick a
 
@@ -542,11 +548,15 @@ resize a n t = do
   fill
   where
     m = max a.settings.floor (min a.settings.ceiling n)
-    fill = do
-      busy <- readTVar a.running
-      waiting <- readTVar a.line
-      when (busy < m && not (Seq.null waiting)) $
-        modifyTVar' a.running (+ 1) >> handOff a t >> fill
+    fill = fillLine a t
+-- | Give the free slots to those in line, in order.
+fillLine :: Admission -> Int -> STM ()
+fillLine a t = do
+  m <- readTVar a.limit
+  busy <- readTVar a.running
+  waiting <- readTVar a.line
+  when (busy < m && not (Seq.null waiting)) $
+    modifyTVar' a.running (+ 1) >> handOff a t >> fillLine a t
 
 -- | What a step of the controller did.
 data Report = Report
@@ -568,10 +578,26 @@ data Report = Report
   }
   deriving stock (Eq, Show)
 
--- | Run the controller and its probes, a step every half second for as long
--- as it runs, giving each t'Report' to the function, and 'sweep' every
--- interval of CoDel in between. It returns at once when admission control
--- is off, and starts no probe.
+-- | Run the controller and its probes, a step every half second while long
+-- requests run or wait, giving each t'Report' to the function, and 'sweep'
+-- every interval of CoDel in between. It returns at once when admission
+-- control is off, and starts no probe.
+--
+-- __Nothing while no long request runs or waits.__ After a step in which
+-- none ran, waited or ended, the probes stop, and the controller waits for
+-- the event of the next one: a slot taken or a request in the line
+-- ('awaitLong'), which every request makes in 'admittedAside'. Then the
+-- probes start again, and the steps with them. Nothing is decided from
+-- the probes while no request is admitted, and nothing waits to be swept.
+-- Probes on an idle store were rejected: GHC collects an idle program only
+-- after 0.3 s with nothing to run (@-I@), so a store woken every 250 ms
+-- never ran that collection, and kept for good the heap of its start
+-- (638 MB resident for a live heap of 5 MB, on a regtest chain of 301,000
+-- blocks). The
+-- limit, its window and the round trip are kept from one busy spell to
+-- the next; the use of the cores starts from zero, which is what its
+-- smoothing would have decayed to while the store was idle. While idle
+-- there is no report, and the gauges keep the last one.
 --
 -- The use of the cores is the time of the cores that the program used, all
 -- of its threads included, over that of its capabilities, smoothed with a
@@ -582,24 +608,30 @@ data Report = Report
 regulate :: Admission -> (Report -> IO ()) -> IO ()
 regulate a report
   | a.settings.ceiling <= 0 = return ()
-  | otherwise = withProbes $ \probes -> do
+  | otherwise = do
       caps <- getNumCapabilities
-      t0 <- a.clock
-      c0 <- cpuTime
-      let go w used rtt before cpuBefore = do
-            replicateM_ (stepIntervals - 1) (snooze (interval `div` 1000) >> sweep a)
-            snooze (interval `div` 1000)
-            d <- delays probes
-            t <- a.clock
-            cpu <- cpuTime
-            let dt = max 1 (t - before)
-                now = fromIntegral (cpu - cpuBefore) / fromIntegral (dt * caps) :: Double
-                used' = used + (1 - exp (negate (fromIntegral dt / 2e9))) * (now - used)
-            (w', rtt', r) <- atomically (step d t dt used' rtt w)
-            report r
-            go w' used' rtt' t cpu
-      go (window settings) 0 0 t0 c0
+      let spells w rtt = do
+            atomically (awaitLong a)
+            (w', rtt') <- withProbes $ \probes -> do
+              t0 <- a.clock
+              c0 <- cpuTime
+              go caps probes w 0 rtt t0 c0
+            spells w' rtt'
+      spells (window settings) 0
   where
+    -- the steps of a busy spell, up to one in which no long request ran
+    go caps probes w used rtt before cpuBefore = do
+      replicateM_ (stepIntervals - 1) (snooze (interval `div` 1000) >> sweep a)
+      snooze (interval `div` 1000)
+      d <- delays probes
+      t <- a.clock
+      cpu <- cpuTime
+      let dt = max 1 (t - before)
+          now = fromIntegral (cpu - cpuBefore) / fromIntegral (dt * caps) :: Double
+          used' = used + (1 - exp (negate (fromIntegral dt / 2e9))) * (now - used)
+      (w', rtt', r, busy) <- atomically (step d t dt used' rtt w)
+      report r
+      if busy then go caps probes w' used' rtt' t cpu else return (w', rtt')
     settings = Control {floor = a.settings.floor, ceiling = a.settings.ceiling, target = a.settings.target}
     step d t dt used rtt w = do
       n <- readTVar a.limit
@@ -627,6 +659,7 @@ regulate a report
       resize a w'.limit t
       writeTVar a.climbing (rising settings seenNow w')
       c <- readTVar a.codel
+      waiting <- readTVar a.line
       return
         ( w',
           rtt',
@@ -637,7 +670,9 @@ regulate a report
               used = round (100 * used),
               roundTrip = round rtt',
               overloaded = c.overloaded
-            }
+            },
+          -- a long request ran in this step, or waits for a slot
+          busy > 0 || ended > 0 || full || not (Seq.null waiting)
         )
 
 -- | How full the server is.
@@ -657,7 +692,11 @@ data Load = Load
 
 -- | How full the server is now.
 load :: Admission -> IO Load
-load a = atomically $ do
+load = atomically . loadNow
+
+-- | 'load', in a transaction: for a reader that waits for it to change.
+loadNow :: Admission -> STM Load
+loadNow a = do
   c <- readTVar a.codel
   Load
     <$> readTVar a.limit

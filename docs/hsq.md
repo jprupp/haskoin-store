@@ -18,7 +18,7 @@ The shared words, such as store, are in [README.md](README.md).
 | Word | What it means here |
 | --- | --- |
 | **the summary** | What `hsq` prints when given no path: how the store is, in a few lines, from `/health`. |
-| `NET` | The short name of a network, such as `bch`. Each network has a store of its own. |
+| `NET` | The short name of a network, such as `btc`. Each network has a store of its own. |
 | **unit** | The systemd unit that runs a store on this machine. A **socket unit** is the one that opens the store's Unix socket. |
 | **global file** | The configuration in `/etc/hsq`, for every user of the machine. |
 
@@ -53,11 +53,37 @@ answers 400 or more makes `hsq` exit with 1. Colours are off when the
 output is not a terminal, or with `NO_COLOR` set.
 
 **The summary** shows the version and the network, a bar of the sync with
-the height and the headers, the peers, the mempool, the database (whether
-writes flow, the compaction backlog, any throttling), Redis, and the
-checks of `/health` that fail. A sync is expected to fail some checks:
-blocks, last block, last transaction. While a store syncs, those are left
-out of that list.
+the height and the headers, the node that the store follows (whether its
+RPC answers, its ZeroMQ messages arrive, it is out of its initial block
+download, and the store follows its chain, with why not when it stopped),
+the mempool (the transactions asked of the node and not yet taken in,
+whether the pool is in sync with the node's, and whether the store is
+reading the node's mempool again), the database (whether writes flow, the
+compaction backlog, any throttling), the fleet (whether the store is its
+keeper), the prices, and the checks of `/health` that fail or are
+degraded. Each line has the mark of its check: green when it passes,
+yellow when it is degraded, red when it fails. A store that is not ready
+yet shows what it is doing instead of the sync. The summary reads the
+checks of the types that it knows, by their `type`, and ignores the
+others, as every client of `/health` must. The store has no peers, and
+the summary shows none.
+
+**An unknown is shown as unknown.** The node's best block is not known to
+a store just started: `headers` of the check `blocks` is `null`, and the
+summary says the sync is unknown, with no bar. Each number of the check `database` may be
+`null` when RocksDB did not give it, and `hsq` writes "unknown" for it,
+never 0. For a check that fails or is degraded, `hsq` prints its `text`
+under it, and the store's own `text` under the title line when the store
+is not healthy or a check is degraded. A sync is expected to fail some
+checks: the blocks, and the node while it is still in its initial block
+download. While a store syncs, those are left out of the list of failing
+checks.
+
+**Test.** `tools/hsq/test_summary.py` runs the summary against sample
+answers of `/health`, with nulls, failing and degraded checks, a check of
+a type that it does not know and a store that is preparing, and needs no
+server:
+`python3 tools/hsq/test_summary.py`. `hsq` does not read `/dbstats`.
 
 **The speed of a sync.** For a store syncing on this machine, the summary
 also shows blocks and megabytes a second over the last two minutes, and a
@@ -85,13 +111,19 @@ and a network's section is merged key by key.
 four networks behind socket units.
 
 ```toml
-network = "bch"          # the network when -n is not given
+network = "btc"          # the network when -n is not given
+
+[btc]
+socket = "/run/user/1000/haskoin-store/btc.sock"
+url    = "https://api.haskoin.com/btc"
+unit   = "haskoin-store-btc"   # optional; this is the default
 
 [bch]
-socket = "/run/user/1000/haskoin-store/bch.sock"
-url    = "https://api.haskoin.com/bch"
-unit   = "haskoin-store-bch"   # optional; this is the default
+url = "https://api.haskoin.com/bch"
 ```
+
+The default network is `btc`, the largest, as the store's own default is.
+A configuration file that you already have is never rewritten.
 
 A network can have a `url`, a `socket`, or both. The socket is used when
 both are set, unless `-u` is given. A network with neither uses

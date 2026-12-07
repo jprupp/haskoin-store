@@ -6,14 +6,16 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (ErrorCall (..), throwIO, try)
 import Control.Monad (forM_)
 import Data.Aeson (encode, toEncoding)
-import Data.ByteString.Builder (Builder, toLazyByteString)
+import Data.ByteString.Builder (Builder)
 import Data.ByteString.Lazy qualified as L
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (sort)
 import Haskoin.Store.Web.Pieces
-import Network.Wai.Internal (Response (..))
 import Test.Hspec hiding (around)
+import Warpy.Server.Pieces qualified as W
 
+-- | The pieces of the store, as warpy-server reads them for an answer
+-- ('toPieces').
 spec :: Spec
 spec = describe "a response in pieces" $ do
   it "has the bytes of its pieces, in order" $ do
@@ -45,18 +47,13 @@ spec = describe "a response in pieces" $ do
     let cases = [[], ["a"], ["a", "b"], ["a", "b", "c"]]
     mapM (fmap fst . answer . wrapped) cases `shouldReturn` ["<>", "<a>", "<ab>", "<abc>"]
     map (length . wrapped) cases `shouldBe` [1, 1, 2, 3]
-  it "throws what the first piece throws, before there is a response" $ do
-    ended <- newIORef False
-    r <- try (piecesResponse 2 [] (mark ended) [piece broken, plain "b"])
+  it "throws what a piece throws, once the pieces before it are given" $ do
+    (pull, _) <- W.openPieces =<< toPieces 2 [plain "[1", plain "2", piece broken, plain "3"]
+    a <- pull
+    b <- pull
+    r <- try pull
+    (a, b) `shouldBe` (Just "[1", Just "2")
     either (\(ErrorCall e) -> e) (const "") r `shouldBe` "gone"
-  it "ends short, and says that it ended, when a later piece throws" $ do
-    ended <- newIORef False
-    res <- piecesResponse 2 [] (mark ended) [plain "[1", plain "2", piece broken, plain "3"]
-    written <- newIORef mempty
-    r <- try (body res (\b -> modifyIORef' written (<> b)) (return ()))
-    either (\(ErrorCall e) -> e) (const "") r `shouldBe` "gone"
-    (toLazyByteString <$> readIORef written) `shouldReturn` "[12"
-    readIORef ended `shouldReturn` True
   it "reads as many pieces at once as it is told, and no more" $ do
     forM_ [1, 3] $ \n -> do
       now <- newIORef (0 :: Int)
@@ -67,44 +64,43 @@ spec = describe "a response in pieces" $ do
             threadDelay 2000
             atomicModifyIORef' now (\c -> (c - 1, ()))
             return "x"
-      res <- piecesResponse n [] (return ()) (map piece (replicate 10 busy))
-      body res (const (return ())) (return ())
+      (pull, _) <- W.openPieces =<< toPieces n (map piece (replicate 10 busy))
+      drain pull (const (return ()))
       readIORef most `shouldReturn` n
   it "reads no further ahead than it is told, of the piece that it writes" $ do
     events <- newIORef []
     let note e = atomicModifyIORef' events (\es -> (es <> [e], ()))
         read' n = note ("read " <> show n) >> return mempty
-    res <- piecesResponse 2 [] (return ()) (map (piece . read') [1 .. 6 :: Int])
-    body res (const (return ())) (note "flush")
+    (pull, _) <- W.openPieces =<< toPieces 2 (map (piece . read') [1 .. 6 :: Int])
+    drain pull (\_ -> note "flush")
     -- by the k-th flush, pieces up to k + 2 may have been read: the one
     -- written and the two after it
     seen <- readIORef events
-    let readsBy k = length (filter (/= "flush") (before k seen))
-        before k = map fst . takeWhile ((< k) . snd) . (zip <*> flushes)
+    let readsBy k = length (filter (/= "flush") (earlier k seen))
+        earlier k = map fst . takeWhile ((< k) . snd) . (zip <*> flushes)
         flushes = scanl (\c e -> if e == "flush" then c + 1 else c) (0 :: Int)
     map readsBy [1 .. 6] `shouldSatisfy` and . zipWith (>=) [3, 4, 5, 6, 6, 6]
-  it "cancels the reads that are still running when a piece fails" $ do
+  it "cancels the reads that are still running when it is stopped" $ do
     finished <- newIORef False
     let slow = threadDelay 200000 >> modifyIORef' finished (const True) >> return "late"
-    res <- piecesResponse 3 [] (return ()) [plain "a", piece broken, piece slow]
-    r <- try (body res (const (return ())) (return ()))
+    (pull, stop) <- W.openPieces =<< toPieces 3 [plain "a", piece broken, piece slow]
+    _ <- pull
+    r <- try pull
     either (\(ErrorCall e) -> e) (const "") r `shouldBe` "gone"
+    stop
     threadDelay 300000
     readIORef finished `shouldReturn` False
   where
     broken :: IO Builder
     broken = throwIO (ErrorCall "gone")
-    mark :: IORef Bool -> IO ()
-    mark ended = modifyIORef' ended (const True)
-    body (ResponseStream _ _ run) = run
-    body _ = \_ _ -> expectationFailure "not a stream"
-    -- the bytes of the response, and whether it said that it ended
+    -- every piece, each handed to the action given
+    drain pull out = pull >>= maybe (return ()) (\b -> out b >> drain pull out)
+    -- the bytes of the answer, and whether it ended
     plain :: Builder -> Piece
     plain = piece . return
     answer :: [Piece] -> IO (L.ByteString, Bool)
     answer pieces = do
-      ended <- newIORef False
-      res <- piecesResponse 3 [] (mark ended) pieces
+      (pull, _) <- W.openPieces =<< toPieces 3 pieces
       written <- newIORef mempty
-      body res (\b -> modifyIORef' written (<> b)) (return ())
-      (,) . toLazyByteString <$> readIORef written <*> readIORef ended
+      drain pull (\b -> modifyIORef' written (<> b))
+      (,) <$> readIORef written <*> return True

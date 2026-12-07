@@ -41,7 +41,7 @@
 module Haskoin.Store.Web.Listen
   ( systemdSocket,
     withUnixSocket,
-    parseMode,
+    socketMode,
   )
 where
 
@@ -65,7 +65,6 @@ import Network.Socket
     setNonBlockIfNeeded,
     socket,
   )
-import Numeric (readOct)
 import System.Directory (removeFile)
 import System.Environment (lookupEnv, unsetEnv)
 import System.IO.Error (isDoesNotExistError)
@@ -106,13 +105,14 @@ systemdSocket = do
 -- by mistake on the same path fails instead of taking the socket from the
 -- first. A file at the path that is not a socket is never removed.
 --
--- The mode is set after the socket is bound and before it listens, so there
--- is no moment in which a client could connect with the wrong permissions.
+-- The mode, 'socketMode', is set after the socket is bound and before it
+-- listens, so there is no moment in which a client could connect with the
+-- wrong permissions.
 --
 -- The path may be at most 107 bytes long, a limit of the system; a relative
 -- path is taken from the working directory, and is one way around it.
-withUnixSocket :: FilePath -> FileMode -> (Socket -> IO a) -> IO a
-withUnixSocket path mode act = do
+withUnixSocket :: FilePath -> (Socket -> IO a) -> IO a
+withUnixSocket path act = do
   -- the kernel keeps the path in 108 bytes, ending in a zero; the length is
   -- that of the path's bytes in the encoding of the file system
   pathBytes <- withFilePath path (fmap length . peekCAString)
@@ -123,7 +123,7 @@ withUnixSocket path mode act = do
   where
     open = bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \s -> do
       bind s (SockAddrUnix path)
-      setFileMode path mode
+      setFileMode path socketMode
       listen s maxListenQueue
       return s
 
@@ -149,8 +149,8 @@ removeStale path =
             <> "stop it, or choose another path"
       removeFile path
 
--- | Read a file mode written in octal, such as @0660@ or @660@.
-parseMode :: String -> Maybe FileMode
-parseMode s = case readOct s of
-  [(m, "")] | m <= 0o7777 -> Just m
-  _ -> Nothing
+-- | The permissions of a socket that the store creates, @0660@: its owner
+-- and its group may connect, and nobody else. A socket from systemd has
+-- those that its unit gives it.
+socketMode :: FileMode
+socketMode = 0o660
