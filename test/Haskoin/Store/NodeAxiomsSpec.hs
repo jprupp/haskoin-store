@@ -6,94 +6,105 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- What @docs\/mempool-ingestion.md@ assumes of a node, A1 to A8, checked
--- against Bitcoin Core and Bitcoin Cash Node in Podman.
+-- What the mirror of a node's mempool assumes of the node
+-- (@docs\/mempool-mirror.md@, "What is assumed"), checked against Bitcoin
+-- Core and Bitcoin Cash Node in Podman: what it publishes over ZeroMQ, and
+-- what its RPC answers.
 --
--- The proofs and the model checker of the path into the pool
--- ("Haskoin.Store.Ingest") take these for granted: they are what the world
--- is assumed to do, and no proof can establish them. A test against the
--- real program can at least catch the day one of them stops being true,
--- with a new release of a node. One of them was false in the code for
--- months and nobody had written it down: "a peer announces again".
---
--- The tests speak to the node as a peer of their own, a few lines that
--- connect, shake hands and keep what the node sends, so that what is
--- checked is what the node does and not what the store makes of it.
+-- The model checker of the mirror ("Haskoin.Store.Mirror.Model") takes
+-- these for granted: they are what the world is assumed to do, and no
+-- proof can establish them. A test against the real program can at least
+-- catch the day one of them stops being true, with a new release of a
+-- node.
 module Haskoin.Store.NodeAxiomsSpec (spec) where
 
-import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay)
-import Control.Concurrent.Async (async, wait, withAsync)
-import Control.Exception (IOException, bracket, try)
-import Control.Monad (forM_)
+import Control.Concurrent (MVar, forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.Async (concurrently_, wait, withAsync)
+import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Exception (bracket, finally)
+import Control.Monad (forM_, forever, unless, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (elemIndex, sort)
-import Data.Maybe (mapMaybe)
-import Data.Serialize (encode, runGet, runPut)
+import Data.Maybe (isJust, mapMaybe)
+import Data.Serialize (encode)
+import Data.Aeson (Value (..))
+import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Foldable (toList)
 import Data.Set qualified as Set
+import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time.Clock.POSIX (getPOSIXTime)
 import Haskoin
-  ( GetData (..),
-    Inv (..),
-    InvType (..),
-    InvVector (..),
-    Message (..),
-    Network (..),
-    NetworkAddress (..),
-    NotFound (..),
-    Ping (..),
-    Pong (..),
-    Tx,
-    TxHash (..),
-    VarString (..),
-    Version (..),
+  ( TxHash (..),
+    blockHashToHex,
     doubleSHA256,
     encodeHex,
-    getMessage,
-    putMessage,
-    sockToHostAddress,
     txHash,
     txHashToHex,
   )
-import Haskoin.Store.Ingest.Run (Feed (..))
+import Haskoin.Store.Integration.Image (podmanReady)
 import Haskoin.Store.Integration.Node
-import Haskoin.Store.MempoolSpec (Bed (..), bare, chainOf, fund, send, submit, withBed, withBedOf)
-import Haskoin.Store.NodeRpc (RpcFailure (..), nodeFeed, nodeSession)
-import Haskoin.Store.NodeZmq (ZmqMessage (..), parseZmqAddress, zmqSubscribe)
-import Network.Socket (SockAddr (..), Socket, close)
+import Haskoin.Store.Exception (tryAny)
+import Haskoin.Store.Integration.Temp (withRamDir)
+import Haskoin.Store.Integration.Wait (holdsWithin)
+import Haskoin.Store.MempoolSpec (Bed (..), chainOf, fund, send, submit, withBed)
+import Haskoin.Store.Log (LogLevel (..), Logger (..))
+import Haskoin.Store.Mirror qualified as Mirror
+import Haskoin.Store.Mirror.Node (NodeTx (..), PoolRead (..), fetchTxs, readPool)
+import Data.List.NonEmpty (NonEmpty (..))
+import Haskoin.Bitcoind.Endpoint (Endpoint (..))
+import Haskoin.Bitcoind.Rpc (Credentials (..), RpcConfig (..), password)
+import Haskoin.Bitcoind.Zmq
+  ( Message (..),
+    Notice (..),
+    SequenceChange (..),
+    Topic (..),
+    ZmqEvent (..),
+    parseZmqAddress,
+    zmqConnect,
+  )
+import Haskoin.Store.Node.Link (LinkConfig (..), NodeLink, newNodeLink)
+import Haskoin.Store.Node.Rpc (RpcFailure (..))
+import Network.Socket
+  ( Family (..),
+    ShutdownCmd (..),
+    SockAddr (..),
+    SocketType (..),
+    accept,
+    bind,
+    close,
+    connect,
+    defaultProtocol,
+  )
+import Network.Socket qualified as Socket
 import Network.Socket.ByteString (recv, sendAll)
+import System.FilePath ((</>))
+import System.IO (hPutStrLn, stderr)
 import System.Timeout (timeout)
 import Test.Hspec
-import Test.Podman (address, connectTo, podmanUsable)
 
 spec :: Spec
 spec = do
-  usable <- runIO podmanUsable
+  usable <- runIO podmanReady
   case usable of
     Left why -> describe "What is assumed of a node" $ it "is what the nodes do" (pendingWith why)
     Right () -> forM_ [BitcoinCore, BitcoinCashNode] $ \kind -> do
       let on what = describe (name kind <> " " <> what)
-      on "names a transaction to a peer" $
-        it "once, and never one that it took before the peer connected (A1)" (withBed kind namesOnce)
-      on "asked for what a transaction that it named spends from" $
-        it "sends it though it never named it, or says that it has it not (A7)" (withBed kind (sendsParents kind))
-      on "that takes many transactions at once" $
-        it "names them to a peer that it whitelists no faster than it chooses to (A8)" $
-          withBed kind (namesAtItsPace kind)
-      on "asked for its mempool by a peer that it allows" $
-        it "names all of it, each after those it spends from, and sends or says it has not (A2, A3, A5)" $
-          withBed kind namesAll
-      on "asked for its mempool by a peer that it gives no permission" $
-        it "closes the connection, or answers if it serves Bloom filters (A2)" $
-          withBedOf (bare kind) kind (noSource kind)
       on "asked for its mempool over its RPC" $
-        it "gives all of it, the transactions asked for, and its word for one that it has not" $
-          withBed kind overRpc
+        it
+          ( unwords
+              [ "gives all of it, the transactions asked for with the time it took each, and its word for one it",
+                "has not, and is asked for the bytes of none that a block confirms while the fetch is on its way"
+              ]
+          )
+          $ withBed kind (overRpc kind)
       on "publishes over ZeroMQ" $
         it "the id of each transaction that it takes and the hash of each new tip, with a counter (F2)" $
           withBed kind publishes
+      on "told to forget a block of a coinbase alone" $
+        it "publishes no new tip, but the id of the coinbase, and on Bitcoin Core the block disconnected (F3)" $
+          withBed kind (forgets kind)
   where
     name BitcoinCore = "Bitcoin Core"
     name BitcoinCashNode = "Bitcoin Cash Node"
@@ -105,33 +116,31 @@ spec = do
 -- goes up by one with each message, which is how a subscriber knows that
 -- it lost one.
 --
--- The store reads this with a client of its own
--- ("Haskoin.Store.NodeZmq"), so this is also the test of that client
--- against the library of ZeroMQ that the nodes are built with.
+-- The store reads this with the subscriber of haskoin-core
+-- ("Haskoin.Bitcoind.Zmq"), so this is also the test of that client
+-- against the library of ZeroMQ that the nodes are built with, as the
+-- store subscribes.
 publishes :: Bed -> IO ()
 publishes bed = do
   roots <- fund bed 2
   heard <- newIORef []
   ready <- newEmptyMVar
-  where' <- either fail return (parseZmqAddress bed.node.zmq)
-  let listen = zmqSubscribe where' ["hashtx", "hashblock"] (putMVar ready ()) (\m -> modifyIORef' heard (m :))
+  where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
+  let listen = zmqConnect bed.net where' [HashTx, HashBlock] (record heard ready)
       of' t = filter ((== t) . (.topic)) . reverse <$> readIORef heard
       -- until so many messages of a topic were heard, for ten seconds
       until' t n = do
-        r <- timeout 10000000 (awaiting t n)
-        maybe (expectationFailure ("Not " <> show n <> " messages of " <> show t)) return r
-      awaiting t n = do
-        got <- of' t
-        if length got >= n then return () else threadDelay 100000 >> awaiting t n
+        got <- holdsWithin 10 ((>= n) . length <$> of' t)
+        unless got $ expectationFailure ("Not " <> show n <> " messages of " <> show t)
   withAsync listen $ \_ -> do
     timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
-    -- a publisher takes a moment to act on a subscription
-    threadDelay 1000000
-    -- A node publishes a block a moment after it finds it, and the last
-    -- block that paid for this test may be published only now: on a Unix
-    -- socket the subscription is there at once, and it was heard, where
-    -- behind a bridge of TCP it never was. What came so far is not what
-    -- the test sends.
+    -- A publisher takes a moment to act on a subscription, and a node
+    -- publishes a block a moment after it finds it: the last block that
+    -- paid for this test may be published only now. On a Unix socket the
+    -- subscription is there at once, and it was heard, where behind a
+    -- bridge of TCP it never was. What came so far is not what the test
+    -- sends.
+    hearsNode bed heard
     writeIORef heard []
     case concatMap (chainOf 1) roots of
       [a, b] -> do
@@ -140,295 +149,284 @@ publishes bed = do
         until' "hashtx" 2
         taken <- of' "hashtx"
         -- as the RPC writes an id: the reverse of its bytes
-        sort (map (.body) taken) `shouldBe` sort [B.reverse (encode (txHash t)) | t <- [a, b]]
+        sort (map body taken) `shouldBe` sort [B.reverse (encode (txHash t)) | t <- [a, b]]
         block : _ <- generateTo bed.node 1 bed.miner
         until' "hashblock" 1
         tips <- of' "hashblock"
-        map (encodeHex . (.body)) tips `shouldBe` [block]
+        map (encodeHex . body) tips `shouldBe` [block]
         -- the block has both, and a coinbase: each is published again
         until' "hashtx" 5
         all' <- of' "hashtx"
-        length (filter ((`elem` map (.body) taken) . (.body)) all') `shouldBe` 4
+        length (filter ((`elem` map body taken) . body) all') `shouldBe` 4
         -- each message is the one after the last of its topic
-        let numbers = map (.number) all'
+        let numbers = map (.counter) all'
         zipWith (-) (drop 1 numbers) numbers `shouldSatisfy` all (== 1)
       _ -> expectationFailure "Not two transactions"
 
--- | A1. The node takes one transaction, a peer connects, and the node
--- takes another: the peer is told of the second once, and of the first
--- never.
-namesOnce :: Bed -> IO ()
-namesOnce bed = do
-  roots <- fund bed 2
-  case concatMap (chainOf 1) roots of
-    [old, new] -> do
-      send bed old
-      withProbe bed $ \p -> do
-        send bed new
-        named <- namedIn <$> collect p 10
-        filter (== txHash new) named `shouldBe` [txHash new]
-        filter (== txHash old) named `shouldBe` []
-    _ -> expectationFailure "Not two transactions"
-
--- | A7. The node takes a transaction, a peer connects, and the node takes
--- one that spends from the first: the peer is told of the second only
--- (A1). Asked for the first, Bitcoin Core sends it, and Bitcoin Cash Node
--- says that it has it not, though it has: it sends a peer what it named
--- to that peer and nothing else.
---
--- The path into the pool asks for what a transaction spends from when
--- the pool lacks it (@seek@ in "Haskoin.Store.Ingest"). With Bitcoin Core
--- that brings it at once. With Bitcoin Cash Node it brings it only if the
--- node named it on this connection, and otherwise the transaction waits,
--- as it did before, for the next reading of the node's mempool, which a
--- store of Bitcoin Cash always has a source for (A2).
-sendsParents :: NodeKind -> Bed -> IO ()
-sendsParents kind bed = do
+-- | F3. A node told to forget its tip (@invalidateblock@), a block that
+-- holds its coinbase alone, connects no block and publishes no
+-- @hashblock@. It publishes the id of each transaction of the block that
+-- it disconnects, the coinbase too, on @hashtx@; and Bitcoin Core says
+-- that block disconnected on @sequence@ (@D@), which Bitcoin Cash Node
+-- does not have. A store that follows its node hears a forced disconnect
+-- by these ("Haskoin.Store.Follower"), and this is also the test of
+-- 'sequenceEvent' against what Bitcoin Core publishes.
+forgets :: NodeKind -> Bed -> IO ()
+forgets kind bed = do
+  heard <- newIORef []
+  ready <- newEmptyMVar
+  where' <- either (fail . T.unpack) return (parseZmqAddress (T.pack bed.node.zmq))
+  -- an output that a transaction after the forgetting spends
   roots <- fund bed 1
-  case concatMap (chainOf 2) roots of
-    [parent, child] -> do
-      send bed parent
-      withProbe bed $ \p -> do
-        send bed child
-        named <- namedIn <$> collect p 10
-        named `shouldBe` [txHash child]
-        tell p (MGetData (GetData [InvVector InvTx (txHash parent).get]))
-        answers <- collect p 6
-        let sent = [txHash tx | MTx tx <- answers]
-            denied = [TxHash h | MNotFound (NotFound ivs) <- answers, InvVector _ h <- ivs]
-        (sent, denied) `shouldBe` case kind of
-          BitcoinCore -> ([txHash parent], [])
-          BitcoinCashNode -> ([], [txHash parent])
-    _ -> expectationFailure "Not two transactions"
-
--- | A8. The node takes 800 transactions in a second or so, with a peer
--- that it whitelists connected. Bitcoin Core names about five hundred of
--- them at once and then seventy every five seconds: ten seconds on, the
--- peer has not been told of them all, and it has within forty-five.
--- Bitcoin Cash Node names them all in the first seconds.
---
--- So a store of Bitcoin is behind its node whenever the node takes more
--- than fourteen transactions a second for a while, however fast the
--- store is, unless it asks the node for its mempool, which has them all
--- (A2). The path into the pool reads its sources every thirty seconds
--- while transactions come, for that (@told@ in "Haskoin.Store.Ingest").
-namesAtItsPace :: NodeKind -> Bed -> IO ()
-namesAtItsPace kind bed = do
-  roots <- fund bed 800
-  let txs = concatMap (chainOf 1) roots
-  withProbe bed $ \p -> do
-    sender <- async (submit bed (map pure txs))
-    early <- length . namedIn <$> collect p 10
-    late <- length . namedIn <$> collect p 35
-    wait sender
+  let topics = [HashTx, HashBlock, Sequence]
+      listen = zmqConnect bed.net where' topics (record heard ready)
+  withAsync listen $ \_ -> do
+    timeout 10000000 (takeMVar ready) >>= maybe (expectationFailure "No subscription to the node") return
+    -- a publisher takes a moment to act on a subscription
+    hearsNode bed heard
+    -- what the mempool has goes into a first block, so that the second
+    -- holds its coinbase alone
+    void (generateTo bed.node 1 bed.miner)
+    only <-
+      generateTo bed.node 1 bed.miner >>= \case
+        [h] -> return h
+        hs -> fail ("Unexpected blocks found: " <> show (length hs))
+    coinbase <-
+      rpc bed.node "getblock" [String only] >>= \case
+        Object o | Just (Array txs) <- KeyMap.lookup "tx" o, [String c] <- toList txs -> return c
+        _ -> fail "Not a block of a coinbase alone"
+    -- the blocks are published a moment after they are found: what came
+    -- so far is not of the forgetting
+    heardOnce <- holdsWithin 10 (heardBlock only coinbase <$> readIORef heard)
+    unless heardOnce $ expectationFailure "The block of a coinbase alone was not heard"
+    writeIORef heard []
+    void (rpc bed.node "invalidateblock" [String only])
+    -- All that the node publishes of the forgetting is in its socket once
+    -- it has handed over what it had to publish; then a transaction that
+    -- it takes, which it publishes after that, marks the end of it.
+    void (rpc bed.node "syncwithvalidationinterfacequeue" [])
+    marker <- case concatMap (chainOf 1) roots of
+      [m] -> m <$ send bed m
+      _ -> fail "Not one transaction"
+    let markedIn = elemIndex (B.reverse (encode (txHash marker))) . map body
+    marked <- holdsWithin 10 (isJust . markedIn . reverse <$> readIORef heard)
+    unless marked $ expectationFailure "The node's transaction after the forgetting was not heard"
+    msgs <- reverse <$> readIORef heard
+    let forgetting = maybe msgs (`take` msgs) (markedIn msgs)
+        of' t = filter ((== t) . (.topic)) forgetting
+        txs = of' "hashtx"
+        tips = of' "hashblock"
+    length tips `shouldBe` 0
+    let events = mapMaybe change (of' "sequence")
     case kind of
-      BitcoinCore -> do
-        early `shouldSatisfy` (< 800)
-        early + late `shouldBe` 800
-      BitcoinCashNode -> (early, late) `shouldBe` (800, 0)
+      -- one event, and of no other block: no block was connected
+      BitcoinCore -> [blockHashToHex h | BlockDisconnected h <- events] `shouldBe` [only]
+      BitcoinCashNode -> length events `shouldBe` 0
+    -- as the RPC writes an id: the reverse of its bytes
+    map (encodeHex . body) txs `shouldBe` [coinbase]
 
--- | A2, A3 and A5. A peer that the node allows asks for its mempool: the
--- node names every transaction of it, those of a chain in their order;
--- asked for one of them, it sends it; asked for one that it never had, it
--- says so.
-namesAll :: Bed -> IO ()
-namesAll bed = do
+-- | Make the node publish, until a subscriber hears it: a block, found
+-- again until both its hash and the id of its coinbase are heard, which
+-- the node publishes as it connects it. A publisher of ZeroMQ acts on a
+-- subscription a moment after it is made, and drops what it publishes
+-- before; and what the node published before the block that is heard has
+-- all come by then, since one socket carries the messages of every topic,
+-- in their order. A wait of a second stood for this before: on a machine
+-- that runs twenty tests at once it is not a bound, and it is a second.
+hearsNode :: Bed -> IORef [Message] -> IO ()
+hearsNode bed heard =
+  timeout 30000000 go >>= maybe (expectationFailure "The subscriber hears nothing of the node") return
+  where
+    go = do
+      block <-
+        generateTo bed.node 1 bed.miner >>= \case
+          [h] -> return h
+          hs -> fail ("Unexpected blocks found: " <> show (length hs))
+      coinbase <-
+        rpc bed.node "getblock" [String block] >>= \case
+          Object o | Just (Array txs) <- KeyMap.lookup "tx" o, String c : _ <- toList txs -> return c
+          _ -> fail "Not a block with a coinbase"
+      heardIt <- holdsWithin 1 (heardBlock block coinbase <$> readIORef heard)
+      unless heardIt go
+
+-- | Whether messages have the hash of a block and the id of its coinbase,
+-- both as the RPC writes them.
+heardBlock :: Text -> Text -> [Message] -> Bool
+heardBlock block coinbase ms = any (said "hashblock" block) ms && any (said "hashtx" coinbase) ms
+  where
+    said t h m = m.topic == t && encodeHex (body m) == h
+
+-- | Keep each message heard, newest first, and say when the subscription
+-- is made.
+record :: IORef [Message] -> MVar () -> ZmqEvent -> IO ()
+record heard ready = \case
+  Subscribed -> putMVar ready ()
+  Received m -> modifyIORef' heard (m :)
+  Ended _ -> return ()
+
+-- | The hash of a message of @hashtx@ or @hashblock@ in the order in which
+-- the RPC writes it: the reverse of its bytes. Empty for any other.
+body :: Message -> ByteString
+body m = case m.notice of
+  Right (TxHashNotice h) -> B.reverse (encode h)
+  Right (BlockHashNotice h) -> B.reverse (encode h)
+  _ -> B.empty
+
+-- | The change of a message of @sequence@.
+change :: Message -> Maybe SequenceChange
+change m = case m.notice of
+  Right (SequenceNotice c) -> Just c
+  _ -> Nothing
+
+-- | What the mirror of a node's mempool assumes of the RPC of the node
+-- ("Haskoin.Store.Mirror.Node", @docs\/mempool-mirror.md@, A3 and A4): it
+-- gives the id of every transaction of the mempool, each after those that
+-- it spends from; asked for transactions, it gives each that it has and
+-- says of one that it never had that it has it not. And a node that does
+-- not answer, or does not let the store in, is an exception: it is never
+-- taken for an empty mempool, or for a transaction that is gone. A node
+-- whose @-rpcwhitelist@ leaves out a method that the store calls answers
+-- 403, and the failure names the method and the whitelist.
+--
+-- The store calls the node as the user @store@, which the node lets call
+-- the methods of the README's list and no other
+-- ("Haskoin.Store.Integration.Node"); the user @narrow@ is let call the
+-- same but @getrawmempool@.
+overRpc :: NodeKind -> Bed -> IO ()
+overRpc kind bed = do
   roots <- fund bed 3
   let chains = map (chainOf 5) roots
+      chain = case kind of
+        BitcoinCore -> Mirror.BitcoinCore
+        BitcoinCashNode -> Mirror.BitcoinCashNode
   submit bed chains
-  withProbe bed $ \p -> do
-    tell p MMempool
-    named <- namedIn <$> collect p 6
-    has <- rawMempool bed.node
-    Set.fromList (map txHashToHex named) `shouldBe` Set.fromList has
-    forM_ chains $ \chain -> do
-      let places = mapMaybe ((`elemIndex` named) . txHash) chain
-      length places `shouldBe` length chain
-      places `shouldBe` sort places
-    root <- case chains of
-      (tx : _) : _ -> return (txHash tx)
-      _ -> fail "No chain"
-    let never = TxHash (doubleSHA256 ("never sent" :: ByteString))
-    tell p (MGetData (GetData [InvVector InvTx root.get, InvVector InvTx never.get]))
-    answers <- collect p 6
-    [txHash tx | MTx tx <- answers] `shouldBe` [root]
-    [TxHash h | MNotFound (NotFound ivs) <- answers, InvVector _ h <- ivs] `shouldBe` [never]
-
--- | A2, for a peer with no permission. Bitcoin Core closes the connection
--- of one that asks for its mempool; Bitcoin Cash Node serves Bloom
--- filters, and answers anyone.
-noSource :: NodeKind -> Bed -> IO ()
-noSource kind bed = do
-  roots <- fund bed 1
-  let txs = concatMap (chainOf 1) roots :: [Tx]
-  mapM_ (send bed) txs
-  withProbe bed $ \p -> do
-    tell p MMempool
-    case kind of
-      BitcoinCore -> closes p 15 `shouldReturn` True
-      BitcoinCashNode -> do
-        named <- namedIn <$> collect p 8
-        Set.fromList named `shouldBe` Set.fromList (map txHash txs)
-
--- | What the path into the pool assumes of the RPC of a node as a source
--- ('nodeFeed'), which is A2 and A3 for something that is no peer: it gives
--- the id of every transaction of the mempool; asked for transactions, it
--- gives each that it has and says of one that it never had that it has it
--- not. And a node that does not answer, or does not let the store in, is
--- an exception: it is never taken for an empty mempool, or for a
--- transaction that is gone.
-overRpc :: Bed -> IO ()
-overRpc bed = do
-  roots <- fund bed 3
-  let chains = map (chainOf 5) roots
-  submit bed chains
-  session <- nodeSession (Just bed.node.rpcSocket)
-  let feed = nodeFeed session bed.node.url
-  named <- feed.names
+  link <- linkTo "store" "store" bed.node.rpcSocket
+  got <- readPool link chain
+  let named = got.ids
+      sequenced = got.sequence
   has <- rawMempool bed.node
+  -- the best block read before and after the ids, in the same batch
+  best <- bestBlockHash bed.node
+  (blockHashToHex got.before, blockHashToHex got.after) `shouldBe` (best, best)
   length named `shouldBe` 15
   Set.fromList (map txHashToHex named) `shouldBe` Set.fromList has
+  -- the mempool sequence of Bitcoin Core, read with the ids
+  isJust sequenced `shouldBe` (kind == BitcoinCore)
   -- each after those it spends from, as a peer names them (A5)
-  forM_ chains $ \chain -> do
-    let places = mapMaybe ((`elemIndex` named) . txHash) chain
+  forM_ chains $ \c -> do
+    let places = mapMaybe ((`elemIndex` named) . txHash) c
     places `shouldBe` sort places
   let mine = map txHash (concat chains)
       never = TxHash (doubleSHA256 ("never sent" :: ByteString))
       asked = take 2 mine <> [never] <> drop 13 mine
-  found <- feed.bodies asked
-  map (fmap txHash) found `shouldBe` map Just (take 2 mine) <> [Nothing] <> map Just (drop 13 mine)
+  found <- fetchTxs link asked
+  map (fmap (fmap (txHash . (.tx)))) found
+    `shouldBe` zip asked (map Just (take 2 mine) <> [Nothing] <> map Just (drop 13 mine))
+  -- each with the time at which the node took it into its mempool
+  forM_ [(h, n) | (h, Just n) <- found] $ \(h, n) -> do
+    entry <- rpc bed.node "getmempoolentry" [String (txHashToHex h)]
+    field "time" entry `shouldBe` Just (Number (fromIntegral n.time))
   -- nobody listens
-  deaf <- nodeSession (Just "/nowhere/rpc.sock")
-  (nodeFeed deaf bed.node.url).names `shouldThrow` anyException
-  (nodeFeed deaf bed.node.url).bodies asked `shouldThrow` anyException
+  deaf <- linkTo "store" "store" "/nowhere/rpc.sock"
+  readPool deaf chain `shouldThrow` anyException
+  fetchTxs deaf asked `shouldThrow` anyException
   -- the node does not know the account
-  let stranger = nodeFeed session (T.unpack (T.replace "test:test@" "test:other@" (T.pack bed.node.url)))
-  bed.node.url `shouldContain` "test:test@"
-  stranger.names `shouldThrow` \(RpcFailure _) -> True
-  stranger.bodies asked `shouldThrow` \(RpcFailure _) -> True
+  stranger <- linkTo "store" "other" bed.node.rpcSocket
+  readPool stranger chain `shouldThrow` \(RpcFailure why) -> "HTTP 401" `T.isInfixOf` why
+  fetchTxs stranger asked `shouldThrow` \(RpcFailure _) -> True
+  -- the node lets the account call some methods only: the failure names
+  -- what was asked, and what to do
+  narrow <- linkTo "narrow" "store" bed.node.rpcSocket
+  fetchTxs narrow asked >>= \answers -> length answers `shouldBe` length asked
+  readPool narrow chain `shouldThrow` \(RpcFailure why) ->
+    all (`T.isInfixOf` why) ["getrawmempool", "HTTP 403", "-rpcwhitelist", "README"]
+  overtaken bed (linkTo "store" "store") mine
+  where
+    linkTo user pass socket =
+      newNodeLink
+        LinkConfig
+          { net = bed.net,
+            rpc = RpcConfig {endpoint = UnixEndpoint socket, credentials = UserPassword user (password pass)},
+            zmq = (UnixEndpoint "/nowhere/zmq.sock", [HashBlock]) :| [],
+            rpcWait = 1000000,
+            rpcServerTimeout = 30000000,
+            logger = Logger {level = LevelError, source = "", push = \_ -> return ()}
+          }
 
--- | The transactions that messages name, in their order.
-namedIn :: [Message] -> [TxHash]
-namedIn msgs = [TxHash h | MInv (Inv ivs) <- msgs, InvVector t h <- ivs, t == InvTx || t == InvWitnessTx]
+-- | A fetch that a block overtakes ("Haskoin.Store.Mirror.Node",
+-- 'fetchTxs'): the node connects a block that confirms the transactions
+-- asked for while the fetch is on its way, held by a relay of the node's
+-- RPC until the block is in. The fetch finds none of them, and asks the
+-- node for the bytes of none. On Bitcoin Cash Node without @-txindex@,
+-- each @getrawtransaction@ of a confirmed transaction reads the whole
+-- block from the disk, under the node's main lock; the nodes of the tests
+-- keep @-txindex@, which does not, so the relay counts the calls that
+-- reach the node. Asked first for transactions of the mempool, it counts
+-- one call for the bytes of each.
+overtaken :: Bed -> (FilePath -> IO NodeLink) -> [TxHash] -> IO ()
+overtaken bed linkTo asked = withRelay bed.node.rpcSocket $ \relay -> do
+  link <- linkTo relay.path
+  map (isJust . snd) <$> fetchTxs link asked `shouldReturn` map (const True) asked
+  readTVarIO relay.raws `shouldReturn` length asked
+  atomically (writeTVar relay.raws 0 >> writeTVar relay.open False)
+  withAsync (fetchTxs link asked) $ \fetch -> do
+    -- a request of the fetch waits in the relay
+    atomically (readTVar relay.held >>= check . (> 0))
+    void (generateTo bed.node 1 bed.miner)
+    left <- Set.fromList <$> rawMempool bed.node
+    filter ((`Set.member` left) . txHashToHex) asked `shouldBe` []
+    atomically (writeTVar relay.open True)
+    map snd <$> wait fetch `shouldReturn` map (const Nothing) asked
+  readTVarIO relay.raws `shouldReturn` 0
 
--------------------------------------------------------------------------------
--- A peer of the tests
--------------------------------------------------------------------------------
-
--- | A connection to a node, after the handshake, with the bytes read and
--- not yet made into a message.
-data Probe = Probe
-  { sock :: !Socket,
-    net :: !Network,
-    unread :: !(IORef ByteString)
+-- | A relay of the node's RPC, on a Unix socket of its own. It holds each
+-- connection that comes while it is not 'open', and counts those it holds
+-- ('held'); it counts the calls of @getrawtransaction@ that it passes to
+-- the node ('raws'). The client of the store opens a connection for each
+-- request, so a request held is a connection held.
+data Relay = Relay
+  { path :: !FilePath,
+    open :: !(TVar Bool),
+    held :: !(TVar Int),
+    raws :: !(TVar Int)
   }
 
--- | What reading a message gave.
-data Heard = Heard !Message | Quiet | Closed
-
--- | Connect to the node of a bed as a peer, shake hands, and run an action
--- on the connection. The peer says of itself what the network's own
--- constants say.
-withProbe :: Bed -> (Probe -> IO a) -> IO a
-withProbe bed f = bracket (connectTo (address bed.pod "p2p")) close $ \sock -> do
-  unread <- newIORef B.empty
-  let p = Probe {sock, net = bed.net, unread}
-  now <- round <$> getPOSIXTime
-  tell p (MVersion (version now))
-  shake p False False
-  f p
+withRelay :: FilePath -> (Relay -> IO a) -> IO a
+withRelay upstream go = withRamDir $ \dir -> do
+  open <- newTVarIO True
+  held <- newTVarIO 0
+  raws <- newTVarIO 0
+  let relay = Relay {path = dir </> "rpc", open, held, raws}
+  bracket (Socket.socket AF_UNIX Stream defaultProtocol) close $ \listener -> do
+    bind listener (SockAddrUnix relay.path)
+    Socket.listen listener 16
+    withAsync (forever (accept listener >>= void . forkIO . serve relay . fst)) $ \_ -> go relay
   where
-    nobody = NetworkAddress 0 (sockToHostAddress (SockAddrInet 0 0))
-    version now =
-      Version
-        { version = 70015,
-          services = 0,
-          timestamp = now,
-          addrRecv = nobody,
-          addrSend = nobody,
-          nonce = 0x70726f6265,
-          userAgent = VarString bed.net.userAgent,
-          startHeight = 0,
-          relay = True
-        }
-    shake _ True True = return ()
-    shake p theirs ack =
-      hear p 20000000 >>= \case
-        Heard (MVersion _) -> tell p MVerAck >> shake p True ack
-        Heard MVerAck -> shake p theirs True
-        Heard _ -> shake p theirs ack
-        _ -> fail "The node did not shake hands"
-
--- | Send a message.
-tell :: Probe -> Message -> IO ()
-tell p msg = sendAll p.sock (runPut (putMessage p.net msg))
-
--- | The next message of the node, within so many microseconds. A ping is
--- answered here, and is a message like another.
-hear :: Probe -> Int -> IO Heard
-hear p micros = do
-  got <- timeout micros (try message)
-  case got of
-    Nothing -> return Quiet
-    Just (Left (_ :: IOException)) -> return Closed
-    Just (Right Nothing) -> return Closed
-    Just (Right (Just msg)) -> do
-      case msg of
-        MPing (Ping n) -> tell p (MPong (Pong n))
-        _ -> return ()
-      return (Heard msg)
-  where
-    -- a header of 24 bytes, whose bytes 16 to 19 are the length of what
-    -- follows
-    message = do
-      header <- exactly 24
-      case header of
-        Nothing -> return Nothing
-        Just h -> do
-          let size = sum [fromIntegral (B.index h (16 + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
-          payload <- exactly size
-          case payload of
-            Nothing -> return Nothing
-            Just body -> either fail (return . Just) (runGet (getMessage p.net) (h <> body))
-    -- so many bytes, or nothing if the node closed the connection first;
-    -- what was read stays for the next call if this one runs out of time
-    exactly n = do
-      have <- readIORef p.unread
-      if B.length have >= n
-        then writeIORef p.unread (B.drop n have) >> return (Just (B.take n have))
+    -- a connection that fails says why, which the client's error cannot
+    serve relay c = flip finally (close c) . (>>= either (said . show) return) . tryAny $ do
+      atomically (modifyTVar' relay.held (+ 1))
+      atomically (readTVar relay.open >>= check)
+      atomically (modifyTVar' relay.held (subtract 1))
+      bracket (Socket.socket AF_UNIX Stream defaultProtocol) close $ \n -> do
+        connect n (SockAddrUnix upstream)
+        -- each way ends when its sender is done, and tells the other end
+        concurrently_ (up relay c n B.empty) (pipe n c)
+    -- what the client sends, the calls counted in all that it sent so
+    -- far, so that a name cut in two by the reads is counted once
+    up relay c n sent = do
+      b <- recv c 65536
+      if B.null b
+        then Socket.shutdown n ShutdownSend
         else do
-          more <- recv p.sock 65536
-          if B.null more
-            then return Nothing
-            else writeIORef p.unread (have <> more) >> exactly n
-
--- | Every message of the node for so many seconds.
-collect :: Probe -> Int -> IO [Message]
-collect p seconds = do
-  start <- getPOSIXTime
-  let go heard = do
-        now <- getPOSIXTime
-        let left = fromIntegral seconds - realToFrac (now - start) :: Double
-        if left <= 0
-          then return (reverse heard)
-          else
-            hear p (round (left * 1000000)) >>= \case
-              Heard msg -> go (msg : heard)
-              _ -> return (reverse heard)
-  go []
-
--- | Whether the node closes the connection within so many seconds.
-closes :: Probe -> Int -> IO Bool
-closes p seconds = do
-  start <- getPOSIXTime
-  let go = do
-        now <- getPOSIXTime
-        let left = fromIntegral seconds - realToFrac (now - start) :: Double
-        if left <= 0
-          then return False
-          else
-            hear p (round (left * 1000000)) >>= \case
-              Closed -> return True
-              Quiet -> return False
-              Heard _ -> go
-  go
+          let sent' = sent <> b
+          atomically (modifyTVar' relay.raws (+ (calls sent' - calls sent)))
+          sendAll n b
+          up relay c n sent'
+    said why = hPutStrLn stderr ("The relay of the node's RPC: " <> why)
+    pipe from to = do
+      b <- recv from 65536
+      if B.null b then Socket.shutdown to ShutdownSend else sendAll to b >> pipe from to
+    calls bs = case B.breakSubstring "\"getrawtransaction\"" bs of
+      (_, rest)
+        | B.null rest -> 0 :: Int
+        | otherwise -> 1 + calls (B.drop 1 rest)

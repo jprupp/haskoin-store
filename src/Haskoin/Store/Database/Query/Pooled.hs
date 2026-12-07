@@ -26,11 +26,9 @@
 --
 -- = What a pool cannot say
 --
--- A transaction that left a mempool unconfirmed is kept nowhere, but for
--- the bodies that a database of version 20 still has of those that its own
--- mempool deleted, which no other store has. A fleet cannot answer the same
--- about them from every store, so these queries do not know deleted
--- transactions at all: a page that starts at one is empty.
+-- A transaction that left a mempool unconfirmed is kept nowhere, so these
+-- queries do not know deleted transactions at all: a page that starts at
+-- one is empty.
 module Haskoin.Store.Database.Query.Pooled
   ( PoolReads (..),
     pooledRead,
@@ -38,9 +36,14 @@ module Haskoin.Store.Database.Query.Pooled
     chainRead,
     pageStart,
     From (..),
-    withSpenders,
-    summaryBalance,
     applySummary,
+    holdersPage,
+    holdsTokens,
+    tokenBalance,
+
+    -- * The transactions of a block
+    tipBlockTransactions,
+    chunksOf,
   )
 where
 
@@ -58,8 +61,9 @@ import Conduit
     (.|),
   )
 import Control.Applicative ((<|>))
-import Control.Monad (forM)
+import Control.Monad (forM, replicateM)
 import Data.Bits ((.&.))
+import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Bytes.Put (runPutS)
 import Data.Bytes.Serial (serialize)
@@ -69,10 +73,12 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.HashSet qualified as HashSet
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust)
-import Data.Serialize (Serialize, encode)
+import Data.Ord (Down (..))
+import Data.Serialize (Get, Serialize, bytesRead, encode, get, runGet, skip)
 import Data.Word (Word16, Word32, Word64)
 import Database.RocksDB (Iterator)
 import Database.RocksDB.Query (matchingAsListCF)
@@ -82,35 +88,43 @@ import Haskoin
     Tx (..),
     TxHash,
     TxOut (..),
+    VarInt (..),
     eitherToMaybe,
+    headerHash,
     scriptToAddressBS,
   )
 import Haskoin.Store.Common
   ( Limits (..),
-    Replaced,
     Start (..),
     StoreRead (..),
     applyLimitsC,
+    blockBytePieces,
+    blockTxPieces,
     deOffset,
+    getTransactions,
     mergeDescGroups,
-    notDeleted,
     scanXPubBals,
     txRefKey,
     unspentKey,
   )
 import Haskoin.Store.Data
   ( Balance (..),
+    BlockData (..),
     BlockRef (..),
     Spender,
     TokenBalance (..),
+    Transaction,
     TxData (..),
     TxRef (..),
     UnixTime,
     Unspent (..),
     XPubBal (..),
     XPubUnspent (..),
+    toTransactionWithId,
     zeroBalance,
   )
+import Haskoin.Store.Database.BlockIndex (getRawBlock)
+import Haskoin.Store.Database.Bodies (blockTxData, chainTxBytes, chainTxData)
 import Haskoin.Store.Database.Query qualified as Q
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
@@ -134,9 +148,11 @@ import Haskoin.Store.Database.Types
     PoolTokens (..),
     TokBalVal (..),
     TxKey (..),
+    addReceived,
     decodeTxKey,
     toUnspent,
   )
+import Haskoin.Store.Web.Pieces (pieced)
 
 -- | What a mempool has, as much as the queries need of it. Each function
 -- answers about the pool as it is when asked: one that goes with a block
@@ -170,9 +186,6 @@ data PoolReads = PoolReads
     -- | the transactions of the pool whose hash starts with six bytes, as
     -- 'decodeTxKey' gives them
     startingWith :: (Word32, Word16) -> IO [TxHash],
-    -- | what the pool keeps of a transaction that a block replaced as the
-    -- tip moved past it ('Haskoin.Store.Fleet.Pool.advanceReplacing')
-    replaced :: TxHash -> IO (Maybe Replaced),
     -- | what the pool does to the tokens of each category at an address,
     -- in no order (CashTokens)
     addressTokens :: Address -> IO [(TxHash, PoolTokens)],
@@ -201,6 +214,9 @@ pooledRead r pool =
       getTxData = \h -> only <$> getManyTxData r pool [h],
       getManyTxData = getManyTxData r pool,
       getManyTxBytes = getManyTxBytes r pool,
+      getBlockBytes = getRawBlock r,
+      getBlockTransactions = tipBlockTransactions r pool (pooledRead r pool),
+      getBlockTxBytes = tipBlockTxBytes r (pooledRead r pool),
       getSpender = getSpender r pool,
       getBalance = getBalance r pool,
       getUnspent = getUnspent r pool,
@@ -221,10 +237,6 @@ pooledRead r pool =
       xPubTxs = \_ xbals -> getAddressesTxs r pool (Q.usedAddresses xbals),
       xPubTxCount = \_ xbals -> getAddressesTxCount r pool (Q.usedAddresses xbals),
       getAddressesTxCount = getAddressesTxCount r pool,
-      -- from the pool, which keeps what the blocks replaced as the tip
-      -- moves past them, the same for every store: not from the store's
-      -- own database, which has what its own mempool lost
-      getReplaced = pool.replaced,
       getAddressTokens = getAddressTokens r pool,
       getTokenHolders = getTokenHolders r pool,
       getTokenTxs = getTokenTxs r pool,
@@ -248,7 +260,6 @@ emptyPool =
       spenders = return . map (const Nothing),
       page = \_ _ -> return [],
       startingWith = \_ -> return [],
-      replaced = \_ -> return Nothing,
       addressTokens = \_ -> return [],
       categoryHolders = \_ -> return [],
       categorySummary = \_ -> return Nothing,
@@ -271,6 +282,12 @@ chainRead r =
       getTxData = \h -> one (\q -> q.getTxData h),
       getManyTxData = \hs -> one (\q -> q.getManyTxData hs),
       getManyTxBytes = \hs -> one (\q -> q.getManyTxBytes hs),
+      getBlockBytes = \h -> one (\q -> q.getBlockBytes h),
+      -- each piece on a snapshot of its own, as the other queries
+      getBlockTransactions = \size b ->
+        return (pieced size (\hs -> one (\q -> catMaybes <$> getTransactions q hs)) b.txs),
+      getBlockTxBytes = \size b ->
+        return (pieced size (\hs -> one (\q -> catMaybes <$> q.getManyTxBytes hs)) b.txs),
       getSpender = \p -> one (\q -> q.getSpender p),
       getBalance = \a -> one (\q -> q.getBalance a),
       getUnspent = \p -> one (\q -> q.getUnspent p),
@@ -289,9 +306,8 @@ chainRead r =
       xPubTxs = \x bs l -> one (\q -> q.xPubTxs x bs l),
       xPubTxCount = \x bs -> one (\q -> q.xPubTxCount x bs),
       getAddressesTxCount = \as -> one (\q -> q.getAddressesTxCount as),
-      getReplaced = \_ -> return Nothing,
       getAddressTokens = \a -> one (\q -> q.getAddressTokens a),
-      getTokenHolders = \c l -> one (\q -> q.getTokenHolders c l),
+      getTokenHolders = \c n l -> one (\q -> q.getTokenHolders c n l),
       getTokenTxs = \c l -> one (\q -> q.getTokenTxs c l),
       getTokenUnspents = \c l -> one (\q -> q.getTokenUnspents c l)
     }
@@ -308,7 +324,8 @@ chainRead r =
 withSpenders :: HashMap TxHash (IntMap.IntMap Spender) -> TxHash -> TxData -> TxData
 withSpenders spent h td = case HashMap.lookup h spent of
   Nothing -> td
-  Just unconfirmed -> (td :: TxData) {spenders = IntMap.union td.spenders unconfirmed}
+  Just unconfirmed ->
+    TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp (IntMap.union td.spenders unconfirmed)
 
 -- | Data of many transactions, in the order of the hashes: those of the
 -- pool from it, the others from the chain, each with the spenders that
@@ -319,18 +336,130 @@ getManyTxData r pool hs = do
   found <- known r pool hs
   return [Map.lookup h found | h <- hs]
 
+-- | The transactions of a block, in pieces of at most the size given, as
+-- 'getBlockTransactions' gives them: from the block files when they hold
+-- the block, and by key, through the queries given, when they do not.
+--
+-- = One read of the block files
+--
+-- The node's files hold every block that the store imports, with its undo
+-- data: the outputs that its transactions spend, in the order of their
+-- inputs ("Haskoin.Store.BlockFiles"). That is all of a transaction of a
+-- block but the spenders of its outputs: its place is the height of the
+-- block and its position, its time the time of the block, and it is
+-- neither deleted nor replaceable (@prepareTxData@ of
+-- "Haskoin.Store.Logic"). So a block of the main chain is two reads of the
+-- files, its bytes and its undo data ('blockTxData'), and its ids come from
+-- its record, with no hash computed. The spenders are read for the
+-- whole block at once: one multi-get of the database
+-- ('Haskoin.Store.Database.Query.chainSpendersOf'), and the pool in questions of @poolBatch@
+-- hashes. Read by key, a hundred transactions at a time, each piece is
+-- a read of the pool, of the places of its transactions, of each of them
+-- in the files, and of the spenders.
+--
+-- By key, as before, for a block that is not of the main chain, whose
+-- transactions are not under their keys any more; for one whose records
+-- or undo data the files do not have, or cannot be read; for the blocks
+-- whose coinbase has the id of another ('Haskoin.Store.Common.sharesCoinbaseId'); and for a
+-- block with a transaction whose body the pool has, which never happens,
+-- and where the pool would come first. The answer is the same bytes either
+-- way, which @BlockReadSpec@ tests.
+--
+-- The price is memory: the whole block is held, decoded, until its last
+-- piece is written, where by key a piece at a time was.
+tipBlockTransactions :: DatabaseReader -> PoolReads -> StoreRead -> Int -> BlockData -> IO [(Int, IO [Transaction])]
+tipBlockTransactions r pool byKey size b =
+  blockTxData r b >>= \case
+    Nothing -> return (blockTxPieces byKey size b)
+    Just tds -> do
+      chain <- Q.chainSpendersOf r (map snd tds)
+      poolSpenders pool (map fst tds) >>= \case
+        Nothing -> return (blockTxPieces byKey size b)
+        Just pooled ->
+          return
+            [ (length part, return part)
+            | part <-
+                chunksOf size $
+                  zipWith3
+                    ( \(h, td) atTip inPool ->
+                        toTransactionWithId r.net h $
+                          withSpenders (HashMap.singleton h inPool) h $
+                            TxData td.block td.tx td.prevs td.deleted td.rbf td.timestamp $
+                              IntMap.union td.spenders atTip
+                    )
+                    tds
+                    chain
+                    pooled
+            ]
+
+-- | The spenders that the pool has for the outputs of each transaction,
+-- asked in questions of @poolBatch@ hashes, or 'Nothing' if the pool has
+-- the body of any of them.
+poolSpenders :: PoolReads -> [TxHash] -> IO (Maybe [IntMap.IntMap Spender])
+poolSpenders pool hs = do
+  answers <- concat <$> mapM pool.bodies (chunksOf poolBatch hs)
+  return $
+    if any (isJust . fst) answers
+      then Nothing
+      else Just (map snd answers)
+
+-- | The transactions of a block as stored, in pieces of at most the size
+-- given, as 'getBlockTxBytes' gives them: cut out of one read of the
+-- block files ('txSlices'), when they hold a block of the main chain, and
+-- by key, through the queries given, when they do not. The bytes of a
+-- transaction under its key are those of its block, and the pool holds no
+-- transaction of a block of the main chain.
+tipBlockTxBytes :: DatabaseReader -> StoreRead -> Int -> BlockData -> IO [(Int, IO [ByteString])]
+tipBlockTxBytes r byKey size b
+  | not b.main = return (blockBytePieces byKey size b)
+  | otherwise =
+      getRawBlock r (headerHash b.header) <&> \raw ->
+        case raw >>= eitherToMaybe . txSlices of
+          Just txs | length txs == length b.txs -> [(length part, return part) | part <- chunksOf size txs]
+          _ -> blockBytePieces byKey size b
+
+-- | The transactions of a block, as the bytes of the network, cut out of
+-- the bytes of the block where the decoder of haskoin-core says that each
+-- starts and ends. Each is a slice of the bytes of the block, which they
+-- keep in memory until the last of them is let go.
+txSlices :: ByteString -> Either String [ByteString]
+txSlices bytes = do
+  places <- runGet spans bytes
+  return [BS.take (end - start) (BS.drop start bytes) | (start, end) <- places]
+  where
+    spans = do
+      skip 80
+      VarInt n <- get
+      replicateM (fromIntegral n) $ do
+        start <- bytesRead
+        _ <- get :: Get Tx
+        end <- bytesRead
+        return (start, end)
+
+-- | The hashes asked of the pool at once for the spenders of the
+-- transactions of a block: a block of thousands of transactions is a few
+-- questions, each of a size that the pool answers in one go.
+poolBatch :: Int
+poolBatch = 1000
+
+-- | A list cut into lists of a size, the last one shorter.
+chunksOf :: Int -> [a] -> [[a]]
+chunksOf size = \case
+  [] -> []
+  xs -> let (part, rest) = splitAt (max 1 size) xs in part : chunksOf size rest
+
 -- | Transactions in the format of the network: those that the pool has,
--- serialized from what it gives, and those that the chain has, as stored,
--- for the others, without the deleted ones and without spenders.
+-- serialized from what it gives, and those that the chain has, as the
+-- node's files hold them, for the others, without spenders.
 getManyTxBytes :: DatabaseReader -> PoolReads -> [TxHash] -> IO [Maybe BS.ByteString]
 getManyTxBytes _ _ [] = return []
 getManyTxBytes r pool hs = do
   inPool <- zip hs <$> pool.bodies hs
   let unconfirmed = Map.fromList [(h, runPutS (serialize td.tx)) | (h, (Just td, _)) <- inPool]
       rest = filter (`Map.notMember` unconfirmed) hs
-  chain <-
-    Map.fromList . catMaybes . zipWith (\h v -> (,) h <$> (v >>= Q.liveTxBytes)) rest
-      <$> Q.retrieveManyBytesCF r (txCF r.db) (map TxKey rest)
+  refs <- Q.getTxRefs r rest
+  let confirmed = [(h, ref) | (h, Just ref) <- zip rest refs]
+  chain <- Map.fromList . zip (map fst confirmed) <$> chainTxBytes r confirmed
   return [Map.lookup h unconfirmed <|> Map.lookup h chain | h <- hs]
 
 -- | The data of transactions by hash: those that the pool has, and those
@@ -347,12 +476,12 @@ known r pool hs = do
   chain <- case rest of
     [] -> return Map.empty
     _ -> do
-      found <- catMaybes . zipWith (fmap . (,)) rest <$> Q.retrieveManyCF r (txCF r.db) (map TxKey rest)
+      refs <- Q.getTxRefs r rest
+      let confirmed = [(h, ref) | (h, Just ref) <- zip rest refs]
+      tds <- chainTxData r confirmed
       -- with the spenders that blocks give to their outputs
-      Map.fromList . zip (map fst found) <$> Q.withChainSpenders r found
-  return (Map.mapWithKey (withSpenders spent) (unconfirmed <> Map.mapMaybe notDeleted' chain))
-  where
-    notDeleted' = notDeleted . Just
+      Map.fromList . zip (map fst confirmed) <$> Q.withChainSpenders r (zip (map fst confirmed) tds)
+  return (Map.mapWithKey (withSpenders spent) (unconfirmed <> chain))
 
 -- | Transactions whose hash, read as a number, matches a short identifier
 -- of the Blockchain.info API, in the order of their hashes.
@@ -360,7 +489,7 @@ getNumTxData :: DatabaseReader -> PoolReads -> Word64 -> IO [TxData]
 getNumTxData r pool i = do
   inPool <- pool.startingWith prefix
   chain <- matchingAsListCF r.db (txCF r.db) (TxKeyS prefix)
-  let confirmed = [h | (TxKey h, td :: TxData) <- chain, not td.deleted]
+  let confirmed = [h | (TxKey h, _ :: BlockRef) <- chain]
   found <- known r pool (filter seventh (inPool <> confirmed))
   return (Map.elems found)
   where
@@ -395,18 +524,34 @@ getBalances r pool as = zipWith apply <$> Q.getBalances r as <*> pool.summaries 
 
 -- | The balance that the chain has for an address with the summary of what
 -- the pool does at it applied.
+--
+-- The chain and the pool are read at one state, so the pool never spends
+-- more than the chain holds, nor counts among what it both pays and
+-- spends more than it pays or spends. A difference that would go below
+-- zero is a broken state, and fails the request with what it was
+-- (@less@), never an answer of zero.
 applySummary :: Balance -> MemSummary -> Balance
 applySummary c s =
   Balance
     { address = c.address,
-      confirmed = c.confirmed `minus` (s.spent `minus` s.both),
-      unconfirmed = c.unconfirmed + (s.paid `minus` s.both),
-      utxo = (c.utxo `minus` (s.spentCount `minus` s.bothCount)) + (s.paidCount `minus` s.bothCount),
+      confirmed = minus "confirmed" c.confirmed (minus "spent" s.spent s.both),
+      unconfirmed = c.unconfirmed + minus "paid" s.paid s.both,
+      utxo =
+        minus "utxo" c.utxo (minus "spentCount" s.spentCount s.bothCount)
+          + minus "paidCount" s.paidCount s.bothCount,
       txs = c.txs + s.txs,
       received = c.received + s.paid
     }
   where
-    minus x y = if y > x then 0 else x - y
+    minus field = less (unwords ["The balance of", show c.address, "with the pool:", field])
+
+-- | A difference of two amounts or counts of one state of a request, which
+-- cannot be negative: if it would be, the state is broken, and this fails
+-- with what it was, the field and the two numbers.
+less :: String -> Word64 -> Word64 -> Word64
+less what x y
+  | y > x = error (unwords [what, "would take", show y, "from", show x])
+  | otherwise = x - y
 
 -- | Balance of an address as the API gives it, from its balance in the
 -- chain and its summary in the pool, either of which it may not have.
@@ -452,17 +597,43 @@ data From
     -- the page
     InChain !BlockRef
 
+-- | A transaction in a list of those of some addresses, before the ids of
+-- the page are read: one of the pool, with its id, or one of the chain by
+-- its place alone, as the index of an address has it (under t'AddrTxKey').
+data Row
+  = Pooled !TxRef
+  | Chained !BlockRef
+
+-- | The order of rows, which is that of 'txRefKey': a place of the chain
+-- names one transaction, so it needs no id to break a tie.
+rowKey :: Row -> (BlockRef, Down (Maybe TxHash))
+rowKey = \case
+  Pooled t -> (t.block, Down (Just t.txid))
+  Chained b -> (b, Down Nothing)
+
+-- | The transactions of rows, with the ids of those of the chain read from
+-- the rows of their blocks, all at once ('Q.getTxIdsAt').
+rowTxs :: DatabaseReader -> [Row] -> IO [TxRef]
+rowTxs r rows = do
+  ids <- Q.getTxIdsAt r [b | Chained b <- rows]
+  return (go rows ids)
+  where
+    go [] _ = []
+    go (Pooled t : more) ids = t : go more ids
+    go (Chained b : more) (h : ids) = TxRef {block = b, txid = h} : go more ids
+    go (Chained b : _) [] = error ("No id read for " <> show b)
+
 -- | Transactions of an address in the chain, newest first, from where a
 -- page starts, streamed from the index of the address.
-chainTxsC :: From -> Address -> Iterator -> ConduitT i TxRef IO ()
-chainTxsC from a it = chain .| concatMapC ref
+chainTxsC :: From -> Address -> Iterator -> ConduitT i Row IO ()
+chainTxsC from a it = chain .| concatMapC row
   where
     chain = case from of
-      InChain position -> Q.scanFrom it (AddrTxKeyA a) (AddrTxKeyB a position)
+      InChain position -> Q.scanFrom it (AddrTxKeyA a) (AddrTxKey a position)
       _ -> Q.scan it (AddrTxKeyA a)
-    ref :: (AddrTxKey, ()) -> Maybe TxRef
-    ref (AddrTxKey _ t, ()) = Just t
-    ref _ = Nothing
+    row :: (AddrTxKey, ()) -> Maybe Row
+    row (AddrTxKey _ b, ()) = Just (Chained b)
+    row _ = Nothing
 
 -- | Unspent outputs of an address in the chain, newest first, from where a
 -- page starts, streamed from the index of the address. Those that the
@@ -482,10 +653,13 @@ pageStart :: DatabaseReader -> PoolReads -> Maybe Start -> IO (Maybe From)
 pageStart _ _ Nothing = return (Just Top)
 pageStart _ _ (Just (AtBlock height)) = return (Just (InChain (BlockRef height maxBound)))
 pageStart r pool (Just (AtTx h)) =
-  known r pool [h] <&> \found -> case (.block) <$> Map.lookup h found of
-    Nothing -> Nothing
-    Just (MemRef time) -> Just (InMempool time h)
-    Just position@BlockRef {} -> Just (InChain position)
+  pool.bodies [h] >>= \case
+    [(Just td, _)] -> return (start td.block)
+    _ -> (>>= start) <$> Q.getTxRef r h
+  where
+    start = \case
+      MemRef time -> Just (InMempool time h)
+      position@BlockRef {} -> Just (InChain position)
 
 -- | Answer a query from where its page starts.
 paged :: DatabaseReader -> PoolReads -> Limits -> (From -> IO [a]) -> IO [a]
@@ -547,10 +721,12 @@ getAddressesTxs :: DatabaseReader -> PoolReads -> [Address] -> Limits -> IO [TxR
 getAddressesTxs _ _ [] _ = return []
 getAddressesTxs r pool as limits = paged r pool limits $ \from -> do
   touched <- touchedBy pool from as
-  Q.withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
-    Q.joinConduits txRefKey (zipWith3 (stream from) as touched its) limits
+  rows <-
+    Q.withManyIters r (addrTxCF r.db) (map AddrTxKeyA as) $ \its ->
+      Q.joinConduits rowKey (zipWith3 (stream from) as touched its) limits
+  rowTxs r rows
   where
-    stream from a t it = poolTxsC pool from (firstPage limits) a t >> chainTxsC from a it
+    stream from a t it = (poolTxsC pool from (firstPage limits) a t .| mapC Pooled) >> chainTxsC from a it
 
 -- | The stream of unspent outputs of each address, from where a page
 -- starts, given the iterators on the chain's index: the outputs that the
@@ -575,8 +751,9 @@ unspentStreams r pool from limits as = do
         (maybe False (\s -> s.paidCount > s.bothCount) summary)
         (pool.addressOuts a)
         (pool.spentOutputs a)
-        (maybe 0 (\s -> s.spentCount - s.bothCount) summary)
+        (maybe 0 (\s -> less (spending a) s.spentCount s.bothCount) summary)
         (chainUnspentsC r from a it)
+    spending a = "The outputs of " <> show a <> " that the pool spends"
 
 -- | A stream of unspent outputs, newest first, from where a page starts:
 -- the outputs that the pool makes and does not spend, if it has any, then
@@ -690,26 +867,82 @@ getAddressTokens r pool a = do
   pooled <- pool.addressTokens a
   return [tokenBalance a c v t | (c, v, t) <- overlay chain pooled]
 
--- | The holders of a category, one token balance per address, in the order
--- of the addresses' bytes as the chain keeps them, with an offset and a
--- limit, and the pool applied. The addresses that only the pool has can
--- fall anywhere in the list, so with any of them the chain's list is read
--- from its start to the end of the page, which the offset and the limit
--- are then applied to.
-getTokenHolders :: DatabaseReader -> PoolReads -> TxHash -> Limits -> IO [TokenBalance]
-getTokenHolders r pool c limits =
-  pool.categoryHolders c >>= \case
-    [] -> map (\(a, v) -> tokenBalance a c v Nothing) <$> Q.getCategoryHolders r c limits
-    pooled -> do
-      let upTo = case limits.limit of
-            0 -> limits {offset = 0}
-            n -> limits {offset = 0, limit = limits.offset + n}
-      chain <- Q.getCategoryHolders r c upTo
-      let listed = [tokenBalance a c v t | (a, v, t) <- overlay chain pooled]
-          page = drop (fromIntegral limits.offset) listed
-      return $ case limits.limit of
-        0 -> page
-        n -> take (fromIntegral n) page
+-- | The holders of a category now, one token balance per address, in the
+-- order of the addresses' bytes as the chain keeps them, with the pool
+-- applied, a page at a time ('holdersPage'). 'Nothing' if the page needs
+-- more than so many records of the chain.
+getTokenHolders :: DatabaseReader -> PoolReads -> TxHash -> Word32 -> Limits -> IO (Maybe [TokenBalance])
+getTokenHolders r pool c most limits = do
+  pooled <- pool.categoryHolders c
+  Q.withCategoryHolders r c $ \chain -> runConduit (chain .| holdersPage c most pooled limits)
+
+-- | Where the walk of 'holdersPage' is in the records of the chain.
+data ChainAt
+  = -- | the next record is not read yet
+    Unread
+  | -- | there is no record left
+    Ended
+  | -- | the next record, read and not yet listed
+    Next !(Address, TokBalVal)
+
+-- | A page of the holders of a category now, from the records of the
+-- chain, in the order of the addresses' bytes, and what the pool does at
+-- each address, in no order.
+--
+-- The chain keeps a record for every address that ever held the category,
+-- and the pool has every address that it touches. Both are walked
+-- together, by address, and each balance with the pool applied
+-- ('tokenBalance') is listed only if it holds something now
+-- ('holdsTokens'). The offset and the limit count the balances listed, so
+-- a page is full unless the list ends, whatever the records of past
+-- holders between them.
+--
+-- A walk reads at most @most@ records of the chain: one that needs
+-- another gives 'Nothing'. The pool is not bounded here; its fold of the
+-- category is read whole, as for every request of the category. A record
+-- is read only when the page needs it, so a page that is full or a list
+-- that ends within the bound is answered.
+holdersPage ::
+  (Monad m) =>
+  TxHash ->
+  Word32 ->
+  [(Address, PoolTokens)] ->
+  Limits ->
+  ConduitT (Address, TokBalVal) o m (Maybe [TokenBalance])
+holdersPage c most pooled limits = walk Unread 0 (sortOn (encode . fst) pooled) limits.offset 0 []
+  where
+    walk at n ps skipped taken acc
+      | limits.limit > 0 && taken >= limits.limit = return (Just (reverse acc))
+      | otherwise = case (at, ps) of
+          (Unread, _) ->
+            await >>= \case
+              Nothing -> walk Ended n ps skipped taken acc
+              Just x
+                | n >= most -> return Nothing
+                | otherwise -> walk (Next x) (n + 1) ps skipped taken acc
+          (Ended, []) -> return (Just (reverse acc))
+          (Ended, (b, t) : rest) -> listed (b, def, Just t) Ended rest
+          (Next (a, v), []) -> listed (a, v, Nothing) Unread []
+          (Next (a, v), (b, t) : rest) -> case compare (encode a) (encode b) of
+            LT -> listed (a, v, Nothing) Unread ps
+            EQ -> listed (a, v, Just t) Unread rest
+            GT -> listed (b, def, Just t) at rest
+      where
+        listed (a, v, t) at' ps'
+          | not (holdsTokens balance) = walk at' n ps' skipped taken acc
+          | skipped > 0 = walk at' n ps' (skipped - 1) taken acc
+          | otherwise = walk at' n ps' skipped (taken + 1) (balance : acc)
+          where
+            balance = tokenBalance a c v t
+
+-- | Whether a token balance holds something of its category now: fungible
+-- tokens or a non-fungible token, in the chain or in the pool. Each part
+-- is zero or more ('tokenBalance' fails below zero), so none cancels
+-- another. The tokens of the chain that the pool uses up are not counted
+-- ('tokenBalance' takes them off), so an address whose every token the
+-- pool moves away, with nothing coming back, holds nothing.
+holdsTokens :: TokenBalance -> Bool
+holdsTokens b = b.confirmedTokens > 0 || b.unconfirmedTokens > 0 || b.nfts > 0
 
 -- | Token balances of the chain and what the pool does to tokens, by the
 -- same key, a category or an address: one for each key that either has,
@@ -723,21 +956,38 @@ overlay chain pooled = Map.elems (Map.unionWith joined inChain inPool)
 
 -- | A token balance as the API answers it, from what the chain has, with
 -- what the pool does applied, as 'applySummary' does for a balance.
+-- The pool never uses up more tokens than the chain has at the address,
+-- at one state: a difference below zero fails the request, naming the
+-- address and the category (@less@). The amounts received of the chain
+-- and of the pool are added with 'addReceived': at 2^64 - 1 the sum stops,
+-- a lower bound of the true one, as the chain's own does.
 tokenBalance :: Address -> TxHash -> TokBalVal -> Maybe PoolTokens -> TokenBalance
-tokenBalance address category v pooled =
-  TokenBalance
-    { address,
-      category,
-      confirmedTokens = v.amount `minus` p.spent,
-      unconfirmedTokens = p.free,
-      nfts = (v.nfts `minus` p.spentNfts) + p.freeNfts,
-      tokenUtxo = (v.outputs `minus` p.spentOutputs) + p.freeOutputs,
-      tokenTxs = v.count + p.txs,
-      receivedTokens = v.received + p.received
-    }
+tokenBalance address category v = \case
+  Nothing ->
+    TokenBalance
+      { address,
+        category,
+        confirmedTokens = v.amount,
+        unconfirmedTokens = 0,
+        nfts = v.nfts,
+        tokenUtxo = v.outputs,
+        tokenTxs = v.count,
+        receivedTokens = v.received
+      }
+  Just p ->
+    TokenBalance
+      { address,
+        category,
+        confirmedTokens = minus "amount" v.amount p.spent,
+        unconfirmedTokens = p.free,
+        nfts = minus "nfts" v.nfts p.spentNfts + p.freeNfts,
+        tokenUtxo = minus "outputs" v.outputs p.spentOutputs + p.freeOutputs,
+        tokenTxs = v.count + p.txs,
+        receivedTokens = addReceived v.received p.received
+      }
   where
-    p = fromMaybe (PoolTokens 0 0 0 0 0 0 0 0) pooled
-    minus x y = if y > x then 0 else x - y
+    minus field =
+      less (unwords ["The tokens of category", show category, "at", show address, "with the pool:", field])
 
 -- | Transactions that moved tokens of a category, newest first: those of
 -- the pool, then those of the chain, paged as those of an address.

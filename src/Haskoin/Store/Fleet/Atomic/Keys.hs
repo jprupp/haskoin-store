@@ -32,6 +32,20 @@
 -- "Haskoin.Store.Fleet.Atomic" itself, cannot write a command that Redis
 -- refuses for the kind of its key. The two modules of decisions do.
 --
+-- = Areas
+--
+-- A key may be in an area ('inArea', 'cacheArea'): a set of
+-- keys that 'wipe' deletes all at once, without a walk over the keys of
+-- the server ("Haskoin.Store.Fleet.Atomic", t'Area'). The area of a key is
+-- said where the key is named, and
+-- every write of this module to the key carries it, so that a decision
+-- cannot write a key of an area without its area. 'wipe' takes an area and
+-- nothing else, and there is one, so a decision cannot wipe what is not
+-- one. The pool has no area: its keys are a few, of fixed names, which an
+-- emptying deletes one by one
+-- ('Haskoin.Store.Fleet.Pool.Decide.advance'). The name of a key of an area is made from the start of its area, so
+-- that it cannot be outside it.
+--
 -- = What it does not do
 --
 -- It does not know what a key holds in Redis: two records that name the
@@ -45,34 +59,18 @@ module Haskoin.Store.Fleet.Atomic.Keys
     K,
     Family,
     named,
-    guarded,
-    family,
-    guardedFamily,
     under,
+    Area,
+    cacheArea,
+    inArea,
+    inAreaFamily,
     keyName,
 
     -- * Decisions
     Atomic,
     clock,
-    prefetch,
-    unguarded,
-
-    -- * Questions named ahead, in steps
-    Ahead,
-    ahead,
-    only,
-    thenText,
-    thenField,
-    thenMember,
-    thenMembers,
-    thenAbove,
-    askingCount,
-    askingScore,
-    askingRange,
-    askingWhether,
     Query,
     Score,
-    Bound (..),
 
     -- * Any key
     del,
@@ -82,46 +80,37 @@ module Haskoin.Store.Fleet.Atomic.Keys
     -- * Bytes
     get,
     set,
-    asking,
 
     -- * A number
     getNumber,
     setNumber,
     incrBy,
-    askingNumber,
 
     -- * A hash
     hget,
-    hexists,
     hgetall,
     hkeys,
     hset,
     hdel,
-    askingField,
-    askingWhetherField,
 
     -- * A hash of numbers
     hgetNumber,
     hsetNumber,
     hincrBy,
     hfieldsAbove,
+    hcountFields,
+    hdelCount,
 
     -- * A set
-    sismember,
     smembers,
     sadd,
     srem,
-    askingMember,
-    askingMembers,
 
     -- * A sorted set
-    zscore,
     zcard,
     zrangeByScore,
     zadd,
-    zaddNew,
     zrem,
-    zremRangeByRank,
 
     -- * A stream
     xadd,
@@ -134,17 +123,16 @@ import Data.ByteString.Char8 qualified as C
 import Data.Map.Strict (Map)
 import Data.Set (Set)
 import Haskoin.Store.Fleet.Atomic
-  ( Ahead (..),
+  ( Area,
     Atomic,
-    Bound (..),
     Op (..),
     Query (..),
     Score,
-    ahead,
+    area,
+    areaPrefix,
     clock,
-    prefetch,
-    unguarded,
     write,
+    writeIn,
   )
 import Haskoin.Store.Fleet.Atomic qualified as A
 
@@ -165,50 +153,47 @@ data Kind
   | -- | entries, oldest first
     Stream
 
--- | A key that holds something of one kind, and the mark that guards it,
--- if one does ('guarded').
-data K (kind :: Kind) = K !ByteString !(Maybe ByteString)
+-- | A key that holds something of one kind, and its area, if it has one.
+data K (kind :: Kind) = K !ByteString !(Maybe Area)
   deriving (Eq, Show)
 
 -- | The start of the keys of one kind that there are for each of
--- something: for each address, each transaction, each entry. With the
--- mark that guards them all, if one does.
-data Family (kind :: Kind) = Family !ByteString !(Maybe ByteString)
+-- something: for each address, each transaction, each entry.
+data Family (kind :: Kind) = Family !ByteString !(Maybe Area)
 
 -- | A key by its name. Its kind is that of the place that it is put in:
 -- the field of a record of keys.
 named :: ByteString -> K kind
 named k = K k Nothing
 
--- | A key that a mark guards: given the name of the mark, a key of its
--- own, and the name of the key. No decision can write to the key while
--- Redis has the mark, and a decision that writes to it is carried out
--- only if Redis still has no mark then
--- ('Haskoin.Store.Fleet.Atomic.guarding'). Every write of this module to
--- such a key asks first, so a decision has no way to write without it,
--- short of saying so ('unguarded').
---
--- The keys of the pool and of the cache of extended public keys are
--- guarded by the mark of the transactions that a move of the tip left to
--- be taken out (@docs\/tip-first.md@).
-guarded :: ByteString -> ByteString -> K kind
-guarded mark k = K k (Just mark)
+-- | The keys of the cache of extended public keys, under a prefix: its
+-- entries, its move and what it keeps beside them. The area of 'wipe' for
+-- the cache.
+cacheArea :: ByteString -> Area
+cacheArea p = area (p <> "fx:") (p <> "areas:fx:")
 
--- | A family of keys by what they all start with.
-family :: ByteString -> Family kind
-family p = Family p Nothing
+-- | A key of an area, by what follows the start of the area in its name.
+-- Its kind is that of the place that it is put in, as for 'named'.
+inArea :: Area -> ByteString -> K kind
+inArea a rest = K (areaPrefix a <> rest) (Just a)
 
--- | A family of keys that a mark guards ('guarded').
-guardedFamily :: ByteString -> ByteString -> Family kind
-guardedFamily mark p = Family p (Just mark)
+-- | A family of keys of an area, by what follows the start of the area in
+-- what they all start with.
+inAreaFamily :: Area -> ByteString -> Family kind
+inAreaFamily a rest = Family (areaPrefix a <> rest) (Just a)
 
 -- | The key of a family for one thing.
 under :: Family kind -> ByteString -> K kind
-under (Family p mark) x = K (p <> x) mark
+under (Family p a) x = K (p <> x) a
 
--- | The name of a key.
+-- | The name of a key. The checker of the keeping reads the state of the
+-- model of Redis by it (@Haskoin.Store.Fleet.KeepingSpec@).
 keyName :: K kind -> ByteString
 keyName (K k _) = k
+
+-- | A write to a key, with the area of the key, if it has one.
+putTo :: (Monad m) => K kind -> Op -> Atomic m ()
+putTo (K _ a) op = writeIn a op
 
 num :: Integer -> ByteString
 num = C.pack . show
@@ -219,67 +204,18 @@ whole v = case C.readInteger v of
   Just (n, rest) | B.null rest -> Just n
   _ -> Nothing
 
--- | A question to name ahead, and nothing after it ('ahead').
-only :: Query -> Ahead
-only q = Ahead q (const [])
-
--- | The question that 'get' asks, and what to name from its answer.
-thenText :: K 'Text -> (Maybe ByteString -> [Ahead]) -> Ahead
-thenText (K k _) next = Ahead (Get k) $ \case
-  A.Text v -> next v
-  _ -> []
-
--- | The question that 'hget' asks, and what to name from its answer.
-thenField :: K 'Hash -> ByteString -> (Maybe ByteString -> [Ahead]) -> Ahead
-thenField (K k _) f next = Ahead (HGet k f) $ \case
-  A.Text v -> next v
-  _ -> []
-
--- | The question that 'sismember' asks, and what to name from its answer.
-thenMember :: K 'Group -> ByteString -> (Bool -> [Ahead]) -> Ahead
-thenMember (K k _) x next = Ahead (SIsMember k x) $ \case
-  A.Flag v -> next v
-  _ -> []
-
--- | The question that 'smembers' asks, and what to name from its answer.
-thenMembers :: K 'Group -> (Set ByteString -> [Ahead]) -> Ahead
-thenMembers (K k _) next = Ahead (SMembers k) $ \case
-  A.Members v -> next v
-  _ -> []
-
--- | The question that 'hfieldsAbove' asks, and what to name from its
--- answer.
-thenAbove :: K 'Counts -> Integer -> (Set ByteString -> [Ahead]) -> Ahead
-thenAbove (K k _) n next = Ahead (HAbove k n) $ \case
-  A.Members v -> next v
-  _ -> []
-
--- | The question that 'hgetNumber' asks.
-askingCount :: K 'Counts -> ByteString -> Query
-askingCount (K k _) = HGet k
-
--- | The question that 'zscore' asks.
-askingScore :: K 'Sorted -> ByteString -> Query
-askingScore (K k _) = ZScore k
-
--- | The question that 'zrangeByScore' asks.
-askingRange :: K 'Sorted -> Bound -> Bound -> Maybe Int -> Query
-askingRange (K k _) = ZRangeByScore k
-
--- | The question that 'exists' asks.
-askingWhether :: K kind -> Query
-askingWhether (K k _) = Exists k
-
 -- | @DEL@.
 del :: (Monad m) => K kind -> Atomic m ()
-del (K k mark) = mapM_ A.guarding mark >> write (Del k)
+del key@(K k _) = putTo key (Del k)
 
 -- | @EXISTS@.
 exists :: (Monad m) => K kind -> Atomic m Bool
 exists (K k _) = A.exists k
 
--- | Delete every key that starts with some bytes, of whatever kind.
-wipe :: (Monad m) => ByteString -> Atomic m ()
+-- | Delete every key of an area, of whatever kind. The script that carries
+-- it out reads the index of the area, and not the keys of Redis
+-- ("Haskoin.Store.Fleet.Atomic.Redis", @lua\/atomic.lua@).
+wipe :: (Monad m) => Area -> Atomic m ()
 wipe = write . Wipe
 
 -- | @GET@.
@@ -288,12 +224,7 @@ get (K k _) = A.get k
 
 -- | @SET@.
 set :: (Monad m) => K 'Text -> ByteString -> Atomic m ()
-set (K k mark) v = mapM_ A.guarding mark >> write (Set k v)
-
--- | The question that 'get' asks, to name it before it is asked
--- ('prefetch').
-asking :: K 'Text -> Query
-asking (K k _) = Get k
+set key@(K k _) v = putTo key (Set k v)
 
 -- | The number that a key holds, or 0 for a key that is not there.
 getNumber :: (Monad m) => K 'Number -> Atomic m Integer
@@ -301,23 +232,15 @@ getNumber (K k _) = maybe 0 (maybe 0 id . whole) <$> A.get k
 
 -- | Give a key a number.
 setNumber :: (Monad m) => K 'Number -> Integer -> Atomic m ()
-setNumber (K k mark) n = mapM_ A.guarding mark >> write (Set k (num n))
+setNumber key@(K k _) n = putTo key (Set k (num n))
 
 -- | @INCRBY@.
 incrBy :: (Monad m) => K 'Number -> Integer -> Atomic m ()
-incrBy (K k mark) n = mapM_ A.guarding mark >> write (IncrBy k n)
-
--- | The question that 'getNumber' asks.
-askingNumber :: K 'Number -> Query
-askingNumber (K k _) = Get k
+incrBy key@(K k _) n = putTo key (IncrBy k n)
 
 -- | @HGET@.
 hget :: (Monad m) => K 'Hash -> ByteString -> Atomic m (Maybe ByteString)
 hget (K k _) = A.hget k
-
--- | @HEXISTS@.
-hexists :: (Monad m) => K 'Hash -> ByteString -> Atomic m Bool
-hexists (K k _) = A.hexists k
 
 -- | @HGETALL@.
 hgetall :: (Monad m) => K 'Hash -> Atomic m (Map ByteString ByteString)
@@ -329,19 +252,11 @@ hkeys (K k _) = A.hkeys k
 
 -- | @HSET@.
 hset :: (Monad m) => K 'Hash -> ByteString -> ByteString -> Atomic m ()
-hset (K k mark) f v = mapM_ A.guarding mark >> write (HSet k f v)
+hset key@(K k _) f v = putTo key (HSet k f v)
 
 -- | @HDEL@.
 hdel :: (Monad m) => K 'Hash -> ByteString -> Atomic m ()
-hdel (K k mark) f = mapM_ A.guarding mark >> write (HDel k f)
-
--- | The question that 'hget' asks.
-askingField :: K 'Hash -> ByteString -> Query
-askingField (K k _) = HGet k
-
--- | The question that 'hexists' asks.
-askingWhetherField :: K 'Hash -> ByteString -> Query
-askingWhetherField (K k _) = HExists k
+hdel key@(K k _) f = putTo key (HDel k f)
 
 -- | The number of a field, or nothing for a field that is not there.
 hgetNumber :: (Monad m) => K 'Counts -> ByteString -> Atomic m (Maybe Integer)
@@ -349,11 +264,11 @@ hgetNumber (K k _) f = (>>= whole) <$> A.hget k f
 
 -- | Give a field a number.
 hsetNumber :: (Monad m) => K 'Counts -> ByteString -> Integer -> Atomic m ()
-hsetNumber (K k mark) f n = mapM_ A.guarding mark >> write (HSet k f (num n))
+hsetNumber key@(K k _) f n = putTo key (HSet k f (num n))
 
 -- | @HINCRBY@.
 hincrBy :: (Monad m) => K 'Counts -> ByteString -> Integer -> Atomic m ()
-hincrBy (K k mark) f n = mapM_ A.guarding mark >> write (HIncrBy k f n)
+hincrBy key@(K k _) f n = putTo key (HIncrBy k f n)
 
 -- | The fields whose number is above a bound: for a decision that needs
 -- to know which leases still run and not when each runs out, so that a
@@ -361,9 +276,13 @@ hincrBy (K k mark) f n = mapM_ A.guarding mark >> write (HIncrBy k f n)
 hfieldsAbove :: (Monad m) => K 'Counts -> Integer -> Atomic m (Set ByteString)
 hfieldsAbove (K k _) = A.habove k
 
--- | @SISMEMBER@.
-sismember :: (Monad m) => K 'Group -> ByteString -> Atomic m Bool
-sismember (K k _) = A.sismember k
+-- | The fields of a hash of numbers, whatever their numbers.
+hcountFields :: (Monad m) => K 'Counts -> Atomic m (Set ByteString)
+hcountFields (K k _) = A.hkeys k
+
+-- | @HDEL@ of a field of a hash of numbers.
+hdelCount :: (Monad m) => K 'Counts -> ByteString -> Atomic m ()
+hdelCount key@(K k _) f = putTo key (HDel k f)
 
 -- | @SMEMBERS@.
 smembers :: (Monad m) => K 'Group -> Atomic m (Set ByteString)
@@ -371,48 +290,28 @@ smembers (K k _) = A.smembers k
 
 -- | @SADD@.
 sadd :: (Monad m) => K 'Group -> ByteString -> Atomic m ()
-sadd (K k mark) x = mapM_ A.guarding mark >> write (SAdd k x)
+sadd key@(K k _) x = putTo key (SAdd k x)
 
 -- | @SREM@.
 srem :: (Monad m) => K 'Group -> ByteString -> Atomic m ()
-srem (K k mark) x = mapM_ A.guarding mark >> write (SRem k x)
-
--- | The question that 'sismember' asks.
-askingMember :: K 'Group -> ByteString -> Query
-askingMember (K k _) = SIsMember k
-
--- | The question that 'smembers' asks.
-askingMembers :: K 'Group -> Query
-askingMembers (K k _) = SMembers k
-
--- | @ZSCORE@.
-zscore :: (Monad m) => K 'Sorted -> ByteString -> Atomic m (Maybe Score)
-zscore (K k _) = A.zscore k
+srem key@(K k _) x = putTo key (SRem k x)
 
 -- | @ZCARD@.
 zcard :: (Monad m) => K 'Sorted -> Atomic m Integer
 zcard (K k _) = A.zcard k
 
--- | @ZRANGEBYSCORE@, with the scores.
-zrangeByScore :: (Monad m) => K 'Sorted -> Bound -> Bound -> Maybe Int -> Atomic m [(ByteString, Score)]
+-- | @ZRANGEBYSCORE@ from @-inf@ to @+inf@, with the scores.
+zrangeByScore :: (Monad m) => K 'Sorted -> Maybe Int -> Atomic m [(ByteString, Score)]
 zrangeByScore (K k _) = A.zrangeByScore k
 
 -- | @ZADD@.
 zadd :: (Monad m) => K 'Sorted -> Score -> ByteString -> Atomic m ()
-zadd (K k mark) s x = mapM_ A.guarding mark >> write (ZAdd k s x)
-
--- | @ZADD NX@: only if the member is not there.
-zaddNew :: (Monad m) => K 'Sorted -> Score -> ByteString -> Atomic m ()
-zaddNew (K k mark) s x = mapM_ A.guarding mark >> write (ZAddNX k s x)
+zadd key@(K k _) s x = putTo key (ZAdd k s x)
 
 -- | @ZREM@.
 zrem :: (Monad m) => K 'Sorted -> ByteString -> Atomic m ()
-zrem (K k mark) x = mapM_ A.guarding mark >> write (ZRem k x)
-
--- | @ZREMRANGEBYRANK@.
-zremRangeByRank :: (Monad m) => K 'Sorted -> Integer -> Integer -> Atomic m ()
-zremRangeByRank (K k mark) from to = mapM_ A.guarding mark >> write (ZRemRangeByRank k from to)
+zrem key@(K k _) x = putTo key (ZRem k x)
 
 -- | @XADD@ to a stream that keeps about so many entries.
 xadd :: (Monad m) => K 'Stream -> Int -> [(ByteString, ByteString)] -> Atomic m ()
-xadd (K k mark) keep fields = mapM_ A.guarding mark >> write (XAdd k keep fields)
+xadd key@(K k _) keep fields = putTo key (XAdd k keep fields)

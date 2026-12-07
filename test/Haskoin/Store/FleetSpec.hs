@@ -1,136 +1,11 @@
 module Haskoin.Store.FleetSpec (spec) where
 
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
-import Data.Set (Set)
-import Data.Set qualified as Set
+import Control.Monad (forM_)
+import Haskoin.Store.Data (BlocksHealth (..), blocksCheck)
 import Haskoin.Store.Fleet
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
-
--- | A store of the model: its main chain, newest block first, and the blocks
--- that it has views of.
-data Node = Node
-  { chain :: ![Int],
-    views :: !(Set Int)
-  }
-  deriving (Show)
-
--- | A fleet of three stores, the chain that the network has, newest block
--- first, the state in Redis, and the time.
-data World = World
-  { network :: ![Int],
-    fresh :: !Int,
-    nodes :: !(Map Int Node),
-    redis :: !(Fleet Int Int),
-    now :: !Time
-  }
-  deriving (Show)
-
--- | Something that happens.
-data Op
-  = -- | the network finds a block
-    Grow
-  | -- | the network replaces its last blocks, as many as given, with as many
-    -- new ones and one more
-    Reorg !Int
-  | -- | a store catches up with the network by so many steps, each the
-    -- reversal or the import of one block
-    Sync !Int !Int
-  | -- | a store reports, moves the tip if it can, and lets go of the views
-    -- that it need not keep
-    Beat !Int
-  | -- | time passes
-    Tick !Time
-  deriving (Show)
-
-instance Arbitrary Op where
-  arbitrary =
-    frequency
-      [ (3, pure Grow),
-        (1, Reorg <$> choose (1, 3)),
-        (8, Sync <$> choose (0, 2) <*> choose (1, 4)),
-        (8, Beat <$> choose (0, 2)),
-        (3, Tick <$> choose (1, 6))
-      ]
-
--- | How a store of the model behaves: whether it asks before it reports,
--- and whether it keeps the views that the rules tell it to.
-data Rules = Rules
-  { asks :: !Bool,
-    keeps :: !Bool
-  }
-
-byTheRules :: Rules
-byTheRules = Rules {asks = True, keeps = True}
-
--- | Leases last ten ticks, and a store reports its six newest blocks.
-lease :: Time
-lease = 10
-
-window :: Int
-window = 6
-
-start :: World
-start =
-  World
-    { network = [0],
-      fresh = 1,
-      nodes = Map.fromList [(s, Node {chain = [0], views = Set.singleton 0}) | s <- [0 .. 2]],
-      redis = empty,
-      now = 0
-    }
-
-step :: Rules -> World -> Op -> World
-step rules w = \case
-  Grow -> w {network = w.fresh : w.network, fresh = w.fresh + 1}
-  Reorg n ->
-    let kept = drop (min n (length w.network - 1)) w.network
-        new = [w.fresh + n, w.fresh + n - 1 .. w.fresh]
-     in w {network = new <> kept, fresh = w.fresh + n + 1}
-  Sync s n -> w {nodes = Map.adjust (\node -> iterate catchUp node !! n) s w.nodes}
-  Tick dt -> w {now = w.now + dt}
-  Beat s ->
-    let node = w.nodes Map.! s
-        has b = Set.member b node.views
-        -- only what it still has a view of: a view that was let go cannot be
-        -- had again
-        blocks = filter has (take window node.chain)
-        allowed = not rules.asks || mayReport w.now s has w.redis
-        reported = report w.now lease s blocks w.redis
-        moved = case move w.now reported.tip reported of
-          Moved fleet -> fleet
-          _ -> reported
-        kept
-          | rules.keeps = Set.fromList (keep blocks moved.tip) `Set.intersection` node.views
-          | otherwise = Set.fromList (take 1 node.chain)
-     in if allowed
-          then w {redis = moved, nodes = Map.insert s node {views = kept} w.nodes}
-          else w
-  where
-    -- one step towards the chain of the network: revert a block that it
-    -- does not have, or import the next one that it has
-    catchUp node
-      | b : rest <- node.chain, b `notElem` w.network = node {chain = rest}
-      | next : _ <- reverse (takeWhile (`notElem` node.chain) w.network) =
-          node {chain = next : node.chain, views = Set.insert next node.views}
-      | otherwise = node
-
--- | The stores whose lease has not run out and that have no view of the
--- tip: those that would have to refuse a request although they are counted
--- in.
-stranded :: World -> [Int]
-stranded w =
-  [ s
-  | Just t <- [w.redis.tip],
-    s <- Map.keys (live w.now w.redis),
-    not (Set.member t (w.nodes Map.! s).views)
-  ]
-
--- | Every state that a list of operations goes through.
-states :: Rules -> [Op] -> [World]
-states rules = scanl (step rules) start
 
 -- | What happens to a member, for the spec of its turns.
 data Happening = Best | Health Bool | Timer
@@ -166,7 +41,7 @@ history = go idle
 spec :: Spec
 spec = do
   turns
-  tip
+  votes
 
 turns :: Spec
 turns = describe "turns of a member" $ modifyMaxSuccess (const 2000) $ do
@@ -175,87 +50,88 @@ turns = describe "turns of a member" $ modifyMaxSuccess (const 2000) $ do
       \hs -> and [not t | (w, h, t) <- history hs, not (fst (happen w h)).well]
   it "leaves nothing undone while the store is well" $
     property $ \hs ->
-      let pending v = v.owed || v.block || v.due
-       in and [not (pending after) | (w, h, _) <- history hs, let after = fst (happen w h), after.well]
+      let waiting v = v.owed || v.block || v.due
+       in and [not (waiting later) | (w, h, _) <- history hs, let later = fst (happen w h), later.well]
   it "takes a turn when the store is well again" $
     property $
       \hs -> and [t | (w, Health True, t) <- history hs, not w.well]
   it "takes a turn at each block and each time the two seconds are over, while the store is well" $
     property $ \hs ->
       and [t | (w, h, t) <- history hs, w.well, case h of Health _ -> False; _ -> True]
+  -- the first start of a store on a testnet4 node 100 blocks ahead of it
+  -- took a turn before it had heard its node's best block: the check of
+  -- its blocks had only its own to measure against, and passed
+  it "deems the store well only when it has heard its node's best block, its blocks pass, and it is near" $
+    property $ \behind ok ->
+      memberWell behind ok === (ok && maybe False (<= toInteger farthest) behind)
+  it "deems a store that has not heard its node's best block unwell, whatever its blocks say" $ do
+    memberWell Nothing True `shouldBe` False
+    memberWell Nothing False `shouldBe` False
+  -- the turns keep the fleet from a restart, whatever lag the operator
+  -- allows for traffic
+  it "takes no turn more than the restart distance behind, whatever lag the health allows" $ do
+    let health behind = BlocksHealth {headers = Just 1000, blocks = 1000 - behind, maxLag = 100, age = 0, maxAge = 600}
+        passes behind = (blocksCheck (health behind)).ok
+        wellAt behind = memberWell (Just (toInteger behind)) (passes behind)
+    (passes 60, wellAt 60) `shouldBe` (True, False)
+    (passes 40, wellAt 40) `shouldBe` (True, True)
+    wellAt (fromIntegral farthest) `shouldBe` True
+    wellAt (fromIntegral farthest + 1) `shouldBe` False
 
-tip :: Spec
-tip = describe "fleet tip" $ do
-  it "is the newest block that every live store reported" $ do
-    let fleet = foldl' (\f (s, bs) -> report 0 10 s bs f) (empty :: Fleet Int Int) reports'
-        reports' = [(0, [5, 4, 3, 2]), (1, [4, 3, 2, 1]), (2, [7, 6, 3, 2])]
-    agreed 0 fleet `shouldBe` Just 3
-    -- a store whose lease has run out no longer counts
-    agreed 12 (report 12 10 0 [5, 4, 3] (report 12 10 1 [4, 3] fleet)) `shouldBe` Just 4
-    agreed 20 fleet `shouldBe` Nothing
-
-  it "moves once when two stores try at the same time" $ do
-    let fleet = report 0 10 0 [2, 1] (report 0 10 1 [2, 1] (empty :: Fleet Int Int))
-    case move 0 Nothing fleet of
-      Moved next -> do
-        next.tip `shouldBe` Just 2
-        -- the second store saw the same tip as the first, and is too late
-        move 0 Nothing next `shouldBe` Raced
-        move 0 (Just 2) next `shouldBe` Stays
-      other -> expectationFailure (show other)
-
-  it "keeps a store that is behind from pulling the tip back" $ do
-    let ahead = report 0 10 0 [9, 8, 7, 6] (empty :: Fleet Int Int)
-        fleet = case move 0 Nothing ahead of
-          Moved f -> f
-          _ -> ahead
-    fleet.tip `shouldBe` Just 9
-    mayReport 1 1 (`elem` [7, 6, 5 :: Int]) fleet `shouldBe` False
-    mayReport 1 1 (`elem` [9, 8, 7 :: Int]) fleet `shouldBe` True
-    -- when the store that was ahead is gone, the other may start again
-    mayReport 11 1 (`elem` [7, 6, 5 :: Int]) fleet `shouldBe` True
-
-  it "lets only the one live store empty the pool for a way it does not know" $ do
-    let fleet = report 0 10 1 [9, 8] (empty :: Fleet Int Int)
-    mayEmptyAlone 5 1 fleet `shouldBe` True
-    -- a store that is not live, though one store is
-    mayEmptyAlone 5 2 fleet `shouldBe` False
-    -- with another store live
-    mayEmptyAlone 5 1 (report 0 10 2 [9, 8] fleet) `shouldBe` False
-    -- nobody live
-    mayEmptyAlone 11 1 fleet `shouldBe` False
-
-  it "answers from the tip, from its own block before there is one, or not at all" $ do
-    let fleet = (empty :: Fleet Int Int) {tip = Just 4}
-    answer (const True) (empty :: Fleet Int Int) `shouldBe` Alone
-    answer (== 4) fleet `shouldBe` At 4
-    answer (== 5) fleet `shouldBe` Behind
-
+-- | A store's vote on the keeper's next block, from chains of small
+-- numbers: a chain is its blocks from height 0 up, each a number that
+-- tells it apart and the work that it adds.
+votes :: Spec
+votes = describe "the vote of a store on the block that the keeper holds next" $ do
+  let -- the work of a chain up to a height, and the block there
+      heldAt :: [(Int, Integer)] -> Int -> Held
+      heldAt chain h = Held {height = fromIntegral h, work = sum (map snd (take (h + 1) chain))}
+      -- the vote of a store with this chain on the block of the keeper's
+      -- chain at a height
+      ballot :: [(Int, Integer)] -> [(Int, Integer)] -> Int -> Vote
+      ballot keeper store h =
+        vote
+          (heldAt keeper h)
+          (map fst (drop h store) `startsWith` fst (keeper !! h))
+          (heldAt store (length store - 1))
+      startsWith xs x = take 1 xs == [x]
+      -- a fork at a height, a branch of the keeper's above it, and one of
+      -- the store's, of other blocks, each block of some work
+      chains = do
+        f <- chooseInt (0, 4)
+        k <- chooseInt (1, 4)
+        n <- chooseInt (0, 4)
+        let worked bs = mapM (\b -> (,) b <$> chooseInteger (1, 3)) bs
+        common <- worked [0 .. f]
+        ours <- worked [100 + f + 1 .. 100 + f + k]
+        theirs <- worked [200 + f + 1 .. 200 + f + n]
+        return (common <> ours, common <> theirs, f)
   modifyMaxSuccess (const 2000) $ do
-    it "never leaves a live store without a view of the tip" $
-      property $ \ops ->
-        let trouble = [(w.redis.tip, stranded w) | w <- states byTheRules ops, not (null (stranded w))]
-         in counterexample (show (take 1 trouble)) (null trouble)
-
-    it "moves along and across branches, never to a block that no store has" $
-      property $ \ops ->
-        let tips = [t | w <- states byTheRules ops, Just t <- [w.redis.tip]]
-            made w = w.fresh
-         in conjoin
-              [ cover 5 (length (Set.fromList tips) > 3) "the tip was at more than three blocks" True,
-                property (all (< made (last (states byTheRules ops))) tips)
-              ]
-
-    it "ends at the best block once every store has caught up and reported" $
-      property $ \ops ->
-        let settled = foldl' (step byTheRules) (last (states byTheRules ops)) settle
-            settle = [Tick 20] <> [Sync s 100 | s <- [0 .. 2]] <> [Beat s | s <- [0 .. 2]] <> [Beat 0]
-         in (maybe [] pure settled.redis.tip, stranded settled) === (take 1 settled.network, [])
-
-    it "needs the store to ask before it reports" $
-      expectFailure . property $ \ops ->
-        all (null . stranded) (states byTheRules {asks = False} ops)
-
-    it "needs the store to keep the views of what it reported" $
-      expectFailure . property $ \ops ->
-        all (null . stranded) (states byTheRules {keeps = False} ops)
+    it "agrees exactly when the block is on the store's chain" $
+      forAll chains $ \(keeper, store, _) -> forAll (chooseInt (0, length keeper - 1)) $ \h ->
+        (ballot keeper store h == Agrees) === (map fst (drop h store) `startsWith` fst (keeper !! h))
+    it "never conflicts for a store whose chain the keeper's goes on from" $
+      forAll chains $ \(keeper, _, _) -> forAll (chooseInt (0, length keeper - 1)) $ \h ->
+        forAll (chooseInt (0, length keeper - 1)) $ \top ->
+          ballot keeper (take (top + 1) keeper) h =/= Conflicts
+    it "conflicts exactly for a store on another branch with at least as much work" $
+      forAll chains $ \(keeper, store, f) -> forAll (chooseInt (f + 1, length keeper - 1)) $ \h ->
+        let mine = heldAt store (length store - 1)
+         in (ballot keeper store h == Conflicts) === (mine.work >= (heldAt keeper h).work)
+    it "is behind, not in conflict, for a store whose node has not gone over to a branch of more work" $ do
+      -- the keeper's node took a branch from 2 of more work, one block
+      -- shorter than the store's chain
+      let keeper = [(0, 1), (1, 1), (2, 1), (103, 5)]
+          old = [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]
+      ballot keeper old 3 `shouldBe` Behind
+      -- the store went over too
+      ballot keeper (take 4 keeper) 3 `shouldBe` Agrees
+      -- a branch of as much work as the keeper's is a real disagreement
+      ballot keeper [(0, 1), (1, 1), (2, 1), (203, 5)] 3 `shouldBe` Conflicts
+  it "is close one block below the block, and not two, on every network" $ do
+    let at h = Held {height = h, work = toInteger h}
+    closeBlocks `shouldBe` 2
+    map (close (at 10) . at) [7, 8, 9, 10, 11] `shouldBe` [False, False, True, True, True]
+    close (at 1) (at 0) `shouldBe` True
+  it "is written as one letter, and read back" $
+    forM_ [Agrees, Behind, Conflicts] $ \v -> readVote (voteText v) `shouldBe` Just v

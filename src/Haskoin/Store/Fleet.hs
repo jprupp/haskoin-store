@@ -21,10 +21,12 @@
 -- every one of them to be there and on time, and one that stalls would hold
 -- up all the others.
 --
--- = The idea: agree on the state, not on the moment
+-- = The idea: one store leads
 --
--- Redis holds the /fleet tip/: the newest block that every live store has.
--- Each store imports blocks whenever it gets them, and keeps a view of its
+-- Redis holds the __fleet tip__: the block that every store answers from.
+-- One store, the __keeper__, holds a lease in Redis
+-- ("Haskoin.Store.Fleet.Lease"), and the tip is its newest block. Each
+-- store imports blocks whenever it gets them, and keeps a view of its
 -- database at each recent block. A request reads the fleet tip and is
 -- answered from the view at that block. So every store gives the same
 -- answer, and the fleet moves to a new block in one step, when the tip
@@ -33,165 +35,326 @@
 -- = The rules
 --
 -- * __A store reports its recent blocks__, newest first, under a lease that
---   it has to renew ('report'). A store that dies or hangs stops counting
---   when its lease runs out, and holds nobody up. It reports only the blocks
---   that it still has a view of: a view that was let go cannot be had again,
---   and the model test found at once what happens when the tip moves to such
---   a block. A store that is alive but stuck on old blocks would hold the
---   tip back for as long as it renews its lease, so a store stops reporting
---   when its own health checks fail.
+--   it has to renew, in its turn (@memberTurn@ of
+--   "Haskoin.Store.Fleet.Member"). A store that dies or hangs stops
+--   counting when its lease runs out, and holds nobody up. It reports only
+--   the blocks that it still has a view of: a view that was let go cannot
+--   be had again.
+--   A store that is alive but stuck on old blocks stops reporting when its
+--   own health checks fail.
 --
--- * __A store reports only if it has a view of the fleet tip__ ('mayReport').
---   One that is catching up, or that just started, would otherwise pull the
---   tip back to an older block, or to one that it alone has.
+-- * __With each report a store votes__ on the block that the keeper holds
+--   next, its node's best block ('vote'), and says how high and how heavy
+--   its own chain is: its t'Ballot', which runs for a lease of its own.
+--   Every report is taken, whatever the store has: one that lacks the
+--   tip's block holds its requests until it has it.
 --
--- * __The tip moves to the newest block that every live store reported__
---   ('agreed', 'move'). Any store may move it. The move is a compare and
---   set, so two stores that try at once do the same thing once. The store
---   that moves it also says what the blocks in between did to the shared
---   mempool; what happens when it cannot is with the mempool, in
---   "Haskoin.Store.Fleet.Redis".
+-- * __The tip is the keeper's newest block__, and only the keeper moves
+--   it, under its tenure, so no two moves race. The keeper also says what
+--   the blocks in between did to the shared mempool; what happens when it
+--   cannot is with the mempool, in "Haskoin.Store.Fleet.Redis".
+--
+-- * __A store that lacks the tip's block holds its requests__ until it
+--   imports the block ("Haskoin.Store.Fleet.Member", @memberAwaitTip@).
+--   The keeper imports each block as soon as its node has it, and moves
+--   the tip at its next turn, so at each block every other store holds
+--   the requests that come during its own import of it. A store two blocks
+--   below the keeper's block or more is unwell instead ('ailment').
 --
 -- * __A store keeps the views of the blocks of its last report, and of the
---   tip that it read after making it__ ('keep'). The tip can only move to a
---   block that every live store reported, so a live store always has the
---   view that it is asked for.
+--   tip that it read after making it__ ('keep').
 --
--- * __A store that does not have a view of the tip does not answer from
---   another block__ ('answer'). It was away for longer than its lease, and
---   says that it is behind until it has caught up.
+-- The tip needs no rule of its own for a reorganisation. It is a block,
+-- not a height: when the keeper's node goes over to the other branch, the
+-- keeper's newest block is on it, and the tip goes there.
 --
--- A reorganisation needs no rule of its own. The tip is a block, not a
--- height: when every live store has moved to the other branch, the newest
--- block that they all report is on it, and the tip goes there.
+-- A move over a reorganisation is a move like any other: what it does to
+-- the shared mempool, the transactions of the abandoned blocks and all
+-- that spends from them, is written ahead and published with the tip
+-- ("Haskoin.Store.Fleet.Pool.Types", @PoolChange@). No store holds its
+-- requests for it.
 --
 -- The stores and the blocks can be of any type that can be compared, so
 -- that the tests can run fleets of small numbers.
 module Haskoin.Store.Fleet
-  ( -- * The state in Redis
-    Fleet (..),
-    Report (..),
-    Time,
-    empty,
+  ( Time,
 
-    -- * Reporting
-    mayReport,
-    report,
-    live,
-    mayEmptyAlone,
+    -- * The keeper's next block
+    Held (..),
+    Vote (..),
+    vote,
+    voteText,
+    readVote,
+    Ailment (..),
+    ailment,
 
-    -- * Moving the tip
-    agreed,
-    Move (..),
-    move,
+    -- * Close to a block
+    close,
+    closeBlocks,
+
+    -- * What a store says of itself
+    Ballot (..),
+
+    -- * When the keeper changes
+    StepDown (..),
+    stepsDown,
+
+    -- * In Redis
+    ballotValue,
+    readBallot,
+    nextValue,
+    nextBlock,
 
     -- * In a store
     keep,
-    Answer (..),
-    answer,
 
     -- * When a store takes a turn
     Wake (..),
     turn,
+    Step (..),
+    nextStep,
+    castBallot,
+    memberWell,
+    farthest,
   )
 where
 
-import Data.List (find)
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
-import Data.Word (Word64)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as C
+import Data.Serialize (decode, encode, get, put, runGet, runPut)
+import Data.Word (Word32, Word64)
+
+-- | Where a block stands in its chain: its height, and the work of the
+-- chain up to it, as the node gives them (@getblockheader@). Of the block
+-- that the keeper holds next, and of a store's newest block, for the
+-- store's 'vote' and for 'close'.
+data Held = Held
+  { height :: !Word32,
+    work :: !Integer
+  }
+  deriving (Eq, Show)
+
+-- | What a store says of the block that the keeper holds next
+-- (@propose@ of "Haskoin.Store.Fleet.Pool.Decide"), in each report: the
+-- store's vote. A store that conflicts is unhealthy ('ailment').
+data Vote
+  = -- | the block is on the store's main chain
+    Agrees
+  | -- | the store's chain does not reach the block yet: it has less work,
+    -- so that its node goes over to the keeper's branch as soon as it
+    -- hears of it
+    Behind
+  | -- | the store's chain does not have the block, and has at least as much
+    -- work: its node follows another branch, and will not go over to the
+    -- keeper's by the rule of the most work
+    Conflicts
+  deriving (Eq, Show)
+
+-- | A store's vote on the block that the keeper holds next, given whether
+-- that block is on the store's main chain, and the store's newest block.
+-- The work of each is the node's own figure (@chainwork@ of
+-- @getblockheader@): the keeper's node's for its block, and the store's
+-- node's for the store's newest block. The store never works it out.
+--
+-- It follows the rule by which every node chooses its chain: the most
+-- work wins. A store whose chain has less work than the keeper's block is
+-- 'Behind', even with another block at that height: its node has not
+-- heard of the keeper's branch yet, as at each reorganisation, for the
+-- moment that the news takes to reach it. Counted as in conflict, such
+-- stores would outvote a keeper that reorganised first, and hand the
+-- keeping back and forth as their nodes went over. Only a chain of equal
+-- or more work is a real disagreement, which no node resolves by itself:
+-- two blocks at one height, or a keeper on the weaker branch. No clock
+-- and no position of the fleet tip enter the rule.
+vote :: Held -> Bool -> Held -> Vote
+vote next onMain best
+  | onMain = Agrees
+  | best.work < next.work = Behind
+  | otherwise = Conflicts
+
+-- | Whether a store whose newest block is @best@ is close to the block
+-- @at@: fewer than 'closeBlocks' below it by height. The one figure of
+-- the fleet, in its two places: a store that is not close to the
+-- keeper's next block is unwell ('ailment', @Lagging@); and a keeper that
+-- every other live store is past by as much, with at least as much work,
+-- steps down ('stepsDown', 'Outpaced'). So a store that is well and lacks
+-- the tip's block lacks that block alone, which its own import brings.
+close :: Held -> Held -> Bool
+close at best = toInteger at.height - toInteger best.height < toInteger closeBlocks
+
+-- | How many blocks below a block a store is no longer close to it
+-- ('close'): two, on every network, whatever the time between its blocks.
+-- It is a fact of the protocol, not a span of time: the tip is the
+-- keeper's newest block, at most its next block, so a store one block
+-- below the next block lacks one block at most, which its own import
+-- brings in a moment, and a store two blocks below it lacks the tip's
+-- block and more. Such a store is better unwell at
+-- once, its requests sent elsewhere, than well and holding them. The same
+-- figure serves the keeping too, rather than a rule of its own, since a
+-- change of keeper costs a repair of the pool, not a wipe. A burst of two
+-- blocks that a node hears a few seconds late makes its store unwell for
+-- those seconds, and the keeper step down if it is the keeper's
+-- (@docs\/one-fleet.md@, "Close to the keeper's block").
+closeBlocks :: Word32
+closeBlocks = 2
+
+-- | Which of the two rules of the keeper's next block makes a store unwell.
+-- The store keeps taking its turns, and voting, so that the fleet counts
+-- it; its health fails, so that a load balancer sends its requests
+-- elsewhere.
+data Ailment
+  = -- | its node follows another branch ('Conflicts'): it cannot answer at
+    -- the keeper's block
+    InConflict
+  | -- | its newest block is not 'close' to the keeper's block, two blocks
+    -- below it or more: it may lack the tip's block and the one below it,
+    -- a catch-up rather than one import
+    Lagging
+  deriving (Eq, Show)
+
+-- | Which rule makes a store with this vote, 'close' to the keeper's next
+-- block or not, unwell, if one does. A store in conflict is said to be so
+-- whatever its height.
+ailment :: Vote -> Bool -> Maybe Ailment
+ailment v near
+  | v == Conflicts = Just InConflict
+  | not near = Just Lagging
+  | otherwise = Nothing
+
+-- | A vote as a report writes it in Redis: one letter.
+voteText :: Vote -> ByteString
+voteText = \case
+  Agrees -> "a"
+  Behind -> "b"
+  Conflicts -> "c"
+
+-- | A vote as 'voteText' wrote it.
+readVote :: ByteString -> Maybe Vote
+readVote = \case
+  "a" -> Just Agrees
+  "b" -> Just Behind
+  "c" -> Just Conflicts
+  _ -> Nothing
 
 -- | A moment, in any unit that the stores share. In Redis it is the clock
 -- of Redis, so that the stores do not have to agree on theirs.
 type Time = Word64
 
--- | What a store last said about itself.
-data Report b = Report
-  { -- | the blocks of its main chain that it has views of, newest first
-    recent :: ![b],
-    -- | the moment its lease runs out
+-- | What a store last said of itself to the keeper's rules, with each of
+-- its reports: its vote on the keeper's next block, if a
+-- keeper said one, with that block, so that a vote on a block that the
+-- keeper no longer holds next is told from one on the block it holds now;
+-- where its own newest block stands; and until when this counts. It runs
+-- for a lease of its own.
+data Ballot b = Ballot
+  { -- | the block that the keeper held next when the store voted, and the
+    -- store's vote on it
+    on :: !(Maybe (b, Vote)),
+    -- | the height and the work of the store's newest block
+    best :: !Held,
+    -- | the moment the ballot runs out
     expires :: !Time
   }
   deriving (Eq, Show)
 
--- | What Redis holds for a fleet of stores of type @s@ with blocks of type
--- @b@.
-data Fleet s b = Fleet
-  { -- | the block that every store answers from, once there is one
-    tip :: !(Maybe b),
-    -- | the last report of each store, live or not
-    reports :: !(Map s (Report b))
-  }
+-- | Why a keeper gives the keeping up ('stepsDown').
+data StepDown
+  = -- | more live stores are in conflict with its next block than agree
+    -- with it, the keeper counting as one that agrees
+    Outnumbered
+  | -- | every other live store is two blocks or more past its next block
+    -- (not 'close'), with at least as much work, on its chain or another:
+    -- its node lags
+    Outpaced
   deriving (Eq, Show)
 
--- | A fleet that no store has joined.
-empty :: Fleet s b
-empty = Fleet {tip = Nothing, reports = Map.empty}
-
--- | The reports whose lease has not run out.
-live :: Time -> Fleet s b -> Map s (Report b)
-live now fleet = Map.filter ((> now) . (.expires)) fleet.reports
-
--- | Whether a store may report, given a test for the blocks that it has a
--- view of. It may when it has a view of the tip. It also may when there is
--- no tip yet, or when no other store is live: then there is nobody to
--- disagree with, and a fleet whose stores were all away has to be able to
--- start again.
-mayReport :: (Ord s) => Time -> s -> (b -> Bool) -> Fleet s b -> Bool
-mayReport now store has fleet =
-  maybe True has fleet.tip || Map.null (Map.delete store (live now fleet))
-
--- | Whether a store that cannot say what the blocks between the tip and
--- the block that the stores agree on did, because it does not have the
--- tip, may empty the pool to move there: only if it is the one store that
--- is live. Another that is live may know the way; and a store that is not
--- live, whose report was refused, is behind the others and knows least.
--- 'Haskoin.Store.Fleet.Pool.Decide.advance' checks the same in the step
--- that empties the pool.
+-- | Whether a store whose node's best block is this one, standing so,
+-- would have to give the keeping up, given the other stores' ballots with
+-- their recent blocks, at this time; and why. The keeper steps down when
+-- it would ('Haskoin.Store.Fleet.Pool.Decide.hold'), and a store takes
+-- the keeping, when nobody keeps, only when it would not: the same rule
+-- on both sides, so that the keeping never changes while nothing changes.
+-- The owner's rule: "Only if most of the fleet breaks off to a different
+-- head that doesn't build on top of the keeper's chain, or all of the
+-- members move significantly ahead of the keeper, does the keeper lose
+-- its place."
 --
--- One store live was the rule once, whichever store it was: a store that
--- came back behind the tip, with its report refused, emptied the pool of
--- the one other store, which knew the way.
-mayEmptyAlone :: (Eq s) => Time -> s -> Fleet s b -> Bool
-mayEmptyAlone now store fleet = Map.keys (live now fleet) == [store]
+-- * __Outnumbered__: more live stores in conflict with the block than
+--   agreeing with it, the keeper counting as agreeing. A tie keeps the
+--   keeper. A store that is behind (its node has not heard of the
+--   keeper's branch yet) counts for neither side, so a keeper that took a
+--   reorganisation first is never outvoted by the stores that follow it.
+-- * __Outpaced__: every other live store's newest block is past the block
+--   by two blocks or more (not 'close'), with at least as much work,
+--   whether on the keeper's chain or on another. A store a block ahead is
+--   not enough. A fleet of one never steps down. The owner said "all of
+--   the members move significantly ahead of the keeper", not on the
+--   keeper's chain: so a keeper whose node rightly refuses a heavier chain
+--   that every other node took steps down too. The store leaves validity
+--   to its node, and a fleet follows what all its other nodes follow.
+--
+-- Each store's vote on the block is the one it cast on it, if it voted on
+-- this very block; otherwise it is the 'vote' that the store would cast,
+-- read from what it said: whether the block is among its recent blocks,
+-- which are of its main chain, and where its newest block stands. Without
+-- that reading, a store would take the keeping on votes cast on another
+-- block, and give it up as soon as the stores voted on its own: during a
+-- reorganisation, the keeping would go round the fleet for as long as the
+-- nodes disagree. A store so far past the block that its recent blocks no
+-- longer reach it is read as in conflict, and outpaces the block anyway.
+--
+-- When the stores are split three ways, as two, two and one, every store
+-- would be outnumbered: the fleet has no keeper until the next block
+-- brings its nodes onto one branch (@docs\/one-fleet.md@, "When the keeper
+-- changes").
+stepsDown :: (Eq b) => Time -> b -> Held -> [(Ballot b, [b])] -> Maybe StepDown
+stepsDown now block next others
+  | count Conflicts > count Agrees + 1 = Just Outnumbered
+  | not (null live) && all (outpaces . fst) live = Just Outpaced
+  | otherwise = Nothing
+  where
+    live = filter ((> now) . (.expires) . fst) others
+    count v = length (filter (== v) (map voteOf live))
+    voteOf (b, recent)
+      | Just (voted, v) <- b.on, voted == block = v
+      | otherwise = vote next (block `elem` recent) b.best
+    outpaces b = not (close b.best next) && b.best.work >= next.work
 
--- | Note the recent blocks of a store, newest first, under a lease of some
--- length. The store must have checked 'mayReport' against the same state:
--- in Redis the two are one script.
-report :: (Ord s) => Time -> Time -> s -> [b] -> Fleet s b -> Fleet s b
-report now lease store blocks fleet =
-  fleet {reports = Map.insert store Report {recent = blocks, expires = now + lease} fleet.reports}
+-- | A ballot as a store gives it to its report: its vote on the keeper's
+-- next block, with that block, if a keeper said one, and where the
+-- store's newest block stands. The report puts the time it runs out in
+-- front ('readBallot').
+ballotValue :: Maybe (ByteString, Vote) -> Held -> ByteString
+ballotValue on best = runPut $ do
+  put (fmap (fmap voteText) on)
+  put best.height
+  put best.work
 
--- | The newest block that every live store reported, if there is one, and
--- if any store is live. Stores report their blocks newest first, so it is
--- the first block of any one report that all the others have.
-agreed :: (Eq b) => Time -> Fleet s b -> Maybe b
-agreed now fleet = case Map.elems (live now fleet) of
-  [] -> Nothing
-  first : others -> find (\b -> all (elem b . (.recent)) others) first.recent
+-- | A ballot as the report wrote it: the time it runs out, in decimal, a
+-- colon, and 'ballotValue'.
+readBallot :: ByteString -> Maybe (Ballot ByteString)
+readBallot value = case C.readInteger value of
+  Just (expires, rest)
+    | Just (':', given) <- C.uncons rest,
+      Right (on, height, work) <- runGet ((,,) <$> get <*> get <*> get) given,
+      Just voted <- traverse (traverse readVote) on ->
+        Just Ballot {on = voted, best = Held {height, work}, expires = fromInteger expires}
+  _ -> Nothing
 
--- | What became of an attempt to move the tip.
-data Move s b
-  = -- | the tip is now this block
-    Moved !(Fleet s b)
-  | -- | the tip is already where the live stores agree, or they agree on
-    -- nothing
-    Stays
-  | -- | the tip was not the one that the store expected: another store moved
-    -- it first
-    Raced
-  deriving (Eq, Show)
+-- | The block, the height and the work of a value of @fleet:next@, with
+-- blocks of this size: the block, then its height and work as cereal
+-- writes them ('nextValue').
+nextBlock :: Int -> ByteString -> Maybe (ByteString, Held)
+nextBlock size value = case decode rest of
+  Right (height, work) | B.length block == size -> Just (block, Held {height, work})
+  _ -> Nothing
+  where
+    (block, rest) = B.splitAt size value
 
--- | Move the tip to the block that the live stores agree on, given the tip
--- that the caller saw. The caller says what it saw because it also changes
--- the shared mempool for the blocks between the two tips, and that change
--- is right for one starting point only.
-move :: (Eq b) => Time -> Maybe b -> Fleet s b -> Move s b
-move now seen fleet
-  | seen /= fleet.tip = Raced
-  | otherwise = case agreed now fleet of
-      Just b | Just b /= fleet.tip -> Moved fleet {tip = Just b}
-      _ -> Stays
+-- | A value of @fleet:next@ ('nextBlock').
+nextValue :: ByteString -> Held -> ByteString
+nextValue block held = block <> encode (held.height, held.work)
 
 -- | The blocks whose views a store must keep: those of its last report,
 -- and the tip that it read after that report was made. It may let go of
@@ -201,26 +364,6 @@ move now seen fleet
 -- between, to a block that only the earlier report had.
 keep :: [b] -> Maybe b -> [b]
 keep reported seen = maybe reported (: reported) seen
-
--- | What a store answers a request from.
-data Answer b
-  = -- | the view at this block, as every other store does
-    At !b
-  | -- | its own best block: there is no fleet tip yet
-    Alone
-  | -- | nothing: it has no view of the fleet tip, so any answer would differ
-    -- from those of the other stores
-    Behind
-  deriving (Eq, Show)
-
--- | What a store answers a request from, given a test for the blocks that
--- it has a view of and the fleet as the request found it.
-answer :: (b -> Bool) -> Fleet s b -> Answer b
-answer has fleet = case fleet.tip of
-  Nothing -> Alone
-  Just b
-    | has b -> At b
-    | otherwise -> Behind
 
 -- | What a store's member knows when it decides whether to take a turn:
 -- whether the store is well, and what happened since its last turn.
@@ -243,8 +386,88 @@ data Wake = Wake
 -- health was still the old one, and without a turn then it waited out the
 -- two seconds with the fleet behind it.
 --
--- A turn reports and moves the tip. It offers no transaction: the path of
--- a transaction into the pool is a machine of its own,
--- "Haskoin.Store.Ingest", which offers each as it comes.
+-- A turn reports and moves the tip. It offers no transaction: the mirror
+-- of the node's mempool is a machine of its own ("Haskoin.Store.Mirror"),
+-- whose runner offers each as it comes.
 turn :: Wake -> Bool
 turn w = w.well && (w.owed || w.block || w.due)
+
+-- | One step of a store's turn ('Haskoin.Store.Fleet.Member.memberTick'),
+-- in the order that 'nextStep' gives. 'StepTurn' and 'StepMove' are each
+-- one atomic step of Redis; 'StepLook' reads, and writes nothing. Anything
+-- may happen between one step and the next.
+data Step
+  = -- | ask the node for its best block, and read what the turn reports:
+    -- the store's recent blocks, its newest block, and the keeper's next
+    -- block with whether the store's main chain has it
+    StepLook
+  | -- | report, take, renew or give up the keeping, say the block held
+    -- next, and vote on it, in one step
+    -- ('Haskoin.Store.Fleet.Pool.Decide.turn')
+    StepTurn
+  | -- | move the tip to the store's own newest block
+    -- ('Haskoin.Store.Fleet.Pool.Decide.advance')
+    StepMove
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | The step that comes after this one in a turn, if one does, given
+-- whether the store keeps after it: a turn is 'StepLook' and 'StepTurn',
+-- and the keeper goes on to 'StepMove'. The model of the fleet takes the
+-- same steps (@Haskoin.Store.Fleet.KeepingSpec@).
+nextStep :: Step -> Bool -> Maybe Step
+nextStep step keeps = case step of
+  StepLook -> Just StepTurn
+  StepTurn
+    | keeps -> Just StepMove
+    | otherwise -> Nothing
+  StepMove -> Nothing
+
+-- | A store's ballot on the keeper's next block: the block, the store's
+-- vote on it, and whether the store is 'close' to it. Given whether the
+-- store keeps, its newest block, and the next block, where it stands, and
+-- whether it is on the store's main chain. The keeper agrees with its own
+-- block, whatever its store has imported: the owner's rule is that the
+-- keeper counts as agreeing, and a keeper that its own block made unwell,
+-- as when its store walks back over a reorganisation, would leave the
+-- fleet with nobody well to answer.
+castBallot :: Bool -> Held -> (b, Held, Bool) -> (b, Vote, Bool)
+castBallot keeps mine (block, next, onMain)
+  | keeps = (block, Agrees, True)
+  | otherwise = (block, vote next onMain mine, close next mine)
+
+-- | Whether a store is well enough to take its turns: it has heard its
+-- node's best block since it started, its blocks are within the lag
+-- allowed of it (@blocks@ of @\/health@), and it is no more than
+-- 'farthest' blocks behind it, whatever lag is allowed of it
+-- (@laggingBlocks@ of "Haskoin.Store.Web.Config"). Until the store has
+-- heard that block it cannot tell how far behind it is, and the check of
+-- its blocks measures it against its own best block, and passes. A store
+-- that started far behind its node and took a turn then could take the
+-- keeping of the pool and, with an empty Redis, set the fleet tip at its
+-- old best block, too far below for its catch-up to follow
+-- ('Haskoin.Store.Fleet.Member.TooFar'): the shared mempool would start
+-- again.
+--
+-- The lag allowed is the operator's threshold for traffic: a store within
+-- it answers requests, and @\/health@ passes. The turns have a bound of
+-- their own, the distance at which the fleet starts its pool again: a
+-- store that took a turn further behind than that, with nobody else at
+-- the tip, would set the tip where a move to the head is a restart.
+memberWell ::
+  -- | how many blocks the store is behind its node's best block,
+  -- negative when ahead; 'Nothing' until it has heard that block since
+  -- it started
+  Maybe Integer ->
+  -- | the check of its blocks passes
+  Bool ->
+  Bool
+memberWell behind blocksOk = blocksOk && maybe False (<= toInteger farthest) behind
+
+-- | The most blocks that 'Haskoin.Store.Fleet.Member.wayBetween' goes
+-- through on either side of a fork. Beyond that, the keeper starts the
+-- pool again, which costs a refill of the pool from the keeper's node;
+-- going through a thousand blocks would cost a read of every transaction
+-- in them. A store further than that behind its node takes no
+-- turn ('memberWell').
+farthest :: Int
+farthest = 50

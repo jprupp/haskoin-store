@@ -21,8 +21,8 @@
 -- in it after its first write, a field that is not there or a number that
 -- Redis does not take, leaves the pool half changed, with its indexes out
 -- of step. And the rules of the pool were written twice, in Lua to run and
--- in Haskell as a model ("Haskoin.Store.Fleet.Pool"), held together by
--- tests that draw sequences at random.
+-- in Haskell as a model, held together by tests that draw sequences at
+-- random.
 --
 -- = What is done instead
 --
@@ -83,11 +83,13 @@ module Haskoin.Store.Fleet.Atomic
   ( -- * Questions and writes
     Key,
     Score,
-    Bound (..),
     Query (..),
     Answer (..),
     Op (..),
-    queryKey,
+    Area,
+    area,
+    areaPrefix,
+    areaIndex,
     opKey,
 
     -- * Decisions
@@ -95,14 +97,8 @@ module Haskoin.Store.Fleet.Atomic
     Backend (..),
     Unanswerable (..),
     query,
-    queries,
-    prefetch,
-    Ahead (..),
-    ahead,
     write,
-    guarding,
-    unguarded,
-    heldByMark,
+    writeIn,
     clock,
     Outcome (..),
     runAtomic,
@@ -111,13 +107,10 @@ module Haskoin.Store.Fleet.Atomic
     -- * Reading
     get,
     hget,
-    hexists,
     hgetall,
     hkeys,
     habove,
-    sismember,
     smembers,
-    zscore,
     zcard,
     zrangeByScore,
     exists,
@@ -135,10 +128,7 @@ module Haskoin.Store.Fleet.Atomic
   )
 where
 
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
-import Control.Monad.Trans.Reader (ReaderT, ask, runReaderT)
-import Control.Monad.Trans.State.Strict (StateT, gets, modify', runStateT)
+import Control.Monad (ap, liftM)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
@@ -160,7 +150,6 @@ import Haskoin.Store.Fleet.Atomic.Cells
     cellAfter,
     mapAfter,
     rankAfter,
-    thereAt,
   )
 
 -- | The name of a key of Redis.
@@ -170,18 +159,12 @@ type Key = ByteString
 -- numbers that a double holds exactly: times, heights and their negatives.
 type Score = Double
 
--- | An end of a range of scores.
-data Bound = MinusInf | PlusInf | At !Score
-  deriving (Eq, Ord, Show)
-
 -- | A question to Redis. Each is one command that changes nothing.
 data Query
   = -- | @GET@
     Get !Key
   | -- | @HGET@
     HGet !Key !ByteString
-  | -- | @HEXISTS@
-    HExists !Key !ByteString
   | -- | @HGETALL@
     HGetAll !Key
   | -- | @HKEYS@
@@ -191,17 +174,13 @@ data Query
     -- and so does not depend on when each runs out: a lease that is
     -- renewed is the same answer.
     HAbove !Key !Integer
-  | -- | @SISMEMBER@
-    SIsMember !Key !ByteString
   | -- | @SMEMBERS@
     SMembers !Key
-  | -- | @ZSCORE@
-    ZScore !Key !ByteString
   | -- | @ZCARD@
     ZCard !Key
-  | -- | @ZRANGEBYSCORE@ with the scores, and with at most so many members
-    -- if a number is given
-    ZRangeByScore !Key !Bound !Bound !(Maybe Int)
+  | -- | @ZRANGEBYSCORE@ from @-inf@ to @+inf@, with the scores, and with
+    -- at most so many members if a number is given
+    ZRangeByScore !Key !(Maybe Int)
   | -- | @EXISTS@
     Exists !Key
   deriving (Eq, Ord, Show)
@@ -210,14 +189,12 @@ data Query
 data Answer
   = -- | to 'Get' and 'HGet'
     Text !(Maybe ByteString)
-  | -- | to 'HExists', 'SIsMember' and 'Exists'
+  | -- | to 'Exists'
     Flag !Bool
   | -- | to 'HGetAll'
     Fields !(Map ByteString ByteString)
   | -- | to 'SMembers' and 'HKeys'
     Members !(Set ByteString)
-  | -- | to 'ZScore'
-    Scored !(Maybe Score)
   | -- | to 'ZCard'
     Count !Integer
   | -- | to 'ZRangeByScore': the members in the order of Redis, by score and
@@ -246,33 +223,72 @@ data Op
     SRem !Key !ByteString
   | -- | @ZADD@
     ZAdd !Key !Score !ByteString
-  | -- | @ZADD NX@: only if the member is not there
-    ZAddNX !Key !Score !ByteString
   | -- | @ZREM@
     ZRem !Key !ByteString
-  | -- | @ZREMRANGEBYRANK@
-    ZRemRangeByRank !Key !Integer !Integer
   | -- | @XADD@ to a stream that keeps about so many entries, with these
     -- fields
     XAdd !Key !Int ![(ByteString, ByteString)]
-  | -- | delete every key that starts with these bytes
-    Wipe !ByteString
+  | -- | delete every key of an area
+    Wipe !Area
   deriving (Eq, Ord, Show)
+
+-- | A set of keys that can be deleted all at once, without a walk over
+-- the keys of the server.
+--
+-- = The problem
+--
+-- A decision that empties the pool, or the cache of extended public keys,
+-- has to delete every key of it, and it does not know them: they are one
+-- for each address, each transaction, each entry. Asking Redis for the
+-- keys that start with some bytes (@KEYS@) walks every key of the server,
+-- inside the script, and no client of that Redis is served meanwhile. The
+-- server may be one that other programs use too.
+--
+-- = What is done instead
+--
+-- A key is named with its area, where it is named
+-- ("Haskoin.Store.Fleet.Atomic.Keys"), and every write to it goes with the
+-- area ('writeIn'). The script that carries out the writes keeps, for each
+-- area, a set of the keys that exist, in a key of its own, the index of
+-- the area, and a 'Wipe' deletes the keys of the index and then the index.
+-- So a wipe costs what the keys of the area do, and nothing of the rest of
+-- the server.
+--
+-- The index is the script's: no decision reads it or writes it, and no key
+-- of the model of Redis is one ('Db'), which therefore means by a 'Wipe'
+-- what it always did: every key of the area is gone. The prefix is what the
+-- model takes the area to hold. A key is made with an area only by
+-- 'Haskoin.Store.Fleet.Atomic.Keys.inArea', which puts the prefix at the
+-- start of its name.
+data Area = Area !ByteString !ByteString
+  deriving (Eq, Ord, Show)
+
+-- | The start of the name of each key of the area.
+areaPrefix :: Area -> ByteString
+areaPrefix (Area p _) = p
+
+-- | The key that holds the names of the keys of the area that exist.
+areaIndex :: Area -> ByteString
+areaIndex (Area _ i) = i
+
+-- | An area, from the start of its keys and the name of its index. The
+-- index must be a name that no key of the model has, and that does not
+-- start with the prefix. Only "Haskoin.Store.Fleet.Atomic.Keys" makes
+-- areas, a closed set of them.
+area :: ByteString -> ByteString -> Area
+area = Area
 
 -- | The key that a question is about.
 queryKey :: Query -> Key
 queryKey = \case
   Get k -> k
   HGet k _ -> k
-  HExists k _ -> k
   HGetAll k -> k
   HKeys k -> k
   HAbove k _ -> k
-  SIsMember k _ -> k
   SMembers k -> k
-  ZScore k _ -> k
   ZCard k -> k
-  ZRangeByScore k _ _ _ -> k
+  ZRangeByScore k _ -> k
   Exists k -> k
 
 -- | The key that a write changes, or the start of those that it deletes.
@@ -287,11 +303,9 @@ opKey = \case
   SAdd k _ -> Right k
   SRem k _ -> Right k
   ZAdd k _ _ -> Right k
-  ZAddNX k _ _ -> Right k
   ZRem k _ -> Right k
-  ZRemRangeByRank k _ _ -> Right k
   XAdd k _ _ -> Right k
-  Wipe p -> Left p
+  Wipe a -> Left (areaPrefix a)
 
 -------------------------------------------------------------------------------
 -- What a decision wrote, seen by its questions
@@ -310,9 +324,8 @@ data Unanswerable = Unanswerable !Query !String
 -- the score of one, is not said here: it is the function of
 -- "Haskoin.Store.Fleet.Atomic.Cells" that the model of Redis below uses
 -- too ('perform'). So for a question about one cell, the answer here is
--- what the model says after the writes, which Liquid Haskell checks
--- ('Haskoin.Store.Fleet.Atomic.Cells.cellAfterAll',
--- 'Haskoin.Store.Fleet.Atomic.Cells.thereAtAllSame'). For all the fields
+-- what the model says after the writes, which the properties of
+-- @Haskoin.Store.Fleet.Atomic.CellsSpec@ state for any writes. For all the fields
 -- of a hash and all the members of a set, the writes are done to the
 -- answer by the function that does them to the model. For the rest, the
 -- fields of a hash by name, a range or a count of a sorted set, whether a
@@ -322,20 +335,17 @@ replay :: Query -> Answer -> [Op] -> Either Unanswerable Answer
 replay q before ops = case (q, before) of
   (Get _, Text v) -> Text <$> foldM' text v
   (HGet _ f, Text v) -> Text <$> foldM' (field f) v
-  (HExists _ f, Flag b) -> Flag <$> foldM' (\x op -> (\o -> thereAt unmarked f o x) <$> kind hashOp op) b
   (HGetAll _, Fields m) -> Fields <$> foldM' fields m
   (HKeys _, Members s) -> Members . Map.keysSet <$> foldM' (those nameOp) (Map.fromSet (const ()) s)
   (HAbove _ _, Members _)
     | null ops -> Right before
     | otherwise -> no "which numbers of a hash are above a bound, after the hash was written to"
-  (SIsMember _ x, Flag b) -> Flag <$> foldM' (\y op -> (\o -> thereAt unmarked x o y) <$> kind groupOp op) b
   (SMembers _, Members s) -> Members . Map.keysSet <$> foldM' (those groupOp) (Map.fromSet (const ()) s)
-  (ZScore _ x, Scored s) -> Scored <$> foldM' (score x) s
   (ZCard _, Count n) -> Count <$> foldM' count n
-  (ZRangeByScore _ lo hi limit, Ranked ms)
+  (ZRangeByScore _ limit, Ranked ms)
     | null ops -> Right before
     | Just _ <- limit -> no "a range with a limit, of a sorted set that was written to"
-    | otherwise -> Ranked . sortOn (\(x, s) -> (s, x)) . Map.toList <$> foldM' (ranked lo hi) (Map.fromList ms)
+    | otherwise -> Ranked . sortOn (\(x, s) -> (s, x)) . Map.toList <$> foldM' ranked (Map.fromList ms)
   (Exists _, Flag b) ->
     foldM' there (Just b) >>= \case
       Just b' -> Right (Flag b')
@@ -371,17 +381,12 @@ replay q before ops = case (q, before) of
     -- hold nothing
     those :: (Op -> Maybe (Within (CellOp ()))) -> Map ByteString () -> Op -> Either Unanswerable (Map ByteString ())
     those as m op = (\o -> mapAfter unmarked (cellAfter nothingTo) o m) <$> kind as op
-    score x s = \case
-      ZRemRangeByRank {} -> no "a score, of a sorted set that lost members by their rank"
-      op -> (\o -> at unmarked rankAfter x o s) <$> kind rankOp op
     count _ = \case
       Del _ -> Right 0
       op | sortedOp op -> no "how many members a sorted set has after it was written to"
       op -> wrong op
-    ranked lo hi m = \case
-      ZAdd _ v y
-        | within lo hi v -> Right (Map.insert y v m)
-        | otherwise -> Right (Map.delete y m)
+    ranked m = \case
+      ZAdd _ v y -> Right (Map.insert y v m)
       ZRem _ y -> Right (Map.delete y m)
       Del _ -> Right Map.empty
       op | sortedOp op -> no ("a range, of a sorted set after " <> show op)
@@ -455,30 +460,14 @@ groupOp = \case
 rankOp :: Op -> Maybe (Within (RankOp Score))
 rankOp = \case
   ZAdd _ s x -> Just (On x (Rank s))
-  ZAddNX _ s x -> Just (On x (RankNew s))
   ZRem _ x -> Just (On x Unrank)
   Del _ -> Just All
   _ -> Nothing
 
--- | Whether a score is between two bounds, both included.
-within :: Bound -> Bound -> Score -> Bool
-within lo hi v = above && below
-  where
-    above = case lo of
-      MinusInf -> True
-      PlusInf -> False
-      At x -> v >= x
-    below = case hi of
-      PlusInf -> True
-      MinusInf -> False
-      At x -> v <= x
-
 sortedOp, makes :: Op -> Bool
 sortedOp = \case
   ZAdd {} -> True
-  ZAddNX {} -> True
   ZRem {} -> True
-  ZRemRangeByRank {} -> True
   _ -> False
 makes = \case
   Set {} -> True
@@ -487,7 +476,6 @@ makes = \case
   HIncrBy {} -> True
   SAdd {} -> True
   ZAdd {} -> True
-  ZAddNX {} -> True
   XAdd {} -> True
   _ -> False
 
@@ -520,18 +508,18 @@ data Session = Session
     byCell :: !(Map (Key, ByteString) (Seq (Int, Op))),
     -- | and those to all the cells of a key at once
     byWhole :: !(Map Key (Seq (Int, Op))),
-    -- | the wipes, each with its number
+    -- | the wipes, each with its number, by the start of the keys of the
+    -- area
     wipes :: !(Seq (Int, ByteString)),
+    -- | the area that each key written to was given, or none
+    areas :: !(Map Key (Maybe Area)),
     -- | every write, in order
     ops :: !(Seq Op),
     -- | the clock, once it was read
     clockAt :: !(Maybe Integer),
-    -- | the marks that Redis was found without, so that a key that they
-    -- guard may be written to ('guarding')
-    clear :: !(Set Key),
-    -- | whether the decision writes to guarded keys whatever is marked
-    -- ('unguarded')
-    free :: !Bool
+    -- | whether the decision read the clock before it was known: the pass
+    -- goes on as if it were 0, and is made again with the clock ('clock')
+    timeless :: !Bool
   }
 
 -- | A decision about the state in Redis: a computation that asks ('query'),
@@ -542,74 +530,61 @@ data Session = Session
 -- A decision is run more than once ('runAtomic'), so it must be the same
 -- computation each time: it is, having nothing to differ by but its
 -- answers.
-newtype Atomic m a = Atomic (ReaderT (Backend m) (ExceptT Stop (StateT Session m)) a)
-  deriving newtype (Functor, Applicative, Monad)
+--
+-- It is a plain function, with no monad transformer: from the state of
+-- the pass to how the decision ended and the state of the pass at its
+-- end. The state survives a stop (a stopped pass still tells which
+-- questions it asked), and each step is sequenced before the next one.
+--
+-- = Why a pass does not run in @m@
+--
+-- @m@ is the monad of what runs the decision (@Backend@): Redis, or the
+-- model of Redis. A pass never needs it: what Redis was not asked, the
+-- pass goes on without, and so does a clock that is not known yet
+-- ('clock'); 'runAtomic' asks between two passes. So @m@ is only in the
+-- type, where it says that a decision written for any monad can do
+-- nothing but ask and write.
+--
+-- A step of a pass in @m@ would go through the bind of @m@, which a
+-- decision, written for any monad, knows only at run time: a call to an
+-- unknown function, and closures for it, at each step. A step of a pure
+-- state is known where the decision is compiled. A decision of a hundred
+-- transactions took a third less time so, measured in the model of
+-- Redis: 0.09 ms a transaction against 0.13.
+newtype Atomic m a = Atomic (Session -> (Either Stop a, Session))
 
--- | The state of a decision.
-session :: (Monad m) => StateT Session m a -> Atomic m a
-session = Atomic . lift . lift
+-- 'fmap' through the monad, which needs @Monad m@: every decision states
+-- the monad that runs it, and the instances say that it is one.
+instance (Monad m) => Functor (Atomic m) where
+  fmap = liftM
+
+instance (Monad m) => Applicative (Atomic m) where
+  pure a = Atomic $ \s -> (Right a, s)
+  (<*>) = ap
+
+instance (Monad m) => Monad (Atomic m) where
+  Atomic g >>= k = Atomic $ \s -> case g s of
+    (Left e, s') -> (Left e, s')
+    (Right a, s') -> let Atomic h = k a in h s'
+
+-- | The state of the decision, as it is now.
+current :: Atomic m Session
+current = Atomic $ \s -> (Right s, s)
+
+-- | Change the state of the decision. The new state is evaluated at once.
+change :: (Session -> Session) -> Atomic m ()
+change f = Atomic $ \s -> let s' = f s in s' `seq` (Right (), s')
 
 -- | Stop a decision.
-stop :: (Monad m) => Stop -> Atomic m a
-stop = Atomic . lift . throwE
-
--- | Something of what runs the decision.
-backend :: (Monad m) => (Backend m -> m a) -> Atomic m a
-backend f = Atomic (ask >>= lift . lift . lift . f)
+stop :: Stop -> Atomic m a
+stop e = Atomic $ \s -> (Left e, s)
 
 -- | Why a decision stopped before its end: it asked what cannot be
--- answered, or it was to write to a key that a mark guards while Redis
--- had the mark.
+-- answered, or wrote to a key in the wrong area.
 data Stop
   = Cannot !Unanswerable
-  | Held !Key
-
--- | Before a write to a key that a mark guards: stop the decision if
--- Redis has the mark, and make the decision depend on Redis not having
--- it otherwise, so that it is carried out only if that is still so.
---
--- = Why
---
--- A move of the tip marks the transactions that leave the pool, and they
--- are taken out after it (@docs\/tip-first.md@). Until they are out,
--- nothing else may change the pool or the cache: what a request reads
--- there is right only because of that. Each decision that writes there
--- asks whether anything is marked, and does nothing if so. That was a
--- line of code in each of them, and a decision written without it would
--- have compiled, passed its own tests, and written among the marked
--- transactions.
---
--- So the asking is here, under every write
--- ("Haskoin.Store.Fleet.Atomic.Keys" calls this before each write to a
--- key that was named with its mark). A decision cannot write to such a
--- key without it. One that still asks for itself, to answer something
--- better than a failure, asks the same question and is never stopped
--- here.
---
--- = What counts
---
--- What Redis said, and not what the decision wrote since: the move of the
--- tip writes the marks itself, and goes on writing. A decision that has
--- to write among marked transactions says so ('unguarded'): the taking
--- out, and the emptying of the pool.
-guarding :: (Monad m) => Key -> Atomic m ()
-guarding mark = do
-  s <- session (gets id)
-  let q = Exists mark
-  if s.free || Set.member mark s.clear
-    then return ()
-    else case Map.lookup q s.said of
-      Just (Flag True) -> stop (Held mark)
-      Just _ -> session (modify' (\x -> x {used = Set.insert q x.used, clear = Set.insert mark x.clear}))
-      -- Redis was not asked: this pass does not count, and goes on as if
-      -- it had no mark
-      Nothing -> session (modify' (\x -> x {missed = Set.insert q x.missed}))
-
--- | From here on the decision writes to guarded keys whatever is marked.
--- For the decisions that are made among marked transactions: the taking
--- out of those, and the emptying of the pool with its marks.
-unguarded :: (Monad m) => Atomic m ()
-unguarded = session (modify' (\s -> s {free = True}))
+  | -- | a key was written to in two areas, or in one and in none
+    Misplaced !Key
 
 -- | The clock of Redis, in milliseconds: read once in a decision, and the
 -- same every time after, however many times Redis is asked before the
@@ -628,67 +603,19 @@ unguarded = session (modify' (\s -> s {free = True}))
 -- that Redis was asked about for ten seconds then judged the leases by a
 -- clock ten seconds after its store renewed its own, found no store
 -- live, and was refused, turn after turn.
+--
+-- A pass that reads it before it is known goes on as if it were 0, and
+-- does not count, as with a question that Redis was not asked: the clock
+-- is read before the next pass, with the questions of this one, and is
+-- then the clock of Redis at the first time that the decision asked it
+-- anything ('runAtomic').
 clock :: (Monad m) => Atomic m Integer
 clock =
-  session (gets (.clockAt)) >>= \case
+  (.clockAt) <$> current >>= \case
     Just t -> return t
-    Nothing -> do
-      t <- backend (.time)
-      session (modify' (\s -> s {clockAt = Just t}))
-      return t
-
--- | Name questions that the decision will probably ask, so that Redis is
--- asked them with the next that it has to be asked, in the same round
--- trip. The decision does not depend on them: an answer is compared by
--- the script only if the decision asks for it. It changes how many round
--- trips a decision takes, and nothing else.
-prefetch :: (Monad m) => [Query] -> Atomic m ()
-prefetch qs = session . modify' $ \s ->
-  s {missed = foldl' (\m q -> if Map.member q s.said then m else Set.insert q m) s.missed qs}
-
--- | A question to name ahead, with those that its answer names: what a
--- decision will ask of the children of a transaction is known only once
--- Redis has said which they are.
-data Ahead = Ahead !Query (Answer -> [Ahead])
-
--- | Name questions ahead in steps: these, and, of each that Redis has
--- answered, those that its answer names, and so on. It says whether Redis
--- has answered all of them.
---
--- = Why
---
--- A decision is gone through from its start each time Redis is asked
--- ('runAtomic'). 'prefetch' is for what a decision can name before it
--- asks anything. What it asks next, of what the first answers name, cost
--- a whole pass for each step of such a chain: the move of the tip over a
--- block of four thousand transactions was gone through five times, three
--- of them to ask a few hundred questions each about the children of its
--- transactions.
---
--- = What a decision may do with the answer
---
--- It may leave a pass in which this says no, with any result: Redis has
--- not answered a question that was named here, so the pass does not
--- count, and is gone through again once Redis has. So the steps of a
--- chain cost a question each to Redis and not a pass each over the whole
--- decision. In the pass that counts Redis has answered everything, and
--- this says yes.
---
--- The answers that the steps are worked out from are what Redis said and
--- go nowhere else: the decision depends on a question only by asking it
--- ('query'), and the script compares only those. Naming too little costs
--- a pass, and too much costs its answer.
-ahead :: (Monad m) => [Ahead] -> Atomic m Bool
-ahead hints = do
-  s <- session (gets id)
-  let go ready missing = \case
-        [] -> (ready, missing)
-        Ahead q next : rest -> case Map.lookup q s.said of
-          Just a -> go ready missing (next a <> rest)
-          Nothing -> go False (Set.insert q missing) rest
-      (answered, missed) = go True s.missed hints
-  session (modify' (\x -> x {missed}))
-  return answered
+    -- not read yet: this pass will not count, and goes on as if it were
+    -- 0; Redis is asked for it before the next
+    Nothing -> 0 <$ change (\s -> s {timeless = True})
 
 -- | The answer of a Redis that has nothing: what a pass goes on with for a
 -- question that Redis was not asked yet.
@@ -696,13 +623,10 @@ nothing :: Query -> Answer
 nothing = \case
   Get _ -> Text Nothing
   HGet _ _ -> Text Nothing
-  HExists _ _ -> Flag False
   HGetAll _ -> Fields Map.empty
   HKeys _ -> Members Set.empty
   HAbove _ _ -> Members Set.empty
-  SIsMember _ _ -> Flag False
   SMembers _ -> Members Set.empty
-  ZScore _ _ -> Scored Nothing
   ZCard _ -> Count 0
   ZRangeByScore {} -> Ranked []
   Exists _ -> Flag False
@@ -711,21 +635,17 @@ nothing = \case
 -- since. The decision depends on what Redis said from here on.
 query :: (Monad m) => Query -> Atomic m Answer
 query q = do
-  s <- session (gets id)
+  s <- current
   let written = writesTo q s
   case Map.lookup q s.said of
     Just before -> do
-      session (modify' (\x -> x {used = Set.insert q x.used}))
+      change ((\x -> x {used = Set.insert q x.used}))
       either (stop . Cannot) return (replay q before written)
     -- Redis was not asked: this pass will not count, and goes on only to
     -- find what else there is to ask
     Nothing -> do
-      session (modify' (\x -> x {missed = Set.insert q x.missed}))
+      change ((\x -> x {missed = Set.insert q x.missed}))
       return (either (const (nothing q)) id (replay q (nothing q) written))
-
--- | 'query' several.
-queries :: (Monad m) => [Query] -> Atomic m [Answer]
-queries = mapM query
 
 -- | The writes of a decision that a question has to go through, in
 -- order, a wipe that takes the key being a 'Del' of it.
@@ -733,7 +653,7 @@ queries = mapM query
 -- For a question about one cell, a field of a hash, a member of a set or
 -- the score of a member, those are the writes to that cell and the writes
 -- to all the cells of the key: the writes to its other cells change
--- nothing for it ('Haskoin.Store.Fleet.Atomic.Cells.skipOthers'). A
+-- nothing for it (a property of @Haskoin.Store.Fleet.Atomic.CellsSpec@). A
 -- decision that takes thousands of transactions out of the pool writes to
 -- thousands of fields of one hash, and asks about each: going through all
 -- the writes to the key for each question took time that grew with the
@@ -760,9 +680,6 @@ writesTo q s = map snd (merge (toList own) wiped)
 cellOf :: Query -> Maybe ByteString
 cellOf = \case
   HGet _ f -> Just f
-  HExists _ f -> Just f
-  SIsMember _ x -> Just x
-  ZScore _ x -> Just x
   _ -> Nothing
 
 -- | The cell that a write is to, if it is to one; nothing for a write to
@@ -775,14 +692,30 @@ cellOfOp = \case
   SAdd _ x -> Just x
   SRem _ x -> Just x
   ZAdd _ _ x -> Just x
-  ZAddNX _ _ x -> Just x
   ZRem _ x -> Just x
   _ -> Nothing
 
 -- | Add a write to those of the decision. Nothing is changed in Redis
 -- until the decision ends and the script finds its answers still true.
 write :: (Monad m) => Op -> Atomic m ()
-write op = session . modify' $ \s ->
+write = writeIn Nothing
+
+-- | 'write' to a key of an area, or to one that has none. The script
+-- keeps the index of the area while it carries the write out. A key is
+-- in one area for the whole decision: a write that says another area, or
+-- none after one that said an area, stops the decision, as it is a fault
+-- of the keys and not of the answers.
+writeIn :: (Monad m) => Maybe Area -> Op -> Atomic m ()
+writeIn a op = case opKey op of
+  Left _ -> addWrite op
+  Right k ->
+    current >>= \s -> case Map.lookup k s.areas of
+      Just b | b /= a -> stop (Misplaced k)
+      _ -> change (\x -> x {areas = Map.insert k a x.areas}) >> addWrite op
+
+-- | Add a write to the lists of the decision.
+addWrite :: Op -> Atomic m ()
+addWrite op = change $ \s ->
   let n = s.next
       s' = s {next = n + 1, ops = s.ops |> op}
    in case opKey op of
@@ -797,9 +730,9 @@ write op = session . modify' $ \s ->
 -- | How a decision ended.
 data Outcome a
   = -- | with a result, the questions that it depends on with what Redis
-    -- said to each, its writes in order, and how many times Redis was
-    -- asked
-    Decided a ![(Query, Answer)] ![Op] !Int
+    -- said to each, its writes in order, how many times Redis was
+    -- asked, and the area of each key written to that has one
+    Decided a ![(Query, Answer)] ![Op] !Int !(Map Key Area)
   | -- | it asked what cannot be answered: a fault of the decision
     Stuck !Unanswerable
 
@@ -823,17 +756,30 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
   where
     -- with the clock that an earlier pass read, if one did: the clock of
     -- a decision is read once, and not once in each pass
-    go known rounds before = do
-      (r, s) <- runStateT (runExceptT (runReaderT f with)) (start known before)
-      if Set.null s.missed
-        then return $ case r of
-          Left (Cannot why) -> Stuck why
-          Left (Held mark) -> Stuck (Unanswerable (Exists mark) held)
-          Right a -> Decided a [(q, x) | q <- Set.toList s.used, Just x <- [Map.lookup q known]] (toList s.ops) rounds
-        else do
-          let new = Set.toList s.missed
-          answers <- with.fetch new
-          go (foldl' (\m (q, a) -> Map.insert q a m) known (zip new answers)) (rounds + 1) s.clockAt
+    go known rounds before = case f (start known before) of
+      (r, s)
+        | Set.null s.missed && not s.timeless -> return $ case r of
+            Left (Cannot why) -> Stuck why
+            Left (Misplaced k) -> Stuck (Unanswerable (Exists k) misplaced)
+            Right a ->
+              Decided
+                a
+                [(q, x) | q <- Set.toList s.used, Just x <- [Map.lookup q known]]
+                (toList s.ops)
+                rounds
+                (Map.mapMaybe id s.areas)
+        | otherwise -> do
+            let new = Set.toList s.missed
+            (known', rounds') <-
+              if null new
+                then return (known, rounds)
+                else do
+                  answers <- with.fetch new
+                  return (foldl' (\m (q, a) -> Map.insert q a m) known (zip new answers), rounds + 1)
+            -- the clock after the answers: that of Redis when the
+            -- decision first asked it anything, if it did
+            read' <- if s.timeless then Just <$> with.time else return before
+            read' `seq` go known' rounds' read'
     start known before =
       Session
         { said = known,
@@ -844,22 +790,15 @@ runAtomic with (Atomic f) = go Map.empty (0 :: Int) Nothing
           byCell = Map.empty,
           byWhole = Map.empty,
           wipes = Seq.empty,
+          areas = Map.empty,
           ops = Seq.empty,
           clockAt = before,
-          clear = Set.empty,
-          free = False
+          timeless = False
         }
 
--- | What a decision that was stopped at a mark says ('guarding'). It is a
--- fault of the decision, as a question that cannot be answered is: one
--- that writes to the pool or to the cache asks first whether anything is
--- marked, and does nothing then.
-held :: String
-held = "a write to a key that this mark guards, while Redis has the mark: nothing is written"
-
--- | Whether a decision was stopped at a mark.
-heldByMark :: Unanswerable -> Bool
-heldByMark (Unanswerable _ why) = why == held
+-- | What a decision that wrote to a key in two areas says ('writeIn').
+misplaced :: String
+misplaced = "a key written to in two areas, or in one and in none: a key has one area, where it is named"
 
 -- | The writes of a decision without those that a later one undoes: a
 -- write to a key that is deleted afterwards, or wiped, changes nothing in
@@ -891,7 +830,7 @@ tidy written = snd (foldl' keep ((Set.empty, []), []) (reverse written))
 
 -- | An answer of another kind than its question, which 'replay' and the
 -- backends never give.
-mismatch :: (Monad m) => Query -> Atomic m a
+mismatch :: Query -> Atomic m a
 mismatch q = stop (Cannot (Unanswerable q "an answer of another kind than the question"))
 
 -- | @GET@.
@@ -907,13 +846,6 @@ hget k f =
   query (HGet k f) >>= \case
     Text v -> return v
     _ -> mismatch (HGet k f)
-
--- | @HEXISTS@.
-hexists :: (Monad m) => Key -> ByteString -> Atomic m Bool
-hexists k f =
-  query (HExists k f) >>= \case
-    Flag v -> return v
-    _ -> mismatch (HExists k f)
 
 -- | @HGETALL@.
 hgetall :: (Monad m) => Key -> Atomic m (Map ByteString ByteString)
@@ -936,26 +868,12 @@ habove k n =
     Members v -> return v
     _ -> mismatch (HAbove k n)
 
--- | @SISMEMBER@.
-sismember :: (Monad m) => Key -> ByteString -> Atomic m Bool
-sismember k x =
-  query (SIsMember k x) >>= \case
-    Flag v -> return v
-    _ -> mismatch (SIsMember k x)
-
 -- | @SMEMBERS@.
 smembers :: (Monad m) => Key -> Atomic m (Set ByteString)
 smembers k =
   query (SMembers k) >>= \case
     Members v -> return v
     _ -> mismatch (SMembers k)
-
--- | @ZSCORE@.
-zscore :: (Monad m) => Key -> ByteString -> Atomic m (Maybe Score)
-zscore k x =
-  query (ZScore k x) >>= \case
-    Scored v -> return v
-    _ -> mismatch (ZScore k x)
 
 -- | @ZCARD@.
 zcard :: (Monad m) => Key -> Atomic m Integer
@@ -965,11 +883,11 @@ zcard k =
     _ -> mismatch (ZCard k)
 
 -- | @ZRANGEBYSCORE@, with the scores.
-zrangeByScore :: (Monad m) => Key -> Bound -> Bound -> Maybe Int -> Atomic m [(ByteString, Score)]
-zrangeByScore k lo hi limit =
-  query (ZRangeByScore k lo hi limit) >>= \case
+zrangeByScore :: (Monad m) => Key -> Maybe Int -> Atomic m [(ByteString, Score)]
+zrangeByScore k limit =
+  query (ZRangeByScore k limit) >>= \case
     Ranked v -> return v
-    _ -> mismatch (ZRangeByScore k lo hi limit)
+    _ -> mismatch (ZRangeByScore k limit)
 
 -- | @EXISTS@.
 exists :: (Monad m) => Key -> Atomic m Bool
@@ -1008,17 +926,14 @@ answer :: Db -> Query -> Answer
 answer db = \case
   Get k -> Text (case Map.lookup k db of Just (Bytes v) -> Just v; _ -> Nothing)
   HGet k f -> Text (Map.lookup f (hash (Map.lookup k db)))
-  HExists k f -> Flag (Map.member f (hash (Map.lookup k db)))
   HGetAll k -> Fields (hash (Map.lookup k db))
   HKeys k -> Members (Map.keysSet (hash (Map.lookup k db)))
   HAbove k n -> Members (Map.keysSet (Map.filter (maybe False ((> n) . fst) . C.readInteger) (hash (Map.lookup k db))))
-  SIsMember k x -> Flag (Map.member x (group (Map.lookup k db)))
   SMembers k -> Members (Map.keysSet (group (Map.lookup k db)))
-  ZScore k x -> Scored (Map.lookup x (sorted (Map.lookup k db)))
   ZCard k -> Count (fromIntegral (Map.size (sorted (Map.lookup k db))))
-  ZRangeByScore k lo hi limit ->
+  ZRangeByScore k limit ->
     Ranked . maybe id take limit . sortOn (\(x, s) -> (s, x)) $
-      [(x, s) | (x, s) <- Map.toList (sorted (Map.lookup k db)), within lo hi s]
+      Map.toList (sorted (Map.lookup k db))
   Exists k -> Flag (Map.member k db)
 
 -- | The fields of what a key holds, if it is a hash, the members if it is
@@ -1068,7 +983,6 @@ holds op v = case (op, v) of
   (_, Nothing) | Just o <- groupOp op -> kept Group (mapAfter unmarked (cellAfter nothingTo) o Map.empty)
   (_, Just (Sorted m)) | Just o <- rankOp op -> kept Sorted (mapAfter unmarked rankAfter o m)
   (_, Nothing) | Just o <- rankOp op -> kept Sorted (mapAfter unmarked rankAfter o Map.empty)
-  (ZRemRangeByRank _ from to, Just (Sorted m)) -> kept Sorted (dropRanks from to m)
   (XAdd _ keep fields, Just (Stream es)) -> Just (Stream (trim keep (es |> fields)))
   (XAdd _ keep fields, Nothing) -> Just (Stream (trim keep (Seq.singleton fields)))
   _ -> v
@@ -1076,17 +990,6 @@ holds op v = case (op, v) of
     kept con m = if Map.null m then Nothing else Just (con m)
     -- a stream keeps about so many: here, no more than that
     trim keep es = Seq.drop (Seq.length es - keep) es
-    -- the members from one rank to another, both included, counted from 0
-    -- and, below zero, from the end
-    dropRanks from to m =
-      let ranked = sortOn (\(x, s) -> (s, x)) (Map.toList m)
-          n = fromIntegral (length ranked) :: Integer
-          -- as Redis counts: a start before the first member is the
-          -- first, and an end before it is no member at all
-          a = if from < 0 then max 0 (n + from) else from
-          b = min (n - 1) (if to < 0 then n + to else to)
-          gone = [x | (i, (x, _)) <- zip [0 ..] ranked, i >= a, i <= b]
-       in foldl' (flip Map.delete) m gone
 
 -- | Run a decision against the model, and carry out what it decided: the
 -- result and the model after it. Nothing else changes the model
@@ -1094,7 +997,7 @@ holds op v = case (op, v) of
 runPure :: Integer -> (forall m. (Monad m) => Atomic m a) -> Db -> Either Unanswerable (a, Db)
 runPure now decision db =
   case runIdentity (runAtomic model decision) of
-    Decided a _ written _ -> Right (a, foldl' (flip perform) db written)
+    Decided a _ written _ _ -> Right (a, foldl' (flip perform) db written)
     Stuck why -> Left why
   where
     model :: Backend Identity

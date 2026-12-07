@@ -1,79 +1,81 @@
 -- What a store reads from the shared mempool of its fleet: readScript in
--- Haskoin.Store.Fleet.Redis. Haskoin.Store.Fleet.Pool.Decide writes what
--- this reads.
+-- Haskoin.Store.Fleet.Redis, after pool.lua. Haskoin.Store.Fleet.Pool.Write
+-- writes what this reads, and Haskoin.Store.Fleet.Pool.Layout says how it
+-- lies. Nothing here adds anything up: the store folds what it reads.
 --
 -- ARGV[1] is what to read, ARGV[2] the prefix of the keys, ARGV[3] the size
--- of a transaction id in bytes, and ARGV[4] the fleet tip that the store
--- answers from, or ''. Every answer is {'raced'} if the tip is another one:
--- the pool goes with the tip, and laid over the chain of another block it
--- would give a transaction twice or not at all. Otherwise it is {'ok', ...}.
+-- of a transaction id in bytes, and ARGV[4] to ARGV[6] the state that the
+-- request answers from: the block of the fleet tip whose view it reads
+-- the chain from, and the version of the pool that it reads with the word
+-- of the counter of versions (pool:epoch), or two '' for its first read
+-- of the pool (pool.pin, in pool.lua). Every answer is {'ok', word,
+-- version, ...}, with the version that the read read, which the request
+-- gives to all its other reads, so that they all see one state of the
+-- pool; or {'raced'} if a first read finds the fleet tip at another
+-- block, or {'gone'} if the version cannot be read any more. The request
+-- is then answered again from the state of now.
 --
--- A move of the tip marks what its blocks took out of the pool, and the
--- transactions leave after it, a few at a time (pool:leaving, and takeOut
--- in Haskoin.Store.Fleet.Pool.Decide). The chain has them already, at the
--- tip that the store answers from, and the pool still does. So a read that
--- would go by one of them answers {'leaving', ...} with those
--- transactions, and reads nothing: the store takes them out and reads
--- again. Which those are, for each read: what the pool keeps for an
--- address is written by the transactions at that address and by no
--- other, and the same for a category of tokens; a transaction and an
--- output are read with what spends them. A read that goes by none of
--- them reads the pool as it will be when they are all out. The list of
--- the pool alone is read without them.
+-- 'sums': 'a' and addresses, or 'c' and categories of tokens; the letter
+-- of a fold that the store keeps (pool:memo), or '' for none; then the
+-- addresses or the categories. For each: '=' and the fold, if one is kept
+-- under the version of its last change (pool:changed), at or below the
+-- version of the read, and the version at which the tip of the read began
+-- (pool:tips); or those two versions, separated by a space ('' if there is
+-- no change at or below the read), how many postings it has, and the
+-- postings.
 --
--- 'sums': addresses. For each, its seven sums separated by spaces, in the
--- order of the summary, or '' if the pool has nothing for it.
+-- 'remember', which takes no state: for each four arguments, a field of
+-- pool:changed, the two versions that 'sums' gave, a field of pool:memo
+-- and a fold. The fold is kept if the first version is still the last
+-- change of the field, and dropped otherwise: it would be of a state that
+-- no reader reads any more.
 --
--- 'txs': an address, the time and id of the transaction to start at or two
--- '', and how many. Transactions of the address from there, newest first:
--- an id and a time for each.
+-- 'range': 'a' for an address or 'c' for a category, the address or the
+-- category, where to start, after its bytes in a posting (the time upside
+-- down and a transaction), or '', and how many, 0 for all. Its postings
+-- from there, in their order.
 --
--- 'outs': an address, the time and output to start at or two '', and how
--- many. Outputs paid to the address from there, newest first: for each the
--- output, its time, its amount and script separated by a space, and '1' if
--- the pool spends it or '0'.
+-- 'spenders': outputs. For each, the transaction that spends it and the
+-- number of its input that does, or two ''.
 --
--- 'spent': an address and outputs. A string with '1' for each output of the
--- address that the pool spends and '0' for the others.
---
--- 'bodies': transactions, of the pool or not. For each: its body or '',
+-- 'bodies': transactions, of the pool or not. For each: its record or '',
 -- the number of its outputs that the pool spends, and for each of those
 -- the output, the transaction that spends it and the number of its input
 -- that does.
 --
--- 'spenders': outputs. For each, the transaction that spends it and the
--- number of its input that does, or two ''.
+-- 'records': transactions, of the pool or not. For each: its record or
+-- '', and nothing of what spends it: for a put, which needs only the
+-- outputs of the parents that it spends from. A parent of four hundred
+-- outputs, each spent in the pool, made 'bodies' read four hundred
+-- members of pool:spent for each put that named it.
+--
+-- 'living': transactions. For each, '1' if the pool has it, or ''.
 --
 -- 'page': an offset and how many, 0 for all. Transactions of the pool from
 -- the newest, an id and a time for each.
 --
 -- 'ids': some bytes. The transactions whose id starts with them.
 --
--- 'tokens': an address. For each category of tokens that the pool moves at
--- the address: the category, and its eleven sums separated by spaces: the
--- transactions; the amount in two parts, the digits above the last nine
--- and the last nine, the non-fungible tokens and the outputs, that are
--- free; the same that are spent; and the amount paid in two parts.
---
--- 'holders': a category. For each address at which the pool moves tokens
--- of it: the address and its sums, as 'tokens' gives them.
---
--- 'csum': a category. Its transactions, free outputs and spent outputs
--- separated by spaces, or '' if the pool does not move it.
---
--- 'ctxs': as 'txs', for a category of tokens.
---
--- 'couts': as 'outs', for the outputs that hold a category of tokens; the
--- flag says whether the pool uses the output up.
---
--- 'replaced': transactions. For each, the transaction of a block that
--- replaced it and the height of the block in four bytes, or ''.
+-- 'after': an id, or '' for the first, and how many. The ids of the
+-- transactions of the pool after it, in the order of their bytes, at most
+-- so many: the pieces of a list of the whole pool, each one short call
+-- (poolIds in Haskoin.Store.Fleet.Redis).
 local what, prefix, tsize = ARGV[1], ARGV[2], tonumber(ARGV[3])
 local osize = tsize + 4
-if (redis.call('GET', prefix .. 'fleet:tip') or '') ~= ARGV[4] then
-  return {'raced'}
+local k = pool.keys(prefix)
+if what == 'remember' then
+  for i = 4, #ARGV, 4 do
+    -- the version of the last change, before the start of the tip
+    if redis.call('HGET', k.changed, ARGV[i]) == string.match(ARGV[i + 1], '^%d+') then
+      redis.call('HSET', k.memo, ARGV[i + 2], ARGV[i + 1] .. ' ' .. ARGV[i + 3])
+    end
+  end
+  return {}
 end
-local answer = {'ok'}
+local answer, v = pool.pin(k, prefix, ARGV[4], ARGV[5], ARGV[6])
+if not v then
+  return answer
+end
 
 local function split(s, n)
   local items = {}
@@ -83,249 +85,160 @@ local function split(s, n)
   return items
 end
 
-local leaving = prefix .. 'pool:leaving'
-local some = redis.call('EXISTS', leaving) == 1
-if some then
-  local found, seen = {'leaving'}, {}
-  local function note(t)
-    if not seen[t] and redis.call('HEXISTS', leaving, t) == 1 then
-      seen[t] = true
-      found[#found + 1] = t
-    end
-  end
-  -- the marked among the members of a sorted set, going through the
-  -- smaller of the two
-  local function among(zkey)
-    if redis.call('ZCARD', zkey) <= redis.call('HLEN', leaving) then
-      for _, t in ipairs(redis.call('ZRANGE', zkey, 0, -1)) do
-        note(t)
-      end
-    else
-      for _, t in ipairs(redis.call('HKEYS', leaving)) do
-        if not seen[t] and redis.call('ZSCORE', zkey, t) then
-          seen[t] = true
-          found[#found + 1] = t
-        end
-      end
-    end
-  end
-  if what == 'sums' then
-    for i = 5, #ARGV do
-      among(prefix .. 'pool:atx:' .. ARGV[i])
-    end
-  elseif what == 'txs' or what == 'outs' or what == 'spent' or what == 'tokens' then
-    among(prefix .. 'pool:atx:' .. ARGV[5])
-  elseif what == 'holders' or what == 'csum' or what == 'ctxs' or what == 'couts' then
-    among(prefix .. 'pool:ctx:' .. ARGV[5])
-  elseif what == 'bodies' then
-    for _, t in ipairs(split(ARGV[5], tsize)) do
-      note(t)
-      for _, kid in ipairs(redis.call('SMEMBERS', prefix .. 'pool:kids:' .. t)) do
-        note(kid)
-      end
-    end
-  elseif what == 'spenders' then
-    for _, o in ipairs(split(ARGV[5], osize)) do
-      local s = redis.call('HGET', prefix .. 'pool:spender', o)
-      if s then
-        note(s)
-      end
-    end
-  elseif what == 'ids' then
-    for _, t in ipairs(redis.call('ZRANGEBYLEX', prefix .. 'pool:ids',
-      '[' .. ARGV[5], '(' .. ARGV[5] .. string.rep(string.char(255), tsize))) do
-      note(t)
-    end
-  elseif what == 'replaced' then
-    for i = 5, #ARGV do
-      note(ARGV[i])
-    end
-  end
-  if #found > 1 then
-    return found
-  end
-end
-
--- whether one string of bytes sorts before another, as Redis sorts the
--- members of a sorted set; the comparison of Lua goes by the locale
-local function before(a, b)
-  local n = math.min(#a, #b)
-  for i = 1, n do
-    local x, y = string.byte(a, i), string.byte(b, i)
-    if x ~= y then
-      return x < y
-    end
-  end
-  return #a < #b
-end
-
--- the position in a sorted set, ordered newest first, of the member with a
--- time and a name, or where it would be
-local function position(zkey, time, member)
-  if time == '' then
-    return 0
-  end
-  local score = -tonumber(time)
-  local at = redis.call('ZCOUNT', zkey, '-inf', '(' .. string.format('%.0f', score))
-  for _, m in ipairs(redis.call('ZRANGEBYSCORE', zkey, score, score)) do
-    if before(m, member) then
-      at = at + 1
-    end
-  end
-  return at
+local function posted(m)
+  return pool.posted(m, tsize)
 end
 
 if what == 'sums' then
-  for i = 5, #ARGV do
-    local s = redis.call('HMGET', prefix .. 'pool:asum:' .. ARGV[i],
-      'txs', 'paid', 'paidCount', 'spent', 'spentCount', 'both', 'bothCount')
-    if s[1] then
-      for j = 1, 7 do
-        s[j] = s[j] or '0'
+  local kind, fold = ARGV[7], ARGV[8]
+  -- the version at which the tip of the request began: the newest start
+  -- of a tip at or below it, or 0 before the first move of a tip
+  local start = 0
+  for w in string.gmatch(redis.call('GET', k.tips) or '', '%d+') do
+    local t = tonumber(w)
+    if t <= v and t > start then
+      start = t
+    end
+  end
+  local zkey = k.addr
+  if kind == 'c' then
+    zkey = k.cat
+  end
+  for i = 9, #ARGV do
+    local key = ARGV[i]
+    -- the fold is the same at every version of one tip from the last
+    -- change on: a transaction dies unmarked only where a tip begins
+    local last = redis.call('HGET', k.changed, kind .. key)
+    if last and tonumber(last) <= v then
+      last = last .. ' ' .. start
+    else
+      last = ''
+    end
+    local kept = false
+    if fold ~= '' and last ~= '' then
+      kept = redis.call('HGET', k.memo, fold .. kind .. key)
+    end
+    if kept and string.sub(kept, 1, #last + 1) == last .. ' ' then
+      answer[#answer + 1] = '='
+      answer[#answer + 1] = string.sub(kept, #last + 2)
+    else
+      local found = pool.postings(k, zkey, key, v, tsize)
+      answer[#answer + 1] = last
+      answer[#answer + 1] = tostring(#found)
+      for _, m in ipairs(found) do
+        answer[#answer + 1] = m
       end
-      answer[#answer + 1] = table.concat(s, ' ')
+    end
+  end
+elseif what == 'range' then
+  local zkey = k.addr
+  if ARGV[7] == 'c' then
+    zkey = k.cat
+  end
+  local p = pool.prefix(ARGV[8])
+  for _, m in ipairs(pool.range(k, zkey, '[' .. p .. ARGV[9], pool.upto(p), tonumber(ARGV[10]), v, posted)) do
+    answer[#answer + 1] = m
+  end
+elseif what == 'spenders' then
+  for _, o in ipairs(split(ARGV[7], osize)) do
+    local m = pool.spender(k, o, v, tsize)
+    if m then
+      answer[#answer + 1] = string.sub(m, osize + 1, osize + tsize)
+      answer[#answer + 1] = tostring(struct.unpack('>I4', m, osize + tsize + 1))
+    else
+      answer[#answer + 1] = ''
+      answer[#answer + 1] = ''
+    end
+  end
+elseif what == 'bodies' then
+  local ids = split(ARGV[7], tsize)
+  local live = pool.living(k, ids, v)
+  for _, t in ipairs(ids) do
+    if live[t] then
+      local r = redis.call('HGET', k.tx, t)
+      if not r then
+        return redis.error_reply('A transaction of the pool without its record')
+      end
+      answer[#answer + 1] = r
+    else
+      answer[#answer + 1] = ''
+    end
+    -- what spends its outputs: the members of pool:spent of its outputs
+    -- whose spender is in the pool
+    local spent = pool.range(k, k.spent, '[' .. t, pool.upto(t), 0, v, function(m)
+      return string.sub(m, osize + 1, osize + tsize)
+    end)
+    answer[#answer + 1] = tostring(#spent)
+    for _, m in ipairs(spent) do
+      answer[#answer + 1] = string.sub(m, 1, osize)
+      answer[#answer + 1] = string.sub(m, osize + 1, osize + tsize)
+      answer[#answer + 1] = tostring(struct.unpack('>I4', m, osize + tsize + 1))
+    end
+  end
+elseif what == 'living' then
+  local ids = split(ARGV[7], tsize)
+  local live = pool.living(k, ids, v)
+  for _, t in ipairs(ids) do
+    answer[#answer + 1] = live[t] and '1' or ''
+  end
+elseif what == 'records' then
+  local ids = split(ARGV[7], tsize)
+  local live = pool.living(k, ids, v)
+  for _, t in ipairs(ids) do
+    if live[t] then
+      local r = redis.call('HGET', k.tx, t)
+      if not r then
+        return redis.error_reply('A transaction of the pool without its record')
+      end
+      answer[#answer + 1] = r
     else
       answer[#answer + 1] = ''
     end
   end
-elseif what == 'txs' then
-  local zkey = prefix .. 'pool:atx:' .. ARGV[5]
-  local at = position(zkey, ARGV[6], ARGV[7])
-  local rows = redis.call('ZRANGE', zkey, at, at + tonumber(ARGV[8]) - 1, 'WITHSCORES')
-  for i = 1, #rows, 2 do
-    answer[#answer + 1] = rows[i]
-    answer[#answer + 1] = string.format('%.0f', -tonumber(rows[i + 1]))
-  end
-elseif what == 'outs' then
-  local a = ARGV[5]
-  local zkey = prefix .. 'pool:aout:' .. a
-  local at = position(zkey, ARGV[6], ARGV[7])
-  local rows = redis.call('ZRANGE', zkey, at, at + tonumber(ARGV[8]) - 1, 'WITHSCORES')
-  for i = 1, #rows, 2 do
-    answer[#answer + 1] = rows[i]
-    answer[#answer + 1] = string.format('%.0f', -tonumber(rows[i + 1]))
-    answer[#answer + 1] = redis.call('HGET', prefix .. 'pool:aval:' .. a, rows[i])
-    answer[#answer + 1] = tostring(redis.call('HEXISTS', prefix .. 'pool:aspent:' .. a, rows[i]))
-  end
-elseif what == 'spent' then
-  local flags = {}
-  for i, o in ipairs(split(ARGV[6], osize)) do
-    flags[i] = tostring(redis.call('HEXISTS', prefix .. 'pool:aspent:' .. ARGV[5], o))
-  end
-  answer[2] = table.concat(flags)
-elseif what == 'bodies' then
-  for _, t in ipairs(split(ARGV[5], tsize)) do
-    answer[#answer + 1] = redis.call('HGET', prefix .. 'pool:body', t) or ''
-    -- what spends its outputs: the inputs of the transactions of the pool
-    -- that spend from it
-    local spent = {}
-    for _, kid in ipairs(redis.call('SMEMBERS', prefix .. 'pool:kids:' .. t)) do
-      for i, input in ipairs(split(redis.call('HGET', prefix .. 'pool:spends', kid), osize)) do
-        if string.sub(input, 1, tsize) == t then
-          spent[#spent + 1] = input
-          spent[#spent + 1] = kid
-          spent[#spent + 1] = tostring(i - 1)
-        end
-      end
-    end
-    answer[#answer + 1] = tostring(#spent / 3)
-    for _, item in ipairs(spent) do
-      answer[#answer + 1] = item
-    end
-  end
-elseif what == 'spenders' then
-  for _, o in ipairs(split(ARGV[5], osize)) do
-    local s = redis.call('HGET', prefix .. 'pool:spender', o)
-    local index = ''
-    if s then
-      for i, input in ipairs(split(redis.call('HGET', prefix .. 'pool:spends', s), osize)) do
-        if input == o then
-          index = tostring(i - 1)
-        end
-      end
-    end
-    answer[#answer + 1] = s or ''
-    answer[#answer + 1] = index
-  end
 elseif what == 'page' then
-  local offset, many = tonumber(ARGV[5]), tonumber(ARGV[6])
-  local last = -1
-  if many > 0 then
-    last = offset + many - 1
-  end
-  if some then
-    -- without what is leaving: the place of a transaction in the list
-    -- is its place among those that stay
-    local rows, at = redis.call('ZREVRANGE', prefix .. 'pool:time', 0, -1, 'WITHSCORES'), 0
+  local offset, many = tonumber(ARGV[7]), tonumber(ARGV[8])
+  local skipped, found, at, size = 0, 0, 0, 1024
+  while many == 0 or found < many do
+    local rows = redis.call('ZREVRANGE', k.time, at, at + size - 1, 'WITHSCORES')
+    if #rows == 0 then
+      break
+    end
+    local ids = {}
     for i = 1, #rows, 2 do
-      if redis.call('HEXISTS', leaving, rows[i]) == 0 then
-        if at >= offset and (many == 0 or at < offset + many) then
+      ids[#ids + 1] = rows[i]
+    end
+    local live = pool.living(k, ids, v)
+    for i = 1, #rows, 2 do
+      if live[rows[i]] and (many == 0 or found < many) then
+        if skipped < offset then
+          skipped = skipped + 1
+        else
+          found = found + 1
           answer[#answer + 1] = rows[i]
           answer[#answer + 1] = string.format('%.0f', tonumber(rows[i + 1]))
         end
-        at = at + 1
       end
     end
-    return answer
+    at = at + size
+    size = math.min(size * 4, 16384)
   end
-  local rows = redis.call('ZREVRANGE', prefix .. 'pool:time', offset, last, 'WITHSCORES')
-  for i = 1, #rows, 2 do
-    answer[#answer + 1] = rows[i]
-    answer[#answer + 1] = string.format('%.0f', tonumber(rows[i + 1]))
+elseif what == 'after' then
+  local from = '-'
+  if ARGV[7] ~= '' then
+    from = '(' .. ARGV[7]
   end
-elseif what == 'ids' then
-  local found = redis.call('ZRANGEBYLEX', prefix .. 'pool:ids',
-    '[' .. ARGV[5], '(' .. ARGV[5] .. string.rep(string.char(255), tsize))
+  local found = pool.range(k, k.ids, from, '+', tonumber(ARGV[8]), v, function(m)
+    return m
+  end)
   for _, t in ipairs(found) do
     answer[#answer + 1] = t
   end
-elseif what == 'tokens' or what == 'holders' then
-  local sets, lead = prefix .. 'pool:acat:', true
-  if what == 'holders' then
-    sets, lead = prefix .. 'pool:chold:', false
-  end
-  for _, m in ipairs(redis.call('SMEMBERS', sets .. ARGV[5])) do
-    local c, a = m, ARGV[5]
-    if not lead then
-      c, a = ARGV[5], m
-    end
-    local s = redis.call('HMGET', prefix .. 'pool:tsum:' .. c .. a, 'txs', 'freeHi', 'freeLo', 'freeNfts',
-      'freeOutputs', 'spentHi', 'spentLo', 'spentNfts', 'spentOutputs', 'receivedHi', 'receivedLo')
-    for j = 1, 11 do
-      s[j] = s[j] or '0'
-    end
-    answer[#answer + 1] = m
-    answer[#answer + 1] = table.concat(s, ' ')
-  end
-elseif what == 'csum' then
-  local s = redis.call('HMGET', prefix .. 'pool:csum:' .. ARGV[5], 'txs', 'free', 'spent')
-  if s[1] then
-    answer[2] = (s[1] or '0') .. ' ' .. (s[2] or '0') .. ' ' .. (s[3] or '0')
-  else
-    answer[2] = ''
-  end
-elseif what == 'ctxs' then
-  local zkey = prefix .. 'pool:ctx:' .. ARGV[5]
-  local at = position(zkey, ARGV[6], ARGV[7])
-  local rows = redis.call('ZRANGE', zkey, at, at + tonumber(ARGV[8]) - 1, 'WITHSCORES')
-  for i = 1, #rows, 2 do
-    answer[#answer + 1] = rows[i]
-    answer[#answer + 1] = string.format('%.0f', -tonumber(rows[i + 1]))
-  end
-elseif what == 'couts' then
-  local c = ARGV[5]
-  local zkey = prefix .. 'pool:cout:' .. c
-  local at = position(zkey, ARGV[6], ARGV[7])
-  local rows = redis.call('ZRANGE', zkey, at, at + tonumber(ARGV[8]) - 1, 'WITHSCORES')
-  for i = 1, #rows, 2 do
-    answer[#answer + 1] = rows[i]
-    answer[#answer + 1] = string.format('%.0f', -tonumber(rows[i + 1]))
-    answer[#answer + 1] = redis.call('HGET', prefix .. 'pool:cval:' .. c, rows[i])
-    answer[#answer + 1] = tostring(redis.call('HEXISTS', prefix .. 'pool:spender', rows[i]))
-  end
-elseif what == 'replaced' then
-  for i = 5, #ARGV do
-    answer[#answer + 1] = redis.call('HGET', prefix .. 'pool:rep', ARGV[i]) or ''
+elseif what == 'ids' then
+  local found = pool.range(k, k.ids, '[' .. ARGV[7], pool.upto(ARGV[7]), 0, v, function(m)
+    return m
+  end)
+  for _, t in ipairs(found) do
+    answer[#answer + 1] = t
   end
 end
 return answer
