@@ -242,20 +242,20 @@ checkOf kind h = listToMaybe [c | c <- h.checks, checkType c.detail == kind]
 -- | The node of a store: whether its RPC answers, its ZeroMQ messages
 -- arrive, it is out of its initial download, why the store stopped
 -- following it, and whether the store runs it.
-nodeOf :: Bool -> Bool -> Bool -> Maybe T.Text -> Bool -> NodeHealth
-nodeOf rpc zmq synced stop embedded = NodeHealth {rpc, zmq, synced, stop, embedded, reorganising = False}
+nodeOf :: Bool -> Bool -> Bool -> Maybe T.Text -> NodeHealth
+nodeOf rpc zmq synced stop = NodeHealth {rpc, zmq, synced, stop, reorganising = False}
 
 -- | A node that passes its checks, and that the store follows.
 up :: NodeHealth
-up = nodeOf True True True Nothing False
+up = nodeOf True True True Nothing
 
 -- | A node that the store stopped following, for this reason.
 stoppedBy :: T.Text -> NodeHealth
-stoppedBy why = nodeOf True True True (Just why) False
+stoppedBy why = nodeOf True True True (Just why)
 
 -- | A node in its initial block download.
 downloading :: NodeHealth
-downloading = nodeOf True True False Nothing False
+downloading = nodeOf True True False Nothing
 
 -- | The answer of a store like 'well', with its node.
 withNode :: NodeHealth -> Health
@@ -592,10 +592,10 @@ spec = do
       ailments stopped
         `shouldBe` T.unwords
           [ "The store no longer follows the node's chain: its follower has stopped, and it takes no new block.",
-            "Reason: its files moved. The node runs apart from the store.",
+            "Reason: its files moved.",
             lateText
           ]
-      ailments (withNode (nodeOf False False True Nothing False))
+      ailments (withNode (nodeOf False False True Nothing))
         `shouldSatisfy` T.isPrefixOf "The node does not answer its RPC"
       ailments (withNode downloading) `shouldSatisfy` T.isPrefixOf "The node is in its initial block download"
       let unheard = reportHealth HealthReport {blocks = late {headers = Nothing}, node = up, ..}
@@ -620,7 +620,7 @@ spec = do
     it "says that the store reorganises its chain, with requests going on, and stays healthy" $ do
       let HealthReport {node = _, ..} = well
           walking =
-            NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, embedded = False, reorganising = True}
+            NodeHealth {rpc = True, zmq = True, synced = True, stop = Nothing, reorganising = True}
           busy = reportHealth HealthReport {node = walking, ..}
       busy.ok `shouldBe` True
       ailments busy `shouldBe` ""
@@ -653,8 +653,8 @@ spec = do
       let node = checkOf "node" (reportHealth well)
       (node >>= dataField "following") `shouldBe` Just (Bool True)
       (node >>= dataField "stop") `shouldBe` Just Null
-      mapM (\k -> node >>= dataField k) ["rpc", "zmq", "synced", "embedded"]
-        `shouldBe` Just (map Bool [True, True, True, False])
+      mapM (\k -> node >>= dataField k) ["rpc", "zmq", "synced"]
+        `shouldBe` Just (map Bool [True, True, True])
       -- the store always reads its node's block files: no field says so
       (node >>= dataField "shared") `shouldBe` Nothing
       let why = "the node's chain left block 100 of the store's chain."
@@ -665,10 +665,8 @@ spec = do
       (reportHealth well).ok `shouldBe` True
       mapM_
         (\n -> (withNode n).ok `shouldBe` False)
-        [nodeOf False True True Nothing False, nodeOf True False True Nothing False, downloading, stoppedBy "x"]
-      -- how the store is set up with its node decides nothing
-      (withNode (nodeOf True True True Nothing True)).ok `shouldBe` True
-      let body = toJSON (withNode (nodeOf False True True Nothing False))
+        [nodeOf False True True Nothing, nodeOf True False True Nothing, downloading, stoppedBy "x"]
+      let body = toJSON (withNode (nodeOf False True True Nothing))
       field "ok" body `shouldBe` Just (Bool False)
       case field "text" body of
         Just (String t) -> t `shouldSatisfy` T.isInfixOf "does not answer its RPC"

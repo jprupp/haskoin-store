@@ -110,7 +110,7 @@ withStore cfg action = do
   explainDatabase cfg.db (connectDB cfg files) $ \db ->
     withStalls cfg db $ \writes ->
       withPublisher $ \pub ->
-        withStoreNode cfg node lc files redis db pub $ \started ->
+        withStoreNode cfg lc files redis db pub $ \started ->
           withStoreFleet started.member $
             withFleetEvents cfg pub started.member $ \events ->
               action $

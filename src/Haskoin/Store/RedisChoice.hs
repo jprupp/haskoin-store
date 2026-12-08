@@ -1,5 +1,5 @@
 -- |
--- Module      : Haskoin.Store.Container.RedisChoice
+-- Module      : Haskoin.Store.RedisChoice
 -- Copyright   : (c) Haskoin Developers
 -- License     : MIT
 -- Maintainer  : jprupp@protonmail.ch
@@ -7,16 +7,16 @@
 -- Portability : POSIX
 --
 -- Which Redis the store uses: the one that the user set, or the one that
--- runs on the default port of the machine, or its own Valkey in a
--- container ("Haskoin.Store.Container.Valkey"). The rule is the owner's:
--- a Redis that the user sets is honoured and no container is made for it;
--- otherwise a Redis that runs on the default port is used, and one that
--- cannot be used is an error; only when none runs does the store run its
--- own Valkey.
+-- runs on the default port of the machine. The rule is the owner's: a
+-- Redis that the user sets is honoured as it is; otherwise a Redis that
+-- runs on the default port is used, and one that cannot be used is an
+-- error. When none runs there, the store does not start, and says what to
+-- set ('NoRedis', "Haskoin.Store.Resolve"): it never starts a Redis of its
+-- own.
 --
--- 'chooseRedis' makes that decision and does nothing else: it needs no
--- Podman, starts nothing and writes nothing. Its only effect is the probe
--- of the default port: a connection, one @PING@, and the close.
+-- 'chooseRedis' makes that decision and does nothing else: it starts
+-- nothing and writes nothing. Its only effect is the probe of the default
+-- port: a connection, one @PING@, and the close.
 --
 -- = What "runs on the default port" means
 --
@@ -42,7 +42,7 @@
 -- with @BUSY@. A Redis on the loopback answers @PING@ in well under a
 -- millisecond otherwise. A server that is silent for that long is
 -- 'DefaultSilent'.
-module Haskoin.Store.Container.RedisChoice
+module Haskoin.Store.RedisChoice
   ( RedisChoice (..),
     RedisProblem (..),
     chooseRedis,
@@ -83,12 +83,13 @@ data RedisChoice
   | -- | the one found on the default port: the address that accepted, as
     -- @getaddrinfo@ takes it (@127.0.0.1@ or @::1@), and the port
     FoundRedis !String !Int
-  | -- | none runs on the default port: the store runs its own Valkey
-    OwnValkey
+  | -- | none runs on the default port, and none was set: the store has no
+    -- Redis, and does not start
+    NoRedis
   deriving (Eq, Show)
 
--- | Why the store can use neither the Redis on the default port nor its
--- own. Each says what the user can do; the store stops on it.
+-- | Why the store cannot use what answers on the default port. Each says
+-- what the user can do; the store stops on it.
 data RedisProblem
   = -- | the user set an empty address
     EmptyRedisSetting
@@ -117,7 +118,7 @@ instance Show RedisProblem where
       unwords
         [ "something accepts connections on " <> at host port <> ", the default port of Redis,",
           "and is not Redis (" <> answered said <> "): stop it, or set the address of",
-          "the Redis to use; the store runs its own Valkey only when nothing listens there"
+          "the Redis to use"
         ]
     DefaultNeedsCredentials host port said ->
       unwords
@@ -175,13 +176,13 @@ chooseRedis port = \case
     probe "127.0.0.1" >>= \case
       Refused ->
         probe "::1" >>= \case
-          Refused -> return (Right OwnValkey)
-          NoSuchAddress -> return (Right OwnValkey)
+          Refused -> return (Right NoRedis)
+          NoSuchAddress -> return (Right NoRedis)
           found -> return (judge "::1" found)
       found -> return (judge "127.0.0.1" found)
   where
     judge host = \case
-      Refused -> Right OwnValkey
+      Refused -> Right NoRedis
       NoSuchAddress -> Left (DefaultUnreachable host port "no such address")
       Silent -> Left (DefaultSilent host port)
       Failed err -> Left (DefaultUnreachable host port err)

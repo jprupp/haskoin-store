@@ -216,7 +216,6 @@ nodeMode cfg = case cfg.follow of
 -- mempool leaves the pool when the mirror says so.
 withStoreNode ::
   StoreConfig ->
-  FollowNode ->
   LinkConfig ->
   SharedFolder ->
   Maybe Redis.Connection ->
@@ -224,7 +223,7 @@ withStoreNode ::
   Publisher StoreEvent ->
   (Started -> IO a) ->
   IO a
-withStoreNode cfg node lc files redis db pub action = do
+withStoreNode cfg lc files redis db pub action = do
   let bounds = Mirror.defaultConfig chain
   lk <- newNodeLink lc
   -- the node's files, watched from the start
@@ -240,7 +239,7 @@ withStoreNode cfg node lc files redis db pub action = do
           action
             Started
               { mirror,
-                health = followHealth node.embedded lk mirror follower,
+                health = followHealth lk mirror follower,
                 member
               }
   where
@@ -355,10 +354,9 @@ anyM f = \case
 -- sentence for an operator: @following@ of the @node@ section is then
 -- false, and @\/health@ fails with that reason. The rule of the keeper's
 -- next block that makes a member of a fleet unwell fails the check of the
--- fleet instead ("Haskoin.Store.Web.Health"). @embedded@ is whether the store runs
--- the node itself, as the t'Haskoin.Store.Manager.Config.FollowNode' says.
-followHealth :: Bool -> Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
-followHealth embedded lk mirror follower =
+-- fleet instead ("Haskoin.Store.Web.Health").
+followHealth :: Link.NodeLink -> Maybe Runner -> Follower -> HealthReads
+followHealth lk mirror follower =
   HealthReads
     { node = do
         rpc <- readTVar lk.rpcUp
@@ -370,7 +368,7 @@ followHealth embedded lk mirror follower =
         -- the store does before it follows
         let stop = maybe checking Just stopped
         reorganising <- followerReorganising follower
-        return NodeHealth {rpc, zmq, synced, stop, embedded, reorganising},
+        return NodeHealth {rpc, zmq, synced, stop, reorganising},
       mempool = maybe (return unmirrored) runnerHealth mirror,
       pending = maybe (return 0) runnerPending mirror,
       asked = nodeAsked lk,

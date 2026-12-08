@@ -29,28 +29,13 @@ import Test.Hspec
 spec :: Spec
 spec = do
   describe "What the store follows, given on the command line" $ do
-    let rpc = ["--node-rpc", "http://user:password@127.0.0.1:1/"]
-        refused why (code, _, err) = do
+    let refused why (code, _, err) = do
           code `shouldBe` ExitFailure 1
           unwords (words err) `shouldSatisfy` (why `isInfixOf`)
-    -- each is refused before the store looks for anything or starts any
-    -- container ("Haskoin.Store.Resolve")
-    it "refuses --own-node with --node-rpc, and names both" $
-      withProgram $ \run -> do
-        let both = "--own-node (or OWN_NODE) and --node-rpc (or NODE_RPC) contradict each other"
-        refused both =<< run [] (rpc <> ["--own-node"])
-        refused both =<< run [("OWN_NODE", "true")] rpc
-    it "refuses --peer with a node of the user's, whose peers are its own" $
-      withProgram $ \run -> do
-        let foreign' = "--peer (or PEERS) is for the store's own node"
-        refused foreign' =<< run [] (rpc <> ["--peer", "192.0.2.1:18444"])
-        refused foreign' =<< run [("PEERS", "192.0.2.1:18444,192.0.2.2")] rpc
+    -- refused before the store looks for anything ("Haskoin.Store.Resolve")
     it "refuses a network that it does not know, and lists those it does" $
       withProgram $ \run ->
         refused "--net nowhere: unknown network; use one of btc, bch" =<< run [] ["--net", "nowhere"]
-    it "refuses one of NODE_RPC_USER and NODE_RPC_PASSWORD without the other" $
-      withProgram $ \run ->
-        refused "NODE_RPC_USER and NODE_RPC_PASSWORD go together" =<< run [("NODE_RPC_USER", "me")] ["--own-node"]
   describe "The options of ZeroMQ, given no more" $
     it "are refused as unknown: the store asks the node where it publishes" $
       withProgram $ \run -> do
@@ -65,15 +50,11 @@ spec = do
         let text = unwords (words out)
         mapM_
           (\piece -> text `shouldSatisfy` (piece `isInfixOf`))
-          [ "--own-node",
-            "[env: OWN_NODE]",
-            "--peer HOST[:PORT]",
-            "[env: PEERS]",
-            "with no node to follow, the store's own node runs btc, the largest network",
-            "the store's own Valkey in Podman",
+          [ "the store follows the node that bitcoin-cli would reach; with none there, it does not start",
+            "port 6379 of this machine; with none there, the store does not start",
             "the store asks it where"
           ]
-  describe "The options of the peer-to-peer mode and of block files of the store's own" $ do
+  describe "The options of the peer-to-peer mode, of block files and of the node and Valkey of the store's own" $ do
     let gone =
           [ ("--discover", []),
             ("--peer-permission", ["relay"]),
@@ -96,7 +77,9 @@ spec = do
             ("--max-mempool", ["300"]),
             ("--mempool-timeout", ["14"]),
             ("--own-blocks", []),
-            ("--blocks-dir", ["/srv/blocks"])
+            ("--blocks-dir", ["/srv/blocks"]),
+            ("--own-node", []),
+            ("--peer", ["192.0.2.1:18444"])
           ]
     it "are gone: each is refused as unknown, and none is in the help" $
       withProgram $ \run -> do

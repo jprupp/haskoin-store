@@ -1,5 +1,3 @@
-{-# LANGUAGE MultiWayIf #-}
-
 -- |
 -- Module      : Haskoin.Store.Resolve
 -- Copyright   : (c) Haskoin Developers
@@ -15,42 +13,28 @@
 --
 -- = The rule, the owner's
 --
--- A store started with no argument at all finds or provides everything
--- that it needs:
+-- A store depends on a full node and on a Redis, and starts neither: it
+-- follows those that it is told of, or finds those that already run on
+-- its machine, and otherwise stops with an error that says what is
+-- missing and what to set:
 --
 -- * __The node.__ A node given (@--node-rpc@) is followed. Else the store
 --   looks where the user's own @bitcoin-cli@ would, with no argument
 --   ("Haskoin.Bitcoind.Local"): the default data directory of the user who
 --   runs it, its @bitcoin.conf@ and its cookie. A node that answers there
---   is followed. Only when NOTHING runs there does the store run a node of
---   its own, in a container that it owns while it runs
---   ("Haskoin.Store.Container.Node"). Anything else that answers is an
---   error that says what it is and what to do: credentials refused, files
---   that the store's user cannot read, a node of another chain or
---   network, a pruned node; so is a @bitcoin.conf@ that the node would not
---   start with. The store does not start a second node beside one that
---   the user runs: that would be a node of 200 GB that nobody asked for,
---   whose peer-to-peer port collides with the first. @--own-node@ skips
---   the look, for a store that needs another node than the user's, such as
---   a store of Bitcoin Cash on a machine that runs Bitcoin Core in
---   @~\/.bitcoin@.
--- * __The peers.__ @--peer@ is for the store's own node only, which then
---   connects to them and to no other ('Haskoin.Store.Container.Node.P2pOnly').
---   A node of the user's has the peers of its own configuration: with
---   one, @--peer@ is an error that says so.
--- * __The published RPC.__ @NODE_RPC_USER@ and @NODE_RPC_PASSWORD@ publish
---   the RPC of the store's own node on 127.0.0.1, for the user's tools.
---   With a node of the user's they are an error: the store cannot publish
---   a node that it does not run, and its credentials for the user's node
---   are those of @--node-rpc@ or of the node's own files. Taking them as
---   the credentials of the user's node instead would give one pair of
---   variables two meanings, decided by what the store happens to find.
+--   is followed. When nothing runs there, the store does not start
+--   ('NodeMissing'). Anything else that answers is an error that says
+--   what it is and what to do: credentials refused, files that the
+--   store's user cannot read, a node of another chain or network, a
+--   pruned node; so is a @bitcoin.conf@ that the node would not start
+--   with.
 -- * __Redis.__ An address given (@--redis-url@) is used as it is. Else a
 --   Redis that answers on the default port is used, and one that cannot
---   be used is an error; only when nothing listens there does the store
---   run its own Valkey ("Haskoin.Store.Container.RedisChoice").
+--   be used is an error ("Haskoin.Store.RedisChoice"); when nothing
+--   listens there, the store does not start ('RedisMissing').
 --
--- Podman is needed only for a container to start ('needsPodman').
+-- Both refusals name the section of the README that describes a Podman
+-- pod with the node, Valkey and the store ('podSection').
 --
 -- = The network
 --
@@ -62,8 +46,7 @@
 -- @getblockchaininfo@, and nothing left by an earlier run is consulted.
 -- So does the node of @--node-rpc@. A network given is never overridden:
 -- a node that answers and is of another chain or network is an error, with
--- the two ways out. With no node to follow and no network given, the
--- store's own node runs 'defaultNetwork'.
+-- the two ways out.
 --
 -- = Looking with no network given
 --
@@ -81,12 +64,11 @@
 -- * something answers and cannot be followed (credentials refused, files
 --   unreadable, not a node): the error of that;
 -- * nothing answers and every reading read the files: nothing runs, and
---   the store runs its own node;
+--   the store does not start ('NodeMissing');
 -- * nothing answers and some reading failed: nothing runs if the other
 --   kind read the files, since a file that one node refuses is the other
 --   node's; when both kinds refuse the files, the error of Bitcoin Core's
---   reading, since no node starts with them, and a store that ran its own
---   node beside a broken configuration would hide it.
+--   reading, since no node starts with them.
 --
 -- = A node loaded from a snapshot
 --
@@ -114,7 +96,6 @@
 module Haskoin.Store.Resolve
   ( -- * What the user gave
     Given (..),
-    defaultNetwork,
 
     -- * The node
     FirstStep (..),
@@ -130,15 +111,12 @@ module Haskoin.Store.Resolve
     unvalidatedSnapshot,
 
     -- * Redis
-    RedisPlan (..),
     redisPlan,
-
-    -- * Both
-    needsPodman,
 
     -- * Refusals
     Refusal (..),
     describeRefusal,
+    podSection,
   )
 where
 
@@ -146,7 +124,6 @@ import Data.Aeson (Value (..))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Foldable (toList)
 import Data.List (find, nubBy)
-import Data.List.NonEmpty (NonEmpty, nonEmpty)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Haskoin (Network (..), netByName)
@@ -163,42 +140,23 @@ import Haskoin.Bitcoind.Config
 import Haskoin.Bitcoind.Endpoint (describeEndpoint)
 import Haskoin.Bitcoind.Local (LocalNode (..), NodeFacts (..), Probe (..), configPath, describeProbe)
 import Haskoin.Bitcoind.Rpc (NodeKind (..), RpcConfig (..))
-import Haskoin.Store.Container.Node (Peer, peerArgument)
-import Haskoin.Store.Container.RedisChoice (RedisChoice (..), RedisProblem)
+import Haskoin.Store.RedisChoice (RedisChoice (..), RedisProblem)
 
 -- | What the user gave that decides what the store follows.
 data Given = Given
   { -- | the network (@--net@), or none: then the node's
     network :: !(Maybe NodeNetwork),
     -- | the node to follow (@--node-rpc@)
-    node :: !(Maybe RpcConfig),
-    -- | run the store's own node, and look for none (@--own-node@)
-    ownNode :: !Bool,
-    -- | the peers of the store's own node (@--peer@), and no other
-    peers :: ![Peer],
-    -- | credentials to publish the RPC of the store's own node with
-    -- (@NODE_RPC_USER@ and @NODE_RPC_PASSWORD@)
-    published :: !Bool
+    node :: !(Maybe RpcConfig)
   }
   deriving (Eq, Show)
 
--- | The network of the store's own node when neither the user nor a node
--- says one. The owner's rule: the default is the largest network, which
--- today is Bitcoin (@btc@, Bitcoin Core on main). This is the one place
--- that says it; until this release the default of @--net@ was @bch@.
-defaultNetwork :: NodeNetwork
-defaultNetwork = NodeNetwork BitcoinCore Main
-
 -- | What the store does first.
 data FirstStep
-  = -- | stop, for this
-    Refuse !Refusal
-  | -- | ask the node given what it is, and decide with 'afterGiven'
+  = -- | ask the node given what it is, and decide with 'afterGiven'
     AskGiven !RpcConfig
   | -- | look for the user's node, and decide with 'afterLook'
     LookLocally
-  | -- | the store's own node, of this network, and nothing to look for
-    Decided !NodeNetwork !NodePlan
   deriving (Eq, Show)
 
 -- | What the look for the user's node found, once nothing there was
@@ -264,21 +222,14 @@ data NodePlan
     FollowGiven !RpcConfig
   | -- | the user's node, found where its @bitcoin-cli@ finds it
     FollowFound !LocalNode
-  | -- | a node of its own, connected to these peers alone, or to the
-    -- network
-    RunOwn !(Maybe (NonEmpty Peer))
   deriving (Eq, Show)
 
 -- | Why the store does not start. Each says what the user can do
 -- ('describeRefusal').
 data Refusal
-  = -- | @--own-node@ with @--node-rpc@
-    OwnNodeAndGiven
-  | -- | @--peer@ with a node of the user's: given, or found
-    PeersForeign ![Peer] !(Maybe LocalNode)
-  | -- | @NODE_RPC_USER@ and @NODE_RPC_PASSWORD@ with a node of the
-    -- user's: given, or found
-    PublishedForeign !(Maybe LocalNode)
+  = -- | no node was given, and none runs where the user's @bitcoin-cli@
+    -- would find it: where the store looked
+    NodeMissing !LocalNode
   | -- | a @bitcoin.conf@ that the node would not start with
     LocalConfigBroken !ConfigError
   | -- | something answers where the user's node is and refuses its
@@ -308,39 +259,25 @@ data Refusal
     NoReading
   | -- | the Redis on the default port cannot be used
     RedisRefused !RedisProblem
+  | -- | no Redis was set, and none answers on the default port: the port
+    RedisMissing !Int
   deriving (Eq, Show)
 
 -- | What the store does first, from what was given: see the head of the
 -- module. Pure.
 firstStep :: Given -> FirstStep
-firstStep g = case (g.node, g.ownNode) of
-  (Just _, True) -> Refuse OwnNodeAndGiven
-  (Just rpc, False)
-    | not (null g.peers) -> Refuse (PeersForeign g.peers Nothing)
-    | g.published -> Refuse (PublishedForeign Nothing)
-    | otherwise -> AskGiven rpc
-  (Nothing, True) -> Decided (ownNetwork g) (RunOwn (nonEmpty g.peers))
-  (Nothing, False) -> LookLocally
-
--- | The network of the store's own node: the one given, or the default.
-ownNetwork :: Given -> NodeNetwork
-ownNetwork g = maybe defaultNetwork id g.network
+firstStep g = maybe LookLocally AskGiven g.node
 
 -- | The decision once the user's node was looked for. Pure.
 afterLook :: Given -> Look -> Either Refusal (NodeNetwork, NodePlan)
 afterLook g = \case
   LookRefused e -> Left (LocalConfigBroken e)
-  NothingRuns _ -> Right (ownNetwork g, RunOwn (nonEmpty g.peers))
+  NothingRuns local -> Left (NodeMissing local)
   Unusable local probe -> Left $ case probe of
     CredentialsRefused -> LocalCredentialsRefused local
     Unreadable path why -> LocalUnreadable local path why
     _ -> LocalProbeFailed local probe
-  Found local facts -> do
-    net <- networkSaid g (Just local) facts
-    if
-      | not (null g.peers) -> Left (PeersForeign g.peers (Just local))
-      | g.published -> Left (PublishedForeign (Just local))
-      | otherwise -> Right (net, FollowFound local)
+  Found local facts -> (,FollowFound local) <$> networkSaid g (Just local) facts
 
 -- | The decision once the node given said what it is. Pure.
 afterGiven :: Given -> RpcConfig -> NodeFacts -> Either Refusal (NodeNetwork, NodePlan)
@@ -405,54 +342,49 @@ unvalidatedSnapshot = \case
           [] -> Nothing
   _ -> Nothing
 
--- | Where the store keeps its fleet's data.
-data RedisPlan
-  = -- | this Redis, by its address as the store reads it
-    UseRedis !String
-  | -- | a Valkey of its own
-    RunValkey
-  deriving (Eq, Show)
-
--- | The Redis to use, from the choice of
--- 'Haskoin.Store.Container.RedisChoice.chooseRedis'. Pure.
-redisPlan :: Either RedisProblem RedisChoice -> Either Refusal RedisPlan
-redisPlan = \case
+-- | The address of the Redis to use, as the store reads it, from the
+-- choice of 'Haskoin.Store.RedisChoice.chooseRedis' on a port. Pure.
+redisPlan :: Int -> Either RedisProblem RedisChoice -> Either Refusal String
+redisPlan port = \case
   Left problem -> Left (RedisRefused problem)
-  Right (UserRedis url) -> Right (UseRedis (T.unpack url))
-  Right (FoundRedis host port) -> Right (UseRedis ("redis://" <> bracketed host <> ":" <> show port))
-  Right OwnValkey -> Right RunValkey
+  Right (UserRedis url) -> Right (T.unpack url)
+  Right (FoundRedis host found) -> Right ("redis://" <> bracketed host <> ":" <> show found)
+  Right NoRedis -> Left (RedisMissing port)
   where
     bracketed h = if ':' `elem` h then "[" <> h <> "]" else h
 
--- | Whether a plan starts a container, and so needs Podman.
-needsPodman :: NodePlan -> RedisPlan -> Bool
-needsPodman n r = case (n, r) of
-  (RunOwn _, _) -> True
-  (_, RunValkey) -> True
-  _ -> False
+-- | The section of the README that describes a Podman pod with the node,
+-- Valkey and the store: what the refusals of a missing node or Redis
+-- point to.
+podSection :: Text
+podSection = "\"Running in a Podman pod\""
 
 -- | A refusal in words for the user: what was found, and the ways out.
 describeRefusal :: Refusal -> Text
 describeRefusal = \case
-  OwnNodeAndGiven ->
-    "--own-node (or OWN_NODE) and --node-rpc (or NODE_RPC) contradict each other: \
-    \give --node-rpc to follow a node of yours, or --own-node to run one of the store's own"
-  PeersForeign ps found ->
+  NodeMissing l ->
     T.unwords
-      [ "--peer (or PEERS) is for the store's own node, which then connects to",
-        T.intercalate ", " (map (T.pack . peerArgument) ps),
-        "and to no other; the store follows",
-        maybe "the node of --node-rpc" (\l -> "the node that it found, " <> where' l <> ",") found,
-        "whose peers are its own to set (connect= in its configuration).",
-        "Leave out --peer, or give --own-node to run the store's own node with those peers."
+      [ "No node was given, and none runs where bitcoin-cli would find it: nothing answers at",
+        where' l <> ".",
+        "The store follows a full node of this machine, Bitcoin Core or Bitcoin Cash Node,",
+        "and does not start one.",
+        "Start the node with its ZeroMQ topics (the README, \"The node\"),",
+        "or give --node-rpc (or NODE_RPC) for the node to follow.",
+        "The README,",
+        podSection <> ",",
+        "describes a Podman pod with the node, Valkey and the store."
       ]
-  PublishedForeign found ->
+  RedisMissing port ->
     T.unwords
-      [ "NODE_RPC_USER and NODE_RPC_PASSWORD publish the RPC of the store's own node;",
-        "the store follows",
-        maybe "the node of --node-rpc" (\l -> "the node that it found, " <> where' l <> ",") found,
-        "which it does not run, and whose RPC is the node's own to open.",
-        "Unset them, or give --own-node to run the store's own node with its RPC published."
+      [ "No Redis was set, and none answers on port",
+        T.pack (show port),
+        "of this machine (127.0.0.1 or ::1), the default port of Redis.",
+        "The store keeps the tip, the mempool and the xpub cache of its fleet in Redis,",
+        "and does not start one.",
+        "Start Redis or Valkey on that port, or give --redis-url (or REDIS_URL) for the one to use.",
+        "The README,",
+        podSection <> ",",
+        "describes a Podman pod with the node, Valkey and the store."
       ]
   LocalConfigBroken e ->
     T.unwords
@@ -553,9 +485,7 @@ describeRefusal = \case
       ]
   RedisRefused problem -> T.pack (show problem)
   where
-    wayOut =
-      "Give --node-rpc (or NODE_RPC) for the node to follow, or --own-node (or OWN_NODE) \
-      \to run the store's own node in a container."
+    wayOut = "Give --node-rpc (or NODE_RPC) for the node to follow."
     where' l =
       T.pack (describeEndpoint l.rpc.endpoint)
         <> maybe "" (\p -> " (" <> T.pack p <> ")") (configPath l.configFile)

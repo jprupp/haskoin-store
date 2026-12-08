@@ -177,7 +177,7 @@ fetchTxs link ids = concat <$> mapConcurrently (fetchPart link) (parts ids)
 -- and 1.4. Four take most of the gain.
 --
 -- Eight would take a little more, but not through a relay of a Unix
--- socket made by @socat@, as the store's own node has and the nodes of the
+-- socket made by @socat@, as the nodes of the
 -- tests: @socat@ listens with room for five connections that it has not
 -- taken yet (its @backlog@). The client once failed at once when it found
 -- no room (@connect@ answered @EAGAIN@); with warpy e96f918 it waits, but

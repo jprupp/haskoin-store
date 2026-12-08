@@ -10,7 +10,6 @@ import Database.Redis qualified as Redis
 import Control.Exception (SomeException, bracket, displayException, fromException, handle, throwIO)
 import Control.Monad (when)
 import Data.Char (toLower)
-import Data.Maybe (isJust)
 import Data.Default (Default (..))
 import Data.List (intercalate, isInfixOf)
 import Data.String.Conversions (cs)
@@ -37,11 +36,10 @@ import Haskoin.Store
   )
 import Haskoin.Store.Common (loopForever)
 import Haskoin.Bitcoind.Local (currentEnvironment)
-import Haskoin.Store.Container.Node (RpcCredentials (..), parsePeer)
-import Haskoin.Store.Container.RedisChoice (redisPort)
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
+import Haskoin.Store.RedisChoice (redisPort)
 import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
-import Haskoin.Store.Start (ContainerStopped, StartConfig (..), Started (..), StoreLocked, withStart)
+import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked, withStart)
 import Haskoin.Store.Data (Check (..), PreparationHealth (..), PreparePhase (..), preparationCheck)
 import Haskoin.Store.Prepare (PrepareConfig (..), PrepareFailed, prepare)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
@@ -61,7 +59,6 @@ import Options.Applicative
     execParser,
     flag,
     fullDesc,
-    many,
     optional,
     header,
     help,
@@ -114,7 +111,7 @@ data Config = Config
     port :: !Int,
     socketPath :: !FilePath,
     -- | the network, or none: then that of the node that the store
-    -- follows, or the default of "Haskoin.Store.Resolve"
+    -- follows
     net :: !(Maybe String),
     version :: !Bool,
     debug :: !Bool,
@@ -131,14 +128,13 @@ data Config = Config
     nodeRpc :: !String,
     nodeRpcSocket :: !String,
     nodeBlocks :: !String,
-    ownNode :: !Bool,
-    peers :: ![String],
-    nodeRpcUser :: !(Maybe String),
-    nodeRpcPassword :: !(Maybe String),
     tlsCert :: !String,
     tlsKey :: !String,
     noWeb :: !Bool,
-    blockCacheMB :: !Int
+    blockCacheMB :: !Int,
+    -- | delete a database of an older version and build it again, rather
+    -- than refuse it ("Haskoin.Store.Database.Version")
+    replaceOldDatabase :: !Bool
   }
 
 -- | Read an environment variable with a parser, or give the default if it
@@ -168,10 +164,9 @@ badVariable name text =
     ]
 
 -- | The variables that can hold a password: the URL of the node's RPC,
--- the password of the published RPC of the store's own node, and the URL
--- of Redis.
+-- and the URL of Redis.
 secretVariables :: [String]
-secretVariables = ["NODE_RPC", "NODE_RPC_PASSWORD", "REDIS_URL"]
+secretVariables = ["NODE_RPC", "REDIS_URL"]
 
 -- | Default configuration, taken from environment variables where set.
 defConfig :: IO Config
@@ -212,15 +207,6 @@ defConfig = do
     env "NODE_RPC_SOCKET" "" pure
   nodeBlocks <-
     env "NODE_BLOCKS" "" pure
-  ownNode <-
-    env "OWN_NODE" False parseBool
-  -- several, apart by commas or spaces
-  peers <-
-    maybe [] (words . map (\ch -> if ch == ',' then ' ' else ch)) <$> lookupEnv "PEERS"
-  nodeRpcUser <-
-    lookupEnv "NODE_RPC_USER"
-  nodeRpcPassword <-
-    lookupEnv "NODE_RPC_PASSWORD"
   noWeb <-
     env "NO_WEB" False parseBool
   tlsCert <-
@@ -229,6 +215,8 @@ defConfig = do
     env "TLS_KEY" "" pure
   blockCacheMB <-
     env "BLOCK_CACHE_MB" 1024 readMaybe
+  replaceOldDatabase <-
+    env "REPLACE_OLD_DATABASE" False parseBool
   return Config {version = False, ..}
   where
     tickerString =
@@ -318,8 +306,7 @@ config c = do
         <> helpEnv
           "NET"
           ( unwords
-              [ "Network to index. Without it, that of the node that the store follows, as the node says;",
-                "with no node to follow, the store's own node runs btc, the largest network"
+              [ "Network to index. Without it, that of the node that the store follows, as the node says"
               ]
           )
   version <-
@@ -387,7 +374,7 @@ config c = do
           "REDIS_URL"
           ( unwords
               [ "Redis of the fleet: its tip, mempool and xpub cache. Without it, the Redis that answers on",
-                "port 6379 of this machine, or, when nothing listens there, the store's own Valkey in Podman"
+                "port 6379 of this machine; with none there, the store does not start"
               ]
           )
   redisMaxXPubMB <-
@@ -441,7 +428,7 @@ config c = do
               [ "Follow this full node over its JSON-RPC, http://USER:PASSWORD@HOST:PORT/: take its best chain",
                 "and its mempool, unchecked, and publish transactions through it. It must run on this machine,",
                 "with files that the store can read, and publish over ZeroMQ: the store asks it where. Without",
-                "it, the store follows the node that bitcoin-cli would reach, or runs its own"
+                "it, the store follows the node that bitcoin-cli would reach; with none there, it does not start"
               ]
           )
         <> value c.nodeRpc
@@ -466,28 +453,6 @@ config c = do
               ]
           )
         <> value c.nodeBlocks
-  ownNode <-
-    flag c.ownNode True $
-      long "own-node"
-        <> helpEnv
-          "OWN_NODE"
-          ( unwords
-              [ "Run the store's own node in Podman, and look for no node of the user's: for a network other",
-                "than that of the node that runs in the default data directory"
-              ]
-          )
-  peers <-
-    fmap (\given -> if null given then c.peers else given) . many . strOption $
-      metavar "HOST[:PORT]"
-        <> long "peer"
-        <> helpEnv
-          "PEERS"
-          ( unwords
-              [ "A peer of the store's own node, which then connects to its peers alone, finds no other and",
-                "takes no connection: no port of the machine is published. Repeat it for more; the variable",
-                "takes several, apart by commas. Refused with a node of the user's, whose peers are its own"
-              ]
-          )
   tlsCert <-
     strOption $
       metavar "FILE"
@@ -514,12 +479,18 @@ config c = do
           )
         <> showDefault
         <> value c.blockCacheMB
-  pure
-    Config
-      { nodeRpcUser = c.nodeRpcUser,
-        nodeRpcPassword = c.nodeRpcPassword,
-        ..
-      }
+  replaceOldDatabase <-
+    flag c.replaceOldDatabase True $
+      long "replace-old-database"
+        <> helpEnv
+          "REPLACE_OLD_DATABASE"
+          ( unwords
+              [ "Delete a database of an older version, which no migration converts, and build it again from",
+                "the node's files, as long as a first start; without it, the store refuses such a database.",
+                "A database of a newer version is always refused"
+              ]
+          )
+  pure Config {..}
 
 -- | Network by name.
 networkReader :: String -> Either String Network
@@ -546,7 +517,8 @@ statsdAggregates = False
 -- | Parse the command line and run the store. What the store follows and
 -- where it keeps its fleet's data is found or started at its start
 -- ("Haskoin.Store.Start"): with no argument at all, the user's node and
--- Redis if they run, else its own in Podman.
+-- the Redis of the default port, which must run: the store starts
+-- neither.
 --
 -- A mistake of configuration, or something that the store needs and does
 -- not find (a node, Redis, a free port, a database that no other store
@@ -585,7 +557,6 @@ main = handle startupError $ do
     startupOf e
       | Just (StartupError msg) <- fromException e = Just (T.unpack msg)
       | Just (s :: StoreLocked) <- fromException e = Just (displayException s)
-      | Just (s :: ContainerStopped) <- fromException e = Just (displayException s)
       | Just (s :: PrepareFailed) <- fromException e = Just (displayException s)
       -- Redis is a hard dependency: a store that loses it stops, and
       -- whatever runs it starts it again
@@ -624,27 +595,15 @@ givenOf c = do
     if null c.nodeRpc
       then Right Nothing
       else Just <$> parseRpcUrl c.nodeRpc (if null c.nodeRpcSocket then Nothing else Just c.nodeRpcSocket)
-  peers <- mapM (either (Left . T.pack . show) Right . parsePeer . T.pack) c.peers
-  Right Given {network, node, ownNode = c.ownNode, peers, published = isJust c.nodeRpcUser || isJust c.nodeRpcPassword}
-
--- | The credentials of the user's tools on the RPC of the store's own
--- node: both variables, or neither.
-publishedOf :: Config -> Either Text (Maybe RpcCredentials)
-publishedOf c = case (c.nodeRpcUser, c.nodeRpcPassword) of
-  (Nothing, Nothing) -> Right Nothing
-  (Just user, Just pass)
-    | null user || null pass -> Left "NODE_RPC_USER and NODE_RPC_PASSWORD must not be empty"
-    | otherwise -> Right (Just RpcCredentials {user = T.pack user, password = T.pack pass})
-  _ -> Left "NODE_RPC_USER and NODE_RPC_PASSWORD go together: set both, or neither"
+  Right Given {network, node}
 
 -- | Run the store with the web server, or without it if disabled, until
--- killed, on what its start found or started. Its data goes in a folder of
+-- killed, on what its start found. Its data goes in a folder of
 -- the data directory named after the network.
 run :: Config -> IO ()
 run cfg =
   withLogger level $ \logger -> do
     given <- either (throwIO . StartupError) return (givenOf cfg)
-    published <- either (throwIO . StartupError) return (publishedOf cfg)
     environment <- currentEnvironment
     let start =
           StartConfig
@@ -654,8 +613,6 @@ run cfg =
               environment,
               dir = cfg.dir,
               nodeBlocks = if null cfg.nodeBlocks then Nothing else Just cfg.nodeBlocks,
-              p2pPort = Nothing,
-              rpcPublished = published,
               rpcWait = defaultClocks.rpcWait,
               logger
             }
@@ -697,7 +654,6 @@ run cfg =
         newTVarIO
           PreparationHealth
             { phase = PrepareStarting,
-              embedded = started.follow.embedded,
               rpc = False,
               synced = False,
               headers = Nothing,
@@ -734,6 +690,7 @@ run cfg =
               node = started.follow,
               cached = cfg.blockCacheMB > 0,
               rpcWait = defaultClocks.rpcWait,
+              replaceOld = cfg.replaceOldDatabase,
               logger = prepLogger,
               report = said
             }

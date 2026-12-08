@@ -7,8 +7,8 @@
 -- Portability : POSIX
 --
 -- A Redis server for the integration tests: Valkey, the Redis-compatible
--- server that Ubuntu ships, from the test image, in a container of
--- podman-test ("Test.Podman").
+-- server that Ubuntu ships, from the image of the repository
+-- (@containers\/valkey@), in a container of podman-test ("Test.Podman").
 --
 -- It listens on a Unix socket of its pod and on no port, so tests that run
 -- at once each reach their own, and the store reaches it as @unix:PATH@
@@ -19,18 +19,17 @@ module Haskoin.Store.Integration.Valkey
   )
 where
 
-import Haskoin.Store.Integration.Image (testImage, valkeyBin)
+import Haskoin.Store.Integration.Image (valkeyImage)
 import Test.Podman (Address (..), ContainerSpec (..), Endpoint (..), Pod, address, container, socketInside)
 
--- | Valkey, from the test image, on the socket @redis@ of its pod, open to
--- every user so that the tests can reach it from outside the container,
--- with nothing saved to disk, at most 128 MiB of data and 256 MiB of
--- memory.
+-- | Valkey, from its image and as its user, on the socket @redis@ of its
+-- pod (whose folder is open to every user), open to every user so that
+-- the tests can reach it from outside the container, with nothing saved
+-- to disk, at most 128 MiB of data and 256 MiB of memory.
 redisContainer :: ContainerSpec
 redisContainer =
-  (container "redis" testImage)
-    { entrypoint = Just valkeyBin,
-      command =
+  (container "redis" valkeyImage)
+    { command =
         [ "--port",
           "0",
           "--unixsocket",

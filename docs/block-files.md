@@ -219,10 +219,63 @@ the need and `LimitNOFILE`.
 
 ## A database of another version
 
-The store converts no database of another version: it refuses one when
-it starts, says to remove it or to point the store at a new data
-directory, and changes nothing in it. What each version changed is in
-the header of `Haskoin.Store.Database.Version`.
+No release converts a database of another version yet. What each
+version changed is in the header of `Haskoin.Store.Database.Version`.
+
+**The decision.** When the store starts, before anything else opens the
+database, it reads the version that the database records
+(`storedVersion`), and decides (`versionStep`, pure):
+
+| The database | Without `--replace-old-database` | With it |
+| --- | --- | --- |
+| none, no version yet, or this version | kept | kept |
+| an older version | refused | replaced |
+| a newer version | refused | refused |
+
+A refused database is left as it was, and the store stops with what to
+do: remove it, point the store at a new data directory, or, for an older
+one, start with the setting. A database that a newer release wrote is
+never deleted. A conversion, once a release has one, is chosen in the
+same place, before the replacement: convert if a migration exists, else
+replace if the setting is on, else refuse.
+
+**Reading the version without opening the database.** The store opens
+its database with the column families of its own layout. RocksDB refuses
+a database that has families it is not given, such as the `mempool` of
+2.2.0, and an open adds the families that are missing. So the version is
+read with a read-only open of every family that RocksDB lists, whatever
+they are: nothing of the data is written. A read-only open of only some
+families deleted the table files of the others when it closed, in a test
+with RocksDB 11.1, which is why every family is opened.
+
+**The replacement.** It runs in `settleVersion` of
+`Haskoin.Store.Prepare`, after the marker of a bootstrap cut short has
+been handled:
+
+1. The store says in its log the version that it found, the one that it
+   runs on, and that it deletes the database and builds it again from the
+   node's files, which takes as long as a first start.
+2. It renames the folder `db` to `db-replaced`: one step of the file
+   system, after which no database is where a store opens one.
+3. It deletes `db-replaced`.
+4. It prepares as for an empty database: a bootstrap, during which
+   `/health` says what it does, and `rebuild` why.
+
+A store killed during step 3 leaves part of `db-replaced`, which no store
+opens, and the next start deletes it first. Killed before step 2, it
+leaves the old database whole, and the next start decides again. Killed
+during the bootstrap, it leaves the marker of the bootstrap, as any
+bootstrap cut short does.
+
+Only `db` goes: not the folder of the network, which holds the store's
+lock, not the data directory, not the node's files. The temporary files
+of a bootstrap exist only with its marker, which the start deletes first.
+
+**Nothing to do in Redis.** A store that prepares is no member of its
+fleet yet, and takes no turn. Once the bootstrap ends, it joins as a store
+that started on an empty data directory does. The keys of a fleet start
+with a prefix that names the way the fleet keeps its state
+(`cachePrefix`), not the version of a database.
 
 ## How it is tested
 
@@ -230,7 +283,9 @@ the header of `Haskoin.Store.Database.Version`.
 | --- | --- |
 | `Haskoin.Store.BlockFilesSpec` | On both chains, in a folder written as a node writes it, over several files: every block and its undo data come back. Eight threads read at once and share the descriptors. A folder that the test made read-only is read, and nothing in it changes: its names, and the sizes, the bytes and the times of its files. A folder that is gone is refused, and on Bitcoin one without its key; on Bitcoin a key of 5 bytes is refused and a key of its own is taken off; on Bitcoin Cash an `xor.dat` of any size is ignored and the files are read unmasked. A block that its file does not hold whole, a place a terabyte long and a negative offset give nothing, and the blocks before still read. An undo record with a byte changed, read against another parent, or cut inside its checksum is refused. A file that is not there throws. A walk reads the bytes of the disk, and a file made again under the same name, even when a read of a record kept the old one open; the files of each kind are listed in order. In a store, every block that it imports is served from its places, the same after a reorganisation, whose reverted block keeps its places. |
 | `Haskoin.Store.IntegrationSpec` (`blockFilesTest`) | Against a real node of each chain, after blocks that spend coins and a reorganisation of the tip: every block of the main chain has the place of the record that the node wrote for it, every one but the genesis block that of its undo record, which reads back with its checksum; the reverted block keeps its places; and the raw-block routes give what `getblock HASH 0` gives. |
-| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was; the folder is recorded for a new database, and a change of it is refused, untouched. |
+| `Haskoin.Store.Database.VersionSpec` | A database of another version is refused and left as it was; the decision for each case of version and setting, and what the refusal says; the version is read from a database of this layout with data in table files, which stay, and from one with the column families of 2.2.0, whose files do not change; the folder is recorded for a new database, and a change of it is refused, untouched. |
+| `Haskoin.Store.PrepareSpec` (`settleVersion`) | An older database is deleted with the setting and the lock of the folder stays; an older one without it, and a newer one with it or without, are refused and every file stays as it was, for the column families of 2.2.0 too; what a replacement killed in the middle left is deleted, and the old database left whole by a kill before the rename is decided again. |
+| `Haskoin.Store.StartSpec` (a database of an older version) | Against a real node: a database of an older version is refused without the setting, every file as it was; with it, the store bootstraps a new one, of the current version, to the node's best block, and every report of the preparation says why. |
 
 ## The benchmark
 

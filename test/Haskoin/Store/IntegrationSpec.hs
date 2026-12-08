@@ -192,7 +192,7 @@ import Haskoin.Store.Fleet.XPub (cacheHave, xpubId)
 import Haskoin.Store.BlockFiles (closeBlockReader, openNodeReader, readBlockBytes, readUndoData)
 import Haskoin.Store.Database.BlockIndex (getBlockFileVal)
 import Haskoin.Store.Database.Types (BlockFileVal (..))
-import Haskoin.Store.Integration.Image (podmanReady, testImage)
+import Haskoin.Store.Integration.Image (podmanReady, toolsImage)
 import Haskoin.Store.Integration.Node
 import Haskoin.Store.Integration.Temp (withRamDir)
 import Haskoin.Store.Integration.Wait (holdsWithin, pollWithin)
@@ -2069,10 +2069,9 @@ clientTest env = do
   -- whose regtest chain has not switched to one-minute blocks
   [b.maxAge | Check {detail = BlocksDetail b} <- health.checks]
     `shouldBe` [if env.kind == BitcoinCashNode then 8 * 3600 else 4 * 3600]
-  -- the store follows its node, linked by its RPC and its socket, and does
-  -- not run it
-  [(n.rpc, n.zmq, following n, n.embedded) | Check {detail = NodeDetail n} <- health.checks]
-    `shouldBe` [(True, True, True, False)]
+  -- the store follows its node, linked by its RPC and its socket
+  [(n.rpc, n.zmq, following n) | Check {detail = NodeDetail n} <- health.checks]
+    `shouldBe` [(True, True, True)]
   -- the mempool says how it stands in booleans
   [m.primed | Check {detail = MempoolDetail m} <- health.checks] `shouldSatisfy` ((== 1) . length)
   -- the database is in the check, with what RocksDB said at its last poll
@@ -2094,7 +2093,7 @@ clientTest env = do
 -- request that is not encrypted.
 --
 -- openssl makes the certificate and curl makes the requests, both in a
--- container of the test image ("Haskoin.Store.Integration.Image"), not
+-- container of the tools image ("Haskoin.Store.Integration.Image"), not
 -- from the machine: the server listens on a Unix socket of the folder of
 -- the pod, where the container reaches it, and curl is told not to mind
 -- who signed the certificate.
@@ -2125,14 +2124,14 @@ tlsTest env = withTestLogger $ \logger -> withPod (pod "tls" [tools]) {ready = [
       waitFor "the server to answer over HTTPS" ((== "200") <$> status "https")
       status "http" `shouldNotReturn` "200"
   where
-    -- the test image, idle until the test runs its programs; the socket
+    -- the tools image, idle until the test runs its programs; the socket
     -- of the server is in the folder of the pod, as a socket of the
     -- container would be. SELinux lets the tests connect to a socket that a
     -- container made, not a container connect to one that the tests made,
     -- so this container, which has no network and only reaches that
     -- socket, runs without its label.
     tools =
-      (container "tools" testImage)
+      (container "tools" toolsImage)
         { entrypoint = Just "sleep",
           command = ["infinity"],
           memory = Just "256m",

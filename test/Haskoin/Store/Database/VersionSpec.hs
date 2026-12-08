@@ -4,15 +4,23 @@ import Control.Exception (Exception (..))
 import Control.Monad (forM, forM_, replicateM_)
 import Data.ByteString qualified as B
 import Data.Either (isLeft)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, sort)
 import Data.Word (Word32)
-import Database.RocksDB (columnFamilies)
+import Database.RocksDB
+  ( Config (..),
+    columnFamilies,
+    flush,
+    put,
+    putCF,
+    withDBCF,
+  )
 import Database.RocksDB.Query (insert, retrieve)
 import Haskoin (btcRegTest)
 import Haskoin.Store.Database.Version
 import Data.Default (def)
 import Haskoin.Store.Database.Reader
   ( DatabaseReader (..),
+    withLayeredReader,
     columnFamilyConfig,
     mergeGuardFamily,
     tokenFamilyConfig,
@@ -24,7 +32,10 @@ import Haskoin.Store.Database.Types (BlockMode (..), BlockModeKey (..), VersionK
 import Test.QuickCheck (Gen, arbitrary, elements, forAll, listOf, oneof)
 import Haskoin.Store.Histories
 import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import System.Directory (createDirectory, getFileSize, getModificationTime, listDirectory)
+import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString)
+import Data.Time.Clock (UTCTime)
 import Test.Hspec
 
 spec :: Spec
@@ -47,7 +58,66 @@ spec = describe "the version of the database" $ do
           checkVersion (\_ -> return ()) db `shouldThrow` (== VersionRefused v)
           contents db `shouldReturn` stored
         displayException (VersionRefused v) `shouldSatisfy` \said ->
-          all (`isInfixOf` said) ["converts no database", "Remove the database folder", "--dir", "sync again"]
+          all (`isInfixOf` said) ["Nothing was changed", "remove the database folder", "--dir"]
+
+  describe "versionStep" $ do
+    it "keeps no database, one with no version yet and one of the current version, setting or not" $
+      forM_ [False, True] $ \replaceOld -> do
+        versionStep replaceOld Nothing `shouldBe` KeepDatabase
+        versionStep replaceOld (Just currentVersion) `shouldBe` KeepDatabase
+    it "replaces a database of an older version with --replace-old-database, and refuses it without" $
+      forM_ older $ \v -> do
+        versionStep True (Just v) `shouldBe` ReplaceDatabase v
+        versionStep False (Just v) `shouldBe` RefuseDatabase v
+    it "refuses a database of a newer version, setting or not" $
+      forM_ [(r, v) | r <- [False, True], v <- newer] $ \(replaceOld, v) ->
+        versionStep replaceOld (Just v) `shouldBe` RefuseDatabase v
+    it "says what to do: the setting for an older database, and that it never deletes a newer one" $ do
+      forM_ older $ \v ->
+        versionRefusal False v `shouldSatisfy` \said ->
+          all (`isInfixOf` said) ["older", "--replace-old-database", "REPLACE_OLD_DATABASE", "Nothing was changed"]
+      forM_ newer $ \v -> do
+        versionRefusal False v `shouldSatisfy` \said ->
+          "newer" `isInfixOf` said && not ("--replace-old-database" `isInfixOf` said)
+        versionRefusal True v `shouldSatisfy` \said ->
+          all (`isInfixOf` said) ["newer", "--replace-old-database", "never one that a newer release wrote"]
+
+  describe "storedVersion" $ do
+    it "finds none where there is no database, or an empty folder" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        storedVersion (dir </> "db") `shouldReturn` Nothing
+        createDirectory (dir </> "db")
+        storedVersion (dir </> "db") `shouldReturn` Nothing
+    it "reads the version of a database of the store's layout, and leaves its data, in table files too" $
+      forM_ [24, currentVersion, currentVersion + 1] $ \v ->
+        withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+          stored <- openLayered net dir $ \db -> do
+            insert db.db VersionKey v
+            startChain db
+            replicateM_ 3 (mine db [])
+            -- in table files, as the data of a store mostly is, and not
+            -- only in the log that RocksDB reads again at each open
+            flush db.db Nothing
+            forM_ (columnFamilies db.db) (flush db.db . Just)
+            contents db
+          storedVersion dir `shouldReturn` Just v
+          openLayered net dir contents `shouldReturn` stored
+    it "reads the version of a database of 2.2.0's column families, which the store cannot open" $
+      withSystemTempDirectory "haskoin-store-version-" $ \dir -> do
+        -- the families that 2.2.0 had and this layout has not, with a
+        -- record in one, and the version that 2.2.0 wrote
+        let old = [(n, def) | n <- ["mempool", "mempool-addr", "merge-operators"]]
+        withDBCF dir def {createIfMissing = True, createMissingColumnFamilies = True} old $ \db -> do
+          put db (encode VersionKey) (encode (24 :: Word32))
+          forM_ (take 1 (columnFamilies db)) $ \cf -> putCF db cf "a key" "a value"
+        was <- filesOf dir
+        storedVersion dir `shouldReturn` Just 24
+        -- the read changed no file of the data; RocksDB keeps its own log
+        -- of what it did in LOG, which it starts again at each open
+        now <- filesOf dir
+        withoutLog now `shouldBe` withoutLog was
+        withLayeredReader net 32 dir Nothing Nothing (\_ -> return ()) `shouldThrow` \e ->
+          "mempool" `isInfixOf` ioeGetErrorString e
 
   describe "the mode of the block files" $ do
     it "is written for a new database, and accepted when it is the same" $
@@ -102,6 +172,9 @@ spec = describe "the version of the database" $ do
       openVersion26 dir `shouldThrow` \e -> mergeGuardFamily `isInfixOf` ioeGetErrorString e
       openLayered net dir contents `shouldReturn` written
   where
+    older = [1, 18, 24, 30, currentVersion - 1]
+    newer = [currentVersion + 1, currentVersion + 7, maxBound]
+    withoutLog = filter (not . ("LOG" `isPrefixOf`) . fst)
     -- the column families as a store of version 26 opened them
     openVersion26 dir =
       withReader v26 (\_ -> return ()) net 32 dir Nothing Nothing $ \_ ->
@@ -117,3 +190,13 @@ spec = describe "the version of the database" $ do
     mode = SharedFilesMode <$> path <*> path
     path = listOf (oneof [elements "/abc é_-", arbitrary])
     contents db = forM (columnFamilies db.db) (dump db)
+
+-- | The files of a folder, not under it, with their sizes and times of
+-- change, by name.
+filesOf :: FilePath -> IO [(FilePath, (Integer, UTCTime))]
+filesOf dir = do
+  names <- sort <$> listDirectory dir
+  forM names $ \n -> do
+    size <- getFileSize (dir </> n)
+    time <- getModificationTime (dir </> n)
+    return (n, (size, time))

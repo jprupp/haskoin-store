@@ -73,7 +73,7 @@ import Data.Text qualified as T
 import Data.Word (Word64)
 import Haskoin (Network, bchRegTest, btcRegTest)
 import Haskoin.Store.Exception (tryAny)
-import Haskoin.Store.Integration.Image (bchnBin, coreBin, testImage)
+import Haskoin.Store.Integration.Image (bchnImage, coreImage)
 import Haskoin.Store.Integration.Wait (pollWithin)
 import Haskoin.Store.Node.Rpc (followMethods)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -170,8 +170,7 @@ followOf n =
     { rpc = n.rpcConfig,
       zmq = Just (zmqOf n),
       configFile = Nothing,
-      blocks = Just n.blocks,
-      embedded = False
+      blocks = Just n.blocks
     }
 
 -- | 'followOf', with the node's block files read in another folder.
@@ -231,13 +230,19 @@ nodeNetwork BitcoinCashNode = bchRegTest
 dataFolder :: Int -> FilePath
 dataFolder i = "chain" <> suffix i
 
--- | Container of a regtest node, from the test image
+-- | Container of a regtest node, from the node's image of the repository
 -- ("Haskoin.Store.Integration.Image"): its data directory is in the folder
 -- of its pod, where the tests read its block files (@blocks@), it may use
 -- 1 GiB of memory, and its caches and mempool are kept small. A shell
 -- makes the data directory, which the nodes do not make themselves, and
--- gives way to the node, which is then the first process of the
--- container and takes the signals sent to it.
+-- gives way to the image's @bitcoind@, which is then the first process of
+-- the container and takes the signals sent to it.
+--
+-- It runs as root of its container, not as the image's user @bitcoin@:
+-- rootless, that root is the user of the tests on the machine, who must
+-- read the block files, which the node writes readable by their owner
+-- alone. A container of a pod cannot be given @--userns=keep-id@, which
+-- would map the image's user to the tests' user.
 -- Its RPC and peer-to-peer ports are bridged to the sockets @rpc@ and
 -- @p2p@ of its pod: neither node listens on a Unix socket for those. It
 -- publishes over ZeroMQ on the socket @zmq@ of its pod, which it makes
@@ -262,13 +267,17 @@ nodeContainerAt i kind =
         )
           <> (if i == 0 then "" else "-" <> show i)
       )
-      testImage
+      ( case kind of
+          BitcoinCore -> coreImage
+          BitcoinCashNode -> bchnImage
+      )
   )
     { entrypoint = Just "/bin/sh",
       memory = Just "1g",
+      options = ["--user", "0:0"],
       command =
         [ "-c",
-          "mkdir -p " <> dataDir <> " && exec " <> bin <> " \"$@\"",
+          "mkdir -p " <> dataDir <> " && exec bitcoind \"$@\"",
           "node",
           "-regtest",
           "-datadir=" <> dataDir,
@@ -319,9 +328,6 @@ nodeContainerAt i kind =
         ]
     }
   where
-    bin = case kind of
-      BitcoinCore -> coreBin
-      BitcoinCashNode -> bchnBin
     dataDir = socketFolder </> dataFolder i
     rpcPort = 18443 + 10 * i
     p2pPort = 18444 + 10 * i

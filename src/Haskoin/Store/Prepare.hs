@@ -28,7 +28,7 @@
 -- * __The database has data__ (a best block): the store follows its node.
 -- * __The database is empty and the node is in its initial block
 --   download__: the store waits for the download to end. It is the case of
---   the store's own node, which starts with nothing.
+--   a node that starts with nothing.
 -- * __The database is empty, and the node has the genesis block alone__:
 --   the bootstrap would build nothing, and the store follows from the
 --   genesis block.
@@ -49,6 +49,29 @@
 -- before it starts and deletes it at its end ('bootstrapMarker'). At the
 -- next start, the marker makes the store delete its database and its
 -- temporary files, and prepare again: a bootstrap, on its own.
+--
+-- = A database of another version
+--
+-- Before it looks at the data, the store reads the version of its
+-- database and decides what to do with it ('settleVersion', with the
+-- decision of "Haskoin.Store.Database.Version"): keep it, refuse it and
+-- stop, or, for one of an older version with @--replace-old-database@,
+-- delete it and prepare as for an empty database, which is a bootstrap.
+-- Every report of the preparation then says why the database is built
+-- again, as for a bootstrap that did not end.
+--
+-- The deletion is safe against a crash. The store first renames the
+-- folder of the database (@db@) to @db-replaced@, which is one step of
+-- the file system: after it, there is no database under the name that a
+-- store opens. It then deletes @db-replaced@. A store killed in the
+-- middle leaves part of @db-replaced@, which no store opens, and the next
+-- start deletes it before anything else; killed before the rename, it
+-- leaves the old database whole, and the next start decides again.
+--
+-- Nothing else is deleted: not the folder of the network, which holds the
+-- store's lock, not the data directory, not the node's files. The
+-- temporary files of a bootstrap exist only with its marker, which the
+-- start has handled just before.
 --
 -- = The wait, by events
 --
@@ -89,6 +112,10 @@ module Haskoin.Store.Prepare
     -- * The marker
     bootstrapMarker,
     clearMarked,
+
+    -- * The version
+    settleVersion,
+    replacedFolder,
   )
 where
 
@@ -96,7 +123,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
 import Control.Exception (Exception (..), throwIO, try)
-import Control.Monad (forever, void)
+import Control.Monad (forever, void, when)
 import Data.Foldable (find)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
@@ -116,10 +143,17 @@ import Haskoin.Store.Common (StoreRead (..))
 import Haskoin.Store.Data (PreparationHealth (..), PreparePhase (..))
 import Haskoin.Store.Database.Query.Pooled (chainRead)
 import Haskoin.Store.Database.Reader (withLayeredReader)
+import Haskoin.Store.Database.Version
+  ( VersionStep (..),
+    currentVersion,
+    storedVersion,
+    versionRefusal,
+    versionStep,
+  )
 import Haskoin.Store.Log (Logger, logInfo, logWarn)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Node.Topics (Subscriptions (..), discoverSubscriptions)
-import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly)
+import System.Directory (doesDirectoryExist, doesFileExist, removeFile, removePathForcibly, renameDirectory)
 import System.FilePath ((</>))
 
 -- | Whether the database of a store holds anything.
@@ -207,6 +241,9 @@ data PrepareConfig = PrepareConfig
     cached :: !Bool,
     -- | the wait between two calls while the node does not answer
     rpcWait :: !Int,
+    -- | whether to delete a database of an older version and build it
+    -- again (@--replace-old-database@), rather than refuse it
+    replaceOld :: !Bool,
     logger :: !Logger,
     -- | told each change of what the store does
     report :: !(PreparationHealth -> IO ())
@@ -248,15 +285,60 @@ clearMarked logger folder = do
       removeFile marker
       pure [why]
 
+-- | Where a database being replaced is while it is deleted, in the folder
+-- of a network: see the head of the module.
+replacedFolder :: FilePath -> FilePath
+replacedFolder folder = folder </> "db-replaced"
+
+-- | Decide what to do with the database in the folder of a network by its
+-- version, given @--replace-old-database@, and do it: see the head of the
+-- module. First delete what a replacement cut short left. Gives why the
+-- database is built again, if it is replaced; throws t'PrepareFailed',
+-- having changed nothing, if it is refused.
+settleVersion :: Logger -> Bool -> FilePath -> IO [Text]
+settleVersion logger replaceOld folder = do
+  let dir = folder </> "db"
+      aside = replacedFolder folder
+  left <- doesDirectoryExist aside
+  when left $ do
+    logWarn logger "A database that was being replaced was not wholly deleted: the store deletes the rest"
+    removePathForcibly aside
+  found <- storedVersion dir
+  case versionStep replaceOld found of
+    KeepDatabase -> pure []
+    RefuseDatabase v -> throwIO (PrepareFailed (T.pack (versionRefusal replaceOld v)))
+    ReplaceDatabase v -> do
+      let why =
+            T.unwords
+              [ "The database was of version",
+                T.pack (show v) <> ",",
+                "older than version",
+                T.pack (show currentVersion),
+                "that this store runs on, and --replace-old-database is on"
+              ]
+      logWarn logger . T.unwords $
+        [ why <> ":",
+          "the store deletes the database and builds it again from the node's files,",
+          "which takes as long as a first start"
+        ]
+      -- one step, after which no store opens it; then the deletion
+      renameDirectory dir aside
+      removePathForcibly aside
+      pure [why]
+
 -- | Make the database of the store ready to follow its node: nothing when
 -- it has data; otherwise wait for the node's download to end, then build
--- it by the bootstrap or follow from the genesis block. Throws
--- t'PrepareFailed', with what to do.
+-- it by the bootstrap or follow from the genesis block. Before that, a
+-- database of another version is kept, refused or replaced
+-- ('settleVersion'). Throws t'PrepareFailed', with what to do.
 prepare :: PrepareConfig -> IO ()
 prepare cfg = do
   -- why the database is built again, which every report of the
-  -- preparation says
-  again <- clearMarked cfg.logger cfg.folder
+  -- preparation says: the marker first, which deletes the database of a
+  -- bootstrap cut short whatever its version
+  marked <- clearMarked cfg.logger cfg.folder
+  replaced <- settleVersion cfg.logger cfg.replaceOld cfg.folder
+  let again = marked <> replaced
   let rebuild = case again of
         [] -> Nothing
         whys -> Just (T.intercalate "; " whys)
@@ -264,7 +346,7 @@ prepare cfg = do
     HasData -> logInfo cfg.logger "The database has data: the store follows its node from its best block"
     EmptyDatabase -> do
       logInfo cfg.logger "The database is empty: the store asks its node whether it has the chain"
-      cfg.report (preparing cfg rebuild PrepareAsking)
+      cfg.report (preparing rebuild PrepareAsking)
       endpoint <- hashBlockAt cfg rebuild
       fresh <- newTVarIO True
       withAsync (hear endpoint fresh) $ \_ -> decide rebuild fresh
@@ -288,7 +370,6 @@ prepare cfg = do
               said phase =
                 PreparationHealth
                   { phase,
-                    embedded = cfg.node.embedded,
                     rpc = True,
                     synced = not info.initialBlockDownload,
                     headers = Just info.headers,
@@ -317,7 +398,7 @@ prepare cfg = do
                 ]
             Bootstrap -> build (said PrepareBootstrap)
     notAnswering rebuild fresh why = do
-      cfg.report (unanswered cfg rebuild why)
+      cfg.report (unanswered rebuild why)
       threadDelay cfg.rpcWait
       atomically (writeTVar fresh True)
       decide rebuild fresh
@@ -384,17 +465,16 @@ hashBlockAt cfg rebuild = case cfg.node.zmq of
       Just (endpoint, _) -> pure endpoint
       Nothing -> throwIO (PrepareFailed "The node publishes no hashblock over ZeroMQ, which the store needs")
     again why = do
-      cfg.report (unanswered cfg rebuild why)
+      cfg.report (unanswered rebuild why)
       threadDelay cfg.rpcWait
       hashBlockAt cfg rebuild
 
 -- | What the store says in a phase before its node has answered, with why
 -- the database is built again, if it is.
-preparing :: PrepareConfig -> Maybe Text -> PreparePhase -> PreparationHealth
-preparing cfg rebuild phase =
+preparing :: Maybe Text -> PreparePhase -> PreparationHealth
+preparing rebuild phase =
   PreparationHealth
     { phase,
-      embedded = cfg.node.embedded,
       rpc = False,
       synced = False,
       headers = Nothing,
@@ -406,8 +486,8 @@ preparing cfg rebuild phase =
     }
 
 -- | What the store says while its node does not answer its RPC, and why.
-unanswered :: PrepareConfig -> Maybe Text -> Text -> PreparationHealth
-unanswered cfg rebuild why = (preparing cfg rebuild PrepareWaitingForNode) {problem = Just why}
+unanswered :: Maybe Text -> Text -> PreparationHealth
+unanswered rebuild why = (preparing rebuild PrepareWaitingForNode) {problem = Just why}
 
 -- | What the store says at a step of the bootstrap.
 stepped :: PreparationHealth -> Text -> PreparationHealth

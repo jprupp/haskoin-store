@@ -6,16 +6,16 @@
 -- Stability   : experimental
 -- Portability : POSIX
 --
--- The start of a store with Podman ("Haskoin.Store.Start"): its own node
--- and Valkey when nothing runs, the user's node found where its
--- @bitcoin-cli@ finds it, the Redis on the default port, a store killed
--- and started again, and two stores on one folder. Each example has a home
--- of its own, so that the machine's own node and Redis are never found:
--- the user's node of an example runs in a container, with its data
--- directory, its configuration and its ZeroMQ sockets at the same paths
--- inside as on this machine, and its RPC published on a free port of
--- @127.0.0.1@, as a node installed on the machine has them. The Redis of
--- an example is looked for on a port of its own.
+-- The start of a store ("Haskoin.Store.Start"): the user's node found
+-- where its @bitcoin-cli@ finds it, the Redis on the default port, two
+-- stores on one folder, and the refusals when no node or no Redis runs.
+-- Each example has a home of its own, so that the machine's own node and
+-- Redis are never found: the user's node of an example runs in a
+-- container of podman-test, with its data directory, its configuration
+-- and its ZeroMQ sockets at the same paths inside as on this machine, and
+-- its RPC published on a port of @127.0.0.1@, as a node installed on the
+-- machine has them. The Redis of an example is looked for on a port of
+-- its own.
 --
 -- The decisions themselves are tested whole, without Podman, in
 -- "Haskoin.Store.ResolveSpec".
@@ -42,10 +42,20 @@ import Haskoin.Store.Data
 import Haskoin.Store.Prepare
   ( DatabaseState (..),
     PrepareConfig (..),
+    PrepareFailed (..),
     bootstrapMarker,
     databaseState,
     prepare,
+    replacedFolder,
   )
+import Database.RocksDB (get, put)
+import Database.RocksDB.Query (insert)
+import Haskoin.Store.Common (StoreRead (..))
+import Haskoin.Store.Database.Query.Pooled (chainRead)
+import Haskoin.Store.Database.Reader (DatabaseReader (..), withLayeredReader)
+import Haskoin.Store.Database.Types (VersionKey (..))
+import Haskoin.Store.Database.Version (currentVersion, storedVersion, versionRefusal)
+import Haskoin.Store.Histories (allFamilies)
 import Haskoin.Store.Web.Preparing (PreparingWeb (..), servePreparing)
 import Network.HTTP.Client (defaultManagerSettings, httpLbs, newManager, parseRequest, responseBody, responseStatus)
 import Network.HTTP.Types (status200, statusCode)
@@ -53,8 +63,8 @@ import Network.Wai (responseLBS)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket)
 import Control.Exception (bracket, finally, try)
 import Control.Monad (forM, forM_, forever, unless, void)
+import Data.Either (isRight)
 import Data.Aeson (Value (..))
-import Data.ByteString qualified as B
 import Data.ByteString.Char8 qualified as C
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (fromJust)
@@ -73,23 +83,9 @@ import Haskoin
 import Haskoin.Bitcoind.Local (Environment (..), Platform (..))
 import Haskoin.Bitcoind.Rpc (NodeKind (..), RpcConfig, call, describeRpcError, rawMethod)
 import Haskoin.Store (Store (..), StoreConfig (..), withStore)
-import Haskoin.Store.Container
-  ( Launch (..),
-    Podman (..),
-    awaitExit,
-    containerName,
-    label,
-    launch,
-    podmanRun,
-    podmanStatus,
-    release,
-  )
-import Haskoin.Store.Container.Image (ensureImage, nodeDaemon, nodeRecipe, releaseOf)
-import Haskoin.Store.Container.Image qualified as Image
-import Haskoin.Store.Container.Node (parsePeer)
-import Haskoin.Store.Container.Valkey (Valkey (..), ValkeyConfig (..), withValkey)
 import Haskoin.Store.Database.Query qualified as Q
-import Haskoin.Store.Integration.Image (podmanProgram, podmanReady)
+import Haskoin.Store.Integration.Image (bchnImage, coreImage, podmanReady)
+import Haskoin.Store.Integration.Valkey (redisContainer, redisURL)
 import Haskoin.Store.Integration.Temp (withSocketDirectory)
 import Haskoin.Store.Integration.Wait (holdsWithin)
 import Haskoin.Store.IntegrationSpec (Server (..), baseConfig, getJSON, listening, webConfig, withTestLog)
@@ -98,9 +94,7 @@ import Haskoin.Store.Log (Logger)
 import Haskoin.Store.Manager.Config (FollowNode (..))
 import Haskoin.Store.Manager.Config qualified as Manager
 import Haskoin.Store.Node.Rpc (parseRpcUrl)
-import Haskoin.Bitcoind.Config (NodeNetwork)
-import Haskoin.Store.Container.Node (Peer)
-import Haskoin.Store.Resolve (Given (..), nodeNetworkFor)
+import Haskoin.Store.Resolve (Given (..), podSection)
 import Haskoin.Store.Start (StartConfig (..), Started (..), StoreLocked (..), withStart)
 import Haskoin.Store.Startup (StartupError (..))
 import Network.Socket
@@ -126,42 +120,33 @@ import System.Directory
     getModificationTime,
     listDirectory,
   )
-import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
-import System.FilePath ((</>))
-import System.IO (BufferMode (..), hFlush, hGetLine, hSetBuffering, stdout)
-import System.Posix.Signals (sigKILL, signalProcess)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, waitForProcess)
+import System.FilePath (takeFileName, (</>))
 import Test.Hspec
+import Test.Podman qualified as Podman (Address (..))
+import Test.Podman
+  ( ContainerSpec (..),
+    Endpoint (..),
+    PodSpec (..),
+    address,
+    container,
+    pod,
+    withContainer,
+    withPod,
+  )
 
 spec :: Spec
 spec = do
-  role <- runIO (lookupEnv ownerVariable)
-  case role of
-    Just dir -> describe "start-owner-role" (it "holds a store's containers until it is killed" (ownerRole dir))
-    Nothing -> do
-      usable <- runIO podmanReady
-      case usable of
-        Left why -> it "starts what a store needs" (pendingWith why)
-        Right () -> aroundAll (\act -> podmanProgram >>= act . Podman) everything
+  describe "a store with no node and no Redis" $
+    it "does not start, and says what is missing and what to set" nothingRuns
+  usable <- runIO podmanReady
+  case usable of
+    Left why -> it "finds what a store needs" (pendingWith why)
+    Right () -> everything
 
--- | The variable that makes this program the store of the example of a
--- store killed: the folder of the store.
-ownerVariable :: String
-ownerVariable = "HASKOIN_START_OWNER"
-
-everything :: SpecWith Podman
+everything :: Spec
 everything = do
   -- each in a group of its own, so that each runs in a process of its own
   -- (@slow-specs@)
-  -- on one chain: what the store makes differently of the container of
-  -- Bitcoin Cash Node is tested in "Haskoin.Store.ContainerSpec", and how
-  -- it finds and follows that node by "the user's BitcoinCashNode"
-  describe ("the store's own node of " <> btcRegTest.name) $
-    it "runs, with its own Valkey, when nothing runs, publishes its peer port, and is followed" (ownNode btcRegTest)
-  describe "the store's own node with --peer" $
-    it "connects to those peers alone and publishes no port" ownPeers
-  describe "a store killed" $
-    it "leaves containers that the next start replaces" killed
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("the user's " <> show kind) $
       it "is found where bitcoin-cli finds it, decides the network, and is followed" (found kind)
@@ -169,121 +154,62 @@ everything = do
     it "is refused, with the lines to add to its configuration" noZmq
   describe "the user's node with its topics on two addresses" $
     it "is followed at both" twoAddresses
-  describe "the user's node with --peer, and the Redis on the default port" $
-    it "refuses the peers, takes that Redis, and starts no container" foreignAndRedis
-  describe "an empty store of its own node" $
+  describe "the user's node and the Redis on the default port" $
+    it "takes that Redis, or refuses to start when none answers there" defaultRedis
+  describe "an empty store of a node in its initial download" $
     it "waits for the node's initial download, says so on /health, and then follows" waitsForDownload
   forM_ [BitcoinCore, BitcoinCashNode] $ \kind ->
     describe ("an empty store of the user's " <> show kind <> " with its index of coin statistics") $
       it "builds its database by the bootstrap, as a store that followed from the genesis block" (bootstrapped kind)
   describe "a store whose database has data" $
-    it "follows on from it, block by block, however far behind its node is" (hasData)
+    it "follows on from it, block by block, however far behind its node is" hasData
+  describe "a store whose database is of an older version" $
+    it "refuses it untouched, and with --replace-old-database builds it again from the node's files" olderDatabase
 
 -------------------------------------------------------------------------------
--- The store's own node
+-- Nothing to follow
 -------------------------------------------------------------------------------
 
-ownNode :: Network -> Podman -> IO ()
-ownNode net p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \redisPort -> do
-  p2p <- freePort
-  let cfg = (startConfig logger dir redisPort) {given = asking (nodeNetworkFor net) [], p2pPort = Just p2p}
-      folder = dir </> "store" </> net.name
-  cleaning p folder $ do
-    withStart cfg $ \started -> do
-      started.network.name `shouldBe` net.name
-      started.folder `shouldBe` folder
-      started.follow.embedded `shouldBe` True
-      started.redis `shouldSatisfy` isPrefixOf "unix:"
-      ports <- podmanRun p ["port", containerName "node" (folder </> "node")] >>= orFail
-      ports `shouldSatisfy` isInfixOf (":" <> show p2p)
-      -- a second store on the folder stops before it starts anything
-      second <- try (withStart cfg (\_ -> return ()))
-      either (\(StoreLocked d) -> d) (const "started") second `shouldBe` folder
-      follows logger net started
-    -- the store stopped its containers
-    leftOf p folder `shouldReturn` []
-
-ownPeers :: Podman -> IO ()
-ownPeers p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \redisPort -> do
-  peer <- either (fail . show) return (parsePeer "192.0.2.1:18444")
-  let cfg = (startConfig logger dir redisPort) {given = asking (nodeNetworkFor btcRegTest) [peer]}
-      folder = dir </> "store" </> btcRegTest.name
-  cleaning p folder $ withStart cfg $ \started -> do
-    podmanRun p ["port", containerName "node" (folder </> "node")] `shouldReturn` Right ""
-    -- the node is told to connect to the peer alone
-    args <- podmanRun p ["inspect", "--format", "{{.Args}}", containerName "node" (folder </> "node")] >>= orFail
-    args `shouldSatisfy` isInfixOf "-connect=192.0.2.1:18444"
-    started.follow.embedded `shouldBe` True
-
--- | A store killed with @SIGKILL@, in a process of its own; the next start
--- on its folder waits for its containers to stop, and replaces them.
-killed :: Podman -> IO ()
-killed p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \redisPort -> do
-  exe <- getExecutablePath
-  environment <- getEnvironment
-  let folder = dir </> "store" </> btcRegTest.name
-      child =
-        (proc exe ["--match", "start-owner-role"])
-          { env = Just ((ownerVariable, dir) : environment),
-            std_out = CreatePipe,
-            close_fds = True
-          }
-  cleaning p folder $ do
-    (_, Just out, _, ph) <- createProcess child
-    hSetBuffering out LineBuffering
-    let awaitReady = hGetLine out >>= \l -> if l == "READY" then return () else awaitReady
-    awaitReady
-    getPid ph >>= maybe (fail "the store has no pid") (signalProcess sigKILL)
-    _ <- waitForProcess ph
-    withStart (killedConfig logger dir redisPort) $ \started -> do
-      started.follow.embedded `shouldBe` True
-      logText <- B.readFile (folder </> "node" </> "regtest" </> "debug.log")
-      -- the node of the killed store stopped cleanly before this one started
-      "Shutdown done" `B.isInfixOf` logText `shouldBe` True
-      follows logger btcRegTest started
-
--- | The store of 'killed', with no published port.
-killedConfig :: Logger -> FilePath -> Int -> StartConfig
-killedConfig logger dir redisPort =
-  (startConfig logger dir redisPort)
-    { given = asking (nodeNetworkFor btcRegTest) (either (error . show) pure (parsePeer "192.0.2.1"))
-    }
-
--- | The killed store: start, say so, and wait to be killed.
-ownerRole :: FilePath -> IO ()
-ownerRole dir = withTestLog $ \logger _ -> withClosedPort $ \redisPort ->
-  withStart (killedConfig logger dir redisPort) $ \_ -> do
-    hSetBuffering stdout LineBuffering
-    putStrLn "READY"
-    hFlush stdout
-    forever (void getLine)
+-- | No node runs in the example's home, and nothing listens on its port
+-- of Redis: the store does not start, and its error names what it looked
+-- for, the setting to give, and the section of the README of the pod.
+nothingRuns :: IO ()
+nothingRuns = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \redisPort ->
+  try (withStart (startConfig logger dir redisPort) (\_ -> return ())) >>= \case
+    Left (StartupError why) -> do
+      why `shouldSatisfy` T.isInfixOf "none runs where bitcoin-cli would find it"
+      why `shouldSatisfy` T.isInfixOf "--node-rpc (or NODE_RPC)"
+      why `shouldSatisfy` T.isInfixOf podSection
+    Right () -> expectationFailure "The store started with no node"
 
 -------------------------------------------------------------------------------
 -- The user's node
 -------------------------------------------------------------------------------
 
-found :: NodeKind -> Podman -> IO ()
-found kind p = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNode p dir kind (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkeyIn p dir $ \url -> do
+found :: NodeKind -> IO ()
+found kind = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNode dir kind (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
+    withValkey $ \url -> do
       let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
           net = regtestOf kind
           folder = dir </> "store" </> net.name
       withStart cfg $ \started -> do
         -- no --net: the node decides
         started.network.name `shouldBe` net.name
-        started.follow.embedded `shouldBe` False
+        started.folder `shouldBe` folder
         started.follow.zmq `shouldBe` Nothing
         started.follow.blocks `shouldBe` Just (dir </> "home" </> ".bitcoin" </> "regtest" </> "blocks")
+        -- a second store on the folder stops before it looks for Redis
+        second <- try (withStart cfg (\_ -> return ()))
+        either (\(StoreLocked d) -> d) (const "started") second `shouldBe` folder
         follows logger net started
         _ <- mine rpc net
         return ()
-      leftOf p folder `shouldReturn` []
 
-noZmq :: Podman -> IO ()
-noZmq p = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNode p dir BitcoinCore [] $ \_ ->
-    withValkeyIn p dir $ \url ->
+noZmq :: IO ()
+noZmq = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNode dir BitcoinCore [] $ \_ ->
+    withValkey $ \url ->
       withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started ->
         try (withStore (storeOf logger started) (\_ -> return ())) >>= \case
           Left (StartupError why) -> do
@@ -291,55 +217,53 @@ noZmq p = withDir $ \dir -> withTestLog $ \logger _ ->
             T.unpack why `shouldSatisfy` isInfixOf "zmqpubsequence="
           Right () -> expectationFailure "The store followed a node that publishes nothing"
 
-twoAddresses :: Podman -> IO ()
-twoAddresses p = withDir $ \dir -> withTestLog $ \logger _ -> do
+twoAddresses :: IO ()
+twoAddresses = withDir $ \dir -> withTestLog $ \logger _ -> do
   let a = dir </> "z" </> "a.sock"
       b = dir </> "z" </> "b.sock"
       lines' = [("hashblock", a), ("hashtx", b), ("sequence", b)]
-  withUserNode p dir BitcoinCore lines' $ \_ ->
-    withValkeyIn p dir $ \url ->
+  withUserNode dir BitcoinCore lines' $ \_ ->
+    withValkey $ \url ->
       withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started ->
         follows logger btcRegTest started
 
-foreignAndRedis :: Podman -> IO ()
-foreignAndRedis p = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNode p dir BitcoinCashNode (allAt BitcoinCashNode (dir </> "z" </> "zmq.sock")) $ \_ ->
-    withFakeRedis $ \redisPort -> do
-      peer <- either (fail . show) return (parsePeer "192.0.2.1")
-      let cfg = startConfig logger dir redisPort
-          folder = dir </> "store" </> bchRegTest.name
-      try (withStart cfg {given = asking Nothing [peer]} (\_ -> return ())) >>= \case
-        Left (StartupError why) -> do
-          T.unpack why `shouldSatisfy` isInfixOf "--peer (or PEERS) is for the store's own node"
-          T.unpack why `shouldSatisfy` isInfixOf "the node that it found"
-        Right () -> expectationFailure "The store took --peer with the user's node"
-      withStart cfg $ \started -> do
+-- | The user's node, found, and a Redis looked for on the default port:
+-- something that answers @+PONG@ there is taken; with nothing there, the
+-- store does not start, and says what to set.
+defaultRedis :: IO ()
+defaultRedis = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNode dir BitcoinCashNode (allAt BitcoinCashNode (dir </> "z" </> "zmq.sock")) $ \_ -> do
+    withFakeRedis $ \redisPort ->
+      withStart (startConfig logger dir redisPort) $ \started -> do
         started.redis `shouldBe` "redis://127.0.0.1:" <> show redisPort
         started.network.name `shouldBe` bchRegTest.name
-      leftOf p folder `shouldReturn` []
+    withClosedPort $ \redisPort ->
+      try (withStart (startConfig logger dir redisPort) (\_ -> return ())) >>= \case
+        Left (StartupError why) -> do
+          why `shouldSatisfy` T.isInfixOf ("none answers on port " <> T.pack (show redisPort))
+          why `shouldSatisfy` T.isInfixOf "--redis-url (or REDIS_URL)"
+          why `shouldSatisfy` T.isInfixOf podSection
+        Right () -> expectationFailure "The store started with no Redis"
 
 -------------------------------------------------------------------------------
 -- An empty store ("Haskoin.Store.Prepare")
 -------------------------------------------------------------------------------
 
--- | The store's own regtest node starts with its genesis block alone, in
--- its initial download: the store waits, and @\/health@ says so (503,
--- @synced@ false, what it waits for). A block ends the download, and the
--- store bootstraps its chain of one block with the node's index of coin
--- statistics, then follows the node from there. The socket of the server
--- that said so is the store's web server's after it.
-waitsForDownload :: Podman -> IO ()
-waitsForDownload p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort $ \redisPort -> do
-  let cfg = (startConfig logger dir redisPort) {given = asking (nodeNetworkFor btcRegTest) []}
-      folder = dir </> "store" </> btcRegTest.name
-  cleaning p folder $ withStart cfg $ \started -> do
-    args <- podmanRun p ["inspect", "--format", "{{.Args}}", containerName "node" (folder </> "node")] >>= orFail
-    args `shouldSatisfy` isInfixOf "-coinstatsindex=1"
+-- | The user's regtest node, with its index of coin statistics, starts
+-- with its genesis block alone, in its initial download: the store waits,
+-- and @\/health@ says so (503, @synced@ false, what it waits for). A block
+-- ends the download, and the store bootstraps its chain of one block with
+-- the node's index, then follows the node from there. The socket of the
+-- server that said so is the store's web server's after it.
+waitsForDownload :: IO ()
+waitsForDownload = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \_ ->
+    withValkey $ \url -> withStart (startConfig logger dir 1) {redisUrl = Just (T.pack url)} $ \started -> do
+    let folder = dir </> "store" </> btcRegTest.name
     state <-
       newTVarIO
         PreparationHealth
           { phase = PrepareStarting,
-            embedded = True,
             rpc = False,
             synced = False,
             headers = Nothing,
@@ -367,8 +291,8 @@ waitsForDownload p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort
           code `shouldBe` 503
           health :: Health <- either fail return (A.eitherDecode body)
           health.ok `shouldBe` False
-          [(d.phase, d.synced, d.embedded) | Check {detail = PreparationDetail d} <- health.checks]
-            `shouldBe` [(PrepareWaitingForDownload, False, True)]
+          [(d.phase, d.synced) | Check {detail = PreparationDetail d} <- health.checks]
+            `shouldBe` [(PrepareWaitingForDownload, False)]
           health.text `shouldSatisfy` T.isInfixOf "initial block download"
           (code', body') <- get "/block/best"
           (code', A.decode body') `shouldBe` (503, Just (A.toJSON BehindFleet))
@@ -391,10 +315,10 @@ waitsForDownload p = withDir $ \dir -> withTestLog $ \logger _ -> withClosedPort
 
 -- | A store that followed its node's short chain, stopped while the node
 -- found 150 blocks more: started again, it catches up block by block.
-hasData :: Podman -> IO ()
-hasData p = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNodeWith p dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkeyIn p dir $ \url -> do
+hasData :: IO ()
+hasData = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \rpc ->
+    withValkey $ \url -> do
       let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
           folder = dir </> "store" </> btcRegTest.name
       -- a block ends the node's initial download: its genesis block alone
@@ -411,6 +335,49 @@ hasData p = withDir $ \dir -> withTestLog $ \logger _ ->
         readIORef reports `shouldReturn` []
         withStore (storeOf logger started) (`waitBest` tip)
 
+-- | A store whose database a release of an older version wrote: without
+-- @--replace-old-database@ it refuses the database, and no file of it
+-- changes; with it, the store deletes the database and builds it again by
+-- the bootstrap, to the node's best block, and says why on each report of
+-- the preparation (what @\/health@ serves). The old database is made by a
+-- bootstrap of this store, with an older version written over its own and
+-- a key that only it has.
+olderDatabase :: IO ()
+olderDatabase = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNodeWith dir BitcoinCore ["coinstatsindex=1"] (allAt BitcoinCore (dir </> "z" </> "zmq.sock")) $ \rpc ->
+    withValkey $ \url -> do
+      let cfg = (startConfig logger dir 1) {redisUrl = Just (T.pack url)}
+          folder = dir </> "store" </> btcRegTest.name
+          db = folder </> "db"
+          old = currentVersion - 1
+          oldKey = C.pack "left by the older version"
+          opened :: (DatabaseReader -> IO a) -> IO a
+          opened = withLayeredReader btcRegTest 32 db Nothing Nothing
+      _ <- mine rpc btcRegTest
+      withStart cfg $ \started -> prepare (prepareConfig logger started (\_ -> return ()))
+      stored <- opened $ \r -> insert r.db VersionKey old >> put r.db oldKey oldKey >> allFamilies r
+      tip <- mineMany rpc btcRegTest 5
+      was <- filesOf folder
+      withStart cfg $ \started ->
+        prepare (prepareConfig logger started (\_ -> return ())) `shouldThrow` \(PrepareFailed why) ->
+          T.pack (versionRefusal False old) == why
+      -- every file as it was, but RocksDB's own log of what it did, LOG,
+      -- which it starts again at each open
+      let kept = filter (not . ("LOG" `isPrefixOf`) . takeFileName . fst)
+      (kept <$> filesOf folder) `shouldReturn` kept was
+      opened allFamilies `shouldReturn` stored
+      withStart cfg $ \started -> do
+        reports <- newIORef []
+        prepare (prepareConfig logger started (\r -> modifyIORef' reports (r :))) {replaceOld = True}
+        said <- readIORef reports
+        map (.phase) said `shouldSatisfy` elem PrepareBootstrap
+        map (.rebuild) said `shouldSatisfy` all (maybe False (T.isInfixOf "--replace-old-database"))
+      storedVersion db `shouldReturn` Just currentVersion
+      opened $ \r -> do
+        (chainRead r).getBestBlock `shouldReturn` Just tip
+        get r.db oldKey `shouldReturn` Nothing
+      doesDirectoryExist (replacedFolder folder) `shouldReturn` False
+
 -- | A store started with no argument in an empty folder, on the user's
 -- node with 130 blocks and its index of coin statistics: the bootstrap
 -- builds its database to block 130, the node's best block, checked by the
@@ -418,10 +385,10 @@ hasData p = withDir $ \dir -> withTestLog $ \logger _ ->
 -- blocks, the transactions and the address of the miner as a store that
 -- followed the same node from the genesis block does. Neither adds a file
 -- to the node's folder, or changes one of its block files.
-bootstrapped :: NodeKind -> Podman -> IO ()
-bootstrapped kind p = withDir $ \dir -> withTestLog $ \logger _ ->
-  withUserNodeWith p dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
-    withValkeyIn p dir $ \url -> withValkeyIn p (dir </> "genesis") $ \genesisUrl -> do
+bootstrapped :: NodeKind -> IO ()
+bootstrapped kind = withDir $ \dir -> withTestLog $ \logger _ ->
+  withUserNodeWith dir kind ["coinstatsindex=1"] (allAt kind (dir </> "z" </> "zmq.sock")) $ \rpc ->
+    withValkey $ \url -> withValkey $ \genesisUrl -> do
       let net = regtestOf kind
       tip <- mineMany rpc net 130
       let nodeFolder = dir </> "home" </> ".bitcoin" </> "regtest"
@@ -508,6 +475,7 @@ prepareConfig logger started report =
       node = started.follow,
       cached = False,
       rpcWait = 1000000,
+      replaceOld = False,
       logger,
       report
     }
@@ -538,24 +506,30 @@ allAt kind path = [(t, path) | t <- topics]
       BitcoinCore -> ["hashblock", "hashtx", "sequence"]
       BitcoinCashNode -> ["hashblock", "hashtx", "hashds"]
 
--- | A node of the user's, in a container: its data directory is
--- @~\/.bitcoin@ of the example's home, at the same path inside, with a
--- @bitcoin.conf@ for regtest; its RPC on a free port of @127.0.0.1@,
--- with a user and a password; its ZeroMQ topics at the sockets given, in
--- a folder at the same path inside. Gives its RPC as the tests reach it.
-withUserNode :: Podman -> FilePath -> NodeKind -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
-withUserNode p dir kind = withUserNodeWith p dir kind []
+-- | A node of the user's, in a container of the node's image: its data
+-- directory is @~\/.bitcoin@ of the example's home, at the same path
+-- inside, with a @bitcoin.conf@ for regtest; its RPC on a port of
+-- @127.0.0.1@ that Podman publishes, with a user and a password; its
+-- ZeroMQ topics at the sockets given, in a folder at the same path
+-- inside. Gives its RPC as the tests reach it, once it answers.
+withUserNode :: FilePath -> NodeKind -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
+withUserNode dir kind = withUserNodeWith dir kind []
 
 -- | 'withUserNode', with more lines in the default section of its
 -- @bitcoin.conf@.
-withUserNodeWith :: Podman -> FilePath -> NodeKind -> [String] -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
-withUserNodeWith p dir kind extra zmq act = do
-  port <- freePort
+--
+-- The port of the machine that Podman publishes is known only once the
+-- pod runs, and the node reads its @bitcoin.conf@ as it starts: so the
+-- node is told the port inside on its command line (which wins over the
+-- file), and the file is then given the port of the machine, as a
+-- @bitcoin-cli@ of the machine, and the store, read it. The node runs as
+-- root of its container, which is the user of the tests on the machine,
+-- who must read its block files ("Haskoin.Store.Integration.Node").
+withUserNodeWith :: FilePath -> NodeKind -> [String] -> [(String, FilePath)] -> (RpcConfig -> IO a) -> IO a
+withUserNodeWith dir kind extra zmq act = do
   let home = dir </> "home"
       datadir = home </> ".bitcoin"
       zdir = dir </> "z"
-      runDir = dir </> "user-run"
-      name = containerName "user-node" datadir
       scheme = case kind of
         BitcoinCore -> "unix:"
         BitcoinCashNode -> "ipc://"
@@ -567,7 +541,6 @@ withUserNodeWith p dir kind extra zmq act = do
           ]
             <> extra
             <> [ "[regtest]",
-                 "rpcport=" <> show port,
                  "rpcbind=0.0.0.0",
                  "rpcallowip=0.0.0.0/0",
                  "rpcuser=user",
@@ -576,40 +549,33 @@ withUserNodeWith p dir kind extra zmq act = do
                  "maxmempool=16"
                ]
             <> ["zmqpub" <> t <> "=" <> scheme <> path | (t, path) <- zmq]
-  mapM_ (createDirectoryIfMissing True) [datadir, zdir, runDir]
-  writeFile (datadir </> "bitcoin.conf") conf
-  image <- ensureImage p workDir (\_ -> return ()) (nodeRecipe (releaseOf (imageKind kind))) >>= orFail
-  bracket
-    ( launch
-        Launch
-          { podman = p,
-            name,
-            labelled = label datadir,
-            runDir,
-            owner = "owner.sock",
-            identity = ["--userns=keep-id"],
-            options =
-              [ "--volume",
-                datadir <> ":" <> datadir,
-                "--volume",
-                zdir <> ":" <> zdir,
-                "--publish",
-                "127.0.0.1:" <> show port <> ":" <> show port
-              ],
-            image,
-            command = ["-", nodeDaemon, "-datadir=" <> datadir, "-printtoconsole=1"],
-            ready = ("init message: Done loading" `T.isSuffixOf`),
-            log = \_ -> return ()
+      node =
+        ( container
+            "user-node"
+            ( case kind of
+                BitcoinCore -> coreImage
+                BitcoinCashNode -> bchnImage
+            )
+        )
+          { memory = Just "1g",
+            options = ["--user", "0:0"] <> concat [["--volume", d <> ":" <> d <> ":z"] | d <- [datadir, zdir]],
+            command = ["-datadir=" <> datadir, "-printtoconsole=1", "-rpcport=" <> show insidePort],
+            endpoints = [Published "rpc" insidePort]
           }
-        >>= orFail
-    )
-    (\r -> release r >> void (awaitExit r))
-    (\_ -> act (userRpc port))
-    `finally` podmanStatus p ["rm", "--force", "--ignore", name]
+  mapM_ (createDirectoryIfMissing True) [datadir, zdir]
+  writeFile (datadir </> "bitcoin.conf") conf
+  withPod (pod "user-node" [node]) {ready = []} $ \p -> do
+    port <- case address p "rpc" of
+      Podman.TcpPort _ q -> return q
+      a -> fail ("The RPC of the user's node is not a port: " <> show a)
+    -- the last section of the file is [regtest]
+    appendFile (datadir </> "bitcoin.conf") ("rpcport=" <> show port <> "\n")
+    let rpc = userRpc port
+    answers <- holdsWithin 120 (isRight <$> call rpc (rawMethod "getblockchaininfo" []))
+    unless answers $ expectationFailure "The user's node did not answer its RPC"
+    act rpc
   where
-    imageKind = \case
-      BitcoinCore -> Image.BitcoinCore
-      BitcoinCashNode -> Image.BitcoinCashNode
+    insidePort = 18443
 
 -- | The RPC of 'withUserNode', with the credentials of its configuration.
 userRpc :: Int -> RpcConfig
@@ -619,10 +585,6 @@ userRpc port =
 -------------------------------------------------------------------------------
 -- The store
 -------------------------------------------------------------------------------
-
--- | What a user gives: a network or none, and peers.
-asking :: Maybe NodeNetwork -> [Peer] -> Given
-asking network peers = Given {network, node = Nothing, ownNode = False, peers, published = False}
 
 -- | A start with nothing given, a home of its own and Redis looked for on
 -- a port given.
@@ -635,8 +597,6 @@ startConfig logger dir redisPort =
       environment = Environment {home = Just (dir </> "home"), workingDirectory = dir, platform = Unix},
       dir = dir </> "store",
       nodeBlocks = Nothing,
-      p2pPort = Nothing,
-      rpcPublished = Nothing,
       rpcWait = 1000000,
       logger
     }
@@ -672,40 +632,10 @@ waitBest store h = do
 -- Helpers
 -------------------------------------------------------------------------------
 
--- | The store's containers of a folder, which none should outlive.
-leftOf :: Podman -> FilePath -> IO [String]
-leftOf p folder =
-  concat <$> mapM names ["node", "valkey"]
-  where
-    names what = do
-      let (k, v) = label (folder </> what)
-      listed <- podmanRun p ["ps", "--all", "--filter", "label=" <> k <> "=" <> v, "--format", "{{.Names}}"]
-      lines <$> orFail listed
-
--- | Run an action, and remove the store's containers of a folder after it
--- whatever happens.
-cleaning :: Podman -> FilePath -> IO a -> IO a
-cleaning p folder act =
-  act `finally` mapM_ remove ["node", "valkey"]
-  where
-    remove w = podmanStatus p ["rm", "--force", "--ignore", containerName w (folder </> w)]
-
--- | A Valkey of the store's library, in a folder of the example, for the
+-- | A Valkey of the repository's image, in a pod of its own, for the
 -- examples that give their Redis: its address.
-withValkeyIn :: Podman -> FilePath -> (String -> IO a) -> IO a
-withValkeyIn p dir act = do
-  r <-
-    withValkey
-      ValkeyConfig
-        { podman = p,
-          dataDir = dir </> "valkey",
-          runDir = dir </> "valkey-run",
-          workDir,
-          maxMemory = Nothing,
-          log = \_ -> return ()
-        }
-      (\v -> act v.url)
-  either (fail . show) return r
+withValkey :: (String -> IO a) -> IO a
+withValkey act = withContainer redisContainer (act . redisURL)
 
 -- | A port of 127.0.0.1 bound and not listened on, held for an action: a
 -- connection to it is refused, as to a port that nothing listens on.
@@ -726,11 +656,6 @@ withFakeRedis act = bracket (socket AF_INET Stream defaultProtocol) close $ \s -
         (void (recv c 4096) >> sendAll c "+PONG\r\n") `finally` close c
   withAsync serve (\_ -> act port)
 
-freePort :: IO Int
-freePort = bracket (socket AF_INET Stream defaultProtocol) close $ \s -> do
-  bind s (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
-  portOf s
-
 portOf :: Socket -> IO Int
 portOf s =
   getSocketName s >>= \case
@@ -742,10 +667,6 @@ regtestOf = \case
   BitcoinCore -> btcRegTest
   BitcoinCashNode -> bchRegTest
 
--- | Where the images are built, shared with "Haskoin.Store.ContainerSpec".
-workDir :: FilePath
-workDir = "/tmp/haskoin-store-container-builds"
-
 -- | A temporary directory with a short path, for the Unix sockets.
 withDir :: (FilePath -> IO a) -> IO a
 withDir = withSocketDirectory "hss"
@@ -756,4 +677,4 @@ orFail = either (fail . show) return
 -- | A store started with no argument.
 noArguments :: Given
 noArguments =
-  Given {network = Nothing, node = Nothing, ownNode = False, peers = [], published = False}
+  Given {network = Nothing, node = Nothing}

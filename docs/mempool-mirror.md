@@ -756,7 +756,7 @@ Why the fetch is made this way:
   after the other on one of its 16 threads of the RPC: one connection
   kept one thread busy. Four connections take most of what eight do, and
   eight do not get through a relay of a Unix socket made by `socat`, as
-  the store's own node and the nodes of the tests have: it keeps room for
+  the nodes of the tests have: it keeps room for
   five connections not yet taken, and resets connections with 8 or 16
   parts at once (the fetch test of `NodeAxiomsSpec`, on both nodes). On a
   TCP bed of 100,000 transactions eight connections refilled the pool in

@@ -78,7 +78,8 @@ data FollowNode = FollowNode
     rpc :: !RpcConfig,
     -- | where it publishes each topic that the store hears; 'Nothing' to
     -- ask the node ('Haskoin.Store.Node.Topics.discoverSubscriptions'),
-    -- which a store always does but for its own node, whose socket it made
+    -- which the program always does: the tests give the sockets of their
+    -- nodes
     zmq :: !(Maybe (NonEmpty (Endpoint, [Topic]))),
     -- | its configuration file, named in what the store says to add to it
     -- when it lacks a topic of ZeroMQ: for a node that the store found
@@ -86,10 +87,7 @@ data FollowNode = FollowNode
     -- | its blocks folder: 'Nothing' to find it from the node's log path
     -- ('Haskoin.Store.Manager.Files.decideFiles'); a folder found neither
     -- way, or that the store cannot read, is refused
-    blocks :: !(Maybe FilePath),
-    -- | whether the store runs it itself, in a container
-    -- ("Haskoin.Store.Container.Node"), as @\/health@ says (@embedded@)
-    embedded :: !Bool
+    blocks :: !(Maybe FilePath)
   }
 
 -- | The clocks of a store that no setting of the command line names: how

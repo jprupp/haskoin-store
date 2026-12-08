@@ -1,29 +1,33 @@
--- | Which Redis the store uses ("Haskoin.Store.Container.RedisChoice"),
--- against real servers: each outcome of the probe with a server of its own
--- in a container that shares the network of the machine, on a free port,
--- never on 6379, which belongs to the machine.
-module Haskoin.Store.Container.RedisChoiceSpec (spec) where
+-- | Which Redis the store uses ("Haskoin.Store.RedisChoice"), against
+-- real servers: each outcome of the probe with a server of its own on a
+-- free port, never on 6379, which belongs to the machine. A Valkey runs
+-- in a container of the repository's image that shares the network of
+-- the machine; what is not Redis is a server of this process.
+module Haskoin.Store.RedisChoiceSpec (spec) where
 
 import Control.Concurrent (forkIO)
-import Control.Exception (IOException, evaluate, finally, onException, try)
-import Control.Monad (unless, void, when)
+import Control.Concurrent.Async (withAsync)
+import Control.Exception (IOException, bracket, evaluate, finally, onException, try)
+import Control.Monad (forever, unless, void, when)
 import Data.List (isInfixOf)
+import Data.ByteString qualified as B
 import Data.Text qualified as T
-import Haskoin.Store.Container (Podman (..), podmanStatus)
-import Haskoin.Store.Container.Image (ensureImage, valkeyRecipe)
-import Haskoin.Store.Container.RedisChoice
-import Haskoin.Store.Integration.Image (podmanProgram, podmanReady)
+import Haskoin.Store.Integration.Image (podmanReady, valkeyImage)
+import Haskoin.Store.RedisChoice
 import Network.Socket
   ( Family (..),
     SockAddr (..),
     SocketType (..),
+    accept,
     bind,
     close,
     defaultProtocol,
     getSocketName,
+    listen,
     socket,
     tupleToHostAddress,
   )
+import Network.Socket.ByteString (sendAll)
 import System.IO (hClose, hGetContents, hGetLine, hIsEOF)
 import System.Posix.Process (getProcessID)
 import System.Process
@@ -35,74 +39,81 @@ import System.Process
     waitForProcess,
   )
 import Test.Hspec
+import Test.Podman (podmanPath)
+import Test.Podman.Command (podmanStatus)
+import Test.Podman.Image (ensureImage)
 
 spec :: Spec
 spec = do
   it "honours the address that the user set, and refuses an empty one" $ do
     chooseRedis 1 (Just "redis://redis.example:6380/2") `shouldReturn` Right (UserRedis "redis://redis.example:6380/2")
     chooseRedis 1 (Just " ") `shouldReturn` Left EmptyRedisSetting
-  it "runs its own Valkey when nothing listens on the port" $
+  it "has no Redis when nothing listens on the port" $
     -- the port held on both addresses, bound and not listening: refused,
     -- and no other process can listen there meanwhile
-    holding [v4, v6] $ \port -> chooseRedis port Nothing `shouldReturn` Right OwnValkey
+    holding [v4, v6] $ \port -> chooseRedis port Nothing `shouldReturn` Right NoRedis
+  it "refuses what accepts and is not Redis" $
+    -- the banner, and the connection kept: a server that closed at once
+    -- would close on the unread PING, and the reset could take the
+    -- banner with it
+    answering (Just "SSH-2.0-not-redis\r\n") $ \port ->
+      chooseRedis port Nothing
+        `shouldReturn` Left (DefaultNotRedis "127.0.0.1" port "SSH-2.0-not-redis")
+  it "refuses what accepts and never answers, after the server's own busy threshold" $
+    answering Nothing $ \port ->
+      chooseRedis port Nothing `shouldReturn` Left (DefaultSilent "127.0.0.1" port)
   usable <- runIO podmanReady
   case usable of
     Left why -> it "probes real servers" (pendingWith why)
     Right () -> aroundAll withImage $ do
       it "uses a Redis that answers on the loopback" $ \(p, image) ->
-        serving p image "valkey" [] (valkey ["--bind", "127.0.0.1"]) valkeyReady $ \port ->
+        serving p image "valkey" [] (valkey ["--bind", "127.0.0.1"]) $ \port ->
           chooseRedis port Nothing `shouldReturn` Right (FoundRedis "127.0.0.1" port)
       it "uses a Redis that answers on ::1 only" $ \(p, image) ->
         -- 127.0.0.1 held for the test, so that it is refused there
-        serving p image "valkey-v6" [v4] (valkey ["--bind", "::1"]) valkeyReady $ \port ->
+        serving p image "valkey-v6" [v4] (valkey ["--bind", "::1"]) $ \port ->
           chooseRedis port Nothing `shouldReturn` Right (FoundRedis "::1" port)
       it "refuses a Redis that demands credentials, and says to set its address" $ \(p, image) -> do
         let args = valkey ["--bind", "127.0.0.1", "--requirepass", "secret"]
-        serving p image "valkey-auth" [] args valkeyReady $ \port ->
+        serving p image "valkey-auth" [] args $ \port ->
           chooseRedis port Nothing >>= \case
             Left e@(DefaultNeedsCredentials "127.0.0.1" q said) -> do
               q `shouldBe` port
               T.unpack said `shouldSatisfy` ("NOAUTH" `isInfixOf`)
               show e `shouldSatisfy` ("redis://USER:PASSWORD@127.0.0.1:" `isInfixOf`)
             other -> expectationFailure ("found " <> show other)
-      it "refuses what accepts and is not Redis" $ \(p, image) ->
-        -- the banner, and the connection kept: a server that closed at once
-        -- would close on the unread PING, and the reset could take the
-        -- banner with it
-        serving p image "not-redis" [] (socat "SYSTEM:echo SSH-2.0-not-redis; sleep 3600") socatReady $ \port ->
-          chooseRedis port Nothing
-            `shouldReturn` Left (DefaultNotRedis "127.0.0.1" port "SSH-2.0-not-redis")
-      it "refuses what accepts and never answers, after the server's own busy threshold" $ \(p, image) ->
-        serving p image "silent" [] (socat "EXEC:sleep 3600") socatReady $ \port ->
-          chooseRedis port Nothing `shouldReturn` Left (DefaultSilent "127.0.0.1" port)
   where
-    valkeyReady = "Ready to accept connections tcp"
-    socatReady = "listening on"
-    valkey more port =
-      ["--entrypoint", "/usr/bin/valkey-server", "--", "--port", show port, "--save", "", "--appendonly", "no"] <> more
-    socat to port =
-      [ "--entrypoint",
-        "/usr/bin/socat",
-        "--",
-        "-d",
-        "-d",
-        "TCP-LISTEN:" <> show port <> ",bind=127.0.0.1,reuseaddr,fork",
-        to
-      ]
+    valkey more port = ["--port", show port, "--save", "", "--appendonly", "no"] <> more
 
--- | Podman, and the image of the store's Valkey, which has @valkey-server@
--- and @socat@.
-withImage :: ((Podman, String) -> IO ()) -> IO ()
+-- | The podman of the tests, and the image of Valkey of the repository,
+-- whose entry point is @valkey-server@.
+withImage :: ((FilePath, String) -> IO ()) -> IO ()
 withImage act = do
-  p <- Podman <$> podmanProgram
-  image <- ensureImage p "/tmp/haskoin-store-container-builds" (\_ -> return ()) valkeyRecipe
-  either (fail . show) (\i -> act (p, i)) image
+  p <- podmanPath >>= maybe (fail "podmanReady found Podman, and podmanPath none") return
+  image <- ensureImage valkeyImage
+  act (p, image)
+
+-- | A server of this process on a free port of 127.0.0.1, for an action:
+-- it sends each connection the bytes given, if any, and then keeps it
+-- open and reads nothing, until the action ends.
+answering :: Maybe B.ByteString -> (Int -> IO a) -> IO a
+answering banner act = bracket (socket AF_INET Stream defaultProtocol) close $ \s -> do
+  bind s (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+  listen s 8
+  port <-
+    getSocketName s >>= \case
+      SockAddrInet q _ -> return (fromIntegral q)
+      a -> fail ("not an IPv4 address: " <> show a)
+  let serve = forever $ do
+        (c, _) <- accept s
+        mapM_ (sendAll c) banner
+  withAsync serve (\_ -> act port)
 
 -- | Run an action with a port, while a container of the image serves on it
--- on the network of the machine: @podman run@ with the arguments for the
--- port (before the image, then the program's own after @--@), in the
--- foreground, its outputs on a pipe that this reads. It is ready at the
--- first line with the text. If the container ends first, the end of the
+-- on the network of the machine: @podman run@ of Valkey with its
+-- arguments for the port, in the foreground, its outputs on a pipe that
+-- this reads. It is ready at the line that says that it accepts
+-- connections. If the container ends first, the end of the
 -- pipe says so, with no deadline, and the failure gives what it printed
 -- and how it exited. At the end the container is removed, also when the
 -- action fails.
@@ -112,9 +123,10 @@ withImage act = do
 -- to bind. Another process can take it in between: the server then says
 -- @Address already in use@ and ends, and this tries again with another
 -- port, at most 'attempts' times.
-serving :: Podman -> String -> String -> [Family] -> (Int -> [String]) -> String -> (Int -> IO a) -> IO a
-serving p image role held mkArgs readyText act = go attempts
+serving :: FilePath -> String -> String -> [Family] -> (Int -> [String]) -> (Int -> IO a) -> IO a
+serving path image role held mkArgs act = go attempts
   where
+    readyText = "Ready to accept connections tcp"
     go n = do
       pid <- getProcessID
       result <- holding held $ \port -> do
@@ -126,14 +138,9 @@ serving p image role held mkArgs readyText act = go attempts
           | any ("Address already in use" `isInfixOf`) printed && n > 1 -> go (n - 1)
           | otherwise -> fail (unlines printed)
     container name args body = do
-      let (podmanArgs, programArgs) = break (== "--") args
-          runArgs =
-            ["run", "--rm", "--name", name, "--network", "host", "--cap-drop", "all", "--read-only"]
-              <> podmanArgs
-              <> [image]
-              <> drop 1 programArgs
-          Podman path = p
-      -- both of its outputs: socat writes to its standard error
+      let runArgs =
+            ["run", "--rm", "--name", name, "--network", "host", "--cap-drop", "all", "--read-only", image]
+              <> args
       (out, write) <- createPipe
       (_, _, _, ph) <-
         createProcess
@@ -146,7 +153,7 @@ serving p image role held mkArgs readyText act = go attempts
       -- the child has its own copy: the pipe ends when the container does
       hClose write
       let stop = do
-            void (podmanStatus p ["rm", "--force", "--time", "0", name])
+            void (podmanStatus 60 ["rm", "--force", "--time", "0", name])
             void (waitForProcess ph)
             hClose out
       flip finally stop $

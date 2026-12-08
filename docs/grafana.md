@@ -233,8 +233,8 @@ Telegraf marks every point with the name of its machine (`host`).
 - **That the check can fail**: with Telegraf keeping running totals of
   counters (`delete_counters = false`), it says 8 server errors a
   second where 2 were sent, and fails.
-- **With a real store**: one built from this tree on regtest, with its
-  own node and Valkey in Podman, sent to the same pipeline while 110
+- **With a real store**: one built from this tree on regtest, with a
+  node and a Valkey in Podman, sent to the same pipeline while 110
   blocks were mined and about 16,000 requests of a dozen kinds made.
   Telegraf wrote 109 measurements, and a panel reads every one. The
   queries that came back empty were those of what had not happened:

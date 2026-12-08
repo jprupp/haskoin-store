@@ -1835,7 +1835,6 @@ withBedWebWith change bed go = withTestLog $ \logger _ -> do
                   zmq = True,
                   synced = True,
                   stop = Nothing,
-                  embedded = False,
                   reorganising = False
                 },
           mempool =

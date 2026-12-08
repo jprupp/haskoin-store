@@ -1,0 +1,100 @@
+# The image of Bitcoin Cash Node, the node that haskoin-store follows on
+# Bitcoin Cash.
+#
+# Build it from this folder:
+#
+#   podman build --tag haskoin-store-bitcoin-cash-node containers/bitcoin-cash-node
+#
+# It holds the official release of Bitcoin Cash Node for the machine's
+# architecture, on Ubuntu 26.04, and nothing else of the release's
+# archive or of its download. The build refuses an archive whose SHA-256
+# is not the one pinned below: no image exists with other bytes. What is
+# pinned, why, and how to move to a new release: docs/containers.md.
+
+# The pins: the only lines to change for a new release of the node.
+# The hashes are those of SHA256SUMS.29.2.0.asc.* of the
+# bitcoin-cash-node/announcements repository, which had good signatures
+# from two maintainers whose keys are in contrib/gitian-signing/pubkeys.txt.
+# The archive comes from the project's releases on GitHub, which its
+# download page links to: its own site has no versioned folder for 29.2.0.
+ARG VERSION=29.2.0
+ARG SHA256_AMD64=23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc
+ARG SHA256_ARM64=27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383
+
+# The base, the same in every image of this folder: Ubuntu 26.04, by the
+# digest of its multi-architecture index, and its packages from the
+# archive at a fixed snapshot date, whose signatures apt checks.
+ARG BASE=docker.io/library/ubuntu@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
+ARG SNAPSHOT=20261101T000000Z
+
+FROM ${BASE} AS base
+ARG SNAPSHOT
+# The snapshot is served over HTTPS only: the certificates come first from
+# the regular archive, then again from the snapshot. The snapshot service
+# sometimes answers 503: apt tries each file again.
+RUN apt-get update --error-on=any \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \
+ && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} \
+    ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# The download. It names no hash, so that a build that differs only in its
+# hash finds the archive in Podman's cache of layers.
+FROM base AS fetch
+ARG SNAPSHOT
+ARG TARGETARCH
+ARG VERSION
+RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \
+ && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) a=x86_64;; \
+      arm64) a=aarch64;; \
+      *) echo "no release pinned for the architecture $TARGETARCH"; exit 1;; \
+    esac; \
+    curl -fsSL -o /release.tar.gz \
+      "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/\
+v${VERSION}/bitcoin-cash-node-${VERSION}-${a}-linux-gnu.tar.gz"
+
+# The check of the pinned hash, and the unpacking of what passed it.
+FROM fetch AS check
+ARG TARGETARCH
+ARG SHA256_AMD64
+ARG SHA256_ARM64
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) h=${SHA256_AMD64};; \
+      arm64) h=${SHA256_ARM64};; \
+      *) echo "no release pinned for the architecture $TARGETARCH"; exit 1;; \
+    esac; \
+    actual=$(sha256sum /release.tar.gz | cut -d ' ' -f 1); \
+    if [ "$actual" != "$h" ]; then \
+      echo "the release archive has the SHA-256 $actual, and $h is pinned"; \
+      exit 1; \
+    fi; \
+    mkdir -p /opt/node; \
+    tar -xzf /release.tar.gz -C /opt/node --strip-components=1
+
+# The image: the base and the release, with no archive and no curl, and
+# the one library that the daemon loads and the base lacks, libatomic.so.1
+# (checked with ldd).
+FROM base
+ARG SNAPSHOT
+RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \
+ && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=check /opt/node /opt/node
+ENV PATH=/opt/node/bin:$PATH
+# The node runs as an ordinary user, never as root of its container. Its
+# ids are fixed, so that another container that reads the node's files,
+# which it writes readable by their owner alone, can run as the same user.
+RUN groupadd --gid 1001 bitcoin \
+ && useradd --uid 1001 --gid bitcoin --no-create-home --home-dir /data --shell /usr/sbin/nologin bitcoin \
+ && mkdir /data \
+ && chown bitcoin:bitcoin /data
+USER bitcoin
+WORKDIR /data
+ENTRYPOINT ["bitcoind"]
+CMD ["-datadir=/data", "-printtoconsole=1"]

@@ -2,9 +2,9 @@
 
 How a store follows a full node, through the node's RPC and its ZeroMQ
 sockets: the only way a store runs. The node is the operator's, given
-(`--node-rpc`) or found where `bitcoin-cli` finds it, or the store's own,
-in a container ([containers.md](containers.md)). The store takes no part
-in the peer-to-peer network. The code
+(`--node-rpc`) or found where `bitcoin-cli` finds it; the store never
+starts one ([containers.md](containers.md) has the images of both
+nodes). The store takes no part in the peer-to-peer network. The code
 is `Haskoin.Store.Node.Link` (the
 link), `Haskoin.Store.Follow` (the plan, pure), `Haskoin.Store.Follower`
 (the follower), on the clients of haskoin-core (`Haskoin.Bitcoind.Rpc`,
@@ -29,22 +29,17 @@ it follows is decided at its start (`Haskoin.Store.Resolve`, effects in
 | Given | What the store does |
 | --- | --- |
 | `--node-rpc` | It follows that node, on the network that the node says it runs, or refuses one of another network than `--net` |
-| nothing | It follows the user's node, found where `bitcoin-cli` with no argument finds it, on its network; when nothing runs there, it runs its own |
-| `--own-node` | It runs its own, of `--net` or of the default network, `btc` |
-| `--own-node` and `--node-rpc` | It does not start: they contradict each other |
+| nothing | It follows the user's node, found where `bitcoin-cli` with no argument finds it, on its network; when nothing runs there, it does not start, and says to give `--node-rpc` |
 
 A node that lacks a topic that the store needs is refused at the start,
 with the lines to add to its configuration ([Setting it up](#setting-it-up)).
 
 The store does not take part in the peer-to-peer network: it serves no
 peer and asks none, and the options of that mode (`--discover`,
-`--listen` and the rest) do not exist. `--peer` names the peers of the
-store's own node, the only peers that the node then connects to; the
-store itself still speaks to none. It publishes transactions through the node's
+`--listen` and the rest) do not exist. It publishes transactions through the node's
 RPC ([publishing.md](publishing.md)), and keeps its mempool as that of the
 node ([mempool-mirror.md](mempool-mirror.md)). The node runs on the
-store's machine, whose files the store reads in place; `embedded` of the
-check `node` of `/health` says whether it is the store's own.
+store's machine, whose files the store reads in place.
 
 ## Words used here
 
@@ -238,11 +233,10 @@ whole format):
 | `synced` | the node says that it is out of its initial block download |
 | `following` | the follower has not stopped ([What stops the store](#what-stops-the-store)), and is not making its first check of the store's chain |
 | `stop` | (a text, or `null`) why the follower stopped, exactly when `following` is false |
-| `embedded` | the store runs the node itself, in a container ([containers.md](containers.md)); false for a node that runs apart from the store |
 | `reorganising` | the store takes in a reorganisation of the node's chain |
 
 The check fails unless `rpc`, `zmq`, `synced` and `following` are all
-true; it is never degraded. `embedded` and `reorganising` decide nothing.
+true; it is never degraded. `reorganising` decides nothing.
 
 Before the store follows its node, while it waits for the node's initial
 block download to end (`Haskoin.Store.Prepare`), a server of its own answers `/health`
@@ -405,10 +399,10 @@ Cash Node, and against Bitcoin Core alone where it does not.
 | `forgotten`, both nodes | A node told to forget a block of a coinbase alone is followed at once, with no request of `/health` |
 | `staleCoinbase`, both nodes | The coinbase of a block that the node took back is not shown as unconfirmed |
 | `hears`, Bitcoin Core | 800 transactions that the node took in seconds are in the store within five seconds of the last |
-| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | A store given no node stops at once, with why; `--own-node` with `--node-rpc`, and `--peer` with the user's node, are refused; `--node-zmq` and the options of the peer-to-peer mode are refused as unknown |
-| `Haskoin.Store.ResolveSpec`, pure | The decision of the node and of the network, for every network given or none against every outcome of the look and every answer of a node; the default network; a node with an unchecked snapshot |
+| `refusesRpcAlone` in `Haskoin.Store.MempoolSpec`, and `Haskoin.Store.CommandLineSpec` | A store given no node stops at once, with why; `--node-zmq`, `--own-node`, `--peer` and the options of the peer-to-peer mode are refused as unknown |
+| `Haskoin.Store.ResolveSpec`, pure | The decision of the node and of the network, for every network given or none against every outcome of the look and every answer of a node; no node, no Redis; a node with an unchecked snapshot |
 | `Haskoin.Store.Node.TopicsSpec`, pure | Where to hear a node from its `getzmqnotifications`: one address or several, a needed topic missing, `hashds` missing |
-| `Haskoin.Store.StartSpec`, both nodes | The store's own node (Bitcoin Core) and Valkey when nothing runs, with `--peer`, a store killed and started again, two stores on one folder; the user's node found and followed on its network, without ZeroMQ, with its topics on two addresses, with `--peer`; the Redis on the default port |
+| `Haskoin.Store.StartSpec`, both nodes | No node and no Redis: the store does not start, and says what to set; the user's node found and followed on its network, without ZeroMQ, with its topics on two addresses; two stores on one folder; the Redis on the default port, and none there |
 | The body of `/health` in `Haskoin.Store.WebSpec`, pure | It has `ok`, `degraded`, `text` and its checks in order, and nothing of peers, consensus or warnings; `following` and `stop` of the check `node` say why the follower stopped; a failing check of the node fails the health, with why; a reorganisation of the store or of its fleet passes |
 | `overRpc` in `Haskoin.Store.NodeAxiomsSpec`, both nodes | Every store of the tests calls its node as a user whose `-rpcwhitelist` is the README's list; a method left out of it fails with a message that names it, HTTP 403 and the whitelist, and a wrong password with HTTP 401 |
 | `Haskoin.Store.Node.RpcSpec`, pure | The README's list of the RPC methods is the list of the code, and the methods that the code can call |

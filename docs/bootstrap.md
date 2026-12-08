@@ -66,6 +66,12 @@ before the node has answered, `waiting-for-node` while it does not):
 | empty | no index of coin statistics, regtest | follows from the genesis block (seconds there) |
 | empty | no index of coin statistics, any other network | stops at once, naming the line `coinstatsindex=1` |
 
+Before this table, the store reads the version of its database. A
+database of another version is refused, and the store stops; one of an
+older version, with `--replace-old-database`, is deleted, and the store
+goes on with an empty database, which is a bootstrap
+([block-files.md](block-files.md#a-database-of-another-version)).
+
 The index of coin statistics (`coinstatsindex=1`, in both nodes) lets the
 node count its coins after a block of the past, which the check of the
 coins needs. The waits are woken by the node's `hashblock` over ZeroMQ,
