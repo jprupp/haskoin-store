@@ -1,0 +1,19 @@
+#!/bin/sh
+# At the removal of haskoin-store-pod-@NET@ (not at an upgrade): the pod
+# stopped, then its containers, image and the drop-in of the ids of
+# haskoin-store removed by containers/pod/uninstall, while it is still
+# there. The data stays, until the purge (postrm); the units go with the
+# package.
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = remove ]; then
+	if [ -d /run/systemd/system ]; then
+		systemctl stop haskoin-@NET@.service || true
+	fi
+	/usr/lib/haskoin-store-pod/uninstall --system --packaged @NET@ \
+		|| echo "haskoin-store-pod-@NET@: the uninstaller failed (above): some of the pod may be left" >&2
+fi
+
+exit 0

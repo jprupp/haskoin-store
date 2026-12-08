@@ -1,0 +1,14 @@
+# The binary cache of haskoin-store: the packages of the pods' images,
+# built at each release and signed, which containers/pod/install gives to
+# Nix so that an install downloads them rather than compiles them (README,
+# "Running in a Podman pod"). Nix checks every file that it takes from the
+# cache against the public key below, so the server need not be trusted.
+# scripts/publish-nix-cache writes the folder of the cache; install
+# --no-cache leaves it out.
+#
+#   url  the root of the cache, where Nix finds nix-cache-info, a .narinfo
+#        file for each package and the archives of nar/
+#   key  the public key whose secret half signs every .narinfo
+#
+url  https://packages.haskoin.com/nix
+key  packages.haskoin.com-1:CAHD+6SfMfX9ecXXerqQDPUqBn/xLzjcTqecq9eI/eg=

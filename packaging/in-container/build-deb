@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Build the .deb of haskoin-store inside a container of a Debian or Ubuntu
+# target, as packaging/build runs it. It works as root of the container on
+# what packaging/build mounts:
+#
+#   /build/haskoin-store-VERSION   the source, the git archive of the commit
+#   /stack                         Stack's root of this target
+#   /downloads/stack               the pinned Stack, checked by packaging/build
+#   /out                           where the packages and the reports go
+#
+# and on the environment: VERSION, DEB_VERSION (the version with the
+# revision and the suffix of the target), RELEASE (the code name) and JOBS.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+src=/build/haskoin-store-$VERSION
+cd "$src"
+
+# The debian folder of the package, from packaging/: debhelper finds the
+# sysusers.d and tmpfiles.d entries by the name of the package.
+cp -r packaging/debian debian
+cp packaging/files/haskoin-store.sysusers debian/haskoin-store.sysusers
+cp packaging/files/haskoin-store.tmpfiles debian/haskoin-store.tmpfiles
+cat > debian/changelog << EOF
+haskoin-store ($DEB_VERSION) $RELEASE; urgency=medium
+
+  * Built from the commit of its version: CHANGELOG.md says what
+    changed.
+
+ -- JP Rupp <jprupp@protonmail.ch>  $(date -R -u)
+EOF
+
+# The tools of the build, and what debian/control asks for
+apt-get update
+apt-get install -y --no-install-recommends build-essential devscripts equivs lintian
+apt-get build-dep -y "$src"
+
+install -m 0755 /downloads/stack /usr/local/bin/stack
+export STACK=/usr/local/bin/stack STACK_ROOT=/stack STACK_JOBS=$JOBS
+
+dpkg-buildpackage -b -us -uc
+cd /build
+deb=haskoin-store_${DEB_VERSION}_amd64.deb
+cp "$deb" /out/
+dpkg-deb --info "$deb" > /out/info.txt
+dpkg-deb --contents "$deb" >> /out/info.txt
+# what the program links, as the package declares it
+lintian --info --display-info "$deb" > /out/lintian.txt 2>&1 || true

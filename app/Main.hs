@@ -7,7 +7,15 @@ module Main (main) where
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (ExceptionInLinkedThread (..), withAsync)
 import Database.Redis qualified as Redis
-import Control.Exception (SomeException, bracket, displayException, fromException, handle, throwIO)
+import Control.Exception
+  ( AsyncException (UserInterrupt),
+    SomeException,
+    bracket,
+    displayException,
+    fromException,
+    handle,
+    throwIO,
+  )
 import Control.Monad (when)
 import Data.Char (toLower)
 import Data.Default (Default (..))
@@ -49,7 +57,7 @@ import Data.String (fromString)
 import Network.Socket (close)
 import Haskoin.Store.Runtime (runtimeMetrics)
 import Haskoin.Store.Settled.Build.Machine (raiseOpenFiles)
-import Haskoin.Store.Startup (StartupError (..), checkReadable, explainListen)
+import Haskoin.Store.Startup (StartupError (..), checkReadable, explainListen, stopOnTerminate)
 import Haskoin.Store.Web.Listen (systemdSocket, withUnixSocket)
 import NQE (receive, withSubscription)
 import Options.Applicative
@@ -427,8 +435,9 @@ config c = do
           ( unwords
               [ "Follow this full node over its JSON-RPC, http://USER:PASSWORD@HOST:PORT/: take its best chain",
                 "and its mempool, unchecked, and publish transactions through it. It must run on this machine,",
-                "with files that the store can read, and publish over ZeroMQ: the store asks it where. Without",
-                "it, the store follows the node that bitcoin-cli would reach; with none there, it does not start"
+                "or its blocks folder be mounted here (--node-blocks), with files that the store can read, and",
+                "publish over ZeroMQ on an address that the store reaches: the store asks it where. Without it,",
+                "the store follows the node that bitcoin-cli would reach; with none there, it does not start"
               ]
           )
         <> value c.nodeRpc
@@ -528,6 +537,8 @@ statsdAggregates = False
 -- write because it is full, with what to do about it.
 main :: IO ()
 main = handle startupError $ do
+  -- SIGTERM, which systemd and Podman send, stops the store as SIGINT does
+  _ <- stopOnTerminate
   -- the most open files that the system allows, before anything is open:
   -- the reader of the node's files and the database keep theirs open
   _ <- raiseOpenFiles
@@ -548,6 +559,13 @@ main = handle startupError $ do
   where
     misconfigured = throwIO . StartupError
     -- also from a thread linked to this one, which wraps what it throws
+    -- A stop that was asked for (SIGINT, or SIGTERM by stopOnTerminate)
+    -- has unwound the program and closed what it had open: it is a
+    -- success. Left to the runtime of GHC, it would end by sending SIGINT
+    -- to itself again, which the first process of a container ignores,
+    -- and exit with 255, which systemd and Podman take for a failure.
+    startupError e
+      | Just UserInterrupt <- fromException e = exitSuccess
     startupError e = case startupOf e of
       Just msg -> do
         hPutStrLn stderr ("haskoin-store: " <> msg)

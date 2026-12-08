@@ -40,6 +40,15 @@ import Test.Hspec
 
 spec :: Spec
 spec = describe "the version of the database" $ do
+  it "is what containers/pod/database announces to an upgrade of the pod" $ do
+    -- the file of the release that an upgrade of the pod reads before it
+    -- installs: the version that the store writes, and the oldest that it
+    -- opens without --replace-old-database, the current one until a
+    -- migration exists ("Database migrations" of CLAUDE.md)
+    rows <- map words . filter (not . ("#" `isPrefixOf`)) . lines <$> readFile "containers/pod/database"
+    [(k, read v :: Word32) | [k, v] <- rows]
+      `shouldBe` [("current", currentVersion), ("oldest", currentVersion)]
+
   it "is the current one for a new database" $
     withSystemTempDirectory "haskoin-store-version-" $ \dir ->
       openLayered net dir $ \db -> do

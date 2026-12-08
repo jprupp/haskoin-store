@@ -1,0 +1,13 @@
+#!/bin/sh
+# After an upgrade, the stores that run are restarted on the new program,
+# as the README's upgrade does. The node is not: it is another package's.
+# An install starts nothing.
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = configure ] && [ -n "$2" ] && [ -d /run/systemd/system ]; then
+	systemctl try-restart 'haskoin-store@*.service' || true
+fi
+
+exit 0

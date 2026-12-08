@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Stand-in of scripts/publish-nix-cache for release.d/packages/test: a cache
+# of one path, its .narinfo signed (in name only) by the key given.
+set -euo pipefail
+
+echo "publish-nix-cache $*" >> "$STANDIN/calls"
+[ "$1" = --key ] && [ -r "$2" ] && [ "$3" = --out ] || exit 2
+out=$4
+mkdir -p "$out/nar"
+printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 41\n' > "$out/nix-cache-info"
+echo "an archive" > "$out/nar/0abc.nar.zst"
+{
+  echo "StorePath: /nix/store/0abc-test"
+  echo "URL: nar/0abc.nar.zst"
+  echo "Sig: $(cut -d : -f 1 "$2"):c2lnbmF0dXJl"
+} > "$out/0abc.narinfo"

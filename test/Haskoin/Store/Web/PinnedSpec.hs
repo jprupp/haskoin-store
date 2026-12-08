@@ -33,9 +33,11 @@ handlers =
 
 -- | The other modules of the web server, which may read the store: the
 -- server, which makes the pinned state; the reports of the store's own
--- state; the line of requests; the listening socket; the send to the node.
+-- state; the line of requests; the listening socket; the send to the node;
+-- and the certificates that the requests for prices trust, which serve no
+-- request.
 others :: [String]
-others = ["Admission", "Config", "Congestion", "Health", "Listen", "ToNode"]
+others = ["Admission", "Certificates", "Config", "Congestion", "Health", "Listen", "ToNode"]
 
 -- | The modules of the store that a module of the handlers may import:
 -- one another, and modules of types and pure functions that hold no way

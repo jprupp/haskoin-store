@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Before anything is built or published: can every step of the packages and
+# of the deep tests run, now and after the upload to Hackage? It runs the
+# --check of each script of release.d/packages, in the order in which the
+# hooks run them, and reports every one that fails, with what to set: a
+# release that would stop hours later, at the upload of the packages, stops
+# here, in seconds, with nothing built.
+#
+#   release.d/packages/ready
+#
+# The checks (each script's header says more):
+#
+#   build           the tools of the builds, the Nix key readable and its
+#                   public half the key of containers/pod/nix-cache
+#   tests           TESTS is all, off or tests of scripts/release-tests, and
+#                   the tools of the tests are there
+#   sign            the key of the repositories readable, the published one
+#                   (packaging/haskoin-store.asc), signing with no
+#                   passphrase; PACKAGES_SITE holding every package that the
+#                   server holds
+#   upload          rsync lists both folders of the server
+#   install-script  the same, and gpg to check the signature
+#
+# It reads the secret keys only to compare their public halves: nothing of
+# them is printed or copied.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+failed=()
+for script in build tests sign upload install-script; do
+  if ! "$here/$script" --check; then
+    failed+=("$script")
+  fi
+done
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "ready: not ready: ${failed[*]} (above, what to set or mend)" >&2
+  exit 1
+fi
+echo "ready: the deep tests, the builds and the publication of the packages can run"

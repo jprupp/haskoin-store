@@ -1,0 +1,28 @@
+# Bitcoin Cash Node, the node of the machine, laid out as the unit of
+# Bitcoin Core (bitcoin.service of the package haskoin-bitcoin-core, and of
+# Fedora's own package): the user bitcoin, its settings in
+# /etc/bitcoin-cash-node/bitcoin.conf, its data in
+# /var/lib/bitcoin-cash-node, where haskoin-store reads the block files and
+# the cookie. The package enables and starts nothing.
+[Unit]
+Description=Bitcoin Cash Node
+Documentation=man:bitcoind(1) https://github.com/jprupp/haskoin-store#from-a-package
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/bitcoind -conf=/etc/bitcoin-cash-node/bitcoin.conf -datadir=/var/lib/bitcoin-cash-node
+User=bitcoin
+Group=bitcoin
+# the node writes its state to disk when it stops: give it the time
+TimeoutStopSec=600
+Restart=on-failure
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+PrivateDevices=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

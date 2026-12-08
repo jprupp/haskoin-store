@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""The test of the toy fleet for real, on regtest, where blocks are mined
+at will: installs the example with ./install btcreg for the user who runs
+it, checks it, and removes it with ./uninstall btcreg. A person runs it
+before a release (scripts/release-tests fleet-pod); CI does not.
+
+    examples/fleet-pod/test [INSTALL-ARGUMENT]...
+
+Arguments are given to the install, such as --nix-option cores 8. It needs
+what the install needs: Podman 5.4 or later, systemctl --user, and the
+port 3104 of 127.0.0.1 free. In order:
+
+ 1. The install, which builds the image with Nix (seconds when the volume
+    haskoin-nix already holds the store of this checkout).
+ 2. 101 blocks mined: each of the three stores healthy, at the node's
+    height (each store asked alone, at /store/N/ of nginx).
+ 3. The same answer through nginx whichever store serves it: every path
+    asked nine times through nginx, every answer 200 and the same, all
+    three stores among those that served (the header X-Haskoin-Store),
+    and the same as each store's own.
+ 4. Store 2 stopped: 60 requests through nginx over 8 seconds, longer
+    than nginx passes a store over, all answered 200, none by store 2.
+ 5. Store 2 started again: healthy, and back among those that serve.
+ 6. A stream of events and a WebSocket opened through nginx and left
+    silent for 70 seconds, past nginx's default of 60; then a block mined:
+    both hear it, and every store reaches the new height.
+ 7. The uninstall: no unit, service, container, pod, volume or image of
+    the example is left, nor its folder nor its link in the volume of Nix.
+
+It waits for each thing by asking again, up to a limit. It refuses to run
+where anything of the example's regtest exists, and uninstalls whatever
+happens, showing the logs of a failure first.
+"""
+
+import base64
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NET = "btcreg"
+NAME = f"haskoin-fleet-{NET}"
+PORT = 3104
+BASE = f"http://127.0.0.1:{PORT}"
+STORES = [1, 2, 3]
+ADDRESS = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+UNIT_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "containers/systemd"
+STATE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "haskoin-fleet"
+T0 = time.monotonic()
+
+
+def step(what):
+    print(f"\n##### {time.monotonic() - T0:6.1f} s  {what}", flush=True)
+
+
+def fail(why):
+    raise AssertionError(why)
+
+
+def run(*cmd, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        fail(f"{' '.join(cmd)}: {r.returncode}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def cli(*args):
+    return run("podman", "exec", f"{NAME}-node", "bitcoin-cli", "-conf=/etc/haskoin/bitcoin.conf",
+               "-datadir=/data", *args)
+
+
+def mine(n):
+    cli("generatetoaddress", str(n), ADDRESS)
+    return int(cli("getblockcount"))
+
+
+def get(path):
+    """The status, the store that answered (the last address of the header)
+    and the body of a request through nginx."""
+    try:
+        with urllib.request.urlopen(BASE + path, timeout=30) as r:
+            return r.status, served_by(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, served_by(e.headers), e.read()
+
+
+def served_by(headers):
+    tried = headers.get("X-Haskoin-Store") or ""
+    return tried.split(",")[-1].strip()
+
+
+def until(what, limit, check):
+    end = time.monotonic() + limit
+    while True:
+        last = check()
+        if last is True:
+            return
+        if time.monotonic() > end:
+            fail(f"{what}: not within {limit} s (last: {last})")
+        time.sleep(0.5)
+
+
+def store_at(n, height):
+    """Whether store n is healthy and at the height, asked alone."""
+    try:
+        status, _, _ = get(f"/store/{n}/health")
+        if status != 200:
+            return f"store {n}: /health {status}"
+        _, _, body = get(f"/store/{n}/block/best")
+        h = json.loads(body)["height"]
+        return True if h == height else f"store {n} at {h}"
+    except (OSError, ValueError, KeyError) as e:
+        return f"store {n}: {e}"
+
+
+def all_at(height):
+    for n in STORES:
+        r = store_at(n, height)
+        if r is not True:
+            return r
+    return True
+
+
+def port_of(n):
+    return f"127.0.0.1:{3000 + n}"
+
+
+class Stream(threading.Thread):
+    """The lines of /events through nginx, as they come."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.lines = []
+        self.resp = urllib.request.urlopen(BASE + "/events", timeout=600)
+
+    def run(self):
+        for line in self.resp:
+            self.lines.append(line.decode())
+
+
+class WebSocket(threading.Thread):
+    """A WebSocket of /events through nginx: its text frames as they come,
+    each ping of the store answered with a pong, as a client must."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.texts = []
+        self.sock = socket.create_connection(("127.0.0.1", PORT), timeout=600)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET /events HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n"
+                           f"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                           f"Sec-WebSocket-Key: {key}\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self.sock.recv(1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            fail(f"no WebSocket through nginx: {head!r}")
+
+    def read(self, n):
+        data = b""
+        while len(data) < n:
+            chunk = self.sock.recv(n - len(data))
+            if not chunk:
+                raise EOFError
+            data += chunk
+        return data
+
+    def run(self):
+        try:
+            while True:
+                b0, b1 = self.read(2)
+                size = b1 & 0x7F
+                if size == 126:
+                    size = struct.unpack(">H", self.read(2))[0]
+                elif size == 127:
+                    size = struct.unpack(">Q", self.read(8))[0]
+                payload = self.read(size)
+                opcode = b0 & 0x0F
+                if opcode == 1:
+                    self.texts.append(payload.decode())
+                elif opcode == 9:
+                    # a pong, masked as a client's frames are
+                    mask = os.urandom(4)
+                    masked = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+                    self.sock.sendall(bytes([0x8A, 0x80 | len(payload)]) + mask + masked)
+                elif opcode == 8:
+                    self.texts.append("closed")
+                    return
+        except (OSError, EOFError):
+            self.texts.append("closed")
+
+
+def leftovers():
+    """What the example may have left for regtest, a line each."""
+    left = []
+    left += [f"unit file: {f}" for f in UNIT_DIR.glob(f"{NAME}*")]
+    left += ["service: " + line for line in run(
+        "systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", f"{NAME}-*").splitlines()]
+    left += ["container: " + c for c in run(
+        "podman", "ps", "--all", "--format", "{{.Names}}", "--filter", f"name=^{NAME}-").splitlines()]
+    left += ["pod: " + p for p in run(
+        "podman", "pod", "ps", "--format", "{{.Name}}", "--filter", f"name=^{NAME}$").splitlines()]
+    left += ["volume: " + v for v in run(
+        "podman", "volume", "ls", "--format", "{{.Name}}", "--filter", f"name=^{NAME}-").splitlines()]
+    left += ["image: " + i for i in run(
+        "podman", "images", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}", "--filter",
+        f"label=org.haskoin.fleet={NET}").splitlines()]
+    if STATE.exists() and not any(UNIT_DIR.glob("haskoin-fleet-*")):
+        left.append(f"folder: {STATE}")
+    if nix_link_exists():
+        left.append(f"link in the volume haskoin-nix: image-fleet-{NET}")
+    return left
+
+
+def nix_link_exists():
+    common = (HERE / "../../containers/pod/common.sh").read_text()
+    image = next(line.split("=", 1)[1] for line in common.splitlines() if line.startswith("nix_image="))
+    # (a run with the volume would make it, were it not there)
+    for kind, what in (("image", image), ("volume", "haskoin-nix")):
+        if subprocess.run(["podman", kind, "exists", what]).returncode != 0:
+            return False
+    r = subprocess.run(["podman", "run", "--rm", "--security-opt", "label=disable", "--volume",
+                        "haskoin-nix:/nix", image, "test", "-L", f"/nix/var/haskoin-pod/image-fleet-{NET}"])
+    return r.returncode == 0
+
+
+def main():
+    step("What is there before")
+    left = leftovers()
+    if left:
+        print("\n".join(left))
+        sys.exit("test: the example's regtest is already there: it is not this test's to remove")
+    installed = False
+    try:
+        step("Install")
+        installed = True
+        subprocess.run([str(HERE / "install"), *sys.argv[1:], NET], check=True)
+        until("nginx answers", 120, lambda: probe(BASE + "/health"))
+        until("the node's RPC answers", 120, node_answers)
+
+        step("101 blocks: each store healthy at the node's height")
+        height = mine(101)
+        until("every store at the node's height", 300, lambda: all_at(height))
+        # nginx passes over for 5 s the stores that failed three times, as
+        # all did while they started
+        until("nginx answers from a store", 30, lambda: get("/block/best")[0] == 200 or "not yet")
+
+        step("The same answer through nginx, whichever store serves it")
+        paths = ["/block/best", "/block/height/50", "/block/heights?heights=1,2,3",
+                 f"/address/{ADDRESS}/balance", f"/address/{ADDRESS}/transactions", "/mempool"]
+        served = set()
+        for path in paths:
+            answers = [get(path) for _ in range(9)]
+            bodies = {body for _, _, body in answers}
+            if any(status != 200 for status, _, _ in answers) or len(bodies) != 1:
+                fail(f"{path}: {[(s, w) for s, w, _ in answers]}, {len(bodies)} different bodies")
+            for n in STORES:
+                status, _, own = get(f"/store/{n}{path}")
+                if status != 200 or own not in bodies:
+                    fail(f"{path}: store {n} alone answers otherwise ({status})")
+            served |= {who for _, who, _ in answers}
+        if served != {port_of(n) for n in STORES}:
+            fail(f"not every store served: {served}")
+        print(f"each path the same from {sorted(served)}")
+
+        step("Store 2 stopped: nginx answers every request from the others")
+        run("systemctl", "--user", "stop", f"{NAME}-store2.service")
+        answers = []
+        for _ in range(60):
+            answers.append(get("/block/best")[:2])
+            time.sleep(8 / 60)
+        bad = [a for a in answers if a[0] != 200 or a[1] == port_of(2)]
+        if bad:
+            fail(f"answers while store 2 was stopped: {bad}")
+        print(f"60 answers of 200, from {sorted({w for _, w in answers})}")
+
+        step("Store 2 started again: back among those that serve")
+        run("systemctl", "--user", "start", f"{NAME}-store2.service")
+        until("store 2 healthy", 120, lambda: store_at(2, height))
+        back = time.monotonic()
+        until("store 2 serving through nginx", 60, lambda: get("/block/best")[1] == port_of(2) or "not yet")
+        print(f"store 2 served through nginx {time.monotonic() - back:.1f} s after it was healthy")
+
+        step("A stream and a WebSocket through nginx, silent for 70 s, then a block")
+        stream = Stream()
+        stream.start()
+        ws = WebSocket()
+        ws.start()
+        time.sleep(70)
+        height = mine(1)
+        best = cli("getbestblockhash")
+        until("the stream hears the block", 30, lambda: any(best in line for line in stream.lines) or stream.lines)
+        until("the WebSocket hears the block", 30, lambda: any(best in t for t in ws.texts) or ws.texts)
+        until("every store at the new height", 60, lambda: all_at(height))
+        print(f"block {height} heard through nginx on both, and every store has it")
+
+        step("Uninstall")
+        installed = False
+        subprocess.run([str(HERE / "uninstall"), NET], check=True)
+        left = leftovers()
+        if left:
+            fail("left after the uninstall: " + "; ".join(left))
+        step("PASS")
+    except BaseException as e:
+        print(f"test: FAIL: {e}", file=sys.stderr)
+        if installed:
+            subprocess.run(["journalctl", "--user", "--no-pager", "-n", "120", "-u", f"{NAME}-*"])
+            subprocess.run([str(HERE / "uninstall"), NET])
+            for line in leftovers():
+                print(f"left: {line}", file=sys.stderr)
+        sys.exit(1)
+
+
+def node_answers():
+    try:
+        cli("getblockcount")
+        return True
+    except AssertionError as e:
+        return str(e)
+
+
+def probe(url):
+    try:
+        urllib.request.urlopen(url, timeout=5)
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except OSError as e:
+        return str(e)
+
+
+if __name__ == "__main__":
+    main()

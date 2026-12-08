@@ -67,8 +67,10 @@ The words of the whole store are in [README.md](README.md).
 
 The owner's rule: a node and a store on one machine keep the chain once.
 The store reads the node's block files and keeps none of its own, so the
-node must run on the store's machine, with files that the store's user
-can read. If the store cannot find or read them, it does not start.
+node must run on the store's machine, or its `blocks` folder be mounted
+there ([fleet.md](fleet.md), over NFS, given with `--node-blocks`), with
+files that the store's user can read. If the store cannot find or read
+them, it does not start.
 
 The first rule that applies decides:
 
@@ -102,8 +104,9 @@ for.
 The text of the refusal (`describeDecision` of
 `Haskoin.Store.Node.Locate`) names the folder tried, if any, and says:
 the store reads the block files of its node where they are, and keeps
-none of its own; the node must run on this machine, and its blocks
-folder must be readable by the store's user; give the folder with
+none of its own; the node must run on this machine, or its blocks
+folder be mounted here (docs/fleet.md), and the folder must be readable
+by the store's user; give the folder with
 `--node-blocks DIR` if it is elsewhere, and run the store as the node's
 user, or give the store's user read access.
 

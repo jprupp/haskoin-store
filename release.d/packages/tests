@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# The deep tests of a release, before its tag and after its builds:
+# scripts/release-tests, which installs the release in fresh virtual
+# machines and containers (docs/testing.md, "8. The tests before a
+# release"). Hours for all of them.
+#
+#   release.d/packages/tests            run the tests that TESTS names
+#   release.d/packages/tests --check    only see that they can run
+#
+# The setting TESTS chooses:
+#
+#   all                 the tests of scripts/release-tests all, as
+#                       `release-tests all --list` names them, each run
+#                       alone; one that fails does not stop the others (the
+#                       default)
+#   off                 none: the release goes on without them
+#   NAME ARG,NAME ARG   these tests of scripts/release-tests, each with its
+#                       arguments, separated by commas, the first that
+#                       fails stopping the rest:
+#                       TESTS=pins,host-vm ubuntu,package-install all
+#
+# With PACKAGES=on, each runs as `release-tests --release VERSION WORK
+# TEST`: the package tests install the packages that release.d/packages/build
+# left in the release's work folder, the files that will be published, and
+# build none of them again; package-install also installs the newest earlier
+# haskoin-store of the repositories folder PACKAGES_SITE and upgrades from it
+# to the release's (--previous). With PACKAGES=off they build their own, as by
+# hand.
+#
+# Each test that passes is noted for the commit, under
+# ${XDG_STATE_HOME:-~/.local/state}/haskoin-store/release-tests/COMMIT/,
+# whatever ran it: a second run of the release on the same commit, even
+# with haskell-release --again, does not spend those hours again, and a run
+# that failed starts again from the tests that did not pass. A new commit
+# runs them all again.
+set -euo pipefail
+
+prog=tests
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$0")/common.sh"
+
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) die "usage: $0 [--check]" ;;
+esac
+
+if [ "$TESTS" = off ]; then
+  say "TESTS=off in $settings: the release goes on without the deep tests"
+  exit 0
+fi
+[ -n "$TESTS" ] || die "$settings: TESTS, all, off, or tests of scripts/release-tests separated by commas"
+marks="${XDG_STATE_HOME:-$HOME/.local/state}/haskoin-store/release-tests/$commit"
+tests="$repo/scripts/release-tests"
+if [ "$TESTS" = all ]; then
+  list=$("$tests" all --list) || die "scripts/release-tests all --list failed"
+  mapfile -t items <<< "$list"
+else
+  IFS=, read -ra items <<< "$TESTS"
+fi
+
+# What the tests need on the machine (scripts/release-tests, its header).
+need_tools python3 git curl tar podman
+if [ "$TESTS" = all ]; then
+  need_tools qemu-system-x86_64 qemu-img genisoimage ssh ssh-keygen stack nix
+fi
+for item in "${items[@]}"; do
+  read -ra words <<< "$item"
+  [ ${#words[@]} -gt 0 ] || die "$settings: TESTS=$TESTS holds an empty test"
+  "$tests" "${words[0]}" --help > /dev/null 2>&1 \
+    || die "$settings: TESTS names ${words[0]}, which is not a test of scripts/release-tests (list)"
+done
+if $check; then
+  say "ready: scripts/release-tests ${TESTS//,/, } can run"
+  exit 0
+fi
+
+# the release's packages, for the package tests
+release=()
+if packages_on; then
+  [ -d "$built/packages" ] || die "no packages in $built: release.d/packages/build first"
+  release=(--release "$version" "$work")
+  # the packages published before, for the upgrade of package-install
+  if [ -n "$PACKAGES_SITE" ]; then
+    release+=(--previous "$PACKAGES_SITE")
+  fi
+fi
+
+failed=()
+for item in "${items[@]}"; do
+  read -ra words <<< "$item"
+  slug=${words[*]}
+  slug=${slug//[ \/]/_}
+  mark=$marks/$slug
+  if [ -e "$mark" ]; then
+    say "release-tests ${words[*]} passed already on ${commit:0:12}: skipped"
+    continue
+  fi
+  say "release-tests ${words[*]}"
+  if ! "$tests" "${release[@]}" "${words[@]}"; then
+    [ "$TESTS" = all ] || die "release-tests ${words[*]} failed: the release stops before its tag"
+    failed+=("${words[*]}")
+    continue
+  fi
+  mkdir -p "$marks"
+  : > "$mark"
+done
+if [ ${#failed[@]} -gt 0 ]; then
+  printf -v joined '%s, ' "${failed[@]}"
+  die "release-tests ${joined%, } failed: the release stops before its tag"
+fi
+say "the deep tests passed on ${commit:0:12}: ${TESTS//,/, }"

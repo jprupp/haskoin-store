@@ -99,8 +99,9 @@ their transactions, would hold the chain twice, as a copy would: the
 transactions alone were 895 GiB of a database of 2.2.0 for Bitcoin of
 1,521 GiB (5 December 2026). The database holds none now.
 
-**What it costs.** The node must run on the store's machine, and its
-`blocks` folder must be readable by the store's user. Otherwise the store
+**What it costs.** The node must run on the store's machine, or its
+`blocks` folder be mounted there ([fleet.md](fleet.md), over NFS), and
+the folder must be readable by the store's user. Otherwise the store
 and the bootstrap do not start, and say which folder they tried and what
 the operator can do: give the folder with `--node-blocks`, and run the
 store as the node's user or give the store's user read access

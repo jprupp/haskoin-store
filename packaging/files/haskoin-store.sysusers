@@ -1,0 +1,4 @@
+# The user of the node, which runs the stores too, so that a store may read
+# its node's files: the same user as the node packages' (and Fedora's own
+# Bitcoin Core's). A line for a user that exists already changes nothing.
+u bitcoin - "Bitcoin node, and haskoin-store beside it" /var/lib/bitcoin

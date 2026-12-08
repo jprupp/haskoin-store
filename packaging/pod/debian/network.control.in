@@ -1,0 +1,20 @@
+
+Package: haskoin-store-pod-@NET@
+Architecture: amd64
+Depends:
+ ${misc:Depends},
+ haskoin-store-pod-common (= ${binary:Version}),
+ podman (>= 5.4),
+ systemd,
+Description: haskoin-store in a Podman pod, on @TITLE@
+ haskoin-store, a block-chain index server, on @TITLE@: the store,
+ its node (@NODE@) and Valkey, each in a container of one image, in a
+ pod of Quadlet units of the Podman of root, run by systemd; the programs
+ run as the system user haskoin-store. The image is in the
+ package: the install needs no build and downloads nothing more. The pod
+ starts at the install and at each boot; systemctl status haskoin-@NET@
+ shows it. Its store answers on port @API@@WHERE@.
+ .
+ An upgrade of the package loads the new image while the pod runs, then
+ restarts the pod on it. Removing the package removes the pod and keeps its
+ data (the chain and the store's database); purging it deletes the data.

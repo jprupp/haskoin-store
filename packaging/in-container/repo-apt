@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# The APT repositories of packaging/repo, inside a container of Debian: the
+# .deb files of each target of the family debian or ubuntu go into the pool
+# of its release, and the indexes of the release are written again from
+# every file of that pool, then signed (InRelease and Release.gpg). A
+# release with a suite (stable, testing, unstable) gets a copy of its dists
+# folder under that name too. Then keys/debian.sources and
+# keys/ubuntu.sources. The pod packages (/packages/pod-apt), one set of
+# files for every suite, go into the pool pod of each family, which every
+# release of the family indexes beside its own. Environment: TABLE (the
+# lines of packaging/targets that are built), URL, OTHER_KEY.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+. /in-container/key.sh
+
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends apt-utils gnupg xz-utils > /dev/null
+import_key
+
+same_deb() { cmp -s "$1" "$2"; }
+declare -A first_release
+while read -r t family _ release suite _ _; do
+  case $family in debian | ubuntu) ;; *) continue ;; esac
+  [ -n "${first_release[$family]:-}" ] || first_release[$family]=$release
+  root=/out/$family
+  for f in /packages/"$t"/*.deb /packages/pod-apt/*.deb; do
+    [ -e "$f" ] || continue
+    case $f in
+      /packages/pod-apt/*) pool=pod ;;
+      *) pool=$release ;;
+    esac
+    dir=$root/pool/$pool/main/h/$(dpkg-deb -f "$f" Package)
+    if place "$f" "$dir" same_deb; then
+      cp "$f" "$dir/"
+      echo "added: ${dir#/out/}/$(basename "$f")"
+    fi
+  done
+  cd "$root"
+  dists=dists/$release
+  mkdir -p "$dists/main/binary-amd64"
+  mkdir -p "pool/$release"
+  {
+    apt-ftparchive packages "pool/$release"
+    if [ -d pool/pod ]; then
+      apt-ftparchive packages pool/pod
+    fi
+  } > "$dists/main/binary-amd64/Packages"
+  gzip -9nkf "$dists/main/binary-amd64/Packages"
+  xz -kf "$dists/main/binary-amd64/Packages"
+  rm -f "$dists/Release" "$dists/InRelease" "$dists/Release.gpg"
+  if [ "$suite" = - ]; then suite=$release; fi
+  apt-ftparchive \
+    -o APT::FTPArchive::Release::Origin=packages.haskoin.com \
+    -o APT::FTPArchive::Release::Label=haskoin-store \
+    -o APT::FTPArchive::Release::Suite="$suite" \
+    -o APT::FTPArchive::Release::Codename="$release" \
+    -o APT::FTPArchive::Release::Architectures=amd64 \
+    -o APT::FTPArchive::Release::Components=main \
+    -o APT::FTPArchive::Release::Description="haskoin-store and its nodes for $family $release" \
+    release "$dists" > /tmp/Release
+  mv /tmp/Release "$dists/Release"
+  gpg --batch --yes --local-user "$KEY_FPR" --clearsign -o "$dists/InRelease" "$dists/Release"
+  gpg --batch --yes --local-user "$KEY_FPR" --armor --detach-sign -o "$dists/Release.gpg" "$dists/Release"
+  if [ "$suite" != "$release" ]; then
+    # the suite's name, a copy: APT takes a Release whose Suite or
+    # Codename is the name that the sources file gives
+    rm -rf "dists/$suite"
+    cp -a "$dists" "dists/$suite"
+  fi
+  echo "indexed: $family/$dists ($(grep -c '^Package:' "$dists/main/binary-amd64/Packages") packages)"
+done <<< "$TABLE"
+
+for family in debian ubuntu; do
+  [ -n "${first_release[$family]:-}" ] || continue
+  cat > "/out/keys/$family.sources" << EOF2
+# haskoin-store and its nodes for ${family^}: README of haskoin-store,
+# "From a package" (or "The pod package"). Suites: the code name of
+# your release, among those of $URL/$family/dists/.
+Types: deb
+URIs: $URL/$family/
+Suites: ${first_release[$family]}
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/haskoin-store.asc
+EOF2
+done
+gpgconf --kill all

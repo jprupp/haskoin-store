@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Tries the hooks of release.d/packages from end to end, publishing nowhere
+real.
+
+    release.d/packages/test [unittest options]
+
+Each test runs the real hooks and scripts in a copy of the repository's
+files that they read, made a git repository of one commit, against stand-ins
+of what is real at a release:
+
+- the server: a folder reached with rsync (by its path, where a release
+  gives user@host:/path), served over HTTP by this process for the checks
+  from the outside;
+- the keys: a throwaway OpenPGP key, whose public half replaces
+  packaging/haskoin-store.asc in the copy, and a made-up key of the Nix
+  cache, whose public half replaces the key of containers/pod/nix-cache;
+- the builds of hours: release-tests, containers/pod/archive, packaging/build
+  and publish-nix-cache are replaced in the copy by the scripts of
+  stand-ins/, which note their arguments and lay out files of a few bytes;
+  the packages are real ones of a few bytes, made once in containers
+  (tiny_packages of scripts/release-tests.d/packages.py);
+- rsync is a stand-in first on the PATH, which notes each call and runs the
+  real one.
+
+packaging/repo, its containers and the signatures are the real ones, so a
+run takes some minutes and needs Podman. packaging/version is tested alone,
+in a repository of its own. Nothing real is read: no setting of the
+maintainer, no key of his, no server.
+"""
+
+import base64
+import functools
+import http.server
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+sys.path.insert(0, str(REPO / "scripts/release-tests.d"))
+
+from packages import ThrowawayKey, earlier_store_package, gpgv, tiny_packages  # noqa: E402
+
+VERSION = "9.9.9"
+# A secret key of Nix in its form, NAME:BASE64 of 64 bytes; its public half is the last 32
+NIX_SECRET = "test-1:" + base64.b64encode(bytes(range(64))).decode()
+TOOLS = ("qemu-system-x86_64", "qemu-img", "genisoimage", "ssh", "ssh-keygen", "stack", "nix")
+BEFORE = ("10-packages-ready", "30-packages-build", "40-release-tests")
+# The tests that the stand-in of scripts/release-tests names for all --list
+LISTED = ("pins", "host-vm ubuntu", "package-install all", "pod-package-vm ubuntu")
+AFTER = ("10-packages-sign", "20-packages-upload", "30-install-script")
+# What the copy replaces with a stand-in of stand-ins/
+STAND_INS = {
+    "scripts/release-tests": "release-tests",
+    "containers/pod/archive": "archive",
+    "packaging/build": "build",
+    "scripts/publish-nix-cache": "publish-nix-cache",
+}
+
+
+def nix_public(secret):
+    name, body = secret.split(":")
+    return f"{name}:{base64.b64encode(base64.b64decode(body)[32:]).decode()}"
+
+
+class Served(http.server.SimpleHTTPRequestHandler):
+    """The server's folder, as the web server serves it; a path of stale
+    answers the bytes given instead, as a cache that kept an old file."""
+
+    stale = {}
+
+    def do_GET(self):
+        if self.path in self.stale:
+            body = self.stale[self.path]
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+class Hooks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.shared = tempfile.TemporaryDirectory(prefix="haskoin-release-hooks-")
+        cls.addClassCleanup(cls.shared.cleanup)
+        cls.key = ThrowawayKey()
+        cls.addClassCleanup(cls.key.close)
+        cls.other = ThrowawayKey()
+        cls.addClassCleanup(cls.other.close)
+        cls.tiny = tiny_packages(pathlib.Path(cls.shared.name) / "tiny", VERSION)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="haskoin-release-hook-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = root = pathlib.Path(self.tmp.name)
+        for name in ("server/nix", "site", "work", "state", "cache", "bin"):
+            (root / name).mkdir(parents=True)
+        (root / f"tiny-{VERSION}").symlink_to(self.tiny)
+        (root / "nix.secret").write_text(NIX_SECRET + "\n")
+        (root / "nix.secret").chmod(0o600)
+        os.symlink(HERE / "stand-ins/rsync", root / "bin/rsync")
+        for tool in TOOLS:
+            if shutil.which(tool) is None:
+                os.symlink(HERE / "stand-ins/tool", root / "bin" / tool)
+        Served.stale = {}
+        handler = functools.partial(Served, directory=str(root / "server"))
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.copy = root / "repo"
+        self.make_copy()
+        self.settings()
+
+    # -- the stand-ins
+
+    def git(self, *args, cwd=None):
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.org"]
+        return subprocess.run(["git", *identity, *args], cwd=cwd or self.copy, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def make_copy(self):
+        """The files that the hooks read, a commit of their own, with the
+        published keys and the hours of builds replaced."""
+        copy = self.copy
+        shutil.copytree(REPO / "release.d", copy / "release.d")
+        shutil.copytree(REPO / "packaging", copy / "packaging")
+        (copy / "containers/pod").mkdir(parents=True)
+        (copy / "scripts").mkdir()
+        shutil.copy2(REPO / "containers/pod/setup", copy / "containers/pod/setup")
+        (copy / "package.yaml").write_text(f"name: haskoin-store\nversion: {VERSION}\n")
+        rows = (REPO / "packaging/targets").read_text().splitlines(keepends=True)
+        kept = [r for r in rows if r.startswith(("#", "trixie ", "fedora45 "))]
+        (copy / "packaging/targets").write_text("".join(kept))
+        shutil.copy2(self.key.public, copy / "packaging/haskoin-store.asc")
+        (copy / "containers/pod/nix-cache").write_text(f"url  {self.url}/nix\nkey  {nix_public(NIX_SECRET)}\n")
+        for path, stand_in in STAND_INS.items():
+            shutil.copy2(HERE / "stand-ins" / stand_in, copy / path)
+        self.git("init", "-q", "-b", "master")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "The release")
+
+    def settings(self, **changed):
+        values = {
+            "PACKAGES": "on",
+            "PACKAGES_PUBLISH": f"{self.root / 'server'}/",
+            "PACKAGES_NIX_PUBLISH": f"{self.root / 'server/nix'}/",
+            "PACKAGES_URL": self.url,
+            "PACKAGES_SITE": str(self.root / "site"),
+            "PACKAGES_REPO_KEY": str(self.key.file),
+            "PACKAGES_NIX_KEY": str(self.root / "nix.secret"),
+            "PACKAGES_CACHE": str(self.root / "cache"),
+            "TESTS": "all",
+        }
+        values.update(changed)
+        lines = [f"{name}={value}" for name, value in values.items() if value is not None]
+        text = "# The test's settings\n\nWEBSITE=on\nOTHER_HOOK=x\n" + "\n".join(lines) + "\n"
+        (self.root / "release.env").write_text(text)
+
+    def run_script(self, path, *args):
+        env = dict(os.environ)
+        env.update(
+            PATH=f"{self.root / 'bin'}:{env['PATH']}",
+            HASKOIN_RELEASE_SETTINGS=str(self.root / "release.env"),
+            HASKOIN_RELEASE_VERIFY_TRIES="1",
+            RELEASE_NAME="haskoin-store",
+            RELEASE_VERSION=VERSION,
+            RELEASE_TAG=f"v{VERSION}",
+            RELEASE_COMMIT=self.git("rev-parse", "HEAD"),
+            RELEASE_WORK=str(self.root / "work"),
+            XDG_STATE_HOME=str(self.root / "state"),
+            STANDIN=str(self.root),
+        )
+        return subprocess.run([str(self.copy / path), *args], cwd=self.copy, env=env, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+
+    def hook(self, stage, name):
+        return self.run_script(f"release.d/{stage}/{name}")
+
+    def ok(self, done):
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done
+
+    def calls(self):
+        calls = self.root / "calls"
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def uploads(self):
+        log = self.root / "rsync.log"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [line for line in lines if line.startswith("-a --chmod=D755,F644")]
+
+    # -- the tests
+
+    def released(self, *tests):
+        """The calls of the stand-in of scripts/release-tests for these
+        tests, given the release's packages."""
+        return [f"release-tests --release {VERSION} {self.root / 'work'} --previous {self.root / 'site'} {t}"
+                for t in tests]
+
+    def test_the_hooks_in_order(self):
+        """The builds before the deep tests, which install what they built."""
+        hooks = sorted(os.listdir(REPO / "release.d/before-tag"))
+        self.assertEqual(hooks, ["10-packages-ready", "20-website-ready", "30-packages-build", "40-release-tests"])
+        self.assertEqual(sorted(os.listdir(REPO / "release.d/after-upload")), [*AFTER, "50-website"])
+
+    def test_a_whole_release(self):
+        for name in BEFORE:
+            self.ok(self.hook("before-tag", name))
+        calls = self.calls()
+        self.assertEqual([c.split()[0] for c in calls[:3]], ["archive", "build", "publish-nix-cache"])
+        self.assertEqual(calls[3:], self.released(*LISTED), "every test of all, alone, on the release's packages")
+        build = calls[1]
+        self.assertIn(f"--work {self.root / 'work/packages'}", build)
+        self.assertIn(f"--release {VERSION}", build)
+        self.assertIn(f"--cache {self.root / 'cache'}", build)
+        self.assertEqual(self.uploads(), [], "nothing is uploaded before the tag")
+
+        # The upload stops at the Nix cache, its folder not writable, after
+        # the repositories: the same hook, run again, goes on.
+        self.ok(self.hook("after-upload", "10-packages-sign"))
+        (self.root / "server/nix").chmod(0o555)
+        stopped = self.hook("after-upload", "20-packages-upload")
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertTrue((self.root / "server/debian/dists/trixie/InRelease").exists())
+        self.assertFalse((self.root / "server/install.sh").exists())
+        (self.root / "server/nix").chmod(0o755)
+        self.ok(self.hook("after-upload", "20-packages-upload"))
+        self.ok(self.hook("after-upload", "30-install-script"))
+
+        server = self.root / "server"
+        for path in ("debian/pool/trixie/main/h/haskoin-store/haskoin-store_9.9.9-1~debian13_amd64.deb",
+                     "debian/pool/pod/main/h/haskoin-store-pod-common/haskoin-store-pod-common_9.9.9-1_all.deb",
+                     "debian/dists/trixie/InRelease", "debian/dists/stable/InRelease",
+                     "fedora/45/x86_64/haskoin-store-9.9.9-1.fc45.x86_64.rpm",
+                     "fedora/45/x86_64/repodata/repomd.xml.asc", "keys/haskoin-store.asc", "keys/debian.sources",
+                     "nix/nar/0abc.nar.zst", "nix/0abc.narinfo", "nix/nix-cache-info"):
+            self.assertTrue((server / path).is_file(), path)
+        self.assertEqual((server / "keys/haskoin-store.asc").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((server / "debian/dists").stat().st_mode & 0o777, 0o755)
+
+        # install.sh: the stamped copy of the release's commit, signed
+        script = (server / "install.sh").read_text()
+        self.assertIn(f"\nrelease_commit={self.git('rev-parse', 'HEAD')}\n", script)
+        self.assertTrue(gpgv(self.key.public, server / "install.sh.asc", server / "install.sh"))
+        changed = bytearray((server / "install.sh").read_bytes())
+        changed[100] ^= 1
+        (self.root / "changed.sh").write_bytes(changed)
+        self.assertFalse(gpgv(self.key.public, server / "install.sh.asc", self.root / "changed.sh"))
+        self.assertFalse(gpgv(self.other.public, server / "install.sh.asc", server / "install.sh"))
+
+        # The order of the uploads, and never --delete
+        uploads = self.uploads()
+        self.assertFalse([u for u in uploads if "--delete" in u.split()], uploads)
+
+        def first(*words):
+            return next(i for i, u in enumerate(uploads) if all(w in u.split() for w in words))
+
+        packages = first("--exclude=dists/", "--exclude=repodata/")
+        indexes = next(i for i, u in enumerate(uploads) if i > packages and "--exclude=dists/" not in u
+                       and "--exclude=/keys/" in u)
+        keys = next(i for i, u in enumerate(uploads) if u.endswith("/keys/"))
+        nar = next(i for i, u in enumerate(uploads) if u.endswith("/nar/"))
+        narinfo = first("--include=*.narinfo")
+        info = next(i for i, u in enumerate(uploads) if "nix-cache-info" in u)
+        script_upload = first("--delay-updates")
+        self.assertLess(packages, indexes)
+        self.assertLess(indexes, keys)
+        self.assertLess(keys, nar)
+        self.assertLess(nar, narinfo)
+        self.assertLess(narinfo, info)
+        self.assertLess(info, script_upload)
+        self.assertEqual(script_upload, len(uploads) - 1, "install.sh goes last")
+        self.assertIn("install.sh install.sh.asc", " ".join(f.rsplit("/", 1)[-1] for f in uploads[-1].split()))
+
+        # Run again, the same: nothing to do, and the checks pass
+        self.ok(self.hook("after-upload", "20-packages-upload"))
+        self.ok(self.hook("after-upload", "30-install-script"))
+
+        # A cache that serves an old file fails the checks from the outside
+        Served.stale = {"/debian/dists/trixie/InRelease": b"old"}
+        stale = self.hook("after-upload", "20-packages-upload")
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("InRelease is not the file uploaded", stale.stderr)
+        Served.stale = {"/install.sh.asc": (server / "keys/haskoin-store.asc").read_bytes()}
+        stale = self.hook("after-upload", "30-install-script")
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("install.sh.asc is not the file uploaded", stale.stderr)
+
+    def test_off_does_nothing(self):
+        self.settings(PACKAGES="off", TESTS="off")
+        for name in BEFORE:
+            self.assertIn("off", self.ok(self.hook("before-tag", name)).stdout)
+        for name in AFTER:
+            self.assertIn("off", self.ok(self.hook("after-upload", name)).stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.uploads(), [])
+
+    def test_settings_are_never_guessed(self):
+        for changed, words in (
+            (dict(PACKAGES=None), "PACKAGES must be on or off"),
+            (dict(PACKAGES="yes"), "PACKAGES must be on or off"),
+            (dict(PACKAGES_PUBLISH=None), "PACKAGES_PUBLISH"),
+            (dict(PACKAGES_NIX_PUBLISH=None), "PACKAGES_NIX_PUBLISH"),
+            (dict(PACKAGES_SITE=None), "PACKAGES_SITE"),
+            (dict(PACKAGES_REPO_KEY=str(self.root / "none.asc")), "PACKAGES_REPO_KEY"),
+            (dict(PACKAGES_NIX_KEY=None), "PACKAGES_NIX_KEY"),
+            (dict(PACKAGES_TARGET="x"), "no setting is named PACKAGES_TARGET"),
+            (dict(TESTS_ALL="x"), "no setting is named TESTS_ALL"),
+            (dict(TESTS=""), "TESTS, all, off"),
+            (dict(TESTS="pins,no-such-test"), "TESTS names no-such-test"),
+            (dict(PACKAGES_PUBLISH=str(self.root / "nowhere") + "/"), "rsync cannot list"),
+        ):
+            self.settings(**changed)
+            done = self.hook("before-tag", "10-packages-ready")
+            self.assertEqual(done.returncode, 1, changed)
+            self.assertIn(words, done.stderr, changed)
+        self.assertEqual(self.calls(), [])
+
+    def test_keys_that_are_not_the_published_ones(self):
+        self.ok(self.hook("before-tag", "10-packages-ready"))
+        self.settings(PACKAGES_REPO_KEY=str(self.other.file))
+        done = self.hook("before-tag", "10-packages-ready")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not packaging/haskoin-store.asc", done.stderr)
+        self.assertIn("PACKAGES_REPO_KEY cannot sign", done.stderr)
+        (self.root / "other.secret").write_text("test-1:" + base64.b64encode(bytes(range(64, 128))).decode() + "\n")
+        self.settings(PACKAGES_NIX_KEY=str(self.root / "other.secret"))
+        done = self.hook("before-tag", "10-packages-ready")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not the key of containers/pod/nix-cache", done.stderr)
+        (self.root / "other.secret").write_text("test-1:c2hvcnQ=\n")
+        done = self.hook("before-tag", "10-packages-ready")
+        self.assertIn("is not a secret key of Nix", done.stderr)
+
+    def test_a_site_without_a_package_of_the_server(self):
+        old = "debian/pool/trixie/main/h/haskoin-store/haskoin-store_9.9.8-1~debian13_amd64.deb"
+        (self.root / "server" / old).parent.mkdir(parents=True)
+        (self.root / "server" / old).write_bytes(b"an old package")
+        done = self.run_script("release.d/packages/sign", "--check")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"lacks 1 packages that the server holds, or has them otherwise, such as {old}", done.stderr)
+        (self.root / "site" / old).parent.mkdir(parents=True)
+        (self.root / "site" / old).write_bytes(b"an old package, changed")
+        self.assertEqual(self.run_script("release.d/packages/sign", "--check").returncode, 1)
+        (self.root / "site" / old).write_bytes(b"an old package")
+        self.ok(self.run_script("release.d/packages/sign", "--check"))
+
+    def test_the_deep_tests_run_once_a_commit(self):
+        tests = "release.d/before-tag/40-release-tests"
+        # before the builds, nothing to install: refused, nothing run
+        refused = self.run_script(tests)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("release.d/packages/build first", refused.stderr)
+        self.assertEqual(self.calls(), [])
+        self.ok(self.hook("before-tag", "30-packages-build"))
+        built = len(self.calls())
+
+        # all: each test alone, with a mark of its own; one fails, the
+        # others run on, and a second run repeats only the one that failed
+        (self.root / "failing").write_text("package-install all\n")
+        failed = self.run_script(tests)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("release-tests package-install all failed", failed.stderr)
+        self.assertEqual(self.calls()[built:], self.released(*LISTED))
+        marks = self.root / "state/haskoin-store/release-tests" / self.git("rev-parse", "HEAD")
+        self.assertEqual(sorted(os.listdir(marks)), ["host-vm_ubuntu", "pins", "pod-package-vm_ubuntu"])
+        (self.root / "failing").write_text("")
+        self.ok(self.run_script(tests))
+        self.assertEqual(self.calls()[built + len(LISTED):], self.released("package-install all"))
+        self.assertIn("passed already", self.ok(self.run_script(tests)).stdout)
+        self.assertEqual(len(self.calls()), built + len(LISTED) + 1)
+
+        # tests named: the marks are the same; the first that fails stops
+        # the rest
+        self.settings(TESTS="pins,host-vm fedora,host-vm debian")
+        (self.root / "failing").write_text("host-vm fedora\n")
+        before = len(self.calls())
+        self.assertEqual(self.run_script(tests).returncode, 1)
+        self.assertEqual(self.calls()[before:], self.released("host-vm fedora"))
+        (self.root / "failing").write_text("")
+        self.ok(self.run_script(tests))
+        self.assertEqual(self.calls()[before + 1:], self.released("host-vm fedora", "host-vm debian"))
+
+        # a new commit runs them all again
+        (self.copy / "README").write_text("A commit more\n")
+        self.git("add", "README")
+        self.git("commit", "-q", "-m", "Another commit")
+        self.ok(self.run_script(tests))
+        self.assertEqual(self.calls()[-3:], self.released("pins", "host-vm fedora", "host-vm debian"))
+
+        # no packages published: the tests build their own, as by hand
+        self.settings(PACKAGES="off", TESTS="package-install all")
+        self.ok(self.run_script(tests))
+        self.assertEqual(self.calls()[-1], "release-tests package-install all")
+
+        self.settings(TESTS="off")
+        self.assertIn("without the deep tests", self.ok(self.run_script(tests)).stdout)
+
+    def test_the_list_and_the_release_of_release_tests(self):
+        """The real scripts/release-tests: all --list names tests that it
+        knows, the build step before the package tests; --release takes the
+        packages of release.d/packages/build, of package.yaml's version, and
+        refuses any other."""
+        listed = subprocess.run([str(REPO / "scripts/release-tests"), "all", "--list"], check=True,
+                                capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(listed[0], "pins")
+        self.assertLess(listed.index("package-build"), listed.index("package-install all"))
+        for line in listed:
+            subprocess.run([str(REPO / "scripts/release-tests"), line.split()[0], "--help"], check=True,
+                           capture_output=True)
+
+        copy = self.root / "real"
+        shutil.copytree(REPO / "scripts/release-tests.d", copy / "scripts/release-tests.d")
+        shutil.copy2(REPO / "scripts/release-tests", copy / "scripts/release-tests")
+        (copy / "packaging").mkdir()
+        shutil.copy2(self.copy / "packaging/targets", copy / "packaging/targets")
+        (copy / "package.yaml").write_text(f"name: haskoin-store\nversion: {VERSION}\n")
+        work = self.root / "release-work"
+        (work / "pod-images").mkdir(parents=True)
+        (work / "packages").symlink_to(self.tiny)
+
+        def build(version, folder=work):
+            return subprocess.run([str(copy / "scripts/release-tests"), "--release", version, str(folder),
+                                   "package-build"], capture_output=True, text=True)
+
+        done = build(VERSION)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"the packages of {VERSION} that the release built", done.stdout + done.stderr)
+        self.assertIn("package.yaml says 9.9.9", build("9.9.8").stderr)
+        (self.root / "no-images").mkdir()
+        (self.root / "no-images/packages").symlink_to(self.tiny)
+        self.assertIn("no " + str(self.root / "no-images/pod-images"), build(VERSION, self.root / "no-images").stderr)
+        with open(copy / "packaging/targets", "a") as targets:
+            targets.write("forky debian docker.io/library/debian:forky forky testing ~debian14 core,cash\n")
+        lacking = build(VERSION)
+        self.assertEqual(lacking.returncode, 1)
+        self.assertIn(f"no haskoin-store {VERSION}", lacking.stdout + lacking.stderr)
+
+
+class Version(unittest.TestCase):
+    """packaging/version, in a repository of its own."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="haskoin-version-")
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name)
+        (self.dir / "packaging").mkdir()
+        shutil.copy2(REPO / "packaging/version", self.dir / "packaging/version")
+        (self.dir / "package.yaml").write_text(f"name: haskoin-store\nversion: {VERSION}\n")
+        self.git("init", "-q", "-b", "master")
+        self.commit("The release")
+
+    def git(self, *args):
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.org"]
+        return subprocess.run(["git", *identity, *args], cwd=self.dir, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, message):
+        (self.dir / "file").write_text(message)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def version(self, *args):
+        return subprocess.run([str(self.dir / "packaging/version"), *args], capture_output=True, text=True)
+
+    def test_before_the_tag(self):
+        short = self.git("rev-parse", "--short=8", "HEAD")
+        self.assertRegex(self.version().stdout.strip(), rf"^{VERSION}~\d{{8}}\.\d{{6}}\.{short}$")
+        self.assertEqual(self.version("--release", VERSION).stdout, f"{VERSION}\n")
+        wrong = self.version("--release", "9.9.8")
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn(f"--release 9.9.8, and package.yaml says {VERSION}", wrong.stderr)
+        self.assertEqual(self.version("--release").returncode, 1)
+
+    def test_at_the_tag(self):
+        self.git("tag", f"v{VERSION}")
+        self.assertEqual(self.version().stdout, f"{VERSION}\n")
+        self.assertEqual(self.version("--release", VERSION).stdout, f"{VERSION}\n")
+
+    def test_a_tag_of_another_commit(self):
+        self.git("tag", f"v{VERSION}")
+        self.commit("After the release")
+        done = self.version("--release", VERSION)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is the tag of another commit", done.stderr)
+        self.assertIn("~", self.version().stdout)
+
+    def test_a_tag_of_another_version(self):
+        self.git("tag", "v1.0.0")
+        for args in ((), ("--release", VERSION)):
+            done = self.version(*args)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(f"HEAD is tagged v1.0.0, and package.yaml says {VERSION}", done.stderr)
+
+
+class EarlierPackage(unittest.TestCase):
+    """The earlier store package that package-install upgrades from, found in
+    a repositories folder: no container, only file names."""
+
+    def test_the_newest_earlier_version_of_the_store_alone(self):
+        with tempfile.TemporaryDirectory(prefix="haskoin-earlier-") as tmp:
+            site = pathlib.Path(tmp)
+            deb = site / "debian/pool/trixie/main/h/haskoin-store"
+            rpm = site / "fedora/45/x86_64"
+            deb.mkdir(parents=True)
+            rpm.mkdir(parents=True)
+            names = [deb / f"haskoin-store_{v}-1~debian13_amd64.deb" for v in
+                     ("3.0.0~20261209.164559.13e8f09d", "3.0.0~20261210.011329.19a1eef6", "3.0.1", "2.9.0")]
+            names += [rpm / f"haskoin-store-{v}-1.fc45.x86_64.rpm" for v in
+                      ("3.0.0~20261209.164559.13e8f09d", "2.9.0")]
+            names += [rpm / "haskoin-store-pod-btc-3.0.0~20261209.164559.13e8f09d-1.fc45.x86_64.rpm"]
+            for f in names:
+                f.write_bytes(b"x")
+            trixie = dict(family="debian", release="trixie")
+            fedora = dict(family="fedora", release="45")
+            # a release of 3.0.1: the pre-releases of 3.0.0 and 2.9.0 are earlier, the newest is taken
+            self.assertEqual(earlier_store_package(site, trixie, "3.0.1").name,
+                             "haskoin-store_3.0.0~20261210.011329.19a1eef6-1~debian13_amd64.deb")
+            # a release of 3.0.0 comes after its own pre-releases, and a file of 3.0.1 is not earlier
+            self.assertIn("3.0.0~20261210", earlier_store_package(site, trixie, "3.0.0").name)
+            self.assertEqual(earlier_store_package(site, fedora, "3.0.0").name,
+                             "haskoin-store-3.0.0~20261209.164559.13e8f09d-1.fc45.x86_64.rpm")
+            # nothing earlier than 2.9.0, nothing at all for another release
+            self.assertIsNone(earlier_store_package(site, fedora, "2.9.0"))
+            self.assertIsNone(earlier_store_package(site, dict(family="ubuntu", release="resolute"), "3.0.0"))
+
+
+if __name__ == "__main__":
+    unittest.main()

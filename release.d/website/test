@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Tries release.d/website/update from end to end, publishing nowhere real.
+
+    release.d/website/test
+
+Each test makes a repository that holds a page, a folder that "serves" it
+through a web server of this process, and a stand-in for the `claude` command
+that edits the page as the test says. The real update script then runs
+against them: its clone, its check, its commit and push, its backup and its
+publication are the real ones. Only the agent is not, so a run costs nothing.
+The facts script still reads Hackage and packages.haskoin.com, and says so in
+its output when they do not answer: the tests pass without a network.
+"""
+
+import http.server
+import os
+import pathlib
+import subprocess
+import tempfile
+import threading
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<title>A page</title>
+<link rel="canonical" href="http://localhost/">
+<style>p { margin: 0; }</style>
+</head>
+<body>
+<section id="run"><p>The store runs its own node.</p><p><a href="/btc/">The API</a></p></section>
+<script>var a = 1;</script>
+</body>
+</html>
+"""
+# The stand-in agent: what it does to index.html is in the file "agent" beside it.
+AGENT = """#!/usr/bin/env bash
+set -eu
+self=$(dirname "$0")
+echo run >> "$self/calls"
+case "$(cat "$self/agent")" in
+  edit) sed -i 's/runs its own node/follows a node/' index.html ;;
+  nothing) ;;
+  style) sed -i 's/margin: 0/margin: 1px/' index.html ;;
+  fail) exit 3 ;;
+esac
+printf 'The store follows a node\\n\\n- It said that the store runs a node.\\n' > changes.md
+echo '{"modelUsage": {"claude-opus-5-5": {}}}'
+"""
+
+
+class Served(http.server.BaseHTTPRequestHandler):
+    """The page at /, a health report under /NET/health, and 200 elsewhere."""
+
+    folder = None
+
+    def do_GET(self):
+        if self.path == "/":
+            body = (self.folder / "index.html").read_bytes()
+        elif self.path.endswith("/health"):
+            body = b'{"ok": true, "checks": [{"type": "service", "data": {"version": "9.9.9"}}]}'
+        else:
+            body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class Update(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = root = pathlib.Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        for name in ("served", "backups", "bin", "state", "seed"):
+            (root / name).mkdir()
+        self.git("init", "-q", "--bare", "-b", "master", str(root / "pages.git"))
+        self.git("clone", "-q", str(root / "pages.git"), str(root / "seed"))
+        (root / "seed" / "site").mkdir()
+        (root / "seed" / "site" / "index.html").write_text(PAGE)
+        self.git("-C", str(root / "seed"), "add", ".")
+        self.git("-C", str(root / "seed"), "commit", "-q", "-m", "The page")
+        self.git("-C", str(root / "seed"), "push", "-q", "origin", "master")
+        (root / "served" / "index.html").write_text(PAGE)
+        (root / "bin" / "claude").write_text(AGENT)
+        (root / "bin" / "claude").chmod(0o755)
+        self.agent("edit")
+        handler = type("Handler", (Served,), {"folder": root / "served"})
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.settings(WEBSITE="on")
+
+    def git(self, *args):
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.org"]
+        return subprocess.run(["git", *identity, *args], check=True, capture_output=True, text=True).stdout
+
+    def agent(self, what):
+        (self.root / "bin" / "agent").write_text(what)
+
+    def calls(self):
+        calls = self.root / "bin" / "calls"
+        return len(calls.read_text().split()) if calls.exists() else 0
+
+    def settings(self, **changed):
+        values = {
+            "WEBSITE_REPOSITORY": str(self.root / "pages.git"),
+            "WEBSITE_FILE": "site/index.html",
+            "WEBSITE_PUBLISH": str(self.root / "served" / "index.html"),
+            "WEBSITE_BACKUPS": str(self.root / "backups") + "/",
+            "WEBSITE_URL": f"http://127.0.0.1:{self.server.server_address[1]}/",
+            "WEBSITE_NETWORKS": "btc",
+        }
+        values.update(changed)
+        lines = [f"{name}={value}" for name, value in values.items()]
+        (self.root / "release.env").write_text("# The test's settings\n\nOTHER_HOOK=x\n" + "\n".join(lines) + "\n")
+
+    def update(self, *args):
+        env = dict(os.environ)
+        env.update(
+            PATH=f"{self.root / 'bin'}:{env['PATH']}",
+            HASKOIN_RELEASE_SETTINGS=str(self.root / "release.env"),
+            RELEASE_WORK=str(self.root / "state"),
+            RELEASE_NAME="haskoin-store",
+            RELEASE_VERSION="9.9.9",
+            GIT_AUTHOR_NAME="Test",
+            GIT_AUTHOR_EMAIL="test@example.org",
+            GIT_COMMITTER_NAME="Test",
+            GIT_COMMITTER_EMAIL="test@example.org",
+        )
+        return subprocess.run([str(HERE / "update"), *args], env=env, capture_output=True, text=True)
+
+    def served(self):
+        return (self.root / "served" / "index.html").read_text()
+
+    def committed(self):
+        return self.git("-C", str(self.root / "pages.git"), "show", "master:site/index.html")
+
+    def log(self):
+        return self.git("-C", str(self.root / "pages.git"), "log", "--format=%s%n%b", "master")
+
+    def test_publishes_what_it_committed(self):
+        done = self.update()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("follows a node", self.served())
+        self.assertEqual(self.served(), self.committed())
+        log = self.log()
+        self.assertIn("Haskoin landing page: updated for haskoin-store 9.9.9", log)
+        self.assertIn("It said that the store runs a node.", log)
+        self.assertIn("Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", log)
+        backups = list((self.root / "backups").iterdir())
+        self.assertEqual([backup.read_text() for backup in backups], [PAGE])
+        self.assertRegex(backups[0].name, r"^index\.html\.\d{8}T\d{6}Z$")
+
+    def test_a_page_already_right_is_left(self):
+        self.agent("nothing")
+        done = self.update()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("changed nothing", done.stdout)
+        self.assertEqual(self.served(), PAGE)
+        self.assertNotIn("updated for", self.log())
+        self.assertEqual(list((self.root / "backups").iterdir()), [])
+
+    def test_a_changed_design_is_refused(self):
+        self.agent("style")
+        done = self.update()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("<style> block changed", done.stderr)
+        self.assertEqual(self.served(), PAGE)
+        self.assertEqual(self.committed(), PAGE)
+
+    def test_an_agent_that_fails_publishes_nothing(self):
+        self.agent("fail")
+        done = self.update()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("did not end well", done.stderr)
+        self.assertEqual(self.served(), PAGE)
+        self.assertEqual(self.committed(), PAGE)
+
+    def test_a_draft_commits_and_publishes_nothing(self):
+        done = self.update("--draft")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Nothing was committed or published", done.stdout)
+        self.assertEqual(self.served(), PAGE)
+        self.assertEqual(self.committed(), PAGE)
+
+    def test_it_stops_when_the_service_and_the_repository_differ(self):
+        (self.root / "served" / "index.html").write_text(PAGE.replace("The API", "An API"))
+        for args in ((), ("--check",)):
+            done = self.update(*args)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("does not serve the page of", done.stderr)
+        self.assertEqual(self.calls(), 0)
+
+    def test_the_check_passes_and_changes_nothing(self):
+        done = self.update("--check")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ready", done.stdout)
+        self.assertEqual(self.calls(), 0)
+        self.assertEqual(self.served(), PAGE)
+
+    def test_a_run_that_pushed_goes_on_from_the_publication(self):
+        self.settings(WEBSITE="on", WEBSITE_BACKUPS=str(self.root / "no" / "such" / "folder") + "/")
+        done = self.update()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("the repository holds the new page", done.stderr)
+        self.assertIn("follows a node", self.committed())
+        self.assertEqual(self.served(), PAGE)
+        self.settings(WEBSITE="on")
+        again = self.update()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("going on from there", again.stdout)
+        self.assertEqual(self.served(), self.committed())
+        self.assertEqual(self.calls(), 1)
+
+    def test_a_push_refused_once_is_tried_again(self):
+        other = self.root / "seed" / "other.txt"
+        other.write_text("Somebody else's commit, made while the agent worked.\n")
+        self.git("-C", str(self.root / "seed"), "add", ".")
+        self.git("-C", str(self.root / "seed"), "commit", "-q", "-m", "Another file")
+        hook = self.root / "bin" / "claude"
+        push = f"git -C {self.root / 'seed'} push -q origin master\n"
+        hook.write_text(AGENT.replace("echo run >>", push + "echo run >>"))
+        done = self.update()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("the push was refused (try 1)", done.stdout)
+        self.assertEqual(self.served(), self.committed())
+        self.assertIn("Another file", self.log())
+
+    def test_off_leaves_the_page(self):
+        self.settings(WEBSITE="off")
+        done = self.update()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("left as it is", done.stdout)
+        self.assertEqual(self.calls(), 0)
+
+    def test_settings_are_never_guessed(self):
+        self.settings(WEBSITE="on", WEBSITE_PUBLISH="")
+        self.assertIn("WEBSITE_PUBLISH", self.update().stderr)
+        self.settings(WEBSITE="")
+        self.assertIn("WEBSITE must be on or off", self.update().stderr)
+        self.settings(WEBSITE="on", WEBSITE_TARGET="x")
+        self.assertIn("no setting is named WEBSITE_TARGET", self.update().stderr)
+        self.assertEqual(self.calls(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

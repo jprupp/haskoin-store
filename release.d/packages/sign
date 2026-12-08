@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Once Hackage has the release: its packages go into the signed repositories
+# of packages.haskoin.com, laid out in PACKAGES_SITE as the server serves
+# them, with install.sh and its signature (packaging/repo; docs/packaging.md,
+# "The repositories"). Nothing is uploaded here: release.d/packages/upload
+# and install-script do that. A minute or two.
+#
+#   release.d/packages/sign            sign
+#   release.d/packages/sign --check    only see that it can
+#
+# PACKAGES_SITE is the same folder at every release: the indexes are
+# written again from every package that it holds, so the packages of the
+# earlier releases stay installable. A folder that lacks a package that the
+# server holds would write indexes that forget it: this script refuses it,
+# before the tag (--check) and again here. The packages added are those of
+# this release alone, the folder that release.d/packages/build filled.
+#
+# The secret key (PACKAGES_REPO_KEY) is read inside the containers of
+# packaging/repo, into a GnuPG home in memory, and never copied to disk.
+set -euo pipefail
+
+prog=sign
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$0")/common.sh"
+
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) die "usage: $0 [--check]" ;;
+esac
+
+if ! packages_on; then
+  say "PACKAGES=off in $settings: no repository is signed"
+  exit 0
+fi
+need_tools podman rsync stat
+need_file PACKAGES_REPO_KEY "the armored secret key of the repositories (gpg --export-secret-keys --armor)"
+need PACKAGES_SITE "the folder of the repositories, the same at every release"
+need PACKAGES_PUBLISH "the rsync address of the top folder of $PACKAGES_URL/"
+[ -d "$PACKAGES_SITE" ] || die "$settings: PACKAGES_SITE=$PACKAGES_SITE is not a folder"
+"$repo/packaging/repo" --key "$PACKAGES_REPO_KEY" --check-key \
+  || die "$settings: PACKAGES_REPO_KEY cannot sign the repositories (above)"
+
+# Every package file that the server holds must be in PACKAGES_SITE, of the
+# same size.
+listing=$(rsync -r --list-only --no-human-readable --include='*/' --include='*.deb' --include='*.rpm' \
+  --exclude='*' "${PACKAGES_PUBLISH%/}/") || die "rsync cannot list $PACKAGES_PUBLISH"
+missing=()
+while read -r _ size _ _ path; do
+  case "$path" in
+    *.deb | *.rpm) ;;
+    *) continue ;;
+  esac
+  if [ "$(stat -c %s "$PACKAGES_SITE/$path" 2> /dev/null)" != "$size" ]; then
+    missing+=("$path")
+  fi
+done <<< "$listing"
+if [ ${#missing[@]} -gt 0 ]; then
+  die "PACKAGES_SITE=$PACKAGES_SITE lacks ${#missing[@]} packages that the server holds, or has them" \
+    "otherwise, such as ${missing[0]}: its indexes would forget them. Give the folder of the earlier" \
+    "releases, or fill it from the server if you trust its copy (rsync -a --include='*/'" \
+    "--include='*.deb' --include='*.rpm' --exclude='*' ${PACKAGES_PUBLISH%/}/ $PACKAGES_SITE/)"
+fi
+if $check; then
+  say "ready: PACKAGES_REPO_KEY signs, and PACKAGES_SITE holds every package that the server holds"
+  exit 0
+fi
+
+[ -d "$built/packages" ] || die "no packages in $built: release.d/packages/build first"
+[ -f "$script" ] || die "no $script: release.d/packages/build first"
+"$repo/packaging/repo" --key "$PACKAGES_REPO_KEY" --out "$PACKAGES_SITE" --work "$built" --install-script "$script"
+say "signed: $PACKAGES_SITE, with install.sh and install.sh.asc"

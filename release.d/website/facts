@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Writes the facts of a release that the page's agent may state.
+
+release.d/website/update runs it before the agent, which has no network: what
+is published where, and what each public server answers, are read here, now,
+and given to it as a file. A source that does not answer is written down as
+such, never left out, so that the agent states nothing about it.
+
+    facts --name NAME --version X.Y.Z --tag TAG --commit ID --url URL
+          --targets FILE [--rehearsal] NETWORK...
+
+The file of --targets is packaging/targets of the release: the systems whose
+package repositories are read.
+"""
+
+import argparse
+import datetime
+import json
+import re
+import urllib.error
+import urllib.request
+
+PACKAGES = "https://packages.haskoin.com"
+HACKAGE = "https://hackage.haskell.org/package"
+AGENT = "haskoin-store-release"
+
+
+def fetch(url):
+    """The status and the body of a GET, or the reason it failed."""
+    request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.status, answer.read(), None
+    except urllib.error.HTTPError as error:
+        return error.code, b"", None
+    except (urllib.error.URLError, OSError) as error:
+        return None, b"", str(error)
+
+
+def hackage(name, version):
+    url = f"{HACKAGE}/{name}-{version}"
+    status, _, failure = fetch(url)
+    if status == 200:
+        return f"Hackage has {name} {version}: <{url}>."
+    return f"Hackage does not answer for {name} {version} ({failure or status}): state nothing about Hackage."
+
+
+def library(name):
+    """The newest version of a library of the project that Hackage has."""
+    url = f"{HACKAGE}/{name}/preferred"
+    request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            newest = json.load(answer)["normal-version"][0]
+    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError) as error:
+        return f"Hackage does not say which version of {name} is its newest ({error})."
+    return f"The newest {name} on Hackage is {newest}: <{HACKAGE}/{name}>."
+
+
+def versions(text, name):
+    """The versions of a package in the text of an APT index."""
+    found = []
+    for stanza in text.split("\n\n"):
+        fields = dict(re.findall(r"^(Package|Version): (.*)$", stanza, flags=re.M))
+        if fields.get("Package") == name and "Version" in fields:
+            found.append(fields["Version"])
+    return found
+
+
+def targets(path):
+    """The family and the release of each system of packaging/targets."""
+    with open(path, encoding="utf-8") as file:
+        rows = [line.split() for line in file if line.strip() and not line.startswith("#")]
+    return [(row[1], row[3]) for row in rows]
+
+
+def packages(name, systems):
+    lines = []
+    for family, release in systems:
+        if family == "fedora":
+            url = f"{PACKAGES}/fedora/{release}/x86_64/repodata/repomd.xml"
+            status, _, failure = fetch(url)
+            state = "answers" if status == 200 else f"does not answer ({failure or status})"
+            lines.append(f"The DNF repository of Fedora {release} {state}. Its index does not tell this script")
+            lines[-1] += " which versions it holds."
+            continue
+        url = f"{PACKAGES}/{family}/dists/{release}/main/binary-amd64/Packages"
+        status, body, failure = fetch(url)
+        if status != 200:
+            lines.append(f"The APT repository of {family} {release} does not answer ({failure or status}).")
+            continue
+        text = body.decode("utf-8", "replace")
+        names = ", ".join(sorted(set(re.findall(r"^Package: (.*)$", text, flags=re.M))))
+        held = ", ".join(versions(text, name)) or "no version"
+        lines.append(f"The APT repository of {family} {release} holds {name} {held}. Its packages: {names}.")
+    return lines
+
+
+def server(url, network):
+    address = f"{url}{network}/health"
+    status, body, failure = fetch(address)
+    if status is None:
+        return f"`{network}`: <{address}> does not answer ({failure})."
+    try:
+        health = json.loads(body)
+        checks = health.get("checks") or []
+        service = next((c for c in checks if c.get("type") == "service"), {})
+        version = (service.get("data") or {}).get("version")
+    except (ValueError, AttributeError):
+        return f"`{network}`: <{address}> answers {status} with what is not a health report."
+    state = "healthy" if health.get("ok") is True else "not healthy"
+    runs = f"runs version {version}" if version else "does not say which version it runs"
+    return f"`{network}`: the server {runs} and is {state} (HTTP {status})."
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for option in ("name", "version", "tag", "commit", "url"):
+        parser.add_argument(f"--{option}", required=True)
+    parser.add_argument("--targets", required=True)
+    parser.add_argument("--rehearsal", action="store_true")
+    parser.add_argument("networks", nargs="+")
+    args = parser.parse_args()
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    out = [f"# Facts of the release of {args.name} {args.version}", ""]
+    out.append(f"Read from the live services on {today}, by the release script. What a line says")
+    out.append("did not answer is unknown: state nothing about it.")
+    out.append("")
+    if args.rehearsal:
+        out.append("**This is a rehearsal.** Write the page as it must read once this version is")
+        out.append("released, even where a line below says that it is not published yet.")
+        out.append("")
+    out.append("## The release")
+    out.append("")
+    out.append(f"- {args.name} {args.version}, tag `{args.tag}`, commit `{args.commit}`.")
+    out.append(f"- {hackage(args.name, args.version)}")
+    out.append(f"- {library('haskoin-core')}")
+    out.append(f"- The repositories of packages are under <{PACKAGES}/>, which has no page of its own.")
+    out.extend(f"- {line}" for line in packages(args.name, targets(args.targets)))
+    out.append("")
+    out.append(f"## The public servers of <{args.url}>")
+    out.append("")
+    out.append("A server reports the version of its program, which does not say whether it was")
+    out.append("built from the release or from the development branch just before it.")
+    out.append("")
+    out.extend(f"- {server(args.url, network)}" for network in args.networks)
+    print("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()

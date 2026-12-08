@@ -1,0 +1,33 @@
+#!/bin/sh
+# Build the static haskoin-store, one file linked with musl that runs on
+# any Linux of the same architecture (docs/nix.md, "The static build"),
+# and copy that file to the path given:
+#
+#   nix/build-static ~/bin/haskoin-store
+#
+# It builds what git tracks in this checkout, as any build of the flake:
+# a new file must be added to git first. It uses the system's Nix when
+# there is one, and otherwise Nix in a container through nix/run, whose
+# store is the Podman volume haskoin-nix.
+set -eu
+
+dest=${1:?usage: nix/build-static DEST}
+repo=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
+
+if command -v nix > /dev/null 2>&1; then
+  # The result stays in the system's Nix store; no link to it is kept,
+  # so Nix's garbage collector may take it once the file is copied.
+  out=$(nix build --no-link --print-out-paths "$repo#haskoin-store-static")
+  install -m 755 "$out/bin/haskoin-store" "$dest"
+else
+  # The result is inside the volume, not on the host: the link keeps it
+  # from the garbage collector, and cat brings the file out (with no
+  # terminal, nix/run gives the container none, so the bytes pass as
+  # they are).
+  "$repo/nix/run" nix build --out-link /nix/var/result-static .#haskoin-store-static
+  "$repo/nix/run" cat /nix/var/result-static/bin/haskoin-store > "$dest.part" < /dev/null
+  chmod 755 "$dest.part"
+  mv "$dest.part" "$dest"
+fi
+
+echo "$dest"

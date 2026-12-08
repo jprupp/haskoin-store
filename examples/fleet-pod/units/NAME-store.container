@@ -1,0 +1,28 @@
+# Store @I@ of the toy fleet: a store as the pod's (containers/pod/units/
+# NAME-store.container), with a database of its own, the node's data
+# folder read only at ~/.bitcoin, where it finds the node, the pod's
+# Valkey on port 6379, and its own port of the pod's loopback, where nginx
+# finds it.
+
+[Unit]
+Description=haskoin-store toy fleet on @TITLE@: store @I@
+Requires=@NAME@-node.service
+After=@NAME@-node.service
+Wants=@NAME@-valkey.service
+After=@NAME@-valkey.service
+
+[Container]
+ContainerName=@NAME@-store@I@
+Image=@IMAGE@
+Pull=never
+Pod=@NAME@.pod
+Volume=@NAME@-node.volume:/home/haskoin/.bitcoin:ro
+Volume=@NAME@-store@I@.volume:/home/haskoin/.haskoin-store
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Exec=haskoin-store --host 127.0.0.1 --port @STORE_PORT@
+
+[Service]
+Restart=always
+RestartSec=5s

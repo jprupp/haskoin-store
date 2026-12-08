@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stand-in of rsync for release.d/packages/test, first on the PATH: it notes
+# its arguments in $STANDIN/rsync.log, one call a line, then runs the real
+# rsync, found on the rest of the PATH.
+printf '%s\n' "$*" >> "$STANDIN/rsync.log"
+PATH=${PATH#*:} exec rsync "$@"

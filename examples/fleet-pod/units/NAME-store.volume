@@ -1,0 +1,8 @@
+# The database of store @I@ of the toy fleet: deleted, the store builds it
+# again from the node's files.
+
+[Unit]
+Description=haskoin-store toy fleet on @TITLE@: the data of store @I@
+
+[Volume]
+VolumeName=@NAME@-store@I@

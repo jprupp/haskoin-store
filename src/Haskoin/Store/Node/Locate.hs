@@ -14,11 +14,13 @@
 -- The store keeps no block files of its own: it reads the node's where
 -- they are ("Haskoin.Store.Node.Watch", "Haskoin.Store.BlockFiles"), so
 -- the chain is on the machine once. The node must therefore run on the
--- store's machine, and its files must be readable by the store's user.
--- When they are not found, or cannot be read, the store does not start,
--- and says which folder it tried and what the operator can do. A node on
--- another machine is that same refusal: the store does not ask whether
--- the node is local, only whether its files are found and can be read.
+-- store's machine, or its @blocks@ folder be mounted there and given with
+-- @--node-blocks@ (docs\/fleet.md: NFS 4.2, read only), and its files must
+-- be readable by the store's user. When they are not found, or cannot be
+-- read, the store does not start, and says which folder it tried and what
+-- the operator can do. A node on another machine whose folder is not
+-- mounted is that same refusal: the store does not ask whether the node
+-- is local, only whether its files are found and can be read.
 --
 -- = Words used here
 --
@@ -241,7 +243,8 @@ describeDecision = \case
           OtherFolder path mismatch ->
             "The folder " <> path <> " is not the node's: " <> describeMismatch mismatch <> ".",
         "The store reads the block files of its node where they are, and keeps none of its own:",
-        "the node must run on this machine, and its blocks folder must be readable by the store's user.",
+        "the node must run on this machine, or its blocks folder be mounted here (docs/fleet.md),",
+        "and the folder must be readable by the store's user.",
         "Give the folder with --node-blocks DIR if it is elsewhere, and run the store as the node's user,",
         "or give the store's user read access: Bitcoin Core makes its files readable by its own user only",
         "(a fixed umask of 0077), so a store of Bitcoin runs as that user, or is given entries in the access",

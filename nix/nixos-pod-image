@@ -1,0 +1,71 @@
+# shellcheck shell=bash
+# The image of a pod on NixOS (nix/nixos-module.nix), for the unit
+# haskoin-NETWORK-image.service: the body of a script that Nix writes, with
+# Podman, systemctl and coreutils on its PATH.
+#
+#   haskoin-pod-image load NETWORK STREAM TAG
+#   haskoin-pod-image start NETWORK              after the load, at the start
+#   haskoin-pod-image restart NETWORK            after the load, at a reload
+#
+# All run as root. load puts the image of the network in the Podman of
+# root: STREAM is the
+# script of nix/pod.nix that writes the image, TAG the tag that Nix gave
+# it, a hash of the image. An image that Podman has under that tag is not
+# loaded again, so a boot loads nothing. The units name the tag :latest,
+# which is moved to it. A running pod goes on with the image that it
+# started with until it is restarted. The names of older builds are taken
+# off, so that Podman removes their images once no container uses them.
+#
+# start starts the pod, whose service is Quadlet's: at boot, where its
+# [Install] would start it anyway, and when the network is new, where
+# NixOS's switch does not know the service.
+#
+# restart restarts the pod if it runs and what it runs differs from what
+# the system now has (/etc/haskoin-store-pod/, copied to
+# /run/haskoin-store-pod/ by the pod as it starts): a new image, or new
+# units.
+
+set -euo pipefail
+
+mode=$1
+net=$2
+repo=localhost/haskoin-pod-$net
+
+case $mode in
+  load)
+    stream=$3
+    tag=$4
+    if podman image exists "$repo:$tag"; then
+      echo "The image $repo:$tag is in Podman already"
+    else
+      echo "Loading the image $repo:$tag into Podman"
+      "$stream" | podman load --quiet
+    fi
+    podman tag "$repo:$tag" "$repo:latest"
+    podman images --noheading --filter "reference=$repo" --format '{{.Repository}}:{{.Tag}}' \
+      | while read -r name; do
+        case $name in
+          "$repo:$tag" | "$repo:latest") ;;
+          *) podman untag "$name" "$name" ;;
+        esac
+      done
+    podman image prune --force --filter label=org.haskoin.pod > /dev/null
+    ;;
+  start)
+    # not waited for: this runs inside a job of systemd
+    systemctl start --no-block "haskoin-$net.service"
+    ;;
+  restart)
+    unit=haskoin-$net.service
+    if systemctl is-active --quiet "$unit" \
+      && ! cmp -s "/etc/haskoin-store-pod/$net" "/run/haskoin-store-pod/$net"; then
+      echo "Restarting the pod haskoin-$net on its new image and units"
+      # not waited for: this runs inside a job of systemd
+      systemctl try-restart --no-block "$unit"
+    fi
+    ;;
+  *)
+    echo "haskoin-pod-image: load, start or restart, not $mode" >&2
+    exit 2
+    ;;
+esac

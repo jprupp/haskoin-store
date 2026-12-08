@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The signature of the script that installs anywhere, for packaging/repo
+# --install-script, inside a container of Fedora (whose image has gpg): the
+# stamped copy of containers/pod/setup, mounted at /script, is written to
+# /out/install.sh, and its detached, armored signature to
+# /out/install.sh.asc, with the key that signs the repositories. The
+# signature is then checked against the public key of /out/keys alone, as
+# a user checks it (README, "Quick start"). Environment: OTHER_KEY.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=key.sh
+. /in-container/key.sh
+
+import_key
+cp /script /out/install.sh
+chmod 644 /out/install.sh
+rm -f /out/install.sh.asc
+gpg --batch --yes --local-user "$KEY_FPR" --armor --detach-sign -o /out/install.sh.asc /out/install.sh
+chmod 644 /out/install.sh.asc
+gpg --batch --dearmor < /out/keys/haskoin-store.asc > /tmp/published.gpg
+gpgv --keyring /tmp/published.gpg /out/install.sh.asc /out/install.sh 2> /dev/null || {
+  echo "the signature of install.sh does not verify against keys/haskoin-store.asc" >&2
+  exit 1
+}
+echo "signed: install.sh.asc"
+gpgconf --kill all

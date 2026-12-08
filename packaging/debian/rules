@@ -1,0 +1,44 @@
+#!/usr/bin/make -f
+# The build of the Debian and Ubuntu package (docs/packaging.md). Stack
+# builds the program, with the network (packaging/stack-build); the rest is
+# debhelper's.
+
+%:
+	dh $@
+
+# no configure step and no tests here: the store is built by Stack, and its
+# tests run apart (scripts/release-tests)
+override_dh_auto_configure:
+override_dh_auto_test:
+
+override_dh_auto_build:
+	packaging/stack-build debian/stack-out
+
+pkg = debian/haskoin-store
+override_dh_auto_install:
+	install -D -m 0755 debian/stack-out/haskoin-store $(pkg)/usr/bin/haskoin-store
+	install -D -m 0644 debian/stack-out/haskell-licenses.txt $(pkg)/usr/share/doc/haskoin-store/haskell-licenses.txt
+	install -D -m 0644 -t $(pkg)/usr/lib/systemd/system packaging/files/haskoin-store@.service
+	install -D -m 0644 -t $(pkg)/etc/haskoin-store/btc packaging/files/etc/btc/store.env
+	install -D -m 0644 -t $(pkg)/etc/haskoin-store/bch packaging/files/etc/bch/store.env
+
+# The user, made by systemd-sysusers at the install: debhelper runs
+# dh_installsysusers by itself only from compat 14. Before the folders of
+# tmpfiles.d, which name the user.
+execute_before_dh_installtmpfiles:
+	dh_installsysusers
+
+# The unit is a template: the package enables, starts and stops no instance
+# of it at its install (debian/postinst, debian/prerm).
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+override_dh_installchangelogs:
+	dh_installchangelogs CHANGELOG.md
+
+# no package of debugging symbols: GHC writes no debugging information
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+# dwz finds no DWARF to compress in a program of GHC, and fails on it
+override_dh_dwz:

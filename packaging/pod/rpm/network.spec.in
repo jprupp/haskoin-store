@@ -1,0 +1,48 @@
+
+%package -n haskoin-store-pod-@NET@
+Summary:        haskoin-store in a Podman pod, on @TITLE@
+Requires:       haskoin-store-pod-common = %{version}-%{release}
+Requires:       podman >= 5.4
+Requires:       systemd
+
+%description -n haskoin-store-pod-@NET@
+haskoin-store, a block-chain index server, on @TITLE@:
+the store, its node (@NODE@) and Valkey, each in a container
+of one image, in a pod of Quadlet units of the Podman of root, run by
+systemd; the programs run as the system user haskoin-store. The image is
+in the package: the install needs no build and downloads nothing more. As
+Fedora's packages do, it starts nothing: start the pod with
+  sudo systemctl start haskoin-@NET@
+and its store answers on port @API@@WHERE@; the README's "Installing"
+says how to start it at every boot. An upgrade loads the new image while
+the pod runs, then restarts a running pod on it. Removing the package
+removes the pod and keeps its data; to delete the data too, run first
+  sudo /usr/lib/haskoin-store-pod/uninstall --system --data @NET@
+
+# The image loaded and the drop-in of the user's ids written at each
+# install and upgrade, a running pod restarted on its new image
+# (containers/pod/install --packaged). No %%systemd_post: the pod's service
+# is Quadlet's, which presets and systemctl enable do not reach.
+%post -n haskoin-store-pod-@NET@
+%{_prefix}/lib/haskoin-store-pod/install --system --packaged \
+  --image %{_prefix}/lib/haskoin-store-pod/images/haskoin-pod-@NET@.tar.xz @NET@
+
+%preun -n haskoin-store-pod-@NET@
+if [ $1 -eq 0 ]; then
+  systemctl stop haskoin-@NET@.service || true
+  %{_prefix}/lib/haskoin-store-pod/uninstall --system --packaged @NET@ \
+    || echo "haskoin-store-pod-@NET@: the uninstaller failed (above): some of the pod may be left" >&2
+fi
+
+# The units gone (a removal) or changed: Quadlet writes the services again
+%postun -n haskoin-store-pod-@NET@
+systemctl daemon-reload || true
+
+%files -n haskoin-store-pod-@NET@
+%{_datadir}/containers/systemd/haskoin-@NET@.pod
+%{_datadir}/containers/systemd/haskoin-@NET@-node.container
+%{_datadir}/containers/systemd/haskoin-@NET@-node.volume
+%{_datadir}/containers/systemd/haskoin-@NET@-valkey.container
+%{_datadir}/containers/systemd/haskoin-@NET@-store.container
+%{_datadir}/containers/systemd/haskoin-@NET@-store.volume
+%{_prefix}/lib/haskoin-store-pod/images/haskoin-pod-@NET@.tar.xz

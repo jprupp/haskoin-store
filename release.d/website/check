@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Refuses a page that the agent of release.d/website/update must not publish.
+
+The agent edits the text of the service's page. This check holds what it may
+not change, whatever its instructions made of them: the design and the script
+(every style and script block, byte for byte), where the page loads from
+(nothing but itself), its sections, its title and address, its contact links.
+It then fetches every link of the new page, so that none is published dead.
+
+    check --old FILE --new FILE --url URL [--offline]
+
+It prints each fault and exits 1, or one line and exits 0. --offline fetches
+no link (for trying the check itself).
+"""
+
+import argparse
+import html.parser
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# Elements with no end tag, and those whose end tag HTML lets a page omit.
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+LOOSE = {"p", "li", "td", "th", "tr", "thead", "tbody", "tfoot", "dt", "dd", "option", "html", "head", "body"}
+# Attributes through which a page loads or sends something.
+LOADING = {"src", "srcset", "poster", "data", "action", "formaction", "background", "ping", "manifest"}
+# Hosts that a new link may name, beside those the page links to already.
+HOSTS = {"packages.haskoin.com", "hackage.haskell.org", "github.com"}
+LEFTOVER = re.compile(r"\b(TODO|TBD|FIXME|XXX)\b|lorem ipsum|\{\{|\}\}|<\?", re.I)
+AGENT = "haskoin-store-release"
+
+
+class Page(html.parser.HTMLParser):
+    """What the check compares, read from one page."""
+
+    def __init__(self, text):
+        super().__init__(convert_charrefs=True)
+        self.faults = []
+        self.open = []
+        self.ids = []
+        self.links = []
+        self.loads = set()
+        self.handlers = set()
+        self.raw = {"script": [], "style": []}
+        self.words = []
+        self.title = ""
+        self.lang = None
+        self.canonical = None
+        self.doctype = text.lstrip()[:15].lower() == "<!doctype html>"
+        self.feed(text)
+        self.close()
+        self.faults.extend(f"<{tag}> is never closed" for tag in self.open if tag not in LOOSE)
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag not in VOID:
+            self.open.append(tag)
+        if tag in self.raw:
+            self.raw[tag].append("")
+        if tag == "html":
+            self.lang = fields.get("lang")
+        if "id" in fields:
+            self.ids.append(fields["id"])
+        if tag == "a" and fields.get("href") is not None:
+            self.links.append(fields["href"])
+        if tag == "link":
+            if "canonical" in (fields.get("rel") or "").split():
+                self.canonical = fields.get("href")
+            self.loads.add((tag, fields.get("rel"), fields.get("href")))
+        if tag in ("base", "iframe", "object", "embed", "form"):
+            self.loads.add((tag, None, repr(sorted(fields.items()))))
+        if tag == "meta" and "http-equiv" in fields:
+            self.loads.add((tag, fields["http-equiv"], fields.get("content")))
+        for name, value in fields.items():
+            if name in LOADING or (name == "style" and "url(" in (value or "")):
+                self.loads.add((tag, name, value))
+            if name.startswith("on"):
+                self.handlers.add((tag, name, value))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in VOID:
+            return
+        if tag not in self.open:
+            self.faults.append(f"</{tag}> closes nothing")
+            return
+        while self.open:
+            last = self.open.pop()
+            if last == tag:
+                return
+            if last not in LOOSE:
+                self.faults.append(f"<{last}> is not closed before </{tag}>")
+
+    def handle_data(self, data):
+        inside = self.open[-1] if self.open else None
+        if inside in self.raw and self.raw[inside]:
+            self.raw[inside][-1] += data
+        elif inside == "title":
+            self.title += data
+        else:
+            self.words.append(data)
+
+
+def answers(url):
+    """None if the address answers, or why it does not."""
+    request = urllib.request.Request(url, headers={"User-Agent": AGENT, "Range": "bytes=0-1023"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            answer.read(1024)
+            return None
+    except urllib.error.HTTPError as error:
+        return f"HTTP {error.code}"
+    except (urllib.error.URLError, OSError) as error:
+        return str(error)
+
+
+def compare(old, new, url, offline):
+    faults = list(new.faults)
+    if not new.doctype:
+        faults.append("the page does not start with <!doctype html>")
+    for kind in ("style", "script"):
+        if new.raw[kind] != old.raw[kind]:
+            faults.append(f"a <{kind}> block changed, was added or was removed")
+    for name, was, now in (("title", old.title, new.title), ("language", old.lang, new.lang),
+                           ("canonical address", old.canonical, new.canonical)):
+        if was != now:
+            faults.append(f"the {name} changed: {was!r} became {now!r}")
+    faults.extend(f"loads or sends something new: {load}" for load in sorted(new.loads - old.loads, key=repr))
+    faults.extend(f"a new event handler: {handler}" for handler in sorted(new.handlers - old.handlers, key=repr))
+    faults.extend(f'the id "{lost}" is gone' for lost in old.ids if lost not in new.ids)
+    faults.extend(f'the id "{twice}" is there twice' for twice in sorted({i for i in new.ids if new.ids.count(i) > 1}))
+    leftover = LEFTOVER.search(" ".join(new.words))
+    if leftover:
+        faults.append(f"the text holds a leftover: {leftover.group(0)!r}")
+    known = {urllib.parse.urlsplit(urllib.parse.urljoin(url, link)).hostname for link in old.links}
+    fetched = 0
+    for link in sorted(set(new.links)):
+        parts = urllib.parse.urlsplit(link)
+        if parts.scheme in ("mailto", "tel"):
+            if link not in old.links:
+                faults.append(f"a new contact link: {link}")
+        elif parts.scheme not in ("", "http", "https"):
+            faults.append(f"a link of a kind that the page does not use: {link}")
+        elif link.startswith("#"):
+            if link[1:] not in new.ids:
+                faults.append(f"the link {link} points to no id of the page")
+        else:
+            target = urllib.parse.urljoin(url, link)
+            host = urllib.parse.urlsplit(target).hostname
+            if link not in old.links and host not in known | HOSTS:
+                faults.append(f"a new link to another site: {link}")
+            elif not offline:
+                fetched += 1
+                failure = answers(target)
+                if failure:
+                    faults.append(f"the link {link} does not answer: {failure}")
+    return faults, fetched
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--old", required=True)
+    parser.add_argument("--new", required=True)
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    with open(args.old, encoding="utf-8") as file:
+        was = file.read()
+    with open(args.new, encoding="utf-8") as file:
+        now = file.read()
+    faults, fetched = compare(Page(was), Page(now), args.url, args.offline)
+    if not 0.5 <= len(now) / len(was) <= 2:
+        faults.append(f"the page went from {len(was)} to {len(now)} characters: more than twice or less than half")
+    for fault in faults:
+        print(f"website: refused: {fault}", file=sys.stderr)
+    if faults:
+        sys.exit(1)
+    print(f"website: the new page keeps the design, the script and the sections; {fetched} links answer")
+
+
+if __name__ == "__main__":
+    main()

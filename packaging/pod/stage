@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Lays out the files of one pod package under a folder, for the .deb
+# (packaging/pod/debian/rules) and the .rpm (packaging/pod/rpm) alike, so
+# that both carry the same files at the same places (docs/packaging.md,
+# "The pod packages"):
+#
+#   packaging/pod/stage common DESTDIR
+#   packaging/pod/stage NETWORK DESTDIR IMAGES [--no-boot]
+#
+#   common    haskoin-store-pod-common: the installer and the uninstaller
+#             of containers/pod/ with what they read (common.sh, the table
+#             of networks, the database file, the templates of the units),
+#             in /usr/lib/haskoin-store-pod/. The system user is the
+#             package's sysusers.d file, which debhelper and the spec
+#             install each in its own way.
+#   NETWORK   haskoin-store-pod-NETWORK: the Quadlet units of the network's
+#             pod, in /usr/share/containers/systemd/, the folder of a
+#             distribution's units of the Podman of root, as
+#             containers/pod/install --system --packaged --units writes
+#             them (with --no-boot, with no [Install]: Fedora's), and the
+#             image, IMAGES/haskoin-pod-NETWORK.tar.xz
+#             (containers/pod/archive), in /usr/lib/haskoin-store-pod/images/
+#
+# Run from the root of a source tree of haskoin-store.
+set -euo pipefail
+
+part=${1:?common or a network}
+dest=${2:?the folder of the package}
+here=$(cd "$(dirname "$0")" && pwd)
+pod=$here/../../containers/pod
+lib=$dest/usr/lib/haskoin-store-pod
+
+case $part in
+  common)
+    install -d "$lib/units"
+    install -m 0755 -t "$lib" "$pod/install" "$pod/uninstall"
+    install -m 0644 -t "$lib" "$pod/common.sh" "$pod/networks" "$pod/database"
+    install -m 0644 -t "$lib/units" "$pod"/units/*
+    ;;
+  *)
+    images=${3:?the folder of the images}
+    image=$images/haskoin-pod-$part.tar.xz
+    [ -f "$image" ] || { echo "packaging/pod/stage: no $image" >&2; exit 1; }
+    units=$(mktemp -d)
+    "$pod/install" --system --packaged ${4:+"$4"} --units "$units" "$part"
+    install -d "$dest/usr/share/containers/systemd"
+    install -m 0644 -t "$dest/usr/share/containers/systemd" "$units"/*
+    rm -rf "$units"
+    install -D -m 0644 "$image" "$lib/images/haskoin-pod-$part.tar.xz"
+    ;;
+esac

@@ -1,0 +1,482 @@
+#!/usr/bin/env bash
+# Installs the Podman pod of haskoin-store for one or more networks: builds
+# each network's image with Nix, in a container, writes the Quadlet units
+# where systemd finds them, and starts each pod. Nothing installed refers
+# to this checkout, which can be deleted afterwards. Run again, from the
+# same checkout or a newer one, it is the upgrade (README, "Upgrading").
+#
+#   containers/pod/install [--system] [--replace-old-database] [--no-cache] [--host-nix]
+#                          [--nix-option NAME VALUE]... NETWORK...
+#   containers/pod/install [--system] [--replace-old-database] [--packaged] --image FILE NETWORK
+#   containers/pod/install [--system [--packaged [--no-boot]]] [--replace-old-database] --units DIR NETWORK...
+#
+# NETWORK is a network of containers/pod/networks: btc, bch, btctest4,
+# bchtest4, btcreg or bchreg. Each is a pod of its own, haskoin-NETWORK,
+# with its own image, volumes and ports, so that all can run at once.
+#
+#   (none)            for the user who runs it: that user's rootless
+#                     Podman, and units in ~/.config/containers/systemd/,
+#                     run by systemctl --user
+#   --system          for the whole machine, run with sudo: the same pods,
+#                     in the Podman of root, as units of the machine's
+#                     systemd in /etc/containers/systemd/, as Podman
+#                     documents a system service (podman-systemd.unit(5)):
+#                     systemctl start|stop|status haskoin-NETWORK. The
+#                     programs of the containers run as the system user
+#                     haskoin-store, never as root; Podman's own processes
+#                     (podman, conmon, netavark) run as root, as Podman's
+#                     model of a system service has them
+#   --replace-old-database
+#                     the store deletes a database of an older version,
+#                     which no migration converts, and builds it again
+#                     from the node's files, rather than refuse to start;
+#                     for an upgrade whose notes ask for it. It stays in
+#                     the store's unit until the next install without it.
+#   --no-cache        compile everything that the binary cache of the
+#                     releases would give (containers/pod/nix-cache), most
+#                     of an hour; without it, Nix downloads what the cache
+#                     holds, each file checked against the pinned key, and
+#                     builds the rest
+#   --host-nix        build with the Nix of this machine, in its store,
+#                     rather than in a container of Nix; the images are
+#                     the same. With --system, Nix runs as root, and no
+#                     user need run sudo. A user
+#                     whom the machine's Nix does not trust cannot add the
+#                     binary cache: unless an administrator added it, what
+#                     cache.nixos.org lacks is compiled (docs/nixos.md)
+#   --nix-option NAME VALUE
+#                     a setting of Nix for the build (nix.conf), such as
+#                     max-jobs 1 or cores 4 on a small machine, or
+#                     extra-substituters URL with extra-trusted-public-keys
+#                     KEY for a binary cache of one's own; it wins over the
+#                     installer's own settings
+#   --image FILE      install the one network named from an image that
+#                     was built already: FILE is its archive, as
+#                     containers/pod/archive writes it. No Nix, no build
+#                     and no network: step 2 is a podman load of the file.
+#                     Only that network's pod changes, and the image must
+#                     be of that network, of a release not older than the
+#                     one that its pod runs, and its store must open the
+#                     database of the store installed (the labels of both
+#                     images, from containers/pod/database), unless
+#                     --replace-old-database. The pod packages run it.
+#   --packaged        with --system and --image, for the pod packages of
+#                     Debian, Ubuntu and Fedora (docs/packaging.md): the
+#                     units are the package's, in /usr/share/containers/systemd,
+#                     so the installer writes only the drop-in of the user's
+#                     ids, and starts none; it restarts the pod if it runs
+#                     and its image, units or ids changed, and leaves a pod
+#                     that does not run as it is
+#   --units DIR       write the units of the networks into DIR and do
+#                     nothing else: no image, no systemd (to read them, or
+#                     for a test). With --system, also the drop-in of the
+#                     ids of haskoin-store (an example's, 999, if there is
+#                     no such user); with --system --packaged, the units of
+#                     a pod package, which the packages' build takes from
+#                     here: no drop-in, which each machine's install writes
+#   --no-boot         with --units --system --packaged: the pod's unit has
+#                     no [Install], so the pod does not start at boot until
+#                     a drop-in gives it one (the packages of Fedora)
+#
+# What it does, in order:
+#
+#   1. --system: makes the system user haskoin-store, a system account
+#      with no login and no home, as whom the programs of the containers
+#      run; no sub-ids, no lingering: the pods are the machine's units.
+#   2. Builds the image of every network with Nix, from a copy of this
+#      checkout's files (those that git tracks), in a rootless container
+#      of the image docker.io/nixos/nix, whose store, /nix, is the Podman
+#      volume haskoin-nix: Nix need not be on the machine. For --system,
+#      the container is the rootless Podman's of the user who ran sudo,
+#      and each image is then loaded into the Podman of root. Nix downloads
+#      the packages of a release from its binary cache, minutes; what the
+#      cache lacks, or everything with --no-cache, it compiles: the store,
+#      its Haskell libraries and the node, most of an hour. A build of the
+#      same release takes seconds. The pods run on while it builds. Then each image is
+#      loaded into Podman. If a build or a load fails, it stops there:
+#      the images and the units already installed are left as they were.
+#   3. Puts the new images in place of the old, and writes the units of
+#      each network into the unit folder, over those of an earlier
+#      install; for --system, with the drop-in user.conf of the ids of
+#      haskoin-store. Other drop-ins (NAME.d/) are the administrator's and
+#      are never touched. Quadlet writes the services at the
+#      daemon-reload, and its [Install] lines make each pod start at boot.
+#   4. Starts each pod, and restarts one that runs whose image or units
+#      changed. Volumes, which hold the chain and the database, are never
+#      touched; for --system, Podman gives them to haskoin-store as each
+#      container starts (the U of the units' Volume=).
+#
+# The pods already installed in the mode are taken along with those named,
+# in steps 2 to 4, so that every pod of a mode runs one release; not with
+# --image, which installs one network.
+#
+# It refuses a release older than the one installed, whose store may not
+# read the database of the newer one. A pod of the machine is either a
+# package's or a checkout's: each refuses a pod of the other. --system
+# refuses the machine's pods of the layout before 3.0.0, in the rootless
+# Podman of haskoin-store, and says how to remove them.
+set -euo pipefail
+
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+usage() {
+  sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+system=false
+units_only=""
+image_file=""
+packaged=false
+no_boot=false
+built=false
+networks=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --system) system=true; shift ;;
+    --replace-old-database) replace_db=true; shift ;;
+    --no-cache) use_cache=false; built=true; shift ;;
+    --host-nix) host_nix=true; built=true; shift ;;
+    --nix-option)
+      [ $# -ge 3 ] || die "--nix-option takes a name and a value"
+      nix_options+="$2 = $3
+"
+      built=true
+      shift 3
+      ;;
+    --image)
+      [ $# -ge 2 ] || die "--image takes a file"
+      image_file=$2
+      shift 2
+      ;;
+    --packaged) packaged=true; shift ;;
+    --no-boot) no_boot=true; shift ;;
+    --units)
+      [ $# -ge 2 ] || die "--units takes a folder"
+      units_only=$2
+      shift 2
+      ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) networks+=("$1"); shift ;;
+  esac
+done
+[ ${#networks[@]} -gt 0 ] || die "name at least one network: $(all_networks | tr '\n' ' ')(see --help)"
+for net in "${networks[@]}"; do
+  read_network "$net"
+done
+if [ -n "$image_file" ]; then
+  [ ${#networks[@]} -eq 1 ] || die "--image installs one network"
+  [ "$built" = false ] || die "--image builds nothing: --no-cache, --host-nix and --nix-option are for a build"
+  [ -f "$image_file" ] || die "no file $image_file"
+fi
+if [ "$packaged" = true ] && { [ "$system" = false ] || [ -z "$image_file$units_only" ]; }; then
+  die "--packaged goes with --system, and --image or --units"
+fi
+if [ "$no_boot" = true ] && { [ "$packaged" = false ] || [ -z "$units_only" ]; }; then
+  die "--no-boot goes with --units --system --packaged"
+fi
+
+if [ -n "$units_only" ]; then
+  write_units "$units_only" "${networks[@]}"
+  if [ "$system" = true ] && [ "$packaged" = false ]; then
+    system_ids
+    for net in "${networks[@]}"; do
+      write_user "$units_only" "$net"
+    done
+  fi
+  exit 0
+fi
+
+# NixOS writes its system units from its configuration: its pod for the
+# machine is the flake's module
+if [ "$system" = true ] && [ -e /etc/NIXOS ]; then
+  die "on NixOS, the pod for the machine is the module services.haskoin-store-pod of the flake (docs/nixos.md)"
+fi
+set_mode "$system"
+
+# Podman 5.4 or later: the units need .pod units with a user namespace,
+# and ServiceName= of a .pod.
+# (--version reads nothing of a user's storage, so root may run it)
+podman_version=$(podman --version 2> /dev/null | awk '{ print $3 }') || die "Podman is not installed"
+[ -n "$podman_version" ] || die "Podman is not installed"
+[ "$(printf '%s\n' 5.4 "$podman_version" | sort -V | head -n 1)" = 5.4 ] \
+  || die "Podman $podman_version is too old: 5.4 or later"
+command -v systemctl > /dev/null || die "no systemd"
+
+# A pod of the machine is a package's or a checkout's, never both: the
+# units of a package are in /usr/share/containers/systemd, those of a
+# checkout in /etc/containers/systemd, marked.
+if [ "$system" = true ]; then
+  refuse_old_layout
+  for net in "${networks[@]}"; do
+    if [ "$packaged" = true ]; then
+      if [ -f "$system_unit_dir/haskoin-$net.pod" ] \
+        && [ "$(head -n 1 "$system_unit_dir/haskoin-$net.pod")" = "$marker" ]; then
+        die "haskoin-$net was installed from a checkout: remove it first, keeping its data," \
+          "with containers/pod/uninstall --system $net"
+      fi
+    elif [ -f "$package_unit_dir/haskoin-$net.pod" ]; then
+      die "haskoin-$net is installed by the package haskoin-store-pod-$net: upgrade it with the package manager"
+    fi
+  done
+  if [ "$packaged" = true ]; then
+    unit_dir=$package_unit_dir
+  fi
+fi
+
+if [ "$system" = true ]; then
+  # Step 1: the system user (a pod package's sysusers file made it already).
+  make_system_user
+  system_ids
+  mkdir -p "$system_unit_dir" "$state"
+  if [ -z "$image_file" ] && [ "$host_nix" = false ]; then
+    set_builder
+  fi
+else
+  if ! grep -q "^$(id -un):" /etc/subuid || ! grep -q "^$(id -un):" /etc/subgid; then
+    die "you have no sub-ids in /etc/subuid and /etc/subgid (README, \"Running in a Podman pod\")"
+  fi
+  mkdir -p "$unit_dir" "$state"
+fi
+"${systemctl[@]}" show-environment > /dev/null 2>&1 \
+  || die "the systemd of the pods (${systemctl[*]}) does not answer"
+
+loaded=()
+drop_loaded() {
+  if [ ${#loaded[@]} -gt 0 ]; then
+    drop_name "${loaded[@]}"
+  fi
+}
+
+if [ -n "$image_file" ]; then
+  # Step 2, from a file: the image of the one network, loaded under the
+  # tag that Nix gave it, then checked against the image that its pod runs.
+  net=${networks[0]}
+  echo "Loading the image of haskoin-$net from $image_file into Podman"
+  if ! name=$(load_archive "$image_file") || [ -z "$name" ]; then
+    die "the image of haskoin-$net could not be loaded from $image_file: nothing was changed"
+  fi
+  loaded=("$name")
+  [ "$(pod_label "$name" "")" = "$net" ] || {
+    drop_loaded
+    die "$image_file is not an image of haskoin-$net: nothing was changed"
+  }
+  version=$(pod_label "$name" version)
+  [ -n "$version" ] || {
+    drop_loaded
+    die "the image of $image_file names no release: nothing was changed"
+  }
+  # Never an older release over a newer one, nor a store that cannot open
+  # the database of the one installed, unless told to build it again.
+  old=$(image_of "$net"):latest
+  if "${pm[@]}" image exists "$old"; then
+    installed=$(pod_label "$old" version)
+    if [ "$(printf '%s\n' "$installed" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+      drop_loaded
+      die "release $installed of haskoin-$net is installed, newer than the image's $version: nothing was changed"
+    fi
+    if [ "$replace_db" = false ] && ! opens_database "$old" "$name"; then
+      drop_loaded
+      die "the store of release $version cannot open the database of release $installed, and is not" \
+        "installed: the pod runs on as it was. Building the database again is a person's decision:" \
+        "README, \"Upgrading\"."
+    fi
+  fi
+else
+  # The pods already installed in the mode go along, so that all run one
+  # release.
+  for net in $(installed_networks); do
+    case " ${networks[*]} " in
+      *" $net "*) ;;
+      *) networks+=("$net") ;;
+    esac
+  done
+
+  repo=$(cd "$pod_dir/../.." && pwd)
+  version=$(sed -n 's/^version: *//p' "$repo/package.yaml")
+  [ -n "$version" ] || die "no version in $repo/package.yaml"
+  # Never an older release over a newer one, whose data it may not read.
+  installed=$(installed_release)
+  if [ -n "$installed" ] \
+    && [ "$(printf '%s\n' "$installed" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+    die "release $installed is installed, newer than this checkout's $version: install from a newer checkout"
+  fi
+
+  # What the builds will make, if it is not there: the image of Nix and the
+  # volume of its store, in the Podman of the user who builds (for
+  # --system, the user who ran sudo, named on the line). The uninstaller
+  # removes them with the last pod, and only them: a volume haskoin-nix that
+  # was there before (nix/run makes it too) stays.
+  if [ "$host_nix" = false ] && [ ! -f "$state/made" ]; then
+    {
+      "${builder_pm[@]}" image exists "$nix_image" || echo "image $nix_image ${builder_user:-}"
+      "${builder_pm[@]}" volume exists "$nix_volume" || echo "volume $nix_volume ${builder_user:-}"
+    } > "$state/made"
+  fi
+
+  # The source that the build reads: a copy of the checkout's files, which
+  # the user who builds can read, removed when the script ends.
+  source=$state/build
+  rm -rf "$source"
+  copy_source "$repo" "$source"
+  if [ -n "${builder_user:-}" ]; then
+    chmod 755 "$state"
+    chown -R "$builder_user:" "$source"
+  fi
+  trap 'rm -rf "$source"' EXIT
+
+  # Step 2: every image, built and loaded under the tag that Nix gave it,
+  # before any is used.
+  if [ "$host_nix" = true ]; then
+    echo "Building the images of release $version for ${networks[*]} with the Nix of this machine."
+  else
+    echo "Building the images of release $version for ${networks[*]} with Nix, in a container of"
+    echo "$nix_image, whose store is the volume $nix_volume."
+  fi
+  if [ "$use_cache" = true ]; then
+    read_cache
+    echo "Nix downloads what the binary cache $cache_url holds, each file checked against"
+    echo "the key $cache_key."
+    echo "What the cache lacks is compiled: if it lacks this release, or does not answer, the first build"
+    echo "compiles the store, its libraries and the nodes, 20 to 50 minutes on 8 processors."
+  else
+    echo "Without the binary cache (--no-cache), the first build compiles the store, its libraries and"
+    echo "the nodes: 20 to 50 minutes on 8 processors, with downloads of about 1 GB."
+  fi
+  echo "Later builds compile only what changed."
+  nix_build "$source" "${networks[@]}" || die "the build failed: nothing was changed"
+  for net in "${networks[@]}"; do
+    echo "Loading the image of haskoin-$net into Podman"
+    if ! name=$(load_image "$net") || [ -z "$name" ]; then
+      drop_loaded
+      die "the image of haskoin-$net could not be loaded: nothing was changed"
+    fi
+    loaded+=("$name")
+  done
+  # The store of each new image must open the database of the store that
+  # its pod runs, unless told to build it again.
+  if [ "$replace_db" = false ]; then
+    for i in "${!networks[@]}"; do
+      old=$(image_of "${networks[$i]}"):latest
+      if "${pm[@]}" image exists "$old" && ! opens_database "$old" "${loaded[$i]}"; then
+        drop_loaded
+        die "the store of release $version cannot open the database of haskoin-${networks[$i]}:" \
+          "nothing was changed. If the release's notes say that it must be built again, install with" \
+          "--replace-old-database (README, \"Upgrading\")."
+      fi
+    done
+  fi
+fi
+
+# Step 3: the images and the units move together. A pod changes if its
+# image, one of its units or the ids of its user do. The units of a
+# package are the package's, already in place: they are compared with the
+# copy that the last install kept of them (state/package-NETWORK).
+changed=()
+staging=$state/units
+rm -rf "$staging"
+if [ "$packaged" = true ]; then
+  mkdir -p "$staging"
+  cp "$package_unit_dir/haskoin-${networks[0]}".* "$package_unit_dir/haskoin-${networks[0]}"-* "$staging"/
+else
+  write_units "$staging" "${networks[@]}"
+fi
+if [ "$system" = true ]; then
+  for net in "${networks[@]}"; do
+    write_user "$staging" "$net"
+  done
+fi
+for i in "${!networks[@]}"; do
+  net=${networks[$i]}
+  before=$(image_id "$(image_of "$net"):latest")
+  "${pm[@]}" tag "${loaded[$i]}" "$(image_of "$net"):latest"
+  drop_name "${loaded[$i]}"
+  same=true
+  [ "$before" = "$(image_id "$(image_of "$net"):latest")" ] || same=false
+  if [ "$packaged" = true ]; then
+    diff -r "$staging" "$state/package-$net" > /dev/null 2>&1 || same=false
+  else
+    for f in "$staging/haskoin-$net".* "$staging/haskoin-$net"-*; do
+      if [ -d "$f" ]; then
+        cmp -s "$f/user.conf" "$system_unit_dir/$(basename "$f")/user.conf" || same=false
+      else
+        cmp -s "$f" "$unit_dir/$(basename "$f")" || same=false
+      fi
+    done
+  fi
+  [ "$same" = true ] || changed+=("$net")
+done
+if [ "$packaged" = true ]; then
+  net=${networks[0]}
+  echo "Writing the ids of $system_user into $system_unit_dir/haskoin-$net-.container.d/user.conf"
+  write_user "$system_unit_dir" "$net"
+  rm -rf "$state/package-$net"
+  mv "$staging" "$state/package-$net"
+else
+  echo "Writing the units into $unit_dir"
+  for f in "$staging"/*; do
+    if [ -d "$f" ]; then
+      mkdir -p "$unit_dir/$(basename "$f")"
+      cp "$f/user.conf" "$unit_dir/$(basename "$f")/"
+    else
+      cp "$f" "$unit_dir"/
+    fi
+  done
+  rm -rf "$staging"
+fi
+"${systemctl[@]}" daemon-reload
+
+# Step 4, for a package: the pod restarted if it runs and its image, units
+# or ids changed; the package's scripts decide whether it is started
+# (docs/packaging.md).
+if [ "$packaged" = true ]; then
+  case " ${changed[*]} " in
+    *" $net "*)
+      if systemctl is-active --quiet "haskoin-$net.service"; then
+        echo "Restarting the pod haskoin-$net, on its new image and units"
+        systemctl restart "haskoin-$net.service"
+      fi
+      ;;
+  esac
+  "${pm[@]}" image prune --force --filter "label=$label" > /dev/null
+  echo "Installed release $version of haskoin-$net."
+  exit 0
+fi
+
+# Step 4: each pod started; one whose image or units changed stopped first,
+# if it runs.
+for net in "${networks[@]}"; do
+  case " ${changed[*]} " in
+    *" $net "*)
+      echo "Starting the pod haskoin-$net, on its new image and units"
+      "${systemctl[@]}" stop "haskoin-$net$pod_service.service"
+      ;;
+    *) echo "Starting the pod haskoin-$net, if it is not running: its image and units are the same" ;;
+  esac
+  "${systemctl[@]}" start "haskoin-$net$pod_service.service"
+done
+"${pm[@]}" image prune --force --filter "label=$label" > /dev/null
+
+echo
+echo "Installed release $version; each pod starts again at boot."
+for net in "${networks[@]}"; do
+  read_network "$net"
+  if [ "$public" = yes ]; then
+    at="port "
+  else
+    at="127.0.0.1:"
+  fi
+  echo "  haskoin-$net: peers on $at$peers, the node's RPC on 127.0.0.1:$rpc, the store on $at$api"
+done
+net=${networks[0]}
+if [ "$system" = true ]; then
+  echo "Status: sudo systemctl status haskoin-$net"
+  echo "Log:    sudo journalctl -f -u haskoin-$net-store     (-u haskoin-$net-node for the node)"
+else
+  echo "Status: systemctl --user status haskoin-$net-pod"
+  echo "Log:    journalctl --user -f -u haskoin-$net-store"
+  if [ "$(loginctl show-user "$(id -un)" --property=Linger --value 2> /dev/null)" != yes ]; then
+    echo "Lingering is off: the pods run only while you are logged in. Turn it on: loginctl enable-linger"
+  fi
+fi

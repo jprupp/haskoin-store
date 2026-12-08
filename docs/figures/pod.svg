@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="600"
+  viewBox="0 0 1100 600"
+  role="img" aria-label="The pod of haskoin-store: its containers, its volumes, its ports, and who talks to whom">
+<title>The pod of haskoin-store: its containers, its volumes, its ports, and who talks to whom</title>
+<style>
+.bg { fill: #ffffff }
+.ink { fill: #191919 }
+.dim { fill: #666666 }
+.machine { fill: #fafafa; stroke: #8a8a8a; stroke-width: 1.5; stroke-dasharray: 6 4 }
+.pod { fill: #f1f5fb; stroke: #257de0; stroke-width: 2 }
+.box { fill: #ffffff; stroke: #424242; stroke-width: 1.75 }
+.opt { fill: #ffffff; stroke: #424242; stroke-width: 1.75; stroke-dasharray: 5 3 }
+.vol { fill: #fff6ef; stroke: #f47230; stroke-width: 1.75 }
+.port { fill: #257de0 }
+.portl { fill: #ffffff }
+.line { stroke: #424242; stroke-width: 1.75; fill: none }
+.mount { stroke: #f47230; stroke-width: 1.75; fill: none }
+.ro { stroke: #f47230; stroke-width: 1.75; fill: none; stroke-dasharray: 5 3 }
+.head { fill: #424242 }
+.headv { fill: #f47230 }
+text { font-family: DejaVu Sans, Verdana, sans-serif }
+@media (prefers-color-scheme: dark) {
+  .bg { fill: #191919 }
+  .ink { fill: #efefef }
+  .dim { fill: #9c9c9c }
+  .machine { fill: #202020; stroke: #7a7a7a }
+  .pod { fill: #1c2633; stroke: #338ced }
+  .box { fill: #262626; stroke: #bdbdbd }
+  .opt { fill: #262626; stroke: #bdbdbd }
+  .vol { fill: #33251c; stroke: #e76624 }
+  .port { fill: #338ced }
+  .portl { fill: #ffffff }
+  .line { stroke: #bdbdbd }
+  .mount { stroke: #e76624 }
+  .ro { stroke: #e76624 }
+  .head { fill: #bdbdbd }
+  .headv { fill: #e76624 }
+}
+</style>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10"
+  refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+<marker id="arrowv" viewBox="0 0 10 10"
+  refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M0,0 L10,5 L0,10 z" class="headv"/></marker>
+</defs>
+<rect width="1100" height="600" class="bg"/>
+<text x="20" y="30" class="ink" font-size="16"
+  font-weight="bold">The pod haskoin-btc: three containers, two volumes, three published ports</text>
+<text x="20" y="50" class="dim" font-size="11">systemd starts the pod at boot, on the one image that the installer
+  built with Nix, and each container again when it stops. Every other network is a pod like it,
+  with ports of its own.</text>
+
+<!-- the machine -->
+<rect x="200" y="70" width="880" height="510" rx="12" class="machine"/>
+<text x="216" y="92" class="dim" font-size="12">the machine: your rootless Podman, as you; or, with --system, that of
+  the user haskoin-store, started by the system unit haskoin-btc</text>
+
+<!-- outside -->
+<text x="20" y="168" class="ink" font-size="13" font-weight="bold">peers of the network</text>
+<text x="20" y="186" class="dim" font-size="11">from anywhere</text>
+<text x="20" y="268" class="ink" font-size="13" font-weight="bold">you, on this machine</text>
+<text x="20" y="286" class="dim" font-size="11">bitcoin-cli, curl --user</text>
+<text x="20" y="368" class="ink" font-size="13" font-weight="bold">clients of the API</text>
+<text x="20" y="386" class="dim" font-size="11">a proxy, wallets, curl</text>
+
+<!-- the pod -->
+<rect x="300" y="110" width="760" height="310" rx="10" class="pod"/>
+<text x="316" y="132" class="ink" font-size="13" font-weight="bold">pod haskoin-btc</text>
+<text x="316" y="150" class="dim" font-size="11">one network: the containers reach each other on 127.0.0.1</text>
+
+<!-- published ports on the pod's edge -->
+<rect x="288" y="164" width="24" height="24" rx="4" class="port"/>
+<text x="160" y="196" class="dim" font-size="11">8333, every interface</text>
+<rect x="288" y="264" width="24" height="24" rx="4" class="port"/>
+<text x="160" y="296" class="dim" font-size="11">127.0.0.1:8332 only</text>
+<rect x="288" y="364" width="24" height="24" rx="4" class="port"/>
+<text x="160" y="396" class="dim" font-size="11">3000, every interface</text>
+<line x1="160" y1="176" x2="284" y2="176" class="line" marker-end="url(#arrow)"/>
+<line x1="160" y1="276" x2="284" y2="276" class="line" marker-end="url(#arrow)"/>
+<line x1="160" y1="376" x2="284" y2="376" class="line" marker-end="url(#arrow)"/>
+
+<!-- node -->
+<rect x="360" y="160" width="240" height="140" rx="8" class="box"/>
+<text x="380" y="186" class="ink" font-size="14" font-weight="bold">haskoin-btc-node</text>
+<text x="380" y="206" class="ink" font-size="12">Bitcoin Core, user haskoin (1001)</text>
+<text x="380" y="228" class="dim" font-size="11">peers: 8333</text>
+<text x="380" y="246" class="dim" font-size="11">RPC: 8332, with its cookie</text>
+<text x="380" y="264" class="dim" font-size="11">ZeroMQ: 127.0.0.1:28330, inside only</text>
+<text x="380" y="284" class="dim" font-size="11">ready when its RPC answers</text>
+<line x1="312" y1="176" x2="356" y2="176" class="line" marker-end="url(#arrow)"/>
+<line x1="312" y1="276" x2="356" y2="262" class="line" marker-end="url(#arrow)"/>
+
+<!-- store -->
+<rect x="360" y="330" width="240" height="76" rx="8" class="box"/>
+<text x="380" y="356" class="ink" font-size="14" font-weight="bold">haskoin-btc-store</text>
+<text x="380" y="376" class="ink" font-size="12">haskoin-store, user haskoin (1001)</text>
+<text x="380" y="394" class="dim" font-size="11">HTTP: 3000; no setting but its network</text>
+<line x1="312" y1="376" x2="356" y2="376" class="line" marker-end="url(#arrow)"/>
+
+<!-- valkey -->
+<rect x="760" y="330" width="260" height="76" rx="8" class="opt"/>
+<text x="780" y="356" class="ink" font-size="14" font-weight="bold">haskoin-btc-valkey</text>
+<text x="780" y="376" class="ink" font-size="12">Valkey: 127.0.0.1:6379, inside only</text>
+<text x="780" y="394" class="dim" font-size="11">may be left out, for a Redis of yours</text>
+
+<!-- talks -->
+<line x1="560" y1="326" x2="560" y2="304" class="line" marker-end="url(#arrow)"/>
+<text x="568" y="320" class="dim" font-size="11">RPC</text>
+<line x1="440" y1="304" x2="440" y2="326" class="line" marker-end="url(#arrow)"/>
+<text x="448" y="320" class="dim" font-size="11">ZeroMQ</text>
+<line x1="604" y1="368" x2="756" y2="368" class="line" marker-end="url(#arrow)"/>
+<text x="620" y="360" class="dim" font-size="11">tip, mempool, xpubs</text>
+
+<!-- volumes -->
+<rect x="360" y="470" width="310" height="84" rx="8" class="vol"/>
+<text x="378" y="494" class="ink" font-size="13" font-weight="bold">volume haskoin-btc-node</text>
+<text x="378" y="512" class="dim" font-size="11">the node's data: blocks, coins, indexes, cookie;</text>
+<text x="378" y="530" class="dim" font-size="11">the node at /data, read and write; the store</text>
+<text x="378" y="546" class="dim" font-size="11">at ~/.bitcoin, read only (dashed)</text>
+<rect x="710" y="470" width="300" height="84" rx="8" class="vol"/>
+<text x="728" y="494" class="ink" font-size="13" font-weight="bold">volume haskoin-btc-store</text>
+<text x="728" y="512" class="dim" font-size="11">the store's database (RocksDB),</text>
+<text x="728" y="530" class="dim" font-size="11">at ~/.haskoin-store</text>
+<text x="728" y="546" class="dim" font-size="11">Valkey keeps nothing on disk</text>
+<path d="M 360 230 C 330 230, 330 500, 356 500" class="mount" marker-end="url(#arrowv)"/>
+<path d="M 470 410 L 470 466" class="ro" marker-end="url(#arrowv)"/>
+<path d="M 600 400 C 680 430, 770 430, 810 466" class="mount" marker-end="url(#arrowv)"/>
+</svg>

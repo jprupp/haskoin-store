@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""The tests of haskoin-store that GitHub's CI does not run, to run on a
+developer's machine before a release.
+
+GitHub's CI is one job: the whole test suite on Ubuntu 26.04 with the C
+libraries of its packages. Nothing of Nix, of the pod or of an install runs
+there, and nothing is to be added to it. What a release must also pass is
+listed here, each test a sub-command that runs alone:
+
+    scripts/release-tests list                 every test, what it proves, how long
+    scripts/release-tests pins                 the pins of Nix and of Stack agree
+    scripts/release-tests host-vm ubuntu       the README's install on the host, in a VM
+    scripts/release-tests suite-vm debian      the whole suite against a distribution's libraries, in a VM
+    scripts/release-tests pod-user fedora      the pod for one user, in a VM (scripts/pod-test)
+    scripts/release-tests package-build        the packages of HEAD for every target, which the next install
+    scripts/release-tests package-install all  the packages from their repository, in containers
+    scripts/release-tests package-vm ubuntu    the README's "From a package", in a VM
+    scripts/release-tests package-suite forky  the suite without Podman, in a target's build container
+    scripts/release-tests repo-sign            packaging/repo's signatures, install.sh's too, on tiny packages
+    scripts/release-tests pod-package-vm ubuntu the pod packages, through containers/pod/setup, in a VM
+    scripts/release-tests pod-package-prepare DIR all   their builds, once, for several runs (--prepared DIR)
+    scripts/release-tests pod-system ubuntu    the pod for the machine, in a VM
+    scripts/release-tests fleet-pod            the toy fleet of examples/fleet-pod, here
+    scripts/release-tests fleet-vm             docs/fleet.md: one node, two stores, two VMs
+    scripts/release-tests pod-cache ubuntu     a first install from a binary cache, in a VM
+    scripts/release-tests nixos-pod            the NixOS module's pod, in a VM of NixOS
+    scripts/release-tests all                  every test that is run, one after another
+    scripts/release-tests all --list           the tests that all runs, one a line, as each is typed alone
+
+Options of host-vm, pod-user, pod-system and pod-cache (and all; nixos-pod
+takes --keep, --cache and --max-jobs, and its machine is its own, 4
+processors and 4 GB):
+
+    --keep         keep the disk of the machine (shut down) and the run's
+                   folder, to look at them; they are deleted otherwise
+    --cache DIR    where the cloud images are kept between runs, and the
+                   run's folder while it runs (default
+                   ~/.cache/haskoin-release-tests, or RELEASE_TESTS_CACHE);
+                   nothing else of the host is touched
+    --cpus N       virtual processors of the machine (default 8)
+    --memory G     its memory in GB (default 10: GHC needs several GB for
+                   the store at -O2)
+    --max-jobs N   for pod-user and pod-system, the packages that Nix
+                   builds at once in the machine (default 2, as the
+                   installer; 1 in 8 GB, where both nodes at once ran out
+                   of memory)
+
+The package tests use what packaging/build left in its work folder
+(--work, default ~/.cache/haskoin-packages or HASKOIN_PACKAGES_WORK), and
+need Podman too. At a release, the hooks give them the release's own
+packages instead, before the command:
+
+    scripts/release-tests --release X.Y.Z WORK [--previous SITE] package-install all
+
+WORK is the release's work folder, where release.d/packages/build left the
+packages of X.Y.Z (WORK/packages, a --work of packaging/build) and the
+images of the pods (WORK/pod-images). package-install and package-vm then
+install those files; pod-package-vm takes the release's pod package as its
+revision 1 and the release's image (pod-package-prepare too), its
+preparation made once in WORK/pod-package-prepared for every run on WORK;
+package-build only sees that the release's packages are there; all builds
+nothing of them. With --previous SITE, the repositories folder of the earlier releases (the PACKAGES_SITE
+of the release settings, a local folder), package-install installs the newest earlier haskoin-store that SITE
+holds for each target, then upgrades to the release's; with none there it says so and skips the upgrade. No package is built again, and the files tested are the
+files published. The other tests are the same with it as without it.
+
+It needs on the host: Python 3, QEMU with KVM (qemu-system-x86_64,
+qemu-img, a usable /dev/kvm), genisoimage, ssh, ssh-keygen, curl, tar and
+git; for pins, Stack and Nix with flakes on; for pod-cache, Podman 5.4 or later
+(the cache is written by scripts/publish-nix-cache); for repo-sign,
+Podman and gpg (gpgv). Nothing is
+installed on the host, and nothing runs as root there. docs/testing.md
+says what each test proves and what is left out.
+
+It exits 0 only if every test that it ran passed.
+"""
+
+import argparse
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(HERE / "release-tests.d"))
+
+from checks import Checks, log  # noqa: E402
+from fleet_vm import FleetVm  # noqa: E402
+from host_vm import HostVm  # noqa: E402
+from packages import PackageInstall, PackageVm, RepoSign, targets_table  # noqa: E402
+from pod_vm import PodVm  # noqa: E402
+from pod_package_vm import DIRECT, PodPackageVm, prepare  # noqa: E402
+from cache_vm import CacheVm  # noqa: E402
+from nixos_vm import NixosVm  # noqa: E402
+from suite_vm import SuiteVm  # noqa: E402
+
+
+@dataclass
+class Test:
+    name: str
+    # run: a test of all; measure: a benchmark, run alone and read by a
+    # person; obsolete: not run, kept until its replacement; pending: its
+    # place, for a test still being written
+    kind: str
+    takes: str
+    proves: str
+
+
+TESTS = [
+    Test("pins", "run", "15 s",
+         "flake.nix and flake.lock pin the same libraries, Hackage versions and nodes as stack.yaml and "
+         "the Containerfiles (scripts/check-nix-pins)"),
+    Test("mirror-model", "run", "5 min",
+         "the larger worlds of the model checker of the mempool mirror, which the suite leaves out "
+         "(scripts/check-mirror.sh longer; needs ghc-9.12.4)"),
+    Test("host-vm ubuntu", "run", "25 min",
+         "the README's install on the host of Ubuntu 26.04, typed as written in a fresh machine: the "
+         "store built with Stack, Valkey, both nodes and their units, on regtest; both stores follow "
+         "and are healthy, and are back after a reboot"),
+    Test("host-vm fedora", "run", "20 min", "the same on Fedora 45"),
+    Test("suite-vm debian", "run", "55 min",
+         "the whole test suite (haskell-dev test --release) in a fresh machine of Debian 13, built "
+         "against its C libraries and run with its Podman: whether Debian stable gets a package "
+         "(docs/packaging.md; also on ubuntu or fedora)"),
+    Test("package-build", "run", "20 min a target",
+         "not a test: the packages of HEAD for every target (packaging/build all, into --work), which the "
+         "package tests after it in all install; with --release, only that the release's packages are there"),
+    Test("package-install all", "run", "15 min",
+         "the packages of every target (packaging/build), in signed repositories made by "
+         "packaging/repo with a throwaway key, each in a fresh container of its image: refused with "
+         "another key, the versions in order, installed with its recommendations, upgraded to a later "
+         "pre-release keeping edited settings, the two nodes swapped, removed and purged "
+         "(packaging/in-container/test-install)"),
+    Test("package-vm ubuntu", "run", "15 min",
+         "the README's \"From a package\" in a fresh machine of Ubuntu 26.04, the repository served "
+         "from the host: installed with its recommendations, Bitcoin Core then Bitcoin Cash Node on "
+         "regtest with their stores followed and healthy, a reboot, a removal (also on fedora, with "
+         "SELinux enforcing, and on debian)"),
+    Test("package-vm fedora", "run", "15 min", "the same on Fedora 45"),
+    Test("repo-sign", "run", "2 min",
+         "packaging/repo alone, with a throwaway key, on packages of a few bytes made in containers: the "
+         "key refused without --other-key; InRelease, repomd.xml and install.sh (--install-script) signed, "
+         "each signature verified by gpgv against the key's public half alone; install.sh the stamped file "
+         "byte for byte; its signature refused after one byte of it changed, and by the published key; a "
+         "script not stamped refused; a node package built again with other bytes left as published, a "
+         "store package with other bytes refused"),
+    Test("package-suite forky", "run", "30 min",
+         "the test suite in the build container of Debian testing, against its libraries, without "
+         "Podman: its tests that need the nodes or Valkey are skipped (also sid, stonking)"),
+    Test("pod-package-vm ubuntu", "run", "30 min",
+         "the pod packages (docs/packaging.md, \"The pod packages\") in a fresh machine of Ubuntu 26.04, "
+         "built by packaging/build in three revisions and published by packaging/repo with a throwaway "
+         "key: containers/pod/setup installs haskoin-store-pod-btcreg from the repository, the pod "
+         "healthy with no other step; back after a reboot; upgraded by the package manager to another "
+         "image, the data kept, the image loaded before the old pod stopped; removed with its data "
+         "kept and installed again; an upgrade whose image cannot load fails and leaves the old pod "
+         "running; setup --uninstall --data leaves nothing (also on debian and fedora, where the pod "
+         "is installed off, as Fedora's packages are)"),
+    Test("pod-package-vm stonking", "run", "15 min",
+         "the short test of the pod packages on the other targets: setup installs the package, "
+         "/health 200, setup --uninstall --data leaves nothing (also forky and sid)"),
+    Test("pod-package-vm fedora44", "run", "60 min",
+         "containers/pod/setup on a release that no package is built for (Fedora 44): the direct way, "
+         "containers/pod/install --system with Nix in a container, /health 200, then uninstalled with "
+         "nothing left"),
+    Test("static", "pending", "-",
+         "the static binary of the store (nix/static.nix, scripts/build-static): its proof goes here "
+         "once it is written"),
+    Test("pod-user fedora", "run", "50 min",
+         "the Podman pod for one user, in a fresh machine with the distribution's Podman: "
+         "scripts/pod-test, its image built by Nix from an empty store, both regtest pods used, "
+         "stopped, installed again, upgraded and, after a reboot with nobody logged in, back by "
+         "themselves, then uninstalled with nothing left (also on debian or ubuntu)"),
+    Test("pod-system ubuntu", "run", "50 min",
+         "the same for the machine (scripts/pod-test --system): rootful Quadlet units of the "
+         "machine's systemd, the programs as the system user haskoin-store, no lingering; a killed "
+         "container started again; an install of the layout before 3.0.0 refused, removed, its volume "
+         "carried over; on Fedora SELinux enforcing, no denial (also on fedora or debian)"),
+    Test("fleet-pod", "run", "2 min",
+         "the toy fleet of examples/fleet-pod on regtest, on this machine (examples/fleet-pod/test): "
+         "three stores healthy behind nginx, the same answer from each, one stopped and every request "
+         "still answered, back again, a stream and a WebSocket through nginx, then uninstalled with "
+         "nothing left; needs what the pod needs"),
+    Test("fleet-vm", "run", "6 min once the store is built",
+         "docs/fleet.md, case 2, in two machines of Ubuntu 26.04 joined by a link: one node shared by "
+         "a store beside it and one on the other machine, which reads the node's files over NFS 4.2; "
+         "both follow as one fleet behind nginx, block files grow and appear, the node restarts "
+         "(needs Podman for the store's build, as the pod)"),
+    Test("pod-cache ubuntu", "run", "25 min",
+         "a first install of both regtest pods, in a fresh machine, from a binary cache written by "
+         "scripts/publish-nix-cache with a key of the run and served by a static web server of the host, "
+         "builds nothing that the cache holds; with the cache's address pointing at nothing, the same "
+         "install compiles from source (seen starting; also on fedora or debian)"),
+    Test("nixos-pod", "run", "2 min once the store is built",
+         "the NixOS module of the flake (docs/nixos.md), in a machine of NixOS 26.11 made by NixOS's "
+         "test framework from this machine's Nix: the pod of regtest from three lines of configuration, "
+         "in root's Podman, its programs as haskoin-store, healthy; back after a reboot; a new store's "
+         "image loaded "
+         "while the pod runs, then the pod restarted on it with its data; the lines removed, the pod "
+         "stopped and its data kept (needs Nix with flakes)"),
+    Test("bench-web", "measure", "minutes",
+         "the web API under wrk on a made-up chain (scripts/bench-web.sh ARGS; needs wrk and "
+         "REDIS_URL): compare with the figures of its header"),
+    Test("bench-import", "measure", "minutes",
+         "the import of full blocks (stack bench haskoin-store:bench:haskoin-store-bench): compare "
+         "with the last release"),
+]
+
+
+# The tests of all, in order, each as it is typed alone: `all` runs this
+# list, and `all --list` prints it for release.d/packages/tests, which runs
+# each alone and notes each that passes. package-build is not a test but a
+# step that the package tests after it need.
+ALL = [
+    "pins",
+    "mirror-model",
+    # one machine after the other: each builds the store, with 8 processors
+    "host-vm ubuntu",
+    "host-vm fedora",
+    "suite-vm debian",
+    "pod-user fedora",
+    "pod-system ubuntu",
+    "fleet-pod",
+    "fleet-vm",
+    "pod-cache ubuntu",
+    "nixos-pod",
+    # the packages, built first (one container at a time), then installed
+    "package-build",
+    "package-install all",
+    "repo-sign",
+    "package-vm ubuntu",
+    "package-vm fedora",
+    "pod-package-vm ubuntu",
+    "pod-package-vm debian",
+    "pod-package-vm fedora",
+    "pod-package-vm forky",
+    "pod-package-vm sid",
+    "pod-package-vm stonking",
+    "pod-package-vm fedora44",
+    "package-suite forky sid stonking",
+]
+
+# The options of all that each test of it takes, but those that a test
+# keeps to its own default there: fleet-vm's two small machines, and one
+# job of Nix in pod-package-vm's.
+ALL_OPTIONS = ("keep", "cache", "cpus", "memory", "max_jobs", "work")
+OWN_IN_ALL = {"fleet-vm": ("cpus", "memory"), "pod-package-vm": ("max_jobs",)}
+
+
+@dataclass
+class Release:
+    """The packages of a release, as release.d/packages/build left them
+    (--release X.Y.Z WORK): packages, the --work of packaging/build;
+    images, the folder of containers/pod/archive; work, WORK itself."""
+    version: str
+    work: Path
+    packages: Path
+    images: Path
+    previous: Path | None  # the repositories folder of the earlier releases, if given
+
+
+def release_of(args):
+    """The release whose packages the package tests install, or None
+    without --release. Its version must be package.yaml's."""
+    if not getattr(args, "release", None):
+        return None
+    version, work = args.release
+    work = Path(work).resolve()
+    ours = next((line.split(":", 1)[1].strip() for line in (REPO / "package.yaml").read_text().splitlines()
+                 if line.startswith("version:")), None)
+    if version != ours:
+        sys.exit(f"release-tests: --release {version}, and package.yaml says {ours}")
+    previous = Path(args.previous).resolve() if getattr(args, "previous", None) else None
+    if previous is not None and not previous.is_dir():
+        sys.exit(f"release-tests: --previous {previous}: no such folder")
+    release = Release(version, work, work / "packages", work / "pod-images", previous)
+    for folder in (release.packages / "packages", release.images):
+        if not folder.is_dir():
+            sys.exit(f"release-tests: no {folder}: release.d/packages/build leaves the release's packages there")
+    return release
+
+
+def cmd_list(_args):
+    width = max(len(t.name) for t in TESTS)
+    for t in TESTS:
+        print(f"{t.name:<{width}}  {t.kind:<8}  {t.takes:<14}  {t.proves}")
+    print("\n`all` runs the tests of kind run; a measure is run alone and read by a person.")
+    return 0
+
+
+def cmd_pins(_args):
+    return subprocess.run([str(HERE / "check-nix-pins")]).returncode
+
+
+def cmd_mirror_model(_args):
+    return subprocess.run([str(HERE / "check-mirror.sh"), "longer"]).returncode
+
+
+def cache_dir(args):
+    path = Path(args.cache or os.environ.get("RELEASE_TESTS_CACHE") or Path.home() / ".cache/haskoin-release-tests")
+    if str(path.resolve()).startswith("/tmp"):
+        sys.exit("release-tests: not under /tmp: give --cache another folder")
+    return path.resolve()
+
+
+def cmd_host_vm(args):
+    run = HostVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory)
+    return run.main()
+
+
+def cmd_suite_vm(args):
+    run = SuiteVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory)
+    return run.main()
+
+
+def packages_work(args):
+    path = Path(args.work or os.environ.get("HASKOIN_PACKAGES_WORK") or Path.home() / ".cache/haskoin-packages")
+    return path.resolve()
+
+
+def installed_work(args):
+    """The work folder of packaging/build whose packages a test installs:
+    the release's with --release, --work otherwise."""
+    release = release_of(args)
+    return release.packages if release else packages_work(args)
+
+
+def cmd_package_build(args):
+    release = release_of(args)
+    if release is None:
+        return subprocess.run([str(REPO / "packaging/build"), "--work", str(packages_work(args)), "all"]).returncode
+    # the release's packages, built by its hook: none is built again
+    missing = [t for t in targets_table(REPO)
+               if not list((release.packages / "packages" / t).glob(f"haskoin-store[_-]{release.version}-*"))]
+    if missing:
+        log(f"package-build: no haskoin-store {release.version} in {release.packages} for {' '.join(missing)}")
+        return 1
+    log(f"package-build: the packages of {release.version} that the release built, in {release.packages}")
+    return 0
+
+
+def cmd_package_install(args):
+    work = installed_work(args)
+    release = release_of(args)
+    run = PackageInstall(args.targets, REPO, work, work / "runs" / "package-install",
+                         release.previous if release else None, release.version if release else None)
+    if release and not release.previous:
+        log("package-install: no --previous folder: no earlier version to upgrade from, the upgrade is skipped")
+    return run.main()
+
+
+def cmd_package_vm(args):
+    run = PackageVm(args.distro, REPO, installed_work(args), cache_dir(args), args.keep, args.cpus, args.memory)
+    return run.main()
+
+
+def release_prepared(release):
+    """The preparation of pod-package-vm from the release's packages and
+    image, made once in the release's work folder for every run on it; a
+    preparation cut short is never taken, as it is made aside first."""
+    done = release.work / "pod-package-prepared"
+    if not done.exists():
+        part = release.work / "pod-package-prepared.part"
+        shutil.rmtree(part, ignore_errors=True)
+        prepare(REPO, part, list(targets_table(REPO)), release)
+        part.rename(done)
+    return done
+
+
+def cmd_pod_package_vm(args):
+    prepared = Path(args.prepared).resolve() if args.prepared else None
+    release = release_of(args)
+    if prepared is None and release is not None and args.distro not in DIRECT:
+        prepared = release_prepared(release)
+    run = PodPackageVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory, args.max_jobs,
+                       prepared)
+    return run.main()
+
+
+def cmd_pod_package_prepare(args):
+    out = Path(args.out).resolve()
+    if out.exists():
+        sys.exit(f"pod-package-prepare: {out} exists")
+    targets = list(targets_table(REPO)) if args.targets == ["all"] else args.targets
+    prepare(REPO, out, targets, release_of(args))
+    return 0
+
+
+def cmd_repo_sign(_args):
+    return RepoSign(REPO, cache_dir(argparse.Namespace(cache=None)) / "runs" / "repo-sign").main()
+
+
+def cmd_package_suite(args):
+    return subprocess.run([str(REPO / "packaging/build"), "--work", str(packages_work(args)), "--test"]
+                          + args.targets).returncode
+
+
+def cmd_pod(args):
+    run = PodVm(args.distro, args.command == "pod-system", REPO, cache_dir(args), args.keep, args.cpus,
+                args.memory, args.max_jobs)
+    return run.main()
+
+
+def cmd_fleet_pod(_args):
+    return subprocess.run([str(REPO / "examples/fleet-pod/test")]).returncode
+
+
+def cmd_fleet_vm(args):
+    return FleetVm(REPO, cache_dir(args), args.keep, args.cpus, args.memory).main()
+
+
+def cmd_pod_cache(args):
+    run = CacheVm(args.distro, REPO, cache_dir(args), args.keep, args.cpus, args.memory)
+    return run.main()
+
+
+def cmd_nixos_pod(args):
+    return NixosVm(REPO, cache_dir(args), args.keep, args.max_jobs).main()
+
+
+def cmd_bench_web(args):
+    return subprocess.run([str(HERE / "bench-web.sh")] + args.rest).returncode
+
+
+def cmd_bench_import(args):
+    return subprocess.run(["stack", "bench", "haskoin-store:bench:haskoin-store-bench"] + args.rest,
+                          cwd=REPO).returncode
+
+
+def cmd_not_run(args):
+    t = next(t for t in TESTS if t.name == args.command)
+    print(f"{t.name} is {t.kind}, and not run: {t.proves}.")
+    return 2
+
+
+def cmd_all(args):
+    if args.list:
+        print("\n".join(ALL))
+        return 0
+    release = release_of(args)
+    # the tests are independent: a failure of one does not stop the others
+    summary = Checks("release-tests all", stop=False)
+    prepared = None
+    for line in ALL:
+        item = make_parser().parse_args(line.split())
+        for option in ALL_OPTIONS:
+            if hasattr(args, option) and option not in OWN_IN_ALL.get(item.command, ()):
+                setattr(item, option, getattr(args, option))
+        item.release = args.release
+        item.previous = args.previous
+        # the pod packages' builds, once for every machine, unless the
+        # release's are shared already (release_prepared)
+        if item.command == "pod-package-vm" and release is None:
+            if prepared is None:
+                prepared = cache_dir(args) / "runs" / "pod-package-prepared"
+                shutil.rmtree(prepared, ignore_errors=True)
+                out = argparse.Namespace(out=str(prepared), targets=["all"], release=None)
+                summary.run("pod-package-prepare all", lambda out=out: expect_zero(cmd_pod_package_prepare(out)))
+            item.prepared = str(prepared)
+        summary.run(line, lambda item=item: expect_zero(item.fn(item)))
+    log(summary.summary())
+    return 1 if summary.failed else 0
+
+
+def expect_zero(status):
+    if status != 0:
+        raise RuntimeError(f"exit status {status}")
+
+
+def make_parser():
+    p = argparse.ArgumentParser(description="The tests of haskoin-store that GitHub's CI does not run.",
+                                epilog="docs/testing.md says more.")
+    p.add_argument("--release", nargs=2, metavar=("X.Y.Z", "WORK"),
+                   help="the package tests install the packages of the release X.Y.Z that "
+                        "release.d/packages/build left in WORK, and build none")
+    p.add_argument("--previous", metavar="DIR",
+                   help="with --release: the repositories folder of the earlier releases (the PACKAGES_SITE of a "
+                        "release); package-install installs the newest earlier haskoin-store in it, then upgrades "
+                        "to the release's")
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="every test, what it proves and how long it takes").set_defaults(fn=cmd_list)
+    sub.add_parser("pins", help="scripts/check-nix-pins").set_defaults(fn=cmd_pins)
+    sub.add_parser("mirror-model", help="scripts/check-mirror.sh longer").set_defaults(fn=cmd_mirror_model)
+
+    def vm_options(q):
+        q.add_argument("--keep", action="store_true", help="keep the machine's disk and the run's folder")
+        q.add_argument("--cache", help="the folder of the images and runs")
+        q.add_argument("--cpus", type=int, default=8)
+        q.add_argument("--memory", type=int, default=10, help="GB")
+        q.add_argument("--max-jobs", type=int, default=2,
+                       help="packages that Nix builds at once in the pod's machine (the installer's 2)")
+
+    q = sub.add_parser("host-vm", help="the README's install on the host, in a fresh virtual machine")
+    q.add_argument("distro", choices=["ubuntu", "fedora"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_host_vm)
+    q = sub.add_parser("suite-vm", help="the whole test suite in a fresh virtual machine of a distribution")
+    q.add_argument("distro", choices=["debian", "ubuntu", "fedora"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_suite_vm)
+    for name, what in (("pod-user", "for one user"), ("pod-system", "for the machine")):
+        q = sub.add_parser(name, help=f"the Podman pod {what}, in a fresh virtual machine")
+        q.add_argument("distro", choices=["fedora", "debian", "ubuntu"])
+        vm_options(q)
+        q.set_defaults(fn=cmd_pod)
+    sub.add_parser("fleet-pod", help="examples/fleet-pod/test, on this machine").set_defaults(fn=cmd_fleet_pod)
+    q = sub.add_parser("fleet-vm", help="docs/fleet.md in two fresh virtual machines (each --cpus, --memory)")
+    vm_options(q)
+    q.set_defaults(fn=cmd_fleet_vm, cpus=4, memory=3)
+    q = sub.add_parser("pod-cache", help="a first install from a binary cache, in a fresh virtual machine")
+    q.add_argument("distro", choices=["fedora", "debian", "ubuntu"])
+    vm_options(q)
+    q.set_defaults(fn=cmd_pod_cache)
+    q = sub.add_parser("nixos-pod", help="the NixOS module's pod, in a machine of NixOS's test framework")
+    q.add_argument("--keep", action="store_true", help="keep the run's folder, with the machine's disk")
+    q.add_argument("--cache", help="the folder of the runs")
+    q.add_argument("--max-jobs", type=int, default=2, help="packages that Nix builds at once")
+    q.set_defaults(fn=cmd_nixos_pod)
+    def work_option(q):
+        q.add_argument("--work", help="the work folder of packaging/build")
+
+    q = sub.add_parser("package-build", help="the packages of HEAD for every target (packaging/build all)")
+    work_option(q)
+    q.set_defaults(fn=cmd_package_build)
+    q = sub.add_parser("package-install", help="the packages from their repository, in containers")
+    q.add_argument("targets", nargs="+", help="targets of packaging/targets, or all")
+    work_option(q)
+    q.set_defaults(fn=cmd_package_install)
+    q = sub.add_parser("package-vm", help="the README's install from a package, in a fresh virtual machine")
+    q.add_argument("distro", choices=["ubuntu", "fedora", "debian"])
+    vm_options(q)
+    work_option(q)
+    q.set_defaults(fn=cmd_package_vm)
+    q = sub.add_parser("pod-package-vm", help="the pod packages through containers/pod/setup, in a fresh VM")
+    q.add_argument("distro", choices=["ubuntu", "debian", "fedora", "forky", "sid", "stonking", "fedora44"])
+    vm_options(q)
+    q.add_argument("--prepared", help="the builds of pod-package-prepare DIR, in place of the run's own")
+    q.set_defaults(fn=cmd_pod_package_vm, max_jobs=1)
+    q = sub.add_parser("pod-package-prepare", help="the images and packages of pod-package-vm, built once")
+    q.add_argument("out", help="a new folder")
+    q.add_argument("targets", nargs="+", help="targets of packaging/targets, or all")
+    q.set_defaults(fn=cmd_pod_package_prepare)
+    sub.add_parser("repo-sign", help="packaging/repo's signatures, on packages of a few bytes").set_defaults(
+        fn=cmd_repo_sign)
+    q = sub.add_parser("package-suite", help="the suite without Podman, in the build container of targets")
+    q.add_argument("targets", nargs="+")
+    work_option(q)
+    q.set_defaults(fn=cmd_package_suite)
+    q = sub.add_parser("all", help="every test of kind run, one after another")
+    vm_options(q)
+    work_option(q)
+    q.add_argument("--list", action="store_true", help="print the tests that all runs, one a line, and run none")
+    q.set_defaults(fn=cmd_all)
+    for name, fn in (("bench-web", cmd_bench_web), ("bench-import", cmd_bench_import)):
+        q = sub.add_parser(name, help="a measure; arguments after it go to the benchmark")
+        q.add_argument("rest", nargs=argparse.REMAINDER)
+        q.set_defaults(fn=fn)
+    for t in TESTS:
+        if t.kind in ("obsolete", "pending"):
+            sub.add_parser(t.name, help=f"{t.kind}: not run").set_defaults(fn=cmd_not_run)
+    return p
+
+
+def main():
+    # a kill of the script ends it as an exception does, so that the
+    # machine is stopped and its disk deleted; a second signal does not
+    # cut that short
+    def stop(signum, _frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    args = make_parser().parse_args()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

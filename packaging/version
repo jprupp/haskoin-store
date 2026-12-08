@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Print the version of the packages built from the commit HEAD of this
+# checkout (docs/packaging.md, "Versions"):
+#
+#   packaging/version                  the version that HEAD's tags give
+#   packaging/version --release X.Y.Z  the release X.Y.Z, before its tag
+#
+# Without --release:
+#
+#   - HEAD tagged vX.Y.Z, with X.Y.Z the version of package.yaml: X.Y.Z,
+#     the release;
+#   - otherwise X.Y.Z~DATE.TIME.COMMIT, the commit's date and time in UTC
+#     and its short hash: a build before the release, which both dpkg and
+#     rpm sort below X.Y.Z, since "~" sorts before anything, even the end.
+#
+# --release X.Y.Z is for the hooks of a release (release.d/README.md),
+# which build the packages before haskell-release makes the tag: it prints
+# X.Y.Z, and stops unless X.Y.Z is the version of package.yaml and no tag
+# vX.Y.Z of this clone names another commit (that version was released
+# from other code).
+#
+# A tag of another version at HEAD is a mistake, and stops it.
+set -euo pipefail
+
+die() {
+  echo "packaging/version: $*" >&2
+  exit 1
+}
+
+release=""
+case $# in
+  0) ;;
+  2)
+    [[ $1 == --release ]] || die "usage: $0 [--release X.Y.Z]"
+    release=$2
+    ;;
+  *) die "usage: $0 [--release X.Y.Z]" ;;
+esac
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+version=$(sed -n 's/^version: *//p' "$repo/package.yaml")
+[[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "package.yaml gives the version '$version'"
+tags=$(git -C "$repo" tag --points-at HEAD --list 'v[0-9]*')
+if [[ -n $tags ]] && ! grep -qx "v$version" <<< "$tags"; then
+  die "HEAD is tagged ${tags//$'\n'/ }, and package.yaml says $version"
+fi
+if [[ -n $release ]]; then
+  [[ $release == "$version" ]] || die "--release $release, and package.yaml says $version"
+  if tagged=$(git -C "$repo" rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+    [[ $tagged == "$(git -C "$repo" rev-parse HEAD)" ]] || die "v$version is the tag of another commit, ${tagged:0:8}"
+  fi
+  echo "$version"
+elif [[ -n $tags ]]; then
+  echo "$version"
+else
+  stamp=$(TZ=UTC0 git -C "$repo" log -1 --format=%cd --date=format-local:%Y%m%d.%H%M%S HEAD)
+  commit=$(git -C "$repo" rev-parse --short=8 HEAD)
+  echo "$version~$stamp.$commit"
+fi

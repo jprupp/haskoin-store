@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# The builds of a release, before its tag, so that one that fails stops the
+# release before anything is published. Nothing is uploaded here: what is
+# built waits in the release's work folder for the deep tests
+# (release.d/packages/tests), whose package tests install it, then for
+# release.d/packages/sign and upload, after Hackage has the package.
+#
+#   release.d/packages/build            build
+#   release.d/packages/build --check    only see that it can
+#
+# The steps, each noted when it ends well, so that a run stopped half way
+# goes on from the step that failed:
+#
+#   1. The image of each network's pod as a file (containers/pod/archive
+#      all), into WORK/pod-images. Minutes when the volume haskoin-nix
+#      holds the build; most of an hour from nothing.
+#   2. The packages of every target and the pod packages (packaging/build
+#      all --pod-images), into WORK/packages, with the version of the
+#      release: before the tag, packaging/version would give a pre-release
+#      (X.Y.Z~DATE.COMMIT), so the version is given (--release). The Stack
+#      roots and downloads are those of PACKAGES_CACHE, kept between
+#      releases; WORK/packages holds this release's packages alone. About
+#      20 minutes a target with a warm Stack root.
+#   3. The Nix cache of what the release adds to the served one
+#      (scripts/publish-nix-cache), into WORK/nix-cache, signed with
+#      PACKAGES_NIX_KEY. Seconds after step 1; most of an hour from nothing.
+#   4. The copy of containers/pod/setup to publish as install.sh, stamped
+#      with the commit (setup --stamp), WORK/install.sh. Signed later, with
+#      the repositories.
+#
+# WORK is the work folder that haskell-release gives the release
+# (RELEASE_WORK). PACKAGES=off skips it all.
+set -euo pipefail
+
+prog=build
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$0")/common.sh"
+
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) die "usage: $0 [--check]" ;;
+esac
+
+if ! packages_on; then
+  say "PACKAGES=off in $settings: no packages are built"
+  exit 0
+fi
+need_tools podman git sha256sum base64
+need_file PACKAGES_NIX_KEY "the secret key of the Nix cache (nix key generate-secret)"
+need PACKAGES_CACHE "the folder of the Stack roots and downloads of packaging/build"
+
+# The public half of the Nix key: the last 32 of the 64 bytes of the
+# secret, as `nix key convert-secret-to-public` takes them, under the
+# key's name. The secret stays in this process.
+secret=$(< "$PACKAGES_NIX_KEY")
+key_name=${secret%%:*}
+[ "$(printf '%s' "${secret#*:}" | base64 -d 2> /dev/null | wc -c)" = 64 ] \
+  || die "$settings: PACKAGES_NIX_KEY is not a secret key of Nix (NAME:BASE64 of 64 bytes)"
+public="$key_name:$(printf '%s' "${secret#*:}" | base64 -d | tail -c 32 | base64 -w 0)"
+unset secret
+[ "$public" = "$(pinned_nix key)" ] \
+  || die "the public half of PACKAGES_NIX_KEY, $public, is not the key of containers/pod/nix-cache, $(pinned_nix key)"
+mkdir -p "$PACKAGES_CACHE" || die "$settings: PACKAGES_CACHE=$PACKAGES_CACHE cannot be made"
+if $check; then
+  say "ready: the Nix key is that of containers/pod/nix-cache; podman and git are there"
+  exit 0
+fi
+
+mkdir -p "$work"
+step archive "$repo/containers/pod/archive" --out "$images" all
+step packages "$repo/packaging/build" --work "$built" --cache "$PACKAGES_CACHE" --release "$version" \
+  --pod-images "$images" all
+step nix-cache "$repo/scripts/publish-nix-cache" --key "$PACKAGES_NIX_KEY" --out "$nix_cache"
+step stamp "$repo/containers/pod/setup" --stamp "$script"
+say "built: $(find "$built/packages" -name '*.deb' -o -name '*.rpm' | wc -l) packages in $built," \
+  "$(find "$nix_cache" -maxdepth 1 -name '*.narinfo' | wc -l) new paths of the Nix cache in $nix_cache"

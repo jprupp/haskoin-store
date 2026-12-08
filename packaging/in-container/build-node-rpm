@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Build the .rpm of a node, the official release repackaged, inside a
+# container of a Fedora target, as packaging/build runs it. It works as root
+# of the container on what packaging/build mounts:
+#
+#   /build/packaging/nodes/NODE   the packaging of the node, from git
+#   /downloads/ARCHIVE            the project's archive, checked by packaging/build
+#   /out                          where the package and the reports go
+#
+# and on the environment: NODE (the package), VERSION, ARCHIVE, SHA256 and
+# REVISION.
+set -euo pipefail
+
+echo "$SHA256  /downloads/$ARCHIVE" | sha256sum -c
+
+top=/build/rpmbuild
+mkdir -p "$top/SOURCES"
+cp "/downloads/$ARCHIVE" "$top/SOURCES/"
+tar -czf "$top/SOURCES/$NODE.tar.gz" -C /build/packaging/nodes "$NODE"
+spec=/build/packaging/nodes/$NODE/rpm/$NODE.spec
+defines=(--define "_topdir $top" --define "pkg_version $VERSION" --define "pkg_release $REVISION")
+
+dnf install -y rpm-build rpmlint 'dnf-command(builddep)'
+dnf builddep -y "${defines[@]/#--define/-D}" "$spec"
+rpmbuild -bb "${defines[@]}" "$spec"
+
+rpm=$(find "$top/RPMS" -name "$NODE-*.rpm")
+cp "$rpm" /out/
+{
+  rpm -qip "$rpm"
+  echo "-- requires"
+  rpm -qp --requires "$rpm"
+  echo "-- conflicts"
+  rpm -qp --conflicts "$rpm"
+  echo "-- files"
+  rpm -qlvp "$rpm"
+  # the programs, byte for byte those of the archive
+  mkdir -p /build/x /build/y
+  tar -xzf "/downloads/$ARCHIVE" -C /build/x --strip-components=1
+  (cd /build/y && rpm2cpio "$rpm" | cpio -idm --quiet)
+  for p in bitcoind bitcoin-cli; do
+    sha256sum "/build/x/bin/$p" "/build/y/usr/bin/$p"
+  done
+} > /out/info.txt
+rpmlint "$rpm" > /out/rpmlint.txt 2>&1 || true

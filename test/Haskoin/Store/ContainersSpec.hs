@@ -7,17 +7,25 @@
 -- Portability : POSIX
 --
 -- The Containerfiles of the repository (@containers\/@,
--- @docs\/containers.md@), read as text: what a reader of the files is
--- promised, checked without building them. That the images build and
--- run is shown by every test of a node or of Valkey, which runs them
--- ("Haskoin.Store.Integration.Image").
+-- @docs\/containers.md@): the images of the nodes and of Valkey that the
+-- tests run, read as text: what a reader of the files is promised,
+-- checked without building them. That the images build and run is shown
+-- by every test of a node or of Valkey, which runs them
+-- ("Haskoin.Store.Integration.Image"). The images of the pods are built
+-- by Nix, from no Containerfile ("Haskoin.Store.QuadletSpec").
 module Haskoin.Store.ContainersSpec (spec) where
 
 import Data.ByteString.Char8 qualified as C8
 import Data.Char (isHexDigit)
 import Data.List (isInfixOf, isPrefixOf)
-import Haskoin.Store.Integration.Image (bchnContainerfile, coreContainerfile, valkeyContainerfile)
+import Haskoin.Store.Integration.Image
+  ( bchnContainerfile,
+    coreContainerfile,
+    toolsImage,
+    valkeyContainerfile,
+  )
 import Test.Hspec
+import Test.Podman (Image (..), ImageSpec (..))
 
 spec :: Spec
 spec = do
@@ -26,6 +34,23 @@ spec = do
       let pins f = [l | l <- f, any (`isPrefixOf` l) ["ARG BASE=", "ARG SNAPSHOT="]]
       map pins [bchn, valkey] `shouldBe` [pins core, pins core]
       pins core `shouldSatisfy` any ("ARG BASE=docker.io/library/ubuntu@sha256:" `isPrefixOf`)
+    it "takes its packages from the snapshot alone, never from the live archive" $
+      mapM_
+        ( \whole -> do
+            -- the comments of a recipe may name what it avoids
+            let f = filter (not . ("#" `isPrefixOf`)) whole
+            -- apt's own --snapshot reads the live archive as well, whose
+            -- indexes at times disagree with themselves: a build then fails
+            f `shouldSatisfy` not . any ("--snapshot" `isInfixOf`)
+            f `shouldSatisfy` not . any ("archive.ubuntu.com" `isInfixOf`)
+            f `shouldSatisfy` not . any ("security.ubuntu.com" `isInfixOf`)
+            -- the base writes the list of sources, and every step reads it
+            let sources = [l | l <- stage "base" f, "URIs: " `isInfixOf` l]
+            sources `shouldSatisfy` ((== 1) . length)
+            sources `shouldSatisfy` all ("https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}/" `isInfixOf`)
+            stage "base" f `shouldSatisfy` any ("> /etc/apt/sources.list.d/ubuntu.sources" `isInfixOf`)
+        )
+        [core, bchn, valkey, tools]
     it "runs as an ordinary user, never as root of its container" $
       mapM_ (\f -> lastUser f `shouldSatisfy` maybe False (`notElem` ["root", "0", "0:0"])) [core, bchn, valkey]
   describe "Each node's image" $ do
@@ -63,6 +88,10 @@ spec = do
     core = lines (C8.unpack coreContainerfile)
     bchn = lines (C8.unpack bchnContainerfile)
     valkey = lines (C8.unpack valkeyContainerfile)
+    -- the image of the tests' own tools: the recipe of Valkey and one step
+    tools = case toolsImage of
+      Built s -> lines (C8.unpack s.containerfile)
+      _ -> error "the image of the tools is built from a recipe"
     lastUser f = case reverse [drop 5 l | l <- f, "USER " `isPrefixOf` l] of
       u : _ -> Just u
       [] -> Nothing

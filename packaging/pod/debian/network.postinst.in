@@ -1,0 +1,32 @@
+#!/bin/sh
+# The pod of @NET@, at the install or the upgrade of haskoin-store-pod-@NET@
+# (docs/packaging.md, "The pod packages"). containers/pod/install loads the
+# image of the package and writes the drop-in of the ids of haskoin-store;
+# a pod that runs on an older image runs until the new one is in, then is
+# restarted on it. A failure changes nothing and fails the configuration:
+# the old pod runs on. Then the pod is started, as Debian starts the
+# service of a package, unless policy-rc.d forbids it or the administrator
+# took it out of the boot. The pod's service is Quadlet's, written from the
+# package's units at each daemon-reload: deb-systemd-helper cannot enable
+# it; the [Install] of its unit makes it start at boot, and a drop-in with
+# an empty WantedBy= is how an administrator disables it
+# (docs/containers.md, "Traps"): a pod not wanted at boot is not started.
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = configure ]; then
+	/usr/lib/haskoin-store-pod/install --system --packaged \
+		--image /usr/lib/haskoin-store-pod/images/haskoin-pod-@NET@.tar.xz @NET@
+	allowed=0
+	if [ -x /usr/sbin/policy-rc.d ]; then
+		/usr/sbin/policy-rc.d haskoin-@NET@ start || allowed=$?
+		[ "$allowed" -ne 104 ] || allowed=0
+	fi
+	if [ -d /run/systemd/system ] && [ "$allowed" -eq 0 ] \
+		&& [ -e /run/systemd/generator/multi-user.target.wants/haskoin-@NET@.service ]; then
+		systemctl start haskoin-@NET@.service || true
+	fi
+fi
+
+exit 0

@@ -1,0 +1,39 @@
+# haskoin-store, given no setting but its network, which the image's
+# environment names: it finds the node and Redis where it looks by default
+# (README, "Running"). The node's data is mounted where bitcoin-cli of the
+# store's user would look, ~/.bitcoin, read only, and Valkey answers on
+# port 6379 of the pod's loopback.
+
+[Unit]
+Description=haskoin-store on @TITLE@: the store
+# The node is needed, and must be ready first. Valkey is wanted, not
+# required, so that it can be left out for a Redis of one's own.
+Requires=@NAME@-node.service
+After=@NAME@-node.service
+Wants=@NAME@-valkey.service
+After=@NAME@-valkey.service
+
+[Container]
+ContainerName=@NAME@-store
+Image=@IMAGE@
+# The installer built the image: never look for it on a registry.
+Pull=never
+Pod=@NAME@.pod
+Volume=@NAME@-node.volume:/home/haskoin/.bitcoin:ro
+# U, in a system install, as for the node's volume (@NAME@-node.container)
+@user@Volume=@NAME@-store.volume:/home/haskoin/.haskoin-store
+@system@Volume=@NAME@-store.volume:/home/haskoin/.haskoin-store:U
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+Exec=haskoin-store
+# Only with install --replace-old-database: a database of an older
+# version, which no migration converts, is deleted and built again from
+# the node's files, rather than refused (README, "Upgrading").
+@replace@Environment=REPLACE_OLD_DATABASE=true
+
+[Service]
+# A store stops when it loses Redis or cannot start; it is started again
+# five seconds later, as long as that lasts.
+Restart=always
+RestartSec=5s

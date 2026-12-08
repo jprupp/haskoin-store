@@ -375,9 +375,10 @@ NODE_RPC=http://user:password@127.0.0.1:8332/ haskoin-store --node-blocks /srv/b
 ```
 
 The store speaks the protocol of ZeroMQ itself and needs no library for
-it. The node must run on the store's machine, with files that the store
-can read: the store reads each block in the node's block files, and does
-not start without them ([shared-files.md](shared-files.md)). A new store
+it. The node must run on the store's machine, or its `blocks` folder be
+mounted there ([fleet.md](fleet.md)), with files that the store can
+read: the store reads each block in the node's block files, and does not
+start without them ([shared-files.md](shared-files.md)). A new store
 builds its database from those files by the bootstrap
 ([bootstrap.md](bootstrap.md)), with the node's index of coin statistics
 (`coinstatsindex=1`).

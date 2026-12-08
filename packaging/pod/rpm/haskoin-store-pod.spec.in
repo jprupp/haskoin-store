@@ -1,0 +1,65 @@
+# The pod packages of haskoin-store for Fedora (docs/packaging.md, "The pod
+# packages"). packaging/in-container/build-pod-rpm writes the spec from this
+# file, with a part of rpm/network.spec.in for each network of
+# containers/pod/networks. Nothing is compiled: packaging/pod/stage lays out
+# the files, the same as in the .deb files.
+%global debug_package %{nil}
+
+Name:           haskoin-store-pod
+Version:        @VERSION@
+Release:        @REVISION@%{?dist}
+Summary:        haskoin-store in a Podman pod
+License:        MIT
+URL:            https://github.com/jprupp/haskoin-store
+Source0:        haskoin-store-%{version}.tar.gz
+ExclusiveArch:  x86_64
+BuildRequires:  systemd-rpm-macros
+
+%description
+The pods of haskoin-store, a block-chain index server, each with its node
+and Valkey in a pod of Quadlet units of the Podman of root, run by systemd,
+whose programs run as the system user haskoin-store.
+
+%package common
+Summary:        haskoin-store in a Podman pod: what the pods of all networks share
+BuildArch:      noarch
+Requires:       bash
+Requires:       shadow-utils
+Requires:       systemd
+Requires:       util-linux
+
+%description common
+The installer and the uninstaller of the pods of haskoin-store, the
+templates of their Quadlet units, and the system user haskoin-store as whom
+the programs of the pods run. Install a package haskoin-store-pod-NETWORK,
+which requires this one, to get a pod.
+
+%prep
+%autosetup -n haskoin-store-%{version}
+
+%build
+
+%install
+packaging/pod/stage common %{buildroot}
+# --no-boot: Fedora's packages start nothing by themselves, and the
+# service of a Quadlet unit cannot be enabled: the pod starts at boot once
+# a drop-in gives its unit an [Install] (README, "Installing")
+for n in @NETWORKS@; do
+  packaging/pod/stage "$n" %{buildroot} %{_sourcedir}/images --no-boot
+done
+install -D -m 0644 packaging/pod/haskoin-store-pod.sysusers %{buildroot}%{_sysusersdir}/haskoin-store-pod.conf
+
+# The user: RPM makes it from the file of %{_sysusersdir} at the install,
+# before %%post, as Fedora's guidelines on users ask (no scriptlet).
+
+%files common
+%license LICENSE
+%dir %{_prefix}/lib/haskoin-store-pod
+%dir %{_prefix}/lib/haskoin-store-pod/images
+%{_prefix}/lib/haskoin-store-pod/install
+%{_prefix}/lib/haskoin-store-pod/uninstall
+%{_prefix}/lib/haskoin-store-pod/common.sh
+%{_prefix}/lib/haskoin-store-pod/networks
+%{_prefix}/lib/haskoin-store-pod/database
+%{_prefix}/lib/haskoin-store-pod/units
+%{_sysusersdir}/haskoin-store-pod.conf

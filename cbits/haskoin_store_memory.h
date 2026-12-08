@@ -47,7 +47,10 @@
  * threshold, 32 MiB after a block of 16 MiB: in a test process with an
  * arena that other threads had used, 16 blocks of 1 MiB freed at its end
  * gave back nothing, and 16 MiB with one arena. With a C library other
- * than the one of GNU, the call does nothing.
+ * than the one of GNU, the call does nothing: musl, which the static
+ * build of docs/nix.md links, has no malloc_trim. That build's malloc is
+ * mimalloc, which gives the system back the pages it holds free on its
+ * own, a second or a few after they are freed (its option purge_delay).
  *
  * Haskoin.Store.Settled.Build.Machine.giveBackFreeMemory is the Haskell
  * binding.

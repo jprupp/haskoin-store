@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Installs the toy fleet for the user who runs it (README.md of this
+# folder): one Podman pod with Bitcoin Core, Valkey, three stores and
+# nginx, on testnet4 or on regtest, run by systemctl --user. Run again, it
+# builds and starts the example from this checkout again.
+#
+#   examples/fleet-pod/install [--nix-option NAME VALUE]... btctest4|btcreg
+#
+# It builds the image with the builder of the pod (nix_build of
+# containers/pod/common.sh: Nix in a container, its store in the volume
+# haskoin-nix), loads it, writes the units into ~/.config/containers/
+# systemd/ and starts the pod. The units of the node and of Valkey, and
+# the node's volume, are the pod's own templates, under the example's
+# names; the pod, the stores and nginx have templates of their own here.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+# shellcheck source-path=SCRIPTDIR source=../../containers/pod/common.sh
+. "$here/../../containers/pod/common.sh"
+# shellcheck source-path=SCRIPTDIR source=fleet.sh
+. "$here/fleet.sh"
+
+net=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --nix-option)
+      [ $# -ge 3 ] || die "--nix-option takes a name and a value"
+      nix_options+="$2 = $3
+"
+      shift 3
+      ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) [ -z "$net" ] || die "one network only"; net=$1; shift ;;
+  esac
+done
+fleet_network "$net"
+[ "$(id -u)" -ne 0 ] || die "run it as an ordinary user: the example is rootless"
+podman_version=$(podman --version 2> /dev/null | awk '{ print $3 }') || die "Podman is not installed"
+[ "$(printf '%s\n' 5.4 "$podman_version" | sort -V | head -n 1)" = 5.4 ] \
+  || die "Podman $podman_version is too old: 5.4 or later"
+systemctl --user show-environment > /dev/null 2>&1 || die "systemctl --user does not answer"
+
+mkdir -p "$unit_dir" "$state"
+source=$state/build
+rm -rf "$source"
+copy_source "$here/../.." "$source"
+trap 'rm -rf "$source"' EXIT
+
+echo "Building the image $image with Nix, in a container of $nix_image,"
+echo "whose store is the volume $nix_volume (most of an hour the first time, seconds after a"
+echo "build of the pod of the same release)."
+nix_build "$source" "fleet-$net" || die "the build failed: nothing was changed"
+loaded=$(load_image "fleet-$net") && [ -n "$loaded" ] || die "the image could not be loaded"
+podman tag "$loaded" "$image:latest"
+drop_name "$loaded"
+podman image prune --force --filter "label=$fleet_label=$net" > /dev/null
+
+# the ports of the stores and of nginx in the pod, as Nix wrote them
+ports=$(podman image inspect --format "{{index .Labels \"$fleet_label.ports\"}}" "$image:latest")
+listen=$(podman image inspect --format "{{index .Labels \"$fleet_label.listen\"}}" "$image:latest")
+[ -n "$ports" ] && [ -n "$listen" ] || die "the image names no ports"
+
+echo "Writing the units into $unit_dir"
+staging=$state/units
+rm -rf "$staging"
+mkdir -p "$staging"
+# the pod's own templates, under the example's names and image
+for t in NAME-node.container NAME-node.volume NAME-valkey.container; do
+  render "$pod_dir/units/$t" "$net" | fleet_names > "$staging/${t/NAME/$name}"
+done
+fleet_render "$here/units/NAME.pod" > "$staging/$name.pod"
+fleet_render "$here/units/NAME-nginx.container" > "$staging/$name-nginx.container"
+i=0
+for p in $ports; do
+  i=$((i + 1))
+  fleet_render "$here/units/NAME-store.container" "$i" "$p" > "$staging/$name-store$i.container"
+  fleet_render "$here/units/NAME-store.volume" "$i" "$p" > "$staging/$name-store$i.volume"
+done
+if grep -l '@[A-Z_0-9]*@' "$staging"/*; then
+  die "these units keep a value that is not filled in"
+fi
+# units of an earlier install that this one does not write (fewer stores)
+fleet_units | while read -r f; do
+  [ -e "$staging/$(basename "$f")" ] || rm "$f"
+done
+cp "$staging"/* "$unit_dir"/
+rm -rf "$staging"
+systemctl --user daemon-reload
+
+echo "Starting the pod $name"
+systemctl --user stop "$name-pod.service" 2> /dev/null || true
+systemctl --user start "$name-pod.service"
+echo
+echo "Installed: nginx answers on http://127.0.0.1:$port/ (each store alone at /store/1/ ... /store/$i/)."
+echo "Status: systemctl --user status $name-pod"
+echo "Log:    journalctl --user -f -u '$name-*'"
+echo "Remove: examples/fleet-pod/uninstall $net"

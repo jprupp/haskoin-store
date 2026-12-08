@@ -102,6 +102,7 @@ spec = do
         text `shouldSatisfy` ("[env: NODE_BLOCKS]" `isInfixOf`)
         text `shouldSatisfy` ("which the store reads in place: it keeps no block files of its own" `isInfixOf`)
         text `shouldSatisfy` ("It must run on this machine" `isInfixOf`)
+        text `shouldSatisfy` ("or its blocks folder be mounted here (--node-blocks)" `isInfixOf`)
 
   describe "The limit of the age of the best block, --block-timeout or BLOCK_TIMEOUT" $ do
     it "is in the help, with the variable and the limit that the chain gives without it" $

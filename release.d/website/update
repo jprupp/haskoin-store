@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Brings the public page of the service, https://api.haskoin.com/, up to date
+# with a release of haskoin-store. The page is prose for a newcomer (what the
+# store does, how to run one's own), so what a release changes in it is found
+# by reading, not by a rule: an agent edits it. Everything else is done by
+# this script, so that the agent needs no power: it runs with file tools
+# only, in a folder that holds the page and its sources (the released README
+# and CHANGELOG, and the facts that release.d/website/facts reads from the
+# live services), with no shell, no network, and none of the maintainer's
+# settings or connectors.
+#
+#   release.d/website/update            edit, check, commit, push, publish
+#   release.d/website/update --draft    edit and check only, to read the result
+#   release.d/website/update --check    only see that a later run can work
+#
+# The steps of a full run:
+#
+#   1. Clone the repository that holds the page (WEBSITE_REPOSITORY), and
+#      stop unless its copy is the page that the service serves: an edit
+#      made on one side alone would be undone by the other.
+#   2. Let the agent edit a copy, by the instructions of prompt.md.
+#   3. Refuse the result unless release.d/website/check passes it: same
+#      design, same script, nothing loaded from elsewhere, every link alive.
+#   4. Commit the page in the clone and push it. The repository stays the
+#      source: nothing is published that it does not hold.
+#   5. Publish the committed file: copy the served page to WEBSITE_BACKUPS
+#      under the time, write the new one with rsync, which swaps it in one
+#      step, and read the live page back. If the service does not serve the
+#      new page then, the old one is put back.
+#
+# A run that stopped after step 4 goes on from step 5 when started again.
+# haskell-release starts it as a hook (release.d/README.md), which gives the
+# release's name, version, tag, commit and work folder in RELEASE_*; by hand,
+# they come from package.yaml and the checkout.
+#
+# The settings are those of release.d/README.md, in the file named by
+# HASKOIN_RELEASE_SETTINGS, by default ~/.config/haskoin-store/release.env.
+
+set -euo pipefail
+
+say() { echo "website: $*"; }
+die() {
+  echo "website: $*" >&2
+  exit 1
+}
+
+mode=publish
+case "${1:-}" in
+  "") ;;
+  --draft) mode=draft ;;
+  --check) mode=check ;;
+  *) die "usage: $0 [--draft|--check]" ;;
+esac
+[ $# -le 1 ] || die "usage: $0 [--draft|--check]"
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+# The settings: NAME=value lines. Those of other hooks are passed over.
+WEBSITE=""
+WEBSITE_REPOSITORY=""
+WEBSITE_FILE=""
+WEBSITE_PUBLISH=""
+WEBSITE_BACKUPS=""
+WEBSITE_URL="https://api.haskoin.com/"
+WEBSITE_NETWORKS="btc bch btctest4 bchtest4"
+WEBSITE_MODEL="opus"
+settings="${HASKOIN_RELEASE_SETTINGS:-${XDG_CONFIG_HOME:-$HOME/.config}/haskoin-store/release.env}"
+[ -f "$settings" ] || die "no settings file $settings: release.d/README.md says what it holds"
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    "" | "#"*) continue ;;
+    *=*) ;;
+    *) die "$settings: not a line NAME=value: $line" ;;
+  esac
+  case "${line%%=*}" in
+    WEBSITE | WEBSITE_REPOSITORY | WEBSITE_FILE | WEBSITE_PUBLISH | WEBSITE_BACKUPS) ;;
+    WEBSITE_URL | WEBSITE_NETWORKS | WEBSITE_MODEL) ;;
+    WEBSITE_*) die "$settings: no setting is named ${line%%=*}" ;;
+    *) continue ;;
+  esac
+  printf -v "${line%%=*}" '%s' "${line#*=}"
+done < "$settings"
+
+case "$WEBSITE" in
+  on) ;;
+  off)
+    say "WEBSITE=off in $settings: the page is left as it is"
+    exit 0
+    ;;
+  *) die "$settings: WEBSITE must be on or off" ;;
+esac
+[ -n "$WEBSITE_REPOSITORY" ] || die "$settings: WEBSITE_REPOSITORY, the repository that holds the page"
+[ -n "$WEBSITE_FILE" ] || die "$settings: WEBSITE_FILE, the path of the page in that repository"
+if [ "$mode" != draft ]; then
+  [ -n "$WEBSITE_PUBLISH" ] || die "$settings: WEBSITE_PUBLISH, the rsync address of the served file"
+  [ -n "$WEBSITE_BACKUPS" ] || die "$settings: WEBSITE_BACKUPS, the rsync address of the folder of old pages"
+fi
+for tool in claude curl git rsync python3 sha256sum; do
+  command -v "$tool" > /dev/null || die "the command $tool is not on the PATH"
+done
+
+name=${RELEASE_NAME:-$(sed -n 's/^name: *//p' "$repo/package.yaml" | head -n 1)}
+version=${RELEASE_VERSION:-$(sed -n 's/^version: *//p' "$repo/package.yaml" | head -n 1)}
+commit=${RELEASE_COMMIT:-$(git -C "$repo" rev-parse HEAD)}
+tag=${RELEASE_TAG:-v$version}
+state="${XDG_STATE_HOME:-$HOME/.local/state}/haskell-release/$name-$version-${commit:0:12}/work"
+work="${RELEASE_WORK:-$state}/website"
+[ "$mode" != draft ] || work="$work-draft"
+subject="Haskoin landing page: updated for $name $version"
+mkdir -p "$work"
+
+sum() { sha256sum "$1" | cut -d ' ' -f 1; }
+live() { curl -fsS -H 'Cache-Control: no-cache' "$WEBSITE_URL" -o "$1" || die "$WEBSITE_URL does not answer"; }
+
+# 1. The repository's page and the live page.
+rm -rf "$work/source"
+git clone -q --depth 1 "$WEBSITE_REPOSITORY" "$work/source" || die "cannot clone $WEBSITE_REPOSITORY"
+page="$work/source/$WEBSITE_FILE"
+[ -f "$page" ] || die "$WEBSITE_REPOSITORY has no file $WEBSITE_FILE"
+live "$work/live.html"
+
+publish() {
+  local stamp
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  say "publishing to $WEBSITE_PUBLISH (the old page is kept as index.html.$stamp in $WEBSITE_BACKUPS)"
+  rsync -t "$WEBSITE_PUBLISH" "$work/served.html" || die "rsync cannot read $WEBSITE_PUBLISH: $behind"
+  rsync -t --chmod=F644 "$work/served.html" "${WEBSITE_BACKUPS%/}/index.html.$stamp" \
+    || die "cannot write to $WEBSITE_BACKUPS: $behind"
+  rsync --chmod=F644 "$page" "$WEBSITE_PUBLISH" || die "cannot write $WEBSITE_PUBLISH: $behind"
+  for _ in 1 2 3 4 5 6; do
+    live "$work/published.html"
+    if cmp -s "$page" "$work/published.html"; then
+      say "$WEBSITE_URL serves the new page"
+      return 0
+    fi
+    sleep 5
+  done
+  rsync -t --chmod=F644 "$work/served.html" "$WEBSITE_PUBLISH" || say "and the old page could not be put back"
+  die "$WEBSITE_URL does not serve what was written to $WEBSITE_PUBLISH; the old page is back there. $behind"
+}
+behind="the repository holds the new page and the service the old one: run this again"
+
+if ! cmp -s "$page" "$work/live.html"; then
+  # A run of this release that pushed and then stopped left the sum of its page.
+  if [ "$mode" = publish ] && [ -f "$work/pushed" ] && [ "$(sum "$page")" = "$(cat "$work/pushed")" ]; then
+    say "an earlier run pushed the new page and did not publish it: going on from there"
+    publish
+    exit 0
+  fi
+  [ "$mode" = draft ] || die "$WEBSITE_URL does not serve the page of $WEBSITE_REPOSITORY: publish or commit first"
+  say "warning: $WEBSITE_URL does not serve the page of $WEBSITE_REPOSITORY; the draft starts from the repository's"
+fi
+
+if [ "$mode" = check ]; then
+  rsync "$WEBSITE_PUBLISH" "$work/served.html" || die "rsync cannot read $WEBSITE_PUBLISH"
+  cmp -s "$work/served.html" "$work/live.html" || die "$WEBSITE_PUBLISH is not the file that $WEBSITE_URL serves"
+  git -C "$work/source" push -q --dry-run origin HEAD || die "cannot push to $WEBSITE_REPOSITORY"
+  say "ready: the repository, the served file and $WEBSITE_URL hold the same page, and both can be written"
+  exit 0
+fi
+
+# 2. The agent's room and the agent.
+room="$work/room"
+rm -rf "$room"
+mkdir "$room"
+cp "$page" "$room/index.html"
+git -C "$repo" show "$commit:README.md" > "$room/README.md"
+git -C "$repo" show "$commit:CHANGELOG.md" > "$room/CHANGELOG.md"
+rehearsal=()
+[ "$mode" != draft ] || rehearsal=(--rehearsal)
+git -C "$repo" show "$commit:packaging/targets" > "$work/targets"
+# shellcheck disable=SC2086  # the networks are a list of words
+python3 -I "$here/facts" --name "$name" --version "$version" --tag "$tag" --commit "$commit" \
+  --url "$WEBSITE_URL" --targets "$work/targets" "${rehearsal[@]}" $WEBSITE_NETWORKS > "$room/facts.md"
+say "the agent ($WEBSITE_MODEL) reads the page against the release, in $room"
+(
+  cd "$room"
+  timeout 3600 claude --print --restricted --safe-mode --strict-mcp-config --disable-slash-commands \
+    --tools "Read,Edit,Write,Glob,Grep" --permission-mode acceptEdits --permission-prompts none \
+    --model "$WEBSITE_MODEL" --effort high --no-session-persistence --output-format json \
+    "$(cat "$here/prompt.md")" < /dev/null > "$work/agent.json"
+) || die "the agent did not end well: $work/agent.json"
+[ -s "$room/changes.md" ] || die "the agent wrote no changes.md: $work/agent.json"
+
+# 3. The check.
+diff -u "$page" "$room/index.html" > "$work/page.diff" || true
+echo
+cat "$room/changes.md"
+echo
+python3 -I "$here/check" --old "$page" --new "$room/index.html" --url "$WEBSITE_URL" \
+  || die "the agent's page is refused; it is $room/index.html, and nothing was published"
+if cmp -s "$page" "$room/index.html"; then
+  say "the agent changed nothing: the page stays as it is"
+  exit 0
+fi
+if [ "$mode" = draft ]; then
+  say "draft: $room/index.html, its changes in $work/page.diff. Nothing was committed or published."
+  exit 0
+fi
+
+# 4. Commit and push: the repository first.
+cp "$room/index.html" "$page"
+python3 -I "$here/message" "$subject" "$room/changes.md" "$work/agent.json" > "$work/message"
+git -C "$work/source" commit -q -F "$work/message" -- "$WEBSITE_FILE"
+pushed=no
+for try in 1 2 3; do
+  if git -C "$work/source" push -q origin HEAD; then
+    pushed=yes
+    break
+  fi
+  say "the push was refused (try $try): taking what the repository got meanwhile"
+  git -C "$work/source" pull -q --rebase || die "cannot rebase on $WEBSITE_REPOSITORY: nothing was published"
+done
+[ "$pushed" = yes ] || die "cannot push to $WEBSITE_REPOSITORY: nothing was published"
+sum "$page" > "$work/pushed"
+say "pushed: $(git -C "$work/source" log -1 --format='%h %s')"
+
+# 5. Publish the committed file.
+publish

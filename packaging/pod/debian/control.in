@@ -1,0 +1,22 @@
+Source: haskoin-store-pod
+Section: net
+Priority: optional
+Maintainer: JP Rupp <jprupp@protonmail.ch>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.7.2
+Homepage: https://github.com/jprupp/haskoin-store
+Vcs-Browser: https://github.com/jprupp/haskoin-store/tree/master/packaging/pod
+Rules-Requires-Root: no
+
+Package: haskoin-store-pod-common
+Architecture: all
+Depends:
+ ${misc:Depends},
+ passwd,
+ systemd,
+Description: haskoin-store in a Podman pod: what the pods of all networks share
+ The installer and the uninstaller of the pods of haskoin-store, the
+ templates of their Quadlet units, and the system user haskoin-store as
+ whom the programs of the pods run. Install a package
+ haskoin-store-pod-NETWORK, which depends on this one, to get a pod.

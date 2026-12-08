@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Last of the packages: install.sh and its signature, which name what the
+# repositories now serve (release.d/packages/install-script).
+exec "$(dirname "$0")/../packages/install-script"

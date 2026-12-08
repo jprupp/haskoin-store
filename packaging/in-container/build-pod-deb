@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Build the .deb files of the pod packages inside a container of Debian 13,
+# as packaging/build runs it (docs/packaging.md, "The pod packages"): one
+# set for every APT suite, since they hold no program of the distribution.
+# It works as root of the container on what packaging/build mounts:
+#
+#   /build/haskoin-store-VERSION/   the source, from git archive of HEAD
+#   /images/                        haskoin-pod-NETWORK.tar.xz for every network
+#   /out                            where the packages and the reports go
+#
+# and on the environment: VERSION, DEB_VERSION (with the revision) and
+# POD_NETWORKS (the networks, if not all).
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+src=/build/haskoin-store-$VERSION
+cd "$src"
+pod=packaging/pod
+# on one line: debian/rules writes the list into a recipe of make, where a
+# line break in it ends the shell command half-way ("end of file unexpected")
+networks=${POD_NETWORKS:-$(awk '!/^#/ && NF { printf "%s ", $1 }' containers/pod/networks)}
+
+# the folder debian/ of the source package, from the templates of
+# packaging/pod/debian: a stanza and three scripts a network
+rm -rf debian
+mkdir debian
+cp -R "$pod/debian/source" "$pod/debian/rules" debian/
+cp "$pod/haskoin-store-pod.sysusers" debian/haskoin-store-pod-common.sysusers
+cp packaging/debian/copyright debian/copyright
+cp "$pod/debian/control.in" debian/control
+for net in $networks; do
+  read -r chain flag api public < <(awk -v n="$net" '$1 == n { print $2, $3, $7, $8 }' containers/pod/networks)
+  case $chain in
+    btc) title=Bitcoin; node="Bitcoin Core" ;;
+    bch) title="Bitcoin Cash"; node="Bitcoin Cash Node" ;;
+  esac
+  if [ "$flag" != - ]; then title="$title ${flag#-}"; fi
+  if [ "$public" = no ]; then where=" of 127.0.0.1"; else where=""; fi
+  subst=(-e "s|@NET@|$net|g" -e "s|@TITLE@|$title|g" -e "s|@NODE@|$node|g" -e "s|@API@|$api|g"
+    -e "s|@WHERE@|$where|g")
+  sed "${subst[@]}" "$pod/debian/network.control.in" >> debian/control
+  for s in postinst prerm; do
+    sed "${subst[@]}" "$pod/debian/network.$s.in" > "debian/haskoin-store-pod-$net.$s"
+  done
+  sed "${subst[@]}" -e "/^#PURGE#$/{r $pod/debian/purge.sh" -e 'd}' "$pod/debian/network.postrm.in" \
+    > "debian/haskoin-store-pod-$net.postrm"
+done
+cat > debian/changelog << EOF2
+haskoin-store-pod ($DEB_VERSION) unstable; urgency=medium
+
+  * The pods of haskoin-store $VERSION.
+
+ -- JP Rupp <jprupp@protonmail.ch>  $(date -R -u)
+EOF2
+
+apt-get update
+apt-get install -y --no-install-recommends build-essential debhelper lintian
+IMAGES=/images POD_NETWORKS="$networks" dpkg-buildpackage -b -us -uc
+
+cd /build
+cp haskoin-store-pod-*_"$DEB_VERSION"_*.deb /out/
+{
+  for deb in haskoin-store-pod-*_"$DEB_VERSION"_*.deb; do
+    dpkg-deb --info "$deb"
+    dpkg-deb --contents "$deb"
+  done
+} > /out/info.txt
+lintian --info --display-info haskoin-store-pod-*_"$DEB_VERSION"_*.deb > /out/lintian.txt 2>&1 || true

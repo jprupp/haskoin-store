@@ -1,0 +1,12 @@
+#!/bin/sh
+# At a removal (not an upgrade), the node stops: its unit and its program go
+# with the package. Its data stays in /var/lib/bitcoin-cash-node.
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	systemctl stop bitcoin-cash-node.service || true
+fi
+
+#DEBHELPER#
+
+exit 0

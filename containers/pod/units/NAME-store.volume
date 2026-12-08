@@ -1,0 +1,10 @@
+# The store's own data: its RocksDB database, and the temporary files of a
+# bootstrap while one runs. Deleted, the store builds its database again
+# from the node's files (README, "The bootstrap build").
+# containers/pod/uninstall keeps it unless it is given --data.
+
+[Unit]
+Description=haskoin-store on @TITLE@: the store's data
+
+[Volume]
+VolumeName=@NAME@-store

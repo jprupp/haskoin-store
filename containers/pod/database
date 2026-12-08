@@ -1,0 +1,17 @@
+# The versions of the store's database that this release reads, for a
+# program that upgrades a pod with no person reading the release's notes
+# first: it may install this release over the one installed only if this
+# release opens the database of that one, keeping its data, as it is or by
+# a migration. Otherwise the database would have to be built again
+# (install --replace-old-database), which a person decides (README,
+# "Upgrading").
+#
+#   current  the version that the store writes (currentVersion of
+#            Haskoin.Store.Database.Version)
+#   oldest   the oldest version that it opens without replacing it: the
+#            current one, until a release converts the databases of older
+#            ones
+#
+# Haskoin.Store.Database.VersionSpec checks both against the code.
+current  31
+oldest   31

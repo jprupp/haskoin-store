@@ -1,0 +1,97 @@
+#!/bin/sh
+# Run one Nix command with the checkout as its working folder:
+#
+#   nix/run nix build .#haskoin-store
+#
+# With the machine's Nix: when a `nix` that has flakes on is on the PATH,
+# the command runs as it is, with that Nix and its store, /nix/store.
+#
+# Without it: the command runs in a rootless Podman container of the image
+# nixos/nix, whose store, /nix, lives in the Podman volume haskoin-nix,
+# which keeps every download and every build between runs. On the first
+# run Podman fills the empty volume with the /nix of the image (about
+# 20 s). NIX_RUN_CONTAINER=1 takes the container even where the machine
+# has Nix. A result stays inside the volume: name it with --out-link
+# /nix/var/result-x, which also keeps it from Nix's garbage collector.
+#
+# The four security options let Nix's build sandbox work in a rootless
+# container (each one alone, or any three, is not enough; checked with
+# Podman 5 on Fedora): the sandbox makes user, mount and PID namespaces
+# and remounts /proc, which the default seccomp profile, the masked paths
+# of /proc and the missing CAP_SYS_ADMIN all refuse. In a rootless
+# container these widen nothing beyond the user's own rights.
+#
+# The limits. With the machine's Nix, its own settings hold (nix.conf),
+# unless CPUS=N is given: then Nix's cores = N and max-jobs = N/2 rounded
+# up; JOBS overrides max-jobs. In the container, by default a build has
+# the whole machine: no limit of processors, cores = 0 (each build may use
+# every processor) and max-jobs = 4 (four derivations at once: with GHC's
+# parallel compilation that keeps 24 threads busy, and four GHCs of 1 to
+# 3 GB each stay inside the memory limit); CPUS=N also limits the
+# container to N processors, and MEMORY caps it (default 24g, which
+# leaves the desktop about 7 GB of a 31 GB machine).
+set -eu
+
+repo=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
+cpus=${CPUS:-}
+
+# Whether the machine's Nix can run flakes.
+host_nix() {
+  [ "${NIX_RUN_CONTAINER:-}" != 1 ] || return 1
+  command -v nix > /dev/null 2>&1 || return 1
+  nix config show experimental-features 2> /dev/null | grep -qw flakes
+}
+
+if host_nix; then
+  if [ -n "$cpus" ]; then
+    NIX_CONFIG="${NIX_CONFIG:+$NIX_CONFIG
+}cores = $cpus
+max-jobs = ${JOBS:-$(( (cpus + 1) / 2 ))}"
+    export NIX_CONFIG
+  elif [ -n "${JOBS:-}" ]; then
+    NIX_CONFIG="${NIX_CONFIG:+$NIX_CONFIG
+}max-jobs = $JOBS"
+    export NIX_CONFIG
+  fi
+  cd "$repo"
+  exec "$@"
+fi
+
+# a worktree's .git is a file that points into the main repository: mount
+# that repository's .git too, so that Nix sees what git tracks. Writable:
+# Nix adds a new flake.lock to the index, which writes an object.
+common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
+memory=${MEMORY:-24g}
+if [ -n "$cpus" ]; then
+  cores=$cpus
+  jobs=${JOBS:-$(( (cpus + 1) / 2 ))}
+  limit="--cpus $cpus"
+else
+  cores=0
+  jobs=${JOBS:-4}
+  limit=
+fi
+
+config="experimental-features = nix-command flakes
+sandbox = true
+sandbox-fallback = false
+cores = $cores
+max-jobs = $jobs"
+
+tty=
+if [ -t 0 ] && [ -t 1 ]; then
+  tty=--tty
+fi
+
+exec podman run --rm --interactive $tty \
+  $limit --memory "$memory" \
+  --security-opt seccomp=unconfined \
+  --security-opt label=disable \
+  --security-opt systempaths=unconfined \
+  --cap-add SYS_ADMIN \
+  --volume haskoin-nix:/nix \
+  --volume "$repo:$repo" \
+  --volume "$common:$common" \
+  --workdir "$repo" \
+  --env NIX_CONFIG="$config" \
+  docker.io/nixos/nix:latest "$@"

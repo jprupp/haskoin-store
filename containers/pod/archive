@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Writes the image of each network named as an archive file, for the pod
+# packages of Debian, Ubuntu and Fedora (docs/packaging.md), which install
+# it with containers/pod/install --image: a maintainer's command, run at a
+# release from its checkout, never on the machines of the pods.
+#
+#   containers/pod/archive [--out DIR] [--no-cache] [--nix-option NAME VALUE]... NETWORK...|all
+#
+#   --out DIR    where the archives go (default: the current folder), one
+#                a network: DIR/haskoin-pod-NETWORK.tar.xz
+#   --no-cache, --nix-option
+#                as for containers/pod/install
+#
+# The images are built as containers/pod/install builds them, with Nix in
+# a container of its image, as the user who runs this (its rootless
+# Podman, the volume haskoin-nix), from the files that git tracks in this
+# checkout. Each image's stream (nix/pod.nix) is then compressed with xz,
+# from the nixpkgs that flake.lock pins, inside the same container.
+#
+# An archive is reproducible: the stream of Nix is (every date is 1970, the
+# layers in the order of the closure), and xz writes the same bytes for the
+# same input and block size whatever the number of threads. Two runs on the
+# same commit give files of one SHA-256, which it prints.
+#
+# Podman loads it on every target of the packages: xz is among the
+# compressions that podman load reads, from Podman 5.4 (Debian 13) on.
+set -euo pipefail
+
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+usage() {
+  sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+out=.
+networks=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --out)
+      [ $# -ge 2 ] || die "--out takes a folder"
+      out=$2
+      shift 2
+      ;;
+    --no-cache) use_cache=false; shift ;;
+    --nix-option)
+      [ $# -ge 3 ] || die "--nix-option takes a name and a value"
+      nix_options+="$2 = $3
+"
+      shift 3
+      ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    all) mapfile -t networks < <(all_networks); shift ;;
+    *) networks+=("$1"); shift ;;
+  esac
+done
+[ ${#networks[@]} -gt 0 ] || die "name at least one network, or all: $(all_networks | tr '\n' ' ')"
+for net in "${networks[@]}"; do
+  read_network "$net"
+done
+set_mode false
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+# A folder of the run's own, for the copy of the source and what the build
+# writes aside, removed at the end: the installer's state folder is left as
+# it was (an empty one there would make scripts/pod-test refuse to run).
+repo=$(cd "$pod_dir/../.." && pwd)
+state=$(mktemp -d "${TMPDIR:-/var/tmp}/haskoin-pod-archive.XXXXXX")
+trap 'rm -rf "$state"' EXIT
+chmod 755 "$state"
+source=$state/source
+copy_source "$repo" "$source"
+
+echo "Building the images of ${networks[*]} with Nix, in a container of $nix_image"
+nix_build "$source" "${networks[@]}" || die "the build failed"
+
+# xz from the pinned nixpkgs, in the builder: nothing more on the machine.
+# A block size of its own, so that the bytes do not depend on the threads.
+config=$(nix_config)
+for net in "${networks[@]}"; do
+  file=$out/haskoin-pod-$net.tar.xz
+  echo "Writing $file"
+  in_nix --security-opt label=disable --volume "$source:/src:ro" --env NIX_CONFIG="$config" -- \
+    nix shell --inputs-from path:/src nixpkgs#xz --command \
+    sh -c '"$1" | xz -9 --threads=0 --block-size=64MiB' sh "/nix/var/haskoin-pod/image-$net" \
+    > "$file.part"
+  mv "$file.part" "$file"
+done
+echo
+for net in "${networks[@]}"; do
+  file=$out/haskoin-pod-$net.tar.xz
+  echo "$(sha256sum "$file" | cut -d ' ' -f 1)  $(du -h "$file" | cut -f 1)  $file"
+done

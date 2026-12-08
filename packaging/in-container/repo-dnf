@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# The DNF repositories of packaging/repo, inside a container of Fedora: the
+# .rpm files of each Fedora target are signed (rpmsign) as they go into
+# fedora/VERSION/x86_64, the metadata is written again from every file
+# there (createrepo_c) and signed (repodata/repomd.xml.asc). Then
+# keys/haskoin-store.repo. Environment: TABLE (the lines of
+# packaging/targets that are built), URL, OTHER_KEY.
+set -euo pipefail
+. /in-container/key.sh
+
+dnf install -y -q createrepo_c rpm-sign gnupg2 > /dev/null
+import_key
+# rpm checks each signature it makes against the keys of its database
+rpmkeys --import /out/keys/haskoin-store.asc
+
+# two files are the same package when their headers are: a signature added
+# changes the file, not the header
+same_rpm() {
+  [ "$(rpm -qp --qf '%{SHA256HEADER}' "$1")" = "$(rpm -qp --qf '%{SHA256HEADER}' "$2")" ]
+}
+while read -r t family _ release _ _ _; do
+  [ "$family" = fedora ] || continue
+  dir=/out/fedora/$release/x86_64
+  for f in /packages/"$t"/*.rpm; do
+    if place "$f" "$dir" same_rpm; then
+      mkdir -p /tmp/sign
+      cp "$f" /tmp/sign/
+      s=/tmp/sign/$(basename "$f")
+      # a file that carries a signature already (one published before, which
+      # a test takes from the repositories) is signed again by this key alone
+      rpmsign --delsign "$s" > /dev/null 2>&1
+      rpmsign --addsign --define "_openpgp_sign_id $KEY_FPR" --define "_gpg_name $KEY_FPR" "$s" > /dev/null
+      rpmkeys --checksig "$s"
+      mv "$s" "$dir/"
+      echo "added: ${dir#/out/}/$(basename "$f")"
+    fi
+  done
+  createrepo_c --quiet --update "$dir"
+  rm -f "$dir/repodata/repomd.xml.asc"
+  gpg --batch --yes --local-user "$KEY_FPR" --armor --detach-sign -o "$dir/repodata/repomd.xml.asc" \
+    "$dir/repodata/repomd.xml"
+  echo "indexed: ${dir#/out/} ($(ls "$dir"/*.rpm | wc -l) packages)"
+done <<< "$TABLE"
+
+cat > /out/keys/haskoin-store.repo << EOF2
+# haskoin-store and its nodes for Fedora: README of haskoin-store, "From a
+# package". Every package and the metadata are signed by the key of gpgkey.
+[haskoin-store]
+name=haskoin-store for Fedora \$releasever
+baseurl=$URL/fedora/\$releasever/\$basearch/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=$URL/keys/haskoin-store.asc
+EOF2
+gpgconf --kill all

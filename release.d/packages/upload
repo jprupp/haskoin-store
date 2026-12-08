@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Once the repositories are signed: the upload of the repositories and of
+# the Nix cache, in the order that keeps every client whole, then a check
+# from the outside, over HTTPS, of what the server now serves. Minutes: the
+# pod packages are some 50 MB a network.
+#
+#   release.d/packages/upload            upload and check
+#   release.d/packages/upload --check    only see that the server's folders
+#                                        can be listed
+#
+# The server's rules (docs/packaging.md, "Publishing"): rsync -a with files
+# 644 and folders 755, never --delete, and in this order:
+#
+#   1. The package files of PACKAGES_SITE: everything but dists/,
+#      repodata/, keys/ and install.sh.
+#   2. The indexes: dists/ and repodata/ (the old repodata files of DNF stay
+#      on the server, as nothing is deleted).
+#   3. keys/.
+#   4. The Nix cache of the release (WORK/nix-cache) into
+#      PACKAGES_NIX_PUBLISH: nar/ first, then the .narinfo files, then
+#      nix-cache-info.
+#
+# The server lets clients keep a package file for ever and an index for 5
+# minutes, so in that order no index names a file that is not there yet.
+# install.sh and its signature are not uploaded here, but last, by
+# release.d/packages/install-script.
+#
+# Then, from PACKAGES_URL: for every target of packaging/targets, the
+# signed index (InRelease, or repomd.xml and its signature) is the one of
+# PACKAGES_SITE and verifies against packaging/haskoin-store.asc; every
+# package file of the release is served; a .narinfo of the release is the
+# one written, and its signature names the key of containers/pod/nix-cache
+# (release.d/packages/verify). A run that stopped goes on when started
+# again: rsync sends only what the server lacks.
+set -euo pipefail
+
+prog=upload
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$0")/common.sh"
+
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) die "usage: $0 [--check]" ;;
+esac
+
+if ! packages_on; then
+  say "PACKAGES=off in $settings: nothing is uploaded"
+  exit 0
+fi
+need_tools rsync python3 gpgv gpg
+need PACKAGES_PUBLISH "the rsync address of the top folder of $PACKAGES_URL/"
+need PACKAGES_NIX_PUBLISH "the rsync address of the folder of the Nix cache, $(pinned_nix url)"
+need PACKAGES_SITE "the folder of the repositories, the same at every release"
+reachable "$PACKAGES_PUBLISH"
+reachable "$PACKAGES_NIX_PUBLISH"
+if $check; then
+  say "ready: rsync lists $PACKAGES_PUBLISH and $PACKAGES_NIX_PUBLISH"
+  exit 0
+fi
+
+site=${PACKAGES_SITE%/}
+publish=${PACKAGES_PUBLISH%/}
+nix_publish=${PACKAGES_NIX_PUBLISH%/}
+[ -d "$site/keys" ] || die "no $site/keys: release.d/packages/sign first"
+[ -f "$nix_cache/nix-cache-info" ] || die "no Nix cache in $nix_cache: release.d/packages/build first"
+not_yet=(--exclude=/keys/ --exclude=/install.sh --exclude=/install.sh.asc)
+
+say "1. the package files to $publish/"
+upload "${not_yet[@]}" --exclude=dists/ --exclude=repodata/ "$site/" "$publish/"
+say "2. the indexes, dists/ and repodata/"
+upload "${not_yet[@]}" "$site/" "$publish/"
+say "3. keys/"
+upload "$site/keys/" "$publish/keys/"
+say "4. the Nix cache to $nix_publish/: nar/, the .narinfo files, nix-cache-info"
+if [ -d "$nix_cache/nar" ]; then
+  upload "$nix_cache/nar/" "$nix_publish/nar/"
+fi
+upload --include='*.narinfo' --exclude='*' "$nix_cache/" "$nix_publish/"
+upload "$nix_cache/nix-cache-info" "$nix_publish/"
+
+python3 -I "$here/verify" repositories --url "$PACKAGES_URL" --site "$site" --targets "$repo/packaging/targets" \
+  --key "$repo/packaging/haskoin-store.asc" --packages "$built/packages"
+python3 -I "$here/verify" nix --url "$(pinned_nix url)" --cache "$nix_cache" --key "$(pinned_nix key)"
+say "uploaded, and served as written"

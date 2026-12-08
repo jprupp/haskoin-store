@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Last of the publication: install.sh, the stamped copy of
+# containers/pod/setup, and its signature install.sh.asc, to the server's
+# top folder, then read back from PACKAGES_URL and checked. Seconds.
+#
+#   release.d/packages/install-script            upload and check
+#   release.d/packages/install-script --check    only see that it can
+#
+# Last, because the script installs the packages of the repositories: it
+# must never name one that the server does not serve yet
+# (docs/packaging.md, "Publishing the script").
+#
+# The two files go in one rsync with --delay-updates: rsync writes both to
+# a folder of its own on the server first, and renames them into place
+# together at the end, one right after the other. A script and a signature
+# of two releases are then side by side for that instant only, and a user
+# who checks the signature then is refused, never misled. (Only rsync may
+# reach the server, so the hook cannot rename files there itself.) Before
+# the upload, the signature is checked here against
+# packaging/haskoin-store.asc; after it, the files served are compared
+# with these and checked again (release.d/packages/verify).
+set -euo pipefail
+
+prog=install-script
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$0")/common.sh"
+
+check=false
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) die "usage: $0 [--check]" ;;
+esac
+
+if ! packages_on; then
+  say "PACKAGES=off in $settings: install.sh is left as it is"
+  exit 0
+fi
+need_tools rsync python3 gpgv gpg
+need PACKAGES_PUBLISH "the rsync address of the top folder of $PACKAGES_URL/"
+need PACKAGES_SITE "the folder of the repositories, the same at every release"
+reachable "$PACKAGES_PUBLISH"
+if $check; then
+  say "ready: rsync lists $PACKAGES_PUBLISH, and gpgv is there to check the signature"
+  exit 0
+fi
+
+site=${PACKAGES_SITE%/}
+[ -f "$site/install.sh" ] && [ -f "$site/install.sh.asc" ] \
+  || die "no install.sh and install.sh.asc in $site: release.d/packages/sign first"
+cmp -s "$site/install.sh" "$script" || die "$site/install.sh is not $script, the stamped copy of this release"
+key="$repo/packaging/haskoin-store.asc"
+python3 -I "$here/verify" script --site "$site" --key "$key"
+say "uploading install.sh and install.sh.asc to ${PACKAGES_PUBLISH%/}/, together"
+upload --delay-updates "$site/install.sh" "$site/install.sh.asc" "${PACKAGES_PUBLISH%/}/"
+python3 -I "$here/verify" script --site "$site" --key "$key" --url "$PACKAGES_URL"
+say "published: $PACKAGES_URL/install.sh, signed"

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Before anything is built: can the deep tests, the builds and the
+# publication of the packages run, with the settings and keys given?
+# (release.d/packages/ready.)
+exec "$(dirname "$0")/../packages/ready"

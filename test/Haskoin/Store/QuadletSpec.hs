@@ -1,0 +1,449 @@
+-- |
+-- Module      : Haskoin.Store.QuadletSpec
+-- Copyright   : (c) Haskoin Developers
+-- License     : MIT
+-- Maintainer  : jprupp@protonmail.ch
+-- Stability   : experimental
+-- Portability : POSIX
+--
+-- The units of the Podman pods, as @containers\/pod\/install@ writes them
+-- (its @--units DIR@ writes them into a folder and does nothing else), for
+-- every network, in both targets: a user install, in the user's rootless
+-- Podman, and a system install (@--system@), in the Podman of root as units
+-- of the machine's systemd, its programs run as the system user
+-- haskoin-store; and the units of the pod packages. Read as text, they are checked for what the README
+-- promises of the pods, without running one. That they run, and what the
+-- images that Nix builds hold (the files of the node and of Valkey, which
+-- @nix\/settings.nix@ writes), is checked by @scripts\/pod-test@, by hand
+-- before a release.
+--
+-- The installer runs once for the whole spec, in a temporary folder: no
+-- Podman, no systemd, a few milliseconds.
+module Haskoin.Store.QuadletSpec (spec) where
+
+import Control.Monad (forM, forM_, unless)
+import Data.ByteString.Char8 qualified as C8
+import Data.Char (isDigit, isSpace)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, (\\))
+import Haskoin.Store.Integration.Temp (withSystemTempDirectory)
+import System.Directory (doesDirectoryExist, listDirectory)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.Process (readProcessWithExitCode)
+import Test.Hspec
+
+spec :: Spec
+spec = beforeAll installed $ do
+  describe "Each pod, on each network, in each mode" $ do
+    it "publishes the node's peer port, its RPC on 127.0.0.1 alone, and the store's port, and nothing else" $
+      \us -> sequence_ [publishes p | p <- pods us]
+    it "publishes the peers' port and the store's on 127.0.0.1 alone on regtest, on every interface elsewhere" $
+      \us -> forM_ (pods us) $ \p -> do
+        let rpc = rpcOf p
+            others = [q.ip | q <- published p, q.inside /= rpc]
+            local = p.net.flag == "-regtest"
+        (label p, others) `shouldBe` (label p, replicate 2 (if local then Just "127.0.0.1" else Nothing))
+    it "lets no container publish a port or leave the network of the pod" $ \us ->
+      forM_ (containers us) $ \(name, u) -> do
+        (name, values "Container" "PublishPort" u) `shouldBe` (name, [])
+        (name, values "Container" "Network" u) `shouldBe` (name, [])
+        (name, length (values "Container" "Pod" u)) `shouldBe` (name, 1)
+    it "gives each program the file that Nix wrote for it, its data folder, and nothing else" $
+      \us -> mapM_ programs (pods us)
+    it "runs its network's image in each container, which names the network to the store" $
+      \us -> mapM_ onNetwork (pods us)
+    it "starts with the line by which the uninstaller knows the installer's files" $ \us ->
+      forM_ [(show m, f, u) | (m, files) <- us, (f, u) <- files] $ \(m, f, u) ->
+        (m, f, take 1 (lines u)) `shouldBe` (m, f, ["# Written by containers/pod/install of haskoin-store."])
+  describe "Every pod of a user install, in rootless Podman" $ do
+    it "maps the containers' user 1001 to the user who runs it" $ \us ->
+      forM_ (podsOf User us) $ \p ->
+        (label p, values "Pod" "UserNS" (unit p ".pod")) `shouldBe` (label p, ["keep-id:uid=1001,gid=1001"])
+    it "delivers the published RPC to the pod's loopback, where the node listens, and has no bridge" $ \us ->
+      forM_ (podsOf User us) $ \p -> do
+        (label p, final "Pod" "Network" (unit p ".pod")) `shouldBe` (label p, Just "pasta:--host-lo-to-ns-lo")
+        (label p, [f | (f, _) <- p.files, ".network" `isSuffixOf` f]) `shouldBe` (label p, [])
+  describe "Every pod of a system install, in the Podman of root" $ do
+    it "has no user namespace and Podman's own network, and is the service haskoin-NETWORK" $ \us ->
+      forM_ (podsOf System us) $ \p -> do
+        (label p, values "Pod" "UserNS" (unit p ".pod")) `shouldBe` (label p, [])
+        (label p, values "Pod" "Network" (unit p ".pod")) `shouldBe` (label p, [])
+        (label p, values "Pod" "ServiceName" (unit p ".pod")) `shouldBe` (label p, [podName p])
+    it "runs its three containers as haskoin-store, by the ids of a drop-in for all of them" $ \us ->
+      forM_ (podsOf System us) $ \p -> do
+        -- the example ids of --units with no user haskoin-store
+        let ids = unit p "-.container.d/user.conf"
+        (label p, values "Container" "User" ids, values "Container" "Group" ids)
+          `shouldBe` (label p, ["999"], ["999"])
+        (label p, [e.section <> "/" <> e.key | e <- ids])
+          `shouldBe` (label p, ["Container/User", "Container/Group"])
+    it "gives the node's and the store's own volumes to that user at each start" $ \us ->
+      forM_ (podsOf System us) $ \p -> do
+        values "Container" "Volume" (unit p "-node.container") `shouldBe` [podName p <> "-node.volume:/data:U"]
+        values "Container" "Volume" (unit p "-store.container")
+          `shouldSatisfy` elem (podName p <> "-store.volume:/home/haskoin/.haskoin-store:U")
+  describe "Starting at boot" $ do
+    it "is with the user's services in a user install, and the machine's in a system install" $ \us -> do
+      forM_ (podsOf User us) $ \p ->
+        (p.net.name, values "Install" "WantedBy" (unit p ".pod")) `shouldBe` (p.net.name, ["default.target"])
+      forM_ (podsOf System us) $ \p ->
+        (p.net.name, values "Install" "WantedBy" (unit p ".pod")) `shouldBe` (p.net.name, ["multi-user.target"])
+    it "differs between the two installs only in the lines tagged for one of them" $ \us ->
+      forM_ allNetworks $ \n -> do
+        let user = filesOf User n us
+            system = filesOf System n us
+            name = "haskoin-" <> n.name
+            exec = "Exec=bitcoind -conf=/etc/haskoin/bitcoin.conf -datadir=/data"
+            expected f
+              | f == name <> ".pod" =
+                  [ "UserNS=keep-id:uid=1001,gid=1001",
+                    "Network=pasta:--host-lo-to-ns-lo",
+                    "ServiceName=" <> name,
+                    "WantedBy=default.target",
+                    "WantedBy=multi-user.target"
+                  ]
+              | f == name <> "-node.container" =
+                  [ "Volume=" <> name <> "-node.volume:/data",
+                    "Volume=" <> name <> "-node.volume:/data:U",
+                    exec,
+                    exec <> " -rpcbind=0.0.0.0 -rpcallowip=10.88.0.1"
+                  ]
+              | f == name <> "-store.container" =
+                  [ "Volume=" <> name <> "-store.volume:/home/haskoin/.haskoin-store",
+                    "Volume=" <> name <> "-store.volume:/home/haskoin/.haskoin-store:U"
+                  ]
+              | otherwise = []
+        sort (map fst system \\ map fst user) `shouldBe` [name <> "-.container.d/user.conf"]
+        forM_ user $ \(f, u) -> do
+          s <- maybe (fail ("no " <> f <> " in a system install")) return (lookup f system)
+          let changed = [l | l <- nub ((lines u \\ lines s) <> (lines s \\ lines u)), not ("#" `isPrefixOf` l)]
+          (n.name, f, sort changed) `shouldBe` (n.name, f, sort (expected f))
+  describe "containers/pod/setup" $ do
+    it "takes the packages on the releases of packaging/targets, and no other" $ \_ -> do
+      setup <- lines <$> readFile "containers/pod/setup"
+      table <- readFile "packaging/targets"
+      let listed = takeWhile (/= "'") (drop 1 (dropWhile (/= "targets='") setup))
+          built = [(f, r) | l <- lines table, not ("#" `isPrefixOf` l), [_, f, _, r, _, _, _] <- [words l]]
+      sort [(f, r) | [f, r] <- map words listed] `shouldBe` sort built
+    it "holds the public key of the repositories, packaging/haskoin-store.asc" $ \_ -> do
+      setup <- lines <$> readFile "containers/pod/setup"
+      asc <- lines <$> readFile "packaging/haskoin-store.asc"
+      let begin = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+          end = "-----END PGP PUBLIC KEY BLOCK-----"
+          block = takeWhile (not . (end `isPrefixOf`)) . dropWhile (/= begin)
+          embedded = block [if "key='" `isPrefixOf` l then drop 5 l else l | l <- setup]
+      embedded `shouldBe` block asc
+    it "names the key's fingerprint as the README does" $ \_ -> do
+      setup <- lines <$> readFile "containers/pod/setup"
+      readme <- lines <$> readFile "README.md"
+      let written = [drop 1 (dropWhile (/= '=') l) | l <- setup, "key_fingerprint=" `isPrefixOf` l]
+          -- the README's line "has the fingerprint `41C5 ... 65D7`", without spaces
+          shown =
+            [ filter (not . isSpace) (takeWhile (/= '`') (drop 1 (dropWhile (/= '`') l)))
+            | l <- readme
+            , "has the fingerprint `" `isPrefixOf` l
+            ]
+      written `shouldBe` shown
+    it "knows the networks of containers/pod/networks" $ \_ -> do
+      setup <- lines <$> readFile "containers/pod/setup"
+      let known = [drop 1 (dropWhile (/= '=') l) | l <- setup, "networks_known=" `isPrefixOf` l]
+      map (words . filter (/= '\'')) known `shouldBe` [map (.name) allNetworks]
+  describe "The units of a pod package" $
+    it "are a system install's without the drop-in of the ids, and on Fedora without [Install]" $ \us ->
+      forM_ allNetworks $ \n -> do
+        let system = filesOf System n us
+            package = filesOf Package n us
+            fedora = filesOf PackageNoBoot n us
+            name = "haskoin-" <> n.name
+            code = filter (\l -> not ("#" `isPrefixOf` l) && not (null l)) . lines
+        (n.name, map fst package) `shouldBe` (n.name, filter (/= name <> "-.container.d/user.conf") (map fst system))
+        forM_ package $ \(f, t) -> do
+          (n.name, f, Just t) `shouldBe` (n.name, f, lookup f system)
+          let off = maybe [] code (lookup f fedora)
+              expected = if f == name <> ".pod" then ["[Install]", "WantedBy=multi-user.target"] else []
+          (n.name, f, code t \\ off, off \\ code t) `shouldBe` (n.name, f, expected, [])
+  describe "All the pods together" $
+    it "can run on one machine at once: no name and no port of the machine in common" $ \us -> do
+      let ps = podsOf System us
+          hostPorts = concatMap (map (.host) . published) ps
+          names p =
+            concat
+              [ map ((s <> " ") <>) (values s k u)
+                | (_, text) <- p.files,
+                  let u = entries text,
+                  (s, k) <- [("Pod", "PodName"), ("Container", "ContainerName"), ("Volume", "VolumeName")]
+              ]
+      length ps `shouldBe` length allNetworks
+      sort hostPorts `shouldBe` nub (sort hostPorts)
+      let allNames = concatMap names ps
+      sort allNames `shouldBe` nub (sort allNames)
+      forM_ ps $ \p ->
+        (p.net.name, names p) `shouldSatisfy` all ((podName p `isPrefixOf`) . drop 1 . dropWhile (/= ' ')) . snd
+  describe "Every container" $ do
+    it "has a read-only root, no new privileges and no capabilities" $ \us ->
+      forM_ (containers us) $ \(name, u) -> do
+        (name, values "Container" "ReadOnly" u) `shouldBe` (name, ["true"])
+        (name, values "Container" "NoNewPrivileges" u) `shouldBe` (name, ["true"])
+        (name, values "Container" "DropCapability" u) `shouldBe` (name, ["all"])
+        (name, values "Container" "User" u) `shouldBe` (name, [])
+    it "runs an image that the installer built, never one of a registry" $ \us ->
+      forM_ (containers us) $ \(name, u) -> do
+        (name, values "Container" "Pull" u) `shouldBe` (name, ["never"])
+        (name, values "Container" "Image" u) `shouldSatisfy` all ("localhost/haskoin-pod-" `isPrefixOf`) . snd
+  describe "At boot" $
+    it "each pod waits for no other service: it starts on what the installer put there" $ \us ->
+      forM_ (pods us) $ \p -> do
+        let pod = unit p ".pod"
+        forM_ ["Wants", "After", "Requires"] $ \k ->
+          (p.net.name, k, values "Unit" k pod) `shouldBe` (p.net.name, k, [])
+  describe "The database at an upgrade" $
+    it "is replaced, if of an older version, only with --replace-old-database" $ \us ->
+      forM_ allNetworks $ \n -> do
+        let on = filesOf UserReplace n us
+            off = filesOf User n us
+            store = "haskoin-" <> n.name <> "-store.container"
+            replace fs =
+              filter ("REPLACE_OLD_DATABASE=" `isPrefixOf`) $
+                maybe [] (values "Container" "Environment" . entries) (lookup store fs)
+        (n.name, replace on) `shouldBe` (n.name, ["REPLACE_OLD_DATABASE=true"])
+        (n.name, replace off) `shouldBe` (n.name, [])
+        (n.name, [f | (f, t) <- on, lookup f off /= Just t]) `shouldBe` (n.name, [store])
+  describe "The node and the store" $
+    it "share the node's files, read only for the store" $ \us ->
+      forM_ (pods us) $ \p -> do
+        let nodeVolume = podName p <> "-node.volume"
+            u = if p.mode == System then ":U" else ""
+        values "Container" "Volume" (unit p "-node.container") `shouldBe` [nodeVolume <> ":/data" <> u]
+        values "Container" "Volume" (unit p "-store.container")
+          `shouldSatisfy` elem (nodeVolume <> ":/home/haskoin/.bitcoin:ro")
+  describe "Valkey" $
+    it "is the only part that can be left out: no other unit requires it, and the store wants it" $ \us ->
+      forM_ (pods us) $ \p -> do
+        let valkey = podName p <> "-valkey"
+            store = unit p "-store.container"
+            others = [(f, entries t) | (f, t) <- p.files, not ((valkey <> ".") `isPrefixOf` f)]
+            requiring u = concatMap (\k -> concatMap words (values "Unit" k u)) ["Requires", "BindsTo", "Requisite"]
+            quadletNames u = concatMap (\k -> values "Container" k u) ["Image", "Volume", "Pod"]
+        forM_ others $ \(f, u) -> do
+          (f, filter (valkey `isPrefixOf`) (requiring u)) `shouldBe` (f, [])
+          (f, filter (valkey `isInfixOf`) (quadletNames u)) `shouldBe` (f, [])
+        concatMap words (values "Unit" "Wants" store) `shouldBe` [valkey <> ".service"]
+        requiring store `shouldBe` [podName p <> "-node.service"]
+
+-- | The two targets of the installer (a user install, and a system install
+-- with @--system@), the user's with @--replace-old-database@, and the units
+-- of the pod packages (@--system --packaged@), with @--no-boot@ on Fedora.
+data Mode = User | System | UserReplace | Package | PackageNoBoot
+  deriving (Eq, Show)
+
+-- | A network of the pods: the store's name of it, its chain, and the flag
+-- that the node takes for it.
+data Network = Network {name :: String, chain :: Chain, flag :: String}
+
+-- | What the spec knows of a chain, apart from the installer: its node's
+-- own peer-to-peer and RPC ports, for each network's flag.
+data Chain = Chain {defaults :: [(String, (Int, Int))]}
+
+bitcoin :: Chain
+bitcoin = Chain [("", (8333, 8332)), ("-regtest", (18444, 18443)), ("-testnet4", (48333, 48332))]
+
+bitcoinCash :: Chain
+bitcoinCash = Chain [("", (8333, 8332)), ("-regtest", (18444, 18443)), ("-testnet4", (28333, 28332))]
+
+-- | Every network that the README lists, named as the store names them.
+allNetworks :: [Network]
+allNetworks =
+  [ Network "btc" bitcoin "",
+    Network "bch" bitcoinCash "",
+    Network "btctest4" bitcoin "-testnet4",
+    Network "bchtest4" bitcoinCash "-testnet4",
+    Network "btcreg" bitcoin "-regtest",
+    Network "bchreg" bitcoinCash "-regtest"
+  ]
+
+-- | The units that the installer wrote, in each mode: their names and
+-- their text; a file of a drop-in folder by its path in the unit folder.
+type Installed = [(Mode, [(FilePath, String)])]
+
+-- | Runs the installer with @--units@, for every network, in both modes,
+-- in the user's with @--replace-old-database@, and for a pod package
+-- (@--system --packaged@).
+installed :: IO Installed
+installed = withSystemTempDirectory "quadlet" $ \tmp ->
+  forM modes $ \(mode, flags) -> do
+    let dir = tmp </> show mode
+    (code, out, err) <-
+      readProcessWithExitCode
+        "containers/pod/install"
+        (flags <> ["--units", dir] <> map (.name) allNetworks)
+        ""
+    unless (code == ExitSuccess) $ fail (unlines ["the installer failed", out, err])
+    names <- listDirectory dir
+    paths <- fmap concat . forM (sort names) $ \f -> do
+      folder <- doesDirectoryExist (dir </> f)
+      if folder then map (f </>) . sort <$> listDirectory (dir </> f) else return [f]
+    files <- forM paths $ \f -> (,) f . C8.unpack <$> C8.readFile (dir </> f)
+    return (mode, files)
+
+modes :: [(Mode, [String])]
+modes =
+  [ (User, []),
+    (System, ["--system"]),
+    (UserReplace, ["--replace-old-database"]),
+    (Package, ["--system", "--packaged"]),
+    (PackageNoBoot, ["--system", "--packaged", "--no-boot"])
+  ]
+
+-- | A pod of a network, in a mode: the units of that network alone.
+data Pod = Pod {mode :: Mode, net :: Network, files :: [(FilePath, String)]}
+
+podName :: Pod -> String
+podName p = "haskoin-" <> p.net.name
+
+filesOf :: Mode -> Network -> Installed -> [(FilePath, String)]
+filesOf m n us =
+  [ (f, t)
+    | Just files <- [lookup m us],
+      (f, t) <- files,
+      any (`isPrefixOf` f) ["haskoin-" <> n.name <> ".", "haskoin-" <> n.name <> "-"]
+  ]
+
+podsOf :: Mode -> Installed -> [Pod]
+podsOf m us = [Pod m n (filesOf m n us) | n <- allNetworks]
+
+pods :: Installed -> [Pod]
+pods us = podsOf User us <> podsOf System us
+
+-- | A unit of a pod, by what follows the pod's name in its file name.
+unit :: Pod -> String -> [Entry]
+unit p suffix = case lookup (podName p <> suffix) p.files of
+  Just t -> entries t
+  Nothing -> error ("no unit " <> podName p <> suffix <> " in " <> show p.mode <> " mode")
+
+label :: Pod -> String
+label p = show p.mode <> " " <> p.net.name
+
+-- | The containers of every pod, by mode and file name.
+containers :: Installed -> [(String, [Entry])]
+containers us =
+  [ (show m <> " " <> f, entries t)
+    | (m, files) <- us,
+      (f, t) <- files,
+      ".container" `isSuffixOf` f
+  ]
+
+-- | The node's Exec, its words.
+nodeExec :: Pod -> [String]
+nodeExec p = case final "Container" "Exec" (unit p "-node.container") of
+  Just e -> words e
+  Nothing -> error ("no Exec of the node of " <> label p)
+
+-- | The pod's ports, as Podman reads @[IP:]HOST:CONTAINER@.
+data Port = Port {ip :: Maybe String, host :: Int, inside :: Int}
+  deriving (Eq, Show)
+
+published :: Pod -> [Port]
+published p = map port (values "Pod" "PublishPort" (unit p ".pod"))
+  where
+    port v = case splitOn ':' v of
+      [h, c] -> Port Nothing (number h) (number c)
+      [i, h, c] -> Port (Just i) (number h) (number c)
+      _ -> error ("a port of the form [IP:]HOST:CONTAINER, not " <> v)
+
+-- | The node's own RPC port inside the pod: its network's default.
+rpcOf :: Pod -> Int
+rpcOf p = case lookup p.net.flag p.net.chain.defaults of
+  Just (_, rpc) -> rpc
+  Nothing -> error ("no ports of the network " <> p.net.flag)
+
+publishes :: Pod -> Expectation
+publishes p = do
+  let rpc = rpcOf p
+      ports = published p
+      at n = [q | q <- ports, q.inside == n]
+      peers = [q | q <- ports, q.inside `notElem` [rpc, 3000]]
+  (label p, length ports, map (.inside) (at rpc <> at 3000)) `shouldBe` (label p, 3, [rpc, 3000])
+  (label p, map (.ip) (at rpc)) `shouldBe` (label p, [Just "127.0.0.1"])
+  -- the node tells its peers the port that it listens on: the same inside
+  (label p, [q.host == q.inside | q <- peers]) `shouldBe` (label p, [True])
+
+programs :: Pod -> Expectation
+programs p = do
+  let conf = "-conf=/etc/haskoin/bitcoin.conf"
+      -- a list, which Podman runs with no shell: the image has none
+      cli = Just (show ["bitcoin-cli", conf, "-datadir=/data", "getrpcinfo"])
+      list = filter (/= ' ')
+      -- on Podman's bridge, the RPC on every address of the pod, for the
+      -- bridge's gateway alone (NAME-node.container)
+      bridge = if p.mode == System then ["-rpcbind=0.0.0.0", "-rpcallowip=10.88.0.1"] else []
+  (label p, nodeExec p) `shouldBe` (label p, ["bitcoind", conf, "-datadir=/data"] <> bridge)
+  forM_ ["HealthCmd", "HealthStartupCmd"] $ \k ->
+    (label p, k, list <$> final "Container" k (unit p "-node.container")) `shouldBe` (label p, k, cli)
+  (label p, final "Container" "Exec" (unit p "-valkey.container"))
+    `shouldBe` (label p, Just "valkey-server /etc/haskoin/valkey.conf")
+  (label p, final "Container" "Exec" (unit p "-store.container")) `shouldBe` (label p, Just "haskoin-store")
+  -- the store's settings are the image's: none in its unit, but the one
+  -- of an upgrade
+  let settings = values "Container" "Environment" (unit p "-store.container")
+  (label p, filter (not . ("REPLACE_OLD_DATABASE=" `isPrefixOf`)) settings) `shouldBe` (label p, [])
+
+onNetwork :: Pod -> Expectation
+onNetwork p =
+  forM_ ["-node", "-valkey", "-store"] $ \c ->
+    (label p, c, values "Container" "Image" (unit p (c <> ".container")))
+      `shouldBe` (label p, c, ["localhost/haskoin-pod-" <> p.net.name <> ":latest"])
+
+-- | A key of a unit, in its section, with continued lines joined.
+data Entry = Entry {section :: String, key :: String, value :: String}
+
+-- | The entries of a unit file, in order.
+entries :: String -> [Entry]
+entries = go "" . joined . lines
+  where
+    joined (l : rest)
+      | Just start <- stripSuffixOf "\\" l = case joined rest of
+          next : more -> (start <> " " <> dropWhile isSpace next) : more
+          [] -> [start]
+      | otherwise = l : joined rest
+    joined [] = []
+    go _ [] = []
+    go s (l : rest)
+      | null (trim l) || "#" `isPrefixOf` l || ";" `isPrefixOf` l = go s rest
+      | "[" `isPrefixOf` l = go (takeWhile (/= ']') (drop 1 l)) rest
+      | otherwise = case break (== '=') l of
+          (k, '=' : v) -> Entry s (trim k) (trim v) : go s rest
+          _ -> error ("a line of a unit that is no key: " <> l)
+
+-- | The values of a key, as Quadlet takes them: each line adds one, and an
+-- empty one clears those before it.
+values :: String -> String -> [Entry] -> [String]
+values s k = foldl add []
+  where
+    add acc e
+      | e.section /= s || e.key /= k = acc
+      | null e.value = []
+      | otherwise = acc <> [e.value]
+
+-- | The value of a key that Quadlet takes once: the last one.
+final :: String -> String -> [Entry] -> Maybe String
+final s k u = case reverse [e.value | e <- u, e.section == s, e.key == k] of
+  v : _ -> Just v
+  [] -> Nothing
+
+number :: String -> Int
+number s
+  | not (null s) && all isDigit s = read s
+  | otherwise = error ("a number, not " <> s)
+
+splitOn :: Char -> String -> [String]
+splitOn c s = case break (== c) s of
+  (a, _ : rest) -> a : splitOn c rest
+  (a, []) -> [a]
+
+stripSuffixOf :: String -> String -> Maybe String
+stripSuffixOf suffix s
+  | suffix `isSuffixOf` s = Just (take (length s - length suffix) s)
+  | otherwise = Nothing
+
+trim :: String -> String
+trim = dropWhile isSpace . reverse . dropWhile isSpace . reverse

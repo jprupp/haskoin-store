@@ -1,0 +1,23 @@
+#!/bin/sh
+# At the purge of haskoin-store-pod-@NET@: the data of the pod deleted, its
+# two volumes and the drop-ins of its units; with the last pod, the system
+# user haskoin-store. Written for a postrm, which may count on no package
+# but the essential ones: the uninstaller of haskoin-store-pod-common may
+# be gone already.
+set -e
+
+#DEBHELPER#
+
+# At a removal, the package's units are gone: Quadlet writes the services
+# again, without them.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+fi
+
+if [ "$1" = purge ]; then
+	# shellcheck disable=SC2034 # read by the lines of purge.sh, put here
+	net=@NET@
+#PURGE#
+fi
+
+exit 0

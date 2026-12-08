@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+# Installs the Podman pod of haskoin-store for one or more networks, on any
+# Linux, the best way that the machine allows (README, "Installing"):
+#
+#   setup [--yes] [--start] [--direct] [--repository URL] NETWORK... [-- INSTALL-OPTION...]
+#   setup --uninstall [--yes] [--data] [--remove-repository] [--repository URL] NETWORK...
+#   setup --stamp FILE
+#
+# Published, stamped with its release's commit, at
+# https://packages.haskoin.com/install.sh, where `bash install.sh btc` is
+# `setup btc` (docs/packaging.md, "Publishing the script").
+#
+# NETWORK is btc, bch, btctest4, bchtest4, btcreg or bchreg.
+#
+# It reads /etc/os-release, then takes one of three ways:
+#
+#   1. Debian, Ubuntu or Fedora, in a release that the repositories of
+#      packages.haskoin.com build for: it adds that repository to the
+#      package manager, with the key written below, and installs the
+#      package haskoin-store-pod-NETWORK of each network. From then on the
+#      package manager upgrades the pods with the rest of the system. On
+#      Debian and Ubuntu the pod starts at once, and at every boot, as a
+#      package's service does there; on Fedora, as Fedora's packages do, it
+#      is installed and left off, and this prints the commands that start
+#      it now and at every boot, or runs them with --start.
+#   2. NixOS: it says what to do (the module of the flake, docs/nixos.md),
+#      and does nothing.
+#   3. Any other Linux, an older release of the three, a processor other
+#      than x86-64 (ARM: allowed, untested), or --direct: the pod
+#      of containers/pod/install, built on the machine with Nix in a
+#      container: for the machine (--system) when run as root (with sudo,
+#      from an account that builds the image), for the user who runs it
+#      otherwise. From a checkout it runs the checkout's
+#      installer; a copy fetched alone first fetches the source of its
+#      release with git, by the exact commit written into it when it was
+#      published, and checks that commit. Upgrades are then by hand
+#      (README, "Upgrading").
+#
+# Before it changes anything it says what it will do, and, when its input
+# is a terminal, asks; --yes, or no terminal, goes on without asking. It
+# never runs a downloaded script: what it downloads is the source of its
+# release (git checks it against the commit) or, through the package
+# manager, packages that the repository's key signs.
+#
+#   --yes                 ask nothing
+#   --start               on Fedora, start each pod after the install, and
+#                         at every boot: a drop-in boot.conf with the
+#                         [Install] of the pod's unit, in
+#                         /etc/containers/systemd/haskoin-NETWORK.pod.d/
+#   --direct              take the third way even where a package exists
+#   --repository URL      the repositories at URL, with the key of
+#                         URL/keys/haskoin-store.asc, in place of
+#                         packages.haskoin.com and the key written below:
+#                         for a test, or a mirror of one's own
+#   --uninstall           the way back: the package removed (purged with
+#                         --data on Debian and Ubuntu), or for the third
+#                         way containers/pod/uninstall; the data stays
+#                         unless --data
+#   --data                with --uninstall, delete the pods' data too
+#   --remove-repository   with --uninstall, remove the repository and its
+#                         key from the package manager too
+#   -- INSTALL-OPTION...  for the third way, options of
+#                         containers/pod/install, such as --nix-option
+#                         max-jobs 1 on a small machine
+#   --stamp FILE          for a maintainer, from a checkout with nothing
+#                         uncommitted: write FILE, the copy to publish as
+#                         install.sh, with the commit of HEAD written in
+set -euo pipefail
+
+# The commit of haskoin-store whose source the third way installs when this
+# file runs alone, outside a checkout. The published copy has it written in
+# by `containers/pod/setup --stamp FILE` (docs/packaging.md, "Publishing the script").
+release_commit=@COMMIT@
+source_url=https://github.com/jprupp/haskoin-store.git
+
+# The repositories, and the key that signs them (packaging/haskoin-store.asc,
+# fingerprint 41C5 E633 E172 F5F2 BB14 0A42 1220 3B59 9D72 65D7).
+repository=https://packages.haskoin.com
+key_fingerprint=41C5E633E172F5F2BB140A4212203B599D7265D7
+key='-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEaxkY1BYJKwYBBAHaRw8BAQdADx9QI8w/fpbd/Hxs/7iJANrpyYVNMgLSZ8FN
+fIwb0j60J0hhc2tvaW4gUGFja2FnZXMgKHBhY2thZ2VzLmhhc2tvaW4uY29tKYiT
+BBMWCgA7FiEEQcXmM+Fy9fK7FApCEiA7WZ1yZdcFAmsZGNQCGwMFCwkIBwICIgIG
+FQoJCAsCBBYCAwECHgcCF4AACgkQEiA7WZ1yZdfU8QD8D74yKy+Yevd0fnzOt+NT
+vmHiL+gqlAj7S9oVrNh/Zc0A/A24u+df1n0ZNCjhXL66csXB2nt04VLahjqZGsU2
+5Z8F
+=Dn8Q
+-----END PGP PUBLIC KEY BLOCK-----'
+
+# The releases that the repositories build for, as packaging/targets names
+# them: the family (the ID of os-release) and the release (its
+# VERSION_CODENAME, or VERSION_ID on Fedora). Haskoin.Store.QuadletSpec
+# checks that this list is that of packaging/targets. Debian's unstable
+# calls itself by the code name of testing: it gets testing's packages,
+# which are the same files.
+targets='
+debian trixie
+debian forky
+debian sid
+ubuntu resolute
+ubuntu stonking
+fedora 45
+'
+networks_known='btc bch btctest4 bchtest4 btcreg bchreg'
+
+prog=setup
+die() {
+  echo "$prog: $*" >&2
+  exit 1
+}
+usage() {
+  sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+yes=false
+start=false
+direct=false
+uninstall=false
+data=false
+remove_repository=false
+stamp=""
+own_repository=false
+networks=()
+install_options=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; install_options=("$@"); break ;;
+    --yes) yes=true; shift ;;
+    --start) start=true; shift ;;
+    --direct) direct=true; shift ;;
+    --uninstall) uninstall=true; shift ;;
+    --data) data=true; shift ;;
+    --remove-repository) remove_repository=true; shift ;;
+    --repository)
+      [ $# -ge 2 ] || die "--repository takes a url"
+      repository=${2%/}
+      own_repository=true
+      shift 2
+      ;;
+    --stamp)
+      [ $# -ge 2 ] || die "--stamp takes a file"
+      stamp=$2
+      shift 2
+      ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) networks+=("$1"); shift ;;
+  esac
+done
+
+# The maintainer's step of a release: the published copy, with the commit
+# of HEAD written in, from a checkout with nothing left uncommitted.
+if [ -n "$stamp" ]; then
+  here=$(cd "$(dirname "$0")" && pwd)
+  [ -z "$(git -C "$here" status --porcelain --untracked-files=no)" ] || die "commit everything first"
+  commit=$(git -C "$here" rev-parse HEAD)
+  sed "s/^release_commit=.*/release_commit=$commit/" "$0" > "$stamp"
+  chmod 755 "$stamp"
+  echo "$stamp: release_commit=$commit"
+  exit 0
+fi
+
+[ ${#networks[@]} -gt 0 ] || die "name at least one network: $networks_known (see --help)"
+for net in "${networks[@]}"; do
+  case " $networks_known " in
+    *" $net "*) ;;
+    *) die "no network $net: choose among $networks_known" ;;
+  esac
+done
+
+# Root, or sudo for the commands that need it.
+if [ "$(id -u)" -eq 0 ]; then
+  as_root=()
+else
+  command -v sudo > /dev/null || die "run it as root, or install sudo"
+  as_root=(sudo)
+fi
+
+# Asks before a change, unless --yes or no terminal.
+confirm() {
+  echo
+  if [ "$yes" = false ] && [ -t 0 ]; then
+    read -r -p "Go on? [y/N] " answer
+    case $answer in
+      y|Y|yes) ;;
+      *) die "nothing was changed" ;;
+    esac
+  fi
+}
+
+# The machine: family and release, and the way.
+[ -r /etc/os-release ] || die "no /etc/os-release: which Linux is this?"
+# (the machine's file, read where the script runs)
+# shellcheck source=/dev/null
+os_id=$(. /etc/os-release && echo "${ID:-}")
+# shellcheck source=/dev/null
+os_name=$(. /etc/os-release && echo "${PRETTY_NAME:-$ID}")
+# shellcheck source=/dev/null
+case $os_id in
+  fedora) release=$(. /etc/os-release && echo "${VERSION_ID:-}") ;;
+  *) release=$(. /etc/os-release && echo "${VERSION_CODENAME:-}") ;;
+esac
+# the packages are built for x86-64 alone (docs/packaging.md)
+machine=$(uname -m)
+packaged=false
+if [ "$machine" = x86_64 ] && grep -qx "$os_id $release" <<< "$targets"; then
+  packaged=true
+fi
+case $os_id in
+  debian|ubuntu) manager=apt ;;
+  fedora) manager=dnf ;;
+  *) manager="" ;;
+esac
+
+if [ "$os_id" = nixos ]; then
+  # ---- NixOS: the system's configuration, not this script ------------
+  echo "This is NixOS ($os_name): this script installs nothing here."
+  echo "A pod of the machine is three lines of the system's configuration: the module"
+  echo "nixosModules.default of the flake github:jprupp/haskoin-store, and"
+  echo "  services.haskoin-store-pod.networks.${networks[0]} = { };"
+  echo "then nixos-rebuild switch (docs/nixos.md of haskoin-store)."
+  echo "A pod for one user: containers/pod/install --host-nix ${networks[0]}, from a checkout."
+  exit 1
+  # --------------------------------------------------------------------
+fi
+
+if [ "$direct" = false ] && [ -n "$manager" ] && [ "$packaged" = false ] && [ "$machine" != x86_64 ]; then
+  echo "$os_name on $machine: the repositories of packages.haskoin.com build for x86-64 alone."
+  echo "The pod is installed directly instead, and upgraded by hand."
+elif [ "$direct" = false ] && [ -n "$manager" ] && [ "$packaged" = false ]; then
+  echo "$os_name: the repositories of packages.haskoin.com build for none of its release."
+  echo "The pod is installed directly instead, and upgraded by hand."
+fi
+
+# The source of the release, for the third way: this checkout, or a fetch
+# of the commit written in, checked. Sets pod_dir; a fetched source is
+# removed at the end.
+direct_source() {
+  local here folder
+  here=$(cd "$(dirname "$0")" && pwd)
+  if [ -x "$here/install" ] && [ -f "$here/common.sh" ]; then
+    pod_dir=$here
+    return
+  fi
+  case $release_commit in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+    *) die "this copy names no release of the source: run containers/pod/setup from a checkout" ;;
+  esac
+  command -v git > /dev/null || die "git is needed to fetch the source of the release: install it first"
+  folder=$(mktemp -d "${TMPDIR:-/var/tmp}/haskoin-pod-source.XXXXXX")
+  trap 'rm -rf "$folder"' EXIT
+  echo "Fetching the source of haskoin-store at commit $release_commit from $source_url"
+  git -C "$folder" init -q
+  git -C "$folder" fetch -q --depth 1 "$source_url" "$release_commit"
+  git -C "$folder" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  [ "$(git -C "$folder" rev-parse HEAD)" = "$release_commit" ] || die "the fetched source is not $release_commit"
+  # the installers need a folder that the user of the pods can read
+  chmod 755 "$folder"
+  pod_dir=$folder/containers/pod
+}
+
+# The way of the packages: the repository and its key, written as the
+# README writes them by hand.
+add_repository() {
+  local key_text
+  if [ "$own_repository" = true ]; then
+    key_text=$(curl -fsSL "$repository/keys/haskoin-store.asc") \
+      || die "cannot fetch $repository/keys/haskoin-store.asc"
+  else
+    key_text=$key
+  fi
+  case $manager in
+    apt)
+      "${as_root[@]}" install -d -m 0755 /etc/apt/keyrings
+      printf '%s\n' "$key_text" | "${as_root[@]}" tee /etc/apt/keyrings/haskoin-store.asc > /dev/null
+      printf '%s\n' "# haskoin-store and its pods: README of haskoin-store, \"Installing\"" \
+        "Types: deb" "URIs: $repository/$os_id/" "Suites: $release" "Components: main" \
+        "Architectures: amd64" "Signed-By: /etc/apt/keyrings/haskoin-store.asc" \
+        | "${as_root[@]}" tee /etc/apt/sources.list.d/haskoin-store.sources > /dev/null
+      "${as_root[@]}" apt-get update
+      ;;
+    dnf)
+      printf '%s\n' "$key_text" | "${as_root[@]}" tee /etc/pki/rpm-gpg/haskoin-store.asc > /dev/null
+      printf '%s\n' "# haskoin-store and its pods: README of haskoin-store, \"Installing\"" \
+        "[haskoin-store]" "name=haskoin-store for Fedora \$releasever" \
+        "baseurl=$repository/fedora/\$releasever/\$basearch/" "enabled=1" "gpgcheck=1" "repo_gpgcheck=1" \
+        "gpgkey=file:///etc/pki/rpm-gpg/haskoin-store.asc" \
+        | "${as_root[@]}" tee /etc/yum.repos.d/haskoin-store.repo > /dev/null
+      ;;
+  esac
+}
+
+remove_repository_files() {
+  local fpr
+  echo "Removing the repository of haskoin-store from $manager"
+  # dnf imported the key into rpm's keys too: its fingerprint, from the
+  # file (another for --repository), else the one written above
+  if [ "$manager" = dnf ]; then
+    fpr=$(gpg --show-keys --with-colons /etc/pki/rpm-gpg/haskoin-store.asc 2> /dev/null \
+      | awk -F : '$1 == "fpr" { print $10; exit }') || true
+    fpr=${fpr:-$key_fingerprint}
+    if grep -qi "^$fpr " <<< "$(rpmkeys --list 2> /dev/null)"; then
+      "${as_root[@]}" rpmkeys --delete "$fpr"
+    fi
+  fi
+  "${as_root[@]}" rm -f /etc/apt/sources.list.d/haskoin-store.sources /etc/apt/keyrings/haskoin-store.asc \
+    /etc/yum.repos.d/haskoin-store.repo /etc/pki/rpm-gpg/haskoin-store.asc
+}
+
+# Whether the pod package of a network is installed, in whatever state: a
+# failed upgrade leaves a .deb half-configured, and it is still the pod's.
+# With "or-config", also a .deb removed whose files of settings remain, which
+# a purge still has to take.
+has_package() {
+  local state
+  case $manager in
+    apt)
+      state=$(dpkg-query -W -f '${db:Status-Status}' "haskoin-store-pod-$1" 2> /dev/null) || return 1
+      case $state in
+        "" | not-installed) return 1 ;;
+        config-files) [ "${2:-}" = or-config ] ;;
+        *) return 0 ;;
+      esac
+      ;;
+    dnf) rpm -q "haskoin-store-pod-$1" > /dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Whether a pod of one of the networks was installed from a checkout, in the
+# mode of this run (for the machine as root, for the user otherwise): its
+# .pod unit, where containers/pod/install writes it (common.sh, set_mode),
+# or the pod of the layout before 3.0.0, in the home of haskoin-store.
+checkout_pods_here() {
+  local dir=$HOME/.config/containers/systemd net
+  if [ "$(id -u)" -eq 0 ]; then dir=/etc/containers/systemd; fi
+  for net in "${networks[@]}"; do
+    [ ! -f "$dir/haskoin-$net.pod" ] || return 0
+    if [ "$(id -u)" -eq 0 ]; then
+      [ ! -f "/var/lib/haskoin-store/.config/containers/systemd/haskoin-$net.pod" ] || return 0
+    fi
+  done
+  return 1
+}
+
+# Starts the pods of the packages of Fedora now and at every boot: the
+# [Install] that their units leave out, in a drop-in of each, then systemd
+# reads the units again (Quadlet applies an [Install] as it writes the
+# service: podman-systemd.unit(5), "Enabling unit files").
+start_at_boot() {
+  local net
+  for net in "${networks[@]}"; do
+    "${as_root[@]}" install -d -m 0755 "/etc/containers/systemd/haskoin-$net.pod.d"
+    printf '%s\n' "# The pod starts at boot (containers/pod/setup --start)." "[Install]" \
+      "WantedBy=multi-user.target" | "${as_root[@]}" tee "/etc/containers/systemd/haskoin-$net.pod.d/boot.conf" \
+      > /dev/null
+  done
+  "${as_root[@]}" systemctl daemon-reload
+  "${as_root[@]}" systemctl start "${units[@]}"
+}
+
+packages=()
+for net in "${networks[@]}"; do
+  packages+=("haskoin-store-pod-$net")
+done
+
+if [ "$uninstall" = true ]; then
+  if [ -n "$manager" ] && has_package "${networks[0]}" or-config; then
+    echo "The pods are the packages ${packages[*]}. This will, as root:"
+    case $manager in
+      apt)
+        if [ "$data" = true ]; then
+          echo "  - apt-get purge ${packages[*]}: the pods and their data go"
+        else
+          echo "  - apt-get remove ${packages[*]}: the pods go, their data stays"
+        fi
+        ;;
+      dnf)
+        if [ "$data" = true ]; then
+          echo "  - /usr/lib/haskoin-store-pod/uninstall --system --data ${networks[*]}: the pods and"
+          echo "    their data go (dnf has no purge; this comes first, since dnf remove takes the"
+          echo "    uninstaller away with haskoin-store-pod-common)"
+        fi
+        echo "  - dnf remove ${packages[*]}: the pods go, their data stays"
+        ;;
+    esac
+    echo "  - and haskoin-store-pod-common, if no pod package is left"
+    [ "$remove_repository" = false ] || echo "  - remove the repository of haskoin-store, with its key"
+    confirm
+    case $manager in
+      apt)
+        if [ "$data" = true ]; then
+          "${as_root[@]}" apt-get purge -y "${packages[@]}"
+        else
+          "${as_root[@]}" apt-get remove -y "${packages[@]}"
+        fi
+        ;;
+      dnf)
+        if [ "$data" = true ]; then
+          "${as_root[@]}" /usr/lib/haskoin-store-pod/uninstall --system --data "${networks[@]}"
+        fi
+        "${as_root[@]}" dnf remove -y "${packages[@]}"
+        ;;
+    esac
+    left=false
+    for net in $networks_known; do
+      if has_package "$net"; then left=true; fi
+    done
+    if [ "$left" = false ]; then
+      case $manager in
+        apt)
+          if [ "$data" = true ]; then
+            "${as_root[@]}" apt-get purge -y haskoin-store-pod-common
+          else
+            "${as_root[@]}" apt-get remove -y haskoin-store-pod-common
+          fi
+          ;;
+        dnf)
+          # dnf took it away already if it came in as a dependency
+          if rpm -q haskoin-store-pod-common > /dev/null 2>&1; then
+            "${as_root[@]}" dnf remove -y haskoin-store-pod-common
+          fi
+          ;;
+      esac
+    fi
+    [ "$remove_repository" = false ] || remove_repository_files
+  elif [ "$data" = false ] && ! checkout_pods_here; then
+    # Neither a package nor a pod of a checkout: nothing of the source is
+    # needed, as after an install whose package could not be found
+    echo "No pod of ${networks[*]} is installed here, by a package or from a checkout."
+    if [ "$remove_repository" = true ] && [ -n "$manager" ]; then
+      echo "This will, as root, remove the repository of haskoin-store, with its key."
+      confirm
+      remove_repository_files
+    fi
+  else
+    direct_source
+    mode=()
+    if [ "$(id -u)" -eq 0 ]; then mode=(--system); fi
+    opts=()
+    if [ "$data" = true ]; then opts=(--data); fi
+    echo "Removing the pods ${networks[*]} with containers/pod/uninstall ${mode[*]} ${opts[*]}"
+    confirm
+    "$pod_dir/uninstall" "${mode[@]}" "${opts[@]}" "${networks[@]}"
+    if [ "$remove_repository" = true ] && [ -n "$manager" ]; then
+      remove_repository_files
+    fi
+  fi
+  exit 0
+fi
+
+if [ "$direct" = false ] && [ "$packaged" = true ]; then
+  # ---- the first way: the packages -----------------------------------
+  echo "$os_name: the pods come from the repository $repository, as packages of the system,"
+  echo "upgraded by $manager with the rest of it. This will, as root:"
+  case $manager in
+    apt)
+      echo "  - write its key to /etc/apt/keyrings/haskoin-store.asc and the repository to"
+      echo "    /etc/apt/sources.list.d/haskoin-store.sources, then apt-get update;"
+      echo "  - apt-get install ${packages[*]}: each pod starts, and starts again at boot."
+      ;;
+    dnf)
+      echo "  - write its key to /etc/pki/rpm-gpg/haskoin-store.asc and the repository to"
+      echo "    /etc/yum.repos.d/haskoin-store.repo;"
+      if [ "$start" = true ]; then
+        echo "  - dnf install ${packages[*]}, then start each pod, now and at every boot (a drop-in"
+        echo "    boot.conf in /etc/containers/systemd/haskoin-NETWORK.pod.d/)."
+      else
+        echo "  - dnf install ${packages[*]}: each pod is ready and left off, as Fedora's"
+        echo "    packages are (--start would start it)."
+      fi
+      ;;
+  esac
+  if [ "$own_repository" = true ]; then
+    echo "The key is the one that $repository/keys/haskoin-store.asc holds (--repository)."
+  fi
+  confirm
+  command -v curl > /dev/null || [ "$own_repository" = false ] || die "curl is needed for --repository"
+  add_repository
+  case $manager in
+    apt) "${as_root[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}" ;;
+    dnf) "${as_root[@]}" dnf install -y "${packages[@]}" ;;
+  esac
+  units=()
+  for net in "${networks[@]}"; do
+    units+=("haskoin-$net")
+  done
+  if [ "$manager" = dnf ]; then
+    if [ "$start" = true ]; then
+      start_at_boot
+    else
+      echo
+      echo "Installed, and off. To start the pods now:"
+      echo "  sudo systemctl start ${units[*]}"
+      echo "and at every boot too: this script again with --start, or the README's \"Installing\"."
+    fi
+  fi
+  echo
+  echo "Status: sudo systemctl status ${units[0]}; the store's /health, at the port that the README's"
+  echo "\"The networks and their ports\" gives (3000 for btc): curl -s http://localhost:3000/health"
+  exit 0
+  # --------------------------------------------------------------------
+fi
+
+# ---- the third way: the pod built on the machine ------------------------
+direct_source
+mode=()
+if [ "$(id -u)" -eq 0 ]; then
+  mode=(--system)
+  echo "As root: the pods of the machine, in the Podman of root, their programs run as the system user"
+  echo "haskoin-store (install --system)."
+else
+  echo "For you, $(id -un): your rootless Podman and systemd (install, without --system; run it"
+  echo "as root for the pods of the machine)."
+fi
+echo "containers/pod/install builds the image with Nix in a container (minutes from the binary cache,"
+echo "most of an hour without), then installs and starts the pods ${networks[*]}."
+confirm
+"$pod_dir/install" "${mode[@]}" "${install_options[@]}" "${networks[@]}"

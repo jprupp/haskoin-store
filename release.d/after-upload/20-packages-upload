@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The repositories and the Nix cache uploaded, packages before indexes, and
+# checked from the outside (release.d/packages/upload).
+exec "$(dirname "$0")/../packages/upload"

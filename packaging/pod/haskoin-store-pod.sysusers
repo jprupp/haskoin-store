@@ -1,0 +1,6 @@
+# The system user of the pod packages, as whom the programs of every
+# container of their pods run (the drop-in user.conf that
+# containers/pod/install --packaged writes with its ids): a system account
+# with no home and no login. The comment is that of containers/pod/install,
+# so that its uninstaller knows the user as the installer's.
+u haskoin-store - "haskoin-store pods (containers/pod/install)" / /usr/sbin/nologin

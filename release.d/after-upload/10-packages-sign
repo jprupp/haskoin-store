@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Once Hackage has the release: its packages into the signed repositories,
+# with install.sh and its signature (release.d/packages/sign).
+exec "$(dirname "$0")/../packages/sign"

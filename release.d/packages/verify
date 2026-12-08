@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Checks what the server serves after an upload of release.d/packages, from
+the outside, as a client reads it: over HTTPS, from the public address.
+
+    verify repositories --url URL --site DIR --targets FILE --key KEY.asc --packages DIR
+    verify nix --url URL --cache DIR --key NAME:BASE64
+    verify script --site DIR --key KEY.asc [--url URL]
+
+repositories: for each target of packaging/targets that DIR holds, the
+signed indexes served (InRelease, Release and Release.gpg, Packages; or
+repomd.xml and repomd.xml.asc) are those of DIR and their signatures verify
+against KEY.asc, the public key of packaging/haskoin-store.asc; and every
+package file of --packages, the release's, is served at its size.
+
+nix: nix-cache-info and every .narinfo of the release's cache folder are
+served as written, each .narinfo is signed under the name of the key that
+containers/pod/nix-cache pins, and the archive that it names is served.
+
+script: install.sh.asc of DIR verifies install.sh against KEY.asc; with
+--url, the two files served are those of DIR, and verify too.
+
+A file served that is not the one uploaded is fetched again, 6 times 5
+seconds apart (HASKOIN_RELEASE_VERIFY_TRIES changes the 6, for tests), since a
+cache may keep the old one for a moment. Signatures are checked with gpgv,
+against a keyring of KEY.asc alone. It prints a line for each check and exits
+1 at the first that fails.
+"""
+
+import argparse
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+AGENT = "haskoin-store-release"
+TRIES = int(os.environ.get("HASKOIN_RELEASE_VERIFY_TRIES", "6"))
+
+
+def fail(message):
+    print(f"verify: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def say(message):
+    print(f"verify: {message}")
+
+
+def fetch(url, method="GET"):
+    """The status, the length and the body of a request, or the reason it failed."""
+    request = urllib.request.Request(url, method=method, headers={"User-Agent": AGENT, "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return answer.status, answer.headers.get("Content-Length"), answer.read(), None
+    except urllib.error.HTTPError as error:
+        return error.code, None, b"", None
+    except (urllib.error.URLError, OSError) as error:
+        return None, None, b"", str(error)
+
+
+def served(url, local):
+    """The body served at url, once it is the bytes of the file local."""
+    want = pathlib.Path(local).read_bytes()
+    for attempt in range(TRIES):
+        status, _, body, failure = fetch(url)
+        if status == 200 and body == want:
+            return body
+        if attempt + 1 < TRIES:
+            time.sleep(5)
+    if status != 200:
+        fail(f"{url} answers {failure or status}")
+    fail(f"{url} is not the file uploaded, {local}")
+
+
+class Keyring:
+    """A keyring of one public key, for gpgv, in a folder of its own."""
+
+    def __init__(self, key):
+        self.dir = tempfile.TemporaryDirectory(prefix="haskoin-verify-")
+        self.file = pathlib.Path(self.dir.name) / "key.gpg"
+        subprocess.run(["gpg", "--homedir", self.dir.name, "--batch", "--quiet", "--dearmor", "-o", str(self.file),
+                        key], check=True)
+
+    def verifies(self, *files):
+        """gpgv on a clearsigned file, or on a detached signature and its file."""
+        done = subprocess.run(["gpgv", "--keyring", str(self.file), *map(str, files)], capture_output=True)
+        return done.returncode == 0
+
+    def check(self, what, name, body, signature=None):
+        """The bytes body (and a detached signature) verify, or fail."""
+        folder = pathlib.Path(self.dir.name)
+        (folder / "data").write_bytes(body)
+        files = [folder / "data"]
+        if signature is not None:
+            (folder / "data.asc").write_bytes(signature)
+            files.insert(0, folder / "data.asc")
+        if not self.verifies(*files):
+            fail(f"the signature of {name} does not verify against {what}")
+
+    def close(self):
+        self.dir.cleanup()
+
+
+def targets(path):
+    """(family, release, suite) of each line of packaging/targets."""
+    rows = []
+    for line in pathlib.Path(path).read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            words = line.split()
+            rows.append((words[1], words[3], words[4]))
+    return rows
+
+
+def repositories(args):
+    site = pathlib.Path(args.site)
+    keyring = Keyring(args.key)
+    try:
+        for family, release, suite in targets(args.targets):
+            if family == "fedora":
+                index = f"fedora/{release}/x86_64/repodata/repomd.xml"
+                if not (site / index).exists():
+                    continue
+                body = served(f"{args.url}/{index}", site / index)
+                signature = served(f"{args.url}/{index}.asc", site / f"{index}.asc")
+                keyring.check(args.key, index, body, signature)
+                say(f"{index}: served as written, and signed")
+                continue
+            for name in (release, suite):
+                dists = f"{family}/dists/{name}"
+                if name == "-" or not (site / dists / "InRelease").exists():
+                    continue
+                keyring.check(args.key, f"{dists}/InRelease", served(f"{args.url}/{dists}/InRelease",
+                                                                     site / dists / "InRelease"))
+                release_file = served(f"{args.url}/{dists}/Release", site / dists / "Release")
+                keyring.check(args.key, f"{dists}/Release.gpg", release_file,
+                              served(f"{args.url}/{dists}/Release.gpg", site / dists / "Release.gpg"))
+                packages = f"{dists}/main/binary-amd64/Packages"
+                served(f"{args.url}/{packages}", site / packages)
+                say(f"{dists}: served as written, and signed")
+    finally:
+        keyring.close()
+    count = 0
+    for package in sorted(pathlib.Path(args.packages).glob("*/*")):
+        if package.suffix not in (".deb", ".rpm"):
+            continue
+        places = [p for p in site.rglob(package.name) if p.is_file()]
+        if not places:
+            fail(f"{package.name} of the release is not in {site}")
+        for place in places:
+            url = f"{args.url}/{place.relative_to(site)}"
+            status, length, _, failure = fetch(url, method="HEAD")
+            if status != 200 or length != str(place.stat().st_size):
+                fail(f"{url} answers {failure or status}, {length} bytes, for a file of {place.stat().st_size}")
+            count += 1
+    say(f"the {count} package files of the release are served")
+
+
+def nix(args):
+    cache = pathlib.Path(args.cache)
+    name = args.key.split(":")[0]
+    served(f"{args.url}/nix-cache-info", cache / "nix-cache-info")
+    infos = sorted(cache.glob("*.narinfo"))
+    for info in infos:
+        fields = [line.split(": ", 1) for line in served(f"{args.url}/{info.name}", info).decode().splitlines()]
+        signers = [value.split(":")[0] for key, value in fields if key == "Sig"]
+        if name not in signers:
+            fail(f"{info.name} is not signed by {name}: signed by {', '.join(signers) or 'nobody'}")
+        archive = next((value for key, value in fields if key == "URL"), None)
+        if archive is None:
+            fail(f"{info.name} names no archive")
+        status, _, _, failure = fetch(f"{args.url}/{archive}", method="HEAD")
+        if status != 200:
+            fail(f"{args.url}/{archive}, the archive of {info.name}, answers {failure or status}")
+    if infos:
+        say(f"the {len(infos)} paths of the release in the Nix cache are served, signed by {name}")
+    else:
+        say("the release adds no path to the Nix cache: it served them all already")
+
+
+def script(args):
+    site = pathlib.Path(args.site)
+    keyring = Keyring(args.key)
+    try:
+        body = (site / "install.sh").read_bytes()
+        signature = (site / "install.sh.asc").read_bytes()
+        if args.url:
+            body = served(f"{args.url}/install.sh", site / "install.sh")
+            signature = served(f"{args.url}/install.sh.asc", site / "install.sh.asc")
+        keyring.check(args.key, "install.sh", body, signature)
+    finally:
+        keyring.close()
+    say(f"install.sh{' served at ' + args.url if args.url else ''}: its signature verifies against {args.key}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("repositories")
+    for option in ("url", "site", "targets", "key", "packages"):
+        one.add_argument(f"--{option}", required=True)
+    one.set_defaults(fn=repositories)
+    one = sub.add_parser("nix")
+    for option in ("url", "cache", "key"):
+        one.add_argument(f"--{option}", required=True)
+    one.set_defaults(fn=nix)
+    one = sub.add_parser("script")
+    one.add_argument("--site", required=True)
+    one.add_argument("--key", required=True)
+    one.add_argument("--url")
+    one.set_defaults(fn=script)
+    args = parser.parse_args()
+    if getattr(args, "url", None):
+        args.url = args.url.rstrip("/")
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

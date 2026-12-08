@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# Removes the Podman pods of haskoin-store that containers/pod/install
+# installed, network by network. Works from any checkout, and on a pod
+# that is half installed or already gone.
+#
+#   containers/pod/uninstall [--system] [--data] [--packaged] NETWORK...
+#
+#   (none)      the pods of the user who runs it
+#   --system    the pods of the machine (the Podman of root), run with
+#               sudo; also the pods of the layout before 3.0.0, in the
+#               rootless Podman of the system user haskoin-store
+#   --data      delete the data too: the volumes of the node and of the
+#               store, and the drop-in folders of the network's units. A
+#               synced chain is days of work: without --data both volumes
+#               stay, and the script prints the command that deletes them.
+#   --packaged  run by the removal of a pod package (docs/packaging.md),
+#               whose units the package manager removes itself: the
+#               script stops the pod and removes the rest
+#
+# For each network, in order:
+#
+#   1. Stops the pod, removes the units that the installer wrote (with
+#      --system, the drop-in user.conf of the ids of haskoin-store too),
+#      and reloads systemd. Other drop-in folders stay, unless --data.
+#   2. Removes what Podman may have left of the pod: its containers and
+#      the pod itself.
+#   3. --data: removes its two volumes.
+#
+# Then it removes the image of each network named, with its older builds,
+# and the link by which a build with the machine's Nix (install --host-nix)
+# kept its packages from Nix's garbage collector; the packages stay in the
+# machine's Nix store until its next garbage collection.
+# With the last pod, it also removes what the installer made for its
+# builds, if it was not there before: the image of Nix, and the volume
+# haskoin-nix, the store of Nix, with every build of every release (a
+# volume haskoin-nix that was there before the first install stays), for
+# --system in the Podman of the user who built; and the folder where the
+# installer noted them. For --system, once no pod and no volume of a pod
+# is left (so after --data), it removes the system user haskoin-store,
+# which the installer made: nothing of the pods is then left on the
+# machine. The user stays while a volume holds its files, whose owner it
+# is.
+#
+# --system first removes, for the networks named, what is left of the
+# layout before 3.0.0 (docs/containers.md, "The layout before 3.0.0"): the
+# system unit of each pod, the pod in the user manager of haskoin-store,
+# its units, containers and images, and its volumes with --data; with the
+# last of them, lingering, and once no volume is left there, the home of
+# haskoin-store, /var/lib/haskoin-store, with the user and its lines of
+# /etc/subuid and /etc/subgid.
+set -euo pipefail
+
+# shellcheck source-path=SCRIPTDIR source=common.sh
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+
+usage() {
+  sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+system=false
+data=false
+packaged=false
+networks=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --system) system=true; shift ;;
+    --data) data=true; shift ;;
+    --packaged) packaged=true; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) networks+=("$1"); shift ;;
+  esac
+done
+[ ${#networks[@]} -gt 0 ] || die "name at least one network: $(all_networks | tr '\n' ' ')(see --help)"
+for net in "${networks[@]}"; do
+  read_network "$net"
+done
+set_mode "$system"
+
+# The layout before 3.0.0, as its own uninstaller removed it: everything
+# ran as haskoin-store, in its user manager, which lingering kept from boot.
+old_as() {
+  local id
+  id=$(id -u "$system_user")
+  runuser -u "$system_user" -- env XDG_RUNTIME_DIR="/run/user/$id" HOME="$old_home" \
+    sh -c 'cd / && exec "$@"' sh "$@"
+}
+old_kept=()
+remove_old_layout() {
+  local net d f units volume image uid left volumes
+  for net in "${networks[@]}"; do
+    for d in $old_wrapper_dirs; do
+      f=$d/haskoin-$net.service
+      if [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ] && grep -q 'systemctl --user' "$f"; then
+        echo "Removing the system unit haskoin-$net of the layout before 3.0.0"
+        systemctl disable --now "haskoin-$net.service" || true
+        # a package's file goes with its package; a checkout's here
+        if [ "$d" = /etc/systemd/system ]; then
+          rm "$f"
+        fi
+      fi
+    done
+  done
+  systemctl daemon-reload
+  if ! getent passwd "$system_user" > /dev/null || [ ! -d "$old_home" ] \
+    || [ "$(getent passwd "$system_user" | cut -d : -f 5)" != "$system_comment" ]; then
+    return 0
+  fi
+  uid=$(id -u "$system_user")
+  # its user manager, for its systemctl and its Podman, even with
+  # lingering already off
+  systemctl start "user@$uid.service"
+  for net in "${networks[@]}"; do
+    echo "Removing the pod haskoin-$net of the layout before 3.0.0"
+    units=$(old_as systemctl --user list-units --all --plain --no-legend "haskoin-$net-*" | awk '{ print $1 }')
+    if [ -n "$units" ]; then
+      # shellcheck disable=SC2086 # one unit a word
+      old_as systemctl --user stop $units
+    fi
+    for f in "$old_home/.config/containers/systemd/haskoin-$net".* \
+      "$old_home/.config/containers/systemd/haskoin-$net"-*; do
+      if [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ]; then
+        rm "$f"
+      elif [ -d "$f" ] && [ "$data" = true ]; then
+        rm -r "$f"
+      fi
+    done
+    old_as podman pod rm --ignore --force "haskoin-$net" > /dev/null
+    old_as podman rm --ignore --force "haskoin-$net-node" "haskoin-$net-valkey" "haskoin-$net-store" > /dev/null
+    for volume in "haskoin-$net-node" "haskoin-$net-store"; do
+      old_as podman volume exists "$volume" || continue
+      if [ "$data" = true ]; then
+        echo "  deleting the volume $volume of $old_home"
+        old_as podman volume rm "$volume" > /dev/null
+      else
+        old_kept+=("$volume (in $old_home)")
+      fi
+    done
+    for image in $(old_as podman images --quiet --filter "label=$label=$net" | sort -u); do
+      old_as podman image rm --force "$image" > /dev/null
+    done
+  done
+  old_as systemctl --user daemon-reload
+  left=false
+  for f in "$old_home"/.config/containers/systemd/haskoin-*.pod; do
+    if [ -f "$f" ]; then left=true; fi
+  done
+  [ "$left" = false ] || return 0
+  # With the last pod: lingering off; with no volume left either, the
+  # user, with its home and its sub-ids, which userdel removes (the install
+  # makes the user again, as a system account with no home).
+  volumes=$(old_as podman volume ls --quiet) || volumes="(Podman could not list them)"
+  echo "Turning lingering off for $system_user"
+  loginctl disable-linger "$system_user"
+  if [ -z "$volumes" ]; then
+    echo "Removing the user $system_user of the layout before 3.0.0, with $old_home"
+    systemctl stop "user@$uid.service"
+    loginctl terminate-user "$system_user" 2> /dev/null || true
+    # what is left outside its user manager, such as the pause process of
+    # its rootless Podman
+    pkill -KILL -u "$system_user" 2> /dev/null || true
+    for _ in $(seq 1 20); do
+      pgrep -u "$system_user" > /dev/null || break
+      sleep 0.5
+    done
+    userdel --remove "$system_user"
+    rm -rf "$old_home"
+  else
+    echo "$old_home stays, with the data of the layout before 3.0.0 (docs/containers.md," \
+      "\"The layout before 3.0.0\")."
+  fi
+}
+if [ "$system" = true ] && [ -n "$(old_layout)" ]; then
+  remove_old_layout
+fi
+
+# Step 1. Stopping the pod stops its containers, which are bound to it;
+# their services are stopped too, for a pod that never started. A unit
+# that systemd does not know is skipped.
+for net in "${networks[@]}"; do
+  echo "Removing the pod haskoin-$net"
+  units=$("${systemctl[@]}" list-units --all --plain --no-legend "haskoin-$net.service" "haskoin-$net-*" \
+    | awk '{ print $1 }')
+  if [ -n "$units" ]; then
+    # shellcheck disable=SC2086 # one unit a word
+    "${systemctl[@]}" stop $units
+  fi
+  for f in "$unit_dir/haskoin-$net".* "$unit_dir/haskoin-$net"-*; do
+    if [ -f "$f" ] && [ "$(head -n 1 "$f")" = "$marker" ]; then
+      rm "$f"
+    elif [ -d "$f" ]; then
+      # the drop-in of the user's ids is the installer's, the others the
+      # administrator's
+      if [ -f "$f/user.conf" ] && [ "$(head -n 1 "$f/user.conf")" = "$marker" ]; then
+        rm "$f/user.conf"
+        rmdir --ignore-fail-on-non-empty "$f"
+      fi
+      if [ -d "$f" ] && [ "$data" = true ]; then
+        echo "  removing the drop-in folder $f"
+        rm -r "$f"
+      fi
+    fi
+  done
+  rm -rf "$state/package-$net"
+done
+"${systemctl[@]}" daemon-reload
+"${systemctl[@]}" reset-failed "haskoin-*" 2> /dev/null || true
+
+# Steps 2 and 3.
+kept=()
+for net in "${networks[@]}"; do
+  "${pm[@]}" pod rm --ignore --force "haskoin-$net" > /dev/null
+  "${pm[@]}" rm --ignore --force "haskoin-$net-node" "haskoin-$net-valkey" "haskoin-$net-store" > /dev/null
+  for volume in "haskoin-$net-node" "haskoin-$net-store"; do
+    "${pm[@]}" volume exists "$volume" || continue
+    if [ "$data" = true ]; then
+      echo "  deleting the volume $volume"
+      "${pm[@]}" volume rm "$volume" > /dev/null
+    else
+      kept+=("$volume")
+    fi
+  done
+done
+
+# The images of the networks named, under every tag and none, and the link
+# to each that a build with the machine's Nix keeps (install --host-nix).
+for net in "${networks[@]}"; do
+  rm -f "$state/image-$net"
+  for image in $("${pm[@]}" images --quiet --filter "label=$label=$net" | sort -u); do
+    echo "  removing the image $(image_of "$net") ($image)"
+    "${pm[@]}" image rm --force "$image" > /dev/null
+  done
+done
+
+# The pods of the mode that stay: those of the installer, and for
+# --system those of the pod packages too, but for those named.
+others() {
+  local net
+  {
+    installed_networks
+    if [ "$system" = true ]; then
+      unit_dir=$package_unit_dir installed_networks
+    fi
+  } | while read -r net; do
+    case " ${networks[*]} " in
+      *" $net "*) ;;
+      *) echo "$net" ;;
+    esac
+  done
+}
+
+# With the last pod, what the installer made for its builds goes: the
+# image of Nix and its volume, if they were not there before, in the
+# Podman of the user who built, and the folder where it noted them.
+if [ -z "$(others)" ]; then
+  if [ -f "$state/made" ]; then
+    while read -r kind name user; do
+      maker=(podman)
+      if [ -n "${user:-}" ]; then
+        getent passwd "$user" > /dev/null || continue
+        builder_user=$user
+        maker=(as_builder podman)
+      fi
+      case $kind in
+        image)
+          if "${maker[@]}" image exists "$name"; then
+            echo "  removing the image of Nix, $name${user:+, of $user}"
+            "${maker[@]}" image rm "$name" > /dev/null || echo "  $name is still used: it stays"
+          fi
+          ;;
+        volume)
+          if "${maker[@]}" volume exists "$name"; then
+            echo "  removing the volume $name${user:+ of $user}, the store of Nix and every build in it"
+            "${maker[@]}" volume rm "$name" > /dev/null || echo "  $name is still used: it stays"
+          fi
+          ;;
+      esac
+    done < "$state/made"
+  fi
+  rm -rf "$state"
+fi
+
+if [ ${#kept[@]} -gt 0 ] || [ ${#old_kept[@]} -gt 0 ]; then
+  echo
+  if [ "$packaged" = true ]; then
+    echo "The data stays: ${kept[*]}. To delete it for good, purge the package (apt purge"
+    echo "haskoin-store-pod-${networks[0]}); where there is no purge (dnf), with haskoin-store-pod-common"
+    echo "installed (dnf install haskoin-store-pod-common, if dnf removed it):"
+    echo "  sudo $0 --system --data ${networks[*]}"
+  elif [ "$system" = true ]; then
+    echo "The data stays: ${kept[*]}${old_kept[*]:+ ${old_kept[*]}}. To delete it for good:"
+    echo "  sudo $0 --system --data ${networks[*]}"
+  else
+    echo "The data stays: ${kept[*]}. To delete it for good:"
+    echo "  $0 --data ${networks[*]}"
+    echo "or: podman volume rm ${kept[*]}"
+  fi
+fi
+
+# The system user, once no pod needs it and no volume of a pod holds its
+# files. A list that fails counts as data left. The user of the layout
+# before 3.0.0 is the same account, kept while its old home holds data.
+if [ "$system" = true ] && [ -z "$(others)" ] && getent passwd "$system_user" > /dev/null \
+  && [ "$(getent passwd "$system_user" | cut -d : -f 5)" = "$system_comment" ] && [ ! -d "$old_home" ]; then
+  volumes=$("${pm[@]}" volume ls --quiet) || volumes="(Podman could not list them)"
+  volumes=$(grep -E -v '^haskoin-nix$' <<< "$volumes" | grep -E '^haskoin-|^\(' || true)
+  if [ -z "$volumes" ]; then
+    echo "Removing the system user $system_user"
+    userdel "$system_user"
+  else
+    echo "The system user $system_user stays, as the owner of the data that stays."
+  fi
+fi

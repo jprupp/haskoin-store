@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Stand-in of packaging/build for release.d/packages/test: it takes the
+# options of the real one, asks the real packaging/version of the copy for
+# the version, as the real one does, and lays out the packages of a few
+# bytes made for that version ($STANDIN/tiny-VERSION) in the work folder.
+set -euo pipefail
+
+echo "build $*" >> "$STANDIN/calls"
+work="" release=() images=""
+while (($#)); do
+  case $1 in
+    --work) work=$2; shift 2 ;;
+    --cache) [ -d "$2" ] || exit 2; shift 2 ;;
+    --release) release=(--release "$2"); shift 2 ;;
+    --pod-images) images=$2; shift 2 ;;
+    all) shift ;;
+    *) exit 2 ;;
+  esac
+done
+[ -f "$images/haskoin-pod-btcreg.tar.xz" ] || exit 3
+version=$("$(dirname "$0")/version" "${release[@]}")
+[ -d "$STANDIN/tiny-$version" ] || { echo "no packages for version $version" >&2; exit 4; }
+mkdir -p "$work"
+cp -R "$STANDIN/tiny-$version/packages" "$work/"

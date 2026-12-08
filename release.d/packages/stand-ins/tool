@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stand-in of a tool of the deep tests that this machine lacks, for
+# release.d/packages/test: the stand-in of scripts/release-tests runs
+# nothing, and release.d/packages/tests only looks for the command.
+exit 0

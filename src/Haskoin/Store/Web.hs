@@ -333,6 +333,7 @@ import System.Timeout (timeout)
 import Haskoin.Store.Web.Addresses
 import Haskoin.Store.Web.Binfo
 import Haskoin.Store.Web.Blocks
+import Haskoin.Store.Web.Certificates (newPriceSession)
 import Haskoin.Store.Fleet.Proofs (proofValue)
 import Haskoin.Store.Web.Config (Feeds (..), Reads (..), WebConfig (..), laggingBlocks)
 import Haskoin.Store.Web.Health
@@ -448,7 +449,14 @@ withWebApplication :: WebConfig -> (Warp.Settings -> Application -> IO a) -> IO 
 withWebApplication config serve = do
   ticker <- newTVarIO HashMap.empty
   metrics <- mapM createMetrics config.stats
-  session <- Wreq.Session.newAPISession
+  -- the HTTP client of the prices of Blockchain.info, the only requests
+  -- of the store to the outside, and the authorities it trusts
+  -- ("Haskoin.Store.Web.Certificates"); a store without the prices asks
+  -- for none, and logs nothing of them
+  session <-
+    if config.noBlockchainInfo
+      then Wreq.Session.newAPISession
+      else newPriceSession config.logger
   -- the one thing a handler may do with the node: give it a transaction
   let toNode tx = maybe (return Publish.Unavailable) (\rpc -> sendNode config.logger rpc tx) config.nodeRpc
   -- when the newest transaction entered the pool, in seconds, as the

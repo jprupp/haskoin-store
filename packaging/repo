@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# packaging/repo: put the packages that packaging/build made into the signed
+# repositories of packages.haskoin.com, in a folder laid out as the server
+# serves it (docs/packaging.md, "The repositories"):
+#
+#   packaging/repo --key FILE --out DIR [options]
+#   packaging/repo --key FILE --check-key [--other-key]
+#
+#   --key FILE        the secret key that signs, an armored export (gpg
+#                     --export-secret-keys --armor), with no passphrase;
+#                     read from inside the containers, never copied to disk
+#   --out DIR         the repositories: debian/, ubuntu/, fedora/, keys/.
+#                     What DIR holds already is kept: a later run adds its
+#                     packages beside the earlier ones and writes the
+#                     indexes again, so that clients of an earlier
+#                     publication still find their files
+#   --work DIR        the folder of packaging/build (default
+#                     $HASKOIN_PACKAGES_WORK, or ~/.cache/haskoin-packages):
+#                     its packages/TARGET folders are published
+#   --url URL         the address the repositories are served at (default
+#                     https://packages.haskoin.com), written in the files of
+#                     keys/; another one only for tests
+#   --install-script FILE
+#                     also publish FILE, the stamped copy of
+#                     containers/pod/setup (setup --stamp), as DIR/install.sh,
+#                     with its detached, armored signature by the same key,
+#                     DIR/install.sh.asc (docs/packaging.md, "Publishing the
+#                     script")
+#   --other-key       sign with a key that is not packaging/haskoin-store.asc,
+#                     for tests: otherwise refused
+#   --check-key       only see that the key is the published one (or any,
+#                     with --other-key) and signs, with no passphrase, in a
+#                     container whose files are all in memory; nothing is
+#                     written (release.d/packages/ready)
+#
+# A package file is published once, under a name that never changes: one
+# that DIR has already, with other content, stops the run (build it again
+# with another --revision). The tools (apt-ftparchive, createrepo_c,
+# rpmsign, gpg) run in containers of Debian and Fedora; the secret key is
+# imported into a GnuPG home in memory (a tmpfs of the container), which
+# goes, with any agent, when the container ends, however it ends.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=${HASKOIN_PACKAGES_WORK:-$HOME/.cache/haskoin-packages}
+key=""
+out=""
+url=https://packages.haskoin.com
+other_key=false
+install_script=""
+check_key=false
+
+die() {
+  echo "packaging/repo: $*" >&2
+  exit 1
+}
+
+while (($#)); do
+  case $1 in
+    --key) key=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    --work) work=$2; shift 2 ;;
+    --url) url=${2%/}; shift 2 ;;
+    --install-script) install_script=$2; shift 2 ;;
+    --other-key) other_key=true; shift ;;
+    --check-key) check_key=true; shift ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+[[ -n $key && -f $key && -r $key ]] || die "--key FILE: the armored secret key, a file that can be read"
+key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
+if $check_key; then
+  podman run --rm --security-opt label=disable --memory 512m --network none \
+    --tmpfs /gnupg:rw,size=16m,mode=0700 -e GNUPGHOME=/gnupg --tmpfs /out:rw,size=1m \
+    -v "$key:/key.asc:ro" -v "$here/haskoin-store.asc:/published.asc:ro" \
+    -v "$here/in-container:/in-container:ro" -e OTHER_KEY="$other_key" \
+    docker.io/library/fedora:45 /in-container/key-check
+  exit
+fi
+[[ -n $out ]] || die "--out DIR: where the repositories go"
+[[ -d $work/packages ]] || die "$work/packages: nothing built (packaging/build)"
+if [[ -n $install_script ]]; then
+  [[ -f $install_script ]] || die "--install-script $install_script: no such file"
+  # the stamp of containers/pod/setup --stamp: the commit whose source it installs
+  grep -qE '^release_commit=[0-9a-f]{40}$' "$install_script" ||
+    die "--install-script $install_script: not stamped (containers/pod/setup --stamp FILE)"
+  install_script=$(cd "$(dirname "$install_script")" && pwd)/$(basename "$install_script")
+fi
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+# The targets whose packages are built, with their lines of
+# packaging/targets, passed to the containers
+table=$(grep -v '^#' "$here/targets" | grep . | while read -r t rest; do
+  # an `if`: a line whose test fails must not end the loop, and the script, with a failure
+  if [[ -d $work/packages/$t ]]; then
+    echo "$t $rest"
+  fi
+done)
+[[ -n $table ]] || die "$work/packages holds no target of packaging/targets"
+
+# run IMAGE SCRIPT [podman options]: a script of in-container/ with the
+# key, the packages and the output, and a GnuPG home in memory
+run() {
+  local image=$1 script=$2
+  shift 2
+  podman run --rm --security-opt label=disable --memory 2g \
+    --tmpfs /gnupg:rw,size=16m,mode=0700 -e GNUPGHOME=/gnupg \
+    -v "$key:/key.asc:ro" -v "$here/haskoin-store.asc:/published.asc:ro" \
+    -v "$work/packages:/packages:ro" -v "$out:/out" -v "$here/in-container:/in-container:ro" \
+    -e TABLE="$table" -e URL="$url" -e OTHER_KEY="$other_key" \
+    "$@" "$image" "/in-container/$script"
+}
+
+if grep -q ' fedora ' <<< " $table"; then
+  run docker.io/library/fedora:45 repo-dnf
+fi
+if grep -qE ' (debian|ubuntu) ' <<< " $table"; then
+  # the keys and the files of the sources last, once the indexes are signed
+  run docker.io/library/debian:trixie repo-apt
+fi
+if [[ -n $install_script ]]; then
+  run docker.io/library/fedora:45 sign-script -v "$install_script:/script:ro"
+fi
+echo "packaging/repo: $out holds $(find "$out" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tr '\n' ' ')"

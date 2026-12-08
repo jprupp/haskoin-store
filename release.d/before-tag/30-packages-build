@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Before the tag: the images of the pods, the packages and the Nix cache of
+# the release, built and kept for the deep tests, which install those
+# packages, and for the hooks after the upload (release.d/packages/build).
+exec "$(dirname "$0")/../packages/build"

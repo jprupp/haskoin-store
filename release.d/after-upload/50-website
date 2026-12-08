@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Once Hackage has the release: the page of the service says what the release
+# made true (release.d/website/update).
+exec "$(dirname "$0")/../website/update"

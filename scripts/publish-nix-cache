@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# Writes the binary cache of a release: the folder of files that
+# https://packages.haskoin.com/nix serves (containers/pod/nix-cache), from
+# which containers/pod/install downloads the packages of the pods' images
+# rather than compiling them. The maintainer runs it at a release, from the
+# checkout of the release's tag, then uploads the folder, a separate step:
+# this script uploads nothing.
+#
+#   scripts/publish-nix-cache --key FILE --out DIR [--published URL|none] [--nix-option NAME VALUE]...
+#
+#   --key FILE   the secret key that signs the cache, made by nix key
+#                generate-secret; its path alone is given to Nix, in the
+#                builder, which reads it there. Its public half must be the
+#                key of containers/pod/nix-cache for the installer to trust
+#                the files; the script says so if it is not.
+#   --out DIR    the folder of the cache: new, empty, or a cache that this
+#                script wrote before, to which it adds the paths that it
+#                lacks (the paths of older releases stay, for their
+#                installs)
+#   --published URL|none
+#                the cache as it is served, which the script reads and never
+#                writes: the paths that it already serves are not written
+#                again, so that a .narinfo, once served, never changes
+#                (the server lets clients keep one for a day). By default
+#                the url of containers/pod/nix-cache; none for a cache of
+#                one's own that nothing serves yet. A cache that does not
+#                answer stops the script.
+#   --nix-option NAME VALUE
+#                a setting of Nix for the build, as for the installer
+#
+# What it does, in order:
+#
+#   1. Builds the images of all six networks, as the installer builds them:
+#      the same copy of the checkout's files, the same container of the
+#      pinned image of Nix with the same settings, and the same volume,
+#      haskoin-nix, as its store. The cache is left out (install
+#      --no-cache): what is not on cache.nixos.org is compiled, most of an
+#      hour on a store with nothing built. Building in the installer's own
+#      builder gives the installer's store paths by construction
+#      (docs/containers.md, "The binary cache", says how that was checked
+#      against another version of Nix too).
+#   2. Takes the closure of the six images, with the outputs of the imports
+#      from derivations that the evaluation of the flake builds (the .nix
+#      files that cabal2nix writes for the Haskell packages of the flake),
+#      so that an install from the cache builds nothing at all.
+#   3. Asks cache.nixos.org which of those paths it serves, and keeps the
+#      others: the store, its Haskell libraries, the nodes, the images'
+#      small files. Asking is exact; the signatures of the paths would not
+#      be: a path that the build compiled has none, even where
+#      cache.nixos.org serves it. Of those, it keeps the paths that the
+#      published cache (--published) does not serve yet.
+#   4. Writes nix-cache-info, with priority 41, just after cache.nixos.org
+#      (40), so that Nix asks the official cache first, unless the folder
+#      has one; then a .narinfo file for each path kept that the folder
+#      lacks, signed with the key, and its archive in nar/, compressed with
+#      zstd. The folder then holds what a client reads under the cache's
+#      url, and nothing else: nix-cache-info, the .narinfo files, nar/.
+#      An upload copies the archives first, the .narinfo files next, and
+#      nix-cache-info last, and deletes nothing.
+#   5. Checks the signature of every path written with the key's public
+#      half, and prints the size of the folder and its count of paths.
+#
+# It needs Podman, as the installer does, and nothing of Nix on the machine.
+set -euo pipefail
+
+usage() {
+  sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+# What runs in the builder: steps 1 to 5, the networks as arguments, the
+# source at /src, the key at /run/cache-key, the folder of the cache at
+# /out.
+in_builder() {
+  local net drv path info url dir installables=() roots=() closure=() ours=() dropped=() pub count
+  for net in "$@"; do
+    installables+=("path:/src#pod-$net")
+  done
+  # 1. The build. The imports from derivations are traced as warnings,
+  # kept in a log as Nix's output goes on to the terminal.
+  {
+    nix build --no-link --print-out-paths --no-write-lock-file --no-eval-cache \
+      --option trace-import-from-derivation true "${installables[@]}" > /tmp/images
+  } 2>&1 | tee /tmp/build.log >&2
+  echo
+  mapfile -t roots < /tmp/images
+  echo "The images:"
+  printf '  %s\n' "${roots[@]}"
+  # 2. The closure, with the outputs of the imports. (The image of Nix has
+  # grep and cut, and neither sed nor awk.)
+  while read -r drv; do
+    roots+=("$(nix-store --query --outputs "${drv%^out}")")
+  done < <(grep -o "built '/nix/store/[^']*\.drv^out' during evaluation" /tmp/build.log | cut -d "'" -f 2 | sort -u)
+  echo "$((${#roots[@]} - $#)) imports from derivations"
+  mapfile -t closure < <(nix-store --query --requisites "${roots[@]}" | sort -u)
+  # 3. What cache.nixos.org does not serve, and what it does.
+  mapfile -t ours < <(nix-store --store https://cache.nixos.org --check-validity --print-invalid "${closure[@]}")
+  echo "${#closure[@]} paths in the closure, of which ${#ours[@]} are not on cache.nixos.org"
+  if [ "$PUBLISHED" != none ] && [ ${#ours[@]} -gt 0 ]; then
+    mapfile -t ours < <(nix-store --store "$PUBLISHED" --check-validity --print-invalid "${ours[@]}")
+    echo "of which ${#ours[@]} are not served by $PUBLISHED"
+  fi
+  # 4. The cache. A binary cache takes a path only once it holds every path
+  # that it refers to, so the whole closure is written, and then the paths
+  # of cache.nixos.org are taken out again: each .narinfo, and its archive
+  # unless another .narinfo names the same.
+  declare -A kept before
+  for path in "${ours[@]}"; do
+    kept[$path]=1
+  done
+  # what the folder held before: never taken out
+  for info in /out/*.narinfo; do
+    if [ -f "$info" ]; then
+      before[$info]=1
+    fi
+  done
+  if [ ! -f /out/nix-cache-info ]; then
+    printf '%s\n' "StoreDir: /nix/store" "WantMassQuery: 1" "Priority: 41" > /out/nix-cache-info
+  fi
+  if [ ${#ours[@]} -gt 0 ]; then
+    nix copy --to "file:///out?compression=zstd&parallel-compression=true&secret-key=/run/cache-key" "${roots[@]}"
+  fi
+  dropped=()
+  for path in "${closure[@]}"; do
+    [ -z "${kept[$path]:-}" ] || continue
+    info=/out/$(basename "$path" | cut -c 1-32).narinfo
+    [ -f "$info" ] && [ -z "${before[$info]:-}" ] || continue
+    dropped+=("$(grep '^URL: ' "$info" | cut -d ' ' -f 2)")
+    rm "$info"
+  done
+  for url in "${dropped[@]}"; do
+    grep -q -x -F "URL: $url" /out/*.narinfo 2> /dev/null || rm -f "/out/$url"
+  done
+  # 5. Every path kept signed with the key.
+  pub=$(nix key convert-secret-to-public < /run/cache-key)
+  if [ ${#ours[@]} -gt 0 ]; then
+    nix store verify --store file:///out --no-contents --sigs-needed 1 \
+      --option trusted-public-keys "$pub" "${ours[@]}"
+  fi
+  # the folders of Nix's own that no client reads (log/, build-trace-v2/,
+  # which each opening of the folder by Nix makes again), empty: rmdir
+  # fails, and stops the script, on one that is not
+  for dir in /out/*/; do
+    [ "$dir" = /out/nar/ ] || rmdir "$dir"
+  done
+  count=$(find /out -maxdepth 1 -name '*.narinfo' | wc -l)
+  echo
+  echo "The cache: $count paths, $(du -sh /out | cut -f 1) ($(du -sb /out | cut -f 1) bytes)"
+  echo "Signed with the key $pub"
+  if [ "$pub" != "$PINNED_KEY" ]; then
+    echo "which is not the key of containers/pod/nix-cache, $PINNED_KEY:"
+    echo "the installer trusts these files only if it is given this key (--nix-option)."
+  fi
+}
+
+if [ "${1:-}" = --in-builder ]; then
+  shift
+  in_builder "$@"
+  exit 0
+fi
+
+repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=../containers/pod/common.sh
+. "$repo/containers/pod/common.sh"
+
+key=""
+out=""
+published=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --key)
+      [ $# -ge 2 ] || die "--key takes a file"
+      key=$2
+      shift 2
+      ;;
+    --out)
+      [ $# -ge 2 ] || die "--out takes a folder"
+      out=$2
+      shift 2
+      ;;
+    --published)
+      [ $# -ge 2 ] || die "--published takes a url, or none"
+      published=$2
+      shift 2
+      ;;
+    --nix-option)
+      [ $# -ge 3 ] || die "--nix-option takes a name and a value"
+      nix_options+="$2 = $3
+"
+      shift 3
+      ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument $1 (see --help)" ;;
+  esac
+done
+[ -n "$key" ] && [ -n "$out" ] || die "give --key FILE and --out DIR (see --help)"
+[ -f "$key" ] && [ -r "$key" ] || die "cannot read the key file $key"
+key=$(readlink -f "$key")
+mkdir -p "$out"
+out=$(readlink -f "$out")
+if [ -n "$(ls -A "$out")" ] && [ ! -f "$out/nix-cache-info" ]; then
+  die "$out holds files but no nix-cache-info: name a new folder, or a cache that this script wrote"
+fi
+
+set_mode false
+# the build takes nothing from a cache of ours, the one that it writes
+# among them
+use_cache=false
+config=$(nix_config)
+read_cache
+published=${published:-$cache_url}
+
+cache=${XDG_CACHE_HOME:-$HOME/.cache}
+mkdir -p "$cache"
+work=$(mktemp -d "$cache/publish-nix-cache.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+copy_source "$repo" "$work/src"
+tty=()
+if [ -t 0 ] && [ -t 1 ]; then
+  tty=(--tty)
+fi
+version=$(sed -n 's/^version: *//p' "$repo/package.yaml")
+mapfile -t networks < <(all_networks)
+echo "Writing the binary cache of release $version into $out, for ${networks[*]}"
+in_nix "${tty[@]}" "${sandbox_options[@]}" \
+  --volume "$work/src:/src:ro" \
+  --volume "$key:/run/cache-key:ro" \
+  --volume "$out:/out" \
+  --workdir /src \
+  --env NIX_CONFIG="$config" \
+  --env PINNED_KEY="$cache_key" \
+  --env PUBLISHED="$published" \
+  -- bash /src/scripts/publish-nix-cache --in-builder "${networks[@]}"

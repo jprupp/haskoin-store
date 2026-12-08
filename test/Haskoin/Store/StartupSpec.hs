@@ -7,17 +7,37 @@
 -- Portability : POSIX
 --
 -- What the store refuses of a Redis at its start, by the text of its
--- @INFO memory@ ('Haskoin.Store.Startup.evictionProblem').
+-- @INFO memory@ ('Haskoin.Store.Startup.evictionProblem'), how it reads
+-- and shows the URL of a Redis ('Haskoin.Store.Startup.redisConnectInfo',
+-- 'Haskoin.Store.Startup.shownRedisUrl'), and that SIGTERM stops the
+-- program as an interrupt does ('Haskoin.Store.Startup.stopOnTerminate').
 module Haskoin.Store.StartupSpec (spec) where
 
+import Control.Concurrent (threadDelay)
+import Control.Exception (AsyncException (UserInterrupt), bracket, try)
 import Data.ByteString.Char8 qualified as C
 import Data.Either (isLeft)
 import Data.Text qualified as T
-import Haskoin.Store.Startup (evictionProblem)
+import Database.Redis qualified as R
+import Haskoin.Store.Startup (evictionProblem, redisConnectInfo, shownRedisUrl, stopOnTerminate)
+import System.Posix.Signals (installHandler, raiseSignal, sigTERM)
 import Test.Hspec
 
 spec :: Spec
-spec =
+spec = do
+  evictionSpec
+  urlSpec
+  describe "SIGTERM" $
+    it "stops the program as an interrupt does, in the thread that asked for it" $ do
+      -- the signal is this process's own; the handler that was there comes
+      -- back whatever happens. Nothing is waited for: the exception ends
+      -- the delay, whose length only bounds a failure
+      let terminated = raiseSignal sigTERM >> threadDelay 30000000
+      stopped <- try (bracket stopOnTerminate (\old -> installHandler sigTERM old Nothing) (const terminated))
+      stopped `shouldBe` Left UserInterrupt
+
+evictionSpec :: Spec
+evictionSpec =
   describe "The eviction policy of a Redis" $ do
     it "is taken when it evicts nothing, or only keys with an expiry, which the store sets on none" $
       mapM_
@@ -36,3 +56,22 @@ spec =
     -- the text of INFO memory, with its lines ended as Redis ends them
     info m p =
       C.intercalate "\r\n" ["# Memory", "used_memory:1000", "maxmemory:" <> m, "maxmemory_policy:" <> p, ""]
+
+urlSpec :: Spec
+urlSpec =
+  describe "The URL of a Redis" $ do
+    it "takes a password with no user as the default user's, which hedis would send as user \"\"" $ do
+      -- AUTH "" PASSWORD is a wrong password to Valkey: a fleet whose
+      -- Valkey had requirepass did not start (docs/fleet.md)
+      let info = either error id (redisConnectInfo "redis://:secret@valkey.example:6380/2")
+      (info.connectAuth, info.connectUsername, info.connectDatabase) `shouldBe` (Just "secret", Nothing, 2)
+      info.connectAddr `shouldBe` R.ConnectAddrHostPort "valkey.example" 6380
+    it "keeps a user that the URL names" $ do
+      let info = either error id (redisConnectInfo "redis://store:secret@valkey.example:6379")
+      (info.connectAuth, info.connectUsername) `shouldBe` (Just "secret", Just "store")
+    it "shows no password in a message" $ do
+      shownRedisUrl "redis://:secret@10.0.0.1:6379/1" `shouldBe` "redis://:***@10.0.0.1:6379/1"
+      shownRedisUrl "redis://store:secret@10.0.0.1:6379" `shouldBe` "redis://store:***@10.0.0.1:6379"
+      shownRedisUrl "redis://secret@10.0.0.1:6379" `shouldBe` "redis://***@10.0.0.1:6379"
+      shownRedisUrl "redis://10.0.0.1:6379/1" `shouldBe` "redis://10.0.0.1:6379/1"
+      shownRedisUrl "unix:/run/valkey/valkey.sock" `shouldBe` "unix:/run/valkey/valkey.sock"

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Build the .rpm files of the pod packages inside a container of a Fedora
+# target, as packaging/build runs it (docs/packaging.md, "The pod
+# packages"). It works as root of the container on what packaging/build
+# mounts:
+#
+#   /build/haskoin-store-VERSION.tar.gz   the source, from git archive of HEAD
+#   /images/                              haskoin-pod-NETWORK.tar.xz for every network
+#   /out                                  where the packages and the reports go
+#
+# and on the environment: VERSION, REVISION and POD_NETWORKS (the networks,
+# if not all).
+set -euo pipefail
+
+dnf install -y -q rpm-build rpmlint systemd-rpm-macros tar > /dev/null
+top=/build/rpmbuild
+mkdir -p "$top/SOURCES" "$top/SPECS"
+cp "/build/haskoin-store-$VERSION.tar.gz" "$top/SOURCES/"
+ln -s /images "$top/SOURCES/images"
+tar -xzf "/build/haskoin-store-$VERSION.tar.gz" -C /build
+src=/build/haskoin-store-$VERSION
+pod=$src/packaging/pod/rpm
+networks=${POD_NETWORKS:-$(awk '!/^#/ && NF { printf "%s ", $1 }' "$src/containers/pod/networks")}
+
+spec=$top/SPECS/haskoin-store-pod.spec
+sed -e "s|@VERSION@|$VERSION|" -e "s|@REVISION@|$REVISION|" -e "s|@NETWORKS@|$(echo $networks)|" \
+  "$pod/haskoin-store-pod.spec.in" > "$spec"
+for net in $networks; do
+  read -r chain flag api public < <(awk -v n="$net" '$1 == n { print $2, $3, $7, $8 }' "$src/containers/pod/networks")
+  case $chain in
+    btc) title=Bitcoin; node="Bitcoin Core" ;;
+    bch) title="Bitcoin Cash"; node="Bitcoin Cash Node" ;;
+  esac
+  if [ "$flag" != - ]; then title="$title ${flag#-}"; fi
+  if [ "$public" = no ]; then where=" of 127.0.0.1"; else where=""; fi
+  sed -e "s|@NET@|$net|g" -e "s|@TITLE@|$title|g" -e "s|@NODE@|$node|g" -e "s|@API@|$api|g" \
+    -e "s|@WHERE@|$where|g" "$pod/network.spec.in" >> "$spec"
+done
+
+cat >> "$spec" << EOF2
+
+%changelog
+* $(LC_ALL=C date -u '+%a %b %d %Y') JP Rupp <jprupp@protonmail.ch> - $VERSION-$REVISION
+- The pods of haskoin-store $VERSION.
+EOF2
+
+rpmbuild --define "_topdir $top" -bb "$spec"
+find "$top/RPMS" -name '*.rpm' -exec cp {} /out/ \;
+{
+  for f in "$top"/RPMS/*/*.rpm; do
+    rpm -qpi "$f"
+    rpm -qpl "$f"
+    rpm -qp --requires "$f"
+    rpm -qp --scripts "$f"
+  done
+} > /out/info.txt
+rpmlint "$top"/RPMS/*/*.rpm > /out/rpmlint.txt 2>&1 || true

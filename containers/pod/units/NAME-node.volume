@@ -1,0 +1,12 @@
+# The node's data directory: its block and undo files, the index of its
+# blocks, its coins and its index of coin statistics, its cookie. The
+# store reads the block files there, in place, and keeps no copy. Deleted,
+# the node downloads and checks the whole chain again, and the store,
+# whose database names places in these files, must be built again too.
+# containers/pod/uninstall keeps it unless it is given --data.
+
+[Unit]
+Description=haskoin-store on @TITLE@: the node's data
+
+[Volume]
+VolumeName=@NAME@-node

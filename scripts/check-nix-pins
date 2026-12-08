@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Check that the pins of the Nix flake agree with those of Stack.
+
+The store is built two ways: by Stack (stack.yaml, stack.yaml.lock), for
+development, the tests and the release build, and by Nix (flake.nix,
+flake.lock, nix/), for the image of the pod, the static build and
+`nix run .#test`.
+Each names the same dependencies in its own files, and nothing but this
+check keeps them in step. It compares:
+
+  1. the commits of haskoin-core, warpy and warpy-server: stack.yaml,
+     the URLs of flake.nix and flake.lock must name the same;
+  2. each Hackage version that flake.nix builds (`hackage "NAME" "VER"`)
+     with the version of Stack's plan (stack ls dependencies); one that
+     Stack does not use at all is reported, not refused (the tests of a
+     library that Nix runs may need it);
+  3. each Hackage extra-dep of stack.yaml with the version that Nix
+     builds: flake.nix's, or nixpkgs' own when flake.nix names none;
+  4. each Hackage revision that flake.nix applies (`revised "N" "HASH"`)
+     with the hash of the .cabal that stack.yaml.lock records;
+  5. the version of each node that the flake builds with that of its
+     Containerfile in containers/, which the tests and the pod run.
+
+It needs stack and nix on the PATH, and the network the first time Nix
+reads nixpkgs. It exits 0 when everything agrees, 1 with a line for each
+difference, and 2 when it cannot check. Run it after changing a pin on
+either side (docs/nix.md, "Pins in two places"); CI does not run it.
+
+    scripts/check-nix-pins
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+GIT_INPUTS = ["haskoin-core", "warpy", "warpy-server"]
+
+
+def cannot(message):
+    print(f"check-nix-pins: cannot check: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def read(name):
+    return (REPO / name).read_text()
+
+
+def stack_commits(stack_yaml):
+    """The commit of each git extra-dep of stack.yaml, by repository name."""
+    commits = {}
+    for repo, commit in re.findall(
+        r"(?:github:\s*jprupp/|git:\s*https://github\.com/jprupp/)([\w-]+?)(?:\.git)?\s*\n\s*commit:\s*([0-9a-f]{40})",
+        stack_yaml,
+    ):
+        commits[repo] = commit
+    return commits
+
+
+def stack_extra_deps(stack_yaml):
+    """The Hackage extra-deps of stack.yaml: NAME-VERSION, by name."""
+    deps = {}
+    for line in stack_yaml.splitlines():
+        m = re.match(r"^\s*-\s+([A-Za-z][\w-]*?)-(\d+(?:\.\d+)*)\s*$", line)
+        if m:
+            deps[m.group(1)] = m.group(2)
+    return deps
+
+
+def lock_cabal_hashes(stack_lock):
+    """The SHA-256 of the .cabal of each Hackage package of stack.yaml.lock."""
+    return {
+        name: digest
+        for name, digest in re.findall(
+            r"hackage:\s*([A-Za-z][\w-]*?)-\d+(?:\.\d+)*@sha256:([0-9a-f]{64})", stack_lock
+        )
+    }
+
+
+def stack_plan():
+    """Stack's version of every package of the build plan, tests included."""
+    out = subprocess.run(
+        # read-only: the check writes no stack.yaml.lock of its own
+        ["stack", "--lock-file", "read-only", "ls", "dependencies", "--test", "--bench", "--separator", " "],
+        cwd=REPO, capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        cannot("stack ls dependencies failed:\n" + out.stderr)
+    return dict(line.split(" ", 1) for line in out.stdout.splitlines() if " " in line)
+
+
+def nixpkgs_versions(rev, nar_hash, names):
+    """nixpkgs' version of each Haskell package named, at the locked commit."""
+    if not names:
+        return {}
+    ref = f"github:NixOS/nixpkgs/{rev}?narHash={nar_hash}"
+    attrs = " ".join(f'"{n}" = hs."{n}".version or null;' for n in names)
+    expr = f'let hs = (builtins.getFlake "{ref}").legacyPackages.x86_64-linux.haskellPackages; in {{ {attrs} }}'
+    out = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr], capture_output=True, text=True
+    )
+    if out.returncode != 0:
+        cannot("nix eval of nixpkgs failed:\n" + out.stderr)
+    return json.loads(out.stdout)
+
+
+def main():
+    for tool in ["stack", "nix"]:
+        if shutil.which(tool) is None:
+            cannot(f"{tool} is not on the PATH")
+    stack_yaml = read("stack.yaml")
+    stack_lock = read("stack.yaml.lock")
+    flake = read("flake.nix")
+    lock = json.loads(read("flake.lock"))["nodes"]
+    problems = []
+    notes = []
+
+    # 1. the commits of the owner's libraries
+    commits = stack_commits(stack_yaml)
+    for name in GIT_INPUTS:
+        in_stack = commits.get(name)
+        m = re.search(rf'url = "github:jprupp/{name}/([0-9a-f]{{40}})"', flake)
+        in_flake = m.group(1) if m else None
+        in_lock = lock.get(name, {}).get("locked", {}).get("rev")
+        if not (in_stack and in_stack == in_flake == in_lock):
+            problems.append(
+                f"{name}: stack.yaml has {in_stack}, flake.nix {in_flake}, flake.lock {in_lock} "
+                f"(nix flake update {name} after changing flake.nix)"
+            )
+
+    # 2. what flake.nix builds from Hackage, against Stack's plan
+    built = dict(re.findall(r'hackage\s+"([\w-]+)"\s+"([\d.]+)"', flake))
+    plan = stack_plan()
+    for name, version in sorted(built.items()):
+        if name not in plan:
+            notes.append(f"{name} {version}: built by Nix only (Stack's plan does not have it)")
+        elif plan[name] != version:
+            problems.append(f"{name}: Stack builds {plan[name]}, flake.nix {version}")
+
+    # 3. the extra-deps of stack.yaml, against what Nix builds
+    extra = stack_extra_deps(stack_yaml)
+    unnamed = sorted(n for n in extra if n not in built)
+    nixpkgs = lock["nixpkgs"]["locked"]
+    theirs = nixpkgs_versions(nixpkgs["rev"], nixpkgs["narHash"], unnamed)
+    for name in unnamed:
+        if theirs.get(name) != extra[name]:
+            problems.append(
+                f"{name}: stack.yaml pins {extra[name]}, and Nix builds nixpkgs' {theirs.get(name)} "
+                f"(flake.nix names none)"
+            )
+
+    # 4. the revisions of Hackage, against stack.yaml.lock
+    hashes = lock_cabal_hashes(stack_lock)
+    for revision, digest, name in re.findall(
+        r'revised\s+"(\d+)"\s+"([0-9a-f]{64})"\s*\(\s*hackage\s+"([\w-]+)"', flake
+    ):
+        if name not in hashes:
+            notes.append(f"{name}: revision {revision} applied by Nix only (stack.yaml.lock does not have it)")
+        elif hashes[name] != digest:
+            problems.append(f"{name}: revision {revision} of flake.nix is .cabal {digest}, "
+                            f"stack.yaml.lock records {hashes[name]}")
+
+    # 5. the nodes, against their Containerfiles
+    def containerfile(node):
+        m = re.search(r"^ARG VERSION=(\S+)", read(f"containers/{node}/Containerfile"), re.M)
+        return m.group(1) if m else None
+
+    m = re.search(r'bitcoindPin = \{\s*version = "([^"]+)"', flake)
+    core = m.group(1) if m else None
+    if core != containerfile("bitcoin-core"):
+        problems.append(f"Bitcoin Core: flake.nix builds {core}, "
+                        f"containers/bitcoin-core/Containerfile pins {containerfile('bitcoin-core')}")
+    m = re.search(r'version = "([^"]+)"', read("nix/bitcoin-cash-node.nix"))
+    bchn = m.group(1) if m else None
+    if bchn != containerfile("bitcoin-cash-node"):
+        problems.append(f"Bitcoin Cash Node: nix/bitcoin-cash-node.nix builds {bchn}, "
+                        f"containers/bitcoin-cash-node/Containerfile pins {containerfile('bitcoin-cash-node')}")
+
+    for note in notes:
+        print(f"note: {note}")
+    if problems:
+        print("The pins of Stack and Nix differ:", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        sys.exit(1)
+    print("The pins of Stack and Nix agree.")
+
+
+if __name__ == "__main__":
+    main()

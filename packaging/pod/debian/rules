@@ -1,0 +1,34 @@
+#!/usr/bin/make -f
+# The pod packages (docs/packaging.md, "The pod packages"): nothing is
+# compiled. packaging/pod/stage lays out each package's files; IMAGES is the
+# folder of the images that containers/pod/archive wrote, which
+# packaging/in-container/build-pod-deb mounts.
+
+# every network of the table, or those of POD_NETWORKS (a test's build)
+NETWORKS := $(or $(POD_NETWORKS),$(shell awk '!/^\#/ && NF { print $$1 }' containers/pod/networks))
+
+%:
+	dh $@
+
+override_dh_auto_build:
+
+override_dh_auto_install:
+	packaging/pod/stage common debian/haskoin-store-pod-common
+	set -e; for n in $(NETWORKS); do \
+	  packaging/pod/stage $$n debian/haskoin-store-pod-$$n $(IMAGES); \
+	done
+
+# the user, made by systemd-sysusers at the install of the common package:
+# debhelper runs dh_installsysusers by itself only from compat 14
+execute_before_dh_installtmpfiles:
+	dh_installsysusers
+
+# No unit of systemd's folders: the pod's services are Quadlet's, written
+# from /usr/share/containers/systemd at each daemon-reload, which
+# deb-systemd-helper cannot enable. The postinst starts the pod once its
+# image is in, and the prerm stops it (debian/*.postinst, *.prerm).
+override_dh_installsystemd:
+
+# the image is an archive of Podman, not a program to strip
+override_dh_strip:
+override_dh_dwz:

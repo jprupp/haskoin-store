@@ -189,7 +189,10 @@ filesShort processors limit open nodeFiles
 -- | Gives the system back every whole page that @malloc@ holds free, in
 -- a process of one arena: see the head of the module. With more arenas,
 -- the free end of each arena but the main one stays. With a C library other than the one of
--- GNU, it does nothing. @haskoin_store_give_back_free_memory@ of
+-- GNU it does nothing, and says nothing: musl, which the static build links (docs\/nix.md),
+-- has no @malloc_trim@. That build's @malloc@ is mimalloc, which gives back the pages it holds
+-- free on its own, a second or a few after they are freed.
+-- @haskoin_store_give_back_free_memory@ of
 -- @cbits\/haskoin_store_memory.h@; safe, as it walks every free block.
 foreign import ccall safe "haskoin_store_give_back_free_memory"
   giveBackFreeMemory :: IO ()

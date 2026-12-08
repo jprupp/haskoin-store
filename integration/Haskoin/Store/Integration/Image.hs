@@ -92,13 +92,14 @@ valkeyImage = built "haskoin-store-valkey" valkeyContainerfile
 -- "Haskoin.Store.IntegrationSpec"). It is the image of Valkey with @curl@
 -- added, run as root of its container, which is the user of the tests on
 -- the machine: so its first layers are those of 'valkeyImage', and the
--- base and the snapshot are named once, in the Containerfile. @openssl@
+-- base and the snapshot are named once, in the Containerfile, whose list
+-- of sources this step reads. @openssl@
 -- comes with the certificates of the base. No user builds it.
 toolsImage :: Image
 toolsImage =
   built "haskoin-store-test-tools" . (valkeyContainerfile <>) . C8.pack . unlines $
     [ "USER root",
-      "RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \\",
-      " && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} curl \\",
+      "RUN apt-get -o Acquire::Retries=8 update --error-on=any \\",
+      " && apt-get -o Acquire::Retries=8 install -y --no-install-recommends curl \\",
       " && rm -rf /var/lib/apt/lists/*"
     ]

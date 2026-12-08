@@ -1,0 +1,30 @@
+# The networks that containers/pod/install can install, one pod each, and
+# the values that differ between them: the one table of the pods. The
+# installer reads it for the units of each pod, and Nix reads it for the
+# files of each pod's image (nix/settings.nix). Everything else is the same
+# for all pods and lives in the templates of units/ and in nix/settings.nix.
+#
+#   network     the store's name of the network (NET); the pod is
+#               haskoin-NETWORK
+#   chain       btc runs Bitcoin Core, bch runs Bitcoin Cash Node
+#   flag        the node's flag for the network, or - for the main network
+#   peers       the node's peer-to-peer port, published; the node listens
+#               on it too, since it tells its peers where to reach it
+#   rpc         the host port of the node's JSON-RPC, on 127.0.0.1 only
+#   rpc-inside  the node's own RPC port inside the pod: the default of the
+#               node on that network, where the store looks for it
+#   api         the host port of the store's HTTP API (3000 inside the pod)
+#   public      yes: the peers' port and the store's are published on every
+#               interface; no: on 127.0.0.1 alone (regtest, a chain of this
+#               machine alone, which no other machine should reach)
+#
+# No two networks share a host port, so that all of them can run on one
+# machine at once (Haskoin.Store.QuadletSpec checks it).
+#
+# network  chain  flag       peers  rpc    rpc-inside  api   public
+btc        btc    -          8333   8332   8332        3000  yes
+bch        bch    -          8433   8432   8332        3001  yes
+btctest4   btc    -testnet4  48333  48332  48332       3002  yes
+bchtest4   bch    -testnet4  28333  28332  28332       3003  yes
+btcreg     btc    -regtest   18444  18443  18443       3004  no
+bchreg     bch    -regtest   18544  18543  18443       3005  no

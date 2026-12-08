@@ -29,24 +29,40 @@ ARG SNAPSHOT=20261101T000000Z
 
 FROM ${BASE} AS base
 ARG SNAPSHOT
-# The snapshot is served over HTTPS only: the certificates come first from
-# the regular archive, then again from the snapshot. The snapshot service
-# sometimes answers 503: apt tries each file again.
-RUN apt-get update --error-on=any \
- && apt-get install -y --no-install-recommends ca-certificates \
- && apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \
- && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} \
-    ca-certificates \
+# Every package comes from the snapshot and from nowhere else. The base
+# lists the live archive, whose indexes change under a build and at times
+# disagree with themselves for hours, and apt's own --snapshot reads the
+# live archive as well: so the list of sources is written again, to name
+# the snapshot alone. Its indexes are past their date, as a snapshot's
+# must be (Check-Valid-Until). The snapshot is served over HTTPS only and
+# the base has no certificates yet, so this one step does not check the
+# server's certificate: apt still checks Ubuntu's signatures, which are
+# what vouches for a package. Every later step checks both. The snapshot
+# service sometimes answers 503: apt tries each file again.
+RUN . /etc/os-release \
+ && printf '%s\n' \
+      "Types: deb" \
+      "URIs: https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}/" \
+      "Suites: ${VERSION_CODENAME} ${VERSION_CODENAME}-updates ${VERSION_CODENAME}-security" \
+      "Components: main universe" \
+      "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+      "Check-Valid-Until: no" \
+      > /etc/apt/sources.list.d/ubuntu.sources \
+ && apt-get -o Acquire::Retries=8 \
+      -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
+      update --error-on=any \
+ && apt-get -o Acquire::Retries=8 \
+      -o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false \
+      install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 # The download. It names no hash, so that a build that differs only in its
 # hash finds the archive in Podman's cache of layers.
 FROM base AS fetch
-ARG SNAPSHOT
 ARG TARGETARCH
 ARG VERSION
-RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \
- && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} curl \
+RUN apt-get -o Acquire::Retries=8 update --error-on=any \
+ && apt-get -o Acquire::Retries=8 install -y --no-install-recommends curl \
  && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     case "$TARGETARCH" in \
@@ -81,9 +97,8 @@ RUN set -eu; \
 # the one library that the daemon loads and the base lacks, libatomic.so.1
 # (checked with ldd).
 FROM base
-ARG SNAPSHOT
-RUN apt-get -o Acquire::Retries=8 update --error-on=any --snapshot ${SNAPSHOT} \
- && apt-get -o Acquire::Retries=8 install -y --no-install-recommends --snapshot ${SNAPSHOT} libatomic1 \
+RUN apt-get -o Acquire::Retries=8 update --error-on=any \
+ && apt-get -o Acquire::Retries=8 install -y --no-install-recommends libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=check /opt/node /opt/node
 ENV PATH=/opt/node/bin:$PATH

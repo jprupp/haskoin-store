@@ -1,0 +1,21 @@
+# nginx, the balancer in front of the three stores, with the file that Nix
+# wrote (examples/fleet-pod/image.nix; README, "The balancer"). It needs
+# no store to start: a store that is not up is passed over.
+
+[Unit]
+Description=haskoin-store toy fleet on @TITLE@: nginx
+
+[Container]
+ContainerName=@NAME@-nginx
+Image=@IMAGE@
+Pull=never
+Pod=@NAME@.pod
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+# -e: the log of the start, before the file is read, to the output too
+Exec=nginx -e stderr -c /etc/haskoin/nginx.conf
+
+[Service]
+Restart=always
+RestartSec=5s

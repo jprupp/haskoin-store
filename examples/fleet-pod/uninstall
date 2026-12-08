@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Removes the toy fleet of a network, data and all: its pod, its units,
+# its containers, its volumes (the node's chain and the stores'
+# databases), its image, and the image's link in the volume of Nix. The
+# volume haskoin-nix itself stays: the pod's builder shares it
+# (containers/pod/uninstall removes it, if its installer made it; or
+# podman volume rm haskoin-nix, when nothing else needs it).
+#
+#   examples/fleet-pod/uninstall btctest4|btcreg
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+# shellcheck source-path=SCRIPTDIR source=../../containers/pod/common.sh
+. "$here/../../containers/pod/common.sh"
+# shellcheck source-path=SCRIPTDIR source=fleet.sh
+. "$here/fleet.sh"
+
+case ${1:-} in
+  -h|--help) sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+esac
+[ $# -eq 1 ] || die "name one network: btctest4 or btcreg"
+net=$1
+fleet_network "$net"
+
+echo "Removing the toy fleet $name"
+units=$(systemctl --user list-units --all --plain --no-legend "$name-*" | awk '{ print $1 }')
+if [ -n "$units" ]; then
+  # shellcheck disable=SC2086 # one unit a word
+  systemctl --user stop $units
+fi
+fleet_units | while read -r f; do rm "$f"; done
+systemctl --user daemon-reload
+systemctl --user reset-failed "$name-*" 2> /dev/null || true
+
+podman pod rm --ignore --force "$name" > /dev/null
+for c in $(podman ps --all --format '{{.Names}}' --filter "name=^$name-"); do
+  podman rm --force "$c" > /dev/null
+done
+for v in $(podman volume ls --format '{{.Name}}' --filter "name=^$name-"); do
+  echo "  deleting the volume $v"
+  podman volume rm "$v" > /dev/null
+done
+for i in $(podman images --quiet --filter "label=$fleet_label=$net" | sort -u); do
+  echo "  removing the image $image ($i)"
+  podman image rm --force "$i" > /dev/null
+done
+if podman volume exists "$nix_volume"; then
+  in_nix --security-opt label=disable -- rm -f "/nix/var/haskoin-pod/image-fleet-$net"
+fi
+if [ -z "$(find "$unit_dir" -maxdepth 1 -name 'haskoin-fleet-*' 2> /dev/null)" ]; then
+  rm -rf "$state"
+fi

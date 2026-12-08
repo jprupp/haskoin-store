@@ -54,6 +54,7 @@ module Haskoin.Store.Startup
     -- * Redis
     connectRedis,
     redisConnectInfo,
+    shownRedisUrl,
     evictionProblem,
 
     -- * Files and directories
@@ -63,10 +64,23 @@ module Haskoin.Store.Startup
     -- * Explanations of other failures
     explainDatabase,
     explainListen,
+
+    -- * Stopping
+    stopOnTerminate,
   )
 where
 
-import Control.Exception (Exception (..), IOException, SomeException, catch, throwIO, try)
+import Control.Concurrent (myThreadId)
+import Control.Exception
+  ( AsyncException (UserInterrupt),
+    Exception (..),
+    IOException,
+    SomeException,
+    catch,
+    throwIO,
+    throwTo,
+    try,
+  )
 import Data.ByteString.Char8 qualified as C
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -82,6 +96,7 @@ import System.IO.Error
     isDoesNotExistError,
     isPermissionError,
   )
+import System.Posix.Signals (Handler (Catch), installHandler, sigTERM)
 import System.Timeout (timeout)
 
 -- | A reason why the store cannot start, in words for the operator. The
@@ -113,6 +128,13 @@ redisHint =
 -- @unix:PATH@, as haskoin-node writes a peer on a socket; and what hedis
 -- reads of a @redis:\/\/@ URL otherwise, or why it cannot.
 --
+-- A password with no user, @redis:\/\/:PASSWORD\@HOST:PORT@, is the
+-- password of the default user. hedis 0.16 reads an empty user there and
+-- sends @AUTH \"\" PASSWORD@, which a server with users (Redis 6 and
+-- later, Valkey) refuses as a wrong password; so an empty user is no user,
+-- and hedis sends @AUTH PASSWORD@, as @redis-cli -a@ does. Found with the
+-- Valkey of Ubuntu 26.04 (docs\/fleet.md).
+--
 -- A socket takes no password and no database in the URL: a Redis that
 -- listens on a socket is one of the machine, which its permissions guard.
 -- The tests reach theirs that way, so that tests that run at once each have
@@ -123,7 +145,29 @@ redisConnectInfo = \case
   'u' : 'n' : 'i' : 'x' : ':' : path
     | null path -> Left "a Unix socket needs a path"
     | otherwise -> Right R.defaultConnectInfo {R.connectAddr = R.ConnectAddrUnixSocket path}
-  url -> R.parseConnectInfo url
+  url -> noEmptyUser <$> R.parseConnectInfo url
+  where
+    noEmptyUser info
+      | info.connectUsername == Just "" = info {R.connectUsername = Nothing}
+      | otherwise = info
+
+-- | A URL of Redis as a message may show it: the password replaced by
+-- @***@ (all of what is before the \@ when it names no user). A message
+-- of the start goes to the journal or a screen, which are no place for a
+-- password.
+shownRedisUrl :: String -> Text
+shownRedisUrl url = case T.breakOn "://" whole of
+  (scheme, rest)
+    | not (T.null rest),
+      (authority, path) <- T.break (== '/') (T.drop 3 rest),
+      (withAt, hostPort) <- T.breakOnEnd "@" authority,
+      not (T.null withAt) ->
+        let user = T.takeWhile (/= ':') (T.dropEnd 1 withAt)
+            hidden = if T.any (== ':') withAt then user <> ":***" else "***"
+         in scheme <> "://" <> hidden <> "@" <> hostPort <> path
+  _ -> whole
+  where
+    whole = T.pack url
 
 -- | The microseconds that the start gives Redis to answer a command: six
 -- seconds, one more than the bound of the connection (five, the
@@ -183,12 +227,12 @@ connectRedis url = do
       failWith ["Redis at", shown, "answered a ping with", T.pack (show other) <> ".", redisHint]
     Just (Left reply) -> replied reply
   where
-    shown = T.pack (if null url then "redis://localhost:6379" else url)
+    shown = if null url then "redis://localhost:6379" else shownRedisUrl url
     badURL :: String -> IO b
     badURL why =
       failWith
         [ "--redis-url (or REDIS_URL)",
-          T.pack (show url),
+          T.pack (show (shownRedisUrl url)),
           "is not a Redis URL:",
           T.pack why <> ".",
           "It should look like redis://localhost:6379, redis://:password@host:port/db,",
@@ -384,3 +428,19 @@ explainListen address action = do
             ]
       | otherwise =
           failWith ["Cannot listen on", address <> ":", T.pack (ioeGetErrorString e)]
+
+-- | Make SIGTERM stop the program as SIGINT does: from now on it reaches
+-- the thread that calls this, the main thread of the program, as the
+-- exception 'UserInterrupt', which unwinds the program through everything
+-- that it has open. It gives back the handler that was there.
+--
+-- SIGTERM is what systemd, Podman and Kubernetes send to stop a service,
+-- and the runtime of GHC handles only SIGINT. Without this a store was
+-- killed where it stood, with its database open and its leases in Redis
+-- still held, for the fleet to wait out; and as the first process of a
+-- container, which ignores a signal that it has no handler for, it was not
+-- stopped at all until the kill that follows.
+stopOnTerminate :: IO Handler
+stopOnTerminate = do
+  thread <- myThreadId
+  installHandler sigTERM (Catch (throwTo thread UserInterrupt)) Nothing

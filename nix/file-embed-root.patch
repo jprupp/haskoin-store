@@ -1,0 +1,13 @@
+--- a/Data/FileEmbed.hs
++++ b/Data/FileEmbed.hs
+@@ -431,6 +431,10 @@
+ makeRelativeToLocationPredicate isTargetFile rel = do
+     loc <- qLocation
+     runIO $ do
++      -- haskoin-store's static build (nix/static.nix): the path as given,
++      -- from the package's root, where Cabal compiles, when it is there
++      here <- (||) <$> doesFileExist rel <*> doesDirectoryExist rel
++      if here then return rel else do
+         srcFP <- canonicalizePath $ loc_filename loc
+         mdir <- findProjectDir srcFP
+         case mdir of

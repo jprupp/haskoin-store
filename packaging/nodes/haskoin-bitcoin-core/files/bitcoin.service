@@ -1,0 +1,28 @@
+# Bitcoin Core, the node of the machine: the same name, user, settings file
+# and data folder as the unit of Fedora's own package of Bitcoin Core, so
+# that the instructions for haskoin-store read alike on every distribution.
+# Settings: /etc/bitcoin/bitcoin.conf. Data: /var/lib/bitcoin, where
+# haskoin-store reads the block files and the cookie. The package enables
+# and starts nothing.
+[Unit]
+Description=Bitcoin Core
+Documentation=man:bitcoind(1) https://github.com/jprupp/haskoin-store#from-a-package
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/bitcoind -conf=/etc/bitcoin/bitcoin.conf -datadir=/var/lib/bitcoin
+User=bitcoin
+Group=bitcoin
+# the node writes its state to disk when it stops: give it the time
+TimeoutStopSec=600
+Restart=on-failure
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+PrivateDevices=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

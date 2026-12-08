@@ -1,0 +1,55 @@
+# The pod of haskoin-store on @TITLE@: @NODE@, Valkey and the store, each
+# in its container. The containers of a pod share one network, and reach
+# each other on 127.0.0.1.
+
+[Unit]
+Description=haskoin-store on @TITLE@: the pod
+
+[Pod]
+PodName=@NAME@
+# The lines that start with @user@ are a user install's, those with
+# @system@ a system install's (containers/pod/install --system).
+#
+# A user install, in rootless Podman: the user 1001 of the containers, as
+# whom the programs run, is the user who runs the pod, so the files of the
+# volumes are that user's, and so is a Unix socket of the store. Every
+# other id of the containers, root among them, is one of that user's
+# sub-ids (/etc/subuid, /etc/subgid).
+@user@UserNS=keep-id:uid=1001,gid=1001
+# pasta, the network of rootless Podman, delivers a connection to a port
+# published on 127.0.0.1 to the pod's 127.0.0.1, where the node's JSON-RPC
+# listens; without the option it would arrive on the pod's other address,
+# where nothing listens. A drop-in that sets Network= repeats it.
+@user@Network=pasta:--host-lo-to-ns-lo
+# A system install, in the Podman of root: no user namespace, so an id in
+# a container is the same id on the machine. Each container runs as the
+# system user haskoin-store, whose id the drop-in folder @NAME@-.container.d
+# gives (User= and Group=). The network is Podman's own bridge, podman
+# (10.88.0.0/16), where Podman's netavark forwards the published ports.
+# The service is named after the pod, @NAME@.service, rather than Quadlet's
+# @NAME@-pod.service: systemctl start|stop|status @NAME@.
+@system@ServiceName=@NAME@
+# What the pod publishes, and nothing else. Valkey and the node's ZeroMQ
+# are reached from inside the pod only. Every network has ports of its own
+# on the machine (containers/pod/networks), so that all can run at once.
+# The node's peer-to-peer port, on every interface (on regtest, a chain of
+# this machine alone, on 127.0.0.1): the node listens on it too (port= of
+# its file), since it tells its peers where to reach it.
+PublishPort=@PUBLIC@@PEERS@:@PEERS@
+# The node's JSON-RPC, on this machine only: it controls the node. Inside
+# the pod it listens on its default port, where the store finds it.
+PublishPort=127.0.0.1:@RPC@:@RPC_INSIDE@
+# The store's HTTP API, at port 3000 inside the pod; every interface but
+# on regtest, as the peers' port.
+PublishPort=@PUBLIC@@API@:3000
+
+# The pod starts at boot: with the user's services, when lingering is on,
+# in a user install (default.target); with the machine's in a system
+# install (multi-user.target). Quadlet applies these lines itself as it
+# writes the service, which systemctl enable and disable cannot change
+# (podman-systemd.unit(5), "Enabling unit files"): a drop-in with an empty
+# WantedBy= in its [Install] keeps the pod from starting at boot. The pod
+# packages of Fedora leave these lines out (install --no-boot), as
+# Fedora's packages start nothing by themselves.
+@boot@[Install]
+@boot@WantedBy=@TARGET@

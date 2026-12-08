@@ -1,0 +1,27 @@
+# The store of one network, an instance per network: haskoin-store@btc for
+# Bitcoin, haskoin-store@bch for Bitcoin Cash. Its settings are in
+# /etc/haskoin-store/NET/store.env, its home and database in
+# /var/lib/haskoin/NET, where .bitcoin/bitcoin.conf links to its node's
+# settings file: the store finds the node from it as bitcoin-cli would, its
+# data folder (datadir), its cookie and its block files. It runs as the
+# node's user, bitcoin, since the node makes its files readable by its own
+# user alone. The package enables and starts no
+# instance (README, "From a package").
+[Unit]
+Description=haskoin-store, network %i
+Documentation=https://github.com/jprupp/haskoin-store#from-a-package
+Wants=network-online.target
+After=network-online.target valkey.service valkey-server.service redis.service redis-server.service
+After=bitcoin.service bitcoin-cash-node.service
+
+[Service]
+User=bitcoin
+Group=bitcoin
+Environment=HOME=/var/lib/haskoin/%i
+EnvironmentFile=/etc/haskoin-store/%i/store.env
+ExecStart=/usr/bin/haskoin-store
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

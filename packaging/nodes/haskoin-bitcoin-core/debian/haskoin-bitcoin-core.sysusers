@@ -1,0 +1,3 @@
+# The user of the node: the name of Fedora's own package of Bitcoin Core.
+# haskoin-store runs as it too, to read the node's files.
+u bitcoin - "Bitcoin node, and haskoin-store beside it" /var/lib/bitcoin

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Before the tag, after the builds: the deep tests of scripts/release-tests,
+# whose package tests install the packages just built, each test unless it
+# passed on this commit already (release.d/packages/tests).
+exec "$(dirname "$0")/../packages/tests"

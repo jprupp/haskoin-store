@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Writes the commit message of a page that the agent edited.
+
+    message SUBJECT CHANGES.md AGENT.json
+
+The subject is the caller's. The body is the agent's list of changes, and the
+trailer names the model that wrote the page, read from the agent's result.
+"""
+
+import json
+import sys
+
+
+def author(result):
+    """Claude and its model, such as "Claude Opus 5.5" from claude-opus-5-5."""
+    models = list((result.get("modelUsage") or {}).keys())
+    if not models:
+        return "Claude"
+    words = models[0].split("-")
+    numbers = [word for word in words[2:] if word.isdigit() and len(word) < 3]
+    if len(words) < 2 or words[0] != "claude":
+        return "Claude"
+    return " ".join(["Claude", words[1].capitalize(), ".".join(numbers)]).strip()
+
+
+def main():
+    subject, changes, agent = sys.argv[1:]
+    with open(changes, encoding="utf-8") as file:
+        body = file.read().strip()
+    with open(agent, encoding="utf-8") as file:
+        result = json.load(file)
+    print(subject)
+    print()
+    print(body)
+    print()
+    print("Written by the release hook of haskoin-store, release.d/website.")
+    print()
+    print(f"Co-Authored-By: {author(result)} <noreply@anthropic.com>")
+
+
+if __name__ == "__main__":
+    main()

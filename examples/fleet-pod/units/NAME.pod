@@ -1,0 +1,17 @@
+# The pod of the toy fleet on @TITLE@: one node, one Valkey, three stores
+# and nginx, each in its container (examples/fleet-pod/README.md). The
+# containers of a pod share one network, and reach each other on
+# 127.0.0.1.
+
+[Unit]
+Description=haskoin-store toy fleet on @TITLE@: the pod
+
+[Pod]
+PodName=@NAME@
+# As in the pod of containers/pod: the user 1001 of the containers, as whom
+# the node and the stores run, is the user who runs the pod.
+UserNS=keep-id:uid=1001,gid=1001
+# nginx, on this machine only: the one port of the pod. The node's RPC,
+# its ZeroMQ, Valkey and the stores are reached from inside the pod only,
+# and the node listens for no peer.
+PublishPort=127.0.0.1:@PORT@:@LISTEN@

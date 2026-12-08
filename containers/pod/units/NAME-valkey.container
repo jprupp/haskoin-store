@@ -1,0 +1,29 @@
+# Valkey, the Redis of the store: its tip, the mirror of the node's mempool
+# and the cache of extended public keys. The one part of the pod that can
+# be left out, for a Redis or a Valkey of one's own (README, "Your own
+# Valkey or Redis"): no other unit requires it.
+
+[Unit]
+Description=haskoin-store on @TITLE@: Valkey
+
+[Container]
+ContainerName=@NAME@-valkey
+Image=@IMAGE@
+# The installer built the image: never look for it on a registry.
+Pull=never
+Pod=@NAME@.pod
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+# Its file, which Nix wrote: on the loopback of the pod only, at the port
+# where the store looks with no setting, and nothing kept on disk, so no
+# volume: what the store keeps here is rebuilt from the node and the store
+# when Valkey starts empty, while a snapshot of an older state could make
+# the store answer from behind what it already showed (docs/containers.md).
+# Valkey tells systemd itself when it is ready.
+Exec=valkey-server /etc/haskoin/valkey.conf
+Notify=true
+
+[Service]
+Restart=always
+RestartSec=5s

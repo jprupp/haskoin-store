@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# packaging/repo --check-key, inside a container of Fedora: the key given
+# is imported into the GnuPG home in memory, compared with
+# packaging/haskoin-store.asc as packaging/repo compares it, and signs a
+# line, which its public half then verifies. /out is a folder in memory
+# too, gone with the container: nothing is written anywhere else.
+# Environment: OTHER_KEY.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=key.sh
+. /in-container/key.sh
+
+import_key > /dev/null
+echo "a line signed to see that the key signs" > /tmp/line
+gpg --batch --yes --local-user "$KEY_FPR" --armor --detach-sign -o /tmp/line.asc /tmp/line
+gpg --batch --dearmor < /out/keys/haskoin-store.asc > /tmp/published.gpg
+gpgv --keyring /tmp/published.gpg /tmp/line.asc /tmp/line 2> /dev/null || {
+  echo "the key given does not make signatures that its public half verifies" >&2
+  exit 1
+}
+echo "the key $KEY_FPR signs, with no passphrase, and its public half verifies what it signs"
+gpgconf --kill all

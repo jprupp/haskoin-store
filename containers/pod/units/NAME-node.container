@@ -1,0 +1,55 @@
+# @NODE@, the node that the store follows, from the pod's image, which
+# Nix built with the node's configuration file (nix/settings.nix).
+
+[Unit]
+Description=haskoin-store on @TITLE@: @NODE@
+
+[Container]
+ContainerName=@NAME@-node
+Image=@IMAGE@
+# The installer built the image: never look for it on a registry.
+Pull=never
+Pod=@NAME@.pod
+# In a system install, U: Podman gives the volume to the user of the
+# container, haskoin-store, at each start (podman-run(1), --volume): its
+# files would be the image's user's, 1001, otherwise.
+@user@Volume=@NAME@-node.volume:/data
+@system@Volume=@NAME@-node.volume:/data:U
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+# The node reads every option from the file that Nix wrote: what the
+# store needs of it, what a plain full node of the network has, and
+# nothing else (README, "What the pod's node has on, and off"). Only the
+# file and the data folder are given here. On Podman's bridge (a system
+# install), a connection to the published RPC port reaches the node at the
+# pod's address on the bridge, from the bridge's gateway, 10.88.0.1, not
+# at its loopback, where the RPC listens by default: there the RPC listens
+# on every address of the pod and lets the gateway in, which only the
+# machine reaches through; the cookie is still asked of every caller.
+@user@Exec=bitcoind -conf=/etc/haskoin/bitcoin.conf -datadir=/data
+@system@Exec=bitcoind -conf=/etc/haskoin/bitcoin.conf -datadir=/data -rpcbind=0.0.0.0 -rpcallowip=10.88.0.1
+# The node is ready when its RPC answers: asked every two seconds until it
+# does, then every five minutes for the status that podman ps shows. The
+# store, which needs the RPC, starts once the node is ready. A list, which
+# Podman runs as it is: a plain line it would give to /bin/sh, which the
+# image has not.
+HealthStartupCmd=["bitcoin-cli", "-conf=/etc/haskoin/bitcoin.conf", "-datadir=/data", "getrpcinfo"]
+HealthStartupInterval=2s
+HealthCmd=["bitcoin-cli", "-conf=/etc/haskoin/bitcoin.conf", "-datadir=/data", "getrpcinfo"]
+HealthInterval=5m
+Notify=healthy
+# The node is given the 600 seconds that the unit of Bitcoin Core
+# (contrib/init/bitcoind.service) gives it to write its caches and stop.
+# systemd waits a little longer, so that Podman stops it, not systemd. The
+# containers stop before the pod, whose own wait of ten seconds is then
+# over nothing.
+StopTimeout=600
+
+[Service]
+Restart=always
+RestartSec=5s
+# Loading the index of the blocks, before the RPC answers, takes minutes on
+# a large chain; the unit of Bitcoin Core waits as long as it takes.
+TimeoutStartSec=infinity
+TimeoutStopSec=630

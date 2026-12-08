@@ -1,0 +1,25 @@
+# The targets of packaging/build and packaging/repo: one line each, read by
+# both scripts and by scripts/release-tests (docs/packaging.md, "The
+# targets"). Words of a line:
+#
+#   target    the name given to packaging/build
+#   family    debian, ubuntu or fedora: the repository it goes to
+#   image     the container image of the distribution that it is built in
+#   release   the release in the repository: the code name of a Debian or
+#             Ubuntu release (dists/NAME), the version of Fedora
+#   suite     Debian's name for the release (stable, testing, unstable),
+#             published as an alias of dists/NAME, or - for none
+#   suffix    what the version of the package ends with, so that the same
+#             version built for two targets has two names (Fedora's comes
+#             from its own %{?dist}, .fc45)
+#   nodes     the packages of nodes built for it: core for
+#             haskoin-bitcoin-core, where the distribution has no Bitcoin
+#             Core of its own; cash for haskoin-bitcoin-cash-node
+#
+# target   family  image                              release   suite     suffix        nodes
+trixie     debian  docker.io/library/debian:trixie    trixie    stable    ~debian13     core,cash
+forky      debian  docker.io/library/debian:forky     forky     testing   ~debian14     core,cash
+sid        debian  docker.io/library/debian:sid       sid       unstable  ~debiansid    core,cash
+resolute   ubuntu  docker.io/library/ubuntu:26.04     resolute  -         ~ubuntu26.04  core,cash
+stonking   ubuntu  docker.io/library/ubuntu:26.10     stonking  -         ~ubuntu26.10  core,cash
+fedora45   fedora  docker.io/library/fedora:45        45        -         .fc45         core,cash

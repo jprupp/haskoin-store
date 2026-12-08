@@ -1,0 +1,52 @@
+Source: haskoin-store
+Section: net
+Priority: optional
+Maintainer: JP Rupp <jprupp@protonmail.ch>
+Build-Depends:
+ debhelper-compat (= 13),
+ ca-certificates,
+ curl,
+ git,
+ libffi-dev,
+ libgmp-dev,
+ libncurses-dev,
+ libnuma-dev,
+ librocksdb-dev,
+ libsecp256k1-dev,
+ netbase,
+ pkgconf,
+ libzstd-dev,
+ xz-utils,
+ zlib1g-dev,
+Standards-Version: 4.7.2
+Homepage: https://github.com/jprupp/haskoin-store
+Vcs-Browser: https://github.com/jprupp/haskoin-store
+Vcs-Git: https://github.com/jprupp/haskoin-store.git
+Rules-Requires-Root: no
+
+Package: haskoin-store
+Architecture: amd64
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Recommends:
+ bitcoind,
+ valkey-server | redis-server,
+Suggests:
+ haskoin-bitcoin-cash-node,
+Description: index of Bitcoin and Bitcoin Cash, with a REST API
+ Haskoin Store follows a full node on the same machine, Bitcoin Core or
+ Bitcoin Cash Node, which validates everything. It reads the blocks in the
+ node's files, keeps the node's mempool by its RPC and ZeroMQ, indexes the
+ chain in RocksDB and the mempool in Valkey or Redis, and serves a REST API
+ with the balances, transactions and unspent outputs of addresses and
+ extended public keys, and events over WebSockets.
+ .
+ This package holds the program, the unit of systemd of the store of each
+ network (haskoin-store@btc, haskoin-store@bch), and its settings in
+ /etc/haskoin-store. It enables and starts nothing. The node, Bitcoin Core
+ (bitcoind) or Bitcoin Cash Node, and Valkey are recommended, not
+ required: the administrator may provide them otherwise.
+ .
+ Before the release of 3.0.0, the packages of this repository are
+ pre-releases, built from the development branch.

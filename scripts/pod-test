@@ -1,0 +1,695 @@
+#!/usr/bin/env bash
+# The test of the Podman pod for real: installs the pods of regtest of both
+# chains with containers/pod/install, checks that they work, and removes
+# them with containers/pod/uninstall --data, then checks that nothing of
+# them is left. A person runs it by hand before a release, or ci-local
+# --vm --job script runs it; CI does not (a first build of the images
+# takes most of an hour).
+#
+#   scripts/pod-test            a user install: needs systemctl --user,
+#                               sub-ids, and Podman 5.4 or later
+#   scripts/pod-test --system   a system install, with sudo: the pods in
+#                               the Podman of root, as units of the
+#                               machine's systemd, their programs run as
+#                               the system user haskoin-store
+#
+#   scripts/pod-test [--system] --keep
+#                               the same, but a test that passes leaves
+#                               the pods installed, for a reboot
+#   scripts/pod-test [--system] --after-reboot
+#                               after that reboot: checks that the pods
+#                               came back by themselves, then uninstalls
+#                               and checks that nothing is left
+#
+# Extra arguments after the mode are given to every install, such as
+# --nix-option max-jobs 3 --nix-option cores 8. Every install is also
+# given --no-cache: the binary cache holds the releases, not the commit
+# under test, and the test depends on no server of the project
+# (scripts/release-tests pod-cache tests the cache).
+#
+# What it checks, after the install (which builds the images with Nix):
+#
+#   1. Each node's RPC answers on its port of 127.0.0.1, with the cookie.
+#      101 blocks mined through that port make each store healthy
+#      (/health), and a block more reaches each store (/block/best).
+#   2. The nodes run with the file that Nix wrote: the index of coin
+#      statistics alone, the ZeroMQ topics of the store, no wallet, no
+#      Bloom filters; they logged no option that they refused or ignored,
+#      no probe of Tor and no mapping of a port on the router.
+#   3. The two pods run at once, the node and the store as the user of
+#      the pods (for --system, haskoin-store).
+#   4. Each pod publishes its three ports of containers/pod/networks, on
+#      127.0.0.1, and no other; nothing answers on the machine's other
+#      address.
+#   5. A user install: the pod stops and starts with systemctl --user.
+#      --system: the programs run as haskoin-store, Podman's own
+#      processes as root (the list of who runs what is printed); no
+#      lingering, no system unit of the old layout, the units are the
+#      system's, from /etc/containers/systemd, and start at boot; each pod
+#      stops, starts and restarts with systemctl haskoin-NETWORK; a killed
+#      node or store is started again by its service; the logs are read
+#      with journalctl -u; on SELinux, enforcing and no denial. The
+#      firewall's rules that Podman added are printed.
+#   0. --system, before the install: a fake install of the layout before
+#      3.0.0 (its user, home, lingering, a pod's unit, a system unit and a
+#      volume with a file) is refused by the installer; the uninstaller
+#      removes it but the volume, which docs/containers.md's commands
+#      carry over to the new layout, where the file is found after the
+#      install.
+#   6. A user install: the store of btcreg runs on a Valkey of the
+#      user's own, the pod's own Valkey masked, as the README says.
+#   7. The store has no REPLACE_OLD_DATABASE without
+#      --replace-old-database. An install again of the same checkout
+#      builds nothing new and restarts no pod.
+#   8. An upgrade as the README says it: a newer release, made up for the
+#      test (a tag vX.Y.Z+1 in a repository of the test, whose store has
+#      that version), cloned and installed with --replace-old-database.
+#      Every image moves to it, the store has the setting, and the data
+#      stays: the stores are healthy again at block 102 with no block
+#      mined.
+#   9. An install from this checkout, now older than the release
+#      installed, is refused, and changes nothing.
+#
+# It waits for each thing by asking it again, up to a limit, never for a
+# fixed time. It refuses to run where a pod of the installer is already
+# installed, or where a pod, a volume or an image of regtest exists, so as
+# not to delete what is not its own. Whatever happens, it runs the
+# uninstaller before it ends, and fails if anything is left; the image of
+# Nix and its volume haskoin-nix are left if they were there before.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+pod=$repo/containers/pod
+networks=(btcreg bchreg)
+# an address of the regtest of both chains, to mine to
+address=mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn
+# the port of the machine's loopback where the test's own Valkey listens
+own_valkey=16379
+# shellcheck source=../containers/pod/common.sh disable=SC2034
+nix_image=$(sed -n 's/^nix_image=//p' "$pod/common.sh")
+
+system=false
+keep=false
+after_reboot=false
+while [ $# -gt 0 ]; do
+  case $1 in
+    --system) system=true; shift ;;
+    --keep) keep=true; shift ;;
+    --after-reboot) after_reboot=true; shift ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    --*) break ;;
+    *) echo "pod-test: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+# the folder of what the test keeps; a new user of Fedora or Debian has no
+# ~/.cache yet
+cache=${XDG_CACHE_HOME:-$HOME/.cache}
+mkdir -p "$cache"
+# what was there before the test, kept from --keep to --after-reboot
+before_file=$cache/pod-test-before
+# the rest goes to every install
+extra=(--no-cache "$@")
+
+if [ "$system" = true ]; then
+  as=(sudo)
+  mode=(--system)
+  systemctl=(sudo systemctl)
+  unit_dir=/etc/containers/systemd
+  state=/var/lib/haskoin-pod
+  # the service of a pod: haskoin-NETWORK (ServiceName= of its .pod)
+  pod_service=""
+else
+  as=()
+  mode=()
+  systemctl=(systemctl --user)
+  unit_dir=$HOME/.config/containers/systemd
+  state=$HOME/.local/share/haskoin-pod
+  pod_service=-pod
+fi
+
+# The Podman of the pods: for --system, root's.
+pm() {
+  "${as[@]}" podman "$@"
+}
+
+# The journal of a container of the pods, as the README says to read it.
+logs() {
+  if [ "$system" = true ]; then
+    sudo journalctl --no-pager -n 60 -u "$1"
+  else
+    journalctl --user --no-pager -n 60 -u "$1"
+  fi
+}
+
+step() { printf '\n##### %s %s\n' "$(date +%T)" "$*"; }
+
+fail() {
+  echo "pod-test: FAIL: $*" >&2
+  exit 1
+}
+
+# Asks again, every second, until a command succeeds, for at most a number
+# of seconds.
+until_within() {
+  local limit=$1 what=$2 start=$SECONDS
+  shift 2
+  until "$@" > /dev/null 2>&1; do
+    [ $((SECONDS - start)) -lt "$limit" ] || fail "$what: nothing after $limit seconds"
+    sleep 1
+  done
+  echo "$what: after $((SECONDS - start)) seconds"
+}
+
+# The row of a network of the table: sets peers, rpc, rpc_inside and api.
+ports_of() {
+  read -r _ _ _ peers rpc rpc_inside api _ < <(awk -v n="$1" '!/^#/ && $1 == n' "$pod/networks")
+}
+
+# What the installer may have made for the networks of the test, a line
+# each: units, services, containers, pods, volumes, images, the folder of
+# the installer, and the system user. Empty when nothing is there.
+traces() {
+  local net
+  for net in "${networks[@]}"; do
+    "${as[@]}" find "$unit_dir" -maxdepth 1 -name "haskoin-${net}[.-]*" 2> /dev/null | sed 's/^/unit file: /'
+    "${systemctl[@]}" list-units --all --plain --no-legend "haskoin-$net-*" | sed 's/^/service: /'
+    pm ps --all --format '{{.Names}}' --filter "name=^haskoin-$net-" | sed 's/^/container: /'
+    pm pod ps --format '{{.Name}}' --filter "name=^haskoin-$net\$" | sed 's/^/pod: /'
+    pm volume ls --format '{{.Name}}' --filter "name=^haskoin-$net-" | sed 's/^/volume: /'
+    if [ "$system" = true ]; then
+      find /etc/systemd/system -maxdepth 1 -name "haskoin-$net.service" | sed 's/^/system unit file: /'
+      systemctl list-units --all --plain --no-legend "haskoin-$net.service" | sed 's/^/system unit: /'
+    fi
+  done
+  pm images --all --format '{{.ID}} {{.Repository}}:{{.Tag}}' --filter label=org.haskoin.pod | sed 's/^/image: /'
+  "${as[@]}" find "$state" -maxdepth 0 2> /dev/null | sed 's/^/file: /'
+  if [ "$system" = true ]; then
+    getent passwd haskoin-store | sed 's/^/user: /'
+    find /var/lib/haskoin-store /var/lib/systemd/linger/haskoin-store -maxdepth 0 2> /dev/null | sed 's/^/file: /'
+  fi
+  # what it prints is the answer: a search that found nothing is no failure
+  return 0
+}
+
+if [ "$after_reboot" = true ]; then
+  [ -f "$before_file" ] || fail "no $before_file: run pod-test --keep first"
+  read -r nix_image_before nix_volume_before < "$before_file"
+else
+  step "What is there before"
+  left=$(traces)
+  [ -z "$left" ] || fail "the machine already has pods or images of the installer: $left"
+  if [ -n "$(find "$unit_dir" -maxdepth 1 -name 'haskoin-*' 2> /dev/null)" ]; then
+    fail "units of haskoin pods are installed in $unit_dir: the test would remove their images"
+  fi
+  # the image of Nix and its volume are those of the user who builds:
+  # this user, for --system too (the one who runs sudo)
+  nix_image_before=false
+  nix_volume_before=false
+  if podman image exists "$nix_image"; then nix_image_before=true; fi
+  if podman volume exists haskoin-nix; then nix_volume_before=true; fi
+fi
+echo "the image of Nix there before: $nix_image_before; the volume haskoin-nix: $nix_volume_before"
+
+# Whatever happens: show the logs of a failure, uninstall, and check that
+# nothing is left.
+finish() {
+  local status=$? net
+  rm -rf "${releases:-}" "${checkout:-}"
+  if [ $status -eq 0 ] && [ "$keep" = true ]; then
+    echo "$nix_image_before $nix_volume_before" > "$before_file"
+    step "PASS, the pods kept for a reboot: then pod-test ${mode[*]:+${mode[*]} }--after-reboot"
+    exit 0
+  fi
+  rm -f "$before_file"
+  if [ $status -ne 0 ]; then
+    for net in "${networks[@]}"; do
+      step "The end of the logs of haskoin-$net"
+      logs "haskoin-$net-node" || true
+      logs "haskoin-$net-store" || true
+    done
+  fi
+  if [ "$system" = false ]; then
+    # the parts of the test of the user's own Valkey, if it stopped there
+    podman rm --force --ignore pod-test-valkey > /dev/null || true
+    rm -rf "$unit_dir/haskoin-btcreg.pod.d"
+    systemctl --user unmask haskoin-btcreg-valkey.service > /dev/null 2>&1 || true
+  fi
+  step "Uninstall, with the data"
+  if ! "${as[@]}" "$pod/uninstall" "${mode[@]}" --data "${networks[@]}"; then
+    echo "pod-test: FAIL: the uninstaller failed" >&2
+    status=1
+  fi
+  step "What is left"
+  left=$(traces)
+  if [ -n "$left" ]; then
+    echo "pod-test: FAIL: left after the uninstall:" >&2
+    echo "$left" >&2
+    status=1
+  fi
+  [ "$(podman image exists "$nix_image" && echo true || echo false)" = "$nix_image_before" ] \
+    || { echo "pod-test: FAIL: the image of Nix is not as it was before" >&2; status=1; }
+  [ "$(podman volume exists haskoin-nix && echo true || echo false)" = "$nix_volume_before" ] \
+    || { echo "pod-test: FAIL: the volume haskoin-nix is not as it was before" >&2; status=1; }
+  if [ "$system" = true ] && grep -q '^haskoin-store:' /etc/subuid /etc/subgid; then
+    echo "pod-test: FAIL: the sub-ids of haskoin-store are left" >&2
+    status=1
+  fi
+  [ $status -eq 0 ] && step "PASS"
+  exit $status
+}
+trap finish EXIT
+# an interrupted test fails, and still cleans up
+trap "exit 130" INT TERM
+# the repository of the made-up newer release, and its clone (step 8)
+releases=$(mktemp -d "$cache/pod-test-releases.XXXXXX")
+checkout=$(mktemp -d "$cache/pod-test-checkout.XXXXXX")
+
+# --system: the layout before 3.0.0, made up, then removed, its volume
+# carried over by the commands of docs/containers.md ("The layout before
+# 3.0.0"): the user haskoin-store with its home, sub-ids and lingering, the
+# unit of a pod, a system unit, and the node's volume of btcreg in its
+# rootless Podman, with a file in it.
+old_home=/var/lib/haskoin-store
+marker="# Written by containers/pod/install of haskoin-store."
+if [ "$system" = true ] && [ "$after_reboot" = false ]; then
+  step "The layout before 3.0.0: refused, removed, its volume carried over"
+  sudo useradd --system --add-subids-for-system --user-group --create-home --home-dir "$old_home" \
+    --shell /usr/sbin/nologin --comment "haskoin-store pods (containers/pod/install)" haskoin-store
+  sudo loginctl enable-linger haskoin-store
+  old_uid=$(id -u haskoin-store)
+  until_within 60 "the user manager of haskoin-store" sudo test -d "/run/user/$old_uid"
+  old_as() {
+    sudo runuser -u haskoin-store -- env XDG_RUNTIME_DIR="/run/user/$old_uid" HOME="$old_home" \
+      sh -c 'cd / && exec "$@"' sh "$@"
+  }
+  old_as mkdir -p "$old_home/.config/containers/systemd"
+  printf '%s\n' "$marker" '[Pod]' 'PodName=haskoin-btcreg' \
+    | old_as tee "$old_home/.config/containers/systemd/haskoin-btcreg.pod" > /dev/null
+  printf '%s\n' "$marker" '[Service]' 'ExecStart=/usr/bin/systemctl --user start --wait haskoin-btcreg-pod.service' \
+    | sudo tee /etc/systemd/system/haskoin-btcreg.service > /dev/null
+  old_as podman volume create haskoin-btcreg-node > /dev/null
+  old_data=$(old_as podman volume inspect --format '{{.Mountpoint}}' haskoin-btcreg-node)
+  echo "carried over" | old_as tee "$old_data/pod-test-carried" > /dev/null
+  if out=$(sudo "$pod/install" --system "${extra[@]}" "${networks[@]}" 2>&1); then
+    fail "the install over the layout before 3.0.0 was not refused: $out"
+  fi
+  echo "$out"
+  grep -q "layout before 3.0.0" <<< "$out" || fail "the refusal does not name the layout before 3.0.0"
+  sudo "$pod/uninstall" --system "${networks[@]}"
+  [ ! -e /etc/systemd/system/haskoin-btcreg.service ] || fail "the old system unit is left"
+  [ ! -e /var/lib/systemd/linger/haskoin-store ] || fail "lingering is left on"
+  [ ! -e "$old_home/.config/containers/systemd/haskoin-btcreg.pod" ] || fail "the old pod's unit is left"
+  sudo test -f "$old_data/pod-test-carried" || fail "the old volume was not kept"
+  # docs/containers.md, "The layout before 3.0.0": the commands, as they
+  # are written there
+  net=btcreg
+  old=/var/lib/haskoin-store/.local/share/containers/storage/volumes
+  for v in "haskoin-$net-node" "haskoin-$net-store"; do
+    sudo test -d "$old/$v/_data" || continue
+    sudo podman volume create "$v"
+    new=$(sudo podman volume inspect --format '{{.Mountpoint}}' "$v")
+    sudo rmdir "$new"
+    sudo mv "$old/$v/_data" "$new"
+  done
+  sudo loginctl terminate-user haskoin-store 2> /dev/null || true
+  no_process() { ! pgrep -u haskoin-store > /dev/null; }
+  until_within 60 "no process of haskoin-store" no_process
+  sudo userdel --remove haskoin-store
+  [ -z "$(sudo find /var/lib/haskoin-store -maxdepth 0 2> /dev/null)" ] || fail "the old home is left"
+  ! grep -q '^haskoin-store:' /etc/subuid /etc/subgid || fail "the old sub-ids are left"
+  echo "the old layout: refused, removed, its volume carried over"
+fi
+
+if [ "$after_reboot" = false ]; then
+  step "Install ${mode[*]} ${networks[*]}"
+  start=$SECONDS
+  "${as[@]}" "$pod/install" "${mode[@]}" "${extra[@]}" "${networks[@]}"
+  echo "the install took $((SECONDS - start)) seconds"
+fi
+
+# A call of a node's RPC on its published port, with the cookie of its
+# volume, read on the machine. Prints the answer; fails if there is none.
+rpc() {
+  local net=$1 method=$2 params=$3 cookie data
+  ports_of "$net"
+  data=$(pm volume inspect --format '{{.Mountpoint}}' "haskoin-$net-node") || return 1
+  cookie=$("${as[@]}" cat "$data/regtest/.cookie" 2> /dev/null) || return 1
+  curl -sf --max-time 10 --user "$cookie" \
+    --data-binary "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
+    "http://127.0.0.1:$rpc/"
+}
+
+healthy() {
+  ports_of "$1"
+  [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$api/health")" = 200 ]
+}
+
+at_height() {
+  ports_of "$1"
+  grep -q "\"height\":$2[,}]" <<< "$(curl -sf --max-time 10 "http://127.0.0.1:$api/block/best")"
+}
+
+# On SELinux (Fedora): enforcing, and no denial since the boot. The labels
+# of Podman and of the processes of the pods are printed.
+selinux_clean() {
+  local denials
+  command -v getenforce > /dev/null || return 0
+  [ "$(getenforce)" = Enforcing ] || fail "SELinux is $(getenforce), not Enforcing"
+  denials=$(sudo ausearch -m avc,user_avc,selinux_err -ts boot 2> /dev/null | grep -v '^<no matches>' || true)
+  if [ -n "$denials" ]; then
+    echo "$denials"
+    fail "SELinux denied the above ($1)"
+  fi
+  echo "SELinux: enforcing, no denial since the boot ($1)"
+  ls -Z /usr/bin/podman /usr/bin/conmon 2> /dev/null || true
+  # shellcheck disable=SC2009 # a listing of who runs what, not a search for one
+  ps -e -o label,user:20,comm | grep -E 'podman|conmon|catatonit|bitcoind|valkey|haskoin' || true
+}
+
+# After a reboot: each pod is back by itself, its service active, its
+# store healthy at the height of before, with no block mined. Then the
+# uninstall of finish.
+if [ "$after_reboot" = true ]; then
+  step "After a reboot: the pods came back by themselves"
+  uptime
+  for net in "${networks[@]}"; do
+    until_within 300 "the pod haskoin-$net active" "${systemctl[@]}" is-active --quiet "haskoin-$net$pod_service"
+    until_within 600 "/health of haskoin-$net" healthy "$net"
+    until_within 120 "block 102 at the store of haskoin-$net" at_height "$net" 102
+  done
+  if [ "$system" = true ]; then
+    selinux_clean "after the reboot"
+  fi
+  exit 0
+fi
+
+for net in "${networks[@]}"; do
+  step "haskoin-$net: the node's RPC on 127.0.0.1, with the cookie"
+  until_within 300 "the RPC of haskoin-$net" rpc "$net" getblockcount '[]'
+  step "haskoin-$net: 101 blocks, and the store healthy"
+  rpc "$net" generatetoaddress "[101, \"$address\"]" > /dev/null
+  until_within 600 "/health of haskoin-$net" healthy "$net"
+  step "haskoin-$net: a block more, followed by the store"
+  rpc "$net" generatetoaddress "[1, \"$address\"]"
+  echo
+  until_within 120 "block 102 at the store of haskoin-$net" at_height "$net" 102
+done
+
+step "The nodes: the settings of their file, and no option refused or ignored, no Tor, no mapping of ports"
+for net in "${networks[@]}"; do
+  # the index of coin statistics, and no other
+  indexes=$(rpc "$net" getindexinfo '[]')
+  echo "haskoin-$net getindexinfo: $indexes"
+  grep -q '"coinstatsindex"' <<< "$indexes" || fail "haskoin-$net has no index of coin statistics"
+  grep -q -E '"(txindex|basic block filter index|txospenderindex)"' <<< "$indexes" \
+    && fail "haskoin-$net has an index that the store does not read"
+  # the topics of the store, on the pod's loopback
+  topics=$(rpc "$net" getzmqnotifications '[]')
+  echo "haskoin-$net getzmqnotifications: $topics"
+  case $net in
+    btc*) wanted="pubhashblock pubsequence" ;;
+    bch*) wanted="pubhashblock pubhashds pubhashtx" ;;
+  esac
+  got=$(echo "$topics" | grep -o '"type":"[a-z]*"' | cut -d '"' -f 4 | sort | tr '\n' ' ')
+  [ "$got" = "$wanted " ] || fail "haskoin-$net publishes $got, not $wanted"
+  grep -v -q 'tcp://127.0.0.1:28330' <<< "$(grep -o '"address":"[^"]*"' <<< "$topics")" \
+    && fail "haskoin-$net publishes ZeroMQ elsewhere than on the pod's loopback"
+  # no wallet: its methods are not there
+  if rpc "$net" listwallets '[]'; then
+    fail "haskoin-$net has a wallet"
+  fi
+  # no Bloom filters served
+  grep -q '"BLOOM"' <<< "$(rpc "$net" getnetworkinfo '[]')" && fail "haskoin-$net serves Bloom filters"
+  # a probe of Tor's control port, a mapping of the port on the router, or
+  # an option that the node does not know or does not apply (the node first
+  # lists the options of its file: those lines are left out)
+  if pm logs "haskoin-$net-node" 2>&1 | grep -v -E 'Config file arg:|Command-line arg:' \
+    | grep -i -E 'tor: |torcontrol thread|portmap|natpmp|upnp|invalid parameter|unknown|unrecognized|ignor'
+  then
+    fail "the node of haskoin-$net logged the lines above"
+  fi
+  echo "haskoin-$net: as its file says"
+done
+
+step "The two pods run at once, the node and the store as the user of the pods"
+# (podman top names the user of the machine by its id in a rootless pod,
+# where the user namespace hides the names, and by its name in root's)
+owner=$(if [ "$system" = true ]; then id -u haskoin-store; else id -u; fi)
+owner_seen=$(if [ "$system" = true ]; then echo haskoin-store; else id -u; fi)
+if [ "$system" = true ]; then
+  # the volume carried over from the layout before 3.0.0, and given to
+  # haskoin-store by the U of the node's unit
+  data=$(pm volume inspect --format '{{.Mountpoint}}' haskoin-btcreg-node)
+  [ "$(sudo cat "$data/pod-test-carried")" = "carried over" ] || fail "the carried file is not in the new volume"
+  [ "$(sudo stat -c %u "$data/pod-test-carried")" = "$owner" ] || fail "the carried file is not haskoin-store's"
+  echo "the volume carried over: its file is there, haskoin-store's"
+fi
+for net in "${networks[@]}"; do
+  status=$(pm pod ps --format '{{.Status}}' --filter "name=^haskoin-$net\$")
+  [ "$status" = Running ] || fail "the pod haskoin-$net is $status"
+  for c in node store; do
+    users=$(pm top "haskoin-$net-$c" huser | tail -n +2 | sort -u)
+    [ "$users" = "$owner_seen" ] || fail "haskoin-$net-$c runs as $users, not $owner_seen"
+  done
+  echo "haskoin-$net: $status; its node and store run as $owner_seen"
+done
+
+step "The ports: those of the table, on 127.0.0.1, and no other"
+other=$(hostname -I | awk '{ print $1 }')
+for net in "${networks[@]}"; do
+  ports_of "$net"
+  expected=$(printf '%s\n' "3000/tcp -> 127.0.0.1:$api" "$peers/tcp -> 127.0.0.1:$peers" \
+    "$rpc_inside/tcp -> 127.0.0.1:$rpc" | sort)
+  actual=$(pm port "haskoin-$net-infra" | sort)
+  echo "haskoin-$net:"
+  echo "$actual"
+  [ "$actual" = "$expected" ] || fail "haskoin-$net publishes other ports than $expected"
+  for port in "$rpc" "$api" "$peers"; do
+    if curl -s -o /dev/null --max-time 5 "http://$other:$port/"; then
+      fail "haskoin-$net answers on $other:$port"
+    fi
+  done
+  echo "nothing of haskoin-$net answers on $other"
+done
+
+if [ "$system" = false ]; then
+  step "A user install: the pod stops and starts with systemctl --user"
+  systemctl --user stop haskoin-btcreg-pod
+  # the services of the containers are bound to the pod's, and stop with it
+  for c in node valkey store; do
+    active=$(systemctl --user is-active "haskoin-btcreg-$c" || true)
+    echo "haskoin-btcreg-$c: $active"
+    [ "$active" = inactive ] || fail "haskoin-btcreg-$c did not stop cleanly with the pod"
+  done
+  [ -z "$(podman ps --format '{{.Names}}' --filter name=^haskoin-btcreg-)" ] || fail "containers run on"
+  systemctl --user start haskoin-btcreg-pod
+  until_within 300 "/health of haskoin-btcreg" healthy btcreg
+  until_within 60 "block 102 at the store of haskoin-btcreg" at_height btcreg 102
+
+  step "A user install: the store on a Valkey of the user's own, the pod's masked"
+  # a Valkey of the user's, on the machine's loopback, from the pod's image
+  podman run --detach --rm --name pod-test-valkey --publish "127.0.0.1:$own_valkey:6379" \
+    localhost/haskoin-pod-btcreg:latest valkey-server --bind 0.0.0.0 --port 6379 --protected-mode no --save
+  systemctl --user mask haskoin-btcreg-valkey.service
+  mkdir -p "$unit_dir/haskoin-btcreg.pod.d"
+  printf '%s\n' '[Pod]' 'Network=' "Network=pasta:--host-lo-to-ns-lo,-T,6379:$own_valkey" \
+    > "$unit_dir/haskoin-btcreg.pod.d/redis.conf"
+  systemctl --user daemon-reload
+  systemctl --user restart haskoin-btcreg-pod
+  until_within 300 "/health of haskoin-btcreg on the user's Valkey" healthy btcreg
+  [ "$(systemctl --user is-active haskoin-btcreg-valkey)" != active ] || fail "the pod's Valkey runs"
+  clients=$(podman exec pod-test-valkey valkey-cli CLIENT LIST | grep -c -v 'cmd=client')
+  [ "$clients" -gt 0 ] || fail "the store is not a client of the user's Valkey"
+  echo "the store has $clients connections to the user's Valkey"
+  rm -r "$unit_dir/haskoin-btcreg.pod.d"
+  systemctl --user unmask haskoin-btcreg-valkey.service
+  systemctl --user daemon-reload
+  systemctl --user restart haskoin-btcreg-pod
+  podman rm --force pod-test-valkey > /dev/null
+  until_within 300 "/health of haskoin-btcreg on its own Valkey again" healthy btcreg
+  [ "$(systemctl --user is-active haskoin-btcreg-valkey)" = active ] || fail "the pod's Valkey is not back"
+fi
+
+if [ "$system" = true ]; then
+  step "A system install: who runs what"
+  # shellcheck disable=SC2009 # a listing of who runs what, not a search for one
+  ps -eo user:20,pid,args | grep -E 'podman|conmon|catatonit|netavark|aardvark|pasta|bitcoind|valkey|haskoin' \
+    | grep -v -E 'grep|pod-test'
+  # the programs of the containers, as haskoin-store, by its name
+  for program in bitcoind valkey-server haskoin-store; do
+    owners=$(ps -eo user:20=,comm= | awk -v p="$program" '$2 == p { print $1 }' | sort -u | tr '\n' ' ')
+    [ "$owners" = "haskoin-store " ] || fail "$program runs as $owners, not haskoin-store"
+  done
+  ! pgrep -x pasta > /dev/null || fail "pasta runs: a system install is on Podman's bridge"
+
+  step "A system install: the system's units, no lingering, nothing of the old layout"
+  [ ! -e /var/lib/systemd/linger/haskoin-store ] || fail "lingering is on for haskoin-store"
+  [ ! -e /var/lib/haskoin-store ] || fail "there is a /var/lib/haskoin-store"
+  ! grep -q '^haskoin-store:' /etc/subuid /etc/subgid || fail "haskoin-store has sub-ids"
+  [ "$(getent passwd haskoin-store | cut -d : -f 6,7)" = "/:/usr/sbin/nologin" ] \
+    || fail "haskoin-store is $(getent passwd haskoin-store)"
+  for net in "${networks[@]}"; do
+    [ ! -e "/etc/systemd/system/haskoin-$net.service" ] || fail "a system unit haskoin-$net.service is there"
+    [ "$(systemctl show -p SourcePath --value "haskoin-$net.service")" = "/etc/containers/systemd/haskoin-$net.pod" ] \
+      || fail "haskoin-$net.service is not Quadlet's, of /etc/containers/systemd/haskoin-$net.pod"
+    [ -e "/run/systemd/generator/multi-user.target.wants/haskoin-$net.service" ] \
+      || fail "haskoin-$net does not start at boot"
+    echo "haskoin-$net.service: $(systemctl is-enabled "haskoin-$net" || true), from its .pod, wanted at boot"
+  done
+
+  step "A system install: what Podman added to the firewall"
+  # netavark's driver, its tables (nftables), the address of each pod on
+  # the bridge, and firewalld's zone trusted, where netavark puts the
+  # bridge's subnet (netavark-firewalld(7))
+  sudo podman info --format 'network backend: {{.Host.NetworkBackendInfo.Backend}}' 2> /dev/null || true
+  grep -h -E '^[[:space:]]*firewall_driver' /etc/containers/containers.conf /usr/share/containers/containers.conf \
+    2> /dev/null || echo "firewall_driver: netavark's choice"
+  for net in "${networks[@]}"; do
+    echo "haskoin-$net on the bridge: $(pm inspect --format '{{.NetworkSettings.IPAddress}}' "haskoin-$net-infra")"
+  done
+  sudo nft list tables 2> /dev/null || true
+  sudo nft list ruleset 2> /dev/null | grep -E 'table|dnat|masquerade' || true
+  if command -v iptables > /dev/null; then
+    sudo iptables -t nat -S 2> /dev/null | grep -i -E 'netavark|DNAT' || true
+  fi
+  if command -v firewall-cmd > /dev/null && sudo firewall-cmd --state > /dev/null 2>&1; then
+    sudo firewall-cmd --get-active-zones || true
+    echo "zone trusted: $(sudo firewall-cmd --zone=trusted --list-all | tr -s ' \n' ' ')"
+    grep -E '^StrictForwardPorts' /etc/firewalld/firewalld.conf || true
+  else
+    echo "firewalld: not running"
+  fi
+  if command -v ufw > /dev/null; then
+    sudo ufw status || true
+  fi
+  selinux_clean "after the install"
+
+  step "A system install: stop, start and restart with systemctl haskoin-NETWORK"
+  sudo systemctl stop haskoin-btcreg
+  for c in node valkey store; do
+    active=$(systemctl is-active "haskoin-btcreg-$c" || true)
+    echo "haskoin-btcreg-$c: $active"
+    [ "$active" = inactive ] || fail "haskoin-btcreg-$c did not stop with the pod"
+  done
+  [ -z "$(pm ps --format '{{.Names}}' --filter name=^haskoin-btcreg-)" ] || fail "containers run on"
+  [ "$(systemctl is-active haskoin-bchreg)" = active ] || fail "haskoin-bchreg stopped with haskoin-btcreg"
+  sudo systemctl start haskoin-btcreg
+  until_within 300 "/health of haskoin-btcreg" healthy btcreg
+  before=$(pm container inspect --format '{{.State.StartedAt}}' haskoin-bchreg-node)
+  sudo systemctl restart haskoin-bchreg
+  until_within 300 "/health of haskoin-bchreg after a restart" healthy bchreg
+  [ "$(pm container inspect --format '{{.State.StartedAt}}' haskoin-bchreg-node)" != "$before" ] \
+    || fail "the restart did not restart the node"
+
+  step "A system install: a killed node, then a killed store, started again by their services"
+  for c in node store; do
+    pid=$(pm container inspect --format '{{.State.Pid}}' "haskoin-btcreg-$c")
+    node_at=$(pm container inspect --format '{{.State.StartedAt}}' haskoin-btcreg-node)
+    store_at=$(pm container inspect --format '{{.State.StartedAt}}' haskoin-btcreg-store)
+    echo "killing the $c of haskoin-btcreg (process $pid, $(ps -o user= -p "$pid"))"
+    sudo kill -KILL "$pid"
+    started_again() {
+      local now
+      now=$(pm container inspect --format '{{.State.StartedAt}}' "haskoin-btcreg-$1" 2> /dev/null) || return 1
+      [ "$now" != "$2" ]
+    }
+    if [ "$c" = node ]; then was=$node_at; else was=$store_at; fi
+    until_within 120 "the $c of haskoin-btcreg started again" started_again "$c" "$was"
+    until_within 300 "/health of haskoin-btcreg" healthy btcreg
+    sudo journalctl --no-pager -n 4 -u "haskoin-btcreg-$c" | grep -i -E 'restart|start' || true
+    if [ "$c" = node ]; then
+      if [ "$(pm container inspect --format '{{.State.StartedAt}}' haskoin-btcreg-store)" != "$store_at" ]; then
+        echo "the store was started again with its node (Requires= of its unit)"
+      else
+        echo "the store ran on while its node was started again"
+      fi
+    fi
+  done
+  until_within 60 "block 102 at the store of haskoin-btcreg" at_height btcreg 102
+
+  step "A system install: the logs, as the README reads them"
+  for net in "${networks[@]}"; do
+    sudo journalctl --no-pager -n 3 -u "haskoin-$net-store" | grep . || fail "no log of haskoin-$net-store"
+  done
+fi
+
+# A label of the image of a network's pod.
+label_of() {
+  pm image inspect --format "{{index .Labels \"$2\"}}" "localhost/haskoin-pod-$1:latest"
+}
+
+healthy_again() {
+  local net
+  for net in "${networks[@]}"; do
+    until_within 300 "/health of haskoin-$net" healthy "$net"
+    until_within 60 "block 102 at the store of haskoin-$net" at_height "$net" 102
+  done
+}
+
+# Whether the store of btcreg has REPLACE_OLD_DATABASE=true.
+replaces() {
+  grep -q '^REPLACE_OLD_DATABASE=true$' \
+    <<< "$(pm container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' haskoin-btcreg-store)"
+}
+
+started_at() {
+  pm container inspect --format '{{.State.StartedAt}}' "haskoin-$1-node" "haskoin-$1-store"
+}
+
+step "No REPLACE_OLD_DATABASE without --replace-old-database"
+if replaces; then
+  fail "REPLACE_OLD_DATABASE is set"
+fi
+
+step "An install again of the same checkout: nothing new, no pod restarted"
+before=$(for net in "${networks[@]}"; do started_at "$net"; done)
+start=$SECONDS
+"${as[@]}" "$pod/install" "${mode[@]}" "${extra[@]}" "${networks[@]}"
+echo "the install again took $((SECONDS - start)) seconds"
+[ "$(for net in "${networks[@]}"; do started_at "$net"; done)" = "$before" ] || fail "a pod was restarted"
+healthy_again
+
+step "An upgrade to a newer release, made up for the test: install again from its tag"
+version=$(sed -n 's/^version: *//p' "$repo/package.yaml")
+IFS=. read -r major minor patch <<< "$version"
+next="$major.$minor.$((patch + 1))"
+# This checkout's files, those that git tracks as they are, with a newer
+# version of the store.
+(cd "$repo" && git ls-files -z --cached | while IFS= read -r -d '' f; do
+  if [ -e "$f" ]; then printf '%s\0' "$f"; fi
+done | tar -c --null -T -) | tar -x -C "$releases"
+sed -i "s/^version: .*/version: $next/" "$releases/package.yaml"
+sed -i "s/^version: .*/version:            $next/" "$releases/haskoin-store.cabal"
+in_releases() { git -C "$releases" -c user.name=pod-test -c user.email=pod-test@localhost "$@"; }
+in_releases init -q
+in_releases add -A
+in_releases commit -q -m "release $next"
+in_releases tag "v$next"
+rmdir "$checkout"
+git -c advice.detachedHead=false clone -q --branch "v$next" "$releases" "$checkout"
+start=$SECONDS
+"${as[@]}" "$checkout/containers/pod/install" "${mode[@]}" --replace-old-database "${extra[@]}" "${networks[@]}"
+echo "the upgrade took $((SECONDS - start)) seconds"
+for net in "${networks[@]}"; do
+  [ "$(label_of "$net" org.haskoin.pod.version)" = "$next" ] || fail "the image of $net is not of release $next"
+  echo "haskoin-$net: release $next, $(label_of "$net" org.haskoin.pod.node)"
+done
+# the store starts once its node answers: wait for it before asking it
+healthy_again
+for net in "${networks[@]}"; do
+  [ "$(pm exec "haskoin-$net-store" haskoin-store --version)" = "$next" ] \
+    || fail "the store of haskoin-$net does not say $next"
+done
+replaces || fail "REPLACE_OLD_DATABASE is not set with --replace-old-database"
+if [ "$system" = true ]; then
+  selinux_clean "after the upgrade"
+fi
+
+step "An install of the older release, this checkout, is refused and changes nothing"
+units_before=$("${as[@]}" cat "$unit_dir"/haskoin-btcreg-store.container)
+if "${as[@]}" "$pod/install" "${mode[@]}" "${extra[@]}" "${networks[@]}"; then
+  fail "the install of release $version over $next was not refused"
+fi
+[ "$(label_of btcreg org.haskoin.pod.version)" = "$next" ] || fail "the image is no longer of release $next"
+[ "$("${as[@]}" cat "$unit_dir"/haskoin-btcreg-store.container)" = "$units_before" ] || fail "the units changed"
+healthy_again

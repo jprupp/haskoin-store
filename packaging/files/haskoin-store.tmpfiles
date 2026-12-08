@@ -1,0 +1,13 @@
+# The folders of the networks: /var/lib/haskoin/NET is the home of the
+# store of NET, with its database. Its .bitcoin holds a link to the node's
+# settings file, whose datadir names the node's data folder: the store
+# finds there the node's cookie and block files, as bitcoin-cli would.
+# Made at the install, and never cleaned: they hold databases that take
+# hours to build again.
+d /var/lib/haskoin 0750 bitcoin bitcoin -
+d /var/lib/haskoin/btc 0750 bitcoin bitcoin -
+d /var/lib/haskoin/btc/.bitcoin 0750 bitcoin bitcoin -
+L /var/lib/haskoin/btc/.bitcoin/bitcoin.conf - - - - /etc/bitcoin/bitcoin.conf
+d /var/lib/haskoin/bch 0750 bitcoin bitcoin -
+d /var/lib/haskoin/bch/.bitcoin 0750 bitcoin bitcoin -
+L /var/lib/haskoin/bch/.bitcoin/bitcoin.conf - - - - /etc/bitcoin-cash-node/bitcoin.conf

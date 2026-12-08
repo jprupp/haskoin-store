@@ -14,7 +14,9 @@ import Data.List (isInfixOf)
 import Data.ByteString qualified as B
 import Data.Text qualified as T
 import Haskoin.Store.Integration.Image (podmanReady, valkeyImage)
+import Database.Redis qualified as R
 import Haskoin.Store.RedisChoice
+import Haskoin.Store.Startup (connectRedis)
 import Network.Socket
   ( Family (..),
     SockAddr (..),
@@ -83,6 +85,14 @@ spec = do
               T.unpack said `shouldSatisfy` ("NOAUTH" `isInfixOf`)
               show e `shouldSatisfy` ("redis://USER:PASSWORD@127.0.0.1:" `isInfixOf`)
             other -> expectationFailure ("found " <> show other)
+      it "connects to a Redis that demands a password, given in the URL with no user" $ \(p, image) -> do
+        -- the URL that README "Configuration" shows; hedis alone sent
+        -- AUTH "" secret, which Valkey refuses (Haskoin.Store.Startup)
+        let args = valkey ["--bind", "127.0.0.1", "--requirepass", "secret"]
+        serving p image "valkey-password" [] args $ \port -> do
+          conn <- connectRedis ("redis://:secret@127.0.0.1:" <> show port)
+          R.runRedis conn R.ping `shouldReturn` Right R.Pong
+          R.disconnect conn
   where
     valkey more port = ["--port", show port, "--save", "", "--appendonly", "no"] <> more
 

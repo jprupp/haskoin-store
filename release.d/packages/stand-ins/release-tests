@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Stand-in of scripts/release-tests for release.d/packages/test: it knows a
+# few tests, and names four of them for `all --list`; it notes each run in
+# $STANDIN/calls, with --release VERSION WORK [--previous SITE] when given, refuses a WORK
+# without the packages of release.d/packages/build, and fails the tests that
+# $STANDIN/failing lists, one a line.
+set -euo pipefail
+
+if [ "${2:-}" = --help ]; then
+  case $1 in
+    all | pins | host-vm | package-install | pod-package-vm) exit 0 ;;
+    *) exit 2 ;;
+  esac
+fi
+if [ "$*" = "all --list" ]; then
+  printf '%s\n' pins "host-vm ubuntu" "package-install all" "pod-package-vm ubuntu"
+  exit 0
+fi
+echo "release-tests $*" >> "$STANDIN/calls"
+if [ "$1" = --release ]; then
+  [ -d "$3/packages/packages" ] && [ -d "$3/pod-images" ] || exit 5
+  shift 3
+  if [ "$1" = --previous ]; then
+    [ -d "$2" ] || exit 6
+    shift 2
+  fi
+fi
+if grep -qxF "$*" "$STANDIN/failing" 2> /dev/null; then
+  exit 1
+fi

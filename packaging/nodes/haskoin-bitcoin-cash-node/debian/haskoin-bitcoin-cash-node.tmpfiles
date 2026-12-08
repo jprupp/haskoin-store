@@ -1,0 +1,2 @@
+# The data folder of the node. Never cleaned: it holds the chain.
+d /var/lib/bitcoin-cash-node 0750 bitcoin bitcoin -
